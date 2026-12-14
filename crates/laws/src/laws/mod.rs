@@ -649,6 +649,13 @@ mod tests {
         ])
     }
 
+    fn keyed_ledger() -> Catalog {
+        public_catalog(&[
+            ("orders", &[("customer_id", SqlType::Int), ("amount", SqlType::Int)]),
+            ("out", &[("customer_id", SqlType::Int), ("total", SqlType::Numeric)]),
+        ])
+    }
+
     fn renamed(mut catalog: Catalog, from: &TableName, to: &TableName) -> Catalog {
         let schema = catalog.tables.remove(from).expect("the table to rename");
         catalog.tables.insert(to.clone(), schema);
@@ -967,6 +974,39 @@ mod tests {
     }
 
     #[test]
+    fn preserves_sum_filtered_labels() {
+        let filtered =
+            preserves_sum_call("orders", "amount", "total").with("filtered", Value::Flag(true));
+        let keyed = filtered.clone().with("by", Value::pairs(&[("customer_id", "customer_id")]));
+        let cases = [
+            (&filtered, "preserves_sum(public.orders.amount -> total, filtered = true)"),
+            (
+                &keyed,
+                "preserves_sum(public.orders.amount -> total, by = customer_id, filtered = true)",
+            ),
+        ];
+        for (call, expected) in cases {
+            let label = claim_at(&keyed_ledger(), &TableName::public("out"), Form::Law, call).label;
+            assert_eq!(label.text, expected);
+            assert_eq!(label.law, LawName::new("preserves_sum"));
+            assert_eq!(label.on, None);
+        }
+    }
+
+    #[test]
+    fn preserves_sum_refuses_filtered_in_an_axiom() {
+        let call =
+            preserves_sum_call("orders", "amount", "total").with("filtered", Value::Flag(true));
+        assert_eq!(
+            bind_at(&ledger(), &TableName::public("out"), Form::Axiom, &call),
+            Err(LawError::FilteredRefused {
+                law: LawName::new("preserves_sum"),
+                reason: FilterRefusal::InAxiom,
+            })
+        );
+    }
+
+    #[test]
     fn preserves_sum_has_an_axiom_form() {
         let call = preserves_sum_call("orders", "amount", "total");
         let out = TableName::public("out");
@@ -1034,6 +1074,12 @@ mod tests {
                 "duplicate_rows",
                 "lost_row",
                 "int_against_numeric",
+                "filtered_skips_null_and_false",
+                "filtered_keeps_duplicates",
+                "filtered_skips_null_amounts",
+                "filtered_empty_table",
+                "where_without_filtered",
+                "filtered_on_the_summed_column",
                 "by_both_empty",
                 "by_matching_keys",
                 "by_null_key_matches",
@@ -1046,6 +1092,8 @@ mod tests {
                 "by_two_keys_mismatch",
                 "by_int_and_numeric_keys_match",
                 "by_int_and_numeric_keys_differ",
+                "by_filtered_skips_null_and_false",
+                "by_filtered_empty",
             ]
         );
     }

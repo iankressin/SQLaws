@@ -385,6 +385,8 @@ fn fuzz_draws_every_kind() {
         "law preserves_count",
         "law preserves_count filtered",
         "law preserves_sum by",
+        "law preserves_sum filtered",
+        "law preserves_sum by filtered",
         "law preserves_count by",
         "law preserves_count by filtered",
         "law no_overlap",
@@ -430,6 +432,16 @@ fn counting_law(law: &str, input_table: &str) -> Call {
         .with("input_schema", Value::Schema(SchemaName::public()))
 }
 
+const SUMMING_LAW: &str = "preserves_sum";
+
+fn summing_law(input_table: &str, input_column: &str, output_column: &str) -> Call {
+    Call::new(LawName::new(SUMMING_LAW))
+        .with("input_table", Value::table(input_table))
+        .with("input_schema", Value::Schema(SchemaName::public()))
+        .with("input_column", Value::column(input_column))
+        .with("output_column", Value::column(output_column))
+}
+
 fn self_join(table: &str) -> RelationalExpression {
     let join = RelationalExpression::Join {
         kind: JoinKind::Inner,
@@ -443,12 +455,10 @@ fn self_join(table: &str) -> RelationalExpression {
     }
 }
 
-fn filtered_counts(calls: &[Call]) -> Vec<&Call> {
+fn filtered_copies<'a>(calls: &'a [Call], laws: &[&str]) -> Vec<&'a Call> {
     calls
         .iter()
-        .filter(|call| {
-            COUNTING_LAWS.contains(&call.law().as_str()) && call.get("filtered").is_some()
-        })
+        .filter(|call| laws.contains(&call.law().as_str()) && call.get("filtered").is_some())
         .collect()
 }
 
@@ -459,6 +469,9 @@ fn candidates_drop_refused_flag_copies() {
     let count_axiom = as_axiom(&counting_law("preserves_count", "t"), &TableName::public("t"))
         .expect("preserves_count has an axiom subject");
     assert!(axioms.contains(&count_axiom), "no preserves_count(t) on t: {axioms:#?}");
+    let sum_axiom = as_axiom(&summing_law("t", "a", "a"), &TableName::public("t"))
+        .expect("preserves_sum has an axiom subject");
+    assert!(axioms.contains(&sum_axiom), "no preserves_sum(t.a -> a) on t: {axioms:#?}");
     let flagged: Vec<&Call> = axioms.iter().filter(|call| call.get("filtered").is_some()).collect();
     assert!(flagged.is_empty(), "an axiom keeps `filtered`: {flagged:#?}");
 
@@ -469,7 +482,18 @@ fn candidates_drop_refused_flag_copies() {
         let filtered = counting_law(law, "t").with("filtered", Value::Flag(true));
         assert!(once.contains(&filtered), "no filtered {law} copy over one scan: {once:#?}");
     }
-    assert_eq!(filtered_counts(&twice), Vec::<&Call>::new(), "t is scanned twice");
+    assert_eq!(filtered_copies(&twice, &COUNTING_LAWS), Vec::<&Call>::new(), "t is scanned twice");
+
+    assert!(
+        twice.contains(&summing_law("t", "a", "p0")),
+        "no preserves_sum(t.a -> p0): {twice:#?}"
+    );
+    let filtered_sum = summing_law("t", "a", "a").with("filtered", Value::Flag(true));
+    assert!(
+        once.contains(&filtered_sum),
+        "no filtered preserves_sum copy over one scan: {once:#?}"
+    );
+    assert_eq!(filtered_copies(&twice, &[SUMMING_LAW]), Vec::<&Call>::new(), "t is scanned twice");
 }
 
 #[test]

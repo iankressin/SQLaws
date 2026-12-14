@@ -1080,7 +1080,7 @@ const AXIOM_MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "kind = \"preserves_sum\"\ntable = \"users\"",
-        "unknown field `table`, expected one of `input_table`, `input_schema`, `input_column`, `output_column`, `by`, `output_table`, `output_schema`",
+        "unknown field `table`, expected one of `input_table`, `input_schema`, `input_column`, `output_column`, `by`, `filtered`, `output_table`, `output_schema`",
     ),
     (
         "kind = \"unique\"\ntable = \"users\"\ncolumns = [\"id\"]\nsorted = true",
@@ -1285,6 +1285,33 @@ fn filtered_axiom_is_refused() {
         source,
         LawError::FilteredRefused {
             law: LawName::new("preserves_count"),
+            reason: FilterRefusal::InAxiom,
+        }
+    );
+    assert_eq!(span, None);
+}
+
+#[test]
+fn preserves_sum_filtered_axiom_is_refused() {
+    let input = format!(
+        "{TOTALS_TABLES_TOML}\n\
+         [[axioms]]\n\
+         kind = \"preserves_sum\"\n\
+         input_table = \"orders\"\n\
+         input_column = \"amount\"\n\
+         output_table = \"out\"\n\
+         output_column = \"total\"\n\
+         filtered = true\n"
+    );
+    let err = parse_schema_toml(&input).expect_err("filtered cannot be used in an axiom");
+    assert_eq!(err.to_string(), "`preserves_sum`: `filtered = true` cannot be used in an axiom");
+    let FrontendError::Law { source, span } = err else {
+        panic!("expected Law, got {err:?}");
+    };
+    assert_eq!(
+        source,
+        LawError::FilteredRefused {
+            law: LawName::new("preserves_sum"),
             reason: FilterRefusal::InAxiom,
         }
     );
