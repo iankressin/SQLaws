@@ -101,6 +101,12 @@ pub fn names() -> Vec<LawName> {
     REGISTRY.iter().map(|def| LawName::new(def.doc.name)).collect()
 }
 
+#[doc = "# Errors"]
+#[doc = "Returns [`LawError::UnknownLaw`] when no law has that name."]
+pub fn doc(law: &LawName) -> Result<LawDoc, LawError> {
+    Ok(entry(law)?.doc)
+}
+
 /// # Errors
 /// Returns [`LawError::UnknownLaw`] when no law has that name.
 pub fn params(law: &LawName) -> Result<Params, LawError> {

@@ -1,4 +1,5 @@
 mod grammar;
+mod help;
 mod scan;
 
 use sqlws_ir::{LawName, VerificationBound};
@@ -8,6 +9,7 @@ use crate::error::FrontendError;
 use crate::span::TextSpan;
 
 use self::grammar::{GrammarError, parse_args};
+pub use self::help::{DirectiveHelp, directive_help};
 use self::scan::{SPACE_OR_TAB, Segment, next_segment};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
