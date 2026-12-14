@@ -277,7 +277,7 @@ mod tests {
         let statuses =
             |index: usize| files[index].results.iter().map(outcome_status).collect::<Vec<_>>();
         assert_eq!(statuses(0), vec![ExitStatus::Violated, ExitStatus::Violated]);
-        assert_eq!(statuses(1), vec![ExitStatus::Pass, ExitStatus::Pass]);
+        assert_eq!(statuses(1), vec![ExitStatus::Pass, ExitStatus::Pass, ExitStatus::Pass]);
         assert_eq!(statuses(2), vec![ExitStatus::Pass, ExitStatus::Pass]);
         for result in files.iter().flat_map(|file| &file.results) {
             let violated = outcome_status(result) == ExitStatus::Violated;

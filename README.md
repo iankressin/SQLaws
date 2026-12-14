@@ -106,23 +106,27 @@ cargo install sqlws
 Or build from source (`rustup` picks up `rust-toolchain.toml` automatically):
 
 ```sh
-git clone https://github.com/iankressin/sql-verifier.git
-cd sql-verifier
+git clone https://github.com/iankressin/sqlws.git
+cd sqlws
 cargo build --release --bin sqlws
+export PATH="$PWD/target/release:$PATH"
 ```
 
 The binary is written to `target/release/sqlws`.
 
 > **Z3 build note:** The default `prebuilt-z3` feature downloads a prebuilt static `libz3` on macOS (arm64/x64) and glibc Linux (glibc 2.38+, x64/arm64), so no system Z3 install is required. If you hit GitHub's 60 req/hr unauthenticated rate limit on a cold build, set `READ_ONLY_GITHUB_TOKEN`. For building `sqlws-solver` offline from source with `cmake` and a C++ compiler, see [`CONTRIBUTING.md`](https://github.com/iankressin/sql-verifier/blob/main/CONTRIBUTING.md) (`cargo build -p sqlws-solver --no-default-features --features vendored-z3`; never pass `--all-features`).
 
-Want to try it right away against the repository's sample queries?
+From the repository root, try all three stages of the walkthrough in one run.
 
 ```sh
 cargo run --bin sqlws -- check \
   --schema crates/cli/tests/fixtures/schema.toml \
   crates/cli/tests/fixtures/failing_left_join_fanout.sql \
+  crates/cli/tests/fixtures/failing_grouped_order_totals.sql \
   crates/cli/tests/fixtures/passing_order_totals.sql
 ```
+
+Expect exit code `1` for this batch. The first two queries double-count revenue. The last query passes all three checks and exits `0` when run alone.
 
 ### 2. Define your schema (`schema.toml`)
 
@@ -147,11 +151,6 @@ columns = [
 kind = "unique"
 table = "orders"
 columns = ["order_id"]
-
-[[axioms]]
-kind = "unique"
-table = "payments"
-columns = ["payment_id"]
 ```
 
 To build this file from a live PostgreSQL database instead of by hand, run the catalog script in [`skills/sqlws-schema`](https://github.com/iankressin/sql-verifier/tree/main/skills/sqlws-schema). It writes only what the database enforces, and it ends the file with a `# Notes` block that lists what it left out:
@@ -163,9 +162,9 @@ psql "$DATABASE_URL" -X -v tables='orders,payments' -f skills/sqlws-schema/intro
 
 That folder is also an agent skill. Copy it into `.claude/skills/` in your project, or into `~/.claude/skills/`, and ask your agent for a `schema.toml`.
 
-### 3. Annotate a query and verify it
+### 3. Check for duplicate orders and incorrect revenue
 
-Place `-- @law` directives at the top of your `.sql` file (`order_revenue.sql`):
+Check that order IDs are unique in the output and total revenue matches the sum of `orders.amount`. An order can have several payments, so keep the schema unchanged throughout. Save this query as `order_revenue.sql`.
 
 ```sql
 -- @law unique(order_id)
@@ -175,30 +174,52 @@ FROM orders o
 LEFT JOIN payments p ON o.order_id = p.order_id
 ```
 
-Run the check:
+Run this command after each edit.
 
 ```sh
-./target/release/sqlws check --schema schema.toml order_revenue.sql
+sqlws check --schema schema.toml order_revenue.sql
 ```
 
-Both laws fail with counterexamples because `payments.order_id` is not unique. If your database actually enforces at most one payment per order, add that axiom to `schema.toml`:
+Both laws fail (exit `1`). For an order worth 50 with two payments, the join produces two rows worth 50 each. The order ID repeats and revenue rises to 100.
 
-```toml
-[[axioms]]
-kind = "unique"
-table = "payments"
-columns = ["order_id"]
+### 4. See what grouping fixes
+
+Replace the file with this grouped query. Keep both laws and add a check that every output row has an order ID.
+
+```sql
+-- @law unique(order_id)
+-- @law not_null(order_id)
+-- @law preserves_sum(orders.amount -> total_amount)
+SELECT o.order_id, SUM(o.amount) AS total_amount
+FROM orders o
+LEFT JOIN payments p ON o.order_id = p.order_id
+GROUP BY o.order_id
 ```
 
-Re-run the check:
+Run the check again. `unique` and `not_null` pass, but **`preserves_sum` still fails** (exit `1`). The join duplicates the amount before `SUM` runs. Grouping gives us one row for the order with a total of 100.
+
+### 5. Count each order once
+
+The report only needs columns from `orders`, which already has one row per order. Remove the join and keep all three laws.
+
+```sql
+-- @law unique(order_id)
+-- @law not_null(order_id)
+-- @law preserves_sum(orders.amount -> total_amount)
+SELECT order_id, amount AS total_amount
+FROM orders
+```
+
+Run the same check. It now exits `0` and proves all three laws up to the default bound of three rows per table.
 
 ```text
 ==> order_revenue.sql (bound: 3)
 PASS  unique(order_id)  [proven up to 3 rows/table]
+PASS  not_null(order_id)  [proven up to 3 rows/table]
 PASS  preserves_sum(public.orders.amount -> total_amount)  [proven up to 3 rows/table]
 ```
 
-If orders genuinely can have multiple payments, the counterexample showed a real bug in the query, and you should remove the fanout join instead of adding a false axiom.
+`preserves_sum` here checks the grand total. Two orders could swap amounts and still pass. For per-order checks, the source build also supports `preserves_count(orders, by = order_id)` for row counts and `preserves_sum(orders.amount -> total_amount, by = order_id)` for amounts.
 
 ---
 
