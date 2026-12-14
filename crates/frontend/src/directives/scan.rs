@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::span::{TextSpan, from_byte_range};
 
 pub(super) const SPACE_OR_TAB: [char; 2] = [' ', '\t'];
@@ -41,6 +43,115 @@ fn line_comment(sql: &str, body_start: usize) -> (Segment<'_>, usize) {
     let offset = body_start + (line.len() - text.len());
     let text = text.trim_end_matches(SPACE_OR_TAB);
     (Segment::LineDirective(text, TextSpan { offset, len: text.len() }), next_pos)
+}
+
+pub(super) fn collect_law_tail<'a>(
+    sql: &'a str,
+    first_tail: &'a str,
+    first_span: TextSpan,
+    mut next_pos: usize,
+) -> (Cow<'a, str>, TextSpan, usize) {
+    if !first_tail.starts_with(SPACE_OR_TAB) {
+        return (Cow::Borrowed(first_tail), first_span, next_pos);
+    }
+    let mut state = ParenState::BeforeOpen.advance(first_tail);
+    if !state.is_open() {
+        return (Cow::Borrowed(first_tail), first_span, next_pos);
+    }
+    let mut combined = first_tail.to_owned();
+    let mut span_end = first_span.offset + first_span.len;
+    while state.is_open() {
+        let Some(line) = next_continuation_line(sql, next_pos) else {
+            break;
+        };
+        combined.push('\n');
+        combined.push_str(line.body);
+        if let Some(end) = line.content_end {
+            span_end = end;
+        }
+        next_pos = line.next_pos;
+        state = state.advance(line.body);
+    }
+    (Cow::Owned(combined), from_byte_range(first_span.offset..span_end), next_pos)
+}
+
+struct ContinuationLine<'a> {
+    body: &'a str,
+    content_end: Option<usize>,
+    next_pos: usize,
+}
+
+fn next_continuation_line(sql: &str, pos: usize) -> Option<ContinuationLine<'_>> {
+    let rest = sql.get(pos..)?;
+    let after_indent = rest.trim_start_matches(SPACE_OR_TAB);
+    let after_dashes = after_indent.strip_prefix("--")?;
+    let body_start = pos + (rest.len() - after_indent.len()) + 2;
+    let (raw_line, next_pos) = match after_dashes.split_once('\n') {
+        Some((line, _)) => (line, body_start + line.len() + 1),
+        None => (after_dashes, sql.len()),
+    };
+    let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+    if line.trim_start_matches(SPACE_OR_TAB).starts_with('@') {
+        return None;
+    }
+    let trimmed_end = line.trim_end_matches(SPACE_OR_TAB);
+    let content_end = (!trimmed_end.is_empty()).then_some(body_start + trimmed_end.len());
+    Some(ContinuationLine { body: trimmed_end, content_end, next_pos })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ParenState {
+    BeforeOpen,
+    Open(usize),
+    Done,
+}
+
+impl ParenState {
+    const fn is_open(self) -> bool {
+        matches!(self, Self::Open(_))
+    }
+
+    fn advance(mut self, line: &str) -> Self {
+        let mut rest = line;
+        while let Some((next_state, next_rest)) = self.step(rest) {
+            self = next_state;
+            rest = next_rest;
+            if self == Self::Done {
+                return Self::Done;
+            }
+        }
+        self
+    }
+
+    fn step(self, rest: &str) -> Option<(Self, &str)> {
+        let ch = rest.chars().next()?;
+        let next = rest.get(ch.len_utf8()..).unwrap_or_default();
+        let stepped = match ch {
+            '"' => match closing_quote(next, '"') {
+                Some(close) => (self, next.get(close + 1..).unwrap_or_default()),
+                None => (Self::Done, ""),
+            },
+            '(' => (self.open(), next),
+            ')' => (self.close(), next),
+            _ => (self, next),
+        };
+        Some(stepped)
+    }
+
+    const fn open(self) -> Self {
+        match self {
+            Self::BeforeOpen => Self::Open(1),
+            Self::Open(depth) => Self::Open(depth.saturating_add(1)),
+            Self::Done => Self::Done,
+        }
+    }
+
+    const fn close(self) -> Self {
+        match self {
+            Self::BeforeOpen | Self::Open(1) | Self::Done => Self::Done,
+            Self::Open(depth) => Self::Open(depth - 1),
+        }
+    }
 }
 
 fn block_comment(sql: &str, start: usize) -> (Segment<'_>, usize) {

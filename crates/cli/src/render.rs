@@ -934,4 +934,32 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         let unspanned = frontend_diagnostic(&unspanned_err, &unspanned_source);
         assert_eq!(unspanned.labels().map_or(0, Iterator::count), 0);
     }
+
+    #[test]
+    fn write_miette_report_renders_multiline_directive_spans() {
+        let sql = "\
+            -- @law preserves_sum(\n\
+            --   orders.amount -> total_amount,\n\
+            --   sorted = true\n\
+            -- )\n\
+            SELECT 1\n";
+        let err = sqlws_frontend::parse_sql_directives(sql)
+            .expect_err("unknown option on multi-line law should fail");
+        let cli_err = CliError::Frontend {
+            error: Box::new(err),
+            source: SourceFile {
+                display_path: String::from("queries/multiline.sql"),
+                text: String::from(sql),
+            },
+        };
+
+        let mut out = Vec::new();
+        write_error(&cli_err, &mut out);
+        let rendered = String::from_utf8(out).expect("miette output should be valid UTF-8");
+        assert!(!rendered.contains('\x1b'));
+        assert!(rendered.contains("`preserves_sum` takes no option `sorted`"));
+        assert!(rendered.contains("queries/multiline.sql:1:4"));
+        assert!(rendered.contains("--   sorted = true"));
+        assert!(rendered.contains("-- )"));
+    }
 }
