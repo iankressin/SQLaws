@@ -79,6 +79,44 @@ local function order_rows(hover, header, column, order_id)
   return count
 end
 
+local function hidden_proofs(buf, client)
+  local other_path = vim.fs.joinpath(project, 'other.sql')
+  assert(vim.fn.writefile({ 'SELECT 1' }, other_path) == 0)
+  local other = open(other_path)
+  assert(vim.api.nvim_buf_is_loaded(buf) and vim.fn.bufwinid(buf) == -1)
+  local function hidden_hover()
+    assert(vim.fn.bufwinid(buf) == -1)
+    return request(client, buf, 'textDocument/hover', { line = 1, character = 10 }).contents.value
+  end
+  assert(vim.fn.writefile({ 'tables = [' }, schema) == 0)
+  assert(vim.wait(timeout, function()
+    local issues = vim.diagnostic.get(buf)
+    return #issues == 1 and issues[1].message:find('Invalid schema', 1, true)
+  end), 'Hidden query did not observe schema replacement')
+  assert(not hidden_hover():find('Proven', 1, true))
+  vim.api.nvim_set_current_buf(buf)
+  await_results(buf, 1, 0)
+
+  copy('schema.toml')
+  await_results(buf, 0, 0)
+  vim.api.nvim_set_current_buf(other)
+  local params = { command = 'sqlws.check', arguments = { vim.uri_from_bufnr(buf) } }
+  local reply = assert(client:request_sync('workspace/executeCommand', params, timeout, buf))
+  assert(not reply.err, vim.inspect(reply.err))
+  assert(vim.wait(timeout, function()
+    return #vim.diagnostic.get(buf) == 2
+  end), 'Check did not finish while hidden')
+  assert(hidden_hover():find('Proven up to 3 rows/table', 1, true))
+  vim.api.nvim_set_current_buf(buf)
+  local _, proofs = await_results(buf, 2, 1)
+  assert(proofs[1] == 'Proven up to 3 rows/table')
+
+  vim.lsp.inlay_hint.enable(false, { bufnr = other })
+  vim.api.nvim_set_current_buf(other)
+  assert(not vim.lsp.inlay_hint.is_enabled({ bufnr = other }), 'Re-enabled disabled hints')
+  vim.api.nvim_set_current_buf(buf)
+end
+
 local function worked_example()
   local path = vim.fs.joinpath(project, 'worked.sql')
   assert(vim.fn.writefile({
@@ -112,6 +150,7 @@ local function worked_example()
   assert(payments >= 2, 'Expected at least two payments for the duplicated ID')
   assert(output >= 2, 'Expected at least two output rows for the duplicated ID')
 
+  hidden_proofs(buf, client)
   vim.api.nvim_buf_set_lines(buf, -1, -1, false, { 'WHERE o.amount > 0' })
   await_results(buf, 0, 0)
   local edited = request(client, buf, 'textDocument/hover', position).contents.value
@@ -148,6 +187,34 @@ local function compare(name, bound, errors)
   assert(index == #file.results, name .. ' law count differs')
 end
 
+local function git_schemas()
+  local repo = vim.fs.joinpath(project, 'repo')
+  local nested = vim.fs.joinpath(repo, 'queries')
+  assert(vim.fn.mkdir(vim.fs.joinpath(repo, '.git'), 'p') == 1)
+  assert(vim.fn.mkdir(nested) == 1)
+  local function query(name)
+    local path = vim.fs.joinpath(nested, name)
+    assert(vim.uv.fs_copyfile(vim.fs.joinpath(fixtures, 'bound_override.sql'), path))
+    local buf, client = open(path)
+    assert(vim.uv.fs_realpath(client.config.root_dir) == vim.uv.fs_realpath(repo),
+      'Expected Git root, got ' .. tostring(client.config.root_dir))
+    return buf
+  end
+  local first = query('outside.sql')
+  local errors = await_results(first, 1, 0)
+  assert(errors[0]:find('Schema not found', 1, true), 'Inherited a schema above Git root')
+  assert(vim.uv.fs_copyfile(schema, vim.fs.joinpath(repo, 'schema.toml')))
+  local inner = vim.fs.joinpath(nested, 'schema.toml')
+  assert(vim.fn.writefile({ 'tables = [' }, inner) == 0)
+  local second = query('nested.sql')
+  errors = await_results(second, 1, 0)
+  assert(errors[0]:find('Invalid schema', 1, true), 'Ignored nearest schema')
+  assert(vim.uv.fs_unlink(inner))
+  await_results(second, 0, 0)
+  vim.cmd('silent write')
+  await_results(second, 0, 2)
+end
+
 local function run()
   local server = vim.fn.exepath('sqlws-lsp')
   local checker = vim.fn.exepath('sqlws')
@@ -159,6 +226,7 @@ local function run()
   vim.cmd('filetype on')
   copy('schema.toml')
   dofile(vim.fs.joinpath(here, 'sqlws.lua'))
+  git_schemas()
   worked_example()
   compare('passing_order_totals.sql', 3, 0)
   compare('failing_left_join_fanout.sql', 3, 2)

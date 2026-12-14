@@ -3,19 +3,38 @@ use sqlws_frontend::TextSpan;
 
 #[must_use]
 pub fn range(text: &str, span: TextSpan) -> Option<Range> {
-    let end = span.offset.checked_add(span.len)?;
-    Some(Range::new(position(text, span.offset)?, position(text, end)?))
+    Cursor::default().range(text, span)
 }
 
-fn position(text: &str, byte: usize) -> Option<Position> {
-    for (number, (start, line)) in lines(text).enumerate() {
-        let column = byte.checked_sub(start)?;
-        if column <= line.len() {
-            let units = line.get(..column)?.encode_utf16().count();
-            return Some(Position::new(u32::try_from(number).ok()?, u32::try_from(units).ok()?));
-        }
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Cursor {
+    byte: usize,
+    position: Position,
+}
+
+impl Cursor {
+    pub(crate) fn range(&mut self, text: &str, span: TextSpan) -> Option<Range> {
+        let start = self.advance(text, span.offset)?;
+        *self = start.advance(text, span.offset.checked_add(span.len)?)?;
+        Some(Range::new(start.position, self.position))
     }
-    None
+
+    fn advance(self, text: &str, byte: usize) -> Option<Self> {
+        let segment = text.get(self.byte..byte)?;
+        if segment.ends_with('\r') && text.get(byte..)?.starts_with('\n') {
+            return None;
+        }
+        let mut position = self.position;
+        for (offset, line) in lines(segment) {
+            if offset != 0 {
+                position.line = position.line.checked_add(1)?;
+                position.character = 0;
+            }
+            let units = u32::try_from(line.encode_utf16().count()).ok()?;
+            position.character = position.character.checked_add(units)?;
+        }
+        Some(Self { byte, position })
+    }
 }
 
 #[must_use]

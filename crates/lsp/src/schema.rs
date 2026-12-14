@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::{fs, str};
 
@@ -7,7 +7,40 @@ use ls_types::{InitializeParams, Uri};
 use serde::Deserialize;
 use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
 
-#[derive(Debug, Default, Deserialize)]
+const SCHEMA_LIMIT: usize = 64 * 1024 * 1024;
+
+pub(crate) fn read_limited(reader: impl Read, limit: usize) -> Result<Vec<u8>, ErrorKind> {
+    let mut bytes = Vec::new();
+    let count = u64::try_from(limit.saturating_add(1)).map_err(|_| ErrorKind::FileTooLarge)?;
+    reader.take(count).read_to_end(&mut bytes).map_err(|error| error.kind())?;
+    if bytes.len() > limit {
+        return Err(ErrorKind::FileTooLarge);
+    }
+    Ok(bytes)
+}
+
+fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, ErrorKind> {
+    let validate = |metadata: fs::Metadata| {
+        if !metadata.is_file() {
+            return Err(ErrorKind::InvalidInput);
+        }
+        if metadata.len() > u64::try_from(limit).map_err(|_| ErrorKind::FileTooLarge)? {
+            return Err(ErrorKind::FileTooLarge);
+        }
+        Ok(())
+    };
+    validate(fs::metadata(path).map_err(|error| error.kind())?)?;
+    let file = fs::File::open(path).map_err(|error| error.kind())?;
+    validate(file.metadata().map_err(|error| error.kind())?)?;
+    read_limited(file, limit)
+}
+
+pub(crate) fn read_query(path: &Path, buffer_len: usize) -> Result<String, ErrorKind> {
+    let bytes = read_file(path, buffer_len.saturating_mul(2))?;
+    String::from_utf8(bytes).map_err(|_| ErrorKind::InvalidData)
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Options {
     schema_path: Option<PathBuf>,
@@ -24,7 +57,7 @@ pub(crate) struct Initialization {
     pub(crate) params: InitializeParams,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Workspace {
     folders: Vec<PathBuf>,
     root: Option<PathBuf>,
@@ -114,23 +147,28 @@ struct Snapshot {
     state: SchemaState,
 }
 
+pub(crate) type SchemaFiles = BTreeMap<PathBuf, Result<Vec<u8>, ErrorKind>>;
+
+pub(crate) fn read_schemas(paths: BTreeSet<&Path>) -> SchemaFiles {
+    paths.into_iter().map(|path| (path.to_owned(), read_file(path, SCHEMA_LIMIT))).collect()
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Schemas(BTreeMap<PathBuf, Snapshot>);
 
 impl Schemas {
-    pub(crate) fn refresh(&mut self, paths: BTreeSet<&Path>, poll: bool) -> BTreeSet<PathBuf> {
+    pub(crate) fn refresh(&mut self, files: SchemaFiles, poll: bool) -> BTreeSet<PathBuf> {
         if poll {
-            self.0.retain(|path, _| paths.contains(path.as_path()));
+            self.0.retain(|path, _| files.contains_key(path));
         }
         let mut changed = BTreeSet::new();
-        for path in paths {
-            let contents = fs::read(path).map_err(|error| error.kind());
-            if self.0.get(path).is_some_and(|old| old.contents == contents) {
+        for (path, contents) in files {
+            if self.0.get(&path).is_some_and(|old| old.contents == contents) {
                 continue;
             }
-            let state = SchemaState::parse(path, &contents);
-            self.0.insert(path.to_owned(), Snapshot { contents, state });
-            changed.insert(path.to_owned());
+            let state = SchemaState::parse(&path, &contents);
+            self.0.insert(path.clone(), Snapshot { contents, state });
+            changed.insert(path);
         }
         changed
     }

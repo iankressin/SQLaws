@@ -37,6 +37,7 @@ fn token_type(kind: DirectiveTokenKind) -> u32 {
 }
 
 pub(crate) fn tokens(doc: &Document) -> SemanticTokens {
+    let mut cursor = position::Cursor::default();
     let mut previous = Range::default();
     let mut data = Vec::new();
     for line in &doc.analysis.lines {
@@ -44,7 +45,7 @@ pub(crate) fn tokens(doc: &Document) -> SemanticTokens {
             continue;
         }
         for token in &line.tokens {
-            let Some(range) = position::range(&doc.text, token.span) else { continue };
+            let Some(range) = cursor.range(&doc.text, token.span) else { continue };
             if range.start < previous.end
                 || range.start.line != range.end.line
                 || range.start >= range.end

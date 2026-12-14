@@ -22,8 +22,10 @@ Make sure your editor can find `sqlws-lsp` and, for verification, `sqlws` on
 Paste the contents of [sqlws.lua](../editors/nvim/sqlws.lua) into your
 `init.lua`. To try it for one session, start Neovim at the repository root and run
 `:source editors/nvim/sqlws.lua`. The configuration enables native completion
-and inlay hints for SQL buffers. It leaves your keymaps and SQL highlighting
-in place. Files without SQLWS directives stay quiet.
+and inlay hints for SQL buffers. When you return to a hidden buffer, enabled
+hints refresh to reflect checks and schema changes that happened while it
+was hidden. Hints you switched off stay off. The configuration leaves your
+keymaps and SQL highlighting in place. Files without SQLWS directives stay quiet.
 
 Save [the example schema](../crates/cli/tests/fixtures/schema.toml) as
 `schema.toml` in a new directory. Create `orders.sql` beside it and save this
@@ -54,8 +56,10 @@ That proof covers inputs with at most three rows in each table.
 ## Schema and checker paths
 
 The server looks for the nearest `schema.toml` from the SQL file's directory
-up to the workspace root. The Neovim configuration uses `schema.toml` and
-`.git` as root markers. To override either path, add the fields you need to
+up to the workspace root. In Neovim the nearest `.git` sets that boundary.
+Deleting a nested schema lets the server fall back to another schema in the
+same checkout. Outside Git, Neovim uses the nearest `schema.toml` directory.
+To override either path, add the fields you need to
 the `vim.lsp.config('sqlws', { ... })` table before enabling the client.
 
 ```lua
@@ -69,6 +73,12 @@ init_options = {
 workspace root. Without a workspace root, relative paths start at the query's
 directory. Set `init_options.sqlwsPath` to the absolute path of the checker.
 Restart the client after changing these options.
+
+Verification requires regular files for the query and schema. The saved SQL
+must match the buffer, including the presence or absence of a final newline.
+Line ending styles can differ. If a save reports a mismatch, check the final
+newline and save again. For a read error, check the file and its permissions.
+The server accepts schemas and JSON reports up to 64 MiB each.
 
 If the server does not attach, run `:checkhealth vim.lsp` in the SQL buffer
 and check that Neovim can find `sqlws-lsp`. If a save shows **Check unavailable**,

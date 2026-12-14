@@ -19,10 +19,16 @@ use crate::position::{offset, range};
 use crate::report::{FileReport, decode};
 use crate::schema::{SchemaState, resolve};
 use crate::server::serve;
-use crate::session::Session;
+use crate::session::{RevisionExhausted, Session, Trigger};
 use crate::worker;
 
-const URI: &str = "file:///query.sql";
+fn test_uri() -> Uri {
+    let root = std::path::absolute(std::env::temp_dir())
+        .unwrap()
+        .join(format!("sqlws tests {}", std::process::id()));
+    Uri::from_file_path(root.join("query.sql")).unwrap()
+}
+
 const SCHEMA: &str = r#"
 [[tables]]
 name = "orders"
@@ -67,15 +73,15 @@ fn notify(client: &Connection, method: &str, params: Value) {
 }
 
 fn open() -> Value {
-    json!({"textDocument": {"uri": URI, "languageId": "sql", "version": 1, "text": "SELECT 1"}})
+    json!({"textDocument": {"uri": test_uri(), "languageId": "sql", "version": 1, "text": "SELECT 1"}})
 }
 
 fn change(version: i32, text: &str) -> Value {
-    json!({"textDocument": {"uri": URI, "version": version}, "contentChanges": [{"text": text}]})
+    json!({"textDocument": {"uri": test_uri(), "version": version}, "contentChanges": [{"text": text}]})
 }
 
 fn diagnostics(client: &Connection, version: i32) -> Vec<Diagnostic> {
-    let issues = published(client, &URI.parse().unwrap(), version);
+    let issues = published(client, &test_uri(), version);
     for diagnostic in &issues {
         assert_eq!(diagnostic.source.as_deref(), Some("sqlws"));
         assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
@@ -158,12 +164,12 @@ fn session_lifecycle() {
     notify(&client, "textDocument/didChange", change(3, "SELECT 3"));
     notify(&client, "textDocument/didChange", change(2, "SELECT 2"));
     notify(&client, "textDocument/didChange", json!({"contentChanges": false}));
-    let document = json!({"textDocument": {"uri": URI}});
+    let document = json!({"textDocument": {"uri": test_uri()}});
     notify(&client, "textDocument/didSave", document.clone());
     notify(&client, "textDocument/didClose", document);
     let Message::Notification(clear) = receive(&client) else { panic!("expected diagnostics") };
     assert_eq!(clear.method, "textDocument/publishDiagnostics");
-    assert_eq!(clear.params, json!({"uri": URI, "version": 3, "diagnostics": []}));
+    assert_eq!(clear.params, json!({"uri": test_uri(), "version": 3, "diagnostics": []}));
 
     let unknown = request(&client, 3, "unknown", Value::Null);
     assert_eq!(unknown.error.unwrap().code, -32601);
@@ -179,7 +185,7 @@ fn session_lifecycle() {
 fn versioned_buffers() {
     let mut session = Session::default();
     let now = Instant::now();
-    let uri: Uri = URI.parse().unwrap();
+    let uri: Uri = test_uri();
     session.open(serde_json::from_value(open()).unwrap(), now).unwrap();
     let first = session.documents[&uri].revision;
     session.change(serde_json::from_value(change(3, "SELECT 3")).unwrap(), now).unwrap();
@@ -198,7 +204,7 @@ fn versioned_buffers() {
         assert_eq!(unchanged.version, 3);
         assert_eq!(unchanged.revision, current);
     }
-    session.save(serde_json::from_value(json!({"textDocument": {"uri": URI}})).unwrap(), now);
+    save(&mut session, &uri, now);
     assert_eq!(session.documents[&uri].saved_revision, Some(current));
     session.close(&uri);
     assert!(!session.documents.contains_key(&uri));
@@ -229,14 +235,19 @@ fn overdue_polls_allow_queued_edits_and_shutdown() {
     let mut buffer = open();
     buffer["textDocument"]["text"] = json!("-- @law unique(order_id)\nSELECT )");
     notify(&client, "textDocument/didOpen", buffer);
-    notify(&client, "textDocument/didChange", change(2, VALID));
-    let shutdown = Request::new(2.into(), "shutdown".to_owned(), Value::Null);
-    client.sender.send(shutdown.into()).unwrap();
-    notify(&client, "exit", Value::Null);
-
     let start = Instant::now();
     let mut now = start;
+    let mut sent = 1;
     crate::server::serve_with_clock(&server, || {
+        if sent == 1 && client.receiver.len() == 2 {
+            notify(&client, "textDocument/didChange", change(2, VALID));
+            sent = 2;
+        } else if sent == 2 && client.receiver.len() == 3 {
+            let shutdown = Request::new(2.into(), "shutdown".to_owned(), Value::Null);
+            client.sender.send(shutdown.into()).unwrap();
+            notify(&client, "exit", Value::Null);
+            sent = 3;
+        }
         now += Duration::from_secs(2);
         assert!(now < start + Duration::from_secs(30), "overdue polls starved queued messages");
         now
@@ -350,6 +361,33 @@ fn law_sites_preserve_duplicates() {
     }
 }
 
+impl Session {
+    fn tick(&mut self, now: Instant) -> Result<Vec<PublishDiagnosticsParams>, RevisionExhausted> {
+        self.apply_tick(self.plan(now, None).read())
+    }
+
+    fn next_check(
+        &mut self,
+        now: Instant,
+    ) -> Result<Option<(CheckJob, Receiver<()>)>, RevisionExhausted> {
+        while let Some((job, cancel)) = self.checks.next() {
+            if self.dispatch(&job, self.plan(now, Some(&job.uri)).read())? {
+                return Ok(Some((job, cancel)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn finish(
+        &mut self,
+        job: &CheckJob,
+        result: Result<FileReport, CheckError>,
+        now: Instant,
+    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
+        self.complete(job, result, self.plan(now, Some(&job.uri)).read())
+    }
+}
+
 fn open_buffer(session: &mut Session, uri: &Uri, text: &str, now: Instant) {
     let mut params = open();
     params["textDocument"]["uri"] = json!(uri);
@@ -365,7 +403,7 @@ fn edit(session: &mut Session, uri: &Uri, version: i32, text: &str, now: Instant
 
 fn save(session: &mut Session, uri: &Uri, now: Instant) {
     let params = json!({"textDocument": {"uri": uri}});
-    session.save(serde_json::from_value(params).unwrap(), now);
+    session.save(serde_json::from_value(params).unwrap(), now).unwrap();
 }
 
 #[test]
@@ -406,6 +444,7 @@ fn save_refreshes_schema_and_flushes_pending_edit() {
     let initial = session.tick(at(150)).unwrap();
     assert!(initial[0].diagnostics[0].message.contains("not found"));
     edit(&mut session, &a, 3, VALID, at(300));
+    fs::write(project.0.join("a.sql"), VALID).unwrap();
     fs::write(project.0.join("schema.toml"), SCHEMA).unwrap();
     save(&mut session, &a, at(301));
     let ready = session.tick(at(301)).unwrap();
@@ -536,13 +575,16 @@ fn saving_a_peer_never_applies_a_superseded_schema() {
         open_buffer(&mut session, uri, VALID, start);
     }
     assert_eq!(session.tick(start + Duration::from_millis(150)).unwrap().len(), 2);
+    let previous = session.documents[&b].schema_revision;
     fs::write(project.0.join("child/schema.toml"), SCHEMA).unwrap();
     fs::write(&parent, "tables = [").unwrap();
     let now = start + Duration::from_millis(200);
     save(&mut session, &a, now);
     let updates = session.tick(now).unwrap();
     assert!(updates.iter().any(|p| p.uri == a && !p.diagnostics.is_empty()));
-    assert!(updates.iter().all(|p| p.uri != b || p.diagnostics.is_empty()));
+    assert!(updates.iter().any(|p| p.uri == b && p.diagnostics.is_empty()));
+    assert_eq!(session.documents[&b].schema_path, Some(project.0.join("child/schema.toml")));
+    assert_ne!(session.documents[&b].schema_revision, previous);
     assert!(session.documents[&b].analysis.check_input.is_some());
 }
 
@@ -784,6 +826,26 @@ fn check_status_and_shape() {
 }
 
 #[test]
+fn malformed_counterexample_invalidates_neighboring_proofs() {
+    let sql = format!("-- @law unique(order_id)\n{VALID}");
+    let (_project, mut session, uri) = checking_project("row width", &sql);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let mut report = violation(&job);
+    let example = "/files/0/results/0/outcome/Violated/counterexample";
+    let input = json!({"columns": ["order_id"], "rows": [{"cells": ["Null"]}]});
+    report.pointer_mut(example).unwrap()["inputs"]["public.orders"] = input;
+    assert_eq!(decode(&output(1, &report), &job).unwrap().results.len(), 2);
+    for table in ["inputs/public.orders", "output"] {
+        for cells in [json!([]), json!(["Null", "Null"])] {
+            let mut malformed = report.clone();
+            let path = format!("{example}/{table}/rows/0/cells");
+            *malformed.pointer_mut(&path).unwrap() = cells;
+            assert!(matches!(decode(&output(1, &malformed), &job), Err(CheckError::Incompatible)));
+        }
+    }
+}
+
+#[test]
 fn checker_resolution() {
     let (project, _, uri) = checking_project("resolution", VALID);
     let executable = |name: &str| project.0.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
@@ -981,14 +1043,18 @@ fn only_latest_saved_job_waits_per_uri() {
     assert!(session.next_check(now).unwrap().is_none());
     edit(&mut session, &b, 5, VALID, now);
     assert!(session.documents[&b].report.is_none());
-    let error = session.request_check(&b, now).unwrap_err();
-    assert_eq!(error.to_string(), "Save the query before checking");
+    session.request_check(&b, Trigger::Command(1.into()), now).unwrap();
+    session.tick(now).unwrap();
+    let error = session.responses.pop().unwrap().error.unwrap();
+    assert_eq!(error.message, "Save the query before checking");
+    assert!(session.next_check(now).unwrap().is_none());
     save(&mut session, &b, now);
     session.tick(now).unwrap();
     assert!(session.next_check(now).unwrap().is_none());
     fs::write(&query, VALID).unwrap();
-    session.request_check(&b, now).unwrap();
+    session.request_check(&b, Trigger::Command(2.into()), now).unwrap();
     session.tick(now).unwrap();
+    assert!(session.responses.pop().unwrap().error.is_none());
     assert!(session.next_check(now).unwrap().is_some());
 }
 
@@ -997,7 +1063,7 @@ fn assert_unavailable(diagnostics: &[Diagnostic], expected: &str) {
     let warning = &diagnostics[0];
     assert!(warning.message.starts_with("Check unavailable"));
     assert!(warning.message.contains(expected));
-    if expected == "sqlws check" {
+    if expected.ends_with(" check") {
         assert!(warning.message.contains('2'));
         assert!(warning.message.contains("schema.toml"));
         assert!(warning.message.contains("query.sql"));
@@ -1007,15 +1073,105 @@ fn assert_unavailable(diagnostics: &[Diagnostic], expected: &str) {
 }
 
 #[test]
+fn non_file_saves_keep_only_local_help() {
+    let (client, handle) = editor_client(&json!({}), |_| panic!("non-file query ran"));
+    let uri = "untitled:///query.sql".parse().unwrap();
+    editor_open(&client, &uri, VALID);
+    notify(&client, "textDocument/didSave", json!({"textDocument": {"uri": uri}}));
+    assert_eq!(actions(&client, &uri), json!([]));
+    assert!(law_hover(&client, &uri, 0).contains("unique"));
+    shutdown(&client, handle);
+}
+
+#[test]
+fn bounded_reads_detect_growth_and_oversized_files() {
+    use crate::schema::{read_limited, read_query, read_schemas};
+    use std::io::ErrorKind;
+
+    assert_eq!(read_limited(b"abcd".as_slice(), 4).unwrap(), b"abcd");
+    assert_eq!(read_limited(b"abcde".as_slice(), 4), Err(ErrorKind::FileTooLarge));
+    let project = Project::new("limits");
+    let path = project.0.join("schema.toml");
+    fs::File::create(&path).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
+    assert_eq!(read_schemas([path.as_path()].into())[&path], Err(ErrorKind::FileTooLarge));
+    assert_eq!(read_query(&path, VALID.len()), Err(ErrorKind::FileTooLarge));
+    fs::write(&path, "\r\n\r\n").unwrap();
+    assert_eq!(read_query(&path, 2).unwrap(), "\r\n\r\n");
+}
+
+#[test]
+fn skipped_saves_warn_once_clear_proofs_and_recover() {
+    let (project, _, uri) = checking_project("skipped", VALID);
+    let query = project.0.join("query.sql");
+    let (client, handle) = editor_client(&json!({}), proven);
+    editor_open(&client, &uri, VALID);
+    let save = json!({"textDocument": {"uri": uri}});
+    for failure in ["differs", "Cannot read", "notification"] {
+        fs::write(&query, VALID).unwrap();
+        notify(&client, "textDocument/didSave", save.clone());
+        assert!(published(&client, &uri, 1).is_empty());
+        assert!(published(&client, &uri, 1).is_empty());
+        assert!(law_hover(&client, &uri, 0).contains("Proven"));
+        let mut params = save.clone();
+        match failure {
+            "differs" => fs::write(&query, format!("{VALID}\n")).unwrap(),
+            "Cannot read" => fs::remove_file(&query).unwrap(),
+            _ => params["text"] = json!(format!("{VALID}\n")),
+        }
+        notify(&client, "textDocument/didSave", params);
+        let expected = if failure == "notification" { "differs" } else { failure };
+        assert_unavailable(&published(&client, &uri, 1), expected);
+        assert!(!law_hover(&client, &uri, 0).contains("Proven"));
+    }
+    notify(&client, "textDocument/didSave", save);
+    assert!(published(&client, &uri, 1).is_empty());
+    assert!(published(&client, &uri, 1).is_empty());
+    assert!(law_hover(&client, &uri, 0).contains("Proven"));
+    shutdown(&client, handle);
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_inputs_do_not_block_diagnostics_or_requests() {
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+
+    let project = Project::new("fifo");
+    let fifo = project.0.join("pipe");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let schema = project.0.join("schema.toml");
+    symlink(&fifo, &schema).unwrap();
+    let uri = project.uri("query.sql");
+    let (server, client) = Connection::memory();
+    let handle = thread::spawn(move || serve(&server).unwrap());
+    request(&client, 1, "initialize", json!({"capabilities": {}}));
+    notify(&client, "initialized", json!({}));
+    editor_open(&client, &uri, VALID);
+    let errors = published(&client, &uri, 1);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].message.contains("Cannot read schema"));
+    assert!(law_hover(&client, &uri, 0).contains("unique"));
+    fs::remove_file(&schema).unwrap();
+    fs::write(&schema, SCHEMA).unwrap();
+    fs::rename(fifo, project.0.join("query.sql")).unwrap();
+    notify(&client, "textDocument/didSave", json!({"textDocument": {"uri": uri}}));
+    assert_unavailable(&published(&client, &uri, 1), "Cannot read");
+    assert!(law_hover(&client, &uri, 0).contains("unique"));
+    shutdown(&client, handle);
+}
+
+#[test]
 fn unavailable_checker_warns_once_and_retries() {
     let (project, _, uri) = checking_project("retry", VALID);
-    let missing = project.0.join("missing checker");
+    let missing = project.0.join("missing checker's binary");
     let mut session = workspace(json!({"capabilities": {}, "initializationOptions": {
         "sqlwsPath": missing
     }}));
     let now = Instant::now();
     open_buffer(&mut session, &uri, VALID, now);
-    for expected in ["sqlwsPath", "versions", "sqlws check"] {
+    let quoted =
+        if cfg!(windows) { "checker''s binary' check" } else { "checker'\\''s binary' check" };
+    for expected in ["sqlwsPath", "versions", quoted] {
         let (job, cancel) = start_check(&mut session, &uri);
         assert_eq!(job.sqlws_path.as_ref(), Some(&missing));
         let result = match expected {
@@ -1031,6 +1187,25 @@ fn unavailable_checker_warns_once_and_retries() {
     let update = session.finish(&job, proven(&job), now).unwrap().unwrap();
     assert!(update.diagnostics.is_empty());
     assert!(session.documents[&uri].report.is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn oversized_checker_output_stops_the_child() {
+    use std::os::unix::fs::PermissionsExt;
+    let (project, mut session, uri) = checking_project("oversize", VALID);
+    let stub = project.0.join("test checker");
+    fs::write(&stub, "#!/bin/sh\nhead -c 67108865 /dev/zero\nexec /bin/sleep 5\n").unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+    let (mut job, cancel) = start_check(&mut session, &uri);
+    job.sqlws_path = Some(stub);
+    let (sent, received) = bounded(1);
+    let handle = thread::spawn(move || sent.send(worker::run(&job, &cancel)));
+    let result = received.recv_timeout(Duration::from_secs(3));
+    session.shutdown();
+    handle.join().unwrap().unwrap();
+    let error = result.unwrap().unwrap_err();
+    assert!(error.to_string().contains("64 MiB"));
 }
 
 #[cfg(unix)]
@@ -1083,25 +1258,74 @@ exec /bin/sleep 5
 }
 
 #[test]
-fn queued_save_precedes_ready_check_reply() {
-    let (_project, mut session, uri) = checking_project("priority", VALID);
+fn a_read_before_a_new_save_or_reopen_cannot_validate_it() {
+    let (project, mut session, uri) = checking_project("read race", VALID);
+    let now = Instant::now();
+    let path = project.0.join("query.sql");
+    session.request_check(&uri, Trigger::Command(7.into()), now).unwrap();
+    let obsolete = session.plan(now, None).read();
+    fs::write(&path, format!("{VALID}\n")).unwrap();
+    save(&mut session, &uri, now);
+    let cancelled = session.responses.pop().unwrap();
+    assert_eq!(cancelled.id, 7.into());
+    assert!(cancelled.error.is_some());
+    assert!(session.apply_tick(obsolete).unwrap().is_empty());
+    assert!(session.next_check(now).unwrap().is_none());
+    assert_unavailable(&session.tick(now).unwrap()[0].diagnostics, "differs");
+    save(&mut session, &uri, now);
+    let obsolete = session.plan(now, None).read();
+    session.close(&uri);
+    fs::write(&path, VALID).unwrap();
+    open_buffer(&mut session, &uri, VALID, now);
+    save(&mut session, &uri, now);
+    assert!(session.apply_tick(obsolete).unwrap().is_empty());
+    assert!(session.tick(now).unwrap()[0].diagnostics.is_empty());
+    assert!(session.next_check(now).unwrap().is_some());
+}
+
+#[test]
+fn ready_reply_makes_progress_under_continuous_client_traffic() {
+    let (_project, mut session, uri) = checking_project("fairness", VALID);
     let (server, client) = Connection::memory();
     let (jobs, _pending) = bounded(1);
     let (completed, replies) = bounded(1);
-    let worker = crate::server::Worker { jobs, replies };
+    let mut worker = crate::server::Worker::new(jobs, replies).unwrap();
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let result = proven(&job);
+    completed.send((job, result)).unwrap();
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(3);
+    while session.documents[&uri].report.is_none() {
+        assert!(Instant::now() < deadline, "client messages starved the checker");
+        notify(&client, "unrelated", Value::Null);
+        let message =
+            crate::server::receive(&server, &mut session, &mut || now, &mut worker).unwrap();
+        assert!(matches!(message, Message::Notification(_)));
+        thread::yield_now();
+    }
+    assert!(published(&client, &uri, 1).is_empty());
+}
+
+#[test]
+fn queued_save_precedes_ready_check_reply() {
+    let (_project, mut session, uri) = checking_project("priority", VALID);
+    let (server, client) = Connection::memory();
     for success in [false, true] {
+        let (jobs, _pending) = bounded(1);
+        let (completed, replies) = bounded(1);
+        let mut worker = crate::server::Worker::new(jobs, replies).unwrap();
         let (job, cancel) = start_check(&mut session, &uri);
         let result = if success { proven(&job) } else { Err(CheckError::Launch) };
         completed.send((job, result)).unwrap();
         notify(&client, "textDocument/didSave", json!({"textDocument": {"uri": uri}}));
         let message =
-            crate::server::receive(&server, &mut session, &mut Instant::now, &worker).unwrap();
+            crate::server::receive(&server, &mut session, &mut Instant::now, &mut worker).unwrap();
         let Message::Notification(save) = message else { panic!("expected queued save") };
         assert_eq!(save.method, "textDocument/didSave");
         assert!(client.receiver.is_empty());
         assert!(session.documents[&uri].report.is_none());
         let now = Instant::now();
-        session.save(serde_json::from_value(save.params).unwrap(), now);
+        session.save(serde_json::from_value(save.params).unwrap(), now).unwrap();
         cancel.try_recv().unwrap();
         let (job, result) = worker.replies.try_recv().unwrap();
         assert!(session.finish(&job, result, now).unwrap().is_none());
@@ -1239,7 +1463,7 @@ fn assert_plain_completions(items: &Value) {
 #[test]
 fn assistance_while_typing() {
     let (client, handle) = editor_client(&json!({}), |_| panic!("typing started a check"));
-    let uri = URI.parse().unwrap();
+    let uri = test_uri();
     editor_open(&client, &uri, VALID);
     let tokens = || {
         let params = json!({"textDocument": {"uri": uri}});
@@ -1282,11 +1506,27 @@ fn assistance_while_typing() {
 }
 
 #[test]
+fn ordered_tokens_across_long_unicode_headers() {
+    let text = "-- 🦀\r\n-- @law unique(\"🦀\")\r\n".repeat(1_000);
+    let mut session = Session::default();
+    let uri = test_uri();
+    open_buffer(&mut session, &uri, &text, Instant::now());
+    let tokens = crate::tokens::tokens(&session.documents[&uri]);
+    assert_eq!(tokens.data.len(), 3_000);
+    assert_eq!(tokens.data[0].delta_line, 1);
+    for line in tokens.data.chunks_exact(3).skip(1) {
+        assert_eq!((line[0].delta_line, line[0].delta_start), (2, 3));
+        assert_eq!((line[1].delta_line, line[1].delta_start), (0, 5));
+        assert_eq!((line[2].delta_start, line[2].length), (7, 4));
+    }
+}
+
+#[test]
 fn snippets_and_utf16_tokens() {
     let caps =
         json!({"textDocument": {"completion": {"completionItem": {"snippetSupport": true}}}});
     let (client, handle) = editor_client(&caps, |_| panic!("typing started a check"));
-    let uri = URI.parse().unwrap();
+    let uri = test_uri();
     let text =
         "-- 🦀\r\n-- @law preX\r\n-- @law unique(\"🦀\", nulls_distinct = true)\r\n-- @bound 12";
     editor_open(&client, &uri, text);
@@ -1521,7 +1761,7 @@ fn proof_refresh_on_recheck_and_close() {
 #[test]
 fn check_command_requires_one_open_saved_query() {
     let (client, handle) = editor_client(&json!({}), |_| panic!("invalid check ran"));
-    let uri: Uri = URI.parse().unwrap();
+    let uri: Uri = test_uri();
     editor_open(&client, &uri, "SELECT 1");
     assert_eq!(actions(&client, &uri), json!([]));
     let execute = |command, args| {

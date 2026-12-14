@@ -1,7 +1,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, select_biased, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, never, select_biased, unbounded};
 use ls_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument, Exit,
     Notification as _, PublishDiagnostics,
@@ -16,14 +16,14 @@ use ls_types::{
     OneOf, PositionEncodingKind, PublishDiagnosticsParams, SemanticTokensParams,
     ServerCapabilities, TextDocumentSyncKind, TextDocumentSyncOptions, Uri,
 };
-use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use serde_json::Value;
 use sqlws_frontend::{DirectiveHelp, directive_help};
 use thiserror::Error;
 
 use crate::check::{CheckError, CheckJob};
 use crate::report::FileReport;
-use crate::session::{RevisionExhausted, Session};
+use crate::session::{Inputs, ReadPlan, RevisionExhausted, Session, Trigger};
 use crate::{help, results, tokens, worker};
 
 const CHECK: &str = "sqlws.check";
@@ -60,9 +60,76 @@ pub(crate) fn serve_with_clock(
     serve_with_worker(connection, clock, worker::run)
 }
 
+type Job = (CheckJob, Receiver<()>);
+type Reply = (CheckJob, Result<FileReport, CheckError>);
+
+enum Purpose {
+    Validate,
+    Dispatch(Job),
+    Complete(Reply),
+}
+
 pub(crate) struct Worker {
-    pub(crate) jobs: Sender<(CheckJob, Receiver<()>)>,
-    pub(crate) replies: Receiver<(CheckJob, Result<FileReport, CheckError>)>,
+    jobs: Sender<Job>,
+    pub(crate) replies: Receiver<Reply>,
+    requests: Sender<ReadPlan>,
+    ready: Receiver<Inputs>,
+    reading: Option<Purpose>,
+    backlog: Option<usize>,
+}
+
+impl Worker {
+    pub(crate) fn new(jobs: Sender<Job>, replies: Receiver<Reply>) -> Result<Self, ServerError> {
+        let (requests, plans) = bounded::<ReadPlan>(1);
+        let (loaded, ready) = bounded(1);
+        thread::Builder::new()
+            .spawn(move || plans.iter().try_for_each(|plan| loaded.send(plan.read())))
+            .map_err(|_| ServerError::Worker)?;
+        Ok(Self { jobs, replies, requests, ready, reading: None, backlog: None })
+    }
+
+    fn start(
+        &mut self,
+        session: &Session,
+        now: Instant,
+        purpose: Purpose,
+    ) -> Result<(), ServerError> {
+        let checking = match &purpose {
+            Purpose::Validate => None,
+            Purpose::Dispatch((job, _)) | Purpose::Complete((job, _)) => Some(&job.uri),
+        };
+        self.requests.send(session.plan(now, checking)).map_err(|_| ServerError::Worker)?;
+        self.reading = Some(purpose);
+        Ok(())
+    }
+
+    fn apply(
+        &mut self,
+        connection: &Connection,
+        session: &mut Session,
+        inputs: Inputs,
+    ) -> Result<(), ServerError> {
+        match self.reading.take().ok_or(ServerError::Worker)? {
+            Purpose::Validate => {
+                let updates = session.apply_tick(inputs)?;
+                respond(connection, session)?;
+                for update in updates {
+                    publish(connection, session, update)?;
+                }
+            }
+            Purpose::Dispatch(job) => {
+                if session.dispatch(&job.0, inputs)? {
+                    self.jobs.send(job).map_err(|_| ServerError::Worker)?;
+                }
+            }
+            Purpose::Complete((job, result)) => {
+                if let Some(update) = session.complete(&job, result, inputs)? {
+                    publish(connection, session, update)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn serve_with_worker(
@@ -82,14 +149,14 @@ pub(crate) fn serve_with_worker(
     };
     thread::scope(|scope| {
         thread::Builder::new().spawn_scoped(scope, work).map_err(|_| ServerError::Worker)?;
-        event_loop(connection, clock, &Worker { jobs, replies })
+        event_loop(connection, clock, &mut Worker::new(jobs, replies)?)
     })
 }
 
 fn event_loop(
     connection: &Connection,
     mut clock: impl FnMut() -> Instant,
-    worker: &Worker,
+    worker: &mut Worker,
 ) -> Result<(), ServerError> {
     let mut phase = Phase::Starting;
     let mut session = Session::default();
@@ -102,8 +169,14 @@ fn event_loop(
             }
         };
         match message {
+            Message::Request(request)
+                if phase == Phase::Running && request.method == ExecuteCommand::METHOD =>
+            {
+                execute(&mut session, request, clock())?;
+            }
             Message::Request(request) => {
-                let response = handle_request(&mut phase, &mut session, request, &catalog, clock());
+                let response = handle_request(&mut phase, &mut session, request, &catalog);
+                respond(connection, &mut session)?;
                 send(connection, response.into())?;
             }
             Message::Notification(note) if note.method == Exit::METHOD => {
@@ -127,37 +200,54 @@ pub(crate) fn receive(
     connection: &Connection,
     session: &mut Session,
     clock: &mut impl FnMut() -> Instant,
-    worker: &Worker,
+    worker: &mut Worker,
 ) -> Result<Message, ServerError> {
     loop {
+        respond(connection, session)?;
         let now = clock();
-        let due = session.deadline().is_some_and(|deadline| deadline <= now);
-        if due {
-            for update in session.tick(now)? {
-                publish(connection, session, update)?;
+        let deadline = session.deadline();
+        if worker.reading.is_none() && worker.replies.is_empty() {
+            if let Some(job) = session.checks.next() {
+                worker.start(session, now, Purpose::Dispatch(job))?;
+            } else if deadline.is_some_and(|deadline| deadline <= now) {
+                worker.start(session, now, Purpose::Validate)?;
             }
         }
-        if let Some(job) = session.next_check(now)? {
-            worker.jobs.send(job).map_err(|_| ServerError::Worker)?;
+        let mut wait = Duration::MAX;
+        let idle = worker.reading.is_none();
+        if idle && let Some(deadline) = deadline {
+            wait = deadline.saturating_duration_since(now);
         }
-        let wait = if due {
-            Duration::ZERO
-        } else {
-            session
-                .deadline()
-                .map_or(Duration::MAX, |deadline| deadline.saturating_duration_since(now))
-        };
+        let replies = if idle { worker.replies.clone() } else { never() };
+        if !worker.ready.is_empty() || !replies.is_empty() {
+            worker.backlog.get_or_insert_with(|| connection.receiver.len().max(1));
+        }
+        let client = if worker.backlog == Some(0) { never() } else { connection.receiver.clone() };
         select_biased! {
-            recv(connection.receiver) -> message => return message.map_err(|_| ServerError::Disconnected),
-            recv(worker.replies) -> reply => {
-                let (job, result) = reply.map_err(|_| ServerError::Worker)?;
-                if let Some(update) = session.finish(&job, result, clock())? {
-                    publish(connection, session, update)?;
+            recv(client) -> message => {
+                if let Some(left) = &mut worker.backlog {
+                    *left = left.saturating_sub(1);
                 }
+                return message.map_err(|_| ServerError::Disconnected);
+            }
+            recv(worker.ready) -> inputs => {
+                worker.apply(connection, session, inputs.map_err(|_| ServerError::Worker)?)?;
+            }
+            recv(replies) -> reply => {
+                let reply = reply.map_err(|_| ServerError::Worker)?;
+                worker.start(session, clock(), Purpose::Complete(reply))?;
             }
             default(wait) => {}
         }
+        worker.backlog = None;
     }
+}
+
+fn respond(connection: &Connection, session: &mut Session) -> Result<(), ServerError> {
+    for response in session.responses.drain(..) {
+        send(connection, response.into())?;
+    }
+    Ok(())
 }
 
 fn publish(
@@ -184,7 +274,6 @@ fn handle_request(
     session: &mut Session,
     request: Request,
     catalog: &[DirectiveHelp],
-    now: Instant,
 ) -> Response {
     let id = request.id.clone();
     let method = request.method.as_str();
@@ -210,7 +299,7 @@ fn handle_request(
             (ErrorCode::InvalidParams, "Invalid shutdown parameters")
         }
         Phase::Running => {
-            if let Some(response) = editor_request(session, request, catalog, now) {
+            if let Some(response) = editor_request(session, request, catalog) {
                 return response;
             }
             (ErrorCode::InvalidParams, "Invalid parameters or document")
@@ -221,10 +310,9 @@ fn handle_request(
 }
 
 fn editor_request(
-    session: &mut Session,
+    session: &Session,
     request: Request,
     catalog: &[DirectiveHelp],
-    now: Instant,
 ) -> Option<Response> {
     let Request { id, method, params } = request;
     let documents = &session.documents;
@@ -264,29 +352,25 @@ fn editor_request(
             }
             Response::new_ok(id, actions)
         }
-        ExecuteCommand::METHOD => {
-            let params = serde_json::from_value(params).ok()?;
-            return execute(session, id, &params, now);
-        }
         _ => Response::new_err(id, ErrorCode::MethodNotFound as i32, "Method not found".to_owned()),
     })
 }
 
-fn execute(
-    session: &mut Session,
-    id: RequestId,
-    params: &ExecuteCommandParams,
-    now: Instant,
-) -> Option<Response> {
-    let [Value::String(uri)] = params.arguments.as_slice() else { return None };
-    let uri = uri.parse::<Uri>().ok()?;
-    if params.command != CHECK || !session.documents.get(&uri)?.annotated() {
-        return None;
+fn execute(session: &mut Session, request: Request, now: Instant) -> Result<(), RevisionExhausted> {
+    if let Ok(params) = serde_json::from_value::<ExecuteCommandParams>(request.params)
+        && params.command == CHECK
+        && let [Value::String(uri)] = params.arguments.as_slice()
+        && let Ok(uri) = uri.parse::<Uri>()
+        && session.documents.get(&uri).is_some_and(crate::session::Document::annotated)
+    {
+        return session.request_check(&uri, Trigger::Command(request.id), now);
     }
-    Some(match session.request_check(&uri, now) {
-        Ok(()) => Response::new_ok(id, ()),
-        Err(error) => Response::new_err(id, ErrorCode::RequestFailed as i32, error.to_string()),
-    })
+    session.responses.push(Response::new_err(
+        request.id,
+        ErrorCode::InvalidParams as i32,
+        "Invalid parameters or document".to_owned(),
+    ));
+    Ok(())
 }
 
 fn initialize_result() -> InitializeResult {
@@ -339,7 +423,7 @@ fn handle_notification(
         }
         DidSaveTextDocument::METHOD => {
             if let Ok(params) = serde_json::from_value(note.params) {
-                session.save(params, now);
+                session.save(params, now)?;
             }
         }
         DidCloseTextDocument::METHOD => {

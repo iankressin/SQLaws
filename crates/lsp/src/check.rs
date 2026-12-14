@@ -15,6 +15,8 @@ pub(crate) enum CheckError {
     Launch,
     #[error("Incompatible report. Use matching sqlws and sqlws-lsp versions")]
     Incompatible,
+    #[error("Incompatible report over 64 MiB. Check sqlwsPath or reduce the verification bound")]
+    Oversized,
     #[error("{0}")]
     Failed(ExitStatus),
     #[error("I/O error")]
@@ -23,6 +25,8 @@ pub(crate) enum CheckError {
     Cancelled,
     #[error("Save the query before checking")]
     Unsaved,
+    #[error("Cannot read the saved query. Check the file and its permissions, then save again")]
+    Unreadable,
 }
 
 impl CheckError {
@@ -35,8 +39,15 @@ impl CheckError {
             let escape = if cfg!(windows) { "''" } else { "'\\''" };
             path.to_string_lossy().replace('\'', escape)
         };
+        let checker = job.sqlws_path.as_deref().map_or_else(
+            || "sqlws".to_owned(),
+            |path| {
+                let prefix = if cfg!(windows) { "& " } else { "" };
+                format!("{prefix}'{}'", quote(path))
+            },
+        );
         format!(
-            "{message}. Run sqlws check --schema '{}' --format json '{}' manually",
+            "{message}. Run {checker} check --schema '{}' --format json '{}' manually",
             quote(&job.schema_path),
             quote(&job.query_path)
         )
@@ -92,6 +103,12 @@ impl Checks {
         let (sender, receiver) = bounded(1);
         self.active = Some(Active { id: job.id, uri: job.uri.clone(), cancel: Some(sender) });
         Some((job, receiver))
+    }
+
+    pub(crate) fn current(&self, job: &CheckJob) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            active.id == job.id && active.uri == job.uri && active.cancel.is_some()
+        })
     }
 
     pub(crate) fn finish(&mut self, job: &CheckJob) -> bool {

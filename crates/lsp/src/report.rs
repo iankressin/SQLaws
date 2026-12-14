@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Output;
 
 use serde::Deserialize;
-use sqlws_ir::{ClaimLabel, Outcome, VerificationBound};
+use sqlws_ir::{ClaimLabel, Outcome, TableInstance, VerificationBound};
 
 use crate::check::{CheckError, CheckJob};
 
@@ -54,8 +54,11 @@ pub(crate) fn decode(output: &Output, job: &CheckJob) -> Result<FileReport, Chec
                     return Err(CheckError::Incompatible);
                 }
             }
-            Outcome::Violated { .. } => {
-                if result.violation.as_ref().is_none_or(|text| text.trim().is_empty()) {
+            Outcome::Violated { counterexample, .. } => {
+                if result.violation.as_ref().is_none_or(|text| text.trim().is_empty())
+                    || !valid_rows(&counterexample.output)
+                    || !counterexample.inputs.values().all(valid_rows)
+                {
                     return Err(CheckError::Incompatible);
                 }
                 violated = true;
@@ -66,6 +69,10 @@ pub(crate) fn decode(output: &Output, job: &CheckJob) -> Result<FileReport, Chec
         return Err(CheckError::Incompatible);
     }
     Ok(file)
+}
+
+fn valid_rows(table: &TableInstance) -> bool {
+    table.rows.iter().all(|row| row.cells.len() == table.columns.len())
 }
 
 fn matches_path(reported: &str, expected: &Path) -> bool {

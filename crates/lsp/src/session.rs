@@ -1,25 +1,27 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::Receiver;
 use ls_types::{
     DiagnosticSeverity, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
     DidSaveTextDocumentParams, MarkupKind, PublishDiagnosticsParams, Uri,
 };
+use lsp_server::{ErrorCode, RequestId, Response};
 use thiserror::Error;
 
 use crate::check::{CheckError, CheckJob, Checks};
 use crate::diagnostics::{Analysis, analyze};
 use crate::report::FileReport;
 use crate::results;
-use crate::schema::{Initialization, Schemas, Workspace, file_path};
+use crate::schema::{
+    Initialization, SchemaFiles, Schemas, Workspace, file_path, read_query, read_schemas,
+};
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
 const SCHEMA_POLL: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct Revision(u64);
 
 #[derive(Debug, Error)]
@@ -44,7 +46,7 @@ pub(crate) struct Document {
     pub(crate) schema_path: Option<PathBuf>,
     pub(crate) schema_revision: Revision,
     pub(crate) report: Option<FileReport>,
-    pending_query: Option<String>,
+    pending: Option<(Revision, Trigger)>,
     query: Option<PathBuf>,
     deadline: Option<Instant>,
 }
@@ -64,13 +66,42 @@ impl Document {
         PublishDiagnosticsParams::new(uri.clone(), diagnostics, Some(self.version))
     }
 
-    fn matches(&self, job: &CheckJob, schemas: &Schemas) -> bool {
+    fn pending_job(
+        &mut self,
+        uri: &Uri,
+        inputs: &mut Inputs,
+        schemas: &Schemas,
+        responses: &mut Vec<Response>,
+    ) -> Option<CheckJob> {
+        let (id, trigger) = self.pending.take()?;
+        let query = saved_query(self, &trigger, inputs.queries.remove(uri));
+        trigger.respond(responses, query.as_ref().err());
+        let query = query.ok()?;
+        if !self.analysis.diagnostics.is_empty() {
+            return None;
+        }
+        let schema_path = self.schema_path.as_ref()?;
+        Some(CheckJob {
+            id,
+            uri: uri.clone(),
+            revision: self.revision,
+            schema_revision: self.schema_revision,
+            query_path: self.query.clone()?,
+            schema_path: schema_path.clone(),
+            sqlws_path: inputs.sqlws_path.clone(),
+            query,
+            schema: schemas.contents(schema_path)?.to_vec(),
+            input: self.analysis.check_input.clone()?,
+        })
+    }
+
+    fn matches(&self, job: &CheckJob, schemas: &Schemas, query: Option<&str>) -> bool {
         self.revision == job.revision
             && self.schema_revision == job.schema_revision
             && self.schema_path.as_ref() == Some(&job.schema_path)
             && self.query.as_ref() == Some(&job.query_path)
             && schemas.contents(&job.schema_path) == Some(job.schema.as_slice())
-            && fs::read_to_string(&job.query_path).is_ok_and(|query| query == job.query)
+            && query == Some(job.query.as_str())
     }
 }
 
@@ -79,13 +110,84 @@ fn same_text(a: &str, b: &str) -> bool {
     a == b || normalize(a) == normalize(b)
 }
 
+#[derive(Debug)]
+pub(crate) enum Trigger {
+    Save,
+    Mismatch,
+    Command(RequestId),
+}
+
+impl Trigger {
+    fn respond(self, responses: &mut Vec<Response>, error: Option<&CheckError>) {
+        if let Self::Command(id) = self {
+            responses.push(match error {
+                None => Response::new_ok(id, ()),
+                Some(error) => {
+                    Response::new_err(id, ErrorCode::RequestFailed as i32, error.to_string())
+                }
+            });
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ReadPlan {
+    workspace: Workspace,
+    pending: Vec<(Uri, PathBuf)>,
+    peers: BTreeMap<PathBuf, Vec<(Uri, PathBuf)>>,
+    queries: BTreeMap<Uri, (PathBuf, usize)>,
+    cutoff: Revision,
+    poll: bool,
+    now: Instant,
+}
+
+#[derive(Debug)]
+pub(crate) struct Inputs {
+    selected: BTreeMap<Uri, PathBuf>,
+    sqlws_path: Option<PathBuf>,
+    schemas: SchemaFiles,
+    queries: BTreeMap<Uri, Result<String, ErrorKind>>,
+    cutoff: Revision,
+    poll: bool,
+    now: Instant,
+}
+
+impl ReadPlan {
+    pub(crate) fn read(mut self) -> Inputs {
+        let mut selected = BTreeMap::new();
+        while let Some((uri, query)) = self.pending.pop() {
+            let path = self.workspace.schema_for(&query);
+            if let Some(shared) = self.peers.remove(&path) {
+                self.pending.extend(shared);
+            }
+            selected.insert(uri, path);
+        }
+        let schemas = read_schemas(selected.values().map(PathBuf::as_path).collect());
+        let queries = self
+            .queries
+            .into_iter()
+            .map(|(uri, (path, len))| (uri, read_query(&path, len)))
+            .collect();
+        Inputs {
+            selected,
+            schemas,
+            queries,
+            sqlws_path: self.workspace.sqlws_path().map(Path::to_owned),
+            cutoff: self.cutoff,
+            poll: self.poll,
+            now: self.now,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Session {
     pub(crate) documents: BTreeMap<Uri, Document>,
     pub(crate) snippets: bool,
     markdown: bool,
     hinted: Option<BTreeSet<Uri>>,
-    checks: Checks,
+    pub(crate) checks: Checks,
+    pub(crate) responses: Vec<Response>,
     last_revision: Revision,
     workspace: Workspace,
     schemas: Schemas,
@@ -201,54 +303,67 @@ impl Session {
             schema_revision,
             schema_path,
             report: None,
-            pending_query: None,
+            pending: None,
         };
         let update = had_results.then(|| document.diagnostics(&uri));
         self.documents.insert(uri, document);
         Ok(update)
     }
 
-    pub(crate) fn save(&mut self, params: DidSaveTextDocumentParams, now: Instant) {
+    pub(crate) fn save(
+        &mut self,
+        params: DidSaveTextDocumentParams,
+        now: Instant,
+    ) -> Result<(), RevisionExhausted> {
         let uri = params.text_document.uri;
-        let Some(doc) = self.documents.get_mut(&uri) else { return };
-        if params.text.is_some_and(|text| !same_text(&text, &doc.text)) {
-            self.checks.cancel(&uri);
-            doc.report = None;
-            doc.pending_query = None;
+        let Some(doc) = self.documents.get_mut(&uri) else { return Ok(()) };
+        let trigger = if params.text.is_some_and(|text| !same_text(&text, &doc.text)) {
             doc.saved_revision = None;
-            if doc.query.is_some() {
-                doc.deadline = Some(now);
-            }
-            return;
-        }
-        doc.saved_revision = Some(doc.revision);
-        let _ = self.request_check(&uri, now);
+            Trigger::Mismatch
+        } else {
+            doc.saved_revision = Some(doc.revision);
+            Trigger::Save
+        };
+        self.request_check(&uri, trigger, now)
     }
 
-    pub(crate) fn request_check(&mut self, uri: &Uri, now: Instant) -> Result<(), CheckError> {
-        let doc = self.documents.get_mut(uri).ok_or(CheckError::Unsaved)?;
+    pub(crate) fn request_check(
+        &mut self,
+        uri: &Uri,
+        trigger: Trigger,
+        now: Instant,
+    ) -> Result<(), RevisionExhausted> {
+        let Some(doc) = self.documents.get_mut(uri) else { return Ok(()) };
         self.checks.cancel(uri);
         doc.report = None;
-        doc.pending_query = None;
         if doc.query.is_some() || doc.deadline.is_some() {
             doc.deadline = Some(now);
         }
-        let path = doc.query.as_ref().ok_or(CheckError::Unsaved)?;
-        let query = fs::read_to_string(path).map_err(|_| CheckError::Unsaved)?;
-        if !same_text(&query, &doc.text) {
-            return Err(CheckError::Unsaved);
+        if doc.annotated() {
+            self.last_revision.advance()?;
+            if let Some((_, old)) = doc.pending.replace((self.last_revision, trigger)) {
+                old.respond(&mut self.responses, Some(&CheckError::Cancelled));
+            }
         }
-        doc.pending_query = Some(query);
         Ok(())
     }
 
     pub(crate) fn close(&mut self, uri: &Uri) -> Option<Document> {
         self.checks.cancel(uri);
-        self.documents.remove(uri)
+        let mut doc = self.documents.remove(uri)?;
+        if let Some((_, old)) = doc.pending.take() {
+            old.respond(&mut self.responses, Some(&CheckError::Cancelled));
+        }
+        Some(doc)
     }
 
     pub(crate) fn shutdown(&mut self) {
         self.checks.shutdown();
+        for doc in self.documents.values_mut() {
+            if let Some((_, trigger)) = doc.pending.take() {
+                trigger.respond(&mut self.responses, Some(&CheckError::Cancelled));
+            }
+        }
         self.documents.clear();
         self.next_poll = None;
     }
@@ -257,15 +372,46 @@ impl Session {
         self.documents.values().filter_map(|doc| doc.deadline).chain(self.next_poll).min()
     }
 
-    pub(crate) fn tick(
+    pub(crate) fn plan(&self, now: Instant, checking: Option<&Uri>) -> ReadPlan {
+        let poll = checking.is_none() && self.next_poll.is_some_and(|deadline| deadline <= now);
+        let mut plan = ReadPlan {
+            workspace: self.workspace.clone(),
+            pending: Vec::new(),
+            peers: BTreeMap::new(),
+            queries: BTreeMap::new(),
+            cutoff: self.last_revision,
+            poll,
+            now,
+        };
+        for (uri, doc) in &self.documents {
+            let Some(query) = &doc.query else { continue };
+            let checking_doc = checking == Some(uri);
+            if poll || doc.due(now) || checking_doc {
+                plan.pending.push((uri.clone(), query.clone()));
+            } else if let Some(path) = &doc.schema_path {
+                plan.peers.entry(path.clone()).or_default().push((uri.clone(), query.clone()));
+            }
+            if checking_doc
+                || (checking.is_none()
+                    && matches!(doc.pending, Some((_, Trigger::Save | Trigger::Command(_)))))
+            {
+                plan.queries.insert(uri.clone(), (query.clone(), doc.text.len()));
+            }
+        }
+        plan
+    }
+
+    pub(crate) fn apply_tick(
         &mut self,
-        now: Instant,
+        mut inputs: Inputs,
     ) -> Result<Vec<PublishDiagnosticsParams>, RevisionExhausted> {
-        let poll = self.next_poll.is_some_and(|deadline| deadline <= now);
-        self.refresh_schemas(now, poll, None)?;
+        self.refresh_schemas(&mut inputs)?;
         let mut updates = Vec::new();
         for (uri, doc) in &mut self.documents {
-            if !doc.due(now) {
+            if !doc.due(inputs.now)
+                || doc.revision > inputs.cutoff
+                || doc.pending.as_ref().is_some_and(|(id, _)| *id > inputs.cutoff)
+            {
                 continue;
             }
             doc.deadline = None;
@@ -273,62 +419,47 @@ impl Session {
             {
                 doc.analysis = analyze(&doc.text, schema);
             }
-            if let (Some(query), Some(input), Some(query_path), Some(schema_path)) =
-                (doc.pending_query.take(), &doc.analysis.check_input, &doc.query, &doc.schema_path)
-                && let Some(schema) = self.schemas.contents(schema_path)
-                && doc.analysis.diagnostics.is_empty()
+            if let Some(job) = doc.pending_job(uri, &mut inputs, &self.schemas, &mut self.responses)
             {
-                self.last_revision.advance()?;
-                self.checks.enqueue(CheckJob {
-                    id: self.last_revision,
-                    uri: uri.clone(),
-                    revision: doc.revision,
-                    schema_revision: doc.schema_revision,
-                    query_path: query_path.clone(),
-                    schema_path: schema_path.clone(),
-                    sqlws_path: self.workspace.sqlws_path().map(Path::to_owned),
-                    query,
-                    schema: schema.to_vec(),
-                    input: input.clone(),
-                });
+                self.checks.enqueue(job);
             }
             updates.push(doc.diagnostics(uri));
         }
         Ok(updates)
     }
 
-    pub(crate) fn next_check(
+    pub(crate) fn dispatch(
         &mut self,
-        now: Instant,
-    ) -> Result<Option<(CheckJob, Receiver<()>)>, RevisionExhausted> {
-        while let Some((job, cancel)) = self.checks.next() {
-            if self.matching_document(&job, now)?.is_some() {
-                return Ok(Some((job, cancel)));
-            }
-            self.checks.finish(&job);
+        job: &CheckJob,
+        inputs: Inputs,
+    ) -> Result<bool, RevisionExhausted> {
+        if self.matching_document(job, inputs)?.is_some() && self.checks.current(job) {
+            return Ok(true);
         }
-        Ok(None)
+        self.checks.finish(job);
+        Ok(false)
     }
 
     fn matching_document(
         &mut self,
         job: &CheckJob,
-        now: Instant,
+        mut inputs: Inputs,
     ) -> Result<Option<&mut Document>, RevisionExhausted> {
-        self.refresh_schemas(now, false, Some(&job.uri))?;
-        Ok(self.documents.get_mut(&job.uri).filter(|doc| doc.matches(job, &self.schemas)))
+        self.refresh_schemas(&mut inputs)?;
+        let query = inputs.queries.get(&job.uri).and_then(|value| value.as_deref().ok());
+        Ok(self.documents.get_mut(&job.uri).filter(|doc| doc.matches(job, &self.schemas, query)))
     }
 
-    pub(crate) fn finish(
+    pub(crate) fn complete(
         &mut self,
         job: &CheckJob,
         result: Result<FileReport, CheckError>,
-        now: Instant,
+        inputs: Inputs,
     ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
         if !self.checks.finish(job) || matches!(result, Err(CheckError::Cancelled)) {
             return Ok(None);
         }
-        let Some(doc) = self.matching_document(job, now)? else { return Ok(None) };
+        let Some(doc) = self.matching_document(job, inputs)? else { return Ok(None) };
         match result {
             Ok(report) => doc.report = Some(report),
             Err(error) => {
@@ -344,55 +475,54 @@ impl Session {
         Ok(Some(doc.diagnostics(&job.uri)))
     }
 
-    fn selected_schemas(
-        &self,
-        now: Instant,
-        poll: bool,
-        checking: Option<&Uri>,
-    ) -> BTreeMap<Uri, PathBuf> {
-        let mut pending = Vec::new();
-        let mut peers = BTreeMap::<_, Vec<_>>::new();
-        for (uri, doc) in &self.documents {
-            let Some(query) = &doc.query else { continue };
-            if poll || doc.due(now) || checking == Some(uri) {
-                pending.push((uri, query));
-            } else if let Some(path) = &doc.schema_path {
-                peers.entry(path).or_default().push((uri, query));
-            }
+    fn refresh_schemas(&mut self, inputs: &mut Inputs) -> Result<(), RevisionExhausted> {
+        if inputs.poll {
+            self.next_poll =
+                self.documents.values().any(Document::annotated).then(|| inputs.now + SCHEMA_POLL);
         }
-        let mut selected = BTreeMap::new();
-        while let Some((uri, query)) = pending.pop() {
-            let path = self.workspace.schema_for(query);
-            if let Some(shared) = peers.remove(&path) {
-                pending.extend(shared);
-            }
-            selected.insert(uri.clone(), path);
-        }
-        selected
-    }
-
-    fn refresh_schemas(
-        &mut self,
-        now: Instant,
-        poll: bool,
-        checking: Option<&Uri>,
-    ) -> Result<(), RevisionExhausted> {
-        let selected = self.selected_schemas(now, poll, checking);
-        if poll {
-            self.next_poll = (!selected.is_empty()).then(|| now + SCHEMA_POLL);
-        }
-        let paths = selected.values().map(PathBuf::as_path).collect();
-        let changed = self.schemas.refresh(paths, poll);
-        for (uri, path) in selected {
+        let changed = self.schemas.refresh(std::mem::take(&mut inputs.schemas), inputs.poll);
+        for (uri, path) in std::mem::take(&mut inputs.selected) {
             let Some(doc) = self.documents.get_mut(&uri) else { continue };
+            if doc.revision > inputs.cutoff {
+                continue;
+            }
             if doc.schema_path.as_ref() != Some(&path) || changed.contains(&path) {
                 self.checks.cancel(&uri);
                 doc.report = None;
                 doc.schema_path = Some(path);
                 doc.schema_revision.advance()?;
-                doc.deadline.get_or_insert(now);
+                doc.deadline.get_or_insert(inputs.now);
             }
         }
         Ok(())
     }
+}
+
+fn saved_query(
+    doc: &mut Document,
+    trigger: &Trigger,
+    contents: Option<Result<String, ErrorKind>>,
+) -> Result<String, CheckError> {
+    let error = match contents {
+        _ if matches!(trigger, Trigger::Mismatch) => CheckError::Unsaved,
+        Some(Ok(query)) if same_text(&query, &doc.text) => return Ok(query),
+        Some(Ok(_) | Err(ErrorKind::FileTooLarge)) => CheckError::Unsaved,
+        Some(Err(_)) | None => CheckError::Unreadable,
+    };
+    doc.saved_revision = None;
+    if !matches!(trigger, Trigger::Command(_)) && doc.analysis.diagnostics.is_empty() {
+        let message = if matches!(error, CheckError::Unsaved) {
+            "The saved query differs from the buffer. Check the final newline, then save again"
+                .to_owned()
+        } else {
+            error.to_string()
+        };
+        doc.analysis.issue(
+            &doc.text,
+            doc.analysis.first_marker(),
+            DiagnosticSeverity::WARNING,
+            format!("Check unavailable: {message}"),
+        );
+    }
+    Err(error)
 }
