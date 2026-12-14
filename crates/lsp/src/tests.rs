@@ -75,16 +75,12 @@ fn change(version: i32, text: &str) -> Value {
 }
 
 fn diagnostics(client: &Connection, version: i32) -> Vec<Diagnostic> {
-    let Message::Notification(note) = receive(client) else { panic!("expected diagnostics") };
-    assert_eq!(note.method, "textDocument/publishDiagnostics");
-    let params: PublishDiagnosticsParams = serde_json::from_value(note.params).unwrap();
-    assert_eq!(params.uri.as_str(), URI);
-    assert_eq!(params.version, Some(version));
-    for diagnostic in &params.diagnostics {
+    let issues = published(client, &URI.parse().unwrap(), version);
+    for diagnostic in &issues {
         assert_eq!(diagnostic.source.as_deref(), Some("sqlws"));
         assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
     }
-    params.diagnostics
+    issues
 }
 
 fn live_client(schema: &Path) -> (Connection, thread::JoinHandle<()>) {
@@ -155,6 +151,7 @@ fn session_lifecycle() {
     assert_eq!(capabilities["textDocumentSync"]["openClose"], true);
     assert_eq!(capabilities["textDocumentSync"]["save"], true);
     assert_eq!(capabilities["positionEncoding"], "utf-16");
+    assert_editor_capabilities(capabilities);
     notify(&client, "initialized", json!({}));
 
     notify(&client, "textDocument/didOpen", open());
@@ -1171,4 +1168,375 @@ fn queued_checks_revalidate_inputs_before_dispatch() {
     handle.join().unwrap();
     assert_eq!(next, project.uri("last.sql"));
     assert!(ready.is_empty());
+}
+
+fn assert_editor_capabilities(capabilities: &Value) {
+    assert_eq!(capabilities["completionProvider"]["triggerCharacters"], json!(["@", " "]));
+    assert_eq!(capabilities["hoverProvider"], true);
+    assert_eq!(capabilities["inlayHintProvider"], true);
+    assert_eq!(capabilities["codeActionProvider"], true);
+    assert_eq!(capabilities["executeCommandProvider"]["commands"], json!(["sqlws.check"]));
+    let tokens = &capabilities["semanticTokensProvider"];
+    assert_eq!(tokens["full"], true);
+    assert_eq!(
+        tokens["legend"]["tokenTypes"],
+        json!(["keyword", "function", "variable", "parameter", "operator", "number"])
+    );
+}
+
+fn editor_client(
+    capabilities: &Value,
+    run: impl Fn(&CheckJob) -> Result<FileReport, CheckError> + Send + 'static,
+) -> (Connection, thread::JoinHandle<()>) {
+    let (server, client) = Connection::memory();
+    let now = Instant::now();
+    let handle = thread::spawn(move || {
+        crate::server::serve_with_worker(&server, || now, move |job, _| run(job)).unwrap();
+    });
+    let init = request(&client, 1, "initialize", json!({"capabilities": capabilities}));
+    assert!(init.error.is_none());
+    notify(&client, "initialized", json!({}));
+    (client, handle)
+}
+
+fn editor_open(client: &Connection, uri: &Uri, text: &str) {
+    let item = json!({"uri": uri, "languageId": "sql", "version": 1, "text": text});
+    notify(client, "textDocument/didOpen", json!({"textDocument": item}));
+}
+
+fn editor_result(client: &Connection, method: &str, params: Value) -> Value {
+    let response = request(client, 3, method, params);
+    assert!(response.error.is_none(), "{method}: {:?}", response.error);
+    response.result.unwrap()
+}
+
+fn at(client: &Connection, uri: &Uri, method: &str, line: u32, column: u32) -> Value {
+    let params = json!({"textDocument": {"uri": uri}, "position": Position::new(line, column)});
+    editor_result(client, method, params)
+}
+
+fn actions(client: &Connection, uri: &Uri) -> Value {
+    let params = json!({
+        "textDocument": {"uri": uri}, "range": Range::default(), "context": {"diagnostics": []}
+    });
+    editor_result(client, "textDocument/codeAction", params)
+}
+
+fn assert_plain_completions(items: &Value) {
+    let items = items.as_array().unwrap();
+    let mut names = items.iter().map(|item| item["label"].as_str().unwrap()).collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["preserves_count", "preserves_sum"]);
+    for item in items {
+        let range = Range::new(Position::new(0, 8), Position::new(0, 11));
+        assert_eq!(item["textEdit"]["range"], json!(range));
+        assert!(!item["textEdit"]["newText"].as_str().unwrap().contains('$'));
+        assert_ne!(item["insertTextFormat"], 2);
+        assert!(item["detail"].as_str().unwrap().contains('('));
+    }
+}
+
+#[test]
+fn assistance_while_typing() {
+    let (client, handle) = editor_client(&json!({}), |_| panic!("typing started a check"));
+    let uri = URI.parse().unwrap();
+    editor_open(&client, &uri, VALID);
+    let tokens = || {
+        let params = json!({"textDocument": {"uri": uri}});
+        let data = editor_result(&client, "textDocument/semanticTokens/full", params);
+        serde_json::from_value::<ls_types::SemanticTokens>(data).unwrap().data
+    };
+    let data = tokens();
+    let first = &data[0];
+    let second = &data[1];
+    assert_eq!((first.delta_line, first.delta_start, first.length), (0, 3, 4));
+    assert_eq!(
+        (second.delta_line, first.delta_start + second.delta_start, second.length),
+        (0, 8, 6)
+    );
+    let edit = |version, text| notify(&client, "textDocument/didChange", change(version, text));
+    let complete = |column| at(&client, &uri, "textDocument/completion", 0, column);
+    edit(2, "SELECT '-- @law unique(id)'\n-- @law unique(id)");
+    assert!(tokens().is_empty());
+    assert_eq!(complete(15), json!([]));
+    assert_eq!(at(&client, &uri, "textDocument/hover", 1, 9), Value::Null);
+    edit(3, "-- @");
+    assert_eq!(actions(&client, &uri), json!([]));
+    let heads = complete(4);
+    assert_eq!(heads[0]["label"], "@law");
+    assert_eq!(heads[1]["label"], "@bound");
+    edit(4, "-- @law pre");
+    assert_plain_completions(&complete(11));
+    edit(5, "-- @law pre(order_id)");
+    let existing = complete(11);
+    for item in existing.as_array().unwrap() {
+        assert_eq!(item["textEdit"]["newText"], item["label"]);
+    }
+    assert_eq!(existing.as_array().unwrap().len(), 2);
+    assert_eq!(complete(13), json!([]));
+    edit(6, "-- @bound 3");
+    assert_eq!(complete(10), json!([]));
+    let bound = at(&client, &uri, "textDocument/hover", 0, 4);
+    assert!(bound["contents"]["value"].as_str().unwrap().contains("positive"));
+    shutdown(&client, handle);
+}
+
+#[test]
+fn snippets_and_utf16_tokens() {
+    let caps =
+        json!({"textDocument": {"completion": {"completionItem": {"snippetSupport": true}}}});
+    let (client, handle) = editor_client(&caps, |_| panic!("typing started a check"));
+    let uri = URI.parse().unwrap();
+    let text =
+        "-- 🦀\r\n-- @law preX\r\n-- @law unique(\"🦀\", nulls_distinct = true)\r\n-- @bound 12";
+    editor_open(&client, &uri, text);
+    let items = at(&client, &uri, "textDocument/completion", 1, 11);
+    let sum = items.as_array().unwrap().iter().find(|i| i["label"] == "preserves_sum").unwrap();
+    assert_eq!(sum["insertTextFormat"], 2);
+    assert_eq!(
+        sum["textEdit"]["newText"],
+        "preserves_sum(${1:orders}.${2:amount} -> ${3:total_amount})"
+    );
+    assert_eq!(
+        sum["textEdit"]["range"],
+        json!(Range::new(Position::new(1, 8), Position::new(1, 12)))
+    );
+    let params = json!({"textDocument": {"uri": uri}});
+    let tokens = editor_result(&client, "textDocument/semanticTokens/full", params);
+    let data: Vec<u32> = serde_json::from_value(tokens["data"].clone()).unwrap();
+    let encoded = data.chunks(5).collect::<Vec<_>>();
+    assert_eq!(
+        encoded,
+        [
+            [1, 3, 4, 0, 0],
+            [0, 5, 4, 1, 0],
+            [1, 3, 4, 0, 0],
+            [0, 5, 6, 1, 0],
+            [0, 7, 4, 2, 0],
+            [0, 6, 14, 3, 0],
+            [0, 15, 1, 4, 0],
+            [0, 2, 4, 0, 0],
+            [1, 3, 6, 0, 0],
+            [0, 7, 2, 5, 0],
+        ]
+    );
+    notify(&client, "textDocument/didChange", change(2, "-- @law pre (orders)"));
+    let items = at(&client, &uri, "textDocument/completion", 0, 11);
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert_eq!(items[0]["textEdit"]["newText"], items[0]["label"]);
+    shutdown(&client, handle);
+}
+
+const WORKED: &str = "-- @law unique(order_id)
+-- @law not_null(order_id)
+-- @law preserves_sum(orders.amount -> total_amount)
+SELECT o.order_id, o.amount AS total_amount
+FROM orders o
+LEFT JOIN payments p ON o.order_id = p.order_id";
+
+const WORKED_SCHEMA: &str = r#"[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "amount", type = "int", nullable = false },
+]
+
+[[tables]]
+name = "payments"
+columns = [
+  { name = "payment_id", type = "int", nullable = false },
+  { name = "order_id", type = "int", nullable = false },
+]
+
+[[axioms]]
+kind = "unique"
+table = "orders"
+columns = ["order_id"]
+"#;
+
+fn worked_report(job: &CheckJob) -> Result<FileReport, CheckError> {
+    let mut report = violation(job);
+    let results = &mut report["files"][0]["results"];
+    results[0]["outcome"]["Violated"]["counterexample"]["inputs"]["public.orders"] = json!({
+        "columns": ["order_id", "amount"], "rows": [{"cells": [{"Int": 0}, {"Int": 1}]}]
+    });
+    results[2]["outcome"] = results[0]["outcome"].clone();
+    results[2]["violation"] = json!("SUM(total_amount) = -3, SUM(public.orders.amount) = -2");
+    decode(&output(1, &report), job)
+}
+
+fn published(client: &Connection, uri: &Uri, version: i32) -> Vec<Diagnostic> {
+    let Message::Notification(note) = receive(client) else { panic!("expected diagnostics") };
+    assert_eq!(note.method, "textDocument/publishDiagnostics");
+    let params: PublishDiagnosticsParams = serde_json::from_value(note.params).unwrap();
+    assert_eq!(params.uri.as_str(), uri.as_str());
+    assert_eq!(params.version, Some(version));
+    params.diagnostics
+}
+
+fn refresh(client: &Connection) {
+    let Message::Request(request) = receive(client) else { panic!("expected inlay refresh") };
+    assert_eq!(request.method, "workspace/inlayHint/refresh");
+    client.sender.send(Response::new_ok(request.id, ()).into()).unwrap();
+}
+
+fn hints(client: &Connection, uri: &Uri, end: Position) -> Value {
+    let range = Range::new(Position::default(), end);
+    let params = json!({"textDocument": {"uri": uri}, "range": range});
+    editor_result(client, "textDocument/inlayHint", params)
+}
+
+fn law_hover(client: &Connection, uri: &Uri, line: u32) -> String {
+    let hover = at(client, uri, "textDocument/hover", line, 10);
+    hover["contents"]["value"].as_str().unwrap().to_owned()
+}
+
+fn assert_worked_results(client: &Connection, uri: &Uri) -> Value {
+    let errors = published(client, uri, 1);
+    assert_eq!(errors.iter().map(|d| d.range.start.line).collect::<Vec<_>>(), [0, 2]);
+    assert_eq!(errors[0].message, "order_id = 0: 2 rows");
+    assert_eq!(errors[1].message, "SUM(total_amount) = -3, SUM(public.orders.amount) = -2");
+    assert!(errors.iter().all(|d| d.severity == Some(DiagnosticSeverity::ERROR)));
+    refresh(client);
+    let end = Position::new(5, 0);
+    let proof = hints(client, uri, end);
+    assert_eq!(proof.as_array().unwrap().len(), 1);
+    assert_eq!(proof[0]["position"], json!(Position::new(1, 26)));
+    assert!(proof[0]["label"].as_str().unwrap().contains("3 rows/table"));
+    assert_eq!(hints(client, uri, Position::new(1, 25)), json!([]));
+    let hover = at(client, uri, "textDocument/hover", 0, 10);
+    assert_eq!(hover["contents"]["kind"], "markdown");
+    for part in [
+        "nulls_distinct",
+        "-- @law unique(order_id)",
+        "order_id = 0: 2 rows",
+        "public.orders",
+        "Query output",
+    ] {
+        assert!(hover["contents"]["value"].as_str().unwrap().contains(part), "{part}");
+    }
+    proof
+}
+
+#[test]
+fn per_law_ui() {
+    let (project, _, uri) = checking_project("per law", WORKED);
+    fs::write(project.0.join("schema.toml"), WORKED_SCHEMA).unwrap();
+    let caps = json!({
+        "workspace": {"inlayHint": {"refreshSupport": true}},
+        "textDocument": {"hover": {"contentFormat": ["markdown", "plaintext"]}}
+    });
+    let (release, blocked) = bounded(1);
+    let (client, handle) = editor_client(&caps, move |job| {
+        blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+        worked_report(job)
+    });
+    editor_open(&client, &uri, WORKED);
+    let action = actions(&client, &uri);
+    assert_eq!(
+        action,
+        json!([{
+            "title": "SQLWS — Check saved query", "command": "sqlws.check", "arguments": [uri]
+        }])
+    );
+    let execute = json!({"command": "sqlws.check", "arguments": [uri]});
+    assert_eq!(editor_result(&client, "workspace/executeCommand", execute), Value::Null);
+    assert!(published(&client, &uri, 1).is_empty());
+    let pending = law_hover(&client, &uri, 0);
+    assert!(pending.contains("nulls_distinct"));
+    assert!(!pending.contains("Query output"));
+    assert_eq!(hints(&client, &uri, Position::new(5, 0)), json!([]));
+    release.send(()).unwrap();
+    let proof = assert_worked_results(&client, &uri);
+    let end = Position::new(5, 0);
+    let mut update = change(1, VALID);
+    update["textDocument"]["uri"] = json!(uri);
+    notify(&client, "textDocument/didChange", update.clone());
+    assert_eq!(hints(&client, &uri, end), proof);
+    update["textDocument"]["version"] = json!(2);
+    notify(&client, "textDocument/didChange", update);
+    assert!(published(&client, &uri, 2).is_empty());
+    refresh(&client);
+    assert_eq!(hints(&client, &uri, end), json!([]));
+    assert_eq!(law_hover(&client, &uri, 0), pending);
+    shutdown(&client, handle);
+}
+
+#[test]
+fn duplicate_laws_without_refresh() {
+    let text = format!("-- @bound 1\r\n-- @law unique(order_id)\r\n-- 🦀\r\n{VALID}");
+    let (_project, _, uri) = checking_project("duplicate UI", &text);
+    let (client, handle) =
+        editor_client(&json!({}), |job| decode(&output(1, &violation(job)), job));
+    editor_open(&client, &uri, &text);
+    notify(&client, "textDocument/didSave", json!({"textDocument": {"uri": uri}}));
+    assert!(published(&client, &uri, 1).is_empty());
+    let errors = published(&client, &uri, 1);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].range.start, Position::new(1, 3));
+    let hover = at(&client, &uri, "textDocument/hover", 1, 10);
+    assert_eq!(hover["contents"]["kind"], "plaintext");
+    assert!(hover["contents"]["value"].as_str().unwrap().contains("Query output"));
+    let second = law_hover(&client, &uri, 3);
+    assert!(second.contains("1 row/table"));
+    assert!(!second.contains("Query output"));
+    let proof = hints(&client, &uri, Position::new(4, 0));
+    assert_eq!(proof[0]["position"], json!(Position::new(3, 24)));
+    assert!(proof[0]["label"].as_str().unwrap().contains("1 row/table"));
+    shutdown(&client, handle);
+}
+
+#[test]
+fn proof_refresh_on_recheck_and_close() {
+    let (_project, _, uri) = checking_project("recheck UI", VALID);
+    let caps = json!({"workspace": {"inlayHint": {"refreshSupport": true}}});
+    let (release, blocked) = bounded(1);
+    let (client, handle) = editor_client(&caps, move |job| {
+        blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+        proven(job)
+    });
+    let document = json!({"textDocument": {"uri": uri}});
+    editor_open(&client, &uri, VALID);
+    for retry in [false, true] {
+        notify(&client, "textDocument/didSave", document.clone());
+        assert!(published(&client, &uri, 1).is_empty());
+        if retry {
+            refresh(&client);
+        }
+        assert_eq!(hints(&client, &uri, Position::new(1, 0)), json!([]));
+        assert!(!law_hover(&client, &uri, 0).contains("rows/table"));
+        release.send(()).unwrap();
+        assert!(published(&client, &uri, 1).is_empty());
+        refresh(&client);
+        assert!(law_hover(&client, &uri, 0).contains("3 rows/table"));
+    }
+    notify(&client, "textDocument/didClose", document);
+    assert!(published(&client, &uri, 1).is_empty());
+    refresh(&client);
+    editor_open(&client, &uri, VALID);
+    assert_eq!(hints(&client, &uri, Position::new(1, 0)), json!([]));
+    shutdown(&client, handle);
+}
+
+#[test]
+fn check_command_requires_one_open_saved_query() {
+    let (client, handle) = editor_client(&json!({}), |_| panic!("invalid check ran"));
+    let uri: Uri = URI.parse().unwrap();
+    editor_open(&client, &uri, "SELECT 1");
+    assert_eq!(actions(&client, &uri), json!([]));
+    let execute = |command, args| {
+        let params = json!({"command": command, "arguments": args});
+        request(&client, 4, "workspace/executeCommand", params).error.unwrap()
+    };
+    for args in
+        [json!([]), json!([uri]), json!([uri, uri]), json!(["file:///closed.sql"]), json!([1])]
+    {
+        assert_eq!(execute("sqlws.check", args).code, -32602);
+    }
+    let (_project, _, other) = checking_project("unsaved", VALID);
+    editor_open(&client, &other, WORKED);
+    assert_eq!(execute("other", json!([other])).code, -32602);
+    assert_eq!(execute("sqlws.check", json!([other])).message, "Save the query before checking");
+    assert_eq!(published(&client, &other, 1).len(), 1);
+    shutdown(&client, handle);
 }

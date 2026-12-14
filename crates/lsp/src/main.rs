@@ -5,11 +5,14 @@ use lsp_server::Connection;
 
 mod check;
 mod diagnostics;
+mod help;
 pub mod position;
 mod report;
+mod results;
 mod schema;
 mod server;
 mod session;
+mod tokens;
 mod worker;
 
 #[cfg(test)]

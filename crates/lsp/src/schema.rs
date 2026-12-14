@@ -21,7 +21,7 @@ pub(crate) struct Initialization {
     #[serde(rename = "initializationOptions")]
     options: Option<Options>,
     #[serde(flatten)]
-    params: InitializeParams,
+    pub(crate) params: InitializeParams,
 }
 
 #[derive(Debug, Default)]

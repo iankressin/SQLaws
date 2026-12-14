@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Receiver;
 use ls_types::{
     DiagnosticSeverity, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
-    DidSaveTextDocumentParams, PublishDiagnosticsParams, Uri,
+    DidSaveTextDocumentParams, MarkupKind, PublishDiagnosticsParams, Uri,
 };
 use thiserror::Error;
 
 use crate::check::{CheckError, CheckJob, Checks};
 use crate::diagnostics::{Analysis, analyze};
 use crate::report::FileReport;
+use crate::results;
 use crate::schema::{Initialization, Schemas, Workspace, file_path};
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -35,6 +36,7 @@ impl Revision {
 #[derive(Debug)]
 pub(crate) struct Document {
     pub(crate) text: String,
+    pub(crate) markdown: bool,
     pub(crate) version: i32,
     pub(crate) revision: Revision,
     pub(crate) saved_revision: Option<Revision>,
@@ -48,16 +50,18 @@ pub(crate) struct Document {
 }
 
 impl Document {
+    pub(crate) fn annotated(&self) -> bool {
+        self.query.is_some()
+    }
+
     fn due(&self, now: Instant) -> bool {
         self.deadline.is_some_and(|deadline| deadline <= now)
     }
 
     fn diagnostics(&self, uri: &Uri) -> PublishDiagnosticsParams {
-        PublishDiagnosticsParams::new(
-            uri.clone(),
-            self.analysis.diagnostics.clone(),
-            Some(self.version),
-        )
+        let mut diagnostics = self.analysis.diagnostics.clone();
+        diagnostics.extend(results::violations(self));
+        PublishDiagnosticsParams::new(uri.clone(), diagnostics, Some(self.version))
     }
 
     fn matches(&self, job: &CheckJob, schemas: &Schemas) -> bool {
@@ -78,6 +82,9 @@ fn same_text(a: &str, b: &str) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct Session {
     pub(crate) documents: BTreeMap<Uri, Document>,
+    pub(crate) snippets: bool,
+    markdown: bool,
+    hinted: Option<BTreeSet<Uri>>,
     checks: Checks,
     last_revision: Revision,
     workspace: Workspace,
@@ -86,15 +93,52 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn initialize(params: Initialization) -> Self {
-        Self { workspace: Workspace::new(params), ..Self::default() }
+    pub(crate) fn initialize(init: Initialization) -> Self {
+        let capabilities = &init.params.capabilities;
+        let text = capabilities.text_document.as_ref();
+        let snippets = text
+            .and_then(|text| text.completion.as_ref())
+            .and_then(|completion| completion.completion_item.as_ref())
+            .and_then(|item| item.snippet_support)
+            == Some(true);
+        let markdown = text
+            .and_then(|text| text.hover.as_ref())
+            .and_then(|hover| hover.content_format.as_ref()?.first())
+            == Some(&MarkupKind::Markdown);
+        let refresh = capabilities
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.inlay_hint.as_ref())
+            .and_then(|hints| hints.refresh_support)
+            == Some(true);
+        Self {
+            workspace: Workspace::new(init),
+            snippets,
+            markdown,
+            hinted: refresh.then(BTreeSet::new),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn hint_refresh(&mut self, uri: &Uri) -> Result<Option<String>, RevisionExhausted> {
+        let Some(hinted) = &mut self.hinted else { return Ok(None) };
+        let changed = if self.documents.get(uri).is_some_and(results::has_hints) {
+            hinted.insert(uri.clone())
+        } else {
+            hinted.remove(uri)
+        };
+        if !changed {
+            return Ok(None);
+        }
+        self.last_revision.advance()?;
+        Ok(Some(format!("inlay-{}", self.last_revision.0)))
     }
 
     pub(crate) fn open(
         &mut self,
         params: DidOpenTextDocumentParams,
         now: Instant,
-    ) -> Result<(), RevisionExhausted> {
+    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
         let item = params.text_document;
         self.replace(item.uri, item.version, item.text, now)
     }
@@ -103,17 +147,17 @@ impl Session {
         &mut self,
         params: DidChangeTextDocumentParams,
         now: Instant,
-    ) -> Result<(), RevisionExhausted> {
+    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
         let item = params.text_document;
-        let Some(current) = self.documents.get(&item.uri) else { return Ok(()) };
+        let Some(current) = self.documents.get(&item.uri) else { return Ok(None) };
         if item.version <= current.version {
-            return Ok(());
+            return Ok(None);
         }
         let mut changes = params.content_changes;
         if changes.iter().any(|change| change.range.is_some() || change.range_length.is_some()) {
-            return Ok(());
+            return Ok(None);
         }
-        let Some(last) = changes.pop() else { return Ok(()) };
+        let Some(last) = changes.pop() else { return Ok(None) };
         self.replace(item.uri, item.version, last.text, now)
     }
 
@@ -123,11 +167,19 @@ impl Session {
         version: i32,
         text: String,
         now: Instant,
-    ) -> Result<(), RevisionExhausted> {
+    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
         self.last_revision.advance()?;
         let analysis = Analysis::scan(&text);
         let query = analysis.first_marker().and_then(|_| file_path(&uri));
         let previous = self.close(&uri);
+        let had_results = previous.as_ref().is_some_and(|old| {
+            old.report.is_some()
+                || old
+                    .analysis
+                    .diagnostics
+                    .iter()
+                    .any(|issue| issue.severity == Some(DiagnosticSeverity::WARNING))
+        });
         let clear =
             previous.as_ref().is_some_and(|old| old.query.is_some() || old.deadline.is_some());
         let deadline = (query.is_some() || clear).then(|| now + DEBOUNCE);
@@ -139,6 +191,7 @@ impl Session {
         }
         let document = Document {
             text,
+            markdown: self.markdown,
             version,
             revision: self.last_revision,
             saved_revision: None,
@@ -150,8 +203,9 @@ impl Session {
             report: None,
             pending_query: None,
         };
+        let update = had_results.then(|| document.diagnostics(&uri));
         self.documents.insert(uri, document);
-        Ok(())
+        Ok(update)
     }
 
     pub(crate) fn save(&mut self, params: DidSaveTextDocumentParams, now: Instant) {
