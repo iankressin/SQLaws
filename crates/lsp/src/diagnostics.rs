@@ -8,13 +8,13 @@ use sqlws_ir::{ClaimLabel, VerificationBound, VerificationSpec};
 use crate::position;
 use crate::schema::SchemaState;
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct LawSite {
     pub(crate) span: TextSpan,
     pub(crate) label: ClaimLabel,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CheckInput {
     pub(crate) bound: VerificationBound,
     pub(crate) sites: Vec<LawSite>,
@@ -107,7 +107,7 @@ impl Analysis {
         self.check_input = Some(CheckInput { bound: spec.max_bound, sites });
     }
 
-    fn issue(
+    pub(crate) fn issue(
         &mut self,
         text: &str,
         span: Option<TextSpan>,

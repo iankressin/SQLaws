@@ -1,6 +1,7 @@
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use crossbeam_channel::{RecvTimeoutError, TryRecvError};
+use crossbeam_channel::{Receiver, Sender, select_biased, unbounded};
 use ls_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument, Exit,
     Notification as _, PublishDiagnostics,
@@ -13,7 +14,10 @@ use ls_types::{
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use thiserror::Error;
 
+use crate::check::{CheckError, CheckJob};
+use crate::report::FileReport;
 use crate::session::{RevisionExhausted, Session};
+use crate::worker;
 
 #[derive(Debug, Error)]
 pub(crate) enum ServerError {
@@ -21,6 +25,8 @@ pub(crate) enum ServerError {
     Disconnected,
     #[error("client exited without shutdown")]
     UnexpectedExit,
+    #[error("checker worker unavailable")]
+    Worker,
     #[error(transparent)]
     Revision(#[from] RevisionExhausted),
 }
@@ -38,12 +44,51 @@ pub(crate) fn serve(connection: &Connection) -> Result<(), ServerError> {
 
 pub(crate) fn serve_with_clock(
     connection: &Connection,
+    clock: impl FnMut() -> Instant,
+) -> Result<(), ServerError> {
+    serve_with_worker(connection, clock, worker::run)
+}
+
+pub(crate) struct Worker {
+    pub(crate) jobs: Sender<(CheckJob, Receiver<()>)>,
+    pub(crate) replies: Receiver<(CheckJob, Result<FileReport, CheckError>)>,
+}
+
+pub(crate) fn serve_with_worker(
+    connection: &Connection,
+    clock: impl FnMut() -> Instant,
+    run: impl Fn(&CheckJob, &Receiver<()>) -> Result<FileReport, CheckError> + Send,
+) -> Result<(), ServerError> {
+    let (jobs, pending) = unbounded();
+    let (completed, replies) = unbounded();
+    let work = move || {
+        for (job, cancel) in pending {
+            let result = run(&job, &cancel);
+            if completed.send((job, result)).is_err() {
+                break;
+            }
+        }
+    };
+    thread::scope(|scope| {
+        thread::Builder::new().spawn_scoped(scope, work).map_err(|_| ServerError::Worker)?;
+        event_loop(connection, clock, &Worker { jobs, replies })
+    })
+}
+
+fn event_loop(
+    connection: &Connection,
     mut clock: impl FnMut() -> Instant,
+    worker: &Worker,
 ) -> Result<(), ServerError> {
     let mut phase = Phase::Starting;
     let mut session = Session::default();
     loop {
-        let message = receive(connection, &phase, &mut session, &mut clock)?;
+        let message = match phase {
+            Phase::Running => receive(connection, &mut session, &mut clock, worker)?,
+            Phase::Starting | Phase::Shutdown => {
+                connection.receiver.recv().map_err(|_| ServerError::Disconnected)?
+            }
+        };
         match message {
             Message::Request(request) => {
                 let response = handle_request(&mut phase, &mut session, request);
@@ -66,33 +111,41 @@ pub(crate) fn serve_with_clock(
     }
 }
 
-fn receive(
+pub(crate) fn receive(
     connection: &Connection,
-    phase: &Phase,
     session: &mut Session,
     clock: &mut impl FnMut() -> Instant,
+    worker: &Worker,
 ) -> Result<Message, ServerError> {
-    while *phase == Phase::Running
-        && let Some(deadline) = session.deadline()
-    {
+    loop {
         let now = clock();
-        if deadline <= now {
+        let due = session.deadline().is_some_and(|deadline| deadline <= now);
+        if due {
             for update in session.tick(now)? {
                 publish(connection, update)?;
             }
-            match connection.receiver.try_recv() {
-                Ok(message) => return Ok(message),
-                Err(TryRecvError::Empty) => continue,
-                Err(TryRecvError::Disconnected) => return Err(ServerError::Disconnected),
-            }
         }
-        match connection.receiver.recv_deadline(deadline) {
-            Ok(message) => return Ok(message),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Err(ServerError::Disconnected),
+        if let Some(job) = session.next_check(now)? {
+            worker.jobs.send(job).map_err(|_| ServerError::Worker)?;
+        }
+        let wait = if due {
+            Duration::ZERO
+        } else {
+            session
+                .deadline()
+                .map_or(Duration::MAX, |deadline| deadline.saturating_duration_since(now))
+        };
+        select_biased! {
+            recv(connection.receiver) -> message => return message.map_err(|_| ServerError::Disconnected),
+            recv(worker.replies) -> reply => {
+                let (job, result) = reply.map_err(|_| ServerError::Worker)?;
+                if let Some(update) = session.finish(&job, result, clock())? {
+                    publish(connection, update)?;
+                }
+            }
+            default(wait) => {}
         }
     }
-    connection.receiver.recv().map_err(|_| ServerError::Disconnected)
 }
 
 fn publish(connection: &Connection, update: PublishDiagnosticsParams) -> Result<(), ServerError> {
@@ -121,6 +174,7 @@ fn handle_request(phase: &mut Phase, session: &mut Session, request: Request) ->
         }
         Phase::Running if method == Shutdown::METHOD => {
             if params.is_null() {
+                session.shutdown();
                 *phase = Phase::Shutdown;
                 return Response::new_ok(id, ());
             }

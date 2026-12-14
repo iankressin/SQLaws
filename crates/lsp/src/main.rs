@@ -3,11 +3,14 @@ use std::process::ExitCode;
 
 use lsp_server::Connection;
 
+mod check;
 mod diagnostics;
 pub mod position;
+mod report;
 mod schema;
 mod server;
 mod session;
+mod worker;
 
 #[cfg(test)]
 mod tests;

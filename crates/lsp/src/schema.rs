@@ -11,6 +11,7 @@ use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
 #[serde(rename_all = "camelCase")]
 struct Options {
     schema_path: Option<PathBuf>,
+    sqlws_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,6 +50,10 @@ impl Workspace {
             .collect();
         let root = init.root_uri.as_ref().and_then(file_path);
         Self { folders, root, options: init.options.unwrap_or_default() }
+    }
+
+    pub(crate) fn sqlws_path(&self) -> Option<&Path> {
+        self.options.sqlws_path.as_deref()
     }
 
     pub(crate) fn schema_for(&self, query: &Path) -> PathBuf {
@@ -132,5 +137,9 @@ impl Schemas {
 
     pub(crate) fn get(&self, path: &Path) -> Option<&SchemaState> {
         self.0.get(path).map(|snapshot| &snapshot.state)
+    }
+
+    pub(crate) fn contents(&self, path: &Path) -> Option<&[u8]> {
+        self.0.get(path)?.contents.as_deref().ok()
     }
 }

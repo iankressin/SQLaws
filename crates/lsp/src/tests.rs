@@ -1,8 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Output};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crossbeam_channel::{Receiver, bounded};
 use ls_types::{Diagnostic, DiagnosticSeverity, Position, PublishDiagnosticsParams, Range, Uri};
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use serde_json::{Value, json};
@@ -11,11 +13,14 @@ use sqlws_frontend::{
     prepare_query,
 };
 
+use crate::check::{CheckError, CheckJob};
 use crate::diagnostics::{Analysis, analyze};
 use crate::position::{offset, range};
+use crate::report::{FileReport, decode};
 use crate::schema::{SchemaState, resolve};
 use crate::server::serve;
 use crate::session::Session;
+use crate::worker;
 
 const URI: &str = "file:///query.sql";
 const SCHEMA: &str = r#"
@@ -650,4 +655,520 @@ fn save_resolves_transitive_schema_peers() {
     assert!(session.documents[&c].analysis.check_input.is_some());
     assert!(session.tick(at(1000)).unwrap().is_empty());
     assert_eq!(revisions(&session), after);
+}
+
+fn checking_project(name: &str, text: &str) -> (Project, Session, Uri) {
+    let project = Project::new(name);
+    fs::write(project.0.join("schema.toml"), SCHEMA).unwrap();
+    fs::write(project.0.join("query.sql"), text).unwrap();
+    let uri = project.uri("query.sql");
+    let mut session = workspace(json!({"capabilities": {}, "rootUri": project.uri("")}));
+    open_buffer(&mut session, &uri, text, Instant::now());
+    (project, session, uri)
+}
+
+fn start_check(session: &mut Session, uri: &Uri) -> (CheckJob, Receiver<()>) {
+    let now = Instant::now();
+    save(session, uri, now);
+    let updates = session.tick(now).unwrap();
+    assert!(updates.iter().any(|p| p.uri == *uri && p.diagnostics.is_empty()));
+    session.next_check(now).unwrap().unwrap()
+}
+
+fn output(code: u8, report: &Value) -> Output {
+    #[cfg(unix)]
+    let status = {
+        use std::os::unix::process::ExitStatusExt;
+        ExitStatus::from_raw(i32::from(code) << 8)
+    };
+    #[cfg(windows)]
+    let status = {
+        use std::os::windows::process::ExitStatusExt;
+        ExitStatus::from_raw(u32::from(code))
+    };
+    Output { status, stdout: serde_json::to_vec(report).unwrap(), stderr: Vec::new() }
+}
+
+fn proofs(job: &CheckJob) -> Value {
+    let bound = job.input.bound;
+    let results: Vec<_> = job
+        .input
+        .sites
+        .iter()
+        .map(|site| {
+            json!({
+                "label": site.label, "outcome": {"Proven": {"bound": bound, "uses": []}},
+                "violation": null, "extra": 1
+            })
+        })
+        .collect();
+    let path = |path: &Path| path.to_str().unwrap().replace('\\', "/");
+    json!({"schema": path(&job.schema_path), "files": [{
+        "query": path(&job.query_path), "bound": bound, "results": results
+    }]})
+}
+
+fn violation(job: &CheckJob) -> Value {
+    let mut report = proofs(job);
+    let result = &mut report["files"][0]["results"][0];
+    result["outcome"] = json!({"Violated": {
+        "counterexample": {"inputs": {}, "output": {"columns": ["order_id"], "rows": [
+            {"cells": [{"Int": 0}]}, {"cells": [{"Int": 0}]}
+        ]}},
+        "witness": {"probe": 0, "row": {"cells": [{"Int": 0}, {"Int": 2}]}}
+    }});
+    result["violation"] = json!("order_id = 0: 2 rows");
+    report
+}
+
+fn proven(job: &CheckJob) -> Result<FileReport, CheckError> {
+    decode(&output(0, &proofs(job)), job)
+}
+
+#[test]
+fn check_status_and_shape() {
+    let sql = "-- @bound 4\n-- @law unique(order_id)\n-- @law unique(other)\n-- @law unique(other)\nSELECT order_id, order_id AS other FROM orders";
+    let (_project, mut session, uri) = checking_project("report", sql);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let good = proofs(&job);
+    assert_eq!(good["files"][0]["bound"], 4);
+    let file = proven(&job).unwrap();
+    assert_eq!(file.results.len(), 3);
+    assert_eq!(file.results[1].label, file.results[2].label);
+    let bad = violation(&job);
+    let file = decode(&output(1, &bad), &job).unwrap();
+    assert_eq!(file.results[0].violation.as_deref(), Some("order_id = 0: 2 rows"));
+    assert!(matches!(decode(&output(2, &good), &job), Err(CheckError::Failed(_))));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let signal = Output { status: ExitStatus::from_raw(9), ..output(0, &good) };
+        assert!(matches!(decode(&signal, &job), Err(CheckError::Failed(_))));
+    }
+    let malformed = Output { stdout: b"{".to_vec(), ..output(0, &good) };
+    assert!(matches!(decode(&malformed, &job), Err(CheckError::Incompatible)));
+    let reject = |code, value: &Value| {
+        assert!(matches!(decode(&output(code, value), &job), Err(CheckError::Incompatible)));
+    };
+    reject(1, &good);
+    reject(0, &bad);
+    for (pointer, replacement) in [
+        ("/schema", json!("other.toml")),
+        ("/files/0/query", json!("other.sql")),
+        ("/files/0/bound", json!(3)),
+        ("/files/0/results/1/outcome/Proven/bound", json!(3)),
+        ("/files/0/results/1/outcome", json!({"Unknown": {}})),
+        ("/files/0/results/1/label/part_of", json!("other")),
+        ("/files/0/results/1/violation", json!("unexpected")),
+    ] {
+        let mut changed = good.clone();
+        *changed.pointer_mut(pointer).unwrap() = replacement;
+        reject(0, &changed);
+    }
+    let mut missing = good.clone();
+    missing["files"][0]["results"][0].as_object_mut().unwrap().remove("violation");
+    reject(0, &missing);
+    for value in [Value::Null, json!("   ")] {
+        let mut empty = bad.clone();
+        empty["files"][0]["results"][0]["violation"] = value;
+        reject(1, &empty);
+    }
+    let mut swapped = good.clone();
+    swapped["files"][0]["results"].as_array_mut().unwrap().swap(0, 1);
+    reject(0, &swapped);
+    for pointer in ["/files", "/files/0/results"] {
+        let mut changed = good.clone();
+        let array = changed.pointer_mut(pointer).unwrap().as_array_mut().unwrap();
+        array.push(array[0].clone());
+        reject(0, &changed);
+        changed.pointer_mut(pointer).unwrap().as_array_mut().unwrap().truncate(0);
+        reject(0, &changed);
+    }
+}
+
+#[test]
+fn checker_resolution() {
+    let (project, _, uri) = checking_project("resolution", VALID);
+    let executable = |name: &str| project.0.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let default = executable("sqlws");
+    let explicit = executable("custom checker");
+    for file in [&default, &explicit] {
+        fs::write(file, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    let resolve_command = |options: Value| {
+        let mut session = workspace(json!({"capabilities": {}, "initializationOptions": options}));
+        open_buffer(&mut session, &uri, VALID, Instant::now());
+        let (job, _cancel) = start_check(&mut session, &uri);
+        worker::command(&job, Some(project.0.as_os_str()))
+    };
+    let command = resolve_command(json!({"sqlwsPath": explicit})).unwrap();
+    assert_eq!(command.get_program(), explicit);
+    let schema = project.0.join("schema.toml");
+    let query = project.0.join("query.sql");
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        [
+            "check",
+            "--schema",
+            schema.to_str().unwrap(),
+            "--format",
+            "json",
+            query.to_str().unwrap()
+        ]
+    );
+    assert_eq!(resolve_command(json!({})).unwrap().get_program(), default);
+    for invalid in [executable("absent"), PathBuf::from("sqlws")] {
+        assert!(matches!(resolve_command(json!({"sqlwsPath": invalid})), Err(CheckError::Launch)));
+    }
+}
+
+fn verify_replacement(session: &mut Session, a: &CheckJob, now: Instant) {
+    assert!(session.next_check(now).unwrap().is_none());
+    assert!(session.finish(a, Err(CheckError::Cancelled), now).unwrap().is_none());
+    let (b, _cancel) = session.next_check(now).unwrap().unwrap();
+    assert_ne!(a.id, b.id);
+    assert!(session.finish(a, Err(CheckError::Launch), now).unwrap().is_none());
+    let published = session.finish(&b, proven(&b), now).unwrap().unwrap();
+    assert!(published.diagnostics.is_empty());
+    let late = decode(&output(1, &violation(a)), a);
+    assert!(session.finish(a, late, now).unwrap().is_none());
+    let doc = &session.documents[&a.uri];
+    assert!(doc.report.as_ref().unwrap().results[0].violation.is_none());
+    assert!(doc.analysis.diagnostics.is_empty());
+}
+
+#[test]
+fn discard_stale_checks() {
+    enum Event {
+        Reopen,
+        Edit,
+        Schema,
+        Save,
+    }
+    let (project, mut session, uri) = checking_project("stale", VALID);
+    for event in [Event::Reopen, Event::Edit, Event::Schema, Event::Save] {
+        let (a, cancel) = start_check(&mut session, &uri);
+        let now = Instant::now();
+        match event {
+            Event::Reopen => {
+                let closed = session.close(&uri).unwrap();
+                open_buffer(&mut session, &uri, VALID, now);
+                assert_eq!(session.documents[&uri].version, closed.version);
+                assert_ne!(session.documents[&uri].revision, closed.revision);
+            }
+            Event::Edit => {
+                let text = format!("{VALID}\n");
+                edit(&mut session, &uri, 2, &text, now);
+                fs::write(project.0.join("query.sql"), text).unwrap();
+            }
+            Event::Schema => {
+                fs::write(project.0.join("schema.toml"), format!("{SCHEMA}\n")).unwrap();
+                session.tick(now + Duration::from_secs(2)).unwrap();
+            }
+            Event::Save => {}
+        }
+        assert_eq!(cancel.is_full(), !matches!(event, Event::Save));
+        save(&mut session, &uri, now);
+        session.tick(now).unwrap();
+        cancel.try_recv().unwrap();
+        verify_replacement(&mut session, &a, now);
+    }
+    let (job, cancel) = start_check(&mut session, &uri);
+    assert!(session.documents[&uri].report.is_none());
+    session.shutdown();
+    cancel.try_recv().unwrap();
+    assert!(session.finish(&job, proven(&job), Instant::now()).unwrap().is_none());
+    assert!(session.next_check(Instant::now()).unwrap().is_none());
+}
+
+#[test]
+fn blocked_check_keeps_serving_and_shutdown_cancels() {
+    let (_project, _, uri) = checking_project("blocked", VALID);
+    let (server, client) = Connection::memory();
+    let (started, ready) = bounded(1);
+    let (fail, failure) = bounded(1);
+    let handle = thread::spawn(move || {
+        crate::server::serve_with_worker(&server, Instant::now, |_, cancel| {
+            started.send(()).unwrap();
+            crossbeam_channel::select! {
+                recv(cancel) -> signal => {
+                    signal.unwrap();
+                    Err(CheckError::Launch)
+                }
+                recv(failure) -> _ => Err(CheckError::Incompatible),
+                default(Duration::from_secs(3)) => panic!("worker was not cancelled"),
+            }
+        })
+        .unwrap();
+    });
+    request(&client, 1, "initialize", json!({"capabilities": {}}));
+    notify(&client, "initialized", json!({}));
+    let item = json!({"uri": uri, "languageId": "sql", "version": 1, "text": VALID});
+    notify(&client, "textDocument/didOpen", json!({"textDocument": item}));
+    let check = || {
+        notify(&client, "textDocument/didSave", json!({"textDocument": {"uri": uri}}));
+        ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        let Message::Notification(note) = receive(&client) else { panic!("expected diagnostics") };
+        assert_eq!(note.params["diagnostics"], json!([]));
+    };
+    check();
+    assert_eq!(request(&client, 3, "unknown", Value::Null).error.unwrap().code, -32601);
+    check();
+    fail.send(()).unwrap();
+    let Message::Notification(note) = receive(&client) else { panic!("expected warning") };
+    let update: PublishDiagnosticsParams = serde_json::from_value(note.params).unwrap();
+    assert_unavailable(&update.diagnostics, "versions");
+    check();
+    shutdown(&client, handle);
+    assert!(client.receiver.is_empty());
+}
+
+#[test]
+fn recheck_disk_and_selected_schema_before_success_or_error() {
+    let (project, mut session, _) = checking_project("delivery", VALID);
+    fs::create_dir(project.0.join("child")).unwrap();
+    let uri = project.uri("child/query.sql");
+    let query = project.0.join("child/query.sql");
+    let schema = project.0.join("child/schema.toml");
+    let now = Instant::now();
+    open_buffer(&mut session, &uri, VALID, now);
+    for failed in [false, true] {
+        for change in ["selection", "query", "schema"] {
+            fs::write(&query, VALID.replace('\n', "\r\n")).unwrap();
+            fs::write(project.0.join("schema.toml"), SCHEMA).unwrap();
+            let (job, _cancel) = start_check(&mut session, &uri);
+            match change {
+                "selection" => fs::write(&schema, SCHEMA).unwrap(),
+                "query" => fs::write(&query, VALID).unwrap(),
+                _ => fs::write(project.0.join("schema.toml"), format!("{SCHEMA}\n")).unwrap(),
+            }
+            let result = if failed { Err(CheckError::Launch) } else { proven(&job) };
+            assert!(session.finish(&job, result, now).unwrap().is_none());
+            let doc = &session.documents[&uri];
+            assert!(doc.report.is_none());
+            assert!(doc.analysis.diagnostics.is_empty());
+            if change == "selection" {
+                assert_eq!(doc.schema_path.as_ref(), Some(&schema));
+                fs::remove_file(&schema).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn only_latest_saved_job_waits_per_uri() {
+    let (project, mut session, a) = checking_project("queue", VALID);
+    let now = Instant::now();
+    let b = project.uri("b.sql");
+    let query = project.0.join("b.sql");
+    open_buffer(&mut session, &b, VALID, now);
+    let (first, _cancel) = start_check(&mut session, &a);
+    for (version, trailing) in [(2, ""), (3, " "), (4, "\n")] {
+        let text = format!("{VALID}{trailing}");
+        fs::write(&query, &text).unwrap();
+        edit(&mut session, &b, version, &text, now);
+        save(&mut session, &b, now);
+        session.tick(now).unwrap();
+        assert!(session.next_check(now).unwrap().is_none());
+    }
+    session.finish(&first, proven(&first), now).unwrap();
+    let (last, _cancel) = session.next_check(now).unwrap().unwrap();
+    assert_eq!(last.uri, b);
+    assert_eq!(last.revision, session.documents[&b].revision);
+    session.finish(&last, proven(&last), now).unwrap();
+    assert!(session.next_check(now).unwrap().is_none());
+    edit(&mut session, &b, 5, VALID, now);
+    assert!(session.documents[&b].report.is_none());
+    let error = session.request_check(&b, now).unwrap_err();
+    assert_eq!(error.to_string(), "Save the query before checking");
+    save(&mut session, &b, now);
+    session.tick(now).unwrap();
+    assert!(session.next_check(now).unwrap().is_none());
+    fs::write(&query, VALID).unwrap();
+    session.request_check(&b, now).unwrap();
+    session.tick(now).unwrap();
+    assert!(session.next_check(now).unwrap().is_some());
+}
+
+fn assert_unavailable(diagnostics: &[Diagnostic], expected: &str) {
+    assert_eq!(diagnostics.len(), 1);
+    let warning = &diagnostics[0];
+    assert!(warning.message.starts_with("Check unavailable"));
+    assert!(warning.message.contains(expected));
+    if expected == "sqlws check" {
+        assert!(warning.message.contains('2'));
+        assert!(warning.message.contains("schema.toml"));
+        assert!(warning.message.contains("query.sql"));
+    }
+    assert_eq!(warning.severity, Some(DiagnosticSeverity::WARNING));
+    assert_eq!(warning.range.start, Position::new(0, 3));
+}
+
+#[test]
+fn unavailable_checker_warns_once_and_retries() {
+    let (project, _, uri) = checking_project("retry", VALID);
+    let missing = project.0.join("missing checker");
+    let mut session = workspace(json!({"capabilities": {}, "initializationOptions": {
+        "sqlwsPath": missing
+    }}));
+    let now = Instant::now();
+    open_buffer(&mut session, &uri, VALID, now);
+    for expected in ["sqlwsPath", "versions", "sqlws check"] {
+        let (job, cancel) = start_check(&mut session, &uri);
+        assert_eq!(job.sqlws_path.as_ref(), Some(&missing));
+        let result = match expected {
+            "sqlwsPath" => worker::run(&job, &cancel),
+            "versions" => decode(&output(0, &Value::Null), &job),
+            _ => decode(&output(2, &Value::Null), &job),
+        };
+        let update = session.finish(&job, result, now).unwrap().unwrap();
+        assert_unavailable(&update.diagnostics, expected);
+        assert!(session.documents[&uri].report.is_none());
+    }
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let update = session.finish(&job, proven(&job), now).unwrap().unwrap();
+    assert!(update.diagnostics.is_empty());
+    assert!(session.documents[&uri].report.is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn checker_drains_both_pipes_and_reaps_on_cancellation() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let (project, mut session, uri) = checking_project("subprocess", VALID);
+    let stub = project.0.join("test checker");
+    fs::write(
+        &stub,
+        r#"#!/bin/sh
+if [ -f "$6.json" ]; then
+    /bin/cat "$6.json" >&2
+    /bin/cat "$6.json"
+    exit 1
+fi
+echo "$$" > "$6.pid"
+exec /bin/sleep 5
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+    let (mut job, cancel) = start_check(&mut session, &uri);
+    job.sqlws_path = Some(stub);
+    let mut data = violation(&job);
+    data["extra"] = json!("x".repeat(512 * 1024));
+    let path = project.0.join("query.sql.json");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    let report = worker::run(&job, &cancel).unwrap();
+    assert!(report.results[0].violation.is_some());
+    fs::remove_file(path).unwrap();
+    let pid_file = project.0.join("query.sql.pid");
+    let handle = thread::spawn(move || worker::run(&job, &cancel));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let pid = loop {
+        if let Ok(text) = fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    };
+    session.close(&uri);
+    assert!(matches!(handle.join().unwrap(), Err(CheckError::Cancelled)));
+    let probe = Command::new("/bin/kill").arg("-0").arg(pid.to_string()).output().unwrap();
+    assert!(!probe.status.success());
+}
+
+#[test]
+fn queued_save_precedes_ready_check_reply() {
+    let (_project, mut session, uri) = checking_project("priority", VALID);
+    let (server, client) = Connection::memory();
+    let (jobs, _pending) = bounded(1);
+    let (completed, replies) = bounded(1);
+    let worker = crate::server::Worker { jobs, replies };
+    for success in [false, true] {
+        let (job, cancel) = start_check(&mut session, &uri);
+        let result = if success { proven(&job) } else { Err(CheckError::Launch) };
+        completed.send((job, result)).unwrap();
+        notify(&client, "textDocument/didSave", json!({"textDocument": {"uri": uri}}));
+        let message =
+            crate::server::receive(&server, &mut session, &mut Instant::now, &worker).unwrap();
+        let Message::Notification(save) = message else { panic!("expected queued save") };
+        assert_eq!(save.method, "textDocument/didSave");
+        assert!(client.receiver.is_empty());
+        assert!(session.documents[&uri].report.is_none());
+        let now = Instant::now();
+        session.save(serde_json::from_value(save.params).unwrap(), now);
+        cancel.try_recv().unwrap();
+        let (job, result) = worker.replies.try_recv().unwrap();
+        assert!(session.finish(&job, result, now).unwrap().is_none());
+        assert!(session.documents[&uri].analysis.diagnostics.is_empty());
+    }
+}
+
+fn open_and_save(client: &Connection, uri: &Uri) {
+    let item = json!({"uri": uri, "languageId": "sql", "version": 1, "text": VALID});
+    notify(client, "textDocument/didOpen", json!({"textDocument": item}));
+    notify(client, "textDocument/didSave", json!({"textDocument": {"uri": uri}}));
+    let Message::Notification(note) = receive(client) else { panic!("expected diagnostics") };
+    assert_eq!(note.params["uri"], json!(uri));
+    assert_eq!(note.params["diagnostics"], json!([]));
+}
+
+#[test]
+fn queued_checks_revalidate_inputs_before_dispatch() {
+    let project = Project::new("dispatch");
+    let files = ["a.sql", "b.sql", "c/query.sql", "d/sub/query.sql", "last.sql"];
+    fs::create_dir(project.0.join("c")).unwrap();
+    fs::create_dir_all(project.0.join("d/sub")).unwrap();
+    for path in ["schema.toml", "c/schema.toml", "d/schema.toml"] {
+        fs::write(project.0.join(path), SCHEMA).unwrap();
+    }
+    for file in files {
+        fs::write(project.0.join(file), VALID).unwrap();
+    }
+    let (server, client) = Connection::memory();
+    let (started, ready) = crossbeam_channel::unbounded();
+    let (release, blocked) = bounded(1);
+    let first = project.uri("a.sql");
+    let now = Instant::now();
+    let timeout = Duration::from_secs(3);
+    let handle = thread::spawn(move || {
+        crate::server::serve_with_worker(
+            &server,
+            || now,
+            |job, _| {
+                started.send(job.uri.clone()).unwrap();
+                if job.uri == first {
+                    blocked.recv_timeout(timeout).unwrap();
+                }
+                Err(CheckError::Cancelled)
+            },
+        )
+        .unwrap();
+    });
+    request(&client, 1, "initialize", json!({"capabilities": {}, "rootUri": project.uri("")}));
+    notify(&client, "initialized", json!({}));
+    for file in files {
+        open_and_save(&client, &project.uri(file));
+    }
+    assert_eq!(ready.recv_timeout(timeout).unwrap(), project.uri("a.sql"));
+    assert!(ready.is_empty());
+    fs::write(project.0.join("b.sql"), format!("{VALID} WHERE order_id = 1")).unwrap();
+    fs::write(project.0.join("c/schema.toml"), format!("{SCHEMA}\n")).unwrap();
+    fs::write(project.0.join("d/sub/schema.toml"), SCHEMA).unwrap();
+    release.send(()).unwrap();
+    let next = ready.recv_timeout(timeout).unwrap();
+    let shutdown = Request::new(2.into(), "shutdown".to_owned(), Value::Null);
+    client.sender.send(shutdown.into()).unwrap();
+    notify(&client, "exit", Value::Null);
+    handle.join().unwrap();
+    assert_eq!(next, project.uri("last.sql"));
+    assert!(ready.is_empty());
 }
