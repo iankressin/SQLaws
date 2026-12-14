@@ -25,6 +25,7 @@ policy:
     just snapshot-hygiene
     just oracle-isolation
     just laws-isolation
+    just lsp-isolation
 
 source-hygiene:
     #!/usr/bin/env bash
@@ -71,5 +72,19 @@ laws-isolation:
         echo "$leaked" >&2
         exit 1
     fi
+
+lsp-isolation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    check_tree() {
+        local package="$1" edges="$2" forbidden="$3" tree
+        tree="$(cargo tree -p "$package" -e "$edges" --prefix none --format '{p}')"
+        if grep -E "^($forbidden) " <<< "$tree" >&2; then
+            echo "Forbidden dependencies in the $package graph ($edges)" >&2
+            exit 1
+        fi
+    }
+    check_tree sqlws-lsp normal,build,dev 'sqlws|sqlws-solver|z3|z3-sys|duckdb|comfy-table|clap|miette'
+    check_tree sqlws normal,build 'sqlws-lsp|lsp-server|ls-types'
 
 check: fmt-check lint docs test policy

@@ -29,6 +29,7 @@ exceptions = [
   { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
   { crate = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
   { crate = "ppmd-rust", allow = ["MIT-0"] },
+  { crate = "borrow-or-share@0.2.4", allow = ["MIT-0"] },
 ]
 
 [licenses.private]
@@ -41,7 +42,7 @@ allow-wildcard-paths = true
 highlight = "all"
 deny = [
   { crate = "anyhow", reason = "Libraries expose typed thiserror enums; cli uses miette." },
-  { crate = "sqlws-frontend", wrappers = ["sqlws"], reason = "Only the cli shell may wire the frontend." },
+  { crate = "sqlws-frontend", wrappers = ["sqlws", "sqlws-lsp"], reason = "Only the CLI and language server may consume the frontend." },
   { crate = "sqlws-solver", wrappers = ["sqlws"], reason = "Only the cli shell may wire the solver." },
   { crate = "sqlws-laws", wrappers = ["sqlws-frontend", "sqlws-solver"], reason = "Only the frontend may bind laws; the solver reaches them in tests only (ADR 0009)." },
   { crate = "sqlparser", wrappers = ["sqlws-frontend"], reason = "SQL ASTs must not leak past the frontend." },
