@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ir", "crates/laws", "crates/frontend", "crates/solver", "crates/cli"]
+members = ["crates/ir", "crates/laws", "crates/frontend", "crates/solver", "crates/cli", "crates/lsp"]
 
 [workspace.package]
 version = "0.6.6"
@@ -26,6 +26,9 @@ clap = { version = "4.6.10", features = ["derive"] }
 comfy-table = "8.0.1"
 jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 z3 = { version = "0.25.0", default-features = false }
+lsp-server = "0.7.9"
+ls-types = "0.0.6"
+crossbeam-channel = "0.5.15"
 
 insta = "1.49.0"
 proptest = "1.12.0"
