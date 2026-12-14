@@ -1291,6 +1291,33 @@ fn filtered_axiom_is_refused() {
     assert_eq!(span, None);
 }
 
+#[test]
+fn preserves_sum_filtered_axiom_is_refused() {
+    let input = format!(
+        "{TOTALS_TABLES_TOML}\n\
+         [[axioms]]\n\
+         kind = \"preserves_sum\"\n\
+         input_table = \"orders\"\n\
+         input_column = \"amount\"\n\
+         output_table = \"out\"\n\
+         output_column = \"total\"\n\
+         filtered = true\n"
+    );
+    let err = parse_schema_toml(&input).expect_err("filtered cannot be used in an axiom");
+    assert_eq!(err.to_string(), "`preserves_sum`: `filtered = true` cannot be used in an axiom");
+    let FrontendError::Law { source, span } = err else {
+        panic!("expected Law, got {err:?}");
+    };
+    assert_eq!(
+        source,
+        LawError::FilteredRefused {
+            law: LawName::new("preserves_sum"),
+            reason: FilterRefusal::InAxiom,
+        }
+    );
+    assert_eq!(span, None);
+}
+
 const CANDLES_TABLES_TOML: &str = r#"
 [[tables]]
 name = "candles"

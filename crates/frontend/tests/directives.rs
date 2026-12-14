@@ -799,6 +799,22 @@ fn by_directives_parse() {
 }
 
 #[test]
+fn preserves_sum_filtered_directives_parse() {
+    let sql = "\
+        -- @law preserves_sum(orders.amount -> total, filtered = true)\n\
+        -- @law preserves_sum(billing.orders.amount -> total, by = customer_id, filtered = true)\n\
+        SELECT 1\n";
+
+    let directives = parse_sql_directives(sql).expect("filtered preserves_sum forms should parse");
+    let filtered_sum =
+        preserves_sum((None, "orders", "amount"), "total").with("filtered", Value::Flag(true));
+    let filtered_per_customer = preserves_sum((Some("billing"), "orders", "amount"), "total")
+        .with("by", Value::pairs(&[("customer_id", "customer_id")]))
+        .with("filtered", Value::Flag(true));
+    assert_eq!(calls(directives), vec![filtered_sum, filtered_per_customer]);
+}
+
+#[test]
 fn by_key_type_mismatch_is_reported_at_the_directive() {
     let sql = "-- @law preserves_count(transactions, by = (block_hash -> status))\n\
                SELECT block_hash, status FROM transactions\n";
@@ -967,6 +983,34 @@ fn filtered_on_a_self_join_is_refused_at_the_directive() {
     assert_eq!(
         span_slice(sql, span.offset, span.len),
         Some("@law preserves_count(transactions, filtered = true)")
+    );
+}
+
+#[test]
+fn filtered_preserves_sum_on_a_self_join_is_refused_at_the_directive() {
+    let schema = parse_schema_toml(&orders_schema_toml(None)).expect("valid orders schema");
+    let sql = "-- @law preserves_sum(orders.amount -> amount, filtered = true)\n\
+               SELECT a.amount FROM orders a JOIN orders b ON a.id = b.id WHERE a.amount > 0\n";
+    let err = prepare_query(sql, &schema, None)
+        .expect_err("filtered preserves_sum on a self-join should be refused");
+    assert_eq!(
+        err.to_string(),
+        "`preserves_sum`: `filtered = true` needs a query that reads `public.orders` once, and this query reads it 2 times"
+    );
+    let FrontendError::Law { source, span } = err else {
+        panic!("expected Law, got {err:?}");
+    };
+    assert_eq!(
+        source,
+        LawError::FilteredRefused {
+            law: LawName::new("preserves_sum"),
+            reason: FilterRefusal::ReadsTableTwice { table: TableName::public("orders"), scans: 2 },
+        }
+    );
+    let span = span.expect("expected directive span");
+    assert_eq!(
+        span_slice(sql, span.offset, span.len),
+        Some("@law preserves_sum(orders.amount -> amount, filtered = true)")
     );
 }
 
