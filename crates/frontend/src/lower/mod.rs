@@ -46,6 +46,34 @@ pub struct LoweredQuery {
     pub output_schema: OutputSchema,
 }
 
+#[doc = "Parses a single `PostgreSQL` query without resolving names or lowering expressions."]
+#[doc = ""]
+#[doc = "# Errors"]
+#[doc = "Returns [`FrontendError`] for invalid SQL, empty input, multiple statements"]
+#[doc = "or a non-query statement."]
+pub fn check_sql_syntax(sql: &str) -> Result<(), FrontendError> {
+    parse_query(sql).map(drop)
+}
+
+fn parse_query(sql: &str) -> Result<Box<Query>> {
+    let mut statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
+        .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
+    if let Some(second) = statements.get(1) {
+        return Err(FrontendError::MultipleStatements {
+            count: statements.len(),
+            span: from_sqlparser_span(sql, second.span()),
+        });
+    }
+    let statement = statements.pop().ok_or(FrontendError::EmptyQuery)?;
+    let Statement::Query(query) = statement else {
+        return Err(FrontendError::UnsupportedConstruct {
+            construct: "non-SELECT statement".to_owned(),
+            span: from_sqlparser_span(sql, statement.span()),
+        });
+    };
+    Ok(query)
+}
+
 /// Parses and lowers a single SQL `SELECT` statement into a validated relational IR plan,
 /// reading date/time literals under the `session` settings.
 ///
@@ -58,18 +86,9 @@ pub fn parse_and_lower_sql(
     catalog: &Catalog,
     session: &SessionSettings,
 ) -> Result<LoweredQuery, FrontendError> {
-    let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
-        .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
+    let query = parse_query(sql)?;
     let lowerer = Lowerer { sql, catalog, session, ctes: BTreeMap::new() };
-    match statements.as_slice() {
-        [] => Err(FrontendError::EmptyQuery),
-        [Statement::Query(query)] => lowerer.lower_query(query),
-        [other] => Err(lowerer.unsupported("non-SELECT statement", other.span())),
-        [_, second, ..] => Err(FrontendError::MultipleStatements {
-            count: statements.len(),
-            span: lowerer.span(second.span()),
-        }),
-    }
+    lowerer.lower_query(&query)
 }
 
 #[derive(Clone)]

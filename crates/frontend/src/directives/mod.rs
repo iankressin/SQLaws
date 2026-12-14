@@ -1,3 +1,4 @@
+mod editor;
 mod grammar;
 mod help;
 mod scan;
@@ -8,6 +9,9 @@ use sqlws_laws::{Call, Form, forms, names, params};
 use crate::error::FrontendError;
 use crate::span::TextSpan;
 
+pub use self::editor::{
+    DirectiveLine, DirectivePlacement, DirectiveToken, DirectiveTokenKind, scan_directives,
+};
 use self::grammar::{GrammarError, parse_args};
 pub use self::help::{DirectiveHelp, directive_help};
 use self::scan::{SPACE_OR_TAB, Segment, next_segment};
@@ -74,7 +78,7 @@ enum Region {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DirectiveKind {
+pub enum DirectiveKind {
     Law,
     Bound,
 }

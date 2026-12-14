@@ -3,10 +3,35 @@ use std::ops::Range;
 
 use sqlparser::tokenizer::{Location, Span};
 
+use crate::error::FrontendError;
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct TextSpan {
     pub offset: usize,
     pub len: usize,
+}
+
+#[doc = "Returns a structured error span or a reliable SQL parser location in UTF-8 bytes."]
+#[must_use]
+pub fn diagnostic_span(sql: &str, error: &FrontendError) -> Option<TextSpan> {
+    let FrontendError::SqlParse { message } = error else {
+        return error.span();
+    };
+    if message.ends_with(", found: EOF") {
+        return Some(TextSpan { offset: sql.len(), len: 0 });
+    }
+    let (_, location) = message.rsplit_once(" at Line: ")?;
+    let (line, column) = location.split_once(", Column: ")?;
+    if !line.bytes().chain(column.bytes()).all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let location = Location::new(line.parse().ok()?, column.parse().ok()?);
+    let offset = location_to_byte_offset(sql, location)?;
+    let ch = sql.get(offset..)?.chars().next()?;
+    if matches!(ch, '\r' | '\n') {
+        return None;
+    }
+    Some(TextSpan { offset, len: ch.len_utf8() })
 }
 
 #[must_use]
