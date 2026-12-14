@@ -13,6 +13,7 @@ const AXIOM_UNKNOWN_KIND_SCHEMA_PATH: &str = "tests/fixtures/schema_axiom_unknow
 const AXIOM_UNKNOWN_FIELD_SCHEMA_PATH: &str = "tests/fixtures/schema_axiom_unknown_field.toml";
 const PASSING_QUERY_PATH: &str = "tests/fixtures/passing_order_totals.sql";
 const FAILING_QUERY_PATH: &str = "tests/fixtures/failing_left_join_fanout.sql";
+const GROUPED_FANOUT_QUERY_PATH: &str = "tests/fixtures/failing_grouped_order_totals.sql";
 const BOUND_OVERRIDE_QUERY_PATH: &str = "tests/fixtures/bound_override.sql";
 const BAD_LAW_COLUMN_QUERY_PATH: &str = "tests/fixtures/bad_law_column.sql";
 const UNKNOWN_LAW_QUERY_PATH: &str = "tests/fixtures/unknown_law.sql";
@@ -255,6 +256,31 @@ fn single_file_all_pass_text() {
     assert!(!run.stdout.contains("FAIL"));
 
     insta::assert_snapshot!("single_file_pass_text", run.stdout);
+}
+
+#[test]
+fn quickstart_grouping_can_double_count_revenue_even_with_unique_ids() {
+    for (query, status, sum_outcome) in [
+        (PASSING_QUERY_PATH, ExitStatus::Pass, "Proven"),
+        (GROUPED_FANOUT_QUERY_PATH, ExitStatus::Violated, "Violated"),
+    ] {
+        let (actual, report) = run_check_json(SCHEMA_PATH, query);
+        assert_eq!(actual, status, "{query}");
+        let labels: Vec<_> = law_results(&report)
+            .iter()
+            .map(|result| result["label"]["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "unique(order_id)",
+                "not_null(order_id)",
+                "preserves_sum(public.orders.amount -> total_amount)",
+            ],
+            "{query}"
+        );
+        assert_eq!(outcome_names(&report), ["Proven", "Proven", sum_outcome], "{query}");
+    }
 }
 
 #[test]

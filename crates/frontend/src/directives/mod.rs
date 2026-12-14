@@ -14,7 +14,7 @@ pub use self::editor::{
 };
 use self::grammar::{GrammarError, parse_args};
 pub use self::help::{DirectiveHelp, directive_help};
-use self::scan::{SPACE_OR_TAB, Segment, next_segment};
+use self::scan::{SPACE_OR_TAB, Segment, collect_law_tail, next_segment};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpannedLaw {
@@ -39,13 +39,15 @@ pub fn parse_sql_directives(sql: &str) -> Result<QueryDirectives, FrontendError>
     let mut directives = QueryDirectives { bound_override: None, laws: Vec::new() };
     let mut region = Region::Header;
     let mut pos = 0;
-    while let Some((segment, next_pos)) = next_segment(sql, pos) {
+    while let Some((segment, mut next_pos)) = next_segment(sql, pos) {
         match (segment, region) {
             (Segment::Blank, _) => {}
             (Segment::Code, _) => region = Region::Body,
-            (Segment::LineDirective(text, span), Region::Header) => directives.add(text, span)?,
+            (Segment::LineDirective(text, span), Region::Header) => {
+                next_pos = directives.add_header(sql, text, span, next_pos)?;
+            }
             (Segment::LineDirective(text, span), Region::Body) => {
-                if is_known_directive(text) {
+                if let Some(span) = body_directive_span(sql, text, span, next_pos) {
                     return Err(FrontendError::DirectiveAfterSql { span });
                 }
             }
@@ -93,6 +95,17 @@ fn is_known_directive(text: &str) -> bool {
     matches!(parse_directive_head(text), Some(DirectiveHead::Known(_, _)))
 }
 
+fn body_directive_span(sql: &str, text: &str, span: TextSpan, next_pos: usize) -> Option<TextSpan> {
+    match parse_directive_head(text) {
+        Some(DirectiveHead::Known(DirectiveKind::Law, tail)) => {
+            let (_, full_span, _) = collect_law_tail(sql, tail, span, next_pos);
+            Some(full_span)
+        }
+        Some(DirectiveHead::Known(DirectiveKind::Bound, _)) => Some(span),
+        Some(DirectiveHead::Unknown(_) | DirectiveHead::MissingName) | None => None,
+    }
+}
+
 fn parse_directive_head(text: &str) -> Option<DirectiveHead<'_>> {
     let rest = text.strip_prefix('@')?;
     let Some((name, tail)) = split_bare_word(rest) else {
@@ -107,11 +120,19 @@ fn parse_directive_head(text: &str) -> Option<DirectiveHead<'_>> {
 }
 
 impl QueryDirectives {
-    fn add(&mut self, text: &str, span: TextSpan) -> Result<(), FrontendError> {
+    fn add_header(
+        &mut self,
+        sql: &str,
+        text: &str,
+        span: TextSpan,
+        next_pos: usize,
+    ) -> Result<usize, FrontendError> {
         match parse_directive_head(text) {
             Some(DirectiveHead::Known(DirectiveKind::Law, tail)) => {
-                let call = parse_law(tail, span)?;
+                let (tail, span, end_pos) = collect_law_tail(sql, tail, span, next_pos);
+                let call = parse_law(&tail, span)?;
                 self.laws.push(SpannedLaw { call, span });
+                return Ok(end_pos);
             }
             Some(DirectiveHead::Known(DirectiveKind::Bound, tail)) => {
                 let bound = parse_bound(tail, span)?;
@@ -130,7 +151,7 @@ impl QueryDirectives {
                 return Err(syntax_error(span, "expected directive name after `@`"));
             }
         }
-        Ok(())
+        Ok(next_pos)
     }
 }
 

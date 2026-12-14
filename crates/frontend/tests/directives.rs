@@ -799,6 +799,22 @@ fn by_directives_parse() {
 }
 
 #[test]
+fn preserves_sum_filtered_directives_parse() {
+    let sql = "\
+        -- @law preserves_sum(orders.amount -> total, filtered = true)\n\
+        -- @law preserves_sum(billing.orders.amount -> total, by = customer_id, filtered = true)\n\
+        SELECT 1\n";
+
+    let directives = parse_sql_directives(sql).expect("filtered preserves_sum forms should parse");
+    let filtered_sum =
+        preserves_sum((None, "orders", "amount"), "total").with("filtered", Value::Flag(true));
+    let filtered_per_customer = preserves_sum((Some("billing"), "orders", "amount"), "total")
+        .with("by", Value::pairs(&[("customer_id", "customer_id")]))
+        .with("filtered", Value::Flag(true));
+    assert_eq!(calls(directives), vec![filtered_sum, filtered_per_customer]);
+}
+
+#[test]
 fn by_key_type_mismatch_is_reported_at_the_directive() {
     let sql = "-- @law preserves_count(transactions, by = (block_hash -> status))\n\
                SELECT block_hash, status FROM transactions\n";
@@ -967,6 +983,34 @@ fn filtered_on_a_self_join_is_refused_at_the_directive() {
     assert_eq!(
         span_slice(sql, span.offset, span.len),
         Some("@law preserves_count(transactions, filtered = true)")
+    );
+}
+
+#[test]
+fn filtered_preserves_sum_on_a_self_join_is_refused_at_the_directive() {
+    let schema = parse_schema_toml(&orders_schema_toml(None)).expect("valid orders schema");
+    let sql = "-- @law preserves_sum(orders.amount -> amount, filtered = true)\n\
+               SELECT a.amount FROM orders a JOIN orders b ON a.id = b.id WHERE a.amount > 0\n";
+    let err = prepare_query(sql, &schema, None)
+        .expect_err("filtered preserves_sum on a self-join should be refused");
+    assert_eq!(
+        err.to_string(),
+        "`preserves_sum`: `filtered = true` needs a query that reads `public.orders` once, and this query reads it 2 times"
+    );
+    let FrontendError::Law { source, span } = err else {
+        panic!("expected Law, got {err:?}");
+    };
+    assert_eq!(
+        source,
+        LawError::FilteredRefused {
+            law: LawName::new("preserves_sum"),
+            reason: FilterRefusal::ReadsTableTwice { table: TableName::public("orders"), scans: 2 },
+        }
+    );
+    let span = span.expect("expected directive span");
+    assert_eq!(
+        span_slice(sql, span.offset, span.len),
+        Some("@law preserves_sum(orders.amount -> amount, filtered = true)")
     );
 }
 
@@ -1183,4 +1227,179 @@ fn prepare_query_binds_one_claim_per_directive_in_order() {
         ]
     );
     assert!(prepared.spec.laws.iter().all(|claim| claim.label.on.is_none()));
+}
+
+#[test]
+fn parses_multiline_law_with_following_bound_and_nested_options() {
+    let sql = "\
+        -- @law preserves_sum(\n\
+        --    orders.amount -> total_amount,\n\
+        --    by = token,\n\
+        --    filtered = true\n\
+        -- )\n\
+        -- @bound 5\n\
+        --   @law preserves_sum(\n\
+          --   analytics.orders.amount -> total_amount,\n\
+        --\n\
+        --   by = (\n\
+        --     a -> x,\n\
+        --     b\n\
+        --   )\n\
+        -- )\n\
+        SELECT 1\n";
+
+    let directives = parse_sql_directives(sql).expect("multi-line laws should parse");
+    assert_eq!(directives.bound_override.map(|(bound, _)| bound.get()), Some(5));
+    let expected_filtered = preserves_sum((None, "orders", "amount"), "total_amount")
+        .with("by", Value::pairs(&[("token", "token")]))
+        .with("filtered", Value::Flag(true));
+    let expected_nested = preserves_sum((Some("analytics"), "orders", "amount"), "total_amount")
+        .with("by", Value::pairs(&[("a", "x"), ("b", "b")]));
+    assert_eq!(
+        directives.laws.iter().map(|law| law.call.clone()).collect::<Vec<_>>(),
+        vec![expected_filtered, expected_nested]
+    );
+    let first_span = directives.laws[0].span;
+    assert_eq!(
+        span_slice(sql, first_span.offset, first_span.len),
+        Some(
+            "@law preserves_sum(\n\
+             --    orders.amount -> total_amount,\n\
+             --    by = token,\n\
+             --    filtered = true\n\
+             -- )"
+        )
+    );
+}
+
+#[test]
+fn multiline_law_handles_crlf_utf8_quotes_and_eof() {
+    let sql = "-- café\r\n\
+               -- @law unique(   \r\n\
+               --   \"a)b\"\"(c\",   \r\n\
+               --   \"é\"  \r\n\
+               -- )   ";
+
+    let directives = parse_sql_directives(sql).expect("CRLF and quoted parens should parse");
+    assert_eq!(directives.laws.len(), 1);
+    assert_eq!(
+        directives.laws[0].call,
+        Call::new(LawName::new("unique")).with("columns", Value::columns(&["a)b\"(c", "é"]))
+    );
+    let span = directives.laws[0].span;
+    assert_eq!(
+        span_slice(sql, span.offset, span.len),
+        Some("@law unique(   \r\n--   \"a)b\"\"(c\",   \r\n--   \"é\"  \r\n-- )")
+    );
+
+    let single_with_quoted_open = "-- @law unique(\"a(b\")\n-- plain comment\nSELECT 1\n";
+    let parsed = parse_sql_directives(single_with_quoted_open).expect("single-line quoted `(`");
+    assert_eq!(
+        span_slice(single_with_quoted_open, parsed.laws[0].span.offset, parsed.laws[0].span.len),
+        Some("@law unique(\"a(b\")")
+    );
+}
+
+const MULTILINE_DIRECTIVE_ERRORS: &[(&str, &str, &str)] = &[
+    (
+        "-- @law preserves_sum(\n--   orders.amount -> total\n-- @bound 5\nSELECT 1\n",
+        "expected `)`",
+        "@law preserves_sum(\n--   orders.amount -> total",
+    ),
+    (
+        "-- @law unique(\n--   id\n\n-- unrelated comment\nSELECT 1\n",
+        "expected `)`",
+        "@law unique(\n--   id",
+    ),
+    (
+        "-- @law unique(\n--   \"unterminated\n--   \"other\"\n-- )\nSELECT 1\n",
+        "unterminated quoted identifier",
+        "@law unique(\n--   \"unterminated",
+    ),
+    (
+        "-- @law unique(\n--   id\n-- ) extra\n-- more\nSELECT 1\n",
+        "unexpected trailing token `extra`",
+        "@law unique(\n--   id\n-- ) extra",
+    ),
+    (
+        "-- @law unique(id) (\n--   more\n-- )\nSELECT 1\n",
+        "unexpected trailing token `(`",
+        "@law unique(id) (",
+    ),
+    (
+        "-- @law(\n--   id\n-- )\nSELECT 1\n",
+        "expected whitespace and law specification after `@law`",
+        "@law(",
+    ),
+    ("-- @law unique)(\n--   id\n-- )\nSELECT 1\n", "expected `(`", "@law unique)("),
+    ("-- @law unique(id\n--\nSELECT 1\n", "expected `)`", "@law unique(id"),
+];
+
+#[test]
+fn multiline_law_stops_before_next_directive_blank_line_sql_or_bad_tokens() {
+    for (sql, expected_message, expected_slice) in MULTILINE_DIRECTIVE_ERRORS {
+        let err = parse_sql_directives(sql).expect_err("malformed multi-line law should fail");
+        let FrontendError::InvalidDirectiveSyntax { message, span } = err else {
+            panic!("expected InvalidDirectiveSyntax for `{sql}`, got {err:?}");
+        };
+        assert_eq!(message, *expected_message, "for `{sql}`");
+        assert_eq!(span_slice(sql, span.offset, span.len), Some(*expected_slice), "for `{sql}`");
+    }
+}
+
+#[test]
+fn multiline_law_after_sql_reports_full_directive_span() {
+    let sql = "SELECT id FROM orders;\n\
+               -- @law not_null(\n\
+               --   id\n\
+               -- )\n";
+    let err = parse_sql_directives(sql).expect_err("directive after SQL should fail");
+    let FrontendError::DirectiveAfterSql { span } = err else {
+        panic!("expected DirectiveAfterSql, got {err:?}");
+    };
+    assert_eq!(span_slice(sql, span.offset, span.len), Some("@law not_null(\n--   id\n-- )"));
+}
+
+#[test]
+fn prepare_query_binds_and_reports_errors_for_multiline_laws() {
+    let schema: SchemaSpec = parse_schema_toml(&orders_schema_toml(None)).expect("valid schema");
+    let passing = "\
+        -- @law preserves_sum(\n\
+        --   orders.amount -> total_amount,\n\
+        --   by = id\n\
+        -- )\n\
+        -- @bound 4\n\
+        SELECT id, SUM(amount) AS total_amount FROM orders GROUP BY id\n";
+    let prepared = prepare_query(passing, &schema, None).expect("multi-line law should bind");
+    assert_eq!(prepared.spec.max_bound.get(), 4);
+    assert_one_label(
+        &prepared,
+        "preserves_sum",
+        "preserves_sum(public.orders.amount -> total_amount, by = id)",
+    );
+
+    let bad_col = "\
+        -- @law preserves_sum(\n\
+        --   orders.amount -> missing_total,\n\
+        --   by = id\n\
+        -- )\n\
+        SELECT id, SUM(amount) AS total_amount FROM orders GROUP BY id\n";
+    let err = prepare_query(bad_col, &schema, None).expect_err("missing column should fail");
+    let FrontendError::Ir { source, span } = err else {
+        panic!("expected Ir, got {err:?}");
+    };
+    assert_eq!(
+        source,
+        IrError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("missing_total")))
+    );
+    let span = span.expect("expected directive span");
+    assert_eq!(
+        span_slice(bad_col, span.offset, span.len),
+        Some(
+            "@law preserves_sum(\n\
+             --   orders.amount -> missing_total,\n\
+             --   by = id\n\
+             -- )"
+        )
+    );
 }
