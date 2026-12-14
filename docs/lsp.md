@@ -1,0 +1,84 @@
+# Check SQLWS laws in your editor
+
+Install the language server from the repository root for directive highlighting,
+completion, hover help and live diagnostics. Editing works without Z3.
+
+```sh
+cargo install --locked --path crates/lsp
+```
+
+To verify laws when you save a query, install the checker separately from the
+same checkout.
+
+```sh
+cargo install --locked --path crates/cli
+```
+
+Make sure your editor can find `sqlws-lsp` and, for verification, `sqlws` on
+`PATH`. The executables can live in different directories.
+
+## Neovim 0.11 or later
+
+Paste the contents of [sqlws.lua](../editors/nvim/sqlws.lua) into your
+`init.lua`. To try it for one session, start Neovim at the repository root and run
+`:source editors/nvim/sqlws.lua`. The configuration enables native completion
+and inlay hints for SQL buffers. It leaves your keymaps and SQL highlighting
+in place. Files without SQLWS directives stay quiet.
+
+Save [the example schema](../crates/cli/tests/fixtures/schema.toml) as
+`schema.toml` in a new directory. Create `orders.sql` beside it and save this
+query.
+
+```sql
+-- @law unique(order_id)
+-- @law not_null(order_id)
+-- @law preserves_sum(orders.amount -> total_amount)
+SELECT o.order_id, o.amount AS total_amount
+FROM orders o
+LEFT JOIN payments p ON o.order_id = p.order_id
+```
+
+An order can match several payments. Each match repeats the order ID and
+amount, so the first and third laws fail. The ID still comes from the
+non-null column on the left. The second law shows **Proven up to 3 rows/table**.
+That proof covers inputs with at most three rows in each table.
+
+- Press `K` on `unique` to see the syntax, an example, the violation, both
+  input tables and the query output. Hover also shows proofs when hints are off.
+- In a header comment, type `-- @` for directives. Type a space after
+  `-- @law` for law names. Press `Ctrl-Y` to accept a completion.
+- Edit the query to clear old results. Live diagnostics update as you type.
+  Save to check again, or run `:lua vim.lsp.buf.code_action()` and choose
+  **SQLWS — Check saved query** to rerun a check on an unchanged file.
+
+## Schema and checker paths
+
+The server looks for the nearest `schema.toml` from the SQL file's directory
+up to the workspace root. The Neovim configuration uses `schema.toml` and
+`.git` as root markers. To override either path, add the fields you need to
+the `vim.lsp.config('sqlws', { ... })` table before enabling the client.
+
+```lua
+init_options = {
+  schemaPath = 'db/schema.toml',
+  sqlwsPath = vim.fn.expand('~/tools/bin/sqlws'),
+},
+```
+
+`init_options.schemaPath` accepts an absolute path or a path relative to the
+workspace root. Without a workspace root, relative paths start at the query's
+directory. Set `init_options.sqlwsPath` to the absolute path of the checker.
+Restart the client after changing these options.
+
+If the server does not attach, run `:checkhealth vim.lsp` in the SQL buffer
+and check that Neovim can find `sqlws-lsp`. If a save shows **Check unavailable**,
+editing features still work. Install the checker or correct its path. If the
+JSON report is incompatible, reinstall both programs from the same revision.
+Save again or use the code action to retry.
+
+## Other editors
+
+Register `sqlws-lsp` as a stdio language server for file-backed SQL documents.
+Use a workspace root containing the schema and queries. Pass `schemaPath` or
+`sqlwsPath` in `initializationOptions` if needed. Enable semantic tokens and
+inlay hints, and send save notifications to trigger verification.
