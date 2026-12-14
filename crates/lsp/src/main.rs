@@ -3,7 +3,9 @@ use std::process::ExitCode;
 
 use lsp_server::Connection;
 
+mod diagnostics;
 pub mod position;
+mod schema;
 mod server;
 mod session;
 

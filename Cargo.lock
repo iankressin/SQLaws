@@ -2311,10 +2311,13 @@ dependencies = [
 name = "sqlws-lsp"
 version = "0.6.4"
 dependencies = [
+ "crossbeam-channel",
  "ls-types",
  "lsp-server",
+ "serde",
  "serde_json",
  "sqlws-frontend",
+ "sqlws-ir",
  "thiserror",
 ]
 

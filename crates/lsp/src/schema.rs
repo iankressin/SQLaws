@@ -1,0 +1,136 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::{fs, str};
+
+use ls_types::{InitializeParams, Uri};
+use serde::Deserialize;
+use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Options {
+    schema_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Initialization {
+    root_uri: Option<Uri>,
+    #[serde(rename = "initializationOptions")]
+    options: Option<Options>,
+    #[serde(flatten)]
+    params: InitializeParams,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Workspace {
+    folders: Vec<PathBuf>,
+    root: Option<PathBuf>,
+    options: Options,
+}
+
+pub(crate) fn file_path(uri: &Uri) -> Option<PathBuf> {
+    if !uri.scheme().as_str().eq_ignore_ascii_case("file") {
+        return None;
+    }
+    let path = uri.to_file_path()?;
+    path.is_absolute().then(|| path.into_owned())
+}
+
+impl Workspace {
+    pub(crate) fn new(init: Initialization) -> Self {
+        let folders = init
+            .params
+            .workspace_folders
+            .into_iter()
+            .flatten()
+            .filter_map(|folder| file_path(&folder.uri))
+            .collect();
+        let root = init.root_uri.as_ref().and_then(file_path);
+        Self { folders, root, options: init.options.unwrap_or_default() }
+    }
+
+    pub(crate) fn schema_for(&self, query: &Path) -> PathBuf {
+        let configured = self.options.schema_path.as_deref();
+        let root = self
+            .folders
+            .iter()
+            .filter(|dir| query.starts_with(dir))
+            .max_by_key(|dir| dir.components().count())
+            .or_else(|| {
+                self.root.as_ref().filter(|dir| configured.is_some() || query.starts_with(dir))
+            })
+            .map_or_else(|| query.parent().unwrap_or(query), PathBuf::as_path);
+        resolve(query, root, configured).unwrap_or_else(|| root.join("schema.toml"))
+    }
+}
+
+pub(crate) fn resolve(query: &Path, root: &Path, configured: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = configured {
+        return Some(root.join(path));
+    }
+    query
+        .parent()?
+        .ancestors()
+        .take_while(|dir| dir.starts_with(root))
+        .map(|dir| dir.join("schema.toml"))
+        .find(|path| path.try_exists().unwrap_or(true))
+}
+
+#[derive(Debug)]
+pub(crate) enum SchemaState {
+    Missing(PathBuf),
+    Unreadable(PathBuf, ErrorKind),
+    Invalid(PathBuf, FrontendError),
+    Ready(SchemaSpec),
+}
+
+impl SchemaState {
+    fn parse(path: &Path, contents: &Result<Vec<u8>, ErrorKind>) -> Self {
+        let text = match contents {
+            Err(ErrorKind::NotFound) => return Self::Missing(path.to_owned()),
+            Err(kind) => return Self::Unreadable(path.to_owned(), *kind),
+            Ok(bytes) => str::from_utf8(bytes),
+        };
+        let Ok(text) = text else {
+            return Self::Unreadable(path.to_owned(), ErrorKind::InvalidData);
+        };
+        match parse_schema_toml(text) {
+            Ok(schema) => Self::Ready(schema),
+            Err(error) => Self::Invalid(path.to_owned(), error),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Snapshot {
+    contents: Result<Vec<u8>, ErrorKind>,
+    state: SchemaState,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Schemas(BTreeMap<PathBuf, Snapshot>);
+
+impl Schemas {
+    pub(crate) fn refresh(&mut self, paths: BTreeSet<&Path>, poll: bool) -> BTreeSet<PathBuf> {
+        if poll {
+            self.0.retain(|path, _| paths.contains(path.as_path()));
+        }
+        let mut changed = BTreeSet::new();
+        for path in paths {
+            let contents = fs::read(path).map_err(|error| error.kind());
+            if self.0.get(path).is_some_and(|old| old.contents == contents) {
+                continue;
+            }
+            let state = SchemaState::parse(path, &contents);
+            self.0.insert(path.to_owned(), Snapshot { contents, state });
+            changed.insert(path.to_owned());
+        }
+        changed
+    }
+
+    pub(crate) fn get(&self, path: &Path) -> Option<&SchemaState> {
+        self.0.get(path).map(|snapshot| &snapshot.state)
+    }
+}

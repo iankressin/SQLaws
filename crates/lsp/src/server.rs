@@ -1,11 +1,14 @@
+use std::time::Instant;
+
+use crossbeam_channel::{RecvTimeoutError, TryRecvError};
 use ls_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument, Exit,
     Notification as _, PublishDiagnostics,
 };
 use ls_types::request::{Initialize, Request as _, Shutdown};
 use ls_types::{
-    DidCloseTextDocumentParams, InitializeParams, InitializeResult, PositionEncodingKind,
-    PublishDiagnosticsParams, ServerCapabilities, TextDocumentSyncKind, TextDocumentSyncOptions,
+    DidCloseTextDocumentParams, InitializeResult, PositionEncodingKind, PublishDiagnosticsParams,
+    ServerCapabilities, TextDocumentSyncKind, TextDocumentSyncOptions,
 };
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use thiserror::Error;
@@ -30,12 +33,20 @@ enum Phase {
 }
 
 pub(crate) fn serve(connection: &Connection) -> Result<(), ServerError> {
+    serve_with_clock(connection, Instant::now)
+}
+
+pub(crate) fn serve_with_clock(
+    connection: &Connection,
+    mut clock: impl FnMut() -> Instant,
+) -> Result<(), ServerError> {
     let mut phase = Phase::Starting;
     let mut session = Session::default();
-    for message in &connection.receiver {
+    loop {
+        let message = receive(connection, &phase, &mut session, &mut clock)?;
         match message {
             Message::Request(request) => {
-                let response = handle_request(&mut phase, request);
+                let response = handle_request(&mut phase, &mut session, request);
                 send(connection, response.into())?;
             }
             Message::Notification(note) if note.method == Exit::METHOD => {
@@ -47,24 +58,58 @@ pub(crate) fn serve(connection: &Connection) -> Result<(), ServerError> {
             }
             Message::Notification(note) => {
                 if phase == Phase::Running {
-                    handle_notification(connection, &mut session, note)?;
+                    handle_notification(connection, &mut session, note, clock())?;
                 }
             }
             Message::Response(_) => {}
         }
     }
-    Err(ServerError::Disconnected)
+}
+
+fn receive(
+    connection: &Connection,
+    phase: &Phase,
+    session: &mut Session,
+    clock: &mut impl FnMut() -> Instant,
+) -> Result<Message, ServerError> {
+    while *phase == Phase::Running
+        && let Some(deadline) = session.deadline()
+    {
+        let now = clock();
+        if deadline <= now {
+            for update in session.tick(now)? {
+                publish(connection, update)?;
+            }
+            match connection.receiver.try_recv() {
+                Ok(message) => return Ok(message),
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => return Err(ServerError::Disconnected),
+            }
+        }
+        match connection.receiver.recv_deadline(deadline) {
+            Ok(message) => return Ok(message),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err(ServerError::Disconnected),
+        }
+    }
+    connection.receiver.recv().map_err(|_| ServerError::Disconnected)
+}
+
+fn publish(connection: &Connection, update: PublishDiagnosticsParams) -> Result<(), ServerError> {
+    let note = Notification::new(PublishDiagnostics::METHOD.to_owned(), update);
+    send(connection, note.into())
 }
 
 fn send(connection: &Connection, message: Message) -> Result<(), ServerError> {
     connection.sender.send(message).map_err(|_| ServerError::Disconnected)
 }
 
-fn handle_request(phase: &mut Phase, request: Request) -> Response {
+fn handle_request(phase: &mut Phase, session: &mut Session, request: Request) -> Response {
     let Request { id, method, params } = request;
     let (code, message) = match phase {
         Phase::Starting if method == Initialize::METHOD => {
-            if serde_json::from_value::<InitializeParams>(params).is_ok() {
+            if let Ok(params) = serde_json::from_value(params) {
+                *session = Session::initialize(params);
                 *phase = Phase::Running;
                 return Response::new_ok(id, initialize_result());
             }
@@ -106,21 +151,22 @@ fn handle_notification(
     connection: &Connection,
     session: &mut Session,
     note: Notification,
+    now: Instant,
 ) -> Result<(), ServerError> {
     match note.method.as_str() {
         DidOpenTextDocument::METHOD => {
             if let Ok(params) = serde_json::from_value(note.params) {
-                session.open(params)?;
+                session.open(params, now)?;
             }
         }
         DidChangeTextDocument::METHOD => {
             if let Ok(params) = serde_json::from_value(note.params) {
-                session.change(params)?;
+                session.change(params, now)?;
             }
         }
         DidSaveTextDocument::METHOD => {
             if let Ok(params) = serde_json::from_value(note.params) {
-                session.save(params);
+                session.save(params, now);
             }
         }
         DidCloseTextDocument::METHOD => {
@@ -131,8 +177,7 @@ fn handle_notification(
             let uri = params.text_document.uri;
             if let Some(document) = session.close(&uri) {
                 let clear = PublishDiagnosticsParams::new(uri, Vec::new(), Some(document.version));
-                let note = Notification::new(PublishDiagnostics::METHOD.to_owned(), clear);
-                send(connection, note.into())?;
+                publish(connection, clear)?;
             }
         }
         _ => {}
