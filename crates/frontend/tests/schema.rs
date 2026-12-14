@@ -1080,7 +1080,7 @@ const AXIOM_MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "kind = \"preserves_sum\"\ntable = \"users\"",
-        "unknown field `table`, expected one of `input_table`, `input_schema`, `input_column`, `output_column`, `by`, `output_table`, `output_schema`",
+        "unknown field `table`, expected one of `input_table`, `input_schema`, `input_column`, `output_column`, `by`, `filtered`, `output_table`, `output_schema`",
     ),
     (
         "kind = \"unique\"\ntable = \"users\"\ncolumns = [\"id\"]\nsorted = true",

@@ -1,13 +1,15 @@
 use sqlws_ir::{
-    CellValue, ColumnName, IrError, LawName, Numeric, Probe, SqlType, TableName, TypeContext,
+    CellValue, ColumnName, IrError, LawName, Numeric, Probe, ScalarExpression, SqlType, TableName,
+    TypeContext,
 };
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable};
+use crate::example::{Example, ExampleTable, column, select_where};
 use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::relation::Relation;
+use crate::shared::logic::{eq, gt, int as literal};
 use crate::shared::options::by::{By, candidate_keys};
 use crate::shared::options::filtered::Filtered;
 use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable};
@@ -22,7 +24,7 @@ pub(crate) struct PreservesSum {
 impl Law for PreservesSum {
     const DOC: LawDoc = LawDoc {
         name: "preserves_sum",
-        meaning: "`COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the equality holds per key group; `NULL` keys form one group and a missing group reads as `0`. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each summed column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one.",
+        meaning: "`COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the equality holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone are summed; a condition that reads another table excuses nothing, and the query must read `input_table` once. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each summed column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one.",
     };
     const PARAMS: Params = Params {
         positional: &[Param::Arrow(
@@ -33,7 +35,7 @@ impl Law for PreservesSum {
             },
             &Param::Column("output_column"),
         )],
-        options: &[Param::KeyMap("by")],
+        options: &[Param::KeyMap("by"), Param::Flag("filtered")],
         subject: SubjectFields::OUTPUT,
     };
 
@@ -42,6 +44,7 @@ impl Law for PreservesSum {
         let input_column = args.column("input_column")?;
         let output_column = args.column("output_column")?;
         let by = args.key_map("by")?;
+        let filtered = args.flag("filtered")?;
         let rows = site.host.relation(&input)?;
         let input_measure =
             Measure::sum(&rows, input_column, not_summable(TypeContext::PreservesSumInputColumn))?;
@@ -50,8 +53,9 @@ impl Law for PreservesSum {
             output_column,
             not_summable(TypeContext::PreservesSumOutputColumn),
         )?;
+        let filter = Filtered::bind(&law(), site, &rows, filtered)?;
         let by = By::bind(&law(), &rows, site.subject, by)?;
-        let input = InputSide { table: input, filter: Filtered::default(), measure: input_measure };
+        let input = InputSide { table: input, filter, measure: input_measure };
         let totals = Totals::bind(site, input, output_measure, by, Compare::Equal)?;
         Ok(Self { totals })
     }
@@ -84,9 +88,11 @@ impl Law for PreservesSum {
             example("lost_row", &[Some(2), Some(2)], whole(&[Some(2)]), false),
         ];
         examples.extend(int_against_numeric());
+        examples.extend(filtered_examples());
         examples.extend(by_customer_examples());
         examples.extend(by_two_keys_examples());
         examples.extend(by_numeric_key_examples().into_iter().flatten());
+        examples.extend(by_filtered_examples());
         examples
     }
 }
@@ -156,6 +162,66 @@ fn law() -> LawName {
 fn int_against_numeric() -> Option<Example> {
     let half = CellValue::Numeric(Numeric::parse_output("1.5").ok()?);
     Some(example("int_against_numeric", &[Some(3)], vec![half.clone(), half], true))
+}
+
+fn filtered_examples() -> Vec<Example> {
+    let filtered_sum = filtered(amount_call());
+    vec![
+        query_example(
+            "filtered_skips_null_and_false",
+            unkeyed_tables(
+                &[[Some(1), Some(5)], [None, Some(7)], [Some(0), Some(9)]],
+                &[[Some(5)]],
+            ),
+            status_is_one(),
+            filtered_sum.clone(),
+            true,
+        ),
+        query_example(
+            "filtered_keeps_duplicates",
+            unkeyed_tables(
+                &[[Some(1), Some(2)], [Some(1), Some(2)], [Some(0), Some(3)]],
+                &[[Some(2)], [Some(2)]],
+            ),
+            status_is_one(),
+            filtered_sum.clone(),
+            true,
+        ),
+        query_example(
+            "filtered_skips_null_amounts",
+            unkeyed_tables(
+                &[[Some(1), None], [Some(1), Some(4)], [Some(0), Some(3)]],
+                &[[None], [Some(4)]],
+            ),
+            status_is_one(),
+            filtered_sum.clone(),
+            true,
+        ),
+        query_example(
+            "filtered_empty_table",
+            unkeyed_tables(&[], &[]),
+            status_is_one(),
+            filtered_sum.clone(),
+            true,
+        ),
+        query_example(
+            "where_without_filtered",
+            unkeyed_tables(&[[Some(1), Some(2)], [Some(0), Some(3)]], &[[Some(2)]]),
+            status_is_one(),
+            amount_call(),
+            false,
+        ),
+        query_example(
+            "filtered_on_the_summed_column",
+            unkeyed_tables(
+                &[[Some(1), Some(5)], [Some(1), Some(-2)], [Some(1), None]],
+                &[[Some(5)]],
+            ),
+            gt(column("amount"), literal(0)),
+            filtered_sum,
+            true,
+        ),
+    ]
 }
 
 fn whole(totals: &[Option<i64>]) -> Vec<CellValue> {
@@ -304,6 +370,35 @@ fn by_numeric_key_examples() -> Option<Vec<Example>> {
     ])
 }
 
+fn by_filtered_examples() -> Vec<Example> {
+    let per_customer =
+        filtered(amount_call()).with("by", Value::pairs(&[("customer_id", "customer_id")]));
+    vec![
+        query_example(
+            "by_filtered_skips_null_and_false",
+            keyed_tables(
+                &[
+                    [Some(1), Some(1), Some(5)],
+                    [Some(1), None, Some(7)],
+                    [Some(2), Some(0), Some(9)],
+                    [None, Some(1), Some(3)],
+                ],
+                &[[Some(1), Some(5)], [None, Some(3)]],
+            ),
+            status_is_one(),
+            per_customer.clone(),
+            true,
+        ),
+        query_example(
+            "by_filtered_empty",
+            keyed_tables(&[], &[]),
+            status_is_one(),
+            per_customer,
+            true,
+        ),
+    ]
+}
+
 fn keyed_example(
     name: &'static str,
     site: &KeyedSite,
@@ -323,6 +418,64 @@ fn keyed_example(
             .with("output_column", Value::column("total"))
             .with("by", Value::pairs(site.by)),
         query: None,
+        holds,
+    }
+}
+
+fn amount_call() -> Call {
+    call()
+        .with("input_table", Value::table("orders"))
+        .with("input_column", Value::column("amount"))
+        .with("output_column", Value::column("amount"))
+}
+
+fn filtered(call: Call) -> Call {
+    call.with("filtered", Value::Flag(true))
+}
+
+fn status_is_one() -> ScalarExpression {
+    eq(column("status"), literal(1))
+}
+
+fn unkeyed_tables(orders: &[[Option<i128>; 2]], out: &[[Option<i128>; 1]]) -> [ExampleTable; 2] {
+    let orders_columns = [("status", SqlType::Int), ("amount", SqlType::Int)];
+    [
+        ExampleTable::public("orders", &orders_columns, int_rows(orders)),
+        ExampleTable::public("out", &[("amount", SqlType::Int)], int_rows(out)),
+    ]
+}
+
+fn keyed_tables(orders: &[[Option<i128>; 3]], out: &[[Option<i128>; 2]]) -> [ExampleTable; 2] {
+    let orders_columns =
+        [("customer_id", SqlType::Int), ("status", SqlType::Int), ("amount", SqlType::Int)];
+    let out_columns = [("customer_id", SqlType::Int), ("amount", SqlType::Int)];
+    [
+        ExampleTable::public("orders", &orders_columns, int_rows(orders)),
+        ExampleTable::public("out", &out_columns, int_rows(out)),
+    ]
+}
+
+fn int_rows<const WIDTH: usize>(rows: &[[Option<i128>; WIDTH]]) -> Vec<Vec<CellValue>> {
+    rows.iter()
+        .map(|row| row.iter().map(|cell| cell.map_or(CellValue::Null, int)).collect())
+        .collect()
+}
+
+fn query_example(
+    name: &'static str,
+    [orders, out]: [ExampleTable; 2],
+    condition: ScalarExpression,
+    call: Call,
+    holds: bool,
+) -> Example {
+    let selected: Vec<&str> = out.columns.iter().map(|column| column.name.as_str()).collect();
+    let query = select_where("orders", "o", &selected, condition);
+    Example {
+        name,
+        subject: out.name.clone(),
+        tables: vec![orders, out],
+        call,
+        query: Some(query),
         holds,
     }
 }
