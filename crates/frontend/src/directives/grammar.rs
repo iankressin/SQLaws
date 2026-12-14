@@ -5,8 +5,10 @@ use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName};
 use sqlws_laws::{Call, Param, Params, TableRef, Value};
 
 use super::directive_laws;
-use super::scan::{SPACE_OR_TAB, closing_quote};
+use super::scan::closing_quote;
 use super::split_bare_word;
+
+const DIRECTIVE_WHITESPACE: [char; 3] = [' ', '\t', '\n'];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Token {
@@ -371,7 +373,8 @@ impl<'a> Cursor<'a> {
     }
 
     fn quoted_ident(&mut self, quoted: &'a str) -> Result<String, GrammarError> {
-        let close = closing_quote(quoted, '"').ok_or(GrammarError::UnterminatedQuotedIdentifier)?;
+        let line = quoted.split_once('\n').map_or(quoted, |(before, _)| before);
+        let close = closing_quote(line, '"').ok_or(GrammarError::UnterminatedQuotedIdentifier)?;
         let ident = quoted.get(..close).unwrap_or_default().replace("\"\"", "\"");
         if ident.is_empty() {
             return Err(GrammarError::EmptyQuotedIdentifier);
@@ -398,7 +401,7 @@ impl<'a> Cursor<'a> {
     }
 
     fn skip_whitespace(&mut self) {
-        self.rest = self.rest.trim_start_matches(SPACE_OR_TAB);
+        self.rest = self.rest.trim_start_matches(DIRECTIVE_WHITESPACE);
     }
 }
 
@@ -540,6 +543,28 @@ mod tests {
 
         let err = parse_args(&law(), &COUNTED, "()").unwrap_err();
         assert_eq!(err, GrammarError::MissingArgument { law: law(), field: "t" });
+    }
+
+    #[test]
+    fn parses_arguments_with_newlines_and_rejects_multiline_quotes() {
+        let call = parse_args(
+            &law(),
+            &COUNTED,
+            "(\n    billing.orders\n    -> n,\n    filtered = true\n )",
+        )
+        .unwrap();
+        let expected = Call::new(law())
+            .with("t", Value::table("orders"))
+            .with("s", Value::schema("billing"))
+            .with("c", Value::column("n"))
+            .with("filtered", Value::Flag(true));
+        assert_eq!(call, expected);
+
+        let mapped = parse_args(&law(), &KEYED, "(\n  by = (\n    a -> x,\n    b\n  )\n)").unwrap();
+        assert_eq!(mapped, Call::new(law()).with("by", pairs(&[("a", "x"), ("b", "b")])));
+
+        let err = parse_args(&law(), &INTERVAL, "(\n  \"a\n  b\", c\n)").unwrap_err();
+        assert_eq!(err, GrammarError::UnterminatedQuotedIdentifier);
     }
 
     #[test]

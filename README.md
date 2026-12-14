@@ -258,7 +258,7 @@ Flags and query paths can appear in any order. All queries are validated before 
 
 ### Query Directives (`-- @law`, `-- @bound`)
 
-Directives must use `--` line comments and appear before the SQL statement (`/* ... */` block comments and trailing directives are rejected). Every query file must declare at least one `-- @law`.
+Directives must use `--` line comments and appear before the SQL statement (`/* ... */` block comments and trailing directives are rejected). Every query file must declare at least one `-- @law`. A `-- @law` declaration whose argument list opens `(` on the `@law` line may span contiguous `--` comment lines until its matching `)`.
 
 <!-- laws:begin -->
 | Directive | Semantics |
