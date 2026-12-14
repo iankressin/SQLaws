@@ -2186,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "clap",
  "comfy-table",
@@ -2201,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-frontend"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "insta",
  "jiff",
@@ -2215,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-ir"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "serde",
  "thiserror",
@@ -2223,7 +2223,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-laws"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "sqlws-ir",
  "thiserror",
@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-solver"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "duckdb",
  "insta",
