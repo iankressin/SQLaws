@@ -84,7 +84,7 @@ impl ComparisonOp {
         }
     }
 
-    const fn flipped(self) -> Self {
+    pub(super) const fn flipped(self) -> Self {
         match self {
             Self::Eq => Self::Eq,
             Self::Neq => Self::Neq,

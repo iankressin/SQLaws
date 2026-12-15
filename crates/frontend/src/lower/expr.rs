@@ -290,7 +290,7 @@ impl Lowerer<'_> {
         }
     }
 
-    fn lower_binary_op(&self, op: &BinaryOperator, span: Span) -> Result<BinaryOp> {
+    pub(super) fn lower_binary_op(&self, op: &BinaryOperator, span: Span) -> Result<BinaryOp> {
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         let lowered = match op {
             BinaryOperator::Eq => BinaryOp::Eq,

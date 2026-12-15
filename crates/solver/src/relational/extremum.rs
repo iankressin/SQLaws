@@ -7,8 +7,8 @@ use crate::sym::{SymInt, SymRow, SymTable, SymVal};
 
 #[derive(Clone, Copy)]
 pub(super) struct Extremum {
-    column: usize,
-    direction: SortDirection,
+    pub(super) column: usize,
+    pub(super) direction: SortDirection,
     pub(super) ty: SqlType,
     pub(super) numeric_typmod: Option<NumericTypmod>,
 }
