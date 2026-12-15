@@ -243,7 +243,13 @@ mod tests {
         assert_eq!(filtered.table(), None);
         assert_eq!(
             projected.columns().columns,
-            [OutputColumn { qualifier: None, name: name("k"), ty: SqlType::Int, nullable: true }]
+            [OutputColumn {
+                qualifier: None,
+                name: name("k"),
+                ty: SqlType::Int,
+                nullable: true,
+                numeric_typmod: None
+            }]
         );
         assert_eq!(projected.table(), None);
         assert_eq!(names(&grouped), [name("a"), name("copies")]);

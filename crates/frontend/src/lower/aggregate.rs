@@ -209,14 +209,18 @@ fn lower_aggregate_call(
     let lower_argument = match normalize_ident(ident).as_str() {
         "count" => lower_count_arg,
         "sum" => lower_sum_arg,
+        "avg" => lower_avg_arg,
         _ => {
-            let construct = format!("function `{name}` (only COUNT and SUM are supported)");
+            let construct = format!("function `{name}` (only COUNT, SUM and AVG are supported)");
             return Err(lowerer.unsupported(construct, func_span));
         }
     };
     let (argument, span, treatment) = single_argument(lowerer, args, func_span)?;
     let op = lower_argument(lowerer, argument, span, func_span, from_scope)?;
     let Some(treatment) = treatment else { return Ok(op) };
+    if treatment == DuplicateTreatment::All && matches!(op, AggOp::Avg(_)) {
+        return Ok(op);
+    }
     let AggOp::CountColumn(column) = op else {
         return Err(lowerer.unsupported("aggregate DISTINCT/ALL modifier", func_span));
     };
@@ -298,6 +302,19 @@ fn lower_sum_arg(
     }
 }
 
+fn lower_avg_arg(
+    lowerer: &Lowerer<'_>,
+    arg: &FunctionArgExpr,
+    arg_span: Span,
+    func_span: Span,
+    from_scope: &FromScope,
+) -> Result<AggOp> {
+    let FunctionArgExpr::Expr(expr) = arg else {
+        return Err(lowerer.unsupported_or("wildcard in AVG", arg_span, func_span));
+    };
+    Ok(AggOp::Avg(argument_column(lowerer, expr, "AVG", from_scope)?))
+}
+
 fn argument_column(
     lowerer: &Lowerer<'_>,
     expr: &Expr,
@@ -321,7 +338,10 @@ fn resolved_op(op: &AggOp, input: &OutputSchema) -> AggOp {
     let mut resolved = op.clone();
     let column = match &mut resolved {
         AggOp::CountStar => return resolved,
-        AggOp::CountColumn(column) | AggOp::CountDistinct(column) | AggOp::Sum(column) => column,
+        AggOp::CountColumn(column)
+        | AggOp::CountDistinct(column)
+        | AggOp::Sum(column)
+        | AggOp::Avg(column) => column,
     };
     if let Ok(source) = input.resolve(column) {
         column.table.clone_from(&source.qualifier);

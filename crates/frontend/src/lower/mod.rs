@@ -25,8 +25,8 @@ use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    Catalog, ColumnName, IrError, OutputSchema, ProjectionItem, RelationName, RelationalExpression,
-    ScalarExpression, SchemaName, TableQualifier, validate_plan,
+    Catalog, ColumnName, IrError, NumericTypmod, OutputSchema, ProjectionItem, RelationName,
+    RelationalExpression, ScalarExpression, SchemaName, TableQualifier, validate_plan,
 };
 
 use crate::error::FrontendError;
@@ -293,6 +293,7 @@ impl Lowerer<'_> {
         } else {
             self.expand_row_items(&from_scope, pending)?
         };
+        let (items, modifiers): (Vec<_>, Vec<_>) = items.into_iter().unzip();
         let order_scope = OrderScope {
             projection: &select.projection,
             items: &items,
@@ -311,7 +312,7 @@ impl Lowerer<'_> {
         }
         let limit = limit.map(|count| self.bind_limit(count, keys, &order_scope)).transpose()?;
         let plan = order::project(input, items, select_distinct, limit);
-        let output_schema = validate_plan(self.catalog, &plan).map_err(|source| {
+        let mut output_schema = validate_plan(self.catalog, &plan).map_err(|source| {
             if let IrError::UnorderedLimitKey(ty) = source {
                 return self.unsupported(
                     format!("ordered LIMIT on {ty}"),
@@ -320,6 +321,11 @@ impl Lowerer<'_> {
             }
             self.ir_error(source, select_span)
         })?;
+        // A cast or JOIN USING can drop the SQL type modifier without changing
+        // the stored value's scale. Subsequent joins see the exposed modifier.
+        for (column, modifier) in output_schema.columns.iter_mut().zip(modifiers) {
+            column.numeric_typmod = modifier;
+        }
         Ok(LoweredQuery { plan, output_schema })
     }
 
@@ -427,7 +433,8 @@ impl Lowerer<'_> {
             SelectItem::UnnamedExpr(expr) => {
                 let lowered = self.lower_select_expr(expr, scope, from_scope, aggs)?;
                 let alias = self.bare_column_alias(expr)?;
-                Ok(PendingItem::Projection(ProjectionItem { expr: lowered, alias }))
+                let modifier = self.projected_modifier(expr, from_scope)?;
+                Ok(PendingItem::Projection((ProjectionItem { expr: lowered, alias }, modifier)))
             }
             SelectItem::ExprWithAlias { expr, alias } => {
                 let alias = ColumnName::new(normalize_ident(alias));
@@ -436,7 +443,8 @@ impl Lowerer<'_> {
                 } else {
                     self.lower_select_expr(expr, scope, from_scope, aggs)?
                 };
-                Ok(PendingItem::Projection(ProjectionItem { expr: lowered, alias }))
+                let modifier = self.projected_modifier(expr, from_scope)?;
+                Ok(PendingItem::Projection((ProjectionItem { expr: lowered, alias }, modifier)))
             }
             SelectItem::ExprWithAliases { .. } => {
                 Err(self.unsupported("multi-alias projection", item.span()))
@@ -450,10 +458,30 @@ impl Lowerer<'_> {
         }
     }
 
+    fn projected_modifier(
+        &self,
+        expr: &Expr,
+        from_scope: &FromScope,
+    ) -> Result<Option<NumericTypmod>> {
+        let expr = unwrap_nested(expr);
+        if let Some(column) = self.column_ref(expr)? {
+            return Ok(from_scope
+                .lookup(&column)
+                .map_err(|source| self.ir_error(source, expr.span()))?
+                .and_then(|bound| bound.numeric_typmod));
+        }
+        let Some(constant) = self.typed_constant(expr)? else {
+            return Ok(None);
+        };
+        let target = cast_type::CastTarget::from_data_type(constant.data_type)
+            .map_err(|source| self.numeric_error(source, constant.span))?;
+        Ok(target.and_then(|cast| cast.typmod))
+    }
+
     fn collect_aggregate_items(
         &self,
         pending: Vec<PendingItem<'_>>,
-    ) -> Result<Vec<ProjectionItem>> {
+    ) -> Result<Vec<BoundProjection>> {
         let mut items = Vec::with_capacity(pending.len());
         for entry in pending {
             match entry {
@@ -470,7 +498,7 @@ impl Lowerer<'_> {
         &self,
         from_scope: &FromScope,
         pending: Vec<PendingItem<'_>>,
-    ) -> Result<Vec<ProjectionItem>> {
+    ) -> Result<Vec<BoundProjection>> {
         let mut items = Vec::with_capacity(pending.len());
         for entry in pending {
             match entry {
@@ -488,7 +516,7 @@ impl Lowerer<'_> {
         from_scope: &FromScope,
         options: &WildcardAdditionalOptions,
         qualifier: Option<&SelectItemQualifiedWildcardKind>,
-    ) -> Result<Vec<ProjectionItem>> {
+    ) -> Result<Vec<BoundProjection>> {
         if has_wildcard_modifier(options) {
             return Err(self.unsupported("wildcard modifier", options.span()));
         }
@@ -506,9 +534,14 @@ impl Lowerer<'_> {
         };
         Ok(columns
             .iter()
-            .map(|col| ProjectionItem {
-                expr: ScalarExpression::Column(col.target.clone()),
-                alias: col.name.clone(),
+            .map(|col| {
+                (
+                    ProjectionItem {
+                        expr: ScalarExpression::Column(col.target.clone()),
+                        alias: col.name.clone(),
+                    },
+                    col.numeric_typmod,
+                )
             })
             .collect())
     }
@@ -553,8 +586,10 @@ impl QualifiedNameRole {
     }
 }
 
+type BoundProjection = (ProjectionItem, Option<NumericTypmod>);
+
 enum PendingItem<'a> {
-    Projection(ProjectionItem),
+    Projection(BoundProjection),
     Wildcard {
         item: &'a SelectItem,
         options: &'a WildcardAdditionalOptions,

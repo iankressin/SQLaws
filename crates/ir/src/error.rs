@@ -6,6 +6,7 @@ use crate::schema::SqlType;
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum TypeContext {
     SumArgument,
+    AvgArgument,
     NotOperand,
     UnaryNegationOperand,
     EqualityComparison,
@@ -21,6 +22,7 @@ impl fmt::Display for TypeContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::SumArgument => "SUM argument",
+            Self::AvgArgument => "AVG argument",
             Self::NotOperand => "NOT operand",
             Self::UnaryNegationOperand => "unary negation operand",
             Self::EqualityComparison => "equality comparison",
@@ -65,6 +67,9 @@ pub enum IrError {
 
     #[error("COUNT(DISTINCT ...) requires known equality for opaque column `{0}`")]
     OpaqueDistinctCount(ColumnRef),
+
+    #[error("AVG requires a known numeric scale for column `{0}`")]
+    UnknownAverageScale(ColumnRef),
 
     #[error(
         "LIKE and ILIKE require a valid literal pattern with a complete escape sequence and ASCII for ILIKE"

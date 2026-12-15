@@ -14,6 +14,7 @@ fn col_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
 
 fn out_col(qualifier: Option<&str>, name: &str, ty: SqlType, nullable: bool) -> OutputColumn {
     OutputColumn {
+        numeric_typmod: None,
         qualifier: qualifier.map(|name| TableQualifier::unqualified(RelationName::new(name))),
         name: ColumnName::new(name),
         ty,
@@ -23,6 +24,7 @@ fn out_col(qualifier: Option<&str>, name: &str, ty: SqlType, nullable: bool) -> 
 
 fn public_out_col(table: &str, name: &str, ty: SqlType, nullable: bool) -> OutputColumn {
     OutputColumn {
+        numeric_typmod: None,
         qualifier: Some(TableName::public(table).qualifier()),
         name: ColumnName::new(name),
         ty,
@@ -1267,4 +1269,33 @@ fn semijoin_checks_both_inputs_and_returns_only_the_left_schema() {
             Err(IrError::UnknownColumn(_))
         ));
     }
+}
+
+#[test]
+fn average_requires_integer_or_known_numeric_scale_and_returns_nullable_numeric() {
+    let catalog = numeric_catalog();
+    let average = |name: &str| RelationalExpression::Aggregate {
+        input: Box::new(scan("ledger", None)),
+        group_by: vec![],
+        aggregates: vec![AggregateExpression {
+            op: AggOp::Avg(col_ref(None, name)),
+            alias: ColumnName::new("mean"),
+        }],
+    };
+    for name in ["id", "amount"] {
+        let schema = validate_plan(&catalog, &average(name)).unwrap();
+        assert_eq!(schema.columns, [out_col(None, "mean", SqlType::Numeric, true)]);
+    }
+    assert_eq!(
+        validate_plan(&catalog, &average("fee")),
+        Err(IrError::UnknownAverageScale(col_ref(None, "fee")))
+    );
+    assert_eq!(
+        validate_plan(&catalog, &average("note")),
+        Err(IrError::TypeMismatch {
+            expected: SqlType::Int,
+            actual: SqlType::Text,
+            context: TypeContext::AvgArgument,
+        })
+    );
 }

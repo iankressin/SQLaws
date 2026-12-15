@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use sqlws_ir::{ColumnName, ColumnRef, SqlType, TableName, TableQualifier};
+use sqlws_ir::{ColumnName, ColumnRef, NumericTypmod, SqlType, TableName, TableQualifier};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
@@ -285,6 +285,7 @@ pub(crate) struct SymColMeta {
     pub(crate) qualifier: Option<TableQualifier>,
     pub(crate) name: ColumnName,
     pub(crate) ty: SqlType,
+    pub(crate) numeric_typmod: Option<NumericTypmod>,
 }
 
 #[derive(Clone, Debug)]

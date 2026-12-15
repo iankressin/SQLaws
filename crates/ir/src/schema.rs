@@ -67,6 +67,8 @@ pub struct OutputColumn {
     pub name: ColumnName,
     pub ty: SqlType,
     pub nullable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numeric_typmod: Option<NumericTypmod>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -176,7 +178,13 @@ mod tests {
     }
 
     fn sample_col(qualifier: Option<TableQualifier>, name: &str, nullable: bool) -> OutputColumn {
-        OutputColumn { qualifier, name: ColumnName::new(name), ty: SqlType::Int, nullable }
+        OutputColumn {
+            qualifier,
+            name: ColumnName::new(name),
+            ty: SqlType::Int,
+            nullable,
+            numeric_typmod: None,
+        }
     }
 
     #[test]
@@ -231,18 +239,21 @@ mod tests {
     #[test]
     fn output_schema_resolve_detects_ambiguous_table_before_column_lookup() {
         let order_id = OutputColumn {
+            numeric_typmod: None,
             qualifier: Some(TableName::public("orders").qualifier()),
             name: ColumnName::new("id"),
             ty: SqlType::Int,
             nullable: false,
         };
         let only_public = OutputColumn {
+            numeric_typmod: None,
             qualifier: Some(TableName::public("orders").qualifier()),
             name: ColumnName::new("only_public"),
             ty: SqlType::Int,
             nullable: false,
         };
         let billing_order_id = OutputColumn {
+            numeric_typmod: None,
             qualifier: Some(TableName::qualified("billing", "orders").qualifier()),
             name: ColumnName::new("id"),
             ty: SqlType::Int,

@@ -102,6 +102,7 @@ fn validate_scan(
             name: col.name.clone(),
             ty: col.ty,
             nullable: col.nullable,
+            numeric_typmod: col.numeric_typmod,
         })
         .collect();
     Ok(OutputSchema::with_scopes(columns, BTreeSet::from([qualifier])))
@@ -158,6 +159,12 @@ fn validate_project(
                 // Bare untyped NULL in a projection defaults to nullable TEXT.
                 ty: typed.ty.unwrap_or(SqlType::Text),
                 nullable: typed.nullable,
+                numeric_typmod: match &item.expr {
+                    ScalarExpression::Column(column) => input.resolve(column)?.numeric_typmod,
+                    ScalarExpression::Literal(_)
+                    | ScalarExpression::Unary { .. }
+                    | ScalarExpression::Binary { .. } => None,
+                },
             })
         })
         .collect::<Result<_, IrError>>()?;
@@ -215,8 +222,22 @@ fn aggregate_column(
             // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
             (ty, true)
         }
+        AggOp::Avg(col_ref) => {
+            let column = input.resolve(col_ref)?;
+            require_summable(column.ty, TypeContext::AvgArgument)?;
+            if column.ty == SqlType::Numeric && column.numeric_typmod.is_none() {
+                return Err(IrError::UnknownAverageScale(col_ref.clone()));
+            }
+            (SqlType::Numeric, true)
+        }
     };
-    Ok(OutputColumn { qualifier: None, name: agg.alias.clone(), ty, nullable })
+    Ok(OutputColumn {
+        qualifier: None,
+        name: agg.alias.clone(),
+        ty,
+        nullable,
+        numeric_typmod: None,
+    })
 }
 
 fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<(), IrError> {

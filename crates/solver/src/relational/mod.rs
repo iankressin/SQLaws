@@ -1,3 +1,4 @@
+mod average;
 mod limit;
 
 use std::collections::BTreeSet;
@@ -23,6 +24,7 @@ enum ResolvedAgg {
     CountDistinct(Vec<Bool>),
     SumInt(usize),
     SumNumeric(usize),
+    Average(average::Average),
 }
 
 impl ResolvedAgg {
@@ -31,7 +33,7 @@ impl ResolvedAgg {
             Self::CountStar | Self::CountColumn(_) | Self::CountDistinct(_) | Self::SumInt(_) => {
                 SqlType::Int
             }
-            Self::SumNumeric(_) => SqlType::Numeric,
+            Self::SumNumeric(_) | Self::Average(_) => SqlType::Numeric,
         }
     }
 }
@@ -100,7 +102,13 @@ fn encode_project(
         .map(|item| {
             let ty =
                 infer_expr_type(&item.expr, &table.schema, &table.scopes)?.unwrap_or(SqlType::Text);
-            Ok(SymColMeta { qualifier: None, name: item.alias.clone(), ty })
+            let numeric_typmod = if let ScalarExpression::Column(column) = &item.expr {
+                let index = table.resolve(column)?;
+                table.schema.get(index).and_then(|meta| meta.numeric_typmod)
+            } else {
+                None
+            };
+            Ok(SymColMeta { qualifier: None, name: item.alias.clone(), ty, numeric_typmod })
         })
         .collect::<Result<Vec<_>>>()?;
     let rows = table
@@ -267,6 +275,10 @@ fn resolve_aggregates(
                 distinct_values(&input.rows, group_indices, col).map(ResolvedAgg::CountDistinct)
             }
             AggOp::Sum(col_ref) => resolve_sum(input, input.resolve(col_ref)?),
+            AggOp::Avg(col_ref) => {
+                average::Average::resolve(input, input.resolve(col_ref)?, group_indices)
+                    .map(ResolvedAgg::Average)
+            }
         })
         .collect()
 }
@@ -321,6 +333,7 @@ fn aggregate_schema(
         qualifier: None,
         name: agg.alias.clone(),
         ty: resolved.sql_type(),
+        numeric_typmod: None,
     }));
     Ok(schema)
 }
@@ -368,9 +381,7 @@ fn eval_aggregates(
             Ok(match *agg {
                 ResolvedAgg::CountStar => SymVal::Int(count_true(members.iter().cloned().map(Ok))?),
                 ResolvedAgg::CountColumn(col_idx) => {
-                    SymVal::Int(count_true(rows.iter().zip(members).map(|(row, member)| {
-                        Ok(Bool::and(&[member, &row.val(col_idx)?.is_null().not()]))
-                    }))?)
+                    SymVal::Int(count_column(rows, members, col_idx)?)
                 }
                 ResolvedAgg::CountDistinct(ref firsts) => {
                     let group = firsts
@@ -389,9 +400,18 @@ fn eval_aggregates(
                 ResolvedAgg::SumNumeric(col_idx) => {
                     SymVal::Numeric(sum_numeric_column(rows.iter().zip(members), col_idx)?)
                 }
+                ResolvedAgg::Average(mean) => SymVal::Numeric(mean.evaluate(rows, members)?),
             })
         })
         .collect()
+}
+
+fn count_column(rows: &[SymRow], members: &[Bool], index: usize) -> Result<SymInt> {
+    count_true(
+        rows.iter()
+            .zip(members)
+            .map(|(row, member)| Ok(Bool::and(&[member, &row.val(index)?.is_null().not()]))),
+    )
 }
 
 fn count_true(conds: impl Iterator<Item = Result<Bool>>) -> Result<SymInt> {

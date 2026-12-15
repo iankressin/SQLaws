@@ -29,6 +29,7 @@ pub(crate) fn alloc_input_tables(
                 qualifier: Some(qualifier.clone()),
                 name: col.name.clone(),
                 ty: col.ty,
+                numeric_typmod: col.numeric_typmod,
             })
             .collect();
         let tbl_prefix = table_prefix(table_idx, name);
