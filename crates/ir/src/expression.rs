@@ -89,6 +89,7 @@ pub enum AggOp {
     CountColumn(ColumnRef),
     CountDistinct(ColumnRef),
     Sum(ColumnRef),
+    Avg(ColumnRef),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

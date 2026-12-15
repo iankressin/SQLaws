@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use sqlws_ir::{
-    ColumnName, ColumnRef, IrError, OutputSchema, RelationName, SqlType, TableQualifier,
+    ColumnName, ColumnRef, IrError, NumericTypmod, OutputSchema, RelationName, SqlType,
+    TableQualifier,
 };
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -37,6 +38,7 @@ pub(super) struct BoundColumn {
     pub(super) name: ColumnName,
     pub(super) target: ColumnRef,
     pub(super) ty: SqlType,
+    pub(super) numeric_typmod: Option<NumericTypmod>,
     pub(super) merged: bool,
 }
 
@@ -73,6 +75,7 @@ impl TableScope {
                 name: col.name.clone(),
                 target: ColumnRef::qualified(scope_name.clone(), col.name.clone()),
                 ty: col.ty,
+                numeric_typmod: col.numeric_typmod,
                 merged: false,
             })
             .collect();
@@ -333,6 +336,7 @@ columns = [
             name: ColumnName::new(c),
             target: q(t, c),
             ty: SqlType::Int,
+            numeric_typmod: None,
             merged: false,
         };
         let left = TableScope {
@@ -349,6 +353,7 @@ columns = [
             name: ColumnName::new("x"),
             target: q("a", "x"),
             ty: SqlType::Int,
+            numeric_typmod: None,
             merged: true,
         }];
         let scope =

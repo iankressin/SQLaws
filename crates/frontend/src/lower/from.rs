@@ -93,7 +93,7 @@ impl Lowerer<'_> {
                     (on, combined)
                 }
                 JoinCondition::Using(using) => {
-                    self.lower_join_using(from_scope, right_table, using)?
+                    self.lower_join_using(from_scope, right_table, using, kind)?
                 }
             };
             from_scope = next_scope;
@@ -112,6 +112,7 @@ impl Lowerer<'_> {
         left_scope: FromScope,
         right_table: TableScope,
         using: UsingClause<'_>,
+        kind: JoinKind,
     ) -> Result<(ScalarExpression, FromScope)> {
         let alias_name =
             self.check_using_alias(&left_scope, &right_table.scope_name, using.alias)?;
@@ -119,7 +120,15 @@ impl Lowerer<'_> {
         let mut merged = Vec::with_capacity(using.cols.len());
         let mut predicate: Option<ScalarExpression> = None;
         for col in using.cols {
-            let (bound, eq) = self.lower_using_column(&left_scope, &right_table, col, &mut seen)?;
+            let ident = self.single_ident(col, "qualified column name in JOIN USING")?;
+            let name = ColumnName::new(normalize_ident(ident));
+            if !seen.insert(name.clone()) {
+                return Err(
+                    self.join_using_error(JoinUsingError::DuplicateColumn(name), ident.span)
+                );
+            }
+            let (bound, eq) =
+                self.lower_using_column(&left_scope, &right_table, kind, (name, ident.span))?;
             predicate = Some(match predicate {
                 None => eq,
                 Some(acc) => ScalarExpression::Binary {
@@ -158,33 +167,44 @@ impl Lowerer<'_> {
         &self,
         left_scope: &FromScope,
         right_table: &TableScope,
-        col: &ObjectName,
-        seen: &mut BTreeSet<ColumnName>,
+        kind: JoinKind,
+        (name, span): (ColumnName, Span),
     ) -> Result<(BoundColumn, ScalarExpression)> {
-        let ident = self.single_ident(col, "qualified column name in JOIN USING")?;
-        let name = ColumnName::new(normalize_ident(ident));
-        if !seen.insert(name.clone()) {
-            return Err(self.join_using_error(JoinUsingError::DuplicateColumn(name), ident.span));
-        }
         let left = resolve_unique_column(left_scope.visible(), &name, JoinSide::Left)
-            .map_err(|source| self.join_using_error(source, ident.span))?;
+            .map_err(|source| self.join_using_error(source, span))?;
         let right = resolve_unique_column(&right_table.columns, &name, JoinSide::Right)
-            .map_err(|source| self.join_using_error(source, ident.span))?;
+            .map_err(|source| self.join_using_error(source, span))?;
         if left.ty != right.ty {
             let source = IrError::TypeMismatch {
                 expected: left.ty,
                 actual: right.ty,
                 context: TypeContext::EqualityComparison,
             };
-            return Err(self.ir_error(source, ident.span));
+            return Err(self.ir_error(source, span));
         }
         let eq = ScalarExpression::Binary {
             op: BinaryOp::Eq,
             left: Box::new(ScalarExpression::Column(left.target.clone())),
             right: Box::new(ScalarExpression::Column(right.target.clone())),
         };
-        // SQL INNER/LEFT JOIN USING represents a same-typed merged column as the left input column.
-        let merged = BoundColumn { name, target: left.target.clone(), ty: left.ty, merged: true };
+        // PostgreSQL prefers an unmodified input for INNER JOIN USING. Equal numerics
+        // can have different display scales, which changes the rounding of AVG.
+        let numeric_typmod = left.numeric_typmod.filter(|m| Some(*m) == right.numeric_typmod);
+        let source = if kind == JoinKind::Inner
+            && left.numeric_typmod.is_some()
+            && right.numeric_typmod.is_none()
+        {
+            right
+        } else {
+            left
+        };
+        let merged = BoundColumn {
+            name,
+            target: source.target.clone(),
+            ty: left.ty,
+            numeric_typmod,
+            merged: true,
+        };
         Ok((merged, eq))
     }
 

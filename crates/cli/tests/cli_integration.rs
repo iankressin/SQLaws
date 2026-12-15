@@ -1478,3 +1478,41 @@ fn semijoin_distinguishes_not_in_from_not_exists_on_nulls() {
     let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
     assert_eq!(example["inputs"]["public.carriers"]["rows"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn average_global_empty_group_has_null_means() {
+    let (_, report) = run_check_json(NUMERIC_SCHEMA_PATH, "tests/fixtures/average_empty.sql");
+    assert_eq!(outcome_names(&report), ["Violated", "Violated", "Proven"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["inputs"]["public.orders"]["rows"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn average_matches_integer_and_fixed_scale_group_keys() {
+    let (_, report) = run_check_json(NUMERIC_SCHEMA_PATH, "tests/fixtures/average_keys.sql");
+    assert_eq!(outcome_names(&report), ["Proven"]);
+}
+
+#[test]
+fn average_uses_duplicate_rows_and_rounds_one_third_before_arithmetic() {
+    let (_, report) = run_check_json(SCHEMA_PATH, "tests/fixtures/average_duplicates.sql");
+    assert_eq!(outcome_names(&report), ["Violated", "Proven"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["inputs"]["public.orders"]["rows"].as_array().unwrap().len(), 3);
+    let mean = &example["output"]["rows"][0]["cells"][1]["Numeric"];
+    assert_eq!(mean, "0.33333333333333333333");
+}
+
+#[test]
+fn average_rounds_a_half_integer_at_postgresql_scale_zero() {
+    let (_, report) = run_check_json(SCHEMA_PATH, "tests/fixtures/average_rounding.sql");
+    assert_eq!(outcome_names(&report), ["Violated"]);
+}
+
+#[test]
+fn average_preserves_fixed_scale_across_ctes_and_propagates_nan() {
+    let (_, report) = run_check_json(NUMERIC_SCHEMA_PATH, "tests/fixtures/average_special.sql");
+    assert_eq!(outcome_names(&report), ["Violated", "Proven"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["output"]["rows"][0]["cells"][1]["Numeric"], "NaN");
+}

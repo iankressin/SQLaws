@@ -123,6 +123,7 @@ pub(crate) fn col_meta(qualifier: Option<&str>, name: &str, ty: SqlType) -> SymC
         qualifier: qualifier.map(|table| TableName::public(table).qualifier()),
         name: ColumnName::new(name),
         ty,
+        numeric_typmod: None,
     }
 }
 
@@ -131,7 +132,7 @@ pub(crate) fn col_meta_qualified(
     name: &str,
     ty: SqlType,
 ) -> SymColMeta {
-    SymColMeta { qualifier, name: ColumnName::new(name), ty }
+    SymColMeta { qualifier, name: ColumnName::new(name), ty, numeric_typmod: None }
 }
 
 pub(crate) fn sym_row(present: bool, vals: Vec<SymVal>) -> SymRow {

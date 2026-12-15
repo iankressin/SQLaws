@@ -764,7 +764,7 @@ fn rejects_unsupported_functions_uniformly_in_select_and_row_clauses() {
         let FrontendError::UnsupportedConstruct { construct, span } = err else {
             panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
         };
-        assert_eq!(construct, "function `LOWER` (only COUNT and SUM are supported)");
+        assert_eq!(construct, "function `LOWER` (only COUNT, SUM and AVG are supported)");
         let text_span = span.expect("expected non-empty span for unsupported function");
         assert_span_in_bounds(sql, text_span);
         assert!(
@@ -1440,4 +1440,71 @@ fn text_patterns_require_supported_literal_patterns_and_inputs() {
         let sql = format!("SELECT note FROM orders WHERE {predicate}");
         assert!(check(&sql).is_err(), "{sql}");
     }
+}
+
+#[test]
+fn average_supports_all_grouping_and_ordering_but_rejects_unsupported_arguments() {
+    let query = lower_ok(
+        "SELECT customer_id, AVG(ALL amount) AS mean FROM orders GROUP BY customer_id ORDER BY AVG(amount) DESC LIMIT 2",
+    );
+    assert_eq!(
+        schema_summary(&query.output_schema.columns),
+        [("customer_id", SqlType::Int, true), ("mean", SqlType::Numeric, true),]
+    );
+    for arg in ["*", "amount + 1", "DISTINCT amount", "COUNT(*)"] {
+        assert_unsupported_with_span(&format!("SELECT AVG({arg}) AS mean FROM orders"));
+    }
+    assert!(matches!(
+        lower_ir_err("WITH m AS (SELECT AVG(amount) AS a FROM orders) SELECT AVG(a) AS v FROM m").0,
+        IrError::UnknownAverageScale(_)
+    ));
+}
+
+#[test]
+fn average_uses_postgresql_numeric_sources_for_merged_join_columns() {
+    let schema = parse_schema_toml(
+        r#"
+        [[tables]]
+        name = "a"
+        columns = [{ name = "v", type = "numeric(10,2)" }]
+        [[tables]]
+        name = "b"
+        columns = [{ name = "v", type = "numeric" }]
+        [[tables]]
+        name = "c"
+        columns = [{ name = "v", type = "numeric(30,24)" }]
+        "#,
+    )
+    .unwrap();
+    let lower = |sql: &str| parse_and_lower_sql(sql, schema.catalog(), schema.session());
+    for query in [
+        "SELECT AVG(v) AS m FROM a JOIN b USING (v)",
+        "SELECT AVG(j.v) AS m FROM a JOIN b USING (v) AS j",
+        "SELECT AVG(v) AS m FROM a JOIN b USING (v) JOIN c USING (v)",
+        "WITH x AS (SELECT * FROM a JOIN b USING (v)) SELECT AVG(v) AS m FROM x",
+        "WITH x AS (SELECT v AS n FROM a JOIN b USING (v)) SELECT AVG(n) AS m FROM x",
+    ] {
+        assert!(
+            matches!(
+                lower(query),
+                Err(FrontendError::Ir { source: IrError::UnknownAverageScale(_), .. })
+            ),
+            "{query}"
+        );
+    }
+    for (prefix, join, source) in [
+        ("", "a LEFT JOIN b USING (v)", "public.a.v"),
+        ("", "a JOIN c USING (v)", "public.a.v"),
+        ("", "a JOIN c USING (v) JOIN b USING (v)", "public.a.v"),
+        ("WITH x AS (SELECT v::numeric AS v FROM c)", "a JOIN x USING (v)", "x.v"),
+        ("WITH x AS (SELECT * FROM c JOIN a USING (v))", "a JOIN x USING (v)", "x.v"),
+        ("WITH x AS (SELECT c.* FROM c JOIN a USING (v))", "a JOIN x USING (v)", "public.a.v"),
+        ("WITH x AS (SELECT v FROM a JOIN c USING (v))", "x JOIN b USING (v)", "x.v"),
+    ] {
+        let plan = |col: &str| {
+            lower(&format!("{prefix} SELECT AVG({col}) AS m FROM {join}")).unwrap().plan
+        };
+        assert_eq!(plan("v"), plan(source), "{prefix} {join}");
+    }
+    assert!(lower("SELECT AVG(a.v) AS m FROM a JOIN b USING (v)").is_ok());
 }
