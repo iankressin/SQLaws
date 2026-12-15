@@ -820,11 +820,98 @@ fn rejects_union_query() {
 }
 
 #[test]
-fn rejects_derived_tables_and_scalar_subqueries() {
+fn rejects_derived_tables_and_potentially_multirow_scalar_subqueries() {
     assert_unsupported_with_span("SELECT sub.order_id FROM (SELECT order_id FROM orders) sub");
-    assert_unsupported_with_span(
-        "SELECT order_id FROM orders WHERE amount > (SELECT SUM(amount) AS total FROM payments)",
+    for query in [
+        "SELECT amount FROM payments",
+        "SELECT DISTINCT amount FROM payments",
+        "SELECT amount FROM payments ORDER BY amount LIMIT 2",
+        "SELECT SUM(amount) FROM payments GROUP BY order_id",
+        "SELECT order_id, amount FROM payments ORDER BY order_id LIMIT 1",
+    ] {
+        assert_unsupported_with_span(&format!(
+            "SELECT order_id FROM orders WHERE amount > ({query})"
+        ));
+    }
+}
+
+#[test]
+fn scalar_comparison_reverses_the_operator_and_keeps_negation_inside_the_join() {
+    let plan = |filter: &str| lower_ok(&format!("SELECT order_id FROM orders WHERE {filter}")).plan;
+    let inner = "(SELECT AVG(amount) FROM payments)";
+    for (op, reverse) in
+        [("=", "="), ("<>", "!="), ("<", ">"), (">", "<"), (">=", "<="), ("<=", ">=")]
+    {
+        let direct = format!("amount {op} {inner}");
+        assert_eq!(plan(&direct), plan(&format!("{inner} {reverse} amount")));
+        assert_eq!(plan(&direct), plan(&format!("NOT NOT ({direct})")));
+        assert_ne!(plan(&direct), plan(&format!("NOT ({direct})")));
+    }
+}
+
+#[test]
+fn scalar_comparison_allows_singletons_and_resolves_names_locally() {
+    for predicate in [
+        "amount > (SELECT SUM(amount) AS total FROM payments)",
+        "amount < (SELECT AVG(amount) FROM payments WHERE amount > 1)",
+        "amount <= (SELECT MAX(amount) FROM orders o) AND o.note IS NULL",
+        "customer_id = (SELECT customer_id FROM orders ORDER BY amount LIMIT 1)",
+        "customer_id <> (SELECT customer_id FROM orders ORDER BY amount LIMIT 0)",
+        "amount = (SELECT COUNT(*) FROM payments GROUP BY order_id ORDER BY 1 LIMIT 1)",
+    ] {
+        lower_ok(&format!("SELECT o.order_id FROM orders o WHERE {predicate}"));
+    }
+    lower_ok(
+        "WITH q AS (SELECT COUNT(*) AS n FROM payments)
+         SELECT order_id FROM orders __sqlws_inner WHERE amount > (SELECT n FROM q)",
     );
+}
+
+#[test]
+fn scalar_comparison_rejects_outer_references_and_other_expression_contexts() {
+    for predicate in [
+        "amount < (SELECT MAX(o.amount) FROM payments)",
+        "amount < (SELECT MAX(amount) FROM payments WHERE order_id = o.order_id)",
+        "amount < (SELECT MAX(customer_id) FROM payments)",
+        "amount < (SELECT MAX(missing) FROM orders)",
+        "amount = (SELECT MAX(amount) FROM orders) OR amount = 0",
+        "amount + 1 = (SELECT MAX(amount) FROM orders)",
+        "amount = (SELECT amount FROM payments ORDER BY amount LIMIT 1 OFFSET 1)",
+        "amount = (SELECT MAX(amount) FROM payments HAVING COUNT(*) > 1)",
+    ] {
+        lower_err(&format!("SELECT order_id FROM orders o WHERE {predicate}"));
+    }
+}
+
+#[test]
+fn scalar_comparison_rejects_opaque_operands() {
+    let schema = parse_schema_toml(
+        r#"[[tables]]
+           name = "t"
+           columns = [{name="x", type="opaque"}, {name="id", type="int"}]"#,
+    )
+    .unwrap();
+    let sql = "SELECT id FROM t WHERE x = (SELECT x FROM t ORDER BY id LIMIT 1)";
+    assert!(
+        parse_and_lower_sql(sql, schema.catalog(), schema.session())
+            .unwrap_err()
+            .to_string()
+            .contains("opaque")
+    );
+}
+
+#[test]
+fn scalar_comparison_requires_matching_temporal_column_types() {
+    let schema = parse_schema_toml(
+        r#"[[tables]]
+           name = "t"
+           columns = [{name="d", type="date"}, {name="ts", type="timestamp"}]"#,
+    )
+    .unwrap();
+    for (col, valid) in [("ts", true), ("d", false)] {
+        let sql = format!("SELECT d FROM t WHERE ts < (SELECT MAX({col}) FROM t)");
+        assert_eq!(parse_and_lower_sql(&sql, schema.catalog(), schema.session()).is_ok(), valid);
+    }
 }
 
 #[test]

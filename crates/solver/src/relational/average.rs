@@ -1,13 +1,15 @@
-use sqlws_ir::{NumericTypmod, SqlType};
-use z3::ast::{Bool, Int, Real};
+use sqlws_ir::{NumericTypmod, SortDirection, SqlType};
+use z3::ast::{Ast, Bool, Int, Real};
 
 use crate::error::{Result, SolverError};
 use crate::sym::{
-    SymNumeric, SymRow, SymTable, promote_int_to_numeric, sum_int_column, sum_numeric_column,
+    NumericKind, SymNumeric, SymRow, SymTable, promote_int_to_numeric, sum_int_column,
+    sum_numeric_column,
 };
 use crate::z3_ops::{pow10_int, real_zero};
 
 use super::count_column;
+use super::extremum::Extremum;
 
 const BASE: u64 = 10_000;
 const DIGITS: i32 = 4;
@@ -55,7 +57,7 @@ impl Average {
 
     pub(super) fn evaluate(self, rows: &[SymRow], members: &[Bool]) -> Result<SymNumeric> {
         let entries = rows.iter().zip(members);
-        let (mut sum, scale) = match self.source {
+        let (mut sum, ty, numeric_typmod) = match self.source {
             // Every member has the representative key, including in the all-NULL group.
             Source::GroupingKey => {
                 let key = rows
@@ -63,66 +65,113 @@ impl Average {
                     .ok_or_else(|| SolverError::invariant("missing AVG group representative"))?;
                 return key.val(self.column)?.to_numeric();
             }
-            Source::Integer => (promote_int_to_numeric(&sum_int_column(entries, self.column)?), 0),
+            Source::Integer => {
+                (promote_int_to_numeric(&sum_int_column(entries, self.column)?), SqlType::Int, None)
+            }
             Source::Decimal(typmod) => {
-                (sum_numeric_column(entries, self.column)?, typmod.scale().max(0).unsigned_abs())
+                (sum_numeric_column(entries, self.column)?, SqlType::Numeric, Some(typmod))
             }
         };
         if rows.len() > 1 {
             let count = count_column(rows, members, self.column)?;
             let bound = u64::try_from(rows.len())
                 .map_err(|_| SolverError::invariant("AVG row count exceeds u64"))?;
-            sum.val.finite = divide(&sum.val.finite, &count.val, bound, scale);
+            let mean = divide(&sum.val.finite, &count.val, bound, numeric_typmod);
+            let endpoint = |direction| -> Result<Real> {
+                let op = Extremum { column: self.column, direction, ty, numeric_typmod };
+                Ok(op.evaluate(rows, members)?.to_numeric()?.val.finite)
+            };
+            // PostgreSQL keeps at least the input scale. Rounding fixes both finite
+            // endpoints, so even a rounded mean stays within the member interval.
+            let low = endpoint(SortDirection::Asc)?;
+            let high = endpoint(SortDirection::Desc)?;
+            let bounded = mean.lt(&low).ite(&low, &mean.gt(&high).ite(&high, &mean));
+            sum.val.finite = sum.val.is_kind(NumericKind::Finite).ite(&bounded, &real_zero());
         }
         Ok(sum)
     }
 }
 
-fn divide(total: &Real, count: &Int, bound: u64, scale: u16) -> Real {
-    let negative = total.lt(real_zero());
-    let magnitude = negative.ite(&(-total), total);
-    let ratio = quotient(&magnitude, count, 1, bound);
-    let (cutoff, count_weight) = leading_cutoff(count, bound);
+fn divide(total: &Real, count: &Int, bound: u64, typmod: Option<NumericTypmod>) -> Real {
+    choose_count(count, 1, bound, &|n| rounded_quotient(total, n, typmod))
+}
+
+fn choose_count(count: &Int, low: u64, high: u64, value: &impl Fn(u64) -> Real) -> Real {
+    if low == high {
+        return value(low);
+    }
+    let middle = low.midpoint(high);
+    let lower = choose_count(count, low, middle, value);
+    let upper = choose_count(count, middle + 1, high, value);
+    count.le(Int::from_u64(middle)).ite(&lower, &upper)
+}
+
+fn rounded_quotient(total: &Real, count: u64, typmod: Option<NumericTypmod>) -> Real {
+    if count == 1 {
+        return total.clone();
+    }
+    let scale = typmod.map_or(0, |m| m.scale().max(0).unsigned_abs());
+    let integer_digits = typmod.map(|m| i32::from(m.precision()) - i32::from(m.scale()));
+    let (cutoff, count_weight) = leading_cutoff(count);
     let minimum = i32::from(scale);
+    let magnitude = total.lt(real_zero()).ite(&(-total), total);
+    let units = total * pow10_int(u32::from(scale)).to_real();
+    let at_scale = |places: i32| {
+        let factor = pow10_int((places - minimum).unsigned_abs());
+        let rounded = rounded_multiple(&units, &factor, count);
+        (rounded / pow10_int(places.unsigned_abs()).to_real()).simplify()
+    };
     let mut weight = -i32::from(scale.div_ceil(4)) - count_weight - 1;
     let mut places = display_scale(weight, minimum);
-    let mut rounded = round_positive(&ratio, places);
+    let mut rounded = at_scale(places);
     while places > minimum {
         weight += 1;
+        // For numeric(p,s), |sum| < count × 10^(p-s). The next PostgreSQL
+        // weight threshold is at least count × 10^(4 × weight).
+        if integer_digits.is_some_and(|digits| DIGITS * weight >= digits) {
+            break;
+        }
         let next = display_scale(weight, minimum);
         if next != places {
-            let use_next = reaches_weight(&magnitude, &cutoff, weight);
-            rounded = use_next.ite(&round_positive(&ratio, next), &rounded);
+            let other = at_scale(next);
+            if other != rounded {
+                let use_next = reaches_weight(&magnitude, &cutoff, weight);
+                rounded = use_next.ite(&other, &rounded);
+            }
             places = next;
         }
     }
-    negative.ite(&(-&rounded), &rounded)
+    rounded
 }
 
-fn quotient(sum: &Real, count: &Int, low: u64, high: u64) -> Real {
-    if low == high {
-        return sum / Int::from_u64(low).to_real();
+fn rounded_multiple(units: &Real, factor: &Int, count: u64) -> Real {
+    // Fixed-scale inputs sum to an integral number of units. With a nonnegative
+    // remainder, PostgreSQL rounds half ties up for positive sums and down for negative sums.
+    let divisor = Int::from_u64(count);
+    let scaled = units * factor.to_real();
+    let residue = factor.modulo(&divisor).simplify();
+    if residue.as_u64() == Some(0) {
+        return scaled / divisor.to_real();
     }
-    let middle = low.midpoint(high);
-    let lower = quotient(sum, count, low, middle);
-    let upper = quotient(sum, count, middle + 1, high);
-    count.le(Int::from_u64(middle)).ite(&lower, &upper)
+    let remainder = (units.to_int() * residue).modulo(&divisor);
+    let twice = &remainder * Int::from_u64(2);
+    let positive_tie = Bool::and(&[twice.eq(&divisor), units.ge(real_zero())]);
+    let round_up = Bool::or(&[twice.gt(&divisor), positive_tie]);
+    let adjustment = round_up.ite(&(&divisor - &remainder), &(-&remainder));
+    (scaled + adjustment.to_real()) / divisor.to_real()
 }
 
 // PostgreSQL compares the first nonzero base-10000 digits and reduces the quotient
 // weight by one on a tie. A count of 10001 therefore has the same cutoff as 19999.
-fn leading_cutoff(count: &Int, bound: u64) -> (Real, i32) {
+fn leading_cutoff(count: u64) -> (Real, i32) {
     let mut weight = 0;
     let mut place = 1;
-    let mut cutoff = count + Int::from_i64(1);
-    while place <= bound / BASE {
+    while place <= count / BASE {
         weight += 1;
         place *= BASE;
-        let unit = Int::from_u64(place);
-        let next = (count / &unit + Int::from_i64(1)) * &unit;
-        cutoff = count.ge(&unit).ite(&next, &cutoff);
     }
-    (cutoff.to_real(), weight)
+    let next_digit = Int::from_u64(count / place + 1);
+    ((next_digit * Int::from_u64(place)).to_real(), weight)
 }
 
 fn reaches_weight(sum: &Real, cutoff: &Real, weight: i32) -> Bool {
@@ -134,22 +183,38 @@ fn display_scale(weight: i32, minimum: i32) -> i32 {
     (SIGNIFICANT_DIGITS - DIGITS * weight).clamp(minimum, MAX_SCALE)
 }
 
-fn round_positive(ratio: &Real, places: i32) -> Real {
-    let factor = pow10_int(places.unsigned_abs()).to_real();
-    let shifted = ratio * &factor + Real::from_rational(1, 2);
-    shifted.to_int().to_real() / factor
-}
-
 #[cfg(test)]
 mod tests {
     use sqlws_ir::NumericTypmod;
-    use z3::ast::{Ast, Bool, Int};
+    use z3::ast::{Ast, Bool, Int, Real};
 
     use crate::test_support::{
         assert_numeric_eq, eval_z3_bool, int_val, numeric_sym, numeric_val, sym_row,
     };
 
-    use super::{Average, Source, divide, leading_cutoff};
+    use super::{Average, Source, divide, leading_cutoff, pow10_int, rounded_multiple};
+
+    fn assert_rounding(count: u64, places: u32) {
+        let factor = pow10_int(places);
+        for units in 0..=count {
+            let n = Int::from_u64(units).to_real();
+            let quotient = &n * factor.to_real() / Int::from_u64(count).to_real();
+            let expected = (quotient + Real::from_rational(1, 2)).to_int().to_real();
+            let got = rounded_multiple(&n, &factor, count);
+            assert_eq!(got.eq(&expected).simplify().as_bool(), Some(true));
+            let negative = rounded_multiple(&(-n), &factor, count);
+            assert_eq!(negative.eq(-expected).simplify().as_bool(), Some(true));
+        }
+    }
+
+    #[test]
+    fn average_uses_the_same_half_up_rule_for_every_remainder() {
+        for count in [1, 2, 3, 4, 5, 6, 7, 11] {
+            for places in [0, 1, 2, 20] {
+                assert_rounding(count, places);
+            }
+        }
+    }
 
     #[test]
     fn average_matches_postgresql_at_decimal_and_weight_boundaries() {
@@ -168,9 +233,31 @@ mod tests {
             ("4000000000000", 3, 0, "1333333333333.3333"),
             ("3999999999998", 3, 0, "1333333333332.66666667"),
         ] {
-            let actual = divide(&numeric_sym(sum).finite, &Int::from_u64(count), 5, scale);
+            let typmod = (scale != 0).then(|| NumericTypmod::new(40, scale).unwrap());
+            let actual = divide(&numeric_sym(sum).finite, &Int::from_u64(count), 5, typmod);
             let equal = actual.eq(numeric_sym(expected).finite).simplify();
             assert_eq!(equal.as_bool(), Some(true), "sum {sum}, count {count}, scale {scale}");
+        }
+    }
+
+    #[test]
+    fn average_precision_bound_preserves_the_result_at_the_largest_finite_inputs() {
+        for (precision, scale, sum) in [
+            (4, 0, "29997"),
+            (6, 2, "-29999.96"),
+            (3, 7, "0.0002996"),
+            (4, -2, "-2999700"),
+            (20, 2, "2999999999999999999.96"),
+        ] {
+            let total = numeric_sym(sum).finite;
+            let count = Int::from_u64(3);
+            let narrow = Some(NumericTypmod::new(precision, scale).unwrap());
+            let wide = Some(NumericTypmod::new(1000, scale).unwrap());
+            let expected = divide(&total, &count, 3, wide);
+            assert_eq!(
+                divide(&total, &count, 3, narrow).eq(expected).simplify().as_bool(),
+                Some(true)
+            );
         }
     }
 
@@ -180,11 +267,12 @@ mod tests {
             (1, 2),
             (9999, 10000),
             (10000, 20000),
+            (10001, 20000),
             (19999, 20000),
             (20000, 30000),
             (100_000_000, 200_000_000),
         ] {
-            let (cutoff, _) = leading_cutoff(&Int::from_u64(count), 200_000_000);
+            let (cutoff, _) = leading_cutoff(count);
             assert_eq!(
                 cutoff.eq(Int::from_u64(threshold).to_real()).simplify().as_bool(),
                 Some(true)
@@ -220,5 +308,25 @@ mod tests {
         let rows = ["-1000", "0", "0"].map(|n| sym_row(true, vec![numeric_val(Some(n))]));
         let mean = average.evaluate(&rows, &[true; 3].map(Bool::from_bool)).unwrap();
         assert_numeric_eq(&mean.val, "-333.3333333333333333");
+    }
+
+    #[test]
+    fn average_rounds_within_fixed_scale_endpoints_and_keeps_nan() {
+        let average =
+            Average { column: 0, source: Source::Decimal(NumericTypmod::new(22, 2).unwrap()) };
+        let rows =
+            [Some("100000000000000000.00"), Some("100000000000000000.01"), None, Some("NaN")]
+                .map(|v| sym_row(true, vec![numeric_val(v)]));
+        for (mask, expected) in [
+            ([true, true, true, false], "100000000000000000.01"),
+            ([true, false, true, false], "100000000000000000"),
+            ([true, true, true, true], "NaN"),
+        ] {
+            let result = average.evaluate(&rows, &mask.map(Bool::from_bool)).unwrap();
+            assert!(!eval_z3_bool(&result.is_null));
+            assert_numeric_eq(&result.val, expected);
+        }
+        let mask = [false, false, true, false].map(Bool::from_bool);
+        assert!(eval_z3_bool(&average.evaluate(&rows, &mask).unwrap().is_null));
     }
 }

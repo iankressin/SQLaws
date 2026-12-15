@@ -1562,3 +1562,54 @@ fn extrema_grouped_limit_can_select_two_equal_non_null_occurrences() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0], rows[1]);
 }
+
+#[test]
+fn scalar_comparison_keeps_duplicate_maxima_but_never_nulls() {
+    let (_, report) =
+        run_check_json(UNCONSTRAINED_NUMERIC_SCHEMA_PATH, "tests/fixtures/scalar_max.sql");
+    assert_eq!(outcome_names(&report), ["Violated", "Proven"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    let rows = example["output"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], rows[1]);
+}
+
+#[test]
+fn scalar_comparison_mean_can_exceed_the_minimum_but_never_the_maximum() {
+    let (_, proof) =
+        run_check_json(UNCONSTRAINED_NUMERIC_SCHEMA_PATH, "tests/fixtures/scalar_average.sql");
+    assert_eq!(outcome_names(&proof), ["Proven"]);
+    let (_, witness) = run_check_json(
+        UNCONSTRAINED_NUMERIC_SCHEMA_PATH,
+        "tests/fixtures/scalar_average_witness.sql",
+    );
+    assert_eq!(outcome_names(&witness), ["Violated"]);
+    let example = &law_results(&witness)[0]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["inputs"]["public.t"]["rows"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn scalar_comparison_drops_unknown_even_with_negation_or_inequality() {
+    for query in ["tests/fixtures/scalar_empty.sql", "tests/fixtures/scalar_null.sql"] {
+        let (_, report) = run_check_json(UNCONSTRAINED_NUMERIC_SCHEMA_PATH, query);
+        assert_eq!(outcome_names(&report), ["Proven"], "{query}");
+    }
+}
+
+#[test]
+fn scalar_comparison_sees_zero_count_on_empty_input() {
+    let (_, report) =
+        run_check_json(UNCONSTRAINED_NUMERIC_SCHEMA_PATH, "tests/fixtures/scalar_count.sql");
+    assert_eq!(outcome_names(&report), ["Violated"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["output"]["rows"][0]["cells"][1]["Int"], 0);
+}
+
+#[test]
+fn scalar_comparison_of_tied_ordered_limit_uses_one_choice_for_all_outer_rows() {
+    let (_, report) = run_check_json(SCHEMA_PATH, "tests/fixtures/scalar_limit.sql");
+    assert_eq!(outcome_names(&report), ["Proven", "Violated"]);
+    let example = &law_results(&report)[1]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["inputs"]["public.orders"]["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(example["output"]["rows"].as_array().unwrap().len(), 1);
+}
