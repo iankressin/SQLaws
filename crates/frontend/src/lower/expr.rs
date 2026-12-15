@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
+
 use sqlparser::ast::{
     BinaryOperator, Expr, Function, InTarget, Spanned, UnaryOperator, Value, ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    BinaryOp, ColumnName, ColumnRef, Literal, Numeric, OutputSchema, RelationName,
+    BinaryOp, ColumnName, ColumnRef, IrError, Literal, Numeric, OutputSchema, RelationName,
     ScalarExpression, SchemaName, TableQualifier, UnaryOp,
 };
 
@@ -17,12 +19,34 @@ use super::{Lowerer, Result, normalize_ident};
 enum ExprTarget<'a> {
     Row,
     Select(&'a mut SelectAggregates),
+    Correlated { outer: &'a FromScope, targets: &'a BTreeMap<ColumnRef, ColumnRef> },
 }
 
 pub(super) struct ExprCx<'c> {
     pub(super) scope: &'c OutputSchema,
     pub(super) from_scope: &'c FromScope,
     target: ExprTarget<'c>,
+}
+
+impl<'c> ExprCx<'c> {
+    pub(super) fn correlated(
+        scope: &'c OutputSchema,
+        from_scope: &'c FromScope,
+        outer: &'c FromScope,
+        targets: &'c BTreeMap<ColumnRef, ColumnRef>,
+    ) -> Self {
+        Self { scope, from_scope, target: ExprTarget::Correlated { outer, targets } }
+    }
+
+    pub(super) fn resolve_ref(&self, col: ColumnRef) -> std::result::Result<ColumnRef, IrError> {
+        let ExprTarget::Correlated { outer, targets } = &self.target else {
+            return self.from_scope.resolve_ref(col);
+        };
+        let Some(inner) = self.from_scope.lookup(&col)? else {
+            return Ok(outer.bound(&col)?.target.clone());
+        };
+        targets.get(&inner.target).cloned().ok_or(IrError::UnknownColumn(col))
+    }
 }
 
 impl Lowerer<'_> {
@@ -47,10 +71,8 @@ impl Lowerer<'_> {
 
     pub(super) fn lower_expr(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<ScalarExpression> {
         if let Some(col_ref) = self.column_ref(expr)? {
-            let col_ref = cx
-                .from_scope
-                .resolve_ref(col_ref)
-                .map_err(|source| self.ir_error(source, expr.span()))?;
+            let col_ref =
+                cx.resolve_ref(col_ref).map_err(|source| self.ir_error(source, expr.span()))?;
             if let ExprTarget::Select(aggs) = &mut cx.target {
                 aggs.record_column(col_ref.clone(), expr.span());
             }
@@ -175,10 +197,10 @@ impl Lowerer<'_> {
         self.reject_clock_function(func, span)?;
         match &mut cx.target {
             ExprTarget::Select(aggs) => aggs.aggregate(self, func, None, cx.from_scope),
-            ExprTarget::Row if func.over.is_some() => {
+            ExprTarget::Row | ExprTarget::Correlated { .. } if func.over.is_some() => {
                 Err(self.unsupported("window function (OVER)", span))
             }
-            ExprTarget::Row => {
+            ExprTarget::Row | ExprTarget::Correlated { .. } => {
                 Err(self.unsupported(format!("function `{}` outside SELECT", func.name), span))
             }
         }

@@ -7,6 +7,8 @@ use crate::names::{ColumnName, ColumnRef, RelationName, TableName};
 pub enum JoinKind {
     Inner,
     Left,
+    Semi,
+    Anti,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

@@ -95,7 +95,9 @@ fn required_row_source(plan: &RelationalExpression) -> Option<&TableName> {
         | RelationalExpression::Distinct { input }
         | RelationalExpression::Rename { input, .. }
         | RelationalExpression::Join {
-            kind: JoinKind::Inner | JoinKind::Left, left: input, ..
+            kind: JoinKind::Inner | JoinKind::Left | JoinKind::Semi | JoinKind::Anti,
+            left: input,
+            ..
         } => required_row_source(input),
     }
 }

@@ -349,10 +349,21 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | `GROUP BY` on plain column references; `COUNT(*)`, `COUNT(col)`, `COUNT(ALL col)`, `COUNT(DISTINCT col)` on non-opaque columns, `SUM(col)` on `int` or `numeric` | `GROUP BY` expressions, `FILTER`, distinct counts on opaque columns, `SUM(DISTINCT col)`, nested aggregates, other aggregates (`AVG`, `MIN`, `MAX`), non-aggregate functions, qualified function names (`pg_catalog.sum`) |
 | `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering) | `*`, `/`, `%`, `CASE`, `COALESCE`, scalar subqueries, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
 | `[NOT] LIKE` and `[NOT] ILIKE` with [literal patterns](#text-patterns) and the builtin C.UTF-8 setting | Non-ASCII ILIKE patterns, pattern expressions, explicit `ESCAPE`, `ANY` |
-| `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists, opaque operands or subqueries in `IN` |
+| `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists and opaque operands in `IN` |
+| `[NOT] EXISTS (SELECT ...)` and `col [NOT] IN (SELECT [DISTINCT] col ...)` as top-level `WHERE` conditions joined by `AND`. Inner filters and selected columns may refer to the outer query. | Subqueries under `OR`, correlations in an inner `ON`, nested predicates, aggregates, grouping, ordering and limits inside these subqueries |
 | Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators, `numrange` |
+
+### Subquery predicates
+
+Name resolution checks the inner query before the outer query. As in a default PostgreSQL build, SQL identifiers are limited to 63 bytes, including quoted aliases. Truncation preserves complete UTF-8 characters.
+
+`EXISTS` keeps each outer row once if any inner row qualifies, even if several rows match. Use a literal, a column or `*` in the select list. The subquery needs a `FROM` clause and can read a previously defined CTE. Hidden system columns such as `ctid` are unsupported. Qualify an outer CTE column of the same name explicitly.
+
+`NOT IN` keeps a row only when every inner comparison is false. An empty subquery keeps even a NULL outer value. A NULL in the subquery prevents any outer row from passing. Use `NOT EXISTS` with an equality condition when an unknown comparison should count as a nonmatch.
+
+With `filtered = true`, ordinary conditions that read only the input table still filter the expected rows. A subquery can remove rows and break a preservation law. The existing restriction on reading the same input table twice also applies to subqueries.
 
 </details>
 

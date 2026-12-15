@@ -24,7 +24,7 @@ display_keywords!(SqlType {
     Date => "DATE", Timestamp => "TIMESTAMP", TimestampTz => "TIMESTAMPTZ",
     Numeric => "NUMERIC", Opaque => "OPAQUE",
 });
-display_keywords!(JoinKind { Inner => "INNER", Left => "LEFT" });
+display_keywords!(JoinKind { Inner => "INNER", Left => "LEFT", Semi => "SEMI", Anti => "ANTI" });
 display_keywords!(UnaryOp {
     Not => "NOT", Neg => "-", IsNull => "IS NULL", IsNotNull => "IS NOT NULL",
 });
