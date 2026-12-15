@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
@@ -10,9 +10,9 @@ use sqlws_frontend::{FrontendError, PreparedQuery, SchemaSpec};
 use sqlws_ir::{Catalog, Claim, ClaimResult, Outcome, VerificationBound};
 use sqlws_solver::SolverError;
 
-use crate::CheckArgs;
 use crate::render::{FileReport, Report, ReportedResult};
 use crate::violation::{ViolationError, violation};
+use crate::{CheckArgs, QueryInput};
 
 #[derive(Debug)]
 pub(crate) struct SourceFile {
@@ -37,6 +37,7 @@ impl SourceKind {
 
 #[derive(Debug)]
 pub(crate) enum CliError {
+    RepeatedStdin,
     ReadSource { kind: SourceKind, path: String, source: io::Error },
     Frontend { error: Box<FrontendError>, source: SourceFile },
     Solver { query: String, source: SolverError },
@@ -49,33 +50,51 @@ struct PreparedFile {
     prepared: PreparedQuery,
 }
 
-pub(crate) fn check(args: &CheckArgs) -> Result<Report, CliError> {
+pub(crate) fn check(args: CheckArgs) -> Result<Report, CliError> {
+    if args.queries.iter().filter(|input| matches!(input, QueryInput::Stdin)).count() > 1 {
+        return Err(CliError::RepeatedStdin);
+    }
     let schema = read_source(&args.schema, SourceKind::Schema)?;
     let spec = match sqlws_frontend::parse_schema_toml(&schema.text) {
         Ok(spec) => spec,
         Err(error) => return Err(CliError::Frontend { error: Box::new(error), source: schema }),
     };
-    let prepare = |path: &PathBuf| prepare_query(path, &spec, args.bound);
-    let prepared: Vec<_> = args.queries.iter().map(prepare).collect::<Result<_, _>>()?;
+    let prepare = |input| prepare_query(input, &spec, args.bound);
+    let inputs = args.queries.into_iter().chain(args.query.map(QueryInput::Inline));
+    let prepared: Vec<_> = inputs.map(prepare).collect::<Result<_, _>>()?;
     let files = verify_all(prepared)?;
     Ok(Report { schema: schema.display_path, files })
 }
 
 fn read_source(path: &Path, kind: SourceKind) -> Result<SourceFile, CliError> {
-    let display_path = display_path(path, cfg!(windows));
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(source) => return Err(CliError::ReadSource { kind, path: display_path, source }),
-    };
-    Ok(SourceFile { display_path, text })
+    source_file(display_path(path, cfg!(windows)), kind, fs::read_to_string(path))
+}
+
+fn source_file(
+    display_path: String,
+    kind: SourceKind,
+    contents: io::Result<String>,
+) -> Result<SourceFile, CliError> {
+    match contents {
+        Ok(text) => Ok(SourceFile { display_path, text }),
+        Err(source) => Err(CliError::ReadSource { kind, path: display_path, source }),
+    }
 }
 
 fn prepare_query(
-    path: &Path,
+    input: QueryInput,
     spec: &SchemaSpec,
     bound: Option<VerificationBound>,
 ) -> Result<PreparedFile, CliError> {
-    let query = read_source(path, SourceKind::Query)?;
+    let query = match input {
+        QueryInput::File(path) => read_source(&path, SourceKind::Query)?,
+        QueryInput::Stdin => source_file(
+            "<stdin>".to_owned(),
+            SourceKind::Query,
+            io::read_to_string(io::stdin().lock()),
+        )?,
+        QueryInput::Inline(text) => SourceFile { display_path: "<query>".to_owned(), text },
+    };
     let prepared = match sqlws_frontend::prepare_query(&query.text, spec, bound) {
         Ok(prepared) => prepared,
         Err(error) => return Err(CliError::Frontend { error: Box::new(error), source: query }),
@@ -172,7 +191,7 @@ mod tests {
     };
     use crate::render::ReportedResult;
     use crate::violation::ViolationError;
-    use crate::{CheckArgs, ExitStatus, OutputFormat};
+    use crate::{CheckArgs, ExitStatus, OutputFormat, QueryInput};
 
     fn outcome_status(result: &ReportedResult) -> ExitStatus {
         match result.outcome {
@@ -210,10 +229,11 @@ mod tests {
             schema: missing,
             bound: None,
             format: OutputFormat::Json,
-            queries: vec![PathBuf::from("queries/sample.sql")],
+            query: None,
+            queries: vec![QueryInput::File("queries/sample.sql".into())],
         };
 
-        let err = check(&args).unwrap_err();
+        let err = check(args).unwrap_err();
         let CliError::ReadSource { kind, path, .. } = err else {
             panic!("expected ReadSource error, got: {err:?}");
         };
@@ -224,18 +244,19 @@ mod tests {
     #[test]
     fn multi_file_verification_preserves_exact_input_order() {
         let queries = vec![
-            PathBuf::from("tests/fixtures/failing_left_join_fanout.sql"),
-            PathBuf::from("tests/fixtures/passing_order_totals.sql"),
-            PathBuf::from("tests/fixtures/bound_override.sql"),
+            QueryInput::File("tests/fixtures/failing_left_join_fanout.sql".into()),
+            QueryInput::File("tests/fixtures/passing_order_totals.sql".into()),
+            QueryInput::File("tests/fixtures/bound_override.sql".into()),
         ];
         let args = CheckArgs {
             schema: PathBuf::from("tests/fixtures/schema.toml"),
             bound: None,
             format: OutputFormat::Text,
+            query: None,
             queries,
         };
 
-        let report = check(&args).expect("multi-file check should succeed");
+        let report = check(args).expect("multi-file check should succeed");
         let ordered_queries: Vec<&str> =
             report.files.iter().map(|file| file.query.as_str()).collect();
         assert_eq!(
@@ -261,8 +282,11 @@ mod tests {
             "tests/fixtures/bound_override.sql",
         ];
         let prepared: Vec<_> = paths
-            .iter()
-            .map(|path| prepare_query(Path::new(path), &spec, None).expect("query should prepare"))
+            .into_iter()
+            .map(|path| {
+                prepare_query(QueryInput::File(path.into()), &spec, None)
+                    .expect("query should prepare")
+            })
             .collect();
 
         let files = verify_with_workers(prepared, 1)
