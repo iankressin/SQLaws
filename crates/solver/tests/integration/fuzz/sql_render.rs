@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
     AggOp, AggregateExpression, BinaryOp, CivilDate, ColumnRef, Date, JoinKind, Literal, Numeric,
-    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, TableName,
+    OrderedLimit, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, TableName,
     TableQualifier, Timestamp, UnaryOp,
 };
 
@@ -70,6 +70,7 @@ fn collect_exposed_aliases<'a>(plan: &'a RelationalExpression, aliases: &mut BTr
         RelationalExpression::Filter { input, .. }
         | RelationalExpression::Project { input, .. }
         | RelationalExpression::Aggregate { input, .. }
+        | RelationalExpression::Limit { input, .. }
         | RelationalExpression::Distinct { input } => collect_exposed_aliases(input, aliases),
         RelationalExpression::Join { left, right, .. } => {
             collect_exposed_aliases(left, aliases);
@@ -98,17 +99,32 @@ impl SqlRenderer<'_> {
             RelationalExpression::Distinct { input } => {
                 self.render_query(input, SelectDistinct::Distinct)
             }
+            RelationalExpression::Limit { input, limit } => {
+                if distinct == SelectDistinct::Distinct {
+                    return self.render_select(plan, SelectList::Star, distinct, None);
+                }
+                self.render_select(input, SelectList::Star, distinct, Some(limit))
+            }
             RelationalExpression::Project { input, items } => {
-                self.render_select(input, SelectList::Projection(items), distinct)
+                let select = SelectList::Projection(items);
+                if let RelationalExpression::Limit { input, limit } = input.as_ref()
+                    && distinct == SelectDistinct::All
+                {
+                    return self.render_select(input, select, distinct, Some(limit));
+                }
+                self.render_select(input, select, distinct, None)
             }
-            RelationalExpression::Aggregate { input, group_by, aggregates } => {
-                self.render_select(input, SelectList::Aggregate { group_by, aggregates }, distinct)
-            }
+            RelationalExpression::Aggregate { input, group_by, aggregates } => self.render_select(
+                input,
+                SelectList::Aggregate { group_by, aggregates },
+                distinct,
+                None,
+            ),
             RelationalExpression::Filter { .. }
             | RelationalExpression::Scan { .. }
             | RelationalExpression::Join { .. }
             | RelationalExpression::Rename { .. } => {
-                self.render_select(plan, SelectList::Star, distinct)
+                self.render_select(plan, SelectList::Star, distinct, None)
             }
         }
     }
@@ -118,6 +134,7 @@ impl SqlRenderer<'_> {
         source: &RelationalExpression,
         select_list: SelectList<'_>,
         distinct: SelectDistinct,
+        limit: Option<&OrderedLimit>,
     ) -> String {
         let (base, predicates) = collect_filters(source);
         let RenderedFrom { sql: from_sql, rewrites } = self.render_from_source(base);
@@ -134,7 +151,11 @@ impl SqlRenderer<'_> {
             SelectList::Aggregate { group_by, .. } => render_group_by_clause(group_by, scope),
             SelectList::Star | SelectList::Projection(_) => String::new(),
         };
-        format!("{} {projection} FROM {from_sql}{where_sql}{group_by_sql}", distinct.keyword())
+        let suffix = limit.map(|limit| render_limit(limit, scope)).unwrap_or_default();
+        format!(
+            "{} {projection} FROM {from_sql}{where_sql}{group_by_sql}{suffix}",
+            distinct.keyword()
+        )
     }
 
     fn render_from_source(&mut self, source: &RelationalExpression) -> RenderedFrom {
@@ -151,6 +172,7 @@ impl SqlRenderer<'_> {
             RelationalExpression::Filter { .. }
             | RelationalExpression::Project { .. }
             | RelationalExpression::Aggregate { .. }
+            | RelationalExpression::Limit { .. }
             | RelationalExpression::Distinct { .. } => {
                 RenderedFrom::plain(self.render_auto_subquery(source))
             }
@@ -172,6 +194,7 @@ impl SqlRenderer<'_> {
             RelationalExpression::Filter { .. } => self.render_filtered_join_operand(operand),
             RelationalExpression::Project { .. }
             | RelationalExpression::Aggregate { .. }
+            | RelationalExpression::Limit { .. }
             | RelationalExpression::Distinct { .. } => {
                 RenderedFrom::plain(self.render_auto_subquery(operand))
             }
@@ -195,6 +218,7 @@ impl SqlRenderer<'_> {
             | RelationalExpression::Project { .. }
             | RelationalExpression::Join { .. }
             | RelationalExpression::Aggregate { .. }
+            | RelationalExpression::Limit { .. }
             | RelationalExpression::Distinct { .. } => {
                 RenderedFrom::plain(self.render_auto_subquery(operand))
             }
@@ -289,6 +313,7 @@ fn collect_filters(
             | RelationalExpression::Project { .. }
             | RelationalExpression::Join { .. }
             | RelationalExpression::Aggregate { .. }
+            | RelationalExpression::Limit { .. }
             | RelationalExpression::Distinct { .. }
             | RelationalExpression::Rename { .. } => {
                 predicates.reverse();
@@ -309,6 +334,7 @@ fn column_scope_for_source<'a>(
         RelationalExpression::Filter { .. }
         | RelationalExpression::Project { .. }
         | RelationalExpression::Aggregate { .. }
+        | RelationalExpression::Limit { .. }
         | RelationalExpression::Distinct { .. } => ColumnScope::Unqualified,
     }
 }
@@ -332,6 +358,22 @@ fn render_projection_items(items: &[ProjectionItem], scope: ColumnScope<'_>) -> 
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn render_limit(limit: &OrderedLimit, scope: ColumnScope<'_>) -> String {
+    let keys = limit
+        .keys
+        .iter()
+        .map(|key| {
+            let mut expr = render_scalar(&key.expr, scope);
+            if matches!(key.expr, ScalarExpression::Literal(_)) {
+                expr = format!("CASE WHEN TRUE THEN {expr} END");
+            }
+            format!("{expr} {} {}", key.direction, key.nulls)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(" ORDER BY {keys} LIMIT {}", limit.count)
 }
 
 fn render_where_clause(predicates: &[&ScalarExpression], scope: ColumnScope<'_>) -> String {

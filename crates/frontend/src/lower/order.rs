@@ -1,8 +1,12 @@
 use sqlparser::ast::{
-    Expr, Ident, OrderBy, OrderByKind, OrderBySort, SelectItem, Spanned, Value, ValueWithSpan,
+    Expr, Ident, LimitClause, OrderBy, OrderByKind, OrderBySort, SelectItem, Spanned, Value,
+    ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{ColumnName, OutputSchema, ProjectionItem, ScalarExpression, SqlType};
+use sqlws_ir::{
+    ColumnName, ColumnRef, LimitId, NullPlacement, OrderKey, OrderedLimit, OutputSchema,
+    ProjectionItem, RelationalExpression, ScalarExpression, SortDirection, SqlType,
+};
 
 use super::aggregate::SelectAggregates;
 use super::expr::unwrap_nested;
@@ -18,11 +22,60 @@ pub(super) struct OrderScope<'s> {
 }
 
 pub(super) struct SortKey {
-    expr: ScalarExpression,
+    key: OrderKey,
     span: Span,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct LimitCount {
+    id: LimitId,
+    count: u64,
+}
+
 impl Lowerer<'_> {
+    pub(super) fn lower_limit(&self, clause: &LimitClause, ordered: bool) -> Result<LimitCount> {
+        let unsupported = || self.unsupported("LIMIT/OFFSET", clause.span());
+        let LimitClause::LimitOffset { limit: Some(expr), offset: None, limit_by } = clause else {
+            return Err(unsupported());
+        };
+        if !ordered || !limit_by.is_empty() {
+            return Err(unsupported());
+        }
+        let Expr::Value(ValueWithSpan { value: Value::Number(count, false), .. }) = expr else {
+            return Err(unsupported());
+        };
+        let count = count
+            .parse::<i64>()
+            .ok()
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(unsupported)?;
+        let span = self.span(expr.span()).ok_or_else(unsupported)?;
+        Ok(LimitCount { id: LimitId(span.offset), count })
+    }
+
+    pub(super) fn bind_limit(
+        &self,
+        count: LimitCount,
+        keys: Vec<SortKey>,
+        scope: &OrderScope<'_>,
+    ) -> Result<OrderedLimit> {
+        let keys = keys
+            .into_iter()
+            .map(|SortKey { mut key, span }| {
+                if !scope.distinct {
+                    return Ok(key);
+                }
+                let item =
+                    scope.items.iter().find(|item| item.expr == key.expr).ok_or_else(|| {
+                        self.unsupported("ORDER BY key missing from SELECT DISTINCT", span)
+                    })?;
+                key.expr = ScalarExpression::Column(ColumnRef::unqualified(item.alias.clone()));
+                Ok(key)
+            })
+            .collect::<Result<_>>()?;
+        Ok(OrderedLimit { count: count.count, id: count.id, keys })
+    }
+
     pub(super) fn lower_order_by(
         &self,
         order: Option<&OrderBy>,
@@ -44,7 +97,14 @@ impl Lowerer<'_> {
                     return Err(self.unsupported("ORDER BY modifier", key.span()));
                 }
                 let expr = self.sort_expr(unwrap_nested(&key.expr), scope, aggs)?;
-                Ok(SortKey { expr, span: key.expr.span() })
+                let descending = matches!(key.options.sort, Some(OrderBySort::Desc));
+                let direction = if descending { SortDirection::Desc } else { SortDirection::Asc };
+                let nulls = if key.options.nulls_first.unwrap_or(descending) {
+                    NullPlacement::First
+                } else {
+                    NullPlacement::Last
+                };
+                Ok(SortKey { key: OrderKey { expr, direction, nulls }, span: key.expr.span() })
             })
             .collect()
     }
@@ -102,7 +162,7 @@ impl Lowerer<'_> {
 
     pub(super) fn validate_sort_keys(&self, keys: &[SortKey], scope: &OutputSchema) -> Result<()> {
         for key in keys {
-            let ScalarExpression::Column(column) = &key.expr else { continue };
+            let ScalarExpression::Column(column) = &key.key.expr else { continue };
             let resolved = scope.resolve(column).map_err(|err| self.ir_error(err, key.span))?;
             if resolved.ty == SqlType::Opaque {
                 return Err(self.unsupported("ORDER BY on an opaque column", key.span));
@@ -139,4 +199,21 @@ fn reserved_name(name: &Ident) -> bool {
         table tablesample then to trailing true union unique user using variadic verbose when where window with";
     name.quote_style.is_none()
         && WORDS.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case(&name.value))
+}
+
+pub(super) fn project(
+    input: RelationalExpression,
+    items: Vec<ProjectionItem>,
+    distinct: bool,
+    limit: Option<OrderedLimit>,
+) -> RelationalExpression {
+    let project = |input| RelationalExpression::Project { input: Box::new(input), items };
+    let apply_limit = |input| match limit {
+        Some(limit) => RelationalExpression::Limit { input: Box::new(input), limit },
+        None => input,
+    };
+    if distinct {
+        return apply_limit(RelationalExpression::Distinct { input: Box::new(project(input)) });
+    }
+    project(apply_limit(input))
 }

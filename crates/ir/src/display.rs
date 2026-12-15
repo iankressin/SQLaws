@@ -2,7 +2,9 @@ use std::fmt;
 
 use crate::expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
 use crate::names::{ColumnRef, write_sql_ident};
-use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
+use crate::relational::{
+    JoinKind, NullPlacement, OrderKey, ProjectionItem, RelationalExpression, SortDirection,
+};
 use crate::schema::SqlType;
 
 macro_rules! display_keywords {
@@ -105,6 +107,30 @@ impl fmt::Display for ProjectionItem {
     }
 }
 
+impl fmt::Display for SortDirection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Asc => "ASC",
+            Self::Desc => "DESC",
+        })
+    }
+}
+
+impl fmt::Display for NullPlacement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::First => "NULLS FIRST",
+            Self::Last => "NULLS LAST",
+        })
+    }
+}
+
+impl fmt::Display for OrderKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} {}", self.expr, self.direction, self.nulls)
+    }
+}
+
 impl fmt::Display for RelationalExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_node(self, f, 0)
@@ -198,6 +224,12 @@ fn write_node(
         }
         RelationalExpression::Distinct { input } => {
             writeln!(f, "Distinct")?;
+            write_node(input, f, depth + 1)
+        }
+        RelationalExpression::Limit { input, limit } => {
+            write!(f, "Limit {} [", limit.count)?;
+            write_joined(&limit.keys, ", ", f)?;
+            writeln!(f, "]")?;
             write_node(input, f, depth + 1)
         }
         RelationalExpression::Rename { input, alias } => {

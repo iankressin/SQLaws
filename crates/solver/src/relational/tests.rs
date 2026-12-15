@@ -690,3 +690,105 @@ fn projected_numeric_arithmetic_and_left_join_padding_keep_the_numeric_type() {
         assert_numeric_val(&padded.vals[3], None);
     });
 }
+
+mod ordered_limit {
+    use sqlws_ir::{LimitId, NullPlacement, OrderKey, OrderedLimit, SortDirection};
+    use z3::{SatResult, Solver};
+
+    use super::*;
+    use crate::relational::limit::encode_limit;
+
+    fn key(name: &str, direction: SortDirection, nulls: NullPlacement) -> OrderKey {
+        OrderKey { expr: ScalarExpression::Column(uref(name)), direction, nulls }
+    }
+
+    fn limit(table: SymTable, keys: Vec<OrderKey>, count: u64) -> SymTable {
+        let limit = OrderedLimit { id: LimitId(4), count, keys };
+        encode_limit(table, &limit, &TextDomain::from_plans([])).unwrap()
+    }
+
+    fn visible(table: &SymTable) -> Vec<bool> {
+        table.rows.iter().map(|row| eval_z3_bool(&row.present)).collect()
+    }
+
+    #[test]
+    fn precisely_the_legal_subsets_of_a_tie_can_cross_the_cutoff() {
+        let data = sym_table(
+            vec![col_meta(None, "x", SqlType::Int)],
+            [Some(2), Some(1), Some(2), None, Some(2), Some(0)]
+                .into_iter()
+                .map(|n| sym_row(n != Some(0), vec![int_val(n)]))
+                .collect(),
+        );
+        let keys = vec![key("x", SortDirection::Asc, NullPlacement::Last)];
+        let out = limit(data.clone(), keys.clone(), 3);
+        let repeated = limit(data, keys, 3);
+        for (a, b) in out.rows.iter().zip(&repeated.rows) {
+            assert!(eval_z3_bool(&a.present.eq(&b.present)));
+        }
+        let solver = Solver::new();
+        for mask in 0u8..64 {
+            solver.push();
+            for (slot, row) in out.rows.iter().enumerate() {
+                solver.assert(row.present.eq(z3::ast::Bool::from_bool(mask & (1 << slot) != 0)));
+            }
+            let legal = matches!(mask, 0b00_0111 | 0b01_0011 | 0b01_0110);
+            assert_eq!(
+                solver.check(),
+                if legal { SatResult::Sat } else { SatResult::Unsat },
+                "mask {mask:06b}"
+            );
+            solver.pop(1).unwrap();
+        }
+    }
+
+    #[test]
+    fn secondary_keys_choose_within_equal_nulls_and_keep_bag_multiplicities() {
+        let data = sym_table(
+            vec![col_meta(None, "x", SqlType::Int), col_meta(None, "y", SqlType::Bool)],
+            vec![
+                sym_row(true, vec![int_val(None), bool_val(Some(true))]),
+                sym_row(true, vec![int_val(None), bool_val(Some(false))]),
+                sym_row(true, vec![int_val(None), bool_val(Some(false))]),
+                sym_row(true, vec![int_val(Some(7)), bool_val(None)]),
+            ],
+        );
+        let keys = vec![
+            key("x", SortDirection::Desc, NullPlacement::First),
+            key("y", SortDirection::Asc, NullPlacement::Last),
+        ];
+        assert_eq!(visible(&limit(data.clone(), keys.clone(), 2)), [false, true, true, false]);
+        assert_eq!(visible(&limit(data.clone(), keys.clone(), 99)), [true; 4]);
+        let empty = limit(data, keys.clone(), 0);
+        assert!(empty.rows.is_empty());
+        assert!(limit(empty, keys, 1).rows.is_empty());
+    }
+
+    #[test]
+    fn descending_numeric_ranks_nan_above_positive_infinity_then_finite_values() {
+        let data = sym_table(
+            vec![col_meta(None, "x", SqlType::Numeric)],
+            [Some("Infinity"), Some("0.5"), Some("NaN"), None, Some("-Infinity")]
+                .into_iter()
+                .map(|n| sym_row(true, vec![numeric_val(n)]))
+                .collect(),
+        );
+        let keys = vec![key("x", SortDirection::Desc, NullPlacement::Last)];
+        assert_eq!(
+            visible(&limit(data.clone(), keys.clone(), 1)),
+            [false, false, true, false, false]
+        );
+        assert_eq!(visible(&limit(data, keys, 2)), [true, false, true, false, false]);
+    }
+
+    #[test]
+    fn distinct_eliminates_duplicates_before_limiting() {
+        let data = sym_table(
+            vec![col_meta(None, "x", SqlType::Int)],
+            [1, 1, 2, 3].into_iter().map(|n| sym_row(true, vec![int_val(Some(n))])).collect(),
+        );
+        let keys = vec![key("x", SortDirection::Asc, NullPlacement::Last)];
+        let out = limit(encode_distinct(&data).unwrap(), keys, 2);
+        assert_eq!(visible(&out), [true, false, true, false]);
+    }
+}

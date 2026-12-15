@@ -100,6 +100,7 @@ fn scans_of(plan: &RelationalExpression, table: &TableName) -> usize {
         RelationalExpression::Filter { input, .. }
         | RelationalExpression::Project { input, .. }
         | RelationalExpression::Aggregate { input, .. }
+        | RelationalExpression::Limit { input, .. }
         | RelationalExpression::Distinct { input }
         | RelationalExpression::Rename { input, .. } => scans_of(input, table),
         RelationalExpression::Join { left, right, .. } => {
@@ -108,11 +109,11 @@ fn scans_of(plan: &RelationalExpression, table: &TableName) -> usize {
     }
 }
 
-// SQL evaluates WHERE after FROM and before GROUP BY, SELECT and DISTINCT, so the query's own
-// WHERE sits under the aggregate, the projection and the DISTINCT.
+// SQL evaluates WHERE after FROM and before GROUP BY, SELECT, DISTINCT and LIMIT.
 fn query_where(plan: &RelationalExpression) -> Option<(&RelationalExpression, &ScalarExpression)> {
     match plan {
-        RelationalExpression::Distinct { input }
+        RelationalExpression::Limit { input, .. }
+        | RelationalExpression::Distinct { input }
         | RelationalExpression::Project { input, .. }
         | RelationalExpression::Aggregate { input, .. } => query_where(input),
         RelationalExpression::Filter { input, predicate } => Some((input, predicate)),
@@ -134,6 +135,7 @@ fn input_scope(rows: &RelationalExpression, table: &TableName) -> Option<TableQu
         | RelationalExpression::Filter { .. }
         | RelationalExpression::Project { .. }
         | RelationalExpression::Aggregate { .. }
+        | RelationalExpression::Limit { .. }
         | RelationalExpression::Distinct { .. }
         | RelationalExpression::Rename { .. } => None,
     }

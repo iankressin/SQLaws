@@ -25,6 +25,7 @@ fn filter_predicate(plan: &RelationalExpression) -> String {
     match plan {
         RelationalExpression::Filter { predicate, .. } => predicate.to_string(),
         RelationalExpression::Project { input, .. }
+        | RelationalExpression::Limit { input, .. }
         | RelationalExpression::Distinct { input }
         | RelationalExpression::Aggregate { input, .. }
         | RelationalExpression::Rename { input, .. } => filter_predicate(input),

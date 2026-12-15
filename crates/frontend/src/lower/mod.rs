@@ -228,7 +228,6 @@ impl Lowerer<'_> {
         let settings_span =
             settings.as_deref().map(|items| items.first().map_or(query_span, Spanned::span));
         let clauses = [
-            (limit_clause.as_ref().map(Spanned::span), "LIMIT/OFFSET"),
             (fetch.as_ref().map(Spanned::span), "FETCH"),
             ((!locks.is_empty()).then_some(query_span), "locking clause"),
             (for_clause.is_some().then_some(query_span), "FOR clause"),
@@ -237,11 +236,17 @@ impl Lowerer<'_> {
             ((!pipe_operators.is_empty()).then_some(query_span), "pipe operator"),
         ];
         self.reject_clauses(query_span, clauses)?;
+        let limit = limit_clause
+            .as_ref()
+            .map(|clause| self.lower_limit(clause, order_by.is_some()))
+            .transpose()?;
         let with_scope = with.as_ref().map(|with| self.lower_with(with)).transpose()?;
         let lowerer = with_scope.as_ref().unwrap_or(self);
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         let construct = match body.as_ref() {
-            SetExpr::Select(select) => return lowerer.lower_select(select, order_by.as_ref()),
+            SetExpr::Select(select) => {
+                return lowerer.lower_select(select, order_by.as_ref(), limit);
+            }
             SetExpr::Query(_) => "parenthesized query",
             SetExpr::SetOperation { .. } => "set operation (UNION/INTERSECT/EXCEPT)",
             SetExpr::Values(_) => "VALUES query",
@@ -254,6 +259,7 @@ impl Lowerer<'_> {
         &self,
         select: &Select,
         order: Option<&sqlparser::ast::OrderBy>,
+        limit: Option<order::LimitCount>,
     ) -> Result<LoweredQuery> {
         let select_span = select.span();
         self.reject_select_clauses(select, select_span)?;
@@ -290,12 +296,17 @@ impl Lowerer<'_> {
                 .map_err(|source| self.ir_error(source, select_span))?;
             self.validate_sort_keys(&keys, &rows)?;
         }
-        let mut plan = RelationalExpression::Project { input: Box::new(input), items };
-        if select_distinct {
-            plan = RelationalExpression::Distinct { input: Box::new(plan) };
-        }
-        let output_schema = validate_plan(self.catalog, &plan)
-            .map_err(|source| self.ir_error(source, select_span))?;
+        let limit = limit.map(|count| self.bind_limit(count, keys, &order_scope)).transpose()?;
+        let plan = order::project(input, items, select_distinct, limit);
+        let output_schema = validate_plan(self.catalog, &plan).map_err(|source| {
+            if let IrError::UnorderedLimitKey(ty) = source {
+                return self.unsupported(
+                    format!("ordered LIMIT on {ty}"),
+                    order.map_or(select_span, Spanned::span),
+                );
+            }
+            self.ir_error(source, select_span)
+        })?;
         Ok(LoweredQuery { plan, output_schema })
     }
 
