@@ -42,6 +42,12 @@ pub(super) struct BoundColumn {
     pub(super) merged: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ColumnForm {
+    Direct,
+    Relabeled,
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) enum ScopeOrigin {
     Table,
@@ -90,6 +96,17 @@ pub(super) struct FromScope {
 }
 
 impl FromScope {
+    pub(super) fn column_form(&self, name: &ColumnRef) -> ColumnForm {
+        if let Ok(column) = self.bound(name)
+            && column.merged
+            && let Ok(source) = self.bound(&column.target)
+            && column.numeric_typmod != source.numeric_typmod
+        {
+            return ColumnForm::Relabeled;
+        }
+        ColumnForm::Direct
+    }
+
     pub(super) fn from_table(table: TableScope) -> Self {
         let visible = table.columns.clone();
         let mut qualified = BTreeMap::new();

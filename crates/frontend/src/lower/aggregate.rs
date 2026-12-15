@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlparser::ast::{
     DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList,
@@ -7,20 +7,33 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
     AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, OutputColumn, OutputSchema,
-    RelationalExpression, ScalarExpression, validate_plan,
+    RelationalExpression, ScalarExpression, SqlType, validate_plan,
 };
 
-use super::scope::FromScope;
+use super::expr::unwrap_nested;
+use super::scope::{ColumnForm, FromScope};
 use super::{Lowerer, Result, normalize_ident};
+
+#[derive(Debug, Eq, PartialEq)]
+struct ArgumentForm {
+    distinct: bool,
+    column: ColumnForm,
+}
+
+#[derive(Debug)]
+struct BoundAggregate {
+    expression: AggregateExpression,
+    form: ArgumentForm,
+}
 
 #[derive(Debug)]
 pub(super) struct SelectAggregates {
     pre_agg_schema: Option<OutputSchema>,
     group_by: Vec<ColumnRef>,
-    grouped_columns: BTreeSet<OutputColumn>,
-    aggregates: Vec<AggregateExpression>,
+    grouped_columns: BTreeMap<OutputColumn, ColumnForm>,
+    aggregates: Vec<BoundAggregate>,
     used_output_names: BTreeSet<ColumnName>,
-    bare_columns: Vec<(ColumnRef, Span)>,
+    bare_columns: Vec<(ColumnRef, Span, ColumnForm)>,
     next_synthetic_id: usize,
 }
 
@@ -36,7 +49,7 @@ impl SelectAggregates {
             return Ok(Self {
                 pre_agg_schema: None,
                 group_by: Vec::new(),
-                grouped_columns: BTreeSet::new(),
+                grouped_columns: BTreeMap::new(),
                 aggregates: Vec::new(),
                 used_output_names: BTreeSet::new(),
                 bare_columns: Vec::new(),
@@ -49,13 +62,13 @@ impl SelectAggregates {
             .collect::<Result<_>>()?;
         let pre_agg_schema = validate_plan(lowerer.catalog, input)
             .map_err(|source| lowerer.ir_error(source, select_span))?;
-        let mut grouped_columns = BTreeSet::new();
+        let mut grouped_columns = BTreeMap::new();
         let mut used_output_names = BTreeSet::new();
-        for (col_ref, span) in &group_by {
+        for (col_ref, span, form) in &group_by {
             let resolved = pre_agg_schema
                 .resolve(col_ref)
                 .map_err(|source| lowerer.ir_error(source, *span))?;
-            if !grouped_columns.insert(resolved.clone()) {
+            if grouped_columns.insert(resolved.clone(), *form).is_some() {
                 return Err(
                     lowerer.ir_error(IrError::DuplicateColumnName(resolved.name.clone()), *span)
                 );
@@ -64,7 +77,7 @@ impl SelectAggregates {
         }
         Ok(Self {
             pre_agg_schema: Some(pre_agg_schema),
-            group_by: group_by.into_iter().map(|(col_ref, _)| col_ref).collect(),
+            group_by: group_by.into_iter().map(|(col_ref, _, _)| col_ref).collect(),
             grouped_columns,
             aggregates: Vec::new(),
             used_output_names,
@@ -77,8 +90,8 @@ impl SelectAggregates {
         !self.group_by.is_empty() || !self.aggregates.is_empty()
     }
 
-    pub(super) fn record_column(&mut self, col_ref: ColumnRef, span: Span) {
-        self.bare_columns.push((col_ref, span));
+    pub(super) fn record_column(&mut self, col_ref: ColumnRef, span: Span, form: ColumnForm) {
+        self.bare_columns.push((col_ref, span, form));
     }
 
     pub(super) fn aggregate(
@@ -89,7 +102,8 @@ impl SelectAggregates {
         from_scope: &FromScope,
     ) -> Result<ScalarExpression> {
         let op = lower_aggregate_call(lowerer, func, from_scope)?;
-        Ok(self.add_aggregate(op, alias))
+        let form = argument_form(lowerer, func, from_scope)?;
+        Ok(self.add_aggregate(op, form, alias))
     }
 
     pub(super) fn order_aggregate(
@@ -100,21 +114,32 @@ impl SelectAggregates {
         input: &OutputSchema,
     ) -> Result<ScalarExpression> {
         let op = lower_aggregate_call(lowerer, func, from_scope)?;
+        let form = argument_form(lowerer, func, from_scope)?;
         let resolved = resolved_op(&op, input);
-        if let Some(agg) =
-            self.aggregates.iter().find(|agg| resolved_op(&agg.op, input) == resolved)
+        if let Some(agg) = self
+            .aggregates
+            .iter()
+            .find(|agg| agg.form == form && resolved_op(&agg.expression.op, input) == resolved)
         {
-            return Ok(ScalarExpression::Column(ColumnRef::unqualified(agg.alias.clone())));
+            return Ok(ScalarExpression::Column(ColumnRef::unqualified(
+                agg.expression.alias.clone(),
+            )));
         }
-        Ok(self.add_aggregate(op, None))
+        Ok(self.add_aggregate(op, form, None))
     }
 
-    fn add_aggregate(&mut self, op: AggOp, alias: Option<&ColumnName>) -> ScalarExpression {
+    fn add_aggregate(
+        &mut self,
+        op: AggOp,
+        form: ArgumentForm,
+        alias: Option<&ColumnName>,
+    ) -> ScalarExpression {
         let output_name = match alias {
             Some(alias) if self.used_output_names.insert(alias.clone()) => alias.clone(),
             Some(_) | None => self.synthetic_name(),
         };
-        self.aggregates.push(AggregateExpression { op, alias: output_name.clone() });
+        let expression = AggregateExpression { op, alias: output_name.clone() };
+        self.aggregates.push(BoundAggregate { expression, form });
         ScalarExpression::Column(ColumnRef::unqualified(output_name))
     }
 
@@ -129,11 +154,17 @@ impl SelectAggregates {
             None => validate_plan(lowerer.catalog, &input)
                 .map_err(|source| lowerer.ir_error(source, select_span))?,
         };
-        for (col_ref, span) in self.bare_columns {
+        for (col_ref, span, form) in self.bare_columns {
             let resolved = pre_agg_schema
                 .resolve(&col_ref)
                 .map_err(|source| lowerer.ir_error(source, span))?;
-            if !self.grouped_columns.contains(resolved) {
+            // A grouped column permits a relabel of that column. Grouping by the
+            // relabeled expression alone does not group the original column.
+            if !self
+                .grouped_columns
+                .get(resolved)
+                .is_some_and(|key| *key == ColumnForm::Direct || *key == form)
+            {
                 let construct = format!("ungrouped column `{}` in aggregate query", col_ref.column);
                 return Err(lowerer.unsupported(construct, span));
             }
@@ -141,7 +172,7 @@ impl SelectAggregates {
         Ok(RelationalExpression::Aggregate {
             input: Box::new(input),
             group_by: self.group_by,
-            aggregates: self.aggregates,
+            aggregates: self.aggregates.into_iter().map(|agg| agg.expression).collect(),
         })
     }
 
@@ -160,19 +191,38 @@ fn group_by_column(
     lowerer: &Lowerer<'_>,
     expr: &Expr,
     from_scope: &FromScope,
-) -> Result<(ColumnRef, Span)> {
+) -> Result<(ColumnRef, Span, ColumnForm)> {
     match lowerer.column_ref(expr)? {
         Some(col_ref) => {
+            let form = from_scope.column_form(&col_ref);
             let resolved = from_scope
                 .resolve_ref(col_ref)
                 .map_err(|source| lowerer.ir_error(source, expr.span()))?;
-            Ok((resolved, expr.span()))
+            Ok((resolved, expr.span(), form))
         }
         None => Err(lowerer.unsupported(
             "GROUP BY expression (only column references are supported)",
             expr.span(),
         )),
     }
+}
+
+// SELECT DISTINCT matches ORDER BY before eliminating duplicate-insensitive
+// modifiers and numeric relabels introduced by JOIN USING.
+fn argument_form(
+    lowerer: &Lowerer<'_>,
+    func: &Function,
+    from_scope: &FromScope,
+) -> Result<ArgumentForm> {
+    let (arg, _, treatment) = single_argument(lowerer, &func.args, func.span())?;
+    let column = if let FunctionArgExpr::Expr(expr) = arg
+        && let Some(name) = lowerer.column_ref(unwrap_nested(expr))?
+    {
+        from_scope.column_form(&name)
+    } else {
+        ColumnForm::Direct
+    };
+    Ok(ArgumentForm { distinct: treatment == Some(DuplicateTreatment::Distinct), column })
 }
 
 fn lower_aggregate_call(
@@ -210,8 +260,11 @@ fn lower_aggregate_call(
         "count" => lower_count_arg,
         "sum" => lower_sum_arg,
         "avg" => lower_avg_arg,
+        "min" => return lower_extremum(lowerer, func, from_scope, "MIN", AggOp::Min),
+        "max" => return lower_extremum(lowerer, func, from_scope, "MAX", AggOp::Max),
         _ => {
-            let construct = format!("function `{name}` (only COUNT, SUM and AVG are supported)");
+            let construct =
+                format!("function `{name}` (only COUNT, SUM, AVG, MIN and MAX are supported)");
             return Err(lowerer.unsupported(construct, func_span));
         }
     };
@@ -228,6 +281,26 @@ fn lower_aggregate_call(
         DuplicateTreatment::All => AggOp::CountColumn(column),
         DuplicateTreatment::Distinct => AggOp::CountDistinct(column),
     })
+}
+
+fn lower_extremum(
+    lowerer: &Lowerer<'_>,
+    func: &Function,
+    from_scope: &FromScope,
+    name: &str,
+    op: fn(ColumnRef) -> AggOp,
+) -> Result<AggOp> {
+    // Neither ALL nor DISTINCT changes the extremum of a group.
+    let (arg, span, _) = single_argument(lowerer, &func.args, func.span())?;
+    let FunctionArgExpr::Expr(expr) = arg else {
+        return Err(lowerer.unsupported_or(format!("wildcard in {name}"), span, func.span()));
+    };
+    let column = argument_column(lowerer, unwrap_nested(expr), name, from_scope)?;
+    let source = from_scope.bound(&column).map_err(|source| lowerer.ir_error(source, span))?;
+    if source.ty == SqlType::Text {
+        lowerer.require_text_order(span)?;
+    }
+    Ok(op(column))
 }
 
 fn single_argument<'f>(
@@ -341,7 +414,9 @@ fn resolved_op(op: &AggOp, input: &OutputSchema) -> AggOp {
         AggOp::CountColumn(column)
         | AggOp::CountDistinct(column)
         | AggOp::Sum(column)
-        | AggOp::Avg(column) => column,
+        | AggOp::Avg(column)
+        | AggOp::Min(column)
+        | AggOp::Max(column) => column,
     };
     if let Ok(source) = input.resolve(column) {
         column.table.clone_from(&source.qualifier);

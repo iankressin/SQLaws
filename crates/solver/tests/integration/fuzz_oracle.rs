@@ -328,7 +328,12 @@ fn committed_regression_case_accepts_a_postgres_domain_witness_inside_duckdb_ran
 fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
     let laws = case.spec.laws.iter().map(|call| format!("law {}", law_kind(call)));
     let axioms = case.spec.axioms.iter().map(|call| format!("axiom {}", call.law()));
-    laws.chain(axioms).collect()
+    let sql = render_sql(&case.plan);
+    let aggregates = ["MIN", "MAX"]
+        .into_iter()
+        .filter(|name| sql.contains(&format!("{name}(")))
+        .map(|name| format!("aggregate {name}"));
+    laws.chain(axioms).chain(aggregates).collect()
 }
 
 fn law_kind(call: &Call) -> String {
@@ -372,12 +377,14 @@ fn fuzz_draws_every_kind() {
         [single_table_case_strategy(), join_case_strategy(), join_aggregate_case_strategy()];
     let mut drawn = BTreeSet::new();
     for strategy in &strategies {
-        for _ in 0..64 {
+        for _ in 0..128 {
             let case = strategy.new_tree(&mut runner).expect("the strategy draws a case").current();
             drawn.extend(drawn_kinds(&case));
         }
     }
     let expected = [
+        "aggregate MIN",
+        "aggregate MAX",
         "law unique",
         "law unique nulls_distinct",
         "law not_null",

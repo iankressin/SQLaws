@@ -4,8 +4,8 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    ColumnName, ColumnRef, LimitId, NullPlacement, OrderKey, OrderedLimit, OutputSchema,
-    ProjectionItem, RelationalExpression, ScalarExpression, SortDirection, SqlType,
+    ColumnName, ColumnRef, LimitId, NullPlacement, NumericTypmod, OrderKey, OrderedLimit,
+    OutputSchema, ProjectionItem, RelationalExpression, ScalarExpression, SortDirection, SqlType,
 };
 
 use super::aggregate::SelectAggregates;
@@ -17,6 +17,7 @@ use super::{Lowerer, Result, normalize_ident};
 pub(super) struct OrderScope<'s> {
     pub projection: &'s [SelectItem],
     pub items: &'s [ProjectionItem],
+    pub modifiers: &'s [Option<NumericTypmod>],
     pub input: &'s OutputSchema,
     pub from: &'s FromScope,
     pub distinct: bool,
@@ -145,19 +146,26 @@ impl Lowerer<'_> {
         let Some(column) = self.column_ref(expr)? else {
             return Err(self.unsupported("ORDER BY expression", span));
         };
+        let form = scope.from.column_form(&column);
+        let modifier = scope
+            .from
+            .lookup(&column)
+            .map_err(|err| self.ir_error(err, span))?
+            .and_then(|col| col.numeric_typmod);
         let column = scope.from.resolve_ref(column).map_err(|err| self.ir_error(err, span))?;
         let resolved = scope.input.resolve(&column).map_err(|err| self.ir_error(err, span))?;
-        aggs.record_column(column.clone(), span);
+        aggs.record_column(column.clone(), span, form);
         if !scope.distinct {
             return Ok(ScalarExpression::Column(column));
         }
-        let selected = scope.items.iter().find(|item| {
+        let selected = scope.items.iter().zip(scope.modifiers).find(|(item, claimed)| {
             matches!(&item.expr, ScalarExpression::Column(projected)
                 if scope.input.resolve(projected).ok() == Some(resolved))
+                && **claimed == modifier
                 && projects_column(scope.projection, &item.alias)
         });
         selected
-            .map(|item| item.expr.clone())
+            .map(|(item, _)| item.expr.clone())
             .ok_or_else(|| self.unsupported("ORDER BY key missing from SELECT DISTINCT", span))
     }
 
@@ -197,7 +205,7 @@ fn projects_column(projection: &[SelectItem], name: &ColumnName) -> bool {
 }
 
 // PostgreSQL 17 excludes both reserved and type/function-only keywords from bare column names.
-fn reserved_name(name: &Ident) -> bool {
+pub(super) fn reserved_name(name: &Ident) -> bool {
     const WORDS: &str = "all analyse analyze and any array as asc asymmetric authorization binary both \
         case cast check collate collation column concurrently constraint create cross current_catalog \
         current_date current_role current_schema current_time current_timestamp current_user default \

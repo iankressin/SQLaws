@@ -94,6 +94,8 @@ impl fmt::Display for AggOp {
             Self::CountDistinct(col) => write!(f, "COUNT(DISTINCT {col})"),
             Self::Sum(col) => write!(f, "SUM({col})"),
             Self::Avg(col) => write!(f, "AVG({col})"),
+            Self::Min(col) => write!(f, "MIN({col})"),
+            Self::Max(col) => write!(f, "MAX({col})"),
         }
     }
 }

@@ -1299,3 +1299,32 @@ fn average_requires_integer_or_known_numeric_scale_and_returns_nullable_numeric(
         })
     );
 }
+
+#[test]
+fn extrema_preserve_the_column_type_and_known_scale_but_allow_null() {
+    for op in [AggOp::Min, AggOp::Max] {
+        let select = |table, column| RelationalExpression::Aggregate {
+            input: Box::new(scan(table, None)),
+            group_by: vec![],
+            aggregates: vec![AggregateExpression {
+                op: op(col_ref(None, column)),
+                alias: ColumnName::new("extreme"),
+            }],
+        };
+        let catalog = numeric_catalog();
+        for (column, ty) in
+            [("id", SqlType::Int), ("amount", SqlType::Numeric), ("note", SqlType::Text)]
+        {
+            let mut expected = out_col(None, "extreme", ty, true);
+            if column == "amount" {
+                expected.numeric_typmod = NumericTypmod::new(10, 2).ok();
+            }
+            let output = validate_plan(&catalog, &select("ledger", column)).unwrap();
+            assert_eq!(output.columns, [expected]);
+        }
+        assert_eq!(
+            validate_plan(&sample_catalog(), &select("orders", "active")),
+            Err(IrError::UnsupportedExtremum(SqlType::Bool))
+        );
+    }
+}
