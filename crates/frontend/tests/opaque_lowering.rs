@@ -265,3 +265,13 @@ fn count_distinct_requires_known_equality_even_when_used_only_for_sorting() {
     }
     lower_ok("SELECT COUNT(ALL id) AS n FROM accounts");
 }
+
+#[test]
+fn in_list_requires_known_equality_for_all_columns() {
+    for expr in ["id IN (id)", "id NOT IN (NULL)", "NULL IN (NULL, other_id)"] {
+        let sql = format!("SELECT v FROM accounts WHERE {expr}");
+        let err = lower_err(&sql);
+        assert!(err.to_string().contains("opaque"), "{err}");
+        assert!(!span_text(&sql, &err).is_empty());
+    }
+}

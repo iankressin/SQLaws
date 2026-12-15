@@ -1,5 +1,5 @@
 use sqlparser::ast::{
-    BinaryOperator, Expr, Function, Spanned, UnaryOperator, Value, ValueWithSpan,
+    BinaryOperator, Expr, Function, InTarget, Spanned, UnaryOperator, Value, ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
@@ -72,6 +72,10 @@ impl Lowerer<'_> {
             }
             Expr::BinaryOp { left, op, right } => {
                 self.lower_binary_expr(op, [left, right], span, cx)
+            }
+            Expr::In { expr: operand, target: InTarget::List(items), negated, global: false } => {
+                let matches = self.lower_membership(operand, items, span, cx)?;
+                Ok(negated_if(*negated, matches))
             }
             Expr::Between { expr: operand, negated, low, high } => {
                 let in_range = self.lower_between(operand, [low, high], span, cx)?;

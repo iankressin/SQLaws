@@ -1366,3 +1366,24 @@ fn count_distinct_can_collapse_different_group_sizes() {
     assert_eq!(rows[0]["cells"][1], rows[1]["cells"][1]);
     assert_ne!(rows[0]["cells"][2], rows[1]["cells"][2]);
 }
+
+#[test]
+fn in_list_keeps_duplicate_input_rows_once_each_even_with_a_null_item() {
+    let (status, report) = run_check_json(JOIN_USING_SCHEMA_PATH, "tests/fixtures/in_list.sql");
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["Violated", "Proven", "Proven"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["inputs"]["public.shipments"]["rows"].as_array().unwrap().len(), 2);
+    let rows = example["output"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], rows[1]);
+}
+
+#[test]
+fn not_in_list_with_null_never_returns_true() {
+    let (status, report) = run_check_json(JOIN_USING_SCHEMA_PATH, "tests/fixtures/not_in_null.sql");
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["Proven", "Violated"]);
+    let example = &law_results(&report)[1]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["output"]["rows"], serde_json::json!([]));
+}

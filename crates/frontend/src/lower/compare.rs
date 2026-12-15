@@ -119,7 +119,7 @@ impl Operand {
         }
     }
 
-    fn static_type(&self, scope: &OutputSchema) -> Option<SqlType> {
+    pub(super) fn static_type(&self, scope: &OutputSchema) -> Option<SqlType> {
         match self {
             Self::Untyped { .. } => None,
             Self::Typed(expr) => static_type(scope, expr),
@@ -194,7 +194,7 @@ impl Lowerer<'_> {
 
     // PostgreSQL resolves an unknown-typed string literal compared with a typed operand as a value
     // of that operand's type.
-    fn resolve_operand(
+    pub(super) fn resolve_operand(
         &self,
         operand: Operand,
         counterpart: Option<SqlType>,
