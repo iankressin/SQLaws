@@ -12,7 +12,7 @@ use sqlws_laws::Call;
 use crate::axioms::{axiom_call, bind_axioms};
 use crate::error::FrontendError;
 use crate::span::from_byte_range;
-use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone, TZDB_RELEASE};
+use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone, TZDB_RELEASE, TextCollation};
 
 const DEFAULT_MAX_BOUND: usize = 3;
 
@@ -170,6 +170,8 @@ struct RawSession {
     date_order: DateOrder,
     #[serde(default = "default_search_path", deserialize_with = "deserialize_search_path")]
     search_path: Vec<SchemaName>,
+    #[serde(default)]
+    text_collation: TextCollation,
 }
 
 impl Default for RawSession {
@@ -178,13 +180,14 @@ impl Default for RawSession {
             time_zone: SessionTimeZone::default(),
             date_order: DateOrder::default(),
             search_path: default_search_path(),
+            text_collation: TextCollation::default(),
         }
     }
 }
 
 impl From<RawSession> for SessionSettings {
-    fn from(RawSession { time_zone, date_order, search_path }: RawSession) -> Self {
-        Self { time_zone, date_order, search_path }
+    fn from(RawSession { time_zone, date_order, search_path, text_collation }: RawSession) -> Self {
+        Self { time_zone, date_order, search_path, text_collation }
     }
 }
 

@@ -1,10 +1,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use sqlws_ir::{Literal, RelationalExpression, ScalarExpression};
+use sqlws_ir::{
+    BinaryOp, Catalog, Literal, RelationalExpression, ScalarExpression, VerificationBound,
+};
+
+use crate::error::Result;
+
+mod ranks;
+use ranks::Ranks;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TextDomain {
     literals: Vec<String>,
+    ranks: Option<Ranks>,
+}
+
+#[derive(Default)]
+struct Vocabulary {
+    words: BTreeSet<String>,
+    ordered: bool,
 }
 
 #[derive(Debug)]
@@ -20,19 +34,40 @@ impl TextDomain {
         Self::from_plans([plan])
     }
 
+    #[cfg(test)]
     pub(crate) fn from_plans<'a>(
         plans: impl IntoIterator<Item = &'a RelationalExpression>,
     ) -> Self {
-        let mut collected = BTreeSet::new();
+        Self::bounded(plans, &Catalog::default(), VerificationBound::MIN).unwrap()
+    }
+
+    pub(crate) fn bounded<'a>(
+        plans: impl IntoIterator<Item = &'a RelationalExpression>,
+        catalog: &Catalog,
+        bound: VerificationBound,
+    ) -> Result<Self> {
+        let mut collected = Vocabulary::default();
         for plan in plans {
             collect_plan_literals(plan, &mut collected);
         }
-        Self { literals: collected.into_iter().collect() }
+        if collected.ordered {
+            collected.words.insert(String::new());
+        }
+        let literals = collected.words.into_iter().collect::<Vec<_>>();
+        let ranks = collected.ordered.then(|| Ranks::new(&literals, catalog, bound)).transpose()?;
+        Ok(Self { literals, ranks })
+    }
+
+    pub(crate) fn highest_rank(&self) -> Option<i64> {
+        self.ranks.as_ref().map(|ranks| ranks.highest)
     }
 
     pub(crate) fn id_for_literal(&self, text: &str) -> Option<i64> {
         let idx = self.literals.binary_search_by(|literal| literal.as_str().cmp(text)).ok()?;
-        i64::try_from(idx).ok()
+        match &self.ranks {
+            Some(ranks) => ranks.at(idx),
+            None => i64::try_from(idx).ok(),
+        }
     }
 
     pub(crate) fn decoder(&self) -> TextDecoder<'_> {
@@ -42,9 +77,12 @@ impl TextDomain {
 
 impl TextDecoder<'_> {
     pub(crate) fn decode(&mut self, id: i128) -> String {
-        if let Some(known) = usize::try_from(id).ok().and_then(|idx| self.domain.literals.get(idx))
-        {
-            return known.clone();
+        let decoded = match &self.domain.ranks {
+            Some(ranks) => ranks.decode(id, &self.domain.literals),
+            None => usize::try_from(id).ok().and_then(|idx| self.domain.literals.get(idx)).cloned(),
+        };
+        if let Some(known) = decoded {
+            return known;
         }
         if let Some(existing) = self.extras.get(&id) {
             return existing.clone();
@@ -65,7 +103,7 @@ impl TextDecoder<'_> {
     }
 }
 
-fn collect_plan_literals(plan: &RelationalExpression, out: &mut BTreeSet<String>) {
+fn collect_plan_literals(plan: &RelationalExpression, out: &mut Vocabulary) {
     match plan {
         RelationalExpression::Scan { .. } => {}
         RelationalExpression::Filter { input, predicate } => {
@@ -79,6 +117,7 @@ fn collect_plan_literals(plan: &RelationalExpression, out: &mut BTreeSet<String>
             }
         }
         RelationalExpression::Limit { input, limit } => {
+            out.ordered = true;
             collect_plan_literals(input, out);
             for key in &limit.keys {
                 collect_expr_literals(&key.expr, out);
@@ -95,10 +134,10 @@ fn collect_plan_literals(plan: &RelationalExpression, out: &mut BTreeSet<String>
     }
 }
 
-fn collect_expr_literals(scalar: &ScalarExpression, out: &mut BTreeSet<String>) {
+fn collect_expr_literals(scalar: &ScalarExpression, out: &mut Vocabulary) {
     match scalar {
         ScalarExpression::Literal(Literal::Text(text)) => {
-            out.insert(text.clone());
+            out.words.insert(text.clone());
         }
         ScalarExpression::Column(_)
         | ScalarExpression::Literal(
@@ -112,7 +151,8 @@ fn collect_expr_literals(scalar: &ScalarExpression, out: &mut BTreeSet<String>) 
             | Literal::Numeric(_),
         ) => {}
         ScalarExpression::Unary { expr, .. } => collect_expr_literals(expr, out),
-        ScalarExpression::Binary { left, right, .. } => {
+        ScalarExpression::Binary { op, left, right } => {
+            out.ordered |= *op == BinaryOp::TextBefore;
             collect_expr_literals(left, out);
             collect_expr_literals(right, out);
         }

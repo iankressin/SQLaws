@@ -510,7 +510,7 @@ fn render_binary(
     let op_sql = match op {
         BinaryOp::Eq => "=",
         BinaryOp::Neq => "!=",
-        BinaryOp::Lt => "<",
+        BinaryOp::Lt | BinaryOp::TextBefore => "<",
         BinaryOp::Lte => "<=",
         BinaryOp::Gt => ">",
         BinaryOp::Gte => ">=",

@@ -1270,3 +1270,45 @@ fn in_list_has_bounded_expression_depth_for_long_lists() {
     let items = (0..4096).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
     lower_ok(&format!("SELECT order_id FROM orders WHERE order_id IN ({items})"));
 }
+
+#[test]
+fn text_order_requires_a_known_collation_when_row_membership_depends_on_it() {
+    let toml = format!("{SAMPLE_SCHEMA_TOML}\n[session]\ntext_collation = \"builtin_c_utf8\"");
+    let schema = parse_schema_toml(&toml).expect("text collation");
+    let check = |sql| parse_and_lower_sql(sql, schema.catalog(), schema.session());
+    for sql in [
+        "SELECT note FROM orders WHERE note BETWEEN 'A' AND 'z'",
+        "SELECT note FROM orders WHERE NULL <= note OR note > 'a'",
+        "SELECT note AS n FROM orders ORDER BY n LIMIT 1",
+        "SELECT DISTINCT note FROM orders ORDER BY 1 DESC LIMIT 1",
+        "SELECT note, COUNT(*) AS n FROM orders GROUP BY note ORDER BY n, note LIMIT 2",
+    ] {
+        lower_err(sql);
+        check(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    lower_ok("SELECT note FROM orders ORDER BY note");
+    for sql in [
+        "SELECT note FROM orders WHERE note < amount",
+        "SELECT note FROM orders WHERE note < 'abc' COLLATE \"C\"",
+        "SELECT note FROM orders ORDER BY note COLLATE \"C\" LIMIT 1",
+    ] {
+        assert!(check(sql).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn text_order_rejects_nul_input_and_identifies_a_missing_collation() {
+    let sql = "SELECT note FROM orders WHERE note > 'é' AND note < 'é\0'";
+    let err = lower_err(sql);
+    assert!(err.to_string().contains("NUL"), "{err}");
+    let span = err.span().unwrap();
+    assert_eq!(span.offset, sql.find('\0').unwrap());
+    assert_eq!(span.len, 1);
+    for sql in [
+        "SELECT note FROM orders WHERE note <= 'z'",
+        "SELECT note FROM orders ORDER BY note LIMIT 1",
+    ] {
+        let err = lower_err(sql);
+        assert!(err.to_string().contains("text_collation"), "{err}");
+    }
+}

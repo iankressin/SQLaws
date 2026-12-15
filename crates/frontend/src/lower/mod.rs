@@ -59,6 +59,12 @@ pub fn check_sql_syntax(sql: &str) -> Result<(), FrontendError> {
 }
 
 fn parse_query(sql: &str) -> Result<Box<Query>> {
+    if let Some(offset) = sql.find('\0') {
+        return Err(FrontendError::UnsupportedConstruct {
+            construct: "NUL byte in SQL input".to_owned(),
+            span: Some(TextSpan { offset, len: 1 }),
+        });
+    }
     let mut statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
         .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
     if let Some(second) = statements.get(1) {
@@ -295,7 +301,7 @@ impl Lowerer<'_> {
         if !keys.is_empty() {
             let rows = validate_plan(self.catalog, &input)
                 .map_err(|source| self.ir_error(source, select_span))?;
-            self.validate_sort_keys(&keys, &rows)?;
+            self.validate_sort_keys(&keys, &rows, limit)?;
         }
         let limit = limit.map(|count| self.bind_limit(count, keys, &order_scope)).transpose()?;
         let plan = order::project(input, items, select_distinct, limit);

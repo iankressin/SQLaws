@@ -1,12 +1,12 @@
 use sqlws_ir::{NullPlacement, OrderKey, OrderedLimit, SortDirection};
 use z3::ast::{Bool, Int};
 
-use crate::error::{Result, SolverError};
-use crate::scalar::{eval_scalar, sort_less};
+use crate::error::Result;
+use crate::scalar::sort_less;
 use crate::sym::{SymTable, SymVal};
 use crate::text_domain::TextDomain;
 
-use super::count_true;
+use super::{count_true, project_item};
 
 struct Candidate {
     slot: usize,
@@ -53,10 +53,7 @@ fn candidates(
             let values = limit
                 .keys
                 .iter()
-                .map(|key| {
-                    eval_scalar(&key.expr, &table.schema, &table.scopes, &row.vals, domain)?
-                        .ok_or_else(|| SolverError::invariant("untyped NULL sort key"))
-                })
+                .map(|key| project_item(&key.expr, &table.schema, &table.scopes, &row.vals, domain))
                 .collect::<Result<_>>()?;
             let preferred = Bool::new_const(format!("limit_{}_slot_{slot}", limit.id.0));
             Ok(Candidate { slot, present: row.present.clone(), preferred, values })

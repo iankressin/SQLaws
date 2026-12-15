@@ -79,9 +79,20 @@ fn binary(op: BinaryOp, left: CellValue, right: CellValue) -> Result<CellValue, 
         BinaryOp::Lte => Ok(truth_cell(order(&left, &right)?.map(Ordering::is_le))),
         BinaryOp::Gt => Ok(truth_cell(order(&left, &right)?.map(Ordering::is_gt))),
         BinaryOp::Gte => Ok(truth_cell(order(&left, &right)?.map(Ordering::is_ge))),
+        BinaryOp::TextBefore => text_before(&left, &right),
         BinaryOp::Add => arithmetic(Arithmetic::Add, &left, &right),
         BinaryOp::Sub => arithmetic(Arithmetic::Sub, &left, &right),
     }
+}
+
+fn text_before(left: &CellValue, right: &CellValue) -> Result<CellValue, WorldError> {
+    if left.is_null() || right.is_null() {
+        return Ok(CellValue::Null);
+    }
+    let (CellValue::Text(a), CellValue::Text(b)) = (left, right) else {
+        return Err(not_comparable(left, right));
+    };
+    Ok(CellValue::Bool(a < b))
 }
 
 fn truth(value: CellValue) -> Result<Option<bool>, WorldError> {
@@ -594,5 +605,22 @@ mod tests {
             strictly_less(&a, &b),
             Err(WorldError::NotComparable { left: a.clone(), right: b.clone() })
         );
+    }
+
+    #[test]
+    fn text_order_replays_code_points_and_unknown_predicates() {
+        for (a, b, expected) in [
+            ("", "a", true),
+            ("Z", "a", true),
+            ("é", "😀", true),
+            ("é", "z", false),
+            ("aa", "a", false),
+            ("a", "a", false),
+        ] {
+            assert_eq!(passes_alone(&binary(BinaryOp::TextBefore, text(a), text(b))), Ok(expected));
+        }
+        let cmp = binary(BinaryOp::TextBefore, null(), text("end"));
+        assert_eq!(passes_alone(&cmp), Ok(false));
+        assert_eq!(passes_alone(&unary(UnaryOp::Not, cmp)), Ok(false));
     }
 }

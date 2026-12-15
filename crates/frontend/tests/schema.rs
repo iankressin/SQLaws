@@ -1515,3 +1515,13 @@ fn finite_axioms_load_on_numeric_columns_only() {
     let err = parse_schema_toml(&finite_axiom("units")).expect_err("an int column is refused");
     assert_eq!(err.to_string(), "`finite`: `units` is INT, but the law needs NUMERIC");
 }
+
+#[test]
+fn text_order_requires_an_explicit_supported_session_setting() {
+    let input = |setting| with_session(&format!("[session]\ntext_collation = \"{setting}\""));
+    let schema = parse_schema_toml(&input("builtin_c_utf8")).unwrap();
+    assert_ne!(schema.session(), &SessionSettings::default());
+    for other in ["C.UTF-8", "en_US.UTF-8", "icu", ""] {
+        assert!(parse_schema_toml(&input(other)).is_err(), "{other}");
+    }
+}

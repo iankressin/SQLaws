@@ -33,6 +33,7 @@ pub(crate) fn infer_expr_type(
             | BinaryOp::Or
             | BinaryOp::Eq
             | BinaryOp::Neq
+            | BinaryOp::TextBefore
             | BinaryOp::Lt
             | BinaryOp::Lte
             | BinaryOp::Gt
@@ -168,6 +169,9 @@ fn eval_binary(op: BinaryOp, l: Option<&SymVal>, r: Option<&SymVal>) -> Result<O
         BinaryOp::Lte => SymVal::Bool(eval_ordering(l, r, Comparison::Lte)?),
         BinaryOp::Gt => SymVal::Bool(eval_ordering(l, r, Comparison::Gt)?),
         BinaryOp::Gte => SymVal::Bool(eval_ordering(l, r, Comparison::Gte)?),
+        BinaryOp::TextBefore => {
+            SymVal::Bool(eval_int_binary(l, r, SymVal::as_text, SymBool::null, |a, b| a.lt(b))?)
+        }
         BinaryOp::Add => eval_arithmetic(l, r, Arithmetic::Add)?,
         BinaryOp::Sub => eval_arithmetic(l, r, Arithmetic::Sub)?,
     }))
@@ -259,6 +263,9 @@ impl NumericOperands {
 }
 
 pub(crate) fn sort_less(left: &SymVal, right: &SymVal) -> Result<Bool> {
+    if let (SymVal::Text(l), SymVal::Text(r)) = (left, right) {
+        return Ok(l.val.lt(&r.val));
+    }
     if let (SymVal::Bool(l), SymVal::Bool(r)) = (left, right) {
         return Ok(Bool::and(&[&l.val.not(), &r.val]));
     }

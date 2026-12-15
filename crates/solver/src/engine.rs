@@ -3,7 +3,7 @@ use std::iter;
 use sqlws_ir::{
     Catalog, Claim, Outcome, OutputSchema, Probe, RelationalExpression, VerificationBound,
 };
-use z3::ast::Bool;
+use z3::ast::{Bool, Int};
 use z3::{Config, SatResult, Solver};
 
 use crate::domain::{DecimalRefinement, InputDomain};
@@ -14,7 +14,7 @@ use crate::encode::{
 use crate::error::{Result, SolverError};
 use crate::extract::{Extractor, ViolationReading};
 use crate::relational::encode_rel;
-use crate::sym::{SymInputs, SymTable};
+use crate::sym::{SymInputs, SymTable, SymVal};
 use crate::text_domain::TextDomain;
 use crate::z3_ops::z3_or;
 
@@ -44,7 +44,7 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn verify(&self, law: &Claim, max_bound: VerificationBound) -> Result<Outcome> {
-        let text_domain = self.text_domain(law);
+        let text_domain = self.text_domain(law, max_bound)?;
         for bound in 1..=max_bound.get() {
             let violation = self.solve(law, bound, &text_domain, |solver, encoded| {
                 self.find_violation(solver, encoded, &text_domain)
@@ -57,14 +57,14 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn dump_smt2(&self, law: &Claim, bound: VerificationBound) -> Result<String> {
-        let text_domain = self.text_domain(law);
+        let text_domain = self.text_domain(law, bound)?;
         self.solve(law, bound.get(), &text_domain, |solver, _| Ok(solver.to_string()))
     }
 
-    fn text_domain(&self, law: &Claim) -> TextDomain {
+    fn text_domain(&self, law: &Claim, bound: VerificationBound) -> Result<TextDomain> {
         let axiom_probes = self.axioms.iter().flat_map(|axiom| &axiom.probes);
         let probe_plans = axiom_probes.chain(&law.probes).map(|probe| &probe.rows);
-        TextDomain::from_plans(iter::once(self.plan).chain(probe_plans))
+        TextDomain::bounded(iter::once(self.plan).chain(probe_plans), self.catalog, bound)
     }
 
     fn solve<T: Send + Sync>(
@@ -78,6 +78,9 @@ impl<'a> Engine<'a> {
             let solver = Solver::new();
             let (inputs, schema_constraints) =
                 alloc_input_tables(self.catalog, bound, self.input_domain);
+            if let Some(highest) = text_domain.highest_rank() {
+                constrain_text_ranks(&solver, &inputs, highest);
+            }
             let output = encode_rel(self.plan, &inputs, text_domain)?;
             let axiom_terms = self.axiom_terms(&inputs, text_domain)?;
             let probes = encode_probes(&law.probes, &inputs, text_domain)?;
@@ -169,6 +172,17 @@ impl<'a> Engine<'a> {
             }
         }
         Ok(constraints)
+    }
+}
+
+fn constrain_text_ranks(solver: &Solver, inputs: &SymInputs, highest: i64) {
+    let first = Int::from_i64(0);
+    let last = Int::from_i64(highest);
+    for value in inputs.values().flat_map(|table| &table.rows).flat_map(|row| &row.vals) {
+        if let SymVal::Text(text) = value {
+            solver.assert(text.val.ge(&first));
+            solver.assert(text.val.le(&last));
+        }
     }
 }
 

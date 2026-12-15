@@ -1,0 +1,6 @@
+[session]
+text_collation = "builtin_c_utf8"
+
+[[tables]]
+name = "letters"
+columns = [{ name = "label", type = "text", nullable = true }]

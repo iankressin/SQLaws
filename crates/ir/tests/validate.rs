@@ -1201,3 +1201,21 @@ fn opaque_allows_equality_and_rejects_ordering_arithmetic_text_and_typmod() {
         })
     );
 }
+
+#[test]
+fn text_order_requires_two_text_operands_or_nulls() {
+    let catalog = temporal_catalog();
+    let label = || col_expr(None, "label");
+    let comparison =
+        |l, r| validate_plan(&catalog, &filter_events(bin(BinaryOp::TextBefore, l, r)));
+    assert!(comparison(label(), label()).is_ok());
+    assert!(comparison(ScalarExpression::Literal(Literal::Null), label()).is_ok());
+    assert_eq!(
+        comparison(label(), col_expr(None, "day")),
+        ordering_mismatch(SqlType::Text, SqlType::Date)
+    );
+    assert_eq!(
+        comparison(ScalarExpression::Literal(Literal::Int(0)), label()),
+        ordering_mismatch(SqlType::Text, SqlType::Int)
+    );
+}

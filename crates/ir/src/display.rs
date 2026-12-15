@@ -30,7 +30,7 @@ display_keywords!(UnaryOp {
 });
 display_keywords!(BinaryOp {
     Eq => "=", Neq => "!=", Lt => "<", Lte => "<=", Gt => ">", Gte => ">=",
-    And => "AND", Or => "OR", Add => "+", Sub => "-",
+    TextBefore => "<", And => "AND", Or => "OR", Add => "+", Sub => "-",
 });
 
 impl fmt::Display for ColumnRef {
