@@ -1219,3 +1219,25 @@ fn text_order_requires_two_text_operands_or_nulls() {
         ordering_mismatch(SqlType::Text, SqlType::Int)
     );
 }
+
+#[test]
+fn text_patterns_validate_their_operands_before_symbolic_matching() {
+    let catalog = temporal_catalog();
+    let label = || col_expr(None, "label");
+    let text = |s: &str| ScalarExpression::Literal(Literal::Text(s.to_owned()));
+    let validate = |op, l, r| validate_plan(&catalog, &filter_events(bin(op, l, r)));
+    for op in [BinaryOp::Like, BinaryOp::ILike] {
+        assert!(validate(op, label(), text("%")).is_ok());
+        assert_eq!(validate(op, label(), label()), Err(IrError::InvalidTextPattern));
+        assert_eq!(validate(op, label(), text("\\")), Err(IrError::InvalidTextPattern));
+        assert_eq!(
+            validate(op, col_expr(None, "day"), text("a")),
+            Err(IrError::TypeMismatch {
+                expected: SqlType::Text,
+                actual: SqlType::Date,
+                context: TypeContext::TextPattern
+            })
+        );
+    }
+    assert_eq!(validate(BinaryOp::ILike, label(), text("é")), Err(IrError::InvalidTextPattern));
+}

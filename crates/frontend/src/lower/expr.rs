@@ -77,6 +77,12 @@ impl Lowerer<'_> {
                 let matches = self.lower_membership(operand, items, span, cx)?;
                 Ok(negated_if(*negated, matches))
             }
+            Expr::Like { expr, pattern, any: false, escape_char: None, negated } => {
+                Ok(negated_if(*negated, self.lower_pattern(BinaryOp::Like, expr, pattern, cx)?))
+            }
+            Expr::ILike { expr, pattern, any: false, escape_char: None, negated } => {
+                Ok(negated_if(*negated, self.lower_pattern(BinaryOp::ILike, expr, pattern, cx)?))
+            }
             Expr::Between { expr: operand, negated, low, high } => {
                 let in_range = self.lower_between(operand, [low, high], span, cx)?;
                 Ok(negated_if(*negated, in_range))

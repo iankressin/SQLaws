@@ -63,9 +63,13 @@ impl ComparisonOp {
             BinaryOp::Lte => Some(Self::Lte),
             BinaryOp::Gt => Some(Self::Gt),
             BinaryOp::Gte => Some(Self::Gte),
-            BinaryOp::TextBefore | BinaryOp::And | BinaryOp::Or | BinaryOp::Add | BinaryOp::Sub => {
-                None
-            }
+            BinaryOp::Like
+            | BinaryOp::ILike
+            | BinaryOp::TextBefore
+            | BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Add
+            | BinaryOp::Sub => None,
         }
     }
 
@@ -356,6 +360,8 @@ pub(super) fn static_type(scope: &OutputSchema, expr: &ScalarExpression) -> Opti
             | BinaryOp::Gt
             | BinaryOp::Gte
             | BinaryOp::TextBefore
+            | BinaryOp::Like
+            | BinaryOp::ILike
             | BinaryOp::And
             | BinaryOp::Or => SqlType::Bool,
             BinaryOp::Add | BinaryOp::Sub => {

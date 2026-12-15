@@ -10,6 +10,7 @@ pub enum TypeContext {
     UnaryNegationOperand,
     EqualityComparison,
     OrderingComparison,
+    TextPattern,
     ArithmeticOperand,
     LogicalOperand,
     PreservesSumInputColumn,
@@ -24,6 +25,7 @@ impl fmt::Display for TypeContext {
             Self::UnaryNegationOperand => "unary negation operand",
             Self::EqualityComparison => "equality comparison",
             Self::OrderingComparison => "ordering comparison",
+            Self::TextPattern => "text pattern comparison",
             Self::ArithmeticOperand => "arithmetic operand",
             Self::LogicalOperand => "logical operand",
             Self::PreservesSumInputColumn => "PreservesSum input column",
@@ -63,6 +65,11 @@ pub enum IrError {
 
     #[error("COUNT(DISTINCT ...) requires known equality for opaque column `{0}`")]
     OpaqueDistinctCount(ColumnRef),
+
+    #[error(
+        "LIKE and ILIKE require a valid literal pattern with a complete escape sequence and ASCII for ILIKE"
+    )]
+    InvalidTextPattern,
 
     #[error("ordered limit requires at least one sort key")]
     EmptyOrder,

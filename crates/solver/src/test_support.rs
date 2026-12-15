@@ -157,6 +157,7 @@ pub(crate) fn assert_invariant_err<T>(result: &Result<T, SolverError>) {
         Err(SolverError::InternalInvariant { .. }) => {}
         Err(
             other @ (SolverError::Ir(_)
+            | SolverError::PatternLimit
             | SolverError::ModelMissing
             | SolverError::ModelEvaluationFailed { .. }
             | SolverError::IntegerParseFailed { .. }

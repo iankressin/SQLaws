@@ -8,23 +8,18 @@ pub(super) struct Ranks {
     pub(super) highest: i64,
 }
 
-impl Ranks {
-    pub(super) fn new(
-        literals: &[String],
-        catalog: &Catalog,
-        bound: VerificationBound,
-    ) -> Result<Self> {
-        let columns = catalog
-            .tables
-            .values()
-            .flat_map(|table| &table.columns)
-            .filter(|col| col.ty == SqlType::Text)
-            .count();
-        let slots = columns.checked_mul(bound.get()).ok_or_else(too_many_ranks)?;
-        Self::for_slots(literals, slots)
-    }
+pub(super) fn text_slots(catalog: &Catalog, bound: VerificationBound) -> Result<usize> {
+    let columns = catalog
+        .tables
+        .values()
+        .flat_map(|table| &table.columns)
+        .filter(|col| col.ty == SqlType::Text)
+        .count();
+    columns.checked_mul(bound.get()).ok_or_else(too_many_ranks)
+}
 
-    fn for_slots(literals: &[String], slots: usize) -> Result<Self> {
+impl Ranks {
+    pub(super) fn for_slots(literals: &[String], slots: usize) -> Result<Self> {
         let mut anchors = Vec::with_capacity(literals.len());
         let mut rank = 0_i64;
         let mut iter = literals.iter().peekable();

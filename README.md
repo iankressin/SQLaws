@@ -347,7 +347,8 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | `ORDER BY` on columns, aliases, output positions and supported aggregates, with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Laws check the rows and their multiplicities, independent of display order. | Opaque sort keys, custom ordering operators, hidden sort keys with `SELECT DISTINCT` |
 | `ORDER BY ... LIMIT n` with an integer literal from 0 through 9223372036854775807 and integer, numeric, boolean, date, timestamp (including `timestamptz`) or [collated text](#text-ordering) keys | Unordered limits, text keys without a known collation, opaque keys with limits, `NOT MATERIALIZED` CTEs that depend on `LIMIT` |
 | `GROUP BY` on plain column references; `COUNT(*)`, `COUNT(col)`, `COUNT(ALL col)`, `COUNT(DISTINCT col)` on non-opaque columns, `SUM(col)` on `int` or `numeric` | `GROUP BY` expressions, `FILTER`, distinct counts on opaque columns, `SUM(DISTINCT col)`, nested aggregates, other aggregates (`AVG`, `MIN`, `MAX`), non-aggregate functions, qualified function names (`pg_catalog.sum`) |
-| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering) | `*`, `/`, `%`, `LIKE`, `CASE`, `COALESCE`, scalar subqueries, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
+| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering) | `*`, `/`, `%`, `CASE`, `COALESCE`, scalar subqueries, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
+| `[NOT] LIKE` and `[NOT] ILIKE` with [literal patterns](#text-patterns) and the builtin C.UTF-8 setting | Non-ASCII ILIKE patterns, pattern expressions, explicit `ESCAPE`, `ANY` |
 | `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists, opaque operands or subqueries in `IN` |
 | Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
@@ -386,7 +387,7 @@ search_path = ["public"]   # default
 | :--- | :--- | :--- | :--- |
 | `time_zone` | `"UTC"` | `UTC` and its aliases (`GMT`, `Z`, `Zulu`, `Etc/UTC`, `Universal`, ...), an ISO 8601 offset such as `"+05:30"` or `"-08"` (positive is east of UTC), a bare number of hours east (`"5.5"`), an IANA zone name (`"America/Sao_Paulo"`), or a POSIX zone spec (`"UTC+05"`, `"EST5EDT"`; positive is *west* of UTC, as in PostgreSQL) | `timestamptz` literals without an explicit zone, and implicit conversions between `timestamptz` and `date`/`timestamp` |
 | `date_order` | `"MDY"` | `"MDY"`, `"DMY"`, `"YMD"` | Field order of ambiguous numeric dates such as `03/02/2026` |
-| `text_collation` | Unspecified | `"builtin_c_utf8"` | [Text inequalities and text keys for ordered limits](#text-ordering) |
+| `text_collation` | Unspecified | `"builtin_c_utf8"` | [Text comparisons, patterns and text keys for ordered limits](#text-ordering) |
 | `search_path` | `["public"]` | List of concrete schema names; `[]` is allowed (requiring every base table reference to be schema-qualified); `"$user"`, empty strings, and NUL bytes are rejected (exit `2`) | Unqualified table lookups in `FROM`/`JOIN` (after in-scope CTEs) and the input table of `-- @law preserves_sum`, `preserves_count`, `at_most_once` and `at_least_once`; never changes which schema a `[[tables]]` or `[[axioms]]` entry belongs to |
 
 **Value domain.** Values use PostgreSQL's storage representation, so every input cell ranges over exactly the values PostgreSQL can store:
@@ -517,6 +518,12 @@ Leave the setting out for other locales, including libc locales with similar nam
 
 The schema script writes `varchar(n)` as unrestricted `text`. A proof covers all legal lengths. A counterexample may use longer values, so check them against the widths in the generated schema notes.
 
+### Text patterns
+
+With `text_collation = "builtin_c_utf8"`, use `LIKE` for a case-sensitive literal pattern or `ILIKE` for an ASCII pattern matched without regard to case. The input can contain Unicode in both cases. The pattern covers the whole string. A percent sign matches any number of characters, an underscore matches one, and a backslash quotes the next character. Both `LIKE` and `NOT LIKE` yield UNKNOWN for a NULL input.
+
+For example, `name ILIKE 'k%'` matches names starting with `k`, `K` or `K`. These spellings remain distinct under `GROUP BY` and `DISTINCT`. See [text patterns](docs/adr/0014-text-patterns.md) for details on overlapping matches and resource limits.
+
 </details>
 
 <details>
@@ -570,7 +577,7 @@ flowchart TD
 * `BOOL` maps to a Z3 `Bool`.
 * `DATE`, `TIMESTAMP`, and `TIMESTAMPTZ` map to Z3 `Int`s counting days or microseconds since `2000-01-01`, constrained to PostgreSQL's finite range or `-infinity`/`infinity`.
 * `NUMERIC` maps to a pair (`kind`, `finite`): `kind` is a Z3 `Int` in `0..=3` for `-Infinity`, finite, `Infinity`, and `NaN`, and `finite` is a Z3 `Real` fixed to `0` unless finite. `numeric(p,s)` constrains `finite` to `u * 10^-s` for a Z3 `Int` `u` of at most `p` digits (or `NaN`). Unconstrained `numeric` solves over the reals, retrying with scale `10^-16383` (and digit cap `< 10^131072`) if a model picks a non-terminating rational like `1/3`, keeping verdicts exact. Queries without numeric operands stay in pure integer arithmetic.
-* `TEXT` maps to integer IDs in a [bounded domain](docs/adr/0013-text-order.md). IDs preserve equality and, when enabled, text ordering.
+* `TEXT` maps to integer IDs in a [bounded domain](docs/adr/0013-text-order.md). IDs preserve equality and, when enabled, text ordering. Literal patterns also preserve the [LIKE and ILIKE match results](docs/adr/0014-text-patterns.md).
 * `OPAQUE` maps to an unconstrained Z3 `Int` ID with no literals; distinct IDs decode to `v0`, `v1`, ....
 
 **Tables and bag semantics.** Each base table allocates `k` slots `SymRow { present, cols }` with prefix-packing symmetry breaking (`present[i+1] => present[i]`). Two active slots can hold identical column values, preserving SQL multiset (bag) semantics until an explicit `DISTINCT` runs.

@@ -1411,3 +1411,42 @@ fn text_order_desc_nulls_last_never_selects_a_smaller_or_missing_value() {
     assert_eq!(status, ExitStatus::Violated);
     assert_eq!(outcome_names(&report), ["Proven", "Violated"]);
 }
+
+#[test]
+fn text_patterns_preserve_duplicates_nulls_and_filtered_counts() {
+    let schema = "tests/fixtures/schema_text_order.toml";
+    let (status, report) = run_check_json(schema, "tests/fixtures/like.sql");
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["Violated", "Proven", "Violated"]);
+    let rows = law_results(&report)[0]["outcome"]["Violated"]["counterexample"]["output"]["rows"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], rows[1]);
+    let label = rows[0]["cells"][0]["Text"].as_str().unwrap();
+    assert!(label.starts_with('A') && label.chars().count() > 1);
+    let (_, report) = run_check_json(schema, "tests/fixtures/like_null.sql");
+    assert_eq!(outcome_names(&report), ["Proven", "Violated"]);
+}
+
+#[test]
+fn text_patterns_preserve_distinct_case_variants_in_code_point_order() {
+    let (_, report) =
+        run_check_json("tests/fixtures/schema_text_order.toml", "tests/fixtures/ilike.sql");
+    assert_eq!(outcome_names(&report), ["Violated", "Violated"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    let inputs = example["inputs"]["public.letters"]["rows"].as_array().unwrap();
+    let mut labels =
+        inputs.iter().map(|r| r["cells"][0]["Text"].as_str().unwrap()).collect::<Vec<_>>();
+    labels.sort_unstable();
+    assert_eq!(labels, ["K", "k", "\u{212a}"]);
+}
+
+#[test]
+fn text_patterns_rule_out_conflicting_matches_and_orderings() {
+    let schema = "tests/fixtures/schema_text_order.toml";
+    let (_, report) = run_check_json(schema, "tests/fixtures/like_overlap.sql");
+    assert_eq!(outcome_names(&report), ["Proven", "Violated"]);
+    let (_, report) = run_check_json(schema, "tests/fixtures/like_order.sql");
+    assert_eq!(outcome_names(&report), ["Proven"]);
+}
