@@ -125,21 +125,19 @@ fn next_job<I: Iterator>(queue: &Mutex<I>) -> Option<I::Item> {
 }
 
 fn verify_query(PreparedFile { query, prepared }: PreparedFile) -> Result<FileReport, CliError> {
-    let results = match sqlws_solver::verify(&prepared.plan, &prepared.spec) {
-        Ok(results) => results,
-        Err(source) => return Err(CliError::Solver { query, source }),
-    };
-    let spec = &prepared.spec;
-    let reported = spec
-        .laws
-        .iter()
-        .zip(results)
-        .map(|(claim, result)| report_result(&spec.catalog, claim, result))
-        .collect::<Result<Vec<_>, _>>();
-    match reported {
-        Ok(results) => Ok(FileReport { query, bound: spec.max_bound, results }),
-        Err(source) => Err(CliError::Violation { query, source }),
+    let bound = prepared.spec.max_bound;
+    let (plan, specs) = prepared.into_scoped_specs();
+    let mut results = Vec::new();
+    for spec in specs {
+        let verified = sqlws_solver::verify(&plan, &spec)
+            .map_err(|source| CliError::Solver { query: query.clone(), source })?;
+        for (claim, result) in spec.laws.iter().zip(verified) {
+            let reported = report_result(&spec.catalog, claim, result)
+                .map_err(|source| CliError::Violation { query: query.clone(), source })?;
+            results.push(reported);
+        }
     }
+    Ok(FileReport { query, bound, results })
 }
 
 fn report_result(

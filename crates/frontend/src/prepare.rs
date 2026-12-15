@@ -7,11 +7,21 @@ use crate::host::SessionHost;
 use crate::lower::{LoweredQuery, parse_and_lower_sql};
 use crate::schema::SchemaSpec;
 
+mod scope;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PreparedQuery {
     pub plan: RelationalExpression,
     pub output_schema: OutputSchema,
     pub spec: VerificationSpec,
+}
+
+impl PreparedQuery {
+    #[must_use]
+    pub fn into_scoped_specs(self) -> (RelationalExpression, Vec<VerificationSpec>) {
+        let specs = scope::split_laws(&self.plan, self.spec);
+        (self.plan, specs)
+    }
 }
 
 /// Parses query directives and SQL, resolves verification bounds, binds each declared law at the
@@ -35,12 +45,8 @@ pub fn prepare_query(
     let LoweredQuery { plan, output_schema } =
         parse_and_lower_sql(sql, schema.catalog(), schema.session())?;
     let laws = bind_laws(&directives.laws, &plan, schema)?;
-    let spec = VerificationSpec {
-        catalog: schema.catalog().clone(),
-        axioms: schema.axioms().to_vec(),
-        laws,
-        max_bound,
-    };
+    let (catalog, axioms) = scope::inputs(&plan, &laws, schema.catalog(), schema.axioms());
+    let spec = VerificationSpec { catalog, axioms, laws, max_bound };
     Ok(PreparedQuery { plan, output_schema, spec })
 }
 

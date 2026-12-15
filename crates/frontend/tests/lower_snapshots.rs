@@ -311,6 +311,65 @@ fn snapshot_literals_negation_and_bool_predicate() {
 }
 
 #[test]
+fn preparation_follows_foreign_keys_from_children_to_parents() {
+    let schema = sample_schema();
+    let sql = "-- @law not_null(order_id)\n\
+               WITH recent AS (SELECT order_id FROM orders WHERE amount > 0)\n\
+               SELECT DISTINCT order_id FROM recent";
+    let prepared = prepare_query(sql, &schema, None).unwrap();
+    let names: Vec<_> = prepared.spec.catalog.tables.keys().cloned().collect();
+    assert_eq!(names, [TableName::public("customers"), TableName::public("orders")]);
+    let labels: Vec<_> = prepared.spec.axioms.iter().map(|a| a.label.text.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "unique(public.orders.order_id)",
+            "unique(public.customers.customer_id)",
+            "not_null(public.orders.amount)",
+            "foreign_key(public.orders.customer_id -> public.customers.customer_id)",
+        ]
+    );
+    let sql = "-- @law unique(payment_id)\nSELECT payment_id FROM payments";
+    let prepared = prepare_query(sql, &schema, None).unwrap();
+    assert_eq!(prepared.spec.catalog, *schema.catalog());
+    assert_eq!(prepared.spec.axioms, schema.axioms());
+}
+
+#[test]
+fn totals_connect_both_sides_even_when_only_one_side_is_queried() {
+    let keyed = "by = [['order_id', 'order_id']]";
+    let original = sample_schema();
+    for (input, output, by) in [
+        ("orders", "payments", ""),
+        ("payments", "orders", ""),
+        ("orders", "payments", keyed),
+        ("payments", "orders", keyed),
+    ] {
+        let schema = parse_schema_toml(&format!(
+            "{SAMPLE_SCHEMA_TOML}
+             [[axioms]]
+             kind = 'preserves_count'
+             input_table = '{input}'
+             output_table = '{output}'
+             {by}
+             [[tables]]
+             schema = 'archive'
+             name = 'orders'
+             columns = [{{ name = 'id', type = 'int' }}]"
+        ))
+        .unwrap();
+        let sql = "-- @law unique(order_id)\nSELECT order_id FROM orders";
+        let prepared = prepare_query(sql, &schema, None).unwrap();
+        assert_eq!(prepared.spec.axioms, schema.axioms());
+        assert_eq!(&prepared.spec.catalog, original.catalog());
+        let sql = "-- @law unique(id)\nSELECT id FROM archive.orders";
+        let prepared = prepare_query(sql, &schema, None).unwrap();
+        assert_eq!(prepared.spec.catalog.tables.len(), 1);
+        assert!(prepared.spec.axioms.is_empty());
+    }
+}
+
+#[test]
 fn snapshot_prepare_query_end_to_end_with_directives() {
     let schema = sample_schema();
     let sql = concat!(
