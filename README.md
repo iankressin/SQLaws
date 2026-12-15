@@ -254,7 +254,6 @@ FROM orders o
 FAIL  not_null(total_amount)  [counterexample found: 0 input rows]
   Violation: total_amount is NULL
   Input table: public.orders (0 rows)
-  Input table: public.payments (0 rows)
   Query output (1 row)
   ┌──────────────┐
   │ total_amount │
@@ -414,7 +413,7 @@ Flags and query file paths can appear in any order (queries are passed as file p
 | Key | Value |
 | :--- | :--- |
 | `label` | `{"law": "preserves_sum", "text": "preserves_sum(public.orders.amount -> total_amount)", "part_of": null, "on": null}`. `text` is the label the text output prints. |
-| `outcome` | `{"Proven": {"bound": 3, "uses": []}}` or `{"Violated": {"counterexample": {"inputs": {...}, "output": {...}}, "witness": {"probe": 0, "row": {"cells": [...]}}}}`. `inputs` maps each table to `{"columns", "rows"}`; `witness.row` is the row of probe `probe` that breaks the law. |
+| `outcome` | `{"Proven": {"bound": 3, "uses": []}}` or `{"Violated": {"counterexample": {"inputs": {...}, "output": {...}}, "witness": {"probe": 0, "row": {"cells": [...]}}}}`. `inputs` maps each table in scope for this law to `{"columns", "rows"}`. `witness.row` is the row of probe `probe` that breaks the law. |
 | `violation` | The line the text output prints after `Violation:`, or `null` when the law holds. |
 
 ### Query Directives (`-- @law`, `-- @bound`)
@@ -613,7 +612,9 @@ flowchart LR
     Z3 -->|"SAT at bound k"| C["FAIL (exit 1)<br/>Counterexample tables"]
 ```
 
-Each law is solved independently with iterative deepening (`k = 1..=max_bound`). Every base table gets `k` symbolic row slots with a boolean `present` guard, so bound `k` covers every valid database with `0` to `k` rows per table (including empty tables, `NULL`s, duplicate bag rows, negative integers, numeric `NaN`/infinities, and infinite dates/timestamps). Stopping at the first failing `k` guarantees a minimal-bound counterexample whenever one exists.
+For each law, `sqlws` starts with the tables read by the query and the law, then follows dependencies through the schema axioms. For example, if `payments` references `orders` through a foreign key, checking `payments` includes `orders`. Checking `orders` alone can omit `payments` because an empty child table satisfies the foreign key. Counterexamples include empty tables in scope. When replaying a counterexample, treat omitted tables as empty.
+
+Each law is solved independently with iterative deepening (`k = 1..=max_bound`). Each table in scope gets `k` symbolic row slots with a boolean `present` guard, so bound `k` covers every valid database with `0` to `k` rows per table (including empty tables, `NULL`s, duplicate bag rows, negative integers, numeric `NaN`/infinities, and infinite dates/timestamps). Stopping at the first failing `k` guarantees a minimal-bound counterexample whenever one exists.
 
 ### Guarantees and boundaries
 

@@ -1016,6 +1016,28 @@ fn numeric_left_join_fanout_json_duplicates_order_amounts() {
 }
 
 #[test]
+fn each_failure_reports_only_its_own_inputs() {
+    let query = "tests/fixtures/law_inputs.sql";
+    let (status, report) = run_check_json(SCHEMA_PATH, query);
+    assert_eq!(status, ExitStatus::Violated);
+    let [unique, count] = law_results(&report) else {
+        panic!("expected two law results, got: {report}");
+    };
+    let duplicates = &unique["outcome"]["Violated"]["counterexample"]["inputs"];
+    assert_eq!(duplicates["public.orders"]["rows"].as_array().unwrap().len(), 2);
+    assert!(duplicates.get("public.payments").is_none());
+    let totals = &count["outcome"]["Violated"]["counterexample"]["inputs"];
+    assert!(totals.get("public.orders").is_some());
+    assert!(totals.get("public.payments").is_some());
+
+    let run = run_check(SCHEMA_PATH, "text", query);
+    let (first, second) = run.stdout.split_once("FAIL  preserves_count").unwrap();
+    assert!(first.contains("FAIL  unique(amount)  [counterexample found: 2 input rows]"));
+    assert!(!first.contains("public.payments"));
+    assert!(second.contains("Input table: public.payments"));
+}
+
+#[test]
 fn numeric_sum_over_empty_orders_is_null_despite_not_null_amount() {
     let (status, report) = run_check_json(NUMERIC_SCHEMA_PATH, NUMERIC_EMPTY_SUM_QUERY_PATH);
 
@@ -1025,7 +1047,13 @@ fn numeric_sum_over_empty_orders_is_null_despite_not_null_amount() {
     };
     let counterexample = &not_null_total["outcome"]["Violated"]["counterexample"];
     assert_eq!(counterexample["inputs"]["public.orders"]["rows"], serde_json::json!([]));
+    assert!(counterexample["inputs"].get("public.payments").is_none());
     assert_eq!(counterexample["output"]["rows"], serde_json::json!([{"cells": ["Null"]}]));
+
+    let run = run_check(NUMERIC_SCHEMA_PATH, "text", NUMERIC_EMPTY_SUM_QUERY_PATH);
+    assert_eq!(run.status, ExitStatus::Violated);
+    assert!(run.stdout.contains("Input table: public.orders (0 rows)"));
+    assert!(!run.stdout.contains("public.payments"));
 }
 
 #[test]

@@ -559,18 +559,20 @@ mod tests {
         );
     }
 
-    fn first_form(law: &LawName) -> Form {
+    fn first_form(law: &LawName, example: &Example) -> Form {
+        if example.query.is_some() {
+            return Form::Law;
+        }
         match forms(law).unwrap() {
             Forms::Law | Forms::Both => Form::Law,
             Forms::Axiom => Form::Axiom,
         }
     }
 
-    fn verdict_from_holds(law: &LawName, example: &Example) -> Result<bool, LawError> {
+    fn verdict_from_holds(form: Form, example: &Example) -> Result<bool, LawError> {
         let catalog = example.catalog();
         let host = PublicHost { catalog: &catalog };
         let subject = example.site_subject(&catalog).unwrap();
-        let form = if example.query.is_some() { Form::Law } else { first_form(law) };
         let call = match form {
             Form::Law => example.call.clone(),
             Form::Axiom => as_axiom(&example.call, &example.subject).unwrap(),
@@ -581,13 +583,31 @@ mod tests {
     }
 
     #[test]
+    fn every_axiom_holds_on_an_empty_database() {
+        for law in names() {
+            let forms = forms(&law).unwrap();
+            if !forms.has(Form::Axiom) {
+                continue;
+            }
+            let mut cases = examples(&law).unwrap();
+            cases.retain(|example| example.forms(forms).contains(&Form::Axiom));
+            assert!(!cases.is_empty(), "missing axiom examples for {law}");
+            for mut example in cases {
+                example.tables.iter_mut().for_each(|table| table.rows.clear());
+                let verdict = verdict_from_holds(Form::Axiom, &example);
+                assert_eq!(verdict, Ok(true), "{law}: {}", example.name);
+            }
+        }
+    }
+
+    #[test]
     fn every_example_gets_its_verdict_from_holds() {
         for law in names() {
             let examples = examples(&law).unwrap();
             assert!(!examples.is_empty(), "`{law}` has no example");
             for example in &examples {
                 assert_eq!(example.call.law(), &law, "{}", example.name);
-                let verdict = verdict_from_holds(&law, example);
+                let verdict = verdict_from_holds(first_form(&law, example), example);
                 assert_eq!(verdict, Ok(example.holds), "`{law}` example `{}`", example.name);
             }
         }
