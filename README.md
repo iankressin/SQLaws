@@ -1,75 +1,247 @@
 # sqlws
 
-Static SQL invariant verifier powered by Z3. Annotate a query with `-- @law` comments, pass your schema in TOML, and `sqlws` either proves the law holds for every valid database up to `N` rows per table or prints a concrete counterexample table that breaks it.
+Catch SQL logic bugs before a query ever touches your database.
 
-No database server or hand-written seed data required.
+Add `-- @law` invariants as plain SQL comments above a PostgreSQL `SELECT`, point `sqlws` at your `schema.toml`, and Z3 either proves every law holds for all valid databases up to `N` rows per table or prints the smallest input tables that break it. Because `-- @law` lines are standard SQL comments, your `.sql` files still run unmodified in PostgreSQL, `psql`, dbt, or your application code. No database server and no fixture data required.
 
-[See It in Action](#see-it-in-action) · [Get Started](#get-started) · [Reference](#reference) · [How Verification Works](#how-verification-works)
+[Try It in 60 Seconds](#try-it-in-60-seconds) · [Bugs It Catches](#bugs-it-catches) · [Daily Workflow](#daily-workflow) · [Reference](#reference) · [How Verification Works](#how-verification-works)
 
 ---
 
-## See It in Action
+## One Bug Your Tests Probably Missed
 
-A `LEFT JOIN` from `orders` to `payments` looks harmless in tests where every order has one payment. Add a law stating that the query must preserve the sum of `orders.amount`:
+Suppose you want each order's total amount and payment count. A `LEFT JOIN` with `GROUP BY o.order_id` passes staging tests where every order has one payment, and `order_id` stays unique and non-null:
 
 ```sql
+-- @law unique(order_id)
+-- @law not_null(order_id)
 -- @law preserves_sum(orders.amount -> total_amount)
-SELECT o.order_id, o.amount AS total_amount
+SELECT o.order_id, SUM(o.amount) AS total_amount, COUNT(p.payment_id) AS payment_count
 FROM orders o
 LEFT JOIN payments p ON o.order_id = p.order_id
+GROUP BY o.order_id
 ```
 
 Run `sqlws`:
 
 ```sh
-sqlws check --schema schema.toml order_revenue.sql
+sqlws check --schema schema.toml order_report.sql
 ```
 
 ```text
-==> order_revenue.sql (bound: 3)
+==> order_report.sql (bound: 3)
+PASS  unique(order_id)  [proven up to 3 rows/table]
+PASS  not_null(order_id)  [proven up to 3 rows/table]
 FAIL  preserves_sum(public.orders.amount -> total_amount)  [counterexample found: 4 input rows]
-  Violation: SUM(total_amount) = -2, SUM(public.orders.amount) = -1
+  Violation: SUM(total_amount) = 1, SUM(public.orders.amount) = 0
   Input table: public.orders (2 rows)
   ┌──────────┬────────┐
   │ order_id ┆ amount │
   ╞══════════╪════════╡
-  │ -1       ┆ -1     │
+  │ 0        ┆ 1      │
   ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┤
-  │ 0        ┆ 0      │
+  │ -1       ┆ -1     │
   └──────────┴────────┘
   Input table: public.payments (2 rows)
   ┌────────────┬──────────┐
   │ payment_id ┆ order_id │
   ╞════════════╪══════════╡
-  │ 1          ┆ -1       │
+  │ 0          ┆ 0        │
   ├╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┤
-  │ 0          ┆ -1       │
+  │ 0          ┆ 0        │
   └────────────┴──────────┘
-  Query output (3 rows)
-  ┌──────────┬──────────────┐
-  │ order_id ┆ total_amount │
-  ╞══════════╪══════════════╡
-  │ -1       ┆ -1           │
-  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
-  │ -1       ┆ -1           │
-  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
-  │ 0        ┆ 0            │
-  └──────────┴──────────────┘
+  Query output (2 rows)
+  ┌──────────┬──────────────┬───────────────┐
+  │ order_id ┆ total_amount ┆ payment_count │
+  ╞══════════╪══════════════╪═══════════════╡
+  │ 0        ┆ 2            ┆ 2             │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ -1       ┆ -1           ┆ 0             │
+  └──────────┴──────────────┴───────────────┘
 ```
 
-Two payments matching `order_id = -1` duplicate the order row and turn `SUM(orders.amount) = -1` into `-2`.
+`unique` and `not_null` both pass, which is why row-key checks alone miss this. When `order_id = 0` has two payments, the join repeats the order row before `SUM` runs, doubling `amount = 1` into `total_amount = 2`.
 
-```mermaid
-flowchart LR
-    S["schema.toml<br/>Tables + Axioms"] --> F["Frontend<br/>sqlparser + TOML"]
-    Q["query.sql<br/>-- @law + SELECT"] --> F
-    F --> IR["Relational IR<br/>Typed & Validated"]
-    IR --> Z3["Z3 Solver<br/>k = 1..N rows/table"]
-    Z3 -->|"UNSAT up to N"| P["PASS (exit 0)<br/>Proven up to N rows/table"]
-    Z3 -->|"SAT at bound k"| C["FAIL (exit 1)<br/>Counterexample tables"]
+Pre-aggregate `payments` in a CTE and tighten the law to check every order individually with `by = order_id`:
+
+```sql
+-- @law unique(order_id)
+-- @law not_null(order_id)
+-- @law preserves_sum(orders.amount -> total_amount, by = order_id)
+WITH payment_counts AS (
+  SELECT order_id, COUNT(payment_id) AS payment_count
+  FROM payments
+  GROUP BY order_id
+)
+SELECT o.order_id, o.amount AS total_amount, pc.payment_count
+FROM orders o
+LEFT JOIN payment_counts pc ON o.order_id = pc.order_id
 ```
 
-It also catches subtle SQL edge cases like empty-table aggregates and `LEFT JOIN` null padding. For example, even when `orders.amount` is declared `NOT NULL`, SQL `SUM` over zero rows evaluates to `NULL`:
+```text
+==> order_report.sql (bound: 3)
+PASS  unique(order_id)  [proven up to 3 rows/table]
+PASS  not_null(order_id)  [proven up to 3 rows/table]
+PASS  preserves_sum(public.orders.amount -> total_amount, by = order_id)  [proven up to 3 rows/table]
+```
+
+Exit code `0`.
+
+---
+
+## Try It in 60 Seconds
+
+### 1. Install
+
+Requires Rust 1.93+.
+
+```sh
+cargo install --locked sqlws
+```
+
+On macOS (arm64/x64) and glibc Linux (glibc 2.38+, x64/arm64), `cargo install --locked sqlws` downloads a prebuilt static `libz3` automatically, so you do not need a system Z3 installation or C++ build.
+
+<details>
+<summary>Build from source, GitHub download rate limits, or offline Z3</summary>
+
+Clone the repository and build the release binary (`rustup` picks up `rust-toolchain.toml` automatically):
+
+```sh
+git clone https://github.com/iankressin/sqlws.git
+cd sqlws
+cargo build --release --bin sqlws
+export PATH="$PWD/target/release:$PATH"
+```
+
+* If you hit GitHub's 60 req/hr unauthenticated rate limit while downloading `libz3` on a cold build, set `READ_ONLY_GITHUB_TOKEN`.
+* If linking fails with `Invalid archive terminator` for `libz3.a`, run `cargo clean -p z3-sys` and rebuild.
+* For offline builds from source with `cmake` and a C++ compiler, run `cargo build -p sqlws-solver --no-default-features --features vendored-z3` (never pass `--all-features`). See [`CONTRIBUTING.md`](https://github.com/iankressin/sqlws/blob/main/CONTRIBUTING.md).
+
+</details>
+
+### 2. Run a self-contained check (works in any directory)
+
+Paste this block into any terminal to create `schema.toml` and `order_report.sql` and watch `sqlws` catch the double-counting bug (expect exit code `1`):
+
+```sh
+mkdir -p try-sqlws && cd try-sqlws
+
+cat <<'EOF' > schema.toml
+[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "amount", type = "int", nullable = false },
+]
+
+[[tables]]
+name = "payments"
+columns = [
+  { name = "payment_id", type = "int", nullable = false },
+  { name = "order_id", type = "int", nullable = false },
+]
+
+[[axioms]]
+kind = "unique"
+table = "orders"
+columns = ["order_id"]
+EOF
+
+cat <<'EOF' > order_report.sql
+-- @law unique(order_id)
+-- @law not_null(order_id)
+-- @law preserves_sum(orders.amount -> total_amount)
+SELECT o.order_id, SUM(o.amount) AS total_amount, COUNT(p.payment_id) AS payment_count
+FROM orders o
+LEFT JOIN payments p ON o.order_id = p.order_id
+GROUP BY o.order_id
+EOF
+
+sqlws check --schema schema.toml order_report.sql
+```
+
+Now replace `order_report.sql` with the pre-aggregated CTE and verify again (expect exit code `0`, all three laws proven up to 3 rows per table):
+
+```sh
+cat <<'EOF' > order_report.sql
+-- @law unique(order_id)
+-- @law not_null(order_id)
+-- @law preserves_sum(orders.amount -> total_amount, by = order_id)
+WITH payment_counts AS (
+  SELECT order_id, COUNT(payment_id) AS payment_count
+  FROM payments
+  GROUP BY order_id
+)
+SELECT o.order_id, o.amount AS total_amount, pc.payment_count
+FROM orders o
+LEFT JOIN payment_counts pc ON o.order_id = pc.order_id
+EOF
+
+sqlws check --schema schema.toml order_report.sql
+```
+
+### 3. Or run the repository fixtures directly
+
+If you cloned the repository, test all three stages of the join-fanout progression in a single batch from the repository root:
+
+```sh
+cargo run --bin sqlws -- check \
+  --schema crates/cli/tests/fixtures/schema.toml \
+  crates/cli/tests/fixtures/failing_left_join_fanout.sql \
+  crates/cli/tests/fixtures/failing_grouped_order_totals.sql \
+  crates/cli/tests/fixtures/passing_order_totals.sql
+```
+
+Expect exit code `1` for this mixed batch: the first two fixtures double-count revenue (raw `LEFT JOIN` fanout, then `GROUP BY` over the fanned-out join), while `passing_order_totals.sql` passes all three laws and exits `0` when run on its own.
+
+---
+
+## Bugs It Catches
+
+`sqlws` ships eight query laws (`unique`, `not_null`, `preserves_sum`, `preserves_count`, `at_most_once`, `at_least_once`, `no_overlap`, and `finite`) with PostgreSQL 16 semantics for `date`, `timestamp`, `timestamptz`, exact `numeric`, and `opaque` columns.
+
+### Grand total passes while per-key rows are wrong (`by = ...`)
+
+A whole-table row count or sum passes even when rows end up under the wrong key. Compare `preserves_count(orders)` against `preserves_count(orders, by = order_id)` when a projection swaps columns:
+
+```sql
+-- @law preserves_count(orders)
+-- @law preserves_count(orders, by = order_id)
+SELECT amount AS order_id, amount
+FROM orders
+```
+
+```text
+==> swapped_key.sql (bound: 3)
+PASS  preserves_count(public.orders)  [proven up to 3 rows/table]
+FAIL  preserves_count(public.orders, by = order_id)  [counterexample found: 1 input row]
+  Violation: key order_id = 0: COUNT(*) = NULL, COUNT(*) FROM public.orders = 1
+```
+
+One order row `(order_id = 0, amount = 1)` outputs `(order_id = 1, amount = 1)`. Total row count matches (`1 = 1`), so the unkeyed law passes, while `by = order_id` fails immediately. When input and output column names differ, write `by = (input_key -> output_key)` (or multiple pairs). `by` works on `preserves_sum`, `preserves_count`, `at_most_once`, and `at_least_once`.
+
+### Intentional `WHERE` filter vs downstream join fanout (`filtered = true`)
+
+Most production queries filter rows intentionally. Adding `filtered = true` tells `sqlws` to compare against the `orders` rows that pass the query's top-level `WHERE` conditions on `orders`, while still catching fanout or accidental row loss from joins:
+
+```sql
+-- @law preserves_sum(orders.amount -> total_amount, filtered = true)
+SELECT o.order_id, o.amount AS total_amount
+FROM orders o
+LEFT JOIN payments p ON o.order_id = p.order_id
+WHERE o.amount > 0
+```
+
+```text
+FAIL  preserves_sum(public.orders.amount -> total_amount, filtered = true)  [counterexample found: 4 input rows]
+  Violation: SUM(total_amount) = 3, SUM(public.orders.amount) (filtered) = 2
+```
+
+Remove the fanout join (keeping `WHERE o.amount > 0`), and the same law passes with exit `0`. `filtered = true` works on `preserves_sum`, `preserves_count`, `at_most_once`, and `at_least_once`.
+
+### Empty tables turning `NOT NULL` aggregates into `NULL` (`not_null`)
+
+Even when `orders.amount` is `NOT NULL`, SQL `SUM` over zero rows evaluates to `NULL`:
 
 ```sql
 -- @law not_null(total_amount)
@@ -91,135 +263,125 @@ FAIL  not_null(total_amount)  [counterexample found: 0 input rows]
   └──────────────┘
 ```
 
----
+### Overlapping billing, pricing, or schedule windows (`no_overlap`)
 
-## Get Started
-
-### 1. Install
-
-Requires Rust 1.93+.
-
-```sh
-cargo install sqlws
-```
-
-Or build from source (`rustup` picks up `rust-toolchain.toml` automatically):
-
-```sh
-git clone https://github.com/iankressin/sqlws.git
-cd sqlws
-cargo build --release --bin sqlws
-export PATH="$PWD/target/release:$PATH"
-```
-
-The binary is written to `target/release/sqlws`.
-
-> **Z3 build note:** The default `prebuilt-z3` feature downloads a prebuilt static `libz3` on macOS (arm64/x64) and glibc Linux (glibc 2.38+, x64/arm64), so no system Z3 install is required. If you hit GitHub's 60 req/hr unauthenticated rate limit on a cold build, set `READ_ONLY_GITHUB_TOKEN`. For building `sqlws-solver` offline from source with `cmake` and a C++ compiler, see [`CONTRIBUTING.md`](https://github.com/iankressin/sql-verifier/blob/main/CONTRIBUTING.md) (`cargo build -p sqlws-solver --no-default-features --features vendored-z3`; never pass `--all-features`).
-
-From the repository root, try all three stages of the walkthrough in one run.
-
-```sh
-cargo run --bin sqlws -- check \
-  --schema crates/cli/tests/fixtures/schema.toml \
-  crates/cli/tests/fixtures/failing_left_join_fanout.sql \
-  crates/cli/tests/fixtures/failing_grouped_order_totals.sql \
-  crates/cli/tests/fixtures/passing_order_totals.sql
-```
-
-Expect exit code `1` for this batch. The first two queries double-count revenue. The last query passes all three checks and exits `0` when run alone.
-
-### 2. Define your schema (`schema.toml`)
-
-List your tables, column types, nullability, and the constraints your database enforces:
-
-```toml
-[[tables]]
-name = "orders"
-columns = [
-  { name = "order_id", type = "int", nullable = false },
-  { name = "amount", type = "int", nullable = false },
-]
-
-[[tables]]
-name = "payments"
-columns = [
-  { name = "payment_id", type = "int", nullable = false },
-  { name = "order_id", type = "int", nullable = false },
-]
-
-[[axioms]]
-kind = "unique"
-table = "orders"
-columns = ["order_id"]
-```
-
-To build this file from a live PostgreSQL database instead of by hand, run the catalog script in [`skills/sqlws-schema`](https://github.com/iankressin/sql-verifier/tree/main/skills/sqlws-schema). It writes only what the database enforces, and it ends the file with a `# Notes` block that lists what it left out:
-
-```sh
-psql "$DATABASE_URL" -X -f skills/sqlws-schema/introspect.sql -o schema.toml
-psql "$DATABASE_URL" -X -v tables='orders,payments' -f skills/sqlws-schema/introspect.sql -o schema.toml
-```
-
-That folder is also an agent skill. Copy it into `.claude/skills/` in your project, or into `~/.claude/skills/`, and ask your agent for a `schema.toml`.
-
-### 3. Check for duplicate orders and incorrect revenue
-
-Check that order IDs are unique in the output and total revenue matches the sum of `orders.amount`. An order can have several payments, so keep the schema unchanged throughout. Save this query as `order_revenue.sql`.
+Verify that half-open `[start, end)` intervals never collide within a key group (`date`, `timestamp`, `timestamptz`, `int`, or `numeric`):
 
 ```sql
--- @law unique(order_id)
--- @law preserves_sum(orders.amount -> total_amount)
-SELECT o.order_id, o.amount AS total_amount
-FROM orders o
-LEFT JOIN payments p ON o.order_id = p.order_id
+-- @law no_overlap(starts_at, ends_at, by = plan_id)
+SELECT plan_id, starts_at, ends_at, price
+FROM price_windows
 ```
-
-Run this command after each edit.
-
-```sh
-sqlws check --schema schema.toml order_revenue.sql
-```
-
-Both laws fail (exit `1`). For an order worth 50 with two payments, the join produces two rows worth 50 each. The order ID repeats and revenue rises to 100.
-
-### 4. See what grouping fixes
-
-Replace the file with this grouped query. Keep both laws and add a check that every output row has an order ID.
-
-```sql
--- @law unique(order_id)
--- @law not_null(order_id)
--- @law preserves_sum(orders.amount -> total_amount)
-SELECT o.order_id, SUM(o.amount) AS total_amount
-FROM orders o
-LEFT JOIN payments p ON o.order_id = p.order_id
-GROUP BY o.order_id
-```
-
-Run the check again. `unique` and `not_null` pass, but **`preserves_sum` still fails** (exit `1`). The join duplicates the amount before `SUM` runs. Grouping gives us one row for the order with a total of 100.
-
-### 5. Count each order once
-
-The report only needs columns from `orders`, which already has one row per order. Remove the join and keep all three laws.
-
-```sql
--- @law unique(order_id)
--- @law not_null(order_id)
--- @law preserves_sum(orders.amount -> total_amount)
-SELECT order_id, amount AS total_amount
-FROM orders
-```
-
-Run the same check. It now exits `0` and proves all three laws up to the default bound of three rows per table.
 
 ```text
-==> order_revenue.sql (bound: 3)
-PASS  unique(order_id)  [proven up to 3 rows/table]
-PASS  not_null(order_id)  [proven up to 3 rows/table]
-PASS  preserves_sum(public.orders.amount -> total_amount)  [proven up to 3 rows/table]
+FAIL  no_overlap(starts_at, ends_at, by = plan_id)  [counterexample found: 2 input rows]
+  Violation: key plan_id = 7: [starts_at, ends_at): [1999-12-31 23:59:59.999998+00, 2000-01-01 00:00:00+00) overlaps [1999-12-31 23:59:59.999999+00, 2000-01-01 00:00:00.000001+00)
 ```
 
-`preserves_sum` here checks the grand total. Two orders could swap amounts and still pass. For per-order checks, the source build also supports `preserves_count(orders, by = order_id)` for row counts and `preserves_sum(orders.amount -> total_amount, by = order_id)` for amounts.
+### PostgreSQL `numeric` `NaN` and `Infinity` (`finite`)
+
+PostgreSQL `numeric` columns accept `NaN` even when declared `NOT NULL` with a precision and scale (`numeric(5,0)`), and unconstrained `numeric` columns also accept `Infinity` and `-Infinity`:
+
+```sql
+-- @law preserves_sum(stock.quantity -> quantity)
+SELECT item_id, quantity
+FROM stock
+WHERE quantity + 1 > quantity
+```
+
+With `quantity` declared `int`, the law passes. Declared `numeric(5,0)`, `sqlws` finds a 1-row counterexample where `quantity = NaN` (`NaN + 1` is `NaN`, and `NaN > NaN` is false, so the row disappears):
+
+```text
+FAIL  preserves_sum(public.stock.quantity -> quantity)  [counterexample found: 1 input row]
+  Violation: SUM(quantity) = NULL, SUM(public.stock.quantity) = NaN
+```
+
+If your data forbids `NaN` and infinities, declare a `finite` axiom on `stock.quantity` in `schema.toml`, or assert `-- @law finite(col)` on query output columns.
+
+---
+
+## Daily Workflow
+
+Writing `schema.toml` by hand for a production database and remembering to run a CLI command manually are the two quickest ways a static verifier gets abandoned. `sqlws` ships tools for both.
+
+### Pull `schema.toml` directly from PostgreSQL
+
+Never hand-transcribe your schema. Download [`introspect.sql`](https://github.com/iankressin/sqlws/tree/main/skills/sqlws-schema) and run it in a read-only transaction against your local or staging PostgreSQL database:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/iankressin/sqlws/main/skills/sqlws-schema/introspect.sql
+psql "$DATABASE_URL" -X -f introspect.sql -o schema.toml
+```
+
+Scope it to the tables or schemas you care about:
+
+```sh
+psql "$DATABASE_URL" -X -v tables='orders,payments' -f introspect.sql -o schema.toml
+psql "$DATABASE_URL" -X -v schemas='app,billing' -f introspect.sql -o schema.toml
+```
+
+The script runs inside `BEGIN TRANSACTION READ ONLY` against `pg_catalog`:
+
+* Writes only constraints PostgreSQL enforces, so proofs never rely on guessed axioms.
+* Maps types `sqlws` does not model (`uuid`, `jsonb`, `inet`, enums, arrays) to `opaque` rather than `text`.
+* Copies `[session]` settings (`time_zone`, `date_order`, `search_path`) and appends a `# Notes` block listing every constraint, partial index, or view it left out.
+
+The [`skills/sqlws-schema`](https://github.com/iankressin/sqlws/tree/main/skills/sqlws-schema) folder is also an agent skill. Copy it into `.claude/skills/` or `~/.claude/skills/` (or your coding agent's skills directory) and ask your agent to generate or refresh `schema.toml`.
+
+### Check queries on save in your editor (`sqlws-lsp`)
+
+`sqlws` ships a standalone language server (`sqlws-lsp`) with zero Z3 dependency for editing features, calling your installed `sqlws` binary whenever you save a query:
+
+* Syntax highlighting for directives, completion after `-- @` and `-- @law `, and live parse/schema diagnostics while typing.
+* Inline inlay hints beside each `-- @law` showing `Proven up to 3 rows/table` or failure summaries on save.
+* Hover (`K`) over any law to read its syntax, an example, and the full counterexample input/output tables without leaving your buffer.
+* Automatic discovery of the nearest `schema.toml` walking up to your repository root. Files without `-- @law` comments stay quiet.
+
+Install the language server:
+
+```sh
+cargo install --locked --git https://github.com/iankressin/sqlws sqlws-lsp
+```
+
+(From a local clone, run `cargo install --locked --path crates/lsp`.)
+
+For Neovim 0.11+, drop [`editors/nvim/sqlws.lua`](https://github.com/iankressin/sqlws/blob/main/editors/nvim/sqlws.lua) into your config (or `:source editors/nvim/sqlws.lua` to try it for one session). For other stdio LSP editors and custom `schemaPath` / `sqlwsPath` overrides, see [`docs/lsp.md`](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md).
+
+### Gate pull requests in CI
+
+Start small: annotate the 3 to 5 queries in your codebase where silent bugs cost the most (revenue reports, billing rollups, ledger sums, pricing windows). Because `-- @law` comments are ignored by PostgreSQL, you check the exact `.sql` files your app runs:
+
+```sh
+sqlws check --schema schema.toml queries/*.sql
+```
+
+`sqlws` validates every file before solving, runs verification in parallel, and preserves file order in output. Add it to GitHub Actions (passing `READ_ONLY_GITHUB_TOKEN` avoids GitHub's unauthenticated API rate limit when downloading prebuilt `libz3` on shared runners):
+
+```yaml
+name: Verify SQL laws
+on: [pull_request]
+
+jobs:
+  sqlws:
+    runs-on: ubuntu-latest
+    env:
+      READ_ONLY_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.93.0 --profile minimal && rustup default 1.93.0
+      - run: cargo install --locked sqlws
+      - run: sqlws check --schema schema.toml queries/*.sql
+```
+
+Pass `--format json` when you want to feed results into custom CI checks or PR comments.
+
+### Pair with coding agents
+
+Coding agents write plausible SQL quickly, and join fanout, `NULL` aggregates, or `numeric` `NaN` bugs slip past small test fixtures. Add `sqlws` to the agent's edit loop:
+
+1. Generate or refresh `schema.toml` with [`skills/sqlws-schema`](https://github.com/iankressin/sqlws/tree/main/skills/sqlws-schema).
+2. Instruct your agent (in `AGENTS.md` or `CLAUDE.md`) to annotate queries it writes or edits with `-- @law` invariants and run `sqlws check --schema schema.toml --format json <query.sql>`.
+3. On exit `1`, the JSON report hands the agent the exact violating rows and output table so it can repair the SQL before you review the diff. On exit `2`, `miette` diagnostics point to the offending line and span.
 
 ---
 
@@ -231,13 +393,13 @@ PASS  preserves_sum(public.orders.amount -> total_amount)  [proven up to 3 rows/
 sqlws check --schema <PATH> [--bound <N>] [--format text|json] <QUERIES>...
 ```
 
-Flags and query paths can appear in any order. All queries are validated before verification runs; any parse or validation error exits without emitting partial output.
+Flags and query file paths can appear in any order (queries are passed as file paths; stdin `-` is not supported). All files are parsed and validated before solving begins; any error exits `2` without printing partial results.
 
 | Flag | Default | Purpose |
 | :--- | :--- | :--- |
 | `--schema <PATH>` | required | Path to `schema.toml`. |
 | `--bound <N>` | `3` | Max rows per base table (`N >= 1`). Precedence: `--bound` > `-- @bound` > `schema.toml` `max_bound` > `3`. |
-| `--format <FMT>` | `text` | `text` for human-readable tables, `json` for CI and tooling. |
+| `--format <FMT>` | `text` | `text` for human-readable tables, `json` for CI, editors, and scripts. |
 
 | Exit Code | Meaning |
 | :--- | :--- |
@@ -247,8 +409,7 @@ Flags and query paths can appear in any order. All queries are validated before 
 
 ### JSON Output
 
-`--format json` prints one object, `{"schema": <path>, "files": [...]}`. Each file has `query`,
-`bound` and `results`. Each result has three keys:
+`--format json` prints one object, `{"schema": <path>, "files": [...]}`. Each file has `query`, `bound`, and `results`. Each result has three keys:
 
 | Key | Value |
 | :--- | :--- |
@@ -277,7 +438,9 @@ Directives must use `--` line comments and appear before the SQL statement (`/* 
 
 ### Schema & Axioms (`schema.toml`)
 
-Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (required, non-empty), `axioms` (optional), `max_bound` (optional, default `3`), and `session` (optional: `time_zone`, `date_order`, and `search_path`; see [Dates & Times](#dates--times)). Every `[[tables]]` entry accepts an optional `schema` field defaulting to `"public"` (so tables sharing a bare name in different schemas, such as `billing.orders` and `public.orders`, can coexist). Columns support `int`, `bool`, `text`, `numeric`, `numeric(p)`, `numeric(p,s)` (precision `1..=1000`, scale `-1000..=1000`, see [Exact Numerics](#exact-numerics-numeric)), `date`, `timestamp`, `timestamptz`, and `opaque` (a PostgreSQL type sqlws does not model, see [Opaque Columns](#opaque-columns-opaque)), with `nullable = true` by default; express a primary key as `nullable = false` plus a `unique` axiom. Schema, table, and column names keep their exact case from `schema.toml`, while unquoted SQL identifiers are lowercased, so quote mixed-case or dotted names in SQL.
+Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (required, non-empty), `axioms` (optional), `max_bound` (optional, default `3`), and `session` (optional: `time_zone`, `date_order`, and `search_path`; see [Dates & Times](#dates--times)). Every `[[tables]]` entry accepts an optional `schema` field defaulting to `"public"`, so tables sharing a bare name in different schemas (such as `billing.orders` and `public.orders`) can coexist.
+
+Columns support `int`, `bool`, `text`, `numeric`, `numeric(p)`, `numeric(p,s)` (precision `1..=1000`, scale `-1000..=1000`; see [Exact Numerics](#exact-numerics-numeric)), `date`, `timestamp`, `timestamptz`, and `opaque` (see [Opaque Columns](#opaque-columns-opaque)), with `nullable = true` by default. Express a primary key as `nullable = false` plus a `unique` axiom. Schema, table, and column names keep their exact case from `schema.toml`, while unquoted SQL identifiers are lowercased, so quote mixed-case or dotted names in SQL.
 
 | Axiom `kind` | Required fields | Optional fields & behavior |
 | :--- | :--- | :--- |
@@ -293,7 +456,7 @@ Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (
 
 ### Supported SQL Subset
 
-Queries are parsed with PostgreSQL syntax (`sqlparser`'s `PostgreSqlDialect`) and lowered through an explicit allow-list. Anything outside the subset fails cleanly with exit code `2` and a source-spanned diagnostic.
+Queries are parsed with PostgreSQL syntax (`sqlparser`'s `PostgreSqlDialect`) and lowered through an explicit allow-list. Anything outside the subset exits `2` with a source-spanned diagnostic instead of being silently approximated into a false proof.
 
 | Supported | Explicitly Rejected (Exit 2) |
 | :--- | :--- |
@@ -310,7 +473,7 @@ Queries are parsed with PostgreSQL syntax (`sqlparser`'s `PostgreSqlDialect`) an
 
 ### Dates & Times
 
-`date`, `timestamp`, and `timestamptz` columns follow PostgreSQL 16 semantics. A typical time-window query verifies directly:
+`date`, `timestamp`, and `timestamptz` columns follow PostgreSQL 16 semantics, including `-infinity`/`infinity`, constant `daterange`/`tsrange`/`tstzrange` containment (`<@` and `@>`), bundled IANA time zones (release 2026f), and daylight-saving transitions:
 
 ```sql
 -- @law unique(open_time)
@@ -323,17 +486,7 @@ WHERE token = 'BTC'
 
 With a `unique` axiom on `(token, open_time)` both laws pass. Without it, `unique(open_time)` fails with two `BTC` rows that both open at `2026-11-01 00:00:00+00`.
 
-**Value domain.** Values use PostgreSQL's storage representation, so every input cell ranges over exactly the values PostgreSQL can store:
-
-| Type | Stored as | Finite range | Special values |
-| :--- | :--- | :--- | :--- |
-| `date` | Days since 2000-01-01 | `4714-11-24 BC` to `5874897-12-31` | `-infinity`, `infinity` |
-| `timestamp` | Microseconds since 2000-01-01 00:00:00, wall clock | `4714-11-24 00:00:00 BC` to `294276-12-31 23:59:59.999999` | `-infinity`, `infinity` |
-| `timestamptz` | Microseconds since 2000-01-01 00:00:00 UTC, an instant | Same as `timestamp`, read in UTC | `-infinity`, `infinity` |
-
-Calendar math is proleptic Gregorian, as in PostgreSQL. Column precision is not modelled: declare a `timestamp(3)` column as `timestamp`, and it ranges over every microsecond, which only widens the set of databases a proof covers.
-
-**Session settings (`[session]`).** PostgreSQL resolves some literals and unqualified table names through the session's `TimeZone`, `DateStyle`, and `search_path`. sqlws reads them through an optional `[session]` table in `schema.toml`:
+Configure session-dependent resolution in `[session]` inside `schema.toml`:
 
 ```toml
 [session]
@@ -348,26 +501,39 @@ search_path = ["public"]   # default
 | `date_order` | `"MDY"` | `"MDY"`, `"DMY"`, `"YMD"` | Field order of ambiguous numeric dates such as `03/02/2026` |
 | `search_path` | `["public"]` | List of concrete schema names; `[]` is allowed (requiring every base table reference to be schema-qualified); `"$user"`, empty strings, and NUL bytes are rejected (exit `2`) | Unqualified table lookups in `FROM`/`JOIN` (after in-scope CTEs) and the input table of `-- @law preserves_sum`, `preserves_count`, `at_most_once` and `at_least_once`; never changes which schema a `[[tables]]` or `[[axioms]]` entry belongs to |
 
-Offsets with a leading sign use the ISO 8601 sign. PostgreSQL reads `SET TimeZone = '+05:30'` as a POSIX zone 5:30 *west* of UTC; write that session as `time_zone = "-05:30"`. Session-dependent literals and unqualified table names are resolved statically, so a proof holds for the configured session only.
+<details>
+<summary>Full PostgreSQL 16 temporal domain, DST rules, literals, typed NULL, ranges, and unsupported constructs</summary>
 
-**Named time zones.** Zone names resolve through the IANA time zone database, release 2026f, which is bundled into sqlws: the host's `zoneinfo` is never read, so a verdict does not depend on the machine. An unknown `time_zone` exits `2` when the schema loads. Daylight-saving changes follow PostgreSQL:
+**Value domain.** Values use PostgreSQL's storage representation, so every input cell ranges over exactly the values PostgreSQL can store:
+
+| Type | Stored as | Finite range | Special values |
+| :--- | :--- | :--- | :--- |
+| `date` | Days since 2000-01-01 | `4714-11-24 BC` to `5874897-12-31` | `-infinity`, `infinity` |
+| `timestamp` | Microseconds since 2000-01-01 00:00:00, wall clock | `4714-11-24 00:00:00 BC` to `294276-12-31 23:59:59.999999` | `-infinity`, `infinity` |
+| `timestamptz` | Microseconds since 2000-01-01 00:00:00 UTC, an instant | Same as `timestamp`, read in UTC | `-infinity`, `infinity` |
+
+Calendar math is proleptic Gregorian, as in PostgreSQL. Column precision is not modelled: declare a `timestamp(3)` column as `timestamp`, and it ranges over every microsecond, which only widens the set of databases a proof covers.
+
+**Sign convention and session scope.** Offsets with a leading sign use the ISO 8601 sign. PostgreSQL reads `SET TimeZone = '+05:30'` as a POSIX zone 5:30 *west* of UTC; write that session as `time_zone = "-05:30"`. Session-dependent literals and unqualified table names are resolved statically, so a proof holds for the configured session only.
+
+**Named time zones.** Zone names resolve through the bundled IANA time zone database (release 2026f); the host's `zoneinfo` is never read, so a verdict does not depend on the machine. An unknown `time_zone` exits `2` when the schema loads. Daylight-saving changes follow PostgreSQL:
 
 * A wall-clock time skipped by a spring-forward change or repeated by a fall-back change denotes the *later* of its two instants (`TIMESTAMPTZ '2026-03-08 02:30'` under `America/New_York` is `07:30+00`).
-* A `date` or `timestamp` column compared with a `timestamptz` value is converted per row through the zone, as PostgreSQL does. sqlws lowers that to the exact set of wall-clock values whose instant satisfies the comparison, which around a spring-forward gap can be two windows: under `America/New_York`, `logged_at >= TIMESTAMPTZ '2026-03-08 07:00+00' AND logged_at < TIMESTAMPTZ '2026-03-08 07:30+00'` holds for `02:00 <= logged_at < 02:30` and for `03:00 <= logged_at < 03:30`.
+* A `date` or `timestamp` column compared with a `timestamptz` value is converted per row through the zone, as PostgreSQL does. `sqlws` lowers that to the exact set of wall-clock values whose instant satisfies the comparison, which around a spring-forward gap can be two windows: under `America/New_York`, `logged_at >= TIMESTAMPTZ '2026-03-08 07:00+00' AND logged_at < TIMESTAMPTZ '2026-03-08 07:30+00'` holds for `02:00 <= logged_at < 02:30` and for `03:00 <= logged_at < 03:30`.
 * Past a zone's last scheduled change its rules repeat every 400 years, and before its first change its local mean time applies, as in PostgreSQL.
 
-A PostgreSQL server uses its own copy of the database, which can be older or newer than 2026f. Where the two disagree, sqlws follows 2026f: for example, the `postgres:16` image ships 2026c, which still has Cuba changing clocks in November 2026.
+A PostgreSQL server uses its own copy of the tzdb, which can be older or newer than 2026f. Where the two disagree, `sqlws` follows 2026f (for example, the `postgres:16` image ships 2026c, which still has Cuba changing clocks in November 2026).
 
 **Literals and casts.** Every PostgreSQL date/time input form for the three types is accepted, with the result PostgreSQL 16 gives under the configured session: ISO 8601 (`2026-11-01`, `2026-11-01T10:00:00.5Z`, `20261101T100000`), a date with a zone and no time (`2026-11-01+00`), month names (`November 1, 2026`, `1-Nov-2026`), `date_order`-dependent numeric dates (`11/01/2026`), day of year (`2026.305`), Julian days (`J2461346`), `AM`/`PM`, `BC`/`AD`, `24:00:00`, numeric offsets (`-8`, `-08:00`, `+05:30:15`), `Z`/`UTC`/`GMT`, the abbreviations of PostgreSQL's `Default` set (`EST`, `PDT`, `CET`, and date-dependent ones such as `MSK`, which take the offset the zone used them with at that date), IANA zone names (`'2026-11-01 00:00 America/Sao_Paulo'`), POSIX zone specs (`'2026-11-01 00:00 UTC+05'`), and `epoch`, `infinity`, `-infinity`. Clock-dependent inputs (`now`, `today`, `tomorrow`, `yesterday`) exit `2`.
 
 Write literals as typed literals (`DATE '…'`, `TIMESTAMP '…'`, `TIMESTAMP(3) '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH TIME ZONE '…'`, `TIMESTAMP WITHOUT TIME ZONE '…'`) or as casts of string literals (`'…'::date`, `CAST('…' AS timestamptz)`). A literal can also be cast from one temporal type to another (`DATE '2026-11-01'::timestamp`), and a precision `p` rounds the literal as PostgreSQL does. Casting a column to its own type is a no-op; casting it to any other type exits `2`.
 
-**Typed `NULL`.** `NULL::type` and `CAST(NULL AS type)` keep their type, as in PostgreSQL, for `int` (`smallint`, `integer`, `bigint`, `int2`/`int4`/`int8`), `bool`, `text`, `varchar[(n)]`, `numeric[(p[,s])]` (also `decimal`, `dec`), `date`, `timestamp[(p)]` and `timestamptz`. `SELECT NULL::date AS d` projects a nullable `date` column, `NULL::date = '2026-11-01'` reads the string as a `date`, and a typed `NULL` range bound is unbounded but must have a type the range accepts. Casts of a typed `NULL` follow PostgreSQL's explicit casts (`NULL::text::date` is a `date`); a pair PostgreSQL cannot cast, such as `NULL::int::date`, exits `2` with `cannot cast type INT to DATE`. `int` to `bool` exits `2` as well: PostgreSQL casts only a 4-byte integer to `boolean`, and sqlws `int` does not keep the width. Other types (`real`, `char`, `json`, ...) are rejected.
+**Typed `NULL`.** `NULL::type` and `CAST(NULL AS type)` keep their type, as in PostgreSQL, for `int` (`smallint`, `integer`, `bigint`, `int2`/`int4`/`int8`), `bool`, `text`, `varchar[(n)]`, `numeric[(p[,s])]` (also `decimal`, `dec`), `date`, `timestamp[(p)]`, and `timestamptz`. `SELECT NULL::date AS d` projects a nullable `date` column, `NULL::date = '2026-11-01'` reads the string as a `date`, and a typed `NULL` range bound is unbounded while still requiring a type the range accepts. Casts of a typed `NULL` follow PostgreSQL's explicit casts (`NULL::text::date` is a `date`); a pair PostgreSQL cannot cast, such as `NULL::int::date`, exits `2` with `cannot cast type INT to DATE`. `int` to `bool` exits `2` as well because PostgreSQL casts only a 4-byte integer to `boolean`, and `sqlws` `int` does not track width. Other types (`real`, `char`, `json`, ...) are rejected.
 
 **Comparisons and coercion.** Both operands of a comparison must have the same type (except `int` with `numeric`, see [Exact Numerics](#exact-numerics-numeric)), with PostgreSQL's literal resolution on top:
 
 * An untyped string literal takes the type of the temporal operand it is compared with, so `seen_at >= '2026-11-01'` reads the literal as `timestamptz`.
-* A literal of another temporal type compared with a column follows PostgreSQL's implicit casts `date` → `timestamp` → `timestamptz`, through the session `time_zone`. sqlws folds the conversion into the literal, or rewrites the comparison when PostgreSQL would convert the column (`date_col < TIMESTAMP '2026-11-01 12:00'` becomes `date_col <= DATE '2026-11-01'`).
+* A literal of another temporal type compared with a column follows PostgreSQL's implicit casts `date` → `timestamp` → `timestamptz` through the session `time_zone`. `sqlws` folds the conversion into the literal, or rewrites the comparison when PostgreSQL would convert the column (`date_col < TIMESTAMP '2026-11-01 12:00'` becomes `date_col <= DATE '2026-11-01'`).
 * Two columns of different types, such as a `timestamp` and a `timestamptz`, are a type error.
 
 **`BETWEEN` and ranges.** `x [NOT] BETWEEN a AND b` lowers to `x >= a AND x <= b`, wrapped in `NOT` when negated. `elem <@ range` and `range @> elem` lower to comparisons when the range is a constant: a `daterange`/`tsrange`/`tstzrange(lo, hi[, '[)' | '[]' | '(]' | '()'])` call or a range literal with an explicit cast (`'[2026-11-01,2026-11-08)'::tstzrange`, `'empty'::daterange`):
@@ -383,20 +549,11 @@ A `NULL` or omitted bound is unbounded on that side, an empty range matches no r
 
 **Not supported.** Intervals and date/time arithmetic (`event_day + 1`, `INTERVAL '1 day'`), `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP` and other clock-dependent input, `date_trunc`/`EXTRACT`, `time`/`timetz`, casts of columns to other types, range-typed columns and range-to-range operators, POSIX zone specs with explicit transition rules (`EST5EDT,M3.2.0,M11.1.0`) or a daylight-saving offset beyond 24:59:59, 3-part catalog-qualified names (`database.schema.table`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path`, and `timestamp(p)` column precision.
 
+</details>
+
 ### Exact Numerics (`numeric`)
 
-`numeric` columns follow PostgreSQL 16 semantics. In `schema.toml` the type is spelled `numeric`, `numeric(p)` or `numeric(p,s)`; in SQL, `DECIMAL` and `DEC` are aliases. Money and quantity columns support comparisons, `+`, `-`, `SUM` and `preserves_sum` like `int` columns, and their counterexamples include values an `int` never holds:
-
-```sql
--- @law preserves_sum(stock.quantity -> quantity)
-SELECT item_id, quantity
-FROM stock
-WHERE quantity + 1 > quantity
-```
-
-With `quantity` declared `int`, the law passes. Declared `numeric(5,0)`, it fails with one row whose `quantity` is `NaN`: `NaN + 1` is `NaN`, and `NaN > NaN` is false. If your data never holds one, add a `finite` axiom on `quantity`, and the law passes.
-
-**Value domain.** A value is an exact decimal or one of `NaN`, `Infinity` and `-Infinity`:
+`numeric` columns follow PostgreSQL 16 semantics (`numeric`, `numeric(p)`, or `numeric(p,s)` in `schema.toml`; `DECIMAL` and `DEC` are SQL aliases). Money and quantity columns support comparisons, `+`, `-`, `SUM`, and `preserves_sum`, including PostgreSQL's `NaN`, `Infinity`, and `-Infinity` rules.
 
 | Type | Finite values | Special values |
 | :--- | :--- | :--- |
@@ -404,59 +561,70 @@ With `quantity` declared `int`, the law passes. Declared `numeric(5,0)`, it fail
 | `numeric(p)` | Same as `numeric(p,0)` | `NaN` |
 | `numeric` | Up to 131072 digits before the decimal point and 16383 after | `NaN`, `Infinity`, `-Infinity` |
 
-The scale may be negative or exceed the precision: `numeric(2,-3)` holds `12000`, and `numeric(3,5)` holds `0.0012`. Equality and ordering compare values, so `1.0 = 1.00`. `NaN = NaN` is true and `NaN` sorts above `Infinity` (so `NaN > 100000`); `GROUP BY`, `DISTINCT`, `unique` and join keys use the same equality.
+<details>
+<summary>Full PostgreSQL 16 numeric literals, casts, coercion, rendering, and unsupported constructs</summary>
+
+**Ordering and scale.** Scale may be negative or exceed precision: `numeric(2,-3)` holds `12000`, and `numeric(3,5)` holds `0.0012`. Equality and ordering compare values (`1.0 = 1.00`). `NaN = NaN` is true and `NaN` sorts above `Infinity` (so `NaN > 100000`); `GROUP BY`, `DISTINCT`, `unique`, and join keys use the same equality.
 
 **Literals and casts.**
 
-* Numeric constants `1.5`, `.5`, `5.`, `1e3`, `1.5E-3` and `1_000.5` are `numeric`, and so is an integer constant outside the `bigint` range (`99999999999999999999`), as in PostgreSQL. Underscores also work in integer constants (`1_000`).
-* String input through `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric(10,2))`, `NUMERIC '…'`, `DECIMAL '…'` and `DEC '…'` follows PostgreSQL's `numeric_in`: surrounding whitespace, a sign, underscores between digits, an exponent, `0x`/`0o`/`0b` prefixes (`'0x1F'::numeric` is `31`), and `'NaN'`, `'Infinity'`, `'-Infinity'` or `'inf'`, case-insensitive. Invalid input exits `2` with PostgreSQL's message, such as `invalid input syntax for type numeric: "abc"`.
-* A typmod rounds half away from zero to `s` fractional digits, then checks the precision: `'1.005'::numeric(10,2)` is `1.01`, `'12500'::numeric(2,-3)` is `13000`, and `'123.45'::numeric(4,2)` or `'Infinity'::numeric(5,0)` exits `2` with `numeric field overflow`.
-* `int` to `numeric` is exact (`5::numeric`). `numeric` to `smallint`, `int` or `bigint` rounds half away from zero (`2.5::int` is `3`) and exits `2` on `NaN`, infinities and values out of range. Casts between `numeric` and `bool` or a date/time type do not exist in PostgreSQL and exit `2` (`cannot cast type NUMERIC to BOOL`).
+* Numeric constants `1.5`, `.5`, `5.`, `1e3`, `1.5E-3`, and `1_000.5` are `numeric`, as are integer constants outside the `bigint` range (`99999999999999999999`). Underscores also work in integer constants (`1_000`).
+* String input through `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric(10,2))`, `NUMERIC '…'`, `DECIMAL '…'`, and `DEC '…'` follows PostgreSQL's `numeric_in`: surrounding whitespace, a sign, underscores between digits, an exponent, `0x`/`0o`/`0b` prefixes (`'0x1F'::numeric` is `31`), and `'NaN'`, `'Infinity'`, `'-Infinity'`, or `'inf'` (case-insensitive). Invalid input exits `2` with PostgreSQL's message, such as `invalid input syntax for type numeric: "abc"`.
+* A typmod rounds half away from zero to `s` fractional digits, then checks precision: `'1.005'::numeric(10,2)` is `1.01`, `'12500'::numeric(2,-3)` is `13000`, and `'123.45'::numeric(4,2)` or `'Infinity'::numeric(5,0)` exits `2` with `numeric field overflow`.
+* `int` to `numeric` is exact (`5::numeric`). `numeric` to `smallint`, `int`, or `bigint` rounds half away from zero (`2.5::int` is `3`) and exits `2` on `NaN`, infinities, and out-of-range values. Casts between `numeric` and `bool` or date/time types exit `2` (`cannot cast type NUMERIC to BOOL`).
 * `NULL::numeric[(p[,s])]` and `CAST(NULL AS numeric)` are typed `NULL`s.
 
 **Typing and coercion.**
 
-* `+`, `-` and unary `-` on `numeric` yield `numeric`. `NaN` absorbs every operand, `Infinity + -Infinity` is `NaN`, and an infinity absorbs finite values.
-* An `int` operand combined with a `numeric` one is promoted to `numeric`, PostgreSQL's implicit cast: `order_id + amount` and `quantity >= order_id` are valid.
-* An untyped string literal compared with, added to or subtracted from a `numeric` operand is read as `numeric`: `amount > '1.5'`, and `1.5 + '2.5'` is `4.0`.
-* `SUM(numeric)` is `numeric` and is `NULL` over zero non-`NULL` rows, even when the column is `nullable = false`.
+* `+`, `-`, and unary `-` on `numeric` yield `numeric`. `NaN` absorbs every operand, `Infinity + -Infinity` is `NaN`, and an infinity absorbs finite values.
+* An `int` operand combined with a `numeric` one is promoted to `numeric` (`order_id + amount` and `quantity >= order_id` are valid).
+* An untyped string literal compared with, added to, or subtracted from a `numeric` operand is read as `numeric`: `amount > '1.5'`, and `1.5 + '2.5'` is `4.0`.
+* `SUM(numeric)` is `numeric` and evaluates to `NULL` over zero non-`NULL` rows, even when the column is `nullable = false`.
 
-**Counterexample rendering.** Cells print in PostgreSQL's canonical form, without trailing zeros: `12.5`, `-0.001`, `NaN`, `Infinity`, `-Infinity`. Display scale is not modelled: PostgreSQL prints a `numeric(10,2)` value as `12.50`, which is the same value. JSON output carries the exact text, `{"Numeric": "12.5"}`, so no precision is lost.
+**Counterexample rendering.** Cells print in canonical form without trailing zeros: `12.5`, `-0.001`, `NaN`, `Infinity`, `-Infinity`. Display scale is not modelled. JSON output carries the exact text, `{"Numeric": "12.5"}`.
 
-**Not supported.** `*`, `/`, `%`, `AVG`, `round`, `trunc`, `abs` and other numeric functions; `real`, `double precision` and `money`; display scale; casts of columns to other types (a bare `::numeric` on a `numeric` column is a no-op, a cast with a typmod exits `2`); `numrange`; and foreign keys between `int` and `numeric` columns. PostgreSQL accepts an `int` column referencing a `numeric` one; leave that axiom out of `schema.toml`, which only widens the set of databases a proof covers.
+**Not supported.** `*`, `/`, `%`, `AVG`, `round`, `trunc`, `abs`, and other numeric functions; `real`, `double precision`, and `money`; display scale; casts of columns to other types (a bare `::numeric` on a `numeric` column is a no-op; a cast with a typmod exits `2`); `numrange`; and foreign keys between `int` and `numeric` columns (leaving such an axiom out of `schema.toml` only widens the set of databases a proof covers).
+
+</details>
 
 ### Opaque Columns (`opaque`)
 
-`opaque` stands for a PostgreSQL type (or a `text`/`varchar` column with a nondeterministic collation) sqlws does not model: `uuid`, `json`, `jsonb`, `inet`, `char(n)`, `citext`, `interval`, `time`, arrays, enums and the like. The [`sqlws-schema`](https://github.com/iankressin/sql-verifier/tree/main/skills/sqlws-schema) script writes each such column as `type = "opaque"` with a `# uuid` comment naming its real type; `text` and `varchar` columns with deterministic collations stay `text`.
-
-sqlws knows only whether two opaque values are equal, so it supports what needs nothing more:
+`opaque` represents PostgreSQL types `sqlws` does not model (or `text`/`varchar` columns with nondeterministic collations): `uuid`, `json`, `jsonb`, `inet`, `char(n)`, `citext`, `interval`, `time`, arrays, and enums. `introspect.sql` writes these as `type = "opaque"` with a `# uuid` comment naming the original type while keeping deterministic `text`/`varchar` columns as `text`.
 
 | Supported | Rejected (Exit 2) |
 | :--- | :--- |
 | `=` and `<>` between `opaque` columns, `IS [NOT] NULL`, comparison with `NULL` | Comparing an `opaque` column with a string literal: `id = '…'`, `'…' <> id`, `id BETWEEN '…' AND '…'` |
 | Join keys, `GROUP BY`, `DISTINCT`, `COUNT(col)` | `<`, `<=`, `>`, `>=`, `+`, `-`, `SUM`, `preserves_sum` |
-| `unique`, `not_null` and `foreign_key` axioms; a foreign key joins two `opaque` columns; row-count and `opaque`-keyed `by` forms of `preserves_count`, `at_most_once` and `at_least_once` (and `opaque`-keyed `by` on `preserves_sum`), because keys compare by equality and `IS [NOT] NULL` only | Comparing with a column of another type, `text` included; casts such as `id::text`, `NULL::opaque` or `'…'::uuid` |
+| `unique`, `not_null`, and `foreign_key` axioms; a foreign key joins two `opaque` columns; row-count and `opaque`-keyed `by` forms of `preserves_count`, `at_most_once`, and `at_least_once` (and `opaque`-keyed `by` on `preserves_sum`) | Comparing with a column of another type (`text` included); casts such as `id::text`, `NULL::opaque`, or `'…'::uuid` |
 
-**Why string literals are rejected.** PostgreSQL reads a literal through the input function of the column's type, and many types give several spellings one value: a `uuid` in upper and lower case, `jsonb` key order and whitespace, `inet` `'10.0.0.1'` and `'10.0.0.1/32'`, `char(n)` trailing spaces, `citext` letter case, `interval` `'1 day'` and `'24 hours'`. Modelled as `text`, the two literals below are different strings, so the law passes, while PostgreSQL returns the row for that `uuid` even when its `v` is `NULL`:
-
-```sql
--- @law not_null(v)
-SELECT v FROM t
-WHERE id = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
-  AND id = 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'
-```
-
-With `id` declared `opaque`, sqlws exits `2` and points at the first literal. Declaring the column `text` to get such a query through brings the false proof back.
-
-**Counterexample rendering.** Opaque cells print as labels `v0`, `v1`, … without quotes, one label per distinct value, so equal labels mean equal values; distinct values of the real type reproduce the counterexample when the real type has at least that many values. JSON output tags them `{"Opaque": "v0"}`.
+String literals are rejected on `opaque` columns because PostgreSQL parses literals through the column's input function, where multiple spellings denote one value (uppercase and lowercase `uuid`, `jsonb` key order, `inet` `'10.0.0.1'` vs `'10.0.0.1/32'`, `citext` case). Treating a `uuid` as `text` would make `id = 'a0eebc99-...' AND id = 'A0EEBC99-...'` look impossible and yield a false proof. Opaque counterexample cells render as distinct labels `v0`, `v1`, ... (JSON: `{"Opaque": "v0"}`).
 
 ---
 
 ## How Verification Works
 
-### Architecture
+```mermaid
+flowchart LR
+    S["schema.toml<br/>Tables + Axioms"] --> F["Frontend<br/>sqlparser + TOML"]
+    Q["query.sql<br/>-- @law + SELECT"] --> F
+    F --> IR["Relational IR<br/>Typed & Validated"]
+    IR --> Z3["Z3 Solver<br/>k = 1..N rows/table"]
+    Z3 -->|"UNSAT up to N"| P["PASS (exit 0)<br/>Proven up to N rows/table"]
+    Z3 -->|"SAT at bound k"| C["FAIL (exit 1)<br/>Counterexample tables"]
+```
 
-The workspace is split into five crates with a strict one-way dependency DAG:
+Each law is solved independently with iterative deepening (`k = 1..=max_bound`). Every base table gets `k` symbolic row slots with a boolean `present` guard, so bound `k` covers every valid database with `0` to `k` rows per table (including empty tables, `NULL`s, duplicate bag rows, negative integers, numeric `NaN`/infinities, and infinite dates/timestamps). Stopping at the first failing `k` guarantees a minimal-bound counterexample whenever one exists.
+
+### Guarantees and boundaries
+
+* Every `FAIL` is a concrete witness extracted from a Z3 model that satisfies your schema and axioms while breaking the law. Within the smallest failing bound, Z3 returns the first satisfying model without further minimizing integer magnitudes or total row count.
+* A `PASS [proven up to N rows/table]` rules out every valid database with `0..=N` rows per base table. It does not rule out bugs that only appear when a table holds more than `N` rows.
+* `INT` is modelled as unbounded mathematical integers (64-bit overflow is not modelled). `TEXT` and `OPAQUE` model equality only (no collation, ordering, or string length; `sqlws` does not reject equality on PostgreSQL types like `json` that lack `=`).
+* Temporal and numeric values are exact over PostgreSQL's full storage range, except that session-dependent literals hold for `[session]` only, `timestamp(p)` column precision and numeric display scale are not modelled, and unsupported constructs exit `2`.
+
+### Workspace architecture
+
+The workspace is split into six crates with a strict one-way dependency DAG:
 
 | Crate | Role | External Boundary |
 | :--- | :--- | :--- |
@@ -464,13 +632,15 @@ The workspace is split into five crates with a strict one-way dependency DAG:
 | `crates/laws` | Each law as violation queries (probes) and as a plain check over rows; the registry the frontend binds through. | Depends on `ir` only. |
 | `crates/frontend` | Parses `schema.toml`, `-- @law` directives, and PostgreSQL SQL; binds laws and axioms through `laws`; lowers them into validated `ir` plans and claims. | Owns `sqlparser` and `toml`. |
 | `crates/solver` | Encodes `ir` plans and claims into Z3 constraints and extracts concrete counterexamples and witness rows. | Owns `z3`. |
-| `crates/cli` | CLI parsing, text/JSON rendering, exit codes, and `miette` diagnostics. | Owns `clap`, `comfy-table`, `miette`. |
+| `crates/cli` | CLI parsing, text/JSON rendering, exit codes, and `miette` diagnostics (`sqlws` binary). | Owns `clap`, `comfy-table`, `miette`. |
+| `crates/lsp` | Standalone language server (`sqlws-lsp` binary) for directive highlighting, completion, hover, inlay hints, and check-on-save via `sqlws --format json`. | Depends on `frontend` and `ir` only; never links Z3 or the solver. |
 
-All collections across IR and solver use deterministic ordered maps (`BTreeMap`/`BTreeSet`) and stable Z3 symbol names (`t{i}_{table}__r{r}__present`, `t{i}_{table}__r{r}__c{j}_{col}__null`, `t{i}_{table}__r{r}__c{j}_{col}__val`), keeping SMT output reproducible across runs.
+All maps and sets across IR and solver are ordered (`BTreeMap`/`BTreeSet`) with stable Z3 symbol names (`t{i}_{table}__r{r}__present`, `t{i}_{table}__r{r}__c{j}_{col}__null`, `t{i}_{table}__r{r}__c{j}_{col}__val`), keeping SMT output deterministic across runs.
 
-### Bounded Model Checking with Iterative Deepening
+<details>
+<summary>Internals: iterative deepening, Z3 symbolic encoding, relational operators, and DuckDB oracle testing</summary>
 
-Each law in a query file is checked independently. For a bound limit `max_bound`, the solver loops `k = 1..=max_bound`, creating a fresh Z3 context at each step:
+#### Iterative deepening loop
 
 ```mermaid
 flowchart TD
@@ -485,30 +655,28 @@ flowchart TD
     Check -->|"UNKNOWN"| Err["SolverError::SolverUnknown"]
 ```
 
-Every base table gets `k` symbolic row slots, and each slot has a boolean `present` flag, so bound `k` already covers every database with `0` to `k` rows per table (including empty tables). Iterating `1, 2, ..., max_bound` does not expand coverage beyond `max_bound`; it guarantees that whenever a counterexample exists, `sqlws` stops at the smallest per-table row bound that can trigger it.
-
-### Symbolic Encoding of SQL Semantics
+#### Symbolic encoding of SQL semantics
 
 **Nullable values (`SymVal`).** Every scalar value is a pair `(is_null: Bool, val)`:
 
-* `INT` maps to an unbounded mathematical Z3 `Int` (linear integer arithmetic).
+* `INT` maps to an unbounded Z3 `Int` (linear integer arithmetic).
 * `BOOL` maps to a Z3 `Bool`.
-* `DATE`, `TIMESTAMP`, and `TIMESTAMPTZ` map to Z3 `Int`s counting days or microseconds since 2000-01-01. Each input cell is constrained to PostgreSQL's finite range or one of the two infinity sentinels, so every counterexample value can be stored in PostgreSQL.
-* `NUMERIC` maps to a pair (`kind`, `finite`): `kind` is a Z3 `Int` in `0..=3` for `-Infinity`, finite, `Infinity` and `NaN`, and `finite` is a Z3 `Real`, fixed to `0` unless the value is finite. Equality compares both parts, ordering compares `kind` first and `finite` second, and `+`/`-` follow PostgreSQL's `NaN` and infinity rules. A `numeric(p,s)` input cell is finite or `NaN`, and its `finite` part is exactly `u * 10^-s` for a Z3 `Int` `u` of at most `p` digits. An unconstrained `numeric` cell is solved over the reals; when a model gives a cell a value with no finite decimal expansion, such as `1/3`, the solver solves again with every unconstrained `numeric` input cell restricted to multiples of `10^-16383`, PostgreSQL's largest scale (and, if a value still exceeds PostgreSQL's digit limit, once more with input and output numeric values bounded below `10^131072`), so the verdict stays exact. An `int` operand meeting a `numeric` one is converted to a `Real`; queries without numeric operands keep pure integer arithmetic.
-* `TEXT` maps to an integer ID backed by a `TextDomain`. Distinct text literals in the query receive fixed IDs `0..n-1`; any other integer ID represents an unknown string distinct from all literals and decodes to fresh names (`s0`, `s1`, ...) during counterexample extraction. This models text equality without invoking Z3's string theory.
-* `OPAQUE` maps to an unconstrained Z3 `Int` ID, like `TEXT` with no literals: two cells hold equal values exactly when their IDs are equal. No literal fixes an ID, and no ordering or arithmetic applies to one. Counterexample extraction names the distinct IDs `v0`, `v1`, and so on.
+* `DATE`, `TIMESTAMP`, and `TIMESTAMPTZ` map to Z3 `Int`s counting days or microseconds since `2000-01-01`, constrained to PostgreSQL's finite range or `-infinity`/`infinity`.
+* `NUMERIC` maps to a pair (`kind`, `finite`): `kind` is a Z3 `Int` in `0..=3` for `-Infinity`, finite, `Infinity`, and `NaN`, and `finite` is a Z3 `Real` fixed to `0` unless finite. `numeric(p,s)` constrains `finite` to `u * 10^-s` for a Z3 `Int` `u` of at most `p` digits (or `NaN`). Unconstrained `numeric` solves over the reals, retrying with scale `10^-16383` (and digit cap `< 10^131072`) if a model picks a non-terminating rational like `1/3`, keeping verdicts exact. Queries without numeric operands stay in pure integer arithmetic.
+* `TEXT` maps to an integer ID backed by a `TextDomain`: distinct query literals receive IDs `0..n-1`, and any other ID decodes to fresh strings (`s0`, `s1`, ...), avoiding Z3's string theory.
+* `OPAQUE` maps to an unconstrained Z3 `Int` ID with no literals; distinct IDs decode to `v0`, `v1`, ....
 
-**Tables and bag semantics.** Each base table allocates `k` symbolic row slots `SymRow { present, cols }` with prefix-packing symmetry breaking (`present[i+1] => present[i]`) to prune redundant permutations of empty slots. Two active slots can hold identical column values, preserving SQL multiset (bag) semantics until an explicit `DISTINCT` runs.
+**Tables and bag semantics.** Each base table allocates `k` slots `SymRow { present, cols }` with prefix-packing symmetry breaking (`present[i+1] => present[i]`). Two active slots can hold identical column values, preserving SQL multiset (bag) semantics until an explicit `DISTINCT` runs.
 
-**Three-valued (Kleene) logic.** Boolean operators and comparisons propagate `UNKNOWN` (`is_null = true`):
+**Three-valued (Kleene) logic.**
 
 * `is_true(b) = ¬b.is_null ∧ b.val`, `is_false(b) = ¬b.is_null ∧ ¬b.val`.
 * `AND` yields `FALSE` if either side is definitely false, `TRUE` if both are definitely true, and `UNKNOWN` otherwise (`OR` is its dual; `NOT` preserves `is_null` and negates `val`).
-* Comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`) and arithmetic (`+`, `-`, unary `-`) yield `NULL` when either operand is `NULL`. `IS NULL` and `IS NOT NULL` always return a non-null boolean.
-* `WHERE` and `ON` predicates evaluate to `is_true(pred)`, so `UNKNOWN` filters rows out.
-* `GROUP BY`, `DISTINCT`, and `unique(..., nulls_distinct = false)` compare values using `IS NOT DISTINCT FROM`: `(a.is_null ∧ b.is_null) ∨ (¬a.is_null ∧ ¬b.is_null ∧ a.val = b.val)`.
+* Comparisons and arithmetic yield `NULL` when either operand is `NULL`. `IS NULL` and `IS NOT NULL` always return non-null booleans.
+* `WHERE` and `ON` predicates use `is_true(pred)`, filtering out `UNKNOWN`.
+* `GROUP BY`, `DISTINCT`, and `unique(..., nulls_distinct = false)` compare via `IS NOT DISTINCT FROM`: `(a.is_null ∧ b.is_null) ∨ (¬a.is_null ∧ ¬b.is_null ∧ a.val = b.val)`.
 
-**Purely structural relational operators.** Operators do not assert global side constraints into the solver; each transforms input slot vectors into output slot vectors with updated `present` guards:
+**Purely structural relational operators.** Operators transform input slot vectors into output slot vectors with updated `present` guards without asserting global side constraints:
 
 | IR Operator | Output Slots | Encoding |
 | :--- | :--- | :--- |
@@ -518,48 +686,24 @@ Every base table gets `k` symbolic row slots, and each slot has a boolean `prese
 | `Inner Join` | `n × m` | Cross product with `present = l.present ∧ r.present ∧ is_true(on)`. |
 | `Left Join` | `n × (m + 1)` | For each left row: `m` match slots (`l.present ∧ r.present ∧ is_true(on)`) plus 1 fallback slot (`l.present ∧ ¬⋁ matches`) with right columns set to typed `NULL`s. |
 | `Distinct` | `n` | Slot `i` stays active iff `present_i ∧ ∀ j < i: ¬(present_j ∧ row_j ≡ row_i)` under `IS NOT DISTINCT FROM`. |
-| `Aggregate` (grouped) | `n` | Each slot `i` is a candidate group representative active iff no earlier active slot `j < i` shares its group key (`IS NOT DISTINCT FROM`). Aggregates fold over the member mask for `rows[i..]`. |
+| `Aggregate` (grouped) | `n` | Slot `i` is a group representative active iff no earlier active slot `j < i` shares its group key (`IS NOT DISTINCT FROM`). Aggregates fold over the member mask for `rows[i..]`. |
 | `Aggregate` (ungrouped) | `1` | Single row with `present = true`, even when all input slots are absent. |
 
-Aggregate functions over a member mask `m_i`:
+Aggregates over member mask `m_i`: `COUNT(*)` is `Σ ite(m_i, 1, 0)`; `COUNT(c)` is `Σ ite(m_i ∧ ¬c_i.is_null, 1, 0)`; `SUM(c)` sets `is_null = ¬⋁(m_i ∧ ¬c_i.is_null)` so summing zero non-null rows yields `NULL` (with PostgreSQL `NaN`/infinity propagation on `numeric`).
 
-* `COUNT(*)`: `Σ ite(m_i, 1, 0)` (never `NULL`).
-* `COUNT(c)`: `Σ ite(m_i ∧ ¬c_i.is_null, 1, 0)` (never `NULL`).
-* `SUM(c)`: `val = Σ ite(m_i ∧ ¬c_i.is_null, c_i.val, 0)` and `is_null = ¬⋁(m_i ∧ ¬c_i.is_null)`, so summing zero non-null rows yields `NULL`.
-* `SUM(c)` on `numeric`: `kind` is `NaN` if a summed row is `NaN` or the summed rows hold both infinities, otherwise the infinity a summed row holds, otherwise finite; `finite = ite(kind = finite, Σ ite(m_i ∧ ¬c_i.is_null, c_i.finite, 0), 0)`; `is_null` is the same as for `int`.
+**Axioms and laws as probes.** Every axiom and law compiles to relational probe plans whose rows represent violations (`not_null` filters `col IS NULL`, `finite` filters `NULL`/`NaN`/`±Infinity`, `unique` groups and keeps `COUNT(*) > 1`, `foreign_key` keeps unmatched child keys, totals laws compare totals overall or via paired grouped `LEFT JOIN` probes for `by`, and `no_overlap` uses one grouped probe for duplicate ranges plus one self-join probe for distinct overlapping ranges). The solver asserts that no axiom probe row is present and at least one law probe row is present; the first present probe row is the counterexample witness.
 
-**Axioms and laws as probes.** Each law and each axiom is a list of probes: relational plans
-whose rows are violations. `not_null(col)` filters to `col IS NULL`; `finite(col)` filters to
-the rows where `col` is `NULL`, `NaN`, `Infinity` or `-Infinity`; `unique(cols)` groups by
-`cols` and keeps groups with `COUNT(*) > 1`; `foreign_key` keeps child keys with no parent row;
-`preserves_sum`, `preserves_count`, `at_most_once` and `at_least_once` compare the two totals over
-one joined row and keep it when the comparison breaks; with `by`, they use
-two grouped `LEFT JOIN` probes instead, one for keys on the input side and one for keys only on the
-output side. `no_overlap` uses one grouped probe for duplicate non-empty ranges and one self-join
-probe for distinct overlapping ranges. The solver encodes an axiom's probes
-over the base table slots and asserts that none of their rows is present. It encodes a law's
-probes over the query and asserts that some row is present. A model is a counterexample, and the
-first present probe row is its witness.
+#### DuckDB oracle testing
 
-### Guarantees, Limitations & Oracle Testing
+`crates/solver/tests/integration/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against DuckDB (a test-only dependency never linked into `sqlws`). Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. Because DuckDB has a narrower max timestamp (`294247-01-10 04:00:54.775806`) and lacks `DECIMAL` `NaN`/infinities, oracle runs use `sqlws_solver::verify_in_domain` while PostgreSQL 16 `NaN`/infinity behavior and `finite` are tested against expectations recorded directly from PostgreSQL 16 and the concrete row checker. For inspecting generated constraints in Rust tests, `sqlws_solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
 
-Every `FAIL` is a concrete witness extracted from a Z3 model that satisfies your schema and axioms while violating the law. Within the smallest failing bound, Z3 returns the first satisfying model without further minimizing integer magnitudes or total row count.
-
-A `PASS [proven up to N rows/table]` result rules out every valid database with `0..=N` rows per base table (including empty tables, `NULL`s, duplicate rows, negative integers, numeric `NaN` and infinities, and infinite dates and timestamps). It does not prove properties that only fail once a table exceeds `N` rows.
-
-Two modeling boundaries apply to the SMT encoding: `INT` values are unbounded mathematical integers (64-bit integer overflow is not modeled), and `TEXT` models equality only (no collation, ordering, or string length). `OPAQUE` models equality only as well, and assumes the real type has an `=` that is an equivalence; sqlws does not check that it has one at all (`json` has none), so a query PostgreSQL refuses can still be verified.
-
-Temporal values are exact within PostgreSQL's range, with three boundaries: literals that depend on the session are resolved against `[session]`, so a proof holds for that `time_zone` and `date_order` only; `timestamp(p)` column precision is not modelled; and the unsupported constructs listed under [Dates & Times](#dates--times) exit `2` instead of being approximated.
-
-Numeric values are exact: `numeric(p,s)` cells range over exactly the values PostgreSQL stores, and unconstrained `numeric` cells over every decimal PostgreSQL stores plus `NaN` and both infinities. Display scale is not modelled, and the unsupported constructs listed under [Exact Numerics](#exact-numerics-numeric) exit `2`.
-
-To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/integration/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against DuckDB (a prebuilt, test-only dependency never linked into `sqlws`), mapping `date`, `timestamp`, and `timestamptz` columns to DuckDB's own types, `numeric(p,s)` to `DECIMAL(38, max(s, 0))` (when `s <= 38` and `min(p, 18) - s <= 38`; wider typmods are not replayed), unconstrained `numeric` to `DECIMAL(38, 6)`, and `opaque` to `VARCHAR` holding the labels `v0`, `v1`, …. DuckDB's latest finite timestamp is `294247-01-10 04:00:54.775806`, before PostgreSQL's `294276-12-31 23:59:59.999999`, and its `DECIMAL` has no `NaN` or infinities and at most 38 digits, so oracle runs verify with `sqlws_solver::verify_in_domain` under an `InputDomain` that stays within DuckDB's timestamp range and keeps numeric cells finite and within 18 digits, which leaves room for `SUM`, `+` and `-` during replay. `sqlws` itself always proves over PostgreSQL's full range; `NaN` and infinity semantics are covered by solver tests whose expectations were recorded from PostgreSQL 16. DuckDB cannot judge `finite` for the same reason, so the fuzzer leaves it out, and a test compares the solver with `finite`'s own check over rows instead. Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `sqlws_solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
+</details>
 
 ---
 
 ## Development
 
-Read [`CONTRIBUTING.md`](https://github.com/iankressin/sql-verifier/blob/main/CONTRIBUTING.md) and [`AGENTS.md`](https://github.com/iankressin/sql-verifier/blob/main/AGENTS.md) before opening a change. The full local gate (formatting, Clippy, rustdoc, tests, snapshot checks, and dependency policy) runs with:
+Read [`CONTRIBUTING.md`](https://github.com/iankressin/sqlws/blob/main/CONTRIBUTING.md) and [`AGENTS.md`](https://github.com/iankressin/sqlws/blob/main/AGENTS.md) before opening a change. The full local gate (formatting, Clippy, rustdoc, tests, snapshot checks, and dependency policy) runs with:
 
 ```sh
 just check
@@ -567,4 +711,4 @@ just check
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](https://github.com/iankressin/sql-verifier/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/iankressin/sql-verifier/blob/main/LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/iankressin/sqlws/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/iankressin/sqlws/blob/main/LICENSE-MIT) at your option.
