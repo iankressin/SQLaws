@@ -5,6 +5,7 @@ mod compare;
 mod containment;
 mod expr;
 mod from;
+mod order;
 mod preimage;
 mod range;
 mod scope;
@@ -32,6 +33,7 @@ use crate::temporal::{SessionSettings, TemporalError};
 
 use self::aggregate::SelectAggregates;
 use self::expr::unwrap_nested;
+use self::order::OrderScope;
 use self::scope::FromScope;
 
 pub use self::cast_type::CastType;
@@ -226,7 +228,6 @@ impl Lowerer<'_> {
         let settings_span =
             settings.as_deref().map(|items| items.first().map_or(query_span, Spanned::span));
         let clauses = [
-            (order_by.as_ref().map(Spanned::span), "ORDER BY"),
             (limit_clause.as_ref().map(Spanned::span), "LIMIT/OFFSET"),
             (fetch.as_ref().map(Spanned::span), "FETCH"),
             ((!locks.is_empty()).then_some(query_span), "locking clause"),
@@ -240,7 +241,7 @@ impl Lowerer<'_> {
         let lowerer = with_scope.as_ref().unwrap_or(self);
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         let construct = match body.as_ref() {
-            SetExpr::Select(select) => return lowerer.lower_select(select),
+            SetExpr::Select(select) => return lowerer.lower_select(select, order_by.as_ref()),
             SetExpr::Query(_) => "parenthesized query",
             SetExpr::SetOperation { .. } => "set operation (UNION/INTERSECT/EXCEPT)",
             SetExpr::Values(_) => "VALUES query",
@@ -249,7 +250,11 @@ impl Lowerer<'_> {
         Err(self.unsupported(construct, body.span()))
     }
 
-    fn lower_select(&self, select: &Select) -> Result<LoweredQuery> {
+    fn lower_select(
+        &self,
+        select: &Select,
+        order: Option<&sqlparser::ast::OrderBy>,
+    ) -> Result<LoweredQuery> {
         let select_span = select.span();
         self.reject_select_clauses(select, select_span)?;
         let select_distinct = self.is_distinct(select.distinct.as_ref(), select_span)?;
@@ -264,14 +269,27 @@ impl Lowerer<'_> {
         }
         let mut aggs = SelectAggregates::new(self, &input, group_by, &from_scope, select_span)?;
         let pending = self.lower_projection(&select.projection, &scope, &from_scope, &mut aggs)?;
-        let (input, items) = if aggs.is_aggregate() {
-            let items = self.collect_aggregate_items(pending)?;
-            let input = aggs.finish(self, input, select_span)?;
-            (input, items)
+        let items = if aggs.is_aggregate() {
+            self.collect_aggregate_items(pending)?
         } else {
-            let items = self.expand_row_items(&from_scope, pending)?;
-            (input, items)
+            self.expand_row_items(&from_scope, pending)?
         };
+        let order_scope = OrderScope {
+            projection: &select.projection,
+            items: &items,
+            input: &scope,
+            from: &from_scope,
+            distinct: select_distinct,
+        };
+        let keys = self.lower_order_by(order, &order_scope, &mut aggs)?;
+        if aggs.is_aggregate() {
+            input = aggs.finish(self, input, select_span)?;
+        }
+        if !keys.is_empty() {
+            let rows = validate_plan(self.catalog, &input)
+                .map_err(|source| self.ir_error(source, select_span))?;
+            self.validate_sort_keys(&keys, &rows)?;
+        }
         let mut plan = RelationalExpression::Project { input: Box::new(input), items };
         if select_distinct {
             plan = RelationalExpression::Distinct { input: Box::new(plan) };

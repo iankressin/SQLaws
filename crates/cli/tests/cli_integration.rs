@@ -1319,3 +1319,19 @@ fn opaque_column_compared_with_uuid_string_literals_exits_error() {
     );
     assert!(stderr.contains("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"), "{stderr}");
 }
+
+#[test]
+fn order_by_retains_nulls_and_duplicate_rows() {
+    let (status, report) = run_check_json(JOIN_USING_SCHEMA_PATH, "tests/fixtures/ordered_bag.sql");
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["Violated", "Violated", "Proven"]);
+}
+
+#[test]
+fn order_by_aggregate_creates_one_row_on_empty_input() {
+    let (status, report) = run_check_json(SCHEMA_PATH, "tests/fixtures/order_only_aggregate.sql");
+    assert_eq!(status, ExitStatus::Violated);
+    let counterexample = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(counterexample["inputs"]["public.orders"]["rows"], serde_json::json!([]));
+    assert_eq!(counterexample["output"]["rows"], serde_json::json!([{"cells": ["Null"]}]));
+}

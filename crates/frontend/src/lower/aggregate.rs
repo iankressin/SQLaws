@@ -88,12 +88,33 @@ impl SelectAggregates {
         from_scope: &FromScope,
     ) -> Result<ScalarExpression> {
         let op = lower_aggregate_call(lowerer, func, from_scope)?;
+        Ok(self.add_aggregate(op, alias))
+    }
+
+    pub(super) fn order_aggregate(
+        &mut self,
+        lowerer: &Lowerer<'_>,
+        func: &Function,
+        from_scope: &FromScope,
+        input: &OutputSchema,
+    ) -> Result<ScalarExpression> {
+        let op = lower_aggregate_call(lowerer, func, from_scope)?;
+        let resolved = resolved_op(&op, input);
+        if let Some(agg) =
+            self.aggregates.iter().find(|agg| resolved_op(&agg.op, input) == resolved)
+        {
+            return Ok(ScalarExpression::Column(ColumnRef::unqualified(agg.alias.clone())));
+        }
+        Ok(self.add_aggregate(op, None))
+    }
+
+    fn add_aggregate(&mut self, op: AggOp, alias: Option<&ColumnName>) -> ScalarExpression {
         let output_name = match alias {
             Some(alias) if self.used_output_names.insert(alias.clone()) => alias.clone(),
             Some(_) | None => self.synthetic_name(),
         };
         self.aggregates.push(AggregateExpression { op, alias: output_name.clone() });
-        Ok(ScalarExpression::Column(ColumnRef::unqualified(output_name)))
+        ScalarExpression::Column(ColumnRef::unqualified(output_name))
     }
 
     pub(super) fn finish(
@@ -287,4 +308,14 @@ fn argument_column(
         "non-column argument to"
     };
     Err(lowerer.unsupported(format!("{problem} {fn_name}"), expr.span()))
+}
+
+fn resolved_op(op: &AggOp, input: &OutputSchema) -> AggOp {
+    let mut resolved = op.clone();
+    if let AggOp::CountColumn(column) | AggOp::Sum(column) = &mut resolved
+        && let Ok(source) = input.resolve(column)
+    {
+        column.table.clone_from(&source.qualifier);
+    }
+    resolved
 }
