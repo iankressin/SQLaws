@@ -222,6 +222,17 @@ fn agg_op_strategy(schema: &OutputSchema) -> BoxedStrategy<AggOp> {
             arms.push((2, select(cols).prop_map(AggOp::Sum).boxed()));
         }
     }
+    let ordered: Vec<_> = schema
+        .columns
+        .iter()
+        .filter(|col| col.ty.is_orderable() || col.ty == SqlType::Text)
+        .map(|col| column_ref_for(schema, col, RefStyle::Qualified))
+        .collect();
+    if !ordered.is_empty() {
+        let column = select(ordered);
+        arms.push((1, column.clone().prop_map(AggOp::Min).boxed()));
+        arms.push((1, column.prop_map(AggOp::Max).boxed()));
+    }
     weighted_union(arms)
 }
 

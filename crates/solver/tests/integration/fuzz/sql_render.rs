@@ -288,6 +288,8 @@ fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope<'_>) -> S
         }
         AggOp::Sum(col_ref) => format!("SUM({})", render_column_ref(col_ref, scope)),
         AggOp::Avg(col_ref) => format!("AVG({})", render_column_ref(col_ref, scope)),
+        AggOp::Min(col_ref) => format!("MIN({})", render_column_ref(col_ref, scope)),
+        AggOp::Max(col_ref) => format!("MAX({})", render_column_ref(col_ref, scope)),
     };
     format!("{op_sql} AS {alias}")
 }

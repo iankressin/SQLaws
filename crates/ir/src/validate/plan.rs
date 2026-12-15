@@ -230,6 +230,19 @@ fn aggregate_column(
             }
             (SqlType::Numeric, true)
         }
+        AggOp::Min(col_ref) | AggOp::Max(col_ref) => {
+            let column = input.resolve(col_ref)?;
+            if !column.ty.is_orderable() && column.ty != SqlType::Text {
+                return Err(IrError::UnsupportedExtremum(column.ty));
+            }
+            return Ok(OutputColumn {
+                qualifier: None,
+                name: agg.alias.clone(),
+                ty: column.ty,
+                nullable: true,
+                numeric_typmod: column.numeric_typmod,
+            });
+        }
     };
     Ok(OutputColumn {
         qualifier: None,

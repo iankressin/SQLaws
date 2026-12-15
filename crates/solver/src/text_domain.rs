@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    BinaryOp, Catalog, Literal, RelationalExpression, ScalarExpression, VerificationBound,
+    AggOp, BinaryOp, Catalog, Literal, RelationalExpression, ScalarExpression, VerificationBound,
 };
 
 use crate::error::{Result, SolverError};
@@ -162,9 +162,14 @@ fn collect_plan_literals(plan: &RelationalExpression, out: &mut Vocabulary) {
             collect_plan_literals(right, out);
             collect_expr_literals(on, out);
         }
-        RelationalExpression::Aggregate { input, .. }
-        | RelationalExpression::Distinct { input }
-        | RelationalExpression::Rename { input, .. } => collect_plan_literals(input, out),
+        RelationalExpression::Aggregate { input, aggregates, .. } => {
+            out.ordered |=
+                aggregates.iter().any(|agg| matches!(agg.op, AggOp::Min(_) | AggOp::Max(_)));
+            collect_plan_literals(input, out);
+        }
+        RelationalExpression::Distinct { input } | RelationalExpression::Rename { input, .. } => {
+            collect_plan_literals(input, out);
+        }
     }
 }
 

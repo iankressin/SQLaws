@@ -1,11 +1,12 @@
 mod average;
+mod extremum;
 mod limit;
 
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
     AggOp, AggregateExpression, ColumnRef, JoinKind, ProjectionItem, RelationalExpression,
-    ScalarExpression, SqlType, TableQualifier,
+    ScalarExpression, SortDirection, SqlType, TableQualifier,
 };
 use z3::ast::{Bool, Int};
 
@@ -25,6 +26,7 @@ enum ResolvedAgg {
     SumInt(usize),
     SumNumeric(usize),
     Average(average::Average),
+    Extremum(extremum::Extremum),
 }
 
 impl ResolvedAgg {
@@ -34,6 +36,7 @@ impl ResolvedAgg {
                 SqlType::Int
             }
             Self::SumNumeric(_) | Self::Average(_) => SqlType::Numeric,
+            Self::Extremum(extreme) => extreme.ty,
         }
     }
 }
@@ -279,6 +282,10 @@ fn resolve_aggregates(
                 average::Average::resolve(input, input.resolve(col_ref)?, group_indices)
                     .map(ResolvedAgg::Average)
             }
+            AggOp::Min(col_ref) => extremum::Extremum::resolve(input, col_ref, SortDirection::Asc)
+                .map(ResolvedAgg::Extremum),
+            AggOp::Max(col_ref) => extremum::Extremum::resolve(input, col_ref, SortDirection::Desc)
+                .map(ResolvedAgg::Extremum),
         })
         .collect()
 }
@@ -333,7 +340,11 @@ fn aggregate_schema(
         qualifier: None,
         name: agg.alias.clone(),
         ty: resolved.sql_type(),
-        numeric_typmod: None,
+        numeric_typmod: if let ResolvedAgg::Extremum(extreme) = resolved {
+            extreme.numeric_typmod
+        } else {
+            None
+        },
     }));
     Ok(schema)
 }
@@ -401,6 +412,7 @@ fn eval_aggregates(
                     SymVal::Numeric(sum_numeric_column(rows.iter().zip(members), col_idx)?)
                 }
                 ResolvedAgg::Average(mean) => SymVal::Numeric(mean.evaluate(rows, members)?),
+                ResolvedAgg::Extremum(extreme) => extreme.evaluate(rows, members)?,
             })
         })
         .collect()

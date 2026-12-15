@@ -71,10 +71,11 @@ impl Lowerer<'_> {
 
     pub(super) fn lower_expr(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<ScalarExpression> {
         if let Some(col_ref) = self.column_ref(expr)? {
+            let form = cx.from_scope.column_form(&col_ref);
             let col_ref =
                 cx.resolve_ref(col_ref).map_err(|source| self.ir_error(source, expr.span()))?;
             if let ExprTarget::Select(aggs) = &mut cx.target {
-                aggs.record_column(col_ref.clone(), expr.span());
+                aggs.record_column(col_ref.clone(), expr.span(), form);
             }
             return Ok(ScalarExpression::Column(col_ref));
         }
@@ -221,6 +222,11 @@ impl Lowerer<'_> {
             Expr::CompoundIdentifier(idents) => idents.as_slice(),
             _ => return Ok(None),
         };
+        if let Some(name) = idents.first()
+            && super::order::reserved_name(name)
+        {
+            return Err(self.unsupported("unquoted reserved word in column reference", name.span));
+        }
         match idents {
             [column] => Ok(Some(ColumnRef::unqualified(ColumnName::new(normalize_ident(column))))),
             [table, column] => Ok(Some(ColumnRef::qualified(

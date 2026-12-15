@@ -346,7 +346,7 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias` | `OFFSET`, `FETCH`, `HAVING`, `WINDOW`/`OVER`, `QUALIFY`, `DISTINCT ON` |
 | `ORDER BY` on columns, aliases, output positions and supported aggregates, with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Laws check the rows and their multiplicities, independent of display order. | Opaque sort keys, custom ordering operators, hidden sort keys with `SELECT DISTINCT` |
 | `ORDER BY ... LIMIT n` with an integer literal from 0 through 9223372036854775807 and integer, numeric, boolean, date, timestamp (including `timestamptz`) or [collated text](#text-ordering) keys | Unordered limits, text keys without a known collation, opaque keys with limits, `NOT MATERIALIZED` CTEs that depend on `LIMIT` |
-| `GROUP BY` on plain column references, `COUNT(*)`, `COUNT(col)`, `COUNT(ALL col)`, `COUNT(DISTINCT col)` on non-opaque columns, `SUM(col)` on `int` or `numeric`, `AVG([ALL] col)` on `int` or `numeric(p,s)` | `GROUP BY` expressions, `FILTER`, distinct counts on opaque columns, `SUM(DISTINCT col)`, `AVG(DISTINCT col)`, nested aggregates, other aggregates (`MIN`, `MAX`), non-aggregate functions, qualified function names (`pg_catalog.sum`) |
+| `GROUP BY` on plain column references, `COUNT(*)`, `COUNT(col)`, `COUNT(ALL col)`, `COUNT(DISTINCT col)` on non-opaque columns, `SUM(col)` on `int` or `numeric`, `AVG([ALL] col)` on `int` or `numeric(p,s)`, `MIN(col)` and `MAX(col)` on ordered numeric, temporal or [text](#text-ordering) columns | `GROUP BY` expressions, `FILTER`, distinct counts on opaque columns, `SUM(DISTINCT col)`, `AVG(DISTINCT col)`, nested aggregates, `MIN` and `MAX` on booleans, opaque types or text without a known collation, non-aggregate functions, qualified function names (`pg_catalog.sum`) |
 | `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering) | `*`, `/`, `%`, `CASE`, `COALESCE`, scalar subqueries, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
 | `[NOT] LIKE` and `[NOT] ILIKE` with [literal patterns](#text-patterns) and the builtin C.UTF-8 setting | Non-ASCII ILIKE patterns, pattern expressions, explicit `ESCAPE`, `ANY` |
 | `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists and opaque operands in `IN` |
@@ -357,7 +357,7 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 
 ### Subquery predicates
 
-Name resolution checks the inner query before the outer query. As in a default PostgreSQL build, SQL identifiers are limited to 63 bytes, including quoted aliases. Truncation preserves complete UTF-8 characters.
+Name resolution checks the inner query before the outer query. As in a default PostgreSQL build, SQL identifiers are limited to 63 bytes, including quoted aliases. Truncation preserves complete UTF-8 characters. Quote columns named after reserved words or qualify them with the table name. For example, use `t.current_role` or `"current_role"` for a column that would otherwise refer to the session role.
 
 `EXISTS` keeps each outer row once if any inner row qualifies, even if several rows match. Use a literal, a column or `*` in the select list. The subquery needs a `FROM` clause and can read a previously defined CTE. Hidden system columns such as `ctid` are unsupported. Qualify an outer CTE column of the same name explicitly.
 
@@ -398,7 +398,7 @@ search_path = ["public"]   # default
 | :--- | :--- | :--- | :--- |
 | `time_zone` | `"UTC"` | `UTC` and its aliases (`GMT`, `Z`, `Zulu`, `Etc/UTC`, `Universal`, ...), an ISO 8601 offset such as `"+05:30"` or `"-08"` (positive is east of UTC), a bare number of hours east (`"5.5"`), an IANA zone name (`"America/Sao_Paulo"`), or a POSIX zone spec (`"UTC+05"`, `"EST5EDT"`; positive is *west* of UTC, as in PostgreSQL) | `timestamptz` literals without an explicit zone, and implicit conversions between `timestamptz` and `date`/`timestamp` |
 | `date_order` | `"MDY"` | `"MDY"`, `"DMY"`, `"YMD"` | Field order of ambiguous numeric dates such as `03/02/2026` |
-| `text_collation` | Unspecified | `"builtin_c_utf8"` | [Text comparisons, patterns and text keys for ordered limits](#text-ordering) |
+| `text_collation` | Unspecified | `"builtin_c_utf8"` | [Text comparisons, patterns, MIN, MAX and ordered limits](#text-ordering) |
 | `search_path` | `["public"]` | List of concrete schema names; `[]` is allowed (requiring every base table reference to be schema-qualified); `"$user"`, empty strings, and NUL bytes are rejected (exit `2`) | Unqualified table lookups in `FROM`/`JOIN` (after in-scope CTEs) and the input table of `-- @law preserves_sum`, `preserves_count`, `at_most_once` and `at_least_once`; never changes which schema a `[[tables]]` or `[[axioms]]` entry belongs to |
 
 **Value domain.** Values use PostgreSQL's storage representation, so every input cell ranges over exactly the values PostgreSQL can store:
@@ -524,9 +524,9 @@ For [ordered limits](docs/adr/0012-ordered-limit.md), the verifier checks every 
 
 ### Text ordering
 
-The schema script writes `text_collation = "builtin_c_utf8"` under `[session]` when the database uses PostgreSQL's builtin C.UTF-8 locale and UTF8 encoding, and every modeled text column uses the database default collation. Under this setting, comparisons, `BETWEEN` and ordered limits use [Unicode code point order](docs/adr/0013-text-order.md). For example, `'Z' < 'a'` and `'a' < 'aa'`.
+The schema script writes `text_collation = "builtin_c_utf8"` under `[session]` when the database uses PostgreSQL's builtin C.UTF-8 locale and UTF8 encoding, and every modeled text column uses the database default collation. Under this setting, comparisons, `BETWEEN`, `MIN`, `MAX` and ordered limits use [Unicode code point order](docs/adr/0013-text-order.md). For example, `'Z' < 'a'` and `'a' < 'aa'`.
 
-Leave the setting out for other locales, including libc locales with similar names. sqlws then rejects text inequalities and text keys that select rows for a limit. Plain `ORDER BY` can still reorder rows without affecting the laws. Explicit `COLLATE` clauses remain unsupported.
+Leave the setting out for other locales, including libc locales with similar names. sqlws then rejects text inequalities, text `MIN` and `MAX`, and text keys that select rows for a limit. Sorting a text column directly with `ORDER BY` and no limit does not affect the laws. Explicit `COLLATE` clauses remain unsupported.
 
 The schema script writes `varchar(n)` as unrestricted `text`. A proof covers all legal lengths. A counterexample may use longer values, so check them against the widths in the generated schema notes.
 
@@ -616,6 +616,8 @@ flowchart TD
 | `Aggregate` (ungrouped) | `1` | Single row with `present = true`, even when all input slots are absent. |
 
 Aggregates over member mask `m_i`: `COUNT(*)` is `Σ ite(m_i, 1, 0)`; `COUNT(c)` is `Σ ite(m_i ∧ ¬c_i.is_null, 1, 0)`; `SUM(c)` sets `is_null = ¬⋁(m_i ∧ ¬c_i.is_null)` so summing zero non-null rows yields `NULL` (with PostgreSQL `NaN`/infinity propagation on `numeric`).
+
+`MIN` and `MAX` skip NULLs and return a value of the input type. They return NULL if no non-NULL member remains. `ALL` and `DISTINCT` give the same result. For numeric columns, `MAX` selects NaN if present, and `MIN` selects NaN only if every non-NULL input is NaN.
 
 **Axioms and laws as probes.** Every axiom and law compiles to relational probe plans whose rows represent violations (`not_null` filters `col IS NULL`, `finite` filters `NULL`/`NaN`/`±Infinity`, `unique` groups and keeps `COUNT(*) > 1`, `foreign_key` keeps unmatched child keys, totals laws compare totals overall or via paired grouped `LEFT JOIN` probes for `by`, and `no_overlap` uses one grouped probe for duplicate ranges plus one self-join probe for distinct overlapping ranges). The solver asserts that no axiom probe row is present and at least one law probe row is present; the first present probe row is the counterexample witness.
 

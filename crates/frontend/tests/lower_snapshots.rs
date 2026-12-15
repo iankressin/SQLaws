@@ -764,7 +764,7 @@ fn rejects_unsupported_functions_uniformly_in_select_and_row_clauses() {
         let FrontendError::UnsupportedConstruct { construct, span } = err else {
             panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
         };
-        assert_eq!(construct, "function `LOWER` (only COUNT, SUM and AVG are supported)");
+        assert_eq!(construct, "function `LOWER` (only COUNT, SUM, AVG, MIN and MAX are supported)");
         let text_span = span.expect("expected non-empty span for unsupported function");
         assert_span_in_bounds(sql, text_span);
         assert!(
@@ -1507,4 +1507,146 @@ fn average_uses_postgresql_numeric_sources_for_merged_join_columns() {
         assert_eq!(plan("v"), plan(source), "{prefix} {join}");
     }
     assert!(lower("SELECT AVG(a.v) AS m FROM a JOIN b USING (v)").is_ok());
+}
+
+#[test]
+fn extrema_require_known_order_and_keep_a_known_numeric_scale() {
+    let toml = r#"
+        [[tables]]
+        name = "t"
+        columns = [
+            {name="category", type="text"},
+            {name="price", type="numeric(12,4)"},
+            {name="active", type="bool"},
+            {name="unknown", type="opaque"},
+        ]
+    "#;
+    let schema = parse_schema_toml(toml).unwrap();
+    let lower = |sql: &str| parse_and_lower_sql(sql, schema.catalog(), schema.session());
+    let ordered =
+        parse_schema_toml(&format!("{toml}\n[session]\ntext_collation = \"builtin_c_utf8\""))
+            .unwrap();
+    for op in ["MIN", "MAX"] {
+        for sql in [
+            format!("SELECT {op}(category) AS x FROM t"),
+            format!("SELECT active FROM t GROUP BY active ORDER BY {op}(category) LIMIT 1"),
+        ] {
+            assert!(lower(&sql).unwrap_err().to_string().contains("text_collation"));
+            parse_and_lower_sql(&sql, ordered.catalog(), ordered.session()).unwrap();
+        }
+        for invalid in ["*", "price + 1", "COUNT(*)", "active", "unknown", "missing", "t.*"] {
+            let query = format!("SELECT {op}({invalid}) AS x FROM t");
+            assert!(lower(&query).is_err(), "{query}");
+        }
+        let query = format!(
+            "WITH p AS (SELECT {op}((price)) AS x FROM t GROUP BY category)
+             SELECT AVG(x) AS avg_price FROM p"
+        );
+        lower(&query).unwrap();
+    }
+}
+
+#[test]
+fn extrema_distinct_sort_keys_match_duplicate_treatment_before_folding() {
+    for op in ["MIN", "MAX"] {
+        for (projected, sorted) in
+            [("DISTINCT amount", "amount"), ("amount", "DISTINCT orders.amount")]
+        {
+            let sql = format!(
+                "SELECT DISTINCT customer_id, {op}({projected}) AS n FROM orders GROUP BY customer_id ORDER BY {op}({sorted})"
+            );
+            assert_unsupported_with_span(&sql);
+            assert_unsupported_with_span(&format!("{sql} LIMIT 1"));
+            lower_ok(&sql.replacen("SELECT DISTINCT", "SELECT", 1));
+        }
+        for (projected, sorted) in [
+            ("DISTINCT amount", "DISTINCT orders.amount"),
+            ("ALL amount", "amount"),
+            ("amount", "ALL orders.amount"),
+        ] {
+            lower_ok(&format!(
+                "SELECT DISTINCT customer_id, {op}({projected}) AS n FROM orders GROUP BY customer_id ORDER BY {op}({sorted}) LIMIT 1"
+            ));
+        }
+    }
+}
+
+#[test]
+fn extrema_merged_numeric_columns_match_postgresql_relabels_before_simplification() {
+    let schema = parse_schema_toml(
+        r#"
+        [[tables]]
+        name = "a"
+        columns = [{name="k",type="int"}, {name="v",type="numeric(10,2)"}]
+        [[tables]]
+        name = "b"
+        columns = [{name="v",type="numeric(12,4)"}]
+    "#,
+    )
+    .unwrap();
+    let check = |select: &str, tail: &str| {
+        parse_and_lower_sql(
+            &format!("SELECT {select} FROM a JOIN b USING (v) AS j {tail}"),
+            schema.catalog(),
+            schema.session(),
+        )
+    };
+    for (select, tail) in [
+        ("DISTINCT MIN(v) AS m", "GROUP BY k ORDER BY MIN(a.v)"),
+        ("DISTINCT MAX(a.v) AS m", "GROUP BY k ORDER BY MAX(j.v) LIMIT 1"),
+        ("DISTINCT v AS m", "ORDER BY a.v"),
+        ("DISTINCT a.v AS m", "ORDER BY v"),
+        ("MIN(k) AS m, a.v", "GROUP BY v"),
+        ("MIN(k) AS m", "GROUP BY j.v ORDER BY a.v"),
+    ] {
+        assert!(check(select, tail).is_err(), "{select} {tail}");
+    }
+    for (select, tail) in [
+        ("DISTINCT MIN(j.v) AS m", "GROUP BY k ORDER BY MIN(v)"),
+        ("DISTINCT MAX(a.v) AS m", "GROUP BY k ORDER BY MAX(a.v)"),
+        ("DISTINCT v AS m", "ORDER BY j.v"),
+        ("MIN(k) AS m, v", "GROUP BY a.v"),
+        ("MIN(k) AS m, j.v", "GROUP BY v"),
+    ] {
+        check(select, tail).unwrap();
+    }
+}
+
+#[test]
+fn extrema_do_not_capture_session_role_as_a_bare_column() {
+    let schema = parse_schema_toml(
+        r#"
+        [session]
+        text_collation = "builtin_c_utf8"
+        [[tables]]
+        name = "t"
+        columns = [{name="current_role",type="text"},{name="end",type="int"}]
+    "#,
+    )
+    .unwrap();
+    for name in ["current_role", "end"] {
+        for template in
+            ["SELECT @ AS v FROM t", "SELECT MIN(@) AS v FROM t", "SELECT MAX(@) AS v FROM t"]
+        {
+            let check = |arg: &str| {
+                parse_and_lower_sql(&template.replace('@', arg), schema.catalog(), schema.session())
+            };
+            assert!(check(name).is_err(), "{name} {template}");
+            check(&format!("t.{name}")).unwrap();
+            check(&format!("\"{name}\"")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn extrema_require_postgresql_null_test_syntax() {
+    for arg in ["MIN(amount)", "order_id", "(MAX(amount))"] {
+        let select = |suffix: &str| format!("SELECT {arg} {suffix} AS known FROM orders");
+        assert_unsupported_with_span(&select("NOT NULL"));
+        assert_unsupported_with_span(&select("NOT /* testing */ NULL"));
+        lower_ok(&select("IS /* testing */ NOT NULL"));
+        lower_ok(&select("NOTNULL"));
+    }
+    lower_ok("SELECT NOT NULL AS unknown_value FROM orders");
+    lower_ok("SELECT 'x NOT NULL' AS literal FROM orders");
 }

@@ -22,8 +22,9 @@ use sqlparser::ast::{
     WildcardAdditionalOptions,
 };
 use sqlparser::dialect::PostgreSqlDialect;
+use sqlparser::keywords::Keyword;
 use sqlparser::parser::Parser;
-use sqlparser::tokenizer::Span;
+use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer};
 use sqlws_ir::{
     Catalog, ColumnName, IrError, NumericTypmod, OutputSchema, ProjectionItem, RelationName,
     RelationalExpression, ScalarExpression, SchemaName, TableQualifier, validate_plan,
@@ -60,6 +61,34 @@ pub fn check_sql_syntax(sql: &str) -> Result<(), FrontendError> {
     parse_query(sql).map(drop)
 }
 
+// PostgreSQL accepts postfix NOTNULL and IS NOT NULL, but NOT NULL by itself
+// must start an expression. The parser otherwise folds all three spellings.
+fn reject_postfix_not_null(sql: &str, tokens: &[TokenWithSpan]) -> Result<()> {
+    let mut significant =
+        tokens.iter().filter(|t| !matches!(t.token, Token::Whitespace(_))).peekable();
+    let mut follows_value = false;
+    while let Some(token) = significant.next() {
+        if follows_value
+            && matches!(&token.token, Token::Word(word) if word.keyword == Keyword::NOT)
+            && significant.peek().is_some_and(
+                |next| matches!(&next.token, Token::Word(word) if word.keyword == Keyword::NULL),
+            )
+        {
+            return Err(FrontendError::UnsupportedConstruct {
+                construct: "postfix NOT NULL (use IS NOT NULL)".to_owned(),
+                span: from_sqlparser_span(sql, token.span),
+            });
+        }
+        follows_value =
+            matches!(token.token, Token::RParen | Token::Number(..) | Token::SingleQuotedString(_))
+                || matches!(&token.token, Token::Word(word) if !matches!(word.keyword,
+                Keyword::IS | Keyword::SELECT | Keyword::DISTINCT | Keyword::ALL | Keyword::WHERE
+                | Keyword::ON | Keyword::NOT | Keyword::AND | Keyword::OR | Keyword::BETWEEN
+                | Keyword::BY | Keyword::HAVING | Keyword::WHEN | Keyword::THEN | Keyword::ELSE));
+    }
+    Ok(())
+}
+
 fn parse_query(sql: &str) -> Result<Box<Query>> {
     if let Some(offset) = sql.find('\0') {
         return Err(FrontendError::UnsupportedConstruct {
@@ -67,7 +96,14 @@ fn parse_query(sql: &str) -> Result<Box<Query>> {
             span: Some(TextSpan { offset, len: 1 }),
         });
     }
-    let mut statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
+    let dialect = PostgreSqlDialect {};
+    let tokens = Tokenizer::new(&dialect, sql)
+        .tokenize_with_location()
+        .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
+    reject_postfix_not_null(sql, &tokens)?;
+    let mut statements = Parser::new(&dialect)
+        .with_tokens_with_locations(tokens)
+        .parse_statements()
         .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
     if let Some(second) = statements.get(1) {
         return Err(FrontendError::MultipleStatements {
@@ -297,6 +333,7 @@ impl Lowerer<'_> {
         let order_scope = OrderScope {
             projection: &select.projection,
             items: &items,
+            modifiers: &modifiers,
             input: &scope,
             from: &from_scope,
             distinct: select_distinct,

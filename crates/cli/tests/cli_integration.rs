@@ -1516,3 +1516,49 @@ fn average_preserves_fixed_scale_across_ctes_and_propagates_nan() {
     let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
     assert_eq!(example["output"]["rows"][0]["cells"][1]["Numeric"], "NaN");
 }
+
+#[test]
+fn extrema_global_empty_input_has_one_row_with_two_nulls() {
+    let (_, report) = run_check_json(SCHEMA_PATH, "tests/fixtures/extrema_empty.sql");
+    assert_eq!(outcome_names(&report), ["Violated", "Violated", "Proven"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["inputs"]["public.orders"]["rows"].as_array().unwrap().len(), 0);
+    assert_eq!(example["output"]["rows"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn extrema_text_can_have_a_third_value_between_the_endpoints() {
+    let (_, report) =
+        run_check_json("tests/fixtures/schema_text_order.toml", "tests/fixtures/extrema_text.sql");
+    assert_eq!(outcome_names(&report), ["Violated"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    let rows = example["inputs"]["public.letters"]["rows"].as_array().unwrap();
+    let mut words: Vec<_> =
+        rows.iter().map(|row| row["cells"][0]["Text"].as_str().unwrap()).collect();
+    words.sort_unstable();
+    assert_eq!(words.len(), 3);
+    assert_eq!((words[0], words[2]), ("a", "b"));
+    assert!("a" < words[1] && words[1] < "b", "{words:?}");
+}
+
+#[test]
+fn extrema_numeric_nan_is_above_both_infinities() {
+    let (_, report) =
+        run_check_json(UNCONSTRAINED_NUMERIC_SCHEMA_PATH, "tests/fixtures/extrema_special.sql");
+    assert_eq!(outcome_names(&report), ["Violated"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    let output = &example["output"]["rows"][0]["cells"];
+    assert_eq!(output[1]["Numeric"], "-Infinity");
+    assert_eq!(output[2]["Numeric"], "NaN");
+}
+
+#[test]
+fn extrema_grouped_limit_can_select_two_equal_non_null_occurrences() {
+    let (_, report) =
+        run_check_json(UNCONSTRAINED_NUMERIC_SCHEMA_PATH, "tests/fixtures/extrema_groups.sql");
+    assert_eq!(outcome_names(&report), ["Violated", "Proven"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    let rows = example["inputs"]["public.t"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], rows[1]);
+}

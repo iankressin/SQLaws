@@ -71,6 +71,9 @@ pub enum IrError {
     #[error("AVG requires a known numeric scale for column `{0}`")]
     UnknownAverageScale(ColumnRef),
 
+    #[error("MIN and MAX do not support {0} arguments")]
+    UnsupportedExtremum(SqlType),
+
     #[error(
         "LIKE and ILIKE require a valid literal pattern with a complete escape sequence and ASCII for ILIKE"
     )]
