@@ -67,6 +67,8 @@ pub enum BinaryOp {
     Gt,
     Gte,
     TextBefore,
+    Like,
+    ILike,
     And,
     Or,
     Add,

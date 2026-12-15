@@ -511,6 +511,9 @@ fn render_binary(
         BinaryOp::Eq => "=",
         BinaryOp::Neq => "!=",
         BinaryOp::Lt | BinaryOp::TextBefore => "<",
+        BinaryOp::Like | BinaryOp::ILike => {
+            return format!("(({left_sql}) {op} ({right_sql}) ESCAPE '\\')");
+        }
         BinaryOp::Lte => "<=",
         BinaryOp::Gt => ">",
         BinaryOp::Gte => ">=",

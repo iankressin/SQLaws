@@ -9,6 +9,7 @@ use crate::sym::{
     resolve_in_schema,
 };
 use crate::text_domain::TextDomain;
+use crate::z3_ops::z3_or;
 
 pub(crate) fn infer_expr_type(
     expr: &ScalarExpression,
@@ -34,6 +35,8 @@ pub(crate) fn infer_expr_type(
             | BinaryOp::Eq
             | BinaryOp::Neq
             | BinaryOp::TextBefore
+            | BinaryOp::Like
+            | BinaryOp::ILike
             | BinaryOp::Lt
             | BinaryOp::Lte
             | BinaryOp::Gt
@@ -81,7 +84,7 @@ pub(crate) fn eval_scalar(
         ScalarExpression::Binary { op, left, right } => {
             let left_val = eval_scalar(left, schema, scopes, vals, text_domain)?;
             let right_val = eval_scalar(right, schema, scopes, vals, text_domain)?;
-            eval_binary(*op, left_val.as_ref(), right_val.as_ref())
+            eval_binary(*op, left_val.as_ref(), right_val.as_ref(), text_domain)
         }
     }
 }
@@ -159,7 +162,12 @@ fn eval_negation(val: Option<SymVal>) -> Result<SymVal> {
     Ok(SymVal::Int(SymInt { is_null: sym_int.is_null, val: sym_int.val.unary_minus() }))
 }
 
-fn eval_binary(op: BinaryOp, l: Option<&SymVal>, r: Option<&SymVal>) -> Result<Option<SymVal>> {
+fn eval_binary(
+    op: BinaryOp,
+    l: Option<&SymVal>,
+    r: Option<&SymVal>,
+    domain: &TextDomain,
+) -> Result<Option<SymVal>> {
     Ok(Some(match op {
         BinaryOp::And => SymVal::Bool(coerce_bool(l)?.kleene_and(&coerce_bool(r)?)),
         BinaryOp::Or => SymVal::Bool(coerce_bool(l)?.kleene_or(&coerce_bool(r)?)),
@@ -172,9 +180,38 @@ fn eval_binary(op: BinaryOp, l: Option<&SymVal>, r: Option<&SymVal>) -> Result<O
         BinaryOp::TextBefore => {
             SymVal::Bool(eval_int_binary(l, r, SymVal::as_text, SymBool::null, |a, b| a.lt(b))?)
         }
+        BinaryOp::Like | BinaryOp::ILike => SymVal::Bool(eval_pattern(op, l, r, domain)?),
         BinaryOp::Add => eval_arithmetic(l, r, Arithmetic::Add)?,
         BinaryOp::Sub => eval_arithmetic(l, r, Arithmetic::Sub)?,
     }))
+}
+
+fn eval_pattern(
+    op: BinaryOp,
+    left: Option<&SymVal>,
+    right: Option<&SymVal>,
+    domain: &TextDomain,
+) -> Result<SymBool> {
+    let (Some(value), Some(pattern)) = (left, right) else {
+        return Ok(SymBool::null());
+    };
+    let text = value.as_text()?;
+    let source = pattern
+        .as_text()?
+        .val
+        .as_i64()
+        .ok_or_else(|| SolverError::invariant("pattern must have a fixed literal ID"))?;
+    let tests = domain
+        .matching(op, source)?
+        .iter()
+        .map(|&(lo, hi)| {
+            if lo == hi {
+                return text.val.eq(Int::from_i64(lo));
+            }
+            Bool::and(&[text.val.ge(Int::from_i64(lo)), text.val.le(Int::from_i64(hi))])
+        })
+        .collect::<Vec<_>>();
+    Ok(SymBool { is_null: text.is_null.clone(), val: z3_or(&tests) })
 }
 
 #[derive(Clone, Copy)]

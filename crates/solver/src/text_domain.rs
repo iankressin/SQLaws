@@ -4,21 +4,32 @@ use sqlws_ir::{
     BinaryOp, Catalog, Literal, RelationalExpression, ScalarExpression, VerificationBound,
 };
 
-use crate::error::Result;
+use crate::error::{Result, SolverError};
 
+mod automaton;
+mod pool;
 mod ranks;
+use pool::PatternRanks;
 use ranks::Ranks;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TextDomain {
     literals: Vec<String>,
-    ranks: Option<Ranks>,
+    encoding: Encoding,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Encoding {
+    Equality,
+    Ordered(Ranks),
+    Patterns(PatternRanks),
 }
 
 #[derive(Default)]
 struct Vocabulary {
     words: BTreeSet<String>,
     ordered: bool,
+    patterns: BTreeSet<(BinaryOp, String)>,
 }
 
 #[derive(Debug)]
@@ -50,23 +61,44 @@ impl TextDomain {
         for plan in plans {
             collect_plan_literals(plan, &mut collected);
         }
+        if !collected.patterns.is_empty() {
+            let slots = ranks::text_slots(catalog, bound)?;
+            let (literals, ranks) =
+                PatternRanks::build(&collected.words, &collected.patterns, slots)?;
+            return Ok(Self { literals, encoding: Encoding::Patterns(ranks) });
+        }
         if collected.ordered {
             collected.words.insert(String::new());
         }
         let literals = collected.words.into_iter().collect::<Vec<_>>();
-        let ranks = collected.ordered.then(|| Ranks::new(&literals, catalog, bound)).transpose()?;
-        Ok(Self { literals, ranks })
+        let encoding = if collected.ordered {
+            Encoding::Ordered(Ranks::for_slots(&literals, ranks::text_slots(catalog, bound)?)?)
+        } else {
+            Encoding::Equality
+        };
+        Ok(Self { literals, encoding })
     }
 
     pub(crate) fn highest_rank(&self) -> Option<i64> {
-        self.ranks.as_ref().map(|ranks| ranks.highest)
+        match &self.encoding {
+            Encoding::Equality => None,
+            Encoding::Ordered(ranks) => Some(ranks.highest),
+            Encoding::Patterns(patterns) => Some(patterns.highest),
+        }
+    }
+
+    pub(crate) fn matching(&self, op: BinaryOp, id: i64) -> Result<&[(i64, i64)]> {
+        let Encoding::Patterns(patterns) = &self.encoding else {
+            return Err(SolverError::invariant("pattern outside a text pattern domain"));
+        };
+        patterns.matching(op, id).ok_or_else(|| SolverError::invariant("unregistered text pattern"))
     }
 
     pub(crate) fn id_for_literal(&self, text: &str) -> Option<i64> {
         let idx = self.literals.binary_search_by(|literal| literal.as_str().cmp(text)).ok()?;
-        match &self.ranks {
-            Some(ranks) => ranks.at(idx),
-            None => i64::try_from(idx).ok(),
+        match &self.encoding {
+            Encoding::Ordered(ranks) => ranks.at(idx),
+            Encoding::Equality | Encoding::Patterns(_) => i64::try_from(idx).ok(),
         }
     }
 
@@ -77,9 +109,11 @@ impl TextDomain {
 
 impl TextDecoder<'_> {
     pub(crate) fn decode(&mut self, id: i128) -> String {
-        let decoded = match &self.domain.ranks {
-            Some(ranks) => ranks.decode(id, &self.domain.literals),
-            None => usize::try_from(id).ok().and_then(|idx| self.domain.literals.get(idx)).cloned(),
+        let decoded = match &self.domain.encoding {
+            Encoding::Ordered(ranks) => ranks.decode(id, &self.domain.literals),
+            Encoding::Equality | Encoding::Patterns(_) => {
+                usize::try_from(id).ok().and_then(|idx| self.domain.literals.get(idx)).cloned()
+            }
         };
         if let Some(known) = decoded {
             return known;
@@ -153,6 +187,11 @@ fn collect_expr_literals(scalar: &ScalarExpression, out: &mut Vocabulary) {
         ScalarExpression::Unary { expr, .. } => collect_expr_literals(expr, out),
         ScalarExpression::Binary { op, left, right } => {
             out.ordered |= *op == BinaryOp::TextBefore;
+            if op.pattern_case().is_some()
+                && let ScalarExpression::Literal(Literal::Text(pattern)) = right.as_ref()
+            {
+                out.patterns.insert((*op, pattern.clone()));
+            }
             collect_expr_literals(left, out);
             collect_expr_literals(right, out);
         }

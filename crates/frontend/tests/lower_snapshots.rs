@@ -1312,3 +1312,33 @@ fn text_order_rejects_nul_input_and_identifies_a_missing_collation() {
         assert!(err.to_string().contains("text_collation"), "{err}");
     }
 }
+
+#[test]
+fn text_patterns_require_supported_literal_patterns_and_inputs() {
+    let toml = format!("{SAMPLE_SCHEMA_TOML}\n[session]\ntext_collation = \"builtin_c_utf8\"");
+    let schema = parse_schema_toml(&toml).unwrap();
+    let check = |sql: &str| parse_and_lower_sql(sql, schema.catalog(), schema.session());
+    for predicate in [
+        "note LIKE '%é_'",
+        "note NOT ILIKE '%b%c%'",
+        "NULL ILIKE 'abc'",
+        "note LIKE 'A\\_%'",
+        "note LIKE 'x%' AND note NOT LIKE '%z'",
+    ] {
+        let sql = format!("SELECT note FROM orders WHERE {predicate}");
+        lower_err(&sql);
+        check(&sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    for predicate in [
+        "note LIKE note",
+        "amount ILIKE '1%'",
+        "missing LIKE 'x%'",
+        "note ILIKE 'É%'",
+        "note LIKE 'x\\'",
+        "note LIKE 'x%' ESCAPE '!'",
+        "note LIKE ANY (ARRAY['A','B'])",
+    ] {
+        let sql = format!("SELECT note FROM orders WHERE {predicate}");
+        assert!(check(&sql).is_err(), "{sql}");
+    }
+}

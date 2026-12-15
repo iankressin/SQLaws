@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use crate::error::{IrError, TypeContext};
 use crate::expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
 use crate::names::{ColumnRef, RelationName, TableName, TableQualifier};
+use crate::pattern::TextPattern;
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
 use crate::schema::{Catalog, OutputColumn, OutputSchema, SqlType};
 
@@ -243,6 +244,12 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
             typecheck_unary(*op, typecheck_expression(schema, expr)?)
         }
         ScalarExpression::Binary { op, left, right } => {
+            if let Some(case) = op.pattern_case() {
+                let ScalarExpression::Literal(Literal::Text(source)) = right.as_ref() else {
+                    return Err(IrError::InvalidTextPattern);
+                };
+                TextPattern::parse(case, source).ok_or(IrError::InvalidTextPattern)?;
+            }
             let left_typed = typecheck_expression(schema, left)?;
             let right_typed = typecheck_expression(schema, right)?;
             typecheck_binary(*op, left_typed, right_typed)
@@ -283,11 +290,18 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
             | BinaryOp::Gt
             | BinaryOp::Gte => return Ok(Typed::known(SqlType::Bool, nullable)),
             BinaryOp::Add | BinaryOp::Sub => return Ok(Typed::known(SqlType::Numeric, nullable)),
-            BinaryOp::And | BinaryOp::Or | BinaryOp::TextBefore => {}
+            BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::TextBefore
+            | BinaryOp::Like
+            | BinaryOp::ILike => {}
         }
     }
     let (operand_ty, result_ty, context) = match op {
         BinaryOp::Eq | BinaryOp::Neq => (left.ty, SqlType::Bool, TypeContext::EqualityComparison),
+        BinaryOp::Like | BinaryOp::ILike => {
+            (Some(SqlType::Text), SqlType::Bool, TypeContext::TextPattern)
+        }
         BinaryOp::TextBefore => {
             (Some(SqlType::Text), SqlType::Bool, TypeContext::OrderingComparison)
         }

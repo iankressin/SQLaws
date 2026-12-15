@@ -7,6 +7,7 @@ mod expr;
 mod from;
 mod membership;
 mod order;
+mod pattern;
 mod preimage;
 mod range;
 mod scope;

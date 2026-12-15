@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use sqlws_ir::{
     BinaryOp, CellValue, ColumnName, ColumnRef, Literal, Numeric, Row, ScalarExpression, SqlType,
-    UnaryOp,
+    TextPattern, UnaryOp,
 };
 
 use crate::shared::world::{Total, WorldError};
@@ -80,9 +80,28 @@ fn binary(op: BinaryOp, left: CellValue, right: CellValue) -> Result<CellValue, 
         BinaryOp::Gt => Ok(truth_cell(order(&left, &right)?.map(Ordering::is_gt))),
         BinaryOp::Gte => Ok(truth_cell(order(&left, &right)?.map(Ordering::is_ge))),
         BinaryOp::TextBefore => text_before(&left, &right),
+        BinaryOp::Like | BinaryOp::ILike => match_pattern(op, &left, &right),
         BinaryOp::Add => arithmetic(Arithmetic::Add, &left, &right),
         BinaryOp::Sub => arithmetic(Arithmetic::Sub, &left, &right),
     }
+}
+
+fn match_pattern(
+    op: BinaryOp,
+    left: &CellValue,
+    right: &CellValue,
+) -> Result<CellValue, WorldError> {
+    if left.is_null() || right.is_null() {
+        return Ok(CellValue::Null);
+    }
+    let (CellValue::Text(value), CellValue::Text(source)) = (left, right) else {
+        return Err(not_comparable(left, right));
+    };
+    let pattern = op
+        .pattern_case()
+        .and_then(|case| TextPattern::parse(case, source))
+        .ok_or_else(|| not_comparable(left, right))?;
+    Ok(CellValue::Bool(pattern.matches(value)))
 }
 
 fn text_before(left: &CellValue, right: &CellValue) -> Result<CellValue, WorldError> {

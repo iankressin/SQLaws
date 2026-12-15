@@ -275,3 +275,15 @@ fn in_list_requires_known_equality_for_all_columns() {
         assert!(!span_text(&sql, &err).is_empty());
     }
 }
+
+#[test]
+fn text_patterns_reject_opaque_operands() {
+    let sql = "SELECT v FROM accounts WHERE id LIKE 'a%'";
+    let schema = parse_schema_toml(&format!(
+        "{SCHEMA_TOML}\n[session]\ntext_collation = \"builtin_c_utf8\""
+    ))
+    .unwrap();
+    let err = parse_and_lower_sql(sql, schema.catalog(), schema.session()).unwrap_err();
+    assert!(err.to_string().contains("OPAQUE"), "{err}");
+    assert!(!span_text(sql, &err).is_empty());
+}

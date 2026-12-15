@@ -4,6 +4,9 @@ pub(crate) type Result<T, E = SolverError> = std::result::Result<T, E>;
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum SolverError {
+    #[error("text pattern domain exceeds the verifier's resource limit")]
+    PatternLimit,
+
     #[error("{0}")]
     Ir(#[from] IrError),
 

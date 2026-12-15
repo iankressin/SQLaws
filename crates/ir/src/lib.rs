@@ -10,6 +10,7 @@ pub mod expression;
 pub mod law;
 pub mod names;
 pub mod numeric;
+pub mod pattern;
 pub mod relational;
 pub mod result;
 pub mod schema;
@@ -26,6 +27,7 @@ pub use names::{
 pub use numeric::{
     Decimal, Numeric, NumericFieldOverflow, NumericParseError, NumericTypmod, NumericTypmodError,
 };
+pub use pattern::{PatternCase, PatternState, TextPattern};
 pub use relational::{
     JoinKind, LimitId, NullPlacement, OrderKey, OrderedLimit, ProjectionItem, RelationalExpression,
     SortDirection,
