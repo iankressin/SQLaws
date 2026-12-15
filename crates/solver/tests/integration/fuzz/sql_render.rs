@@ -281,6 +281,9 @@ fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope<'_>) -> S
     let op_sql = match &agg.op {
         AggOp::CountStar => String::from("COUNT(*)"),
         AggOp::CountColumn(col_ref) => format!("COUNT({})", render_column_ref(col_ref, scope)),
+        AggOp::CountDistinct(col_ref) => {
+            format!("COUNT(DISTINCT {})", render_column_ref(col_ref, scope))
+        }
         AggOp::Sum(col_ref) => format!("SUM({})", render_column_ref(col_ref, scope)),
     };
     format!("{op_sql} AS {alias}")

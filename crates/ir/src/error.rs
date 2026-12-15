@@ -61,6 +61,9 @@ pub enum IrError {
     #[error("aggregate must specify at least one group-by column or aggregate expression")]
     EmptyAggregate,
 
+    #[error("COUNT(DISTINCT ...) requires known equality for opaque column `{0}`")]
+    OpaqueDistinctCount(ColumnRef),
+
     #[error("ordered limit requires at least one sort key")]
     EmptyOrder,
 

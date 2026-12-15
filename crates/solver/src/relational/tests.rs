@@ -792,3 +792,66 @@ mod ordered_limit {
         assert_eq!(visible(&out), [true, false, true, false]);
     }
 }
+
+#[test]
+fn count_distinct_values_are_local_to_groups_and_skip_absent_occurrences() {
+    let schema = vec![col_meta(None, "k", SqlType::Int), col_meta(None, "v", SqlType::Int)];
+    let rows = [
+        (false, None, Some(5)),
+        (true, Some(1), Some(5)),
+        (true, None, Some(5)),
+        (true, Some(1), Some(5)),
+        (true, None, Some(7)),
+        (true, Some(2), None),
+        (true, None, None),
+    ]
+    .into_iter()
+    .map(|(present, k, v)| sym_row(present, vec![int_val(k), int_val(v)]))
+    .collect();
+    let operations = [
+        agg(AggOp::CountDistinct(uref("v")), "n"),
+        agg(AggOp::CountDistinct(uref("k")), "keys"),
+        agg(AggOp::CountColumn(uref("v")), "all_n"),
+        agg(AggOp::Sum(uref("v")), "s"),
+    ];
+    let out = encode_aggregate(&sym_table(schema, rows), &[uref("k")], &operations).unwrap();
+    let present: Vec<_> = out.rows.iter().filter(|r| eval_z3_bool(&r.present)).collect();
+    assert_eq!(present.len(), 3);
+    let expected = [
+        [Some(1), Some(1), Some(1), Some(2), Some(10)],
+        [None, Some(2), Some(0), Some(2), Some(12)],
+        [Some(2), Some(0), Some(1), Some(0), None],
+    ];
+    for (row, values) in present.iter().zip(expected) {
+        for (value, want) in row.vals.iter().zip(values) {
+            assert_int_val(value, want);
+        }
+    }
+}
+
+#[test]
+fn count_distinct_handles_empty_input_numeric_special_values_and_text_keys() {
+    let schema = vec![col_meta(None, "a", SqlType::Numeric), col_meta(None, "b", SqlType::Text)];
+    let ops =
+        [agg(AggOp::CountDistinct(uref("a")), "na"), agg(AggOp::CountDistinct(uref("b")), "nb")];
+    let empty = sym_table(schema.clone(), vec![]);
+    let out = encode_aggregate(&empty, &[], &ops).unwrap();
+    assert_eq!(out.rows.len(), 1);
+    assert_int_val(&out.rows[0].vals[0], Some(0));
+    assert!(encode_aggregate(&empty, &[uref("a")], &ops).unwrap().rows.is_empty());
+    let rows = [
+        (Some("NaN"), Some(1)),
+        (Some("NaN"), Some(2)),
+        (None, None),
+        (Some("1.0"), None),
+        (Some("1.00"), Some(1)),
+        (Some("-Infinity"), Some(2)),
+        (Some("Infinity"), None),
+    ]
+    .into_iter()
+    .map(|(a, b)| sym_row(true, vec![numeric_val(a), text_val(b)]))
+    .collect();
+    let out = encode_aggregate(&sym_table(schema, rows), &[], &ops).unwrap();
+    assert_int_val(&out.rows[0].vals[0], Some(4));
+    assert_int_val(&out.rows[0].vals[1], Some(2));
+}

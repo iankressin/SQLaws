@@ -1098,3 +1098,29 @@ fn renders_ordered_limit_with_hidden_qualified_key_and_explicit_nulls() {
     let expected = table_rows(&["x"], vec![row([CellValue::Int(2)])]);
     assert_rendered_sql_matches_bag(&cat, &plan, &data, &expected);
 }
+
+#[test]
+fn renders_count_distinct_without_changing_other_aggregates() {
+    let cat = catalog(vec![table_schema("t", vec![null_col("v", SqlType::Int)])]);
+    let plan = RelationalExpression::Aggregate {
+        input: Box::new(scan("t", None)),
+        group_by: vec![],
+        aggregates: vec![
+            agg_item(AggOp::CountDistinct(uref("v")), "n"),
+            agg_item(AggOp::CountColumn(uref("v")), "all_n"),
+            agg_item(AggOp::Sum(uref("v")), "total"),
+        ],
+    };
+    let data = inputs([(
+        "t",
+        table_rows(
+            &["v"],
+            vec![row([CellValue::Int(5)]), row([CellValue::Int(5)]), row([CellValue::Null])],
+        ),
+    )]);
+    let expected = table_rows(
+        &["n", "all_n", "total"],
+        vec![row([CellValue::Int(1), CellValue::Int(2), CellValue::Int(10)])],
+    );
+    assert_rendered_sql_matches_bag(&cat, &plan, &data, &expected);
+}

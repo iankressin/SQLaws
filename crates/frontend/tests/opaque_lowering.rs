@@ -251,3 +251,17 @@ fn casts_from_opaque_columns_and_to_unmodelled_types_are_rejected() {
         assert_unsupported(sql, message, spanned);
     }
 }
+
+#[test]
+fn count_distinct_requires_known_equality_even_when_used_only_for_sorting() {
+    for sql in [
+        "SELECT COUNT(DISTINCT id) AS n FROM accounts",
+        "SELECT COUNT(*) AS n FROM accounts ORDER BY COUNT(DISTINCT id)",
+        "WITH a AS (SELECT id FROM accounts) SELECT COUNT(DISTINCT id) AS n FROM a",
+    ] {
+        let err = lower_err(sql);
+        assert!(err.to_string().contains("COUNT(DISTINCT"), "{err}");
+        assert!(!span_text(sql, &err).is_empty());
+    }
+    lower_ok("SELECT COUNT(ALL id) AS n FROM accounts");
+}
