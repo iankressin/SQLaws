@@ -202,6 +202,12 @@ fn aggregate_column(
             input.resolve(col_ref)?;
             (SqlType::Int, false)
         }
+        AggOp::CountDistinct(col_ref) => {
+            if input.resolve(col_ref)?.ty == SqlType::Opaque {
+                return Err(IrError::OpaqueDistinctCount(col_ref.clone()));
+            }
+            (SqlType::Int, false)
+        }
         AggOp::Sum(col_ref) => {
             let ty = require_summable(input.resolve(col_ref)?.ty, TypeContext::SumArgument)?;
             // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.

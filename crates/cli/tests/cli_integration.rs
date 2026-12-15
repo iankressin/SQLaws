@@ -1354,3 +1354,15 @@ fn ordered_limit_checks_filtered_totals_against_the_original_where() {
     assert_eq!(status, ExitStatus::Violated);
     assert_eq!(outcome_names(&report), ["Violated", "Violated", "Proven"]);
 }
+
+#[test]
+fn count_distinct_can_collapse_different_group_sizes() {
+    let (status, report) = run_check_json(SCHEMA_PATH, "tests/fixtures/distinct_count.sql");
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["Violated", "Proven", "Proven"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    let rows = example["output"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["cells"][1], rows[1]["cells"][1]);
+    assert_ne!(rows[0]["cells"][2], rows[1]["cells"][2]);
+}

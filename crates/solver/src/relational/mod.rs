@@ -20,6 +20,7 @@ use crate::z3_ops::{try_and, z3_or, z3_sum_ints};
 enum ResolvedAgg {
     CountStar,
     CountColumn(usize),
+    CountDistinct(Vec<Bool>),
     SumInt(usize),
     SumNumeric(usize),
 }
@@ -27,7 +28,9 @@ enum ResolvedAgg {
 impl ResolvedAgg {
     const fn sql_type(&self) -> SqlType {
         match self {
-            Self::CountStar | Self::CountColumn(_) | Self::SumInt(_) => SqlType::Int,
+            Self::CountStar | Self::CountColumn(_) | Self::CountDistinct(_) | Self::SumInt(_) => {
+                SqlType::Int
+            }
             Self::SumNumeric(_) => SqlType::Numeric,
         }
     }
@@ -200,14 +203,14 @@ pub(crate) fn encode_aggregate(
 ) -> Result<SymTable> {
     let group_indices: Vec<usize> =
         group_by.iter().map(|col_ref| input.resolve(col_ref)).collect::<Result<_>>()?;
-    let resolved_aggs = resolve_aggregates(input, aggregates)?;
+    let resolved_aggs = resolve_aggregates(input, &group_indices, aggregates)?;
     let schema = aggregate_schema(input, &group_indices, aggregates, &resolved_aggs)?;
     let scopes = input.visible_scopes();
     let rows = &input.rows;
     if group_indices.is_empty() {
         // SQL ungrouped aggregation always emits one row even when the input relation is empty.
         let members: Vec<Bool> = rows.iter().map(|row| row.present.clone()).collect();
-        let vals = eval_aggregates(rows, &members, &resolved_aggs)?;
+        let vals = eval_aggregates(rows, &members, &resolved_aggs, 0)?;
         return Ok(SymTable {
             schema,
             scopes,
@@ -227,7 +230,7 @@ pub(crate) fn encode_aggregate(
             }
             let mut vals: Vec<SymVal> =
                 group_indices.iter().map(|&col| rep.val(col).cloned()).collect::<Result<_>>()?;
-            vals.extend(eval_aggregates(tail, &members, &resolved_aggs)?);
+            vals.extend(eval_aggregates(tail, &members, &resolved_aggs, idx)?);
             Ok(SymRow { present, vals })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -236,6 +239,7 @@ pub(crate) fn encode_aggregate(
 
 fn resolve_aggregates(
     input: &SymTable,
+    group_indices: &[usize],
     aggregates: &[AggregateExpression],
 ) -> Result<Vec<ResolvedAgg>> {
     aggregates
@@ -243,7 +247,25 @@ fn resolve_aggregates(
         .map(|agg| match &agg.op {
             AggOp::CountStar => Ok(ResolvedAgg::CountStar),
             AggOp::CountColumn(col_ref) => Ok(ResolvedAgg::CountColumn(input.resolve(col_ref)?)),
+            AggOp::CountDistinct(col_ref) => {
+                let col = input.resolve(col_ref)?;
+                distinct_values(&input.rows, group_indices, col).map(ResolvedAgg::CountDistinct)
+            }
             AggOp::Sum(col_ref) => resolve_sum(input, input.resolve(col_ref)?),
+        })
+        .collect()
+}
+
+fn distinct_values(rows: &[SymRow], group_indices: &[usize], col: usize) -> Result<Vec<Bool>> {
+    // Each non-NULL value contributes once per group, independently of other aggregates.
+    let mut keys = group_indices.to_vec();
+    keys.push(col);
+    rows.iter()
+        .enumerate()
+        .map(|(idx, row)| {
+            let prior = rows.get(..idx).unwrap_or_default();
+            let first = first_occurrence(prior, row, |a, b| group_keys_match(a, b, &keys))?;
+            Ok(Bool::and(&[&first, &row.val(col)?.is_null().not()]))
         })
         .collect()
 }
@@ -323,6 +345,7 @@ fn eval_aggregates(
     rows: &[SymRow],
     members: &[Bool],
     aggregates: &[ResolvedAgg],
+    start: usize,
 ) -> Result<Vec<SymVal>> {
     aggregates
         .iter()
@@ -333,6 +356,17 @@ fn eval_aggregates(
                     SymVal::Int(count_true(rows.iter().zip(members).map(|(row, member)| {
                         Ok(Bool::and(&[member, &row.val(col_idx)?.is_null().not()]))
                     }))?)
+                }
+                ResolvedAgg::CountDistinct(ref firsts) => {
+                    let group = firsts
+                        .get(start..)
+                        .ok_or_else(|| SolverError::invariant("invalid distinct count range"))?;
+                    SymVal::Int(count_true(
+                        group
+                            .iter()
+                            .zip(members)
+                            .map(|(first, member)| Ok(Bool::and(&[first, member]))),
+                    )?)
                 }
                 ResolvedAgg::SumInt(col_idx) => {
                     SymVal::Int(sum_int_column(rows.iter().zip(members), col_idx)?)

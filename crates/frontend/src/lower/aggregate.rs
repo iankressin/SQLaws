@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
 use sqlparser::ast::{
-    Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList, FunctionArguments, Spanned,
+    DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList,
+    FunctionArguments, Spanned,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
@@ -213,15 +214,23 @@ fn lower_aggregate_call(
             return Err(lowerer.unsupported(construct, func_span));
         }
     };
-    let (argument, argument_span) = single_argument(lowerer, args, func_span)?;
-    lower_argument(lowerer, argument, argument_span, func_span, from_scope)
+    let (argument, span, treatment) = single_argument(lowerer, args, func_span)?;
+    let op = lower_argument(lowerer, argument, span, func_span, from_scope)?;
+    let Some(treatment) = treatment else { return Ok(op) };
+    let AggOp::CountColumn(column) = op else {
+        return Err(lowerer.unsupported("aggregate DISTINCT/ALL modifier", func_span));
+    };
+    Ok(match treatment {
+        DuplicateTreatment::All => AggOp::CountColumn(column),
+        DuplicateTreatment::Distinct => AggOp::CountDistinct(column),
+    })
 }
 
 fn single_argument<'f>(
     lowerer: &Lowerer<'_>,
     args: &'f FunctionArguments,
     func_span: Span,
-) -> Result<(&'f FunctionArgExpr, Span)> {
+) -> Result<(&'f FunctionArgExpr, Span, Option<DuplicateTreatment>)> {
     let FunctionArgumentList { duplicate_treatment, args, clauses } = match args {
         FunctionArguments::List(list) => list,
         FunctionArguments::None => {
@@ -235,16 +244,14 @@ fn single_argument<'f>(
             ));
         }
     };
-    let clauses = [
-        (duplicate_treatment.is_some().then_some(func_span), "aggregate DISTINCT/ALL modifier"),
-        ((!clauses.is_empty()).then_some(func_span), "clause inside aggregate argument list"),
-    ];
-    lowerer.reject_clauses(func_span, clauses)?;
+    if !clauses.is_empty() {
+        return Err(lowerer.unsupported("clause inside aggregate argument list", func_span));
+    }
     let [argument] = args.as_slice() else {
         return Err(lowerer.unsupported("aggregate requires exactly one argument", func_span));
     };
     match argument {
-        FunctionArg::Unnamed(arg_expr) => Ok((arg_expr, argument.span())),
+        FunctionArg::Unnamed(arg_expr) => Ok((arg_expr, argument.span(), *duplicate_treatment)),
         FunctionArg::Named { .. } | FunctionArg::ExprNamed { .. } => {
             Err(lowerer.unsupported_or("named aggregate argument", argument.span(), func_span))
         }
@@ -312,9 +319,11 @@ fn argument_column(
 
 fn resolved_op(op: &AggOp, input: &OutputSchema) -> AggOp {
     let mut resolved = op.clone();
-    if let AggOp::CountColumn(column) | AggOp::Sum(column) = &mut resolved
-        && let Ok(source) = input.resolve(column)
-    {
+    let column = match &mut resolved {
+        AggOp::CountStar => return resolved,
+        AggOp::CountColumn(column) | AggOp::CountDistinct(column) | AggOp::Sum(column) => column,
+    };
+    if let Ok(source) = input.resolve(column) {
         column.table.clone_from(&source.qualifier);
     }
     resolved

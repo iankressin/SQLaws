@@ -790,12 +790,18 @@ fn rejects_unsupported_functions_uniformly_in_select_and_row_clauses() {
 }
 
 #[test]
-fn rejects_distinct_aggregates_and_filter_clause() {
+fn rejects_unsupported_aggregate_modifiers_and_filter_clause() {
     assert_unsupported_with_span("SELECT SUM(DISTINCT amount) AS total FROM orders");
     assert_unsupported_with_span("SELECT SUM(DISTINCT amount) FROM orders");
-    assert_unsupported_with_span("SELECT COUNT(DISTINCT customer_id) AS cnt FROM orders");
-    assert_unsupported_with_span("SELECT COUNT(DISTINCT customer_id) FROM orders");
-    assert_unsupported_with_span("SELECT COUNT(ALL customer_id) AS cnt FROM orders");
+    for arg in [
+        "DISTINCT *",
+        "ALL *",
+        "DISTINCT amount, order_id",
+        "DISTINCT amount + 1",
+        "DISTINCT amount ORDER BY amount",
+    ] {
+        assert_unsupported_with_span(&format!("SELECT COUNT({arg}) AS n FROM orders"));
+    }
     assert_unsupported_with_span(
         "SELECT COUNT(*) FILTER (WHERE amount > 0) AS positive_cnt FROM orders",
     );
@@ -1206,4 +1212,21 @@ fn ordered_limit_rejects_transitive_inlining_of_tied_choices() {
         assert_unsupported_with_span(&sql);
         lower_ok(&sql.replace("NOT MATERIALIZED", "MATERIALIZED"));
     }
+}
+
+#[test]
+fn count_distinct_resolves_qualified_sort_keys_without_conflating_plain_counts() {
+    let sql = "SELECT DISTINCT COUNT(DISTINCT customer_id) AS n FROM orders";
+    let lowered = lower_ok(sql);
+    assert_eq!(schema_summary(&lowered.output_schema.columns), [("n", SqlType::Int, false)]);
+    assert!(lowered.plan.to_string().contains("COUNT(DISTINCT customer_id)"));
+    assert_eq!(lowered, lower_ok(&format!("{sql} ORDER BY COUNT(DISTINCT orders.customer_id)")));
+    assert_unsupported_with_span(&format!("{sql} ORDER BY COUNT(customer_id)"));
+    assert_eq!(
+        lower_ok("SELECT COUNT(ALL amount) AS n FROM orders"),
+        lower_ok("SELECT COUNT(amount) AS n FROM orders")
+    );
+    assert_missing_alias_with_span("SELECT COUNT(DISTINCT customer_id) FROM orders");
+    let (err, _) = lower_ir_err("SELECT COUNT(DISTINCT missing) AS n FROM orders");
+    assert!(matches!(err, IrError::UnknownColumn(_)));
 }

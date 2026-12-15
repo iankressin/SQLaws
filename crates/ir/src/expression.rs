@@ -84,6 +84,7 @@ pub enum ScalarExpression {
 pub enum AggOp {
     CountStar,
     CountColumn(ColumnRef),
+    CountDistinct(ColumnRef),
     Sum(ColumnRef),
 }
 
