@@ -58,7 +58,7 @@ pub fn validate_plan(
             }
             for key in &limit.keys {
                 let ty = typecheck_expression(&schema, &key.expr)?.ty.unwrap_or(SqlType::Text);
-                if !ty.is_orderable() && ty != SqlType::Bool {
+                if !ty.is_orderable() && !matches!(ty, SqlType::Bool | SqlType::Text) {
                     return Err(IrError::UnorderedLimitKey(ty));
                 }
             }
@@ -283,11 +283,14 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
             | BinaryOp::Gt
             | BinaryOp::Gte => return Ok(Typed::known(SqlType::Bool, nullable)),
             BinaryOp::Add | BinaryOp::Sub => return Ok(Typed::known(SqlType::Numeric, nullable)),
-            BinaryOp::And | BinaryOp::Or => {}
+            BinaryOp::And | BinaryOp::Or | BinaryOp::TextBefore => {}
         }
     }
     let (operand_ty, result_ty, context) = match op {
         BinaryOp::Eq | BinaryOp::Neq => (left.ty, SqlType::Bool, TypeContext::EqualityComparison),
+        BinaryOp::TextBefore => {
+            (Some(SqlType::Text), SqlType::Bool, TypeContext::OrderingComparison)
+        }
         BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => (
             Some(ordering_operand_type(left, right)),
             SqlType::Bool,

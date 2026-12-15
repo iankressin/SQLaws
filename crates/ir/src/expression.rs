@@ -66,6 +66,7 @@ pub enum BinaryOp {
     Lte,
     Gt,
     Gte,
+    TextBefore,
     And,
     Or,
     Add,

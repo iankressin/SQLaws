@@ -1387,3 +1387,27 @@ fn not_in_list_with_null_never_returns_true() {
     let example = &law_results(&report)[1]["outcome"]["Violated"]["counterexample"];
     assert_eq!(example["output"]["rows"], serde_json::json!([]));
 }
+
+#[test]
+fn text_order_decodes_real_duplicates_between_literals_and_replays_filtered_counts() {
+    let (status, report) =
+        run_check_json("tests/fixtures/schema_text_order.toml", "tests/fixtures/text_order.sql");
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["Violated", "Proven", "Violated"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    let rows = example["output"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], rows[1]);
+    let name = rows[0]["cells"][0]["Text"].as_str().unwrap();
+    assert!("a" < name && name < "b", "{name:?}");
+    let lost = &law_results(&report)[2]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(lost["inputs"]["public.letters"]["rows"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn text_order_desc_nulls_last_never_selects_a_smaller_or_missing_value() {
+    let (status, report) =
+        run_check_json("tests/fixtures/schema_text_order.toml", "tests/fixtures/text_limit.sql");
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["Proven", "Violated"]);
+}

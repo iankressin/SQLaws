@@ -28,4 +28,6 @@ pub use numeric::{IntegerTarget, NumericError};
 pub use prepare::{PreparedQuery, prepare_query};
 pub use schema::{SchemaSpec, parse_schema_toml};
 pub use span::{TextSpan, diagnostic_span};
-pub use temporal::{DateOrder, SessionSettings, SessionTimeZone, TemporalError, UtcOffset};
+pub use temporal::{
+    DateOrder, SessionSettings, SessionTimeZone, TemporalError, TextCollation, UtcOffset,
+};

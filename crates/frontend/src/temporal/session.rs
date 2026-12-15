@@ -6,12 +6,22 @@ use super::numbers::integral_f64_to_i64;
 use super::rules::ZoneRules;
 use super::zones;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize)]
+pub enum TextCollation {
+    #[default]
+    #[serde(skip)]
+    Unspecified,
+    #[serde(rename = "builtin_c_utf8")]
+    BuiltinCUtf8,
+}
+
 /// `PostgreSQL` session settings that affect literal parsing and unqualified table resolution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSettings {
     pub time_zone: SessionTimeZone,
     pub date_order: DateOrder,
     pub search_path: Vec<SchemaName>,
+    pub text_collation: TextCollation,
 }
 
 impl Default for SessionSettings {
@@ -20,6 +30,7 @@ impl Default for SessionSettings {
             time_zone: SessionTimeZone::default(),
             date_order: DateOrder::default(),
             search_path: vec![SchemaName::public()],
+            text_collation: TextCollation::default(),
         }
     }
 }

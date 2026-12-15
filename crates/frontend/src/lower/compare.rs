@@ -63,7 +63,9 @@ impl ComparisonOp {
             BinaryOp::Lte => Some(Self::Lte),
             BinaryOp::Gt => Some(Self::Gt),
             BinaryOp::Gte => Some(Self::Gte),
-            BinaryOp::And | BinaryOp::Or | BinaryOp::Add | BinaryOp::Sub => None,
+            BinaryOp::TextBefore | BinaryOp::And | BinaryOp::Or | BinaryOp::Add | BinaryOp::Sub => {
+                None
+            }
         }
     }
 
@@ -94,6 +96,26 @@ impl ComparisonOp {
             op: self.binary_op(),
             left: Box::new(left),
             right: Box::new(right),
+        }
+    }
+
+    fn text_comparison(self, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+        let (a, b, negate) = match self {
+            Self::Lt => (left, right, false),
+            Self::Gt => (right, left, false),
+            Self::Gte => (left, right, true),
+            Self::Lte => (right, left, true),
+            Self::Eq | Self::Neq => return self.apply(left, right),
+        };
+        let before = ScalarExpression::Binary {
+            op: BinaryOp::TextBefore,
+            left: Box::new(a),
+            right: Box::new(b),
+        };
+        if negate {
+            ScalarExpression::Unary { op: UnaryOp::Not, expr: Box::new(before) }
+        } else {
+            before
         }
     }
 
@@ -146,8 +168,24 @@ impl Lowerer<'_> {
         let right_type = right.static_type(scope);
         let left = self.resolve_operand(left, right_type)?;
         let right = self.resolve_operand(right, left_type)?;
+        let types = [static_type(scope, &left), static_type(scope, &right)];
+        if !matches!(op, ComparisonOp::Eq | ComparisonOp::Neq)
+            && types.contains(&Some(SqlType::Text))
+            && types.into_iter().flatten().all(|ty| ty == SqlType::Text)
+        {
+            self.require_text_order(span)?;
+            return Ok(op.text_comparison(left, right));
+        }
         self.align_temporal_types(op, left, right, scope)
             .map_err(|source| self.temporal_error(source, span))
+    }
+
+    pub(super) fn require_text_order(&self, span: Span) -> Result<()> {
+        if self.session.text_collation != crate::TextCollation::BuiltinCUtf8 {
+            return Err(self
+                .unsupported("text ordering without a confirmed [session].text_collation", span));
+        }
+        Ok(())
     }
 
     pub(super) fn parse_temporal(
@@ -317,6 +355,7 @@ pub(super) fn static_type(scope: &OutputSchema, expr: &ScalarExpression) -> Opti
             | BinaryOp::Lte
             | BinaryOp::Gt
             | BinaryOp::Gte
+            | BinaryOp::TextBefore
             | BinaryOp::And
             | BinaryOp::Or => SqlType::Bool,
             BinaryOp::Add | BinaryOp::Sub => {

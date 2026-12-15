@@ -19,7 +19,7 @@ use calendar::{JULIAN_DAY_OF_2000_01_01, YearMonthDay};
 use decode::{CivilInput, DecodeError, Decoded, InputZone, SpecialValue};
 use fields::FieldBuffer;
 pub(crate) use rules::{TZDB_RELEASE, ZoneRules};
-pub use session::{DateOrder, SessionSettings, SessionTimeZone, UtcOffset};
+pub use session::{DateOrder, SessionSettings, SessionTimeZone, TextCollation, UtcOffset};
 
 const UNIX_EPOCH: YearMonthDay = YearMonthDay { year: 1970, month: 1, day: 1 };
 const UNIX_EPOCH_MICROS: i64 = -946_684_800_000_000;

@@ -9,6 +9,7 @@ use sqlws_ir::{
 };
 
 use super::aggregate::SelectAggregates;
+use super::compare::static_type;
 use super::expr::unwrap_nested;
 use super::scope::FromScope;
 use super::{Lowerer, Result, normalize_ident};
@@ -160,8 +161,16 @@ impl Lowerer<'_> {
             .ok_or_else(|| self.unsupported("ORDER BY key missing from SELECT DISTINCT", span))
     }
 
-    pub(super) fn validate_sort_keys(&self, keys: &[SortKey], scope: &OutputSchema) -> Result<()> {
+    pub(super) fn validate_sort_keys(
+        &self,
+        keys: &[SortKey],
+        scope: &OutputSchema,
+        limit: Option<LimitCount>,
+    ) -> Result<()> {
         for key in keys {
+            if limit.is_some() && static_type(scope, &key.key.expr) == Some(SqlType::Text) {
+                self.require_text_order(key.span)?;
+            }
             let ScalarExpression::Column(column) = &key.key.expr else { continue };
             let resolved = scope.resolve(column).map_err(|err| self.ir_error(err, key.span))?;
             if resolved.ty == SqlType::Opaque {

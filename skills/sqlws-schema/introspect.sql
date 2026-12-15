@@ -416,13 +416,28 @@ session_search_path AS (
     ''
   ) AS items
 ),
+text_collation AS (
+  SELECT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_database db
+    WHERE db.datname = current_database()
+      AND pg_encoding_to_char(db.encoding) = 'UTF8'
+      AND to_jsonb(db)->>'datlocprovider' = 'b'
+      AND to_jsonb(db)->>'datlocale' = 'C.UTF-8'
+      AND NOT EXISTS (
+        SELECT 1 FROM typed t
+        WHERE t.ty = 'text' AND t.attcollation <> 'pg_catalog."default"'::regcollation
+      )
+  ) AS builtin_c_utf8
+),
 session_block AS (
   SELECT format(E'[session]\ntime_zone = %s\ndate_order = %s\nsearch_path = [%s]',
-    tz.quoted, d.quoted, sp.items) AS block
+    tz.quoted, d.quoted, sp.items)
+    || CASE WHEN tc.builtin_c_utf8 THEN E'\ntext_collation = "builtin_c_utf8"' ELSE '' END AS block
   FROM session_value s
   JOIN toml_string tz ON tz.raw = s.time_zone
   JOIN toml_string d ON d.raw = s.date_order
   CROSS JOIN session_search_path sp
+  CROSS JOIN text_collation tc
 ),
 table_block AS (
   SELECT
@@ -480,6 +495,13 @@ note AS (
   FROM pg_constraint con JOIN sel s ON s.oid = con.conrelid
   WHERE con.contype = 'c'
   GROUP BY s.nsp, s.rel
+  UNION ALL
+  SELECT t.nsp, t.rel, 7,
+    format('sqlws models %s as unrestricted text. Counterexamples can exceed the column length.',
+      string_agg(format('%I %s', t.name, format_type(t.base, t.base_typmod)), ', ' ORDER BY t.attnum))
+  FROM typed t
+  WHERE t.ty = 'text' AND t.base = 'varchar'::regtype AND t.base_typmod >= 0
+  GROUP BY t.nsp, t.rel
 ),
 session_note AS (
   SELECT 1 AS ord, 'TimeZone, DateStyle and search_path as this connection started (or from -v schemas): the server, database or role defaults, or PGTZ, PGDATESTYLE or PGOPTIONS where psql ran. A client may set others. Change [session] to the settings the queries run under.' AS text

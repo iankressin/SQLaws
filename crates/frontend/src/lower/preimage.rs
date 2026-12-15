@@ -492,6 +492,7 @@ mod tests {
             | BinaryOp::Lte
             | BinaryOp::Gt
             | BinaryOp::Gte
+            | BinaryOp::TextBefore
             | BinaryOp::Add
             | BinaryOp::Sub => {
                 let ScalarExpression::Literal(literal) = right.as_ref() else {

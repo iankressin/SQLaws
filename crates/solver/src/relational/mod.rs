@@ -110,7 +110,7 @@ fn encode_project(
             let vals = items
                 .iter()
                 .map(|item| {
-                    project_item(item, &table.schema, &table.scopes, &row.vals, text_domain)
+                    project_item(&item.expr, &table.schema, &table.scopes, &row.vals, text_domain)
                 })
                 .collect::<Result<Vec<_>>>()?;
             Ok(SymRow { present: row.present, vals })
@@ -128,14 +128,14 @@ fn requalify(mut table: SymTable, qualifier: &TableQualifier) -> SymTable {
 }
 
 fn project_item(
-    item: &ProjectionItem,
+    expr: &ScalarExpression,
     schema: &[SymColMeta],
     scopes: &BTreeSet<TableQualifier>,
     vals: &[SymVal],
     text_domain: &TextDomain,
 ) -> Result<SymVal> {
     // Bare untyped NULL in a projection defaults to nullable TEXT, matching IR validation.
-    Ok(eval_scalar(&item.expr, schema, scopes, vals, text_domain)?
+    Ok(eval_scalar(expr, schema, scopes, vals, text_domain)?
         .unwrap_or_else(|| SymVal::null_of_type(SqlType::Text)))
 }
 

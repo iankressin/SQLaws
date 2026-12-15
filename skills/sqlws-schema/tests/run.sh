@@ -161,6 +161,18 @@ for image in "${images[@]}"; do
 
   schema="$work/schema.toml"
   psql "$url" -X -f "$script" -o "$schema"
+  expect_absent "libc locale leaves text ordering unspecified" '^text_collation =' "$schema"
+  if [[ $major -ge 17 ]]; then
+    psql "$url" -X -q -v ON_ERROR_STOP=1 -c "CREATE DATABASE text_order TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8'"
+    builtin_url="${url%/*}/text_order"
+    psql "$builtin_url" -X -q -v ON_ERROR_STOP=1 -c 'CREATE TABLE words (word text, abbr varchar)'
+    psql "$builtin_url" -X -f "$script" -o "$work/words.toml"
+    expect_text "builtin C.UTF-8 orders text" 'text_collation = "builtin_c_utf8"' "$work/words.toml"
+    expect_absent "unbounded varchar needs no length warning" 'exceed the column length' "$work/words.toml"
+    psql "$builtin_url" -X -q -v ON_ERROR_STOP=1 -c 'CREATE TABLE mixed (other text COLLATE "C")'
+    psql "$builtin_url" -X -f "$script" -o "$work/mixed.toml"
+    expect_absent "mixed collations leave ordering unspecified" '^text_collation =' "$work/mixed.toml"
+  fi
 
   sound=("$here"/cases/sound-*.sql "$here"/cases/temporal-sound-*.sql)
   precise=("$here"/cases/precise-*.sql "$here"/cases/temporal-precise-*.sql)
@@ -202,6 +214,7 @@ for image in "${images[@]}"; do
   expect_note "domain over uuid is written as opaque" 'name = "referrer", type = "opaque", nullable = true }, # customer_ref$' "$schema"
   expect_note "text stays text" 'name = "email", type = "text", nullable = false },$' "$schema"
   expect_note "varchar is written as text" 'name = "referral_code", type = "text", nullable = true },$' "$schema"
+  expect_text "varchar length warning names the column" 'referral_code character varying(12) as unrestricted text. Counterexamples can exceed the column length.' "$schema"
   expect_note "nondeterministic-collation text is written as opaque" 'name = "handle", type = "opaque", nullable = false }, # text \(nondeterministic collation\)$' "$schema"
   expect_note "opaque columns are explained" '^#   They are written as type = "opaque": =, <>, IS NULL, GROUP BY, DISTINCT and COUNT between' "$schema"
   expect_note "foreign key between uuid columns is written" '^child_column = "customer_id"$' "$schema"

@@ -153,6 +153,13 @@ impl SymVal {
         }
     }
 
+    pub(crate) fn as_text(&self) -> Result<&SymInt> {
+        let Self::Text(sym) = self else {
+            return Err(self.unexpected_type("TEXT"));
+        };
+        Ok(sym)
+    }
+
     pub(crate) fn as_int_orderable(&self) -> Result<&SymInt> {
         match self {
             Self::Int(sym) | Self::Date(sym) | Self::Timestamp(sym) | Self::TimestampTz(sym) => {
