@@ -620,7 +620,7 @@ fn rejects_out_of_scope_and_duplicate_cte_names() {
 #[test]
 fn rejects_unsupported_clause_inside_cte_body_with_span() {
     let cases = [
-        "WITH r AS (SELECT order_id FROM orders ORDER BY order_id) SELECT order_id FROM r",
+        "WITH r AS (SELECT order_id FROM orders ORDER BY random()) SELECT order_id FROM r",
         "WITH r AS (SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id \
          HAVING COUNT(*) > 1) SELECT customer_id FROM r",
         "WITH r AS (SELECT order_id FROM orders UNION SELECT order_id FROM payments) \
@@ -646,8 +646,62 @@ fn rejects_having_clause() {
 }
 
 #[test]
-fn rejects_order_by_clause() {
-    assert_unsupported_with_span("SELECT order_id FROM orders ORDER BY order_id");
+fn order_by_resolves_output_names_and_positions_without_changing_the_bag() {
+    for (sql, keys) in [
+        ("SELECT * FROM orders", "2 DESC NULLS LAST, 4 ASC NULLS FIRST"),
+        ("SELECT order_id FROM orders", "orders.note, amount"),
+        ("SELECT DISTINCT amount AS note FROM orders", "note, orders.amount"),
+        ("SELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id", "n, COUNT(*)"),
+        ("SELECT customer_id AS amount FROM orders GROUP BY customer_id", "amount"),
+    ] {
+        assert_eq!(lower_ok(&format!("{sql} ORDER BY {keys}")), lower_ok(sql));
+    }
+    let ordered =
+        "WITH r AS (SELECT order_id FROM orders ORDER BY order_id) SELECT order_id FROM r";
+    assert_eq!(lower_ok(ordered), lower_ok(&ordered.replace(" ORDER BY order_id", "")));
+}
+
+#[test]
+fn order_by_binds_hidden_aggregates_and_checks_grouping() {
+    let lowered =
+        lower_ok("SELECT customer_id FROM orders GROUP BY customer_id ORDER BY SUM(amount)");
+    assert_eq!(lowered.output_schema.columns.len(), 1);
+    let RelationalExpression::Project { input, .. } = lowered.plan else { panic!() };
+    assert!(
+        matches!(*input, RelationalExpression::Aggregate { aggregates, .. } if aggregates.len() == 1)
+    );
+    for sql in [
+        "SELECT order_id FROM orders ORDER BY COUNT(*)",
+        "SELECT COUNT(*) AS n FROM orders ORDER BY amount",
+        "SELECT customer_id FROM orders GROUP BY customer_id ORDER BY orders.amount",
+        "SELECT order_id FROM orders ORDER BY amount, COUNT(*)",
+    ] {
+        assert_unsupported_with_span(sql);
+    }
+}
+
+#[test]
+fn rejects_invalid_or_unsupported_sort_keys() {
+    for key in [
+        "0",
+        "2",
+        "1.0",
+        "-1",
+        "random()",
+        "generate_series(1,3)",
+        "note LIMIT 1",
+        "order_id OFFSET 1",
+        "order_id FETCH FIRST 1 ROW ONLY",
+    ] {
+        assert_unsupported_with_span(&format!("SELECT order_id FROM orders ORDER BY {key}"));
+    }
+    assert_unsupported_with_span("SELECT DISTINCT order_id FROM orders ORDER BY amount");
+    let (err, _) = lower_ir_err("SELECT order_id FROM orders ORDER BY absent");
+    assert!(matches!(err, IrError::UnknownColumn(_)));
+    let (err, _) = lower_ir_err(
+        "SELECT o.order_id FROM orders o JOIN payments p ON o.order_id=p.order_id ORDER BY amount",
+    );
+    assert!(matches!(err, IrError::AmbiguousColumn(_)));
 }
 
 #[test]
@@ -1050,4 +1104,43 @@ fn lowers_group_by_qualified_columns_sharing_bare_name_with_distinct_aliases() {
             ("total_amount", SqlType::Int, true),
         ]
     );
+}
+
+#[test]
+fn order_by_distinct_matches_expressions_before_removing_casts() {
+    let schema = parse_schema_toml(
+        r#"
+        [[tables]]
+        name = "t"
+        columns = [
+          { name = "n", type = "numeric(10,2)" },
+          { name = "ts", type = "timestamp" },
+        ]
+    "#,
+    )
+    .unwrap();
+    for (expr, source) in [("n::numeric", "t.n"), ("ts::timestamp", "ts")] {
+        let sql = format!("SELECT DISTINCT {expr} AS m FROM t ORDER BY ");
+        let lower = |key: &str| {
+            parse_and_lower_sql(&format!("{sql}{key}"), schema.catalog(), schema.session())
+        };
+        assert!(lower(source).is_err());
+        assert!(lower("m").is_ok());
+        assert!(lower("1").is_ok());
+    }
+}
+
+#[test]
+fn order_by_requires_quotes_around_reserved_output_names() {
+    for name in ["all", "from", "join", "user", "limit"] {
+        let sql = format!(r#"SELECT order_id AS "{name}" FROM orders ORDER BY "#);
+        lower_err(&format!("{sql}{name}"));
+        lower_ok(&format!(r#"{sql}"{name}""#));
+    }
+}
+
+#[test]
+fn order_by_distinct_matches_resolved_aggregate_arguments() {
+    let sql = "SELECT DISTINCT customer_id, COUNT(amount) AS n FROM orders GROUP BY customer_id";
+    assert_eq!(lower_ok(&format!("{sql} ORDER BY COUNT(orders.amount)")), lower_ok(sql));
 }
