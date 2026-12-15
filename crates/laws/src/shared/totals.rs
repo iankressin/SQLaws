@@ -618,6 +618,7 @@ mod tests {
             RelationalExpression::Filter { input, .. }
             | RelationalExpression::Project { input, .. }
             | RelationalExpression::Aggregate { input, .. }
+            | RelationalExpression::Limit { input, .. }
             | RelationalExpression::Distinct { input }
             | RelationalExpression::Rename { input, .. } => count_subplans(input, wanted),
             RelationalExpression::Join { left, right, .. } => {

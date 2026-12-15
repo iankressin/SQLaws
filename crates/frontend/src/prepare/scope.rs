@@ -91,6 +91,7 @@ fn required_row_source(plan: &RelationalExpression) -> Option<&TableName> {
         RelationalExpression::Aggregate { input, .. }
         | RelationalExpression::Filter { input, .. }
         | RelationalExpression::Project { input, .. }
+        | RelationalExpression::Limit { input, .. }
         | RelationalExpression::Distinct { input }
         | RelationalExpression::Rename { input, .. }
         | RelationalExpression::Join {
@@ -113,6 +114,7 @@ fn collect_tables<'a>(plan: &'a RelationalExpression, tables: &mut BTreeSet<&'a 
         RelationalExpression::Filter { input, .. }
         | RelationalExpression::Project { input, .. }
         | RelationalExpression::Aggregate { input, .. }
+        | RelationalExpression::Limit { input, .. }
         | RelationalExpression::Distinct { input }
         | RelationalExpression::Rename { input, .. } => collect_tables(input, tables),
         RelationalExpression::Join { left, right, .. } => {

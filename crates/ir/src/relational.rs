@@ -15,6 +15,36 @@ pub struct ProjectionItem {
     pub alias: ColumnName,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum NullPlacement {
+    First,
+    Last,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct OrderKey {
+    pub expr: ScalarExpression,
+    pub direction: SortDirection,
+    pub nulls: NullPlacement,
+}
+
+// References to one materialized result must agree on which tied rows survive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct LimitId(pub usize);
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct OrderedLimit {
+    pub id: LimitId,
+    pub count: u64,
+    pub keys: Vec<OrderKey>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum RelationalExpression {
     Scan {
@@ -42,6 +72,10 @@ pub enum RelationalExpression {
     },
     Distinct {
         input: Box<RelationalExpression>,
+    },
+    Limit {
+        input: Box<RelationalExpression>,
+        limit: OrderedLimit,
     },
     Rename {
         input: Box<RelationalExpression>,

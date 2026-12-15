@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use sqlparser::ast::{
-    Cte, Expr, Ident, Join, JoinConstraint, JoinOperator, ObjectName, Spanned, TableAlias,
-    TableFactor, TableWithJoins, With,
+    Cte, CteAsMaterialized, Expr, Ident, Join, JoinConstraint, JoinOperator, ObjectName, Spanned,
+    TableAlias, TableFactor, TableWithJoins, With,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
@@ -36,8 +36,7 @@ impl Lowerer<'_> {
         let mut scope = self.clone();
         let mut declared = BTreeSet::new();
         for cte in cte_tables {
-            // [NOT] MATERIALIZED is a planner hint and never changes the rows a query returns.
-            let Cte { alias, query, from, materialized: _, closing_paren_token: _ } = cte;
+            let Cte { alias, query, from, materialized, closing_paren_token: _ } = cte;
             let (name, name_span) = self.lower_table_alias(alias)?;
             // PostgreSQL rejects a WITH clause that declares the same query name twice.
             if !declared.insert(name.clone()) {
@@ -48,7 +47,16 @@ impl Lowerer<'_> {
                 return Err(self.unsupported("CTE FROM clause", from.span));
             }
             // A non-recursive CTE sees outer CTEs and earlier siblings, never itself or later ones.
-            scope.ctes.insert(name, scope.lower_query(query)?);
+            let definition = scope.lower_query(query)?;
+            // Inlining a CTE can duplicate even an earlier CTE's choice of tied rows.
+            if matches!(materialized, Some(CteAsMaterialized::NotMaterialized))
+                && contains_limit(&definition.plan)
+            {
+                return Err(
+                    self.unsupported("NOT MATERIALIZED CTE depending on LIMIT", query.span())
+                );
+            }
+            scope.ctes.insert(name, definition);
         }
         Ok(scope)
     }
@@ -328,5 +336,20 @@ impl Lowerer<'_> {
         ];
         self.reject_clauses(alias_span, clauses)?;
         Ok((RelationName::new(normalize_ident(name)), name.span))
+    }
+}
+
+fn contains_limit(plan: &RelationalExpression) -> bool {
+    match plan {
+        RelationalExpression::Limit { .. } => true,
+        RelationalExpression::Scan { .. } => false,
+        RelationalExpression::Rename { input, .. }
+        | RelationalExpression::Distinct { input }
+        | RelationalExpression::Filter { input, .. }
+        | RelationalExpression::Project { input, .. }
+        | RelationalExpression::Aggregate { input, .. } => contains_limit(input),
+        RelationalExpression::Join { left, right, .. } => {
+            contains_limit(left) || contains_limit(right)
+        }
     }
 }

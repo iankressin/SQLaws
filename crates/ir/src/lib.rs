@@ -26,7 +26,10 @@ pub use names::{
 pub use numeric::{
     Decimal, Numeric, NumericFieldOverflow, NumericParseError, NumericTypmod, NumericTypmodError,
 };
-pub use relational::{JoinKind, ProjectionItem, RelationalExpression};
+pub use relational::{
+    JoinKind, LimitId, NullPlacement, OrderKey, OrderedLimit, ProjectionItem, RelationalExpression,
+    SortDirection,
+};
 pub use result::{CellValue, ClaimResult, Counterexample, Outcome, Row, TableInstance, Witness};
 pub use schema::{Catalog, ColumnDef, OutputColumn, OutputSchema, SqlType, TableSchema};
 pub use temporal::{CivilDate, CivilTime, Date, Timestamp, TimestampTzDisplay};

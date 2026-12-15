@@ -51,6 +51,19 @@ pub fn validate_plan(
             validate_aggregate(&validate_plan(catalog, input)?, group_by, aggregates)
         }
         RelationalExpression::Distinct { input } => validate_plan(catalog, input),
+        RelationalExpression::Limit { input, limit } => {
+            let schema = validate_plan(catalog, input)?;
+            if limit.keys.is_empty() {
+                return Err(IrError::EmptyOrder);
+            }
+            for key in &limit.keys {
+                let ty = typecheck_expression(&schema, &key.expr)?.ty.unwrap_or(SqlType::Text);
+                if !ty.is_orderable() && ty != SqlType::Bool {
+                    return Err(IrError::UnorderedLimitKey(ty));
+                }
+            }
+            Ok(schema)
+        }
         RelationalExpression::Rename { input, alias } => {
             validate_rename(validate_plan(catalog, input)?, alias)
         }

@@ -1335,3 +1335,22 @@ fn order_by_aggregate_creates_one_row_on_empty_input() {
     assert_eq!(counterexample["inputs"]["public.orders"]["rows"], serde_json::json!([]));
     assert_eq!(counterexample["output"]["rows"], serde_json::json!([{"cells": ["Null"]}]));
 }
+
+#[test]
+fn ordered_limit_allows_different_choices_in_separate_tied_subqueries() {
+    let (status, report) = run_check_json(SCHEMA_PATH, "tests/fixtures/limited_ties.sql");
+    assert_eq!(status, ExitStatus::Violated);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    let rows = example["inputs"]["public.orders"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["cells"][1], rows[1]["cells"][1]);
+    assert_ne!(rows[0]["cells"][0], rows[1]["cells"][0]);
+    assert_eq!(example["output"]["rows"], serde_json::json!([{"cells": ["Null"]}]));
+}
+
+#[test]
+fn ordered_limit_checks_filtered_totals_against_the_original_where() {
+    let (status, report) = run_check_json(SCHEMA_PATH, "tests/fixtures/limited_count.sql");
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["Violated", "Violated", "Proven"]);
+}

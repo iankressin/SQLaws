@@ -61,6 +61,12 @@ pub enum IrError {
     #[error("aggregate must specify at least one group-by column or aggregate expression")]
     EmptyAggregate,
 
+    #[error("ordered limit requires at least one sort key")]
+    EmptyOrder,
+
+    #[error("cannot compare {0} keys for an ordered limit")]
+    UnorderedLimitKey(SqlType),
+
     #[error("type mismatch in {context}: expected {expected}, found {actual}")]
     TypeMismatch { expected: SqlType, actual: SqlType, context: TypeContext },
 

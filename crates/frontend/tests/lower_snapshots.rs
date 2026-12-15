@@ -1144,3 +1144,66 @@ fn order_by_distinct_matches_resolved_aggregate_arguments() {
     let sql = "SELECT DISTINCT customer_id, COUNT(amount) AS n FROM orders GROUP BY customer_id";
     assert_eq!(lower_ok(&format!("{sql} ORDER BY COUNT(orders.amount)")), lower_ok(sql));
 }
+
+#[test]
+fn ordered_limit_places_hidden_keys_before_projection_and_distinct_keys_after() {
+    let hidden = lower_ok("SELECT amount FROM orders ORDER BY order_id DESC LIMIT 1");
+    let distinct =
+        lower_ok("SELECT DISTINCT amount AS a FROM orders ORDER BY orders.amount LIMIT 2");
+    assert_eq!(hidden.output_schema.columns.len(), 1);
+    assert_eq!(distinct.output_schema.columns.len(), 1);
+    assert!(hidden.plan.to_string().contains("\n  Limit 1 [order_id DESC NULLS FIRST]"));
+    assert!(distinct.plan.to_string().starts_with("Limit 2 [a ASC NULLS LAST]\n  Distinct"));
+}
+
+#[test]
+fn ordered_limit_binds_positions_aggregates_aliased_expressions_and_null_ordering() {
+    for (sql, expected) in [
+        (
+            "SELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id ORDER BY 2 DESC, customer_id NULLS FIRST LIMIT 0",
+            "Limit 0 [n DESC NULLS FIRST, customer_id ASC NULLS FIRST]",
+        ),
+        (
+            "SELECT customer_id FROM orders GROUP BY customer_id ORDER BY SUM(amount) DESC NULLS LAST LIMIT 99",
+            "Limit 99 [__agg_0 DESC NULLS LAST]",
+        ),
+        (
+            "SELECT order_id AS amount FROM orders ORDER BY amount LIMIT 1",
+            "Limit 1 [order_id ASC NULLS LAST]",
+        ),
+        ("SELECT active FROM customers ORDER BY 1 LIMIT 1", "Limit 1 [active ASC NULLS LAST]"),
+    ] {
+        let plan = lower_ok(sql).plan.to_string();
+        assert!(plan.contains(expected), "{plan}");
+    }
+}
+
+#[test]
+fn ordered_limit_rejects_unsupported_counts_collations_and_inlined_choices() {
+    for sql in [
+        "SELECT order_id FROM orders ORDER BY order_id LIMIT -1",
+        "SELECT order_id FROM orders ORDER BY order_id LIMIT 1.1",
+        "SELECT order_id FROM orders ORDER BY order_id LIMIT 9223372036854775808",
+        "SELECT order_id FROM orders ORDER BY order_id LIMIT 1 OFFSET 1",
+        "SELECT order_id FROM orders ORDER BY note LIMIT 1",
+        "WITH r AS NOT MATERIALIZED (SELECT order_id FROM orders ORDER BY order_id LIMIT 1) SELECT order_id FROM r",
+    ] {
+        assert_unsupported_with_span(sql);
+    }
+}
+
+#[test]
+fn ordered_limit_rejects_transitive_inlining_of_tied_choices() {
+    let a = "a AS (SELECT order_id FROM orders ORDER BY amount LIMIT 1)";
+    for definition in [
+        "b AS NOT MATERIALIZED (SELECT order_id FROM a)",
+        "b AS NOT MATERIALIZED (WITH m AS (SELECT order_id FROM a) SELECT order_id FROM m)",
+        "m AS (SELECT order_id FROM a), b AS NOT MATERIALIZED (SELECT order_id FROM m)",
+    ] {
+        let sql = format!(
+            "WITH {a}, {definition} SELECT NULL AS marker FROM b x JOIN b y ON x.order_id <> y.order_id"
+        );
+        assert_unsupported_with_span(&sql);
+        lower_ok(&sql.replace("NOT MATERIALIZED", "MATERIALIZED"));
+    }
+}

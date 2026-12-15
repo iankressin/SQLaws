@@ -78,6 +78,12 @@ fn collect_plan_literals(plan: &RelationalExpression, out: &mut BTreeSet<String>
                 collect_expr_literals(&item.expr, out);
             }
         }
+        RelationalExpression::Limit { input, limit } => {
+            collect_plan_literals(input, out);
+            for key in &limit.keys {
+                collect_expr_literals(&key.expr, out);
+            }
+        }
         RelationalExpression::Join { left, right, on, .. } => {
             collect_plan_literals(left, out);
             collect_plan_literals(right, out);

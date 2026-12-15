@@ -1,3 +1,5 @@
+mod limit;
+
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
@@ -59,6 +61,9 @@ pub(crate) fn encode_rel(
             encode_aggregate(&encode_input(input)?, group_by, aggregates)
         }
         RelationalExpression::Distinct { input } => encode_distinct(&encode_input(input)?),
+        RelationalExpression::Limit { input, limit } => {
+            limit::encode_limit(encode_input(input)?, limit, text_domain)
+        }
         RelationalExpression::Rename { input, alias } => {
             Ok(requalify(encode_input(input)?, &TableQualifier::unqualified(alias.clone())))
         }

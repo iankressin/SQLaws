@@ -1061,3 +1061,40 @@ fn duckdb_sums_rendered_numeric_columns_exactly_and_null_over_no_values() {
     );
     assert_rendered_sql_matches_bag(&cat, &plan, &empty, &all_null);
 }
+
+#[test]
+fn renders_ordered_limit_with_hidden_qualified_key_and_explicit_nulls() {
+    use sqlws_ir::{LimitId, NullPlacement, OrderKey, OrderedLimit, SortDirection};
+
+    let cat = catalog(vec![table_schema(
+        "t",
+        vec![not_null_col("x", SqlType::Int), null_col("k", SqlType::Int)],
+    )]);
+    let plan = RelationalExpression::Project {
+        input: Box::new(RelationalExpression::Limit {
+            input: Box::new(scan("t", Some("a"))),
+            limit: OrderedLimit {
+                id: LimitId(1),
+                count: 1,
+                keys: vec![OrderKey {
+                    expr: qcol("a", "k"),
+                    direction: SortDirection::Desc,
+                    nulls: NullPlacement::First,
+                }],
+            },
+        }),
+        items: vec![proj_item(qcol("a", "x"), "x")],
+    };
+    let data = inputs([(
+        "t",
+        table_rows(
+            &["x", "k"],
+            vec![
+                row([CellValue::Int(1), CellValue::Int(9)]),
+                row([CellValue::Int(2), CellValue::Null]),
+            ],
+        ),
+    )]);
+    let expected = table_rows(&["x"], vec![row([CellValue::Int(2)])]);
+    assert_rendered_sql_matches_bag(&cat, &plan, &data, &expected);
+}

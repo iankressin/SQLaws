@@ -258,6 +258,13 @@ impl NumericOperands {
     }
 }
 
+pub(crate) fn sort_less(left: &SymVal, right: &SymVal) -> Result<Bool> {
+    if let (SymVal::Bool(l), SymVal::Bool(r)) = (left, right) {
+        return Ok(Bool::and(&[&l.val.not(), &r.val]));
+    }
+    Ok(eval_ordering(Some(left), Some(right), Comparison::Lt)?.val)
+}
+
 fn eval_ordering(
     left: Option<&SymVal>,
     right: Option<&SymVal>,
