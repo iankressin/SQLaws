@@ -273,3 +273,31 @@ fn snapshot_dublin_negative_dst() {
         ],
     ));
 }
+
+#[test]
+fn in_list_converts_constants_to_a_common_type_before_comparing() {
+    for (zone, membership, expanded) in [
+        (
+            "America/New_York",
+            "event_day NOT IN ('2026-11-01 12:00', TIMESTAMP '2026-11-05')",
+            "NOT (event_day = TIMESTAMP '2026-11-01 12:00' OR event_day = TIMESTAMP '2026-11-05')",
+        ),
+        (
+            "America/New_York",
+            "local_ts IN (TIMESTAMP '2026-03-08 02:30', TIMESTAMPTZ '2026-06-01 00:00+00')",
+            "local_ts = TIMESTAMPTZ '2026-03-08 07:30+00' OR local_ts = TIMESTAMPTZ '2026-06-01 00:00+00'",
+        ),
+        (
+            "Pacific/Apia",
+            "event_day IN (DATE '2011-12-30', TIMESTAMPTZ '2020-01-01 00:00+00')",
+            "event_day = TIMESTAMPTZ '2011-12-30 10:00+00' OR event_day = TIMESTAMPTZ '2020-01-01 00:00+00'",
+        ),
+    ] {
+        let schema = schema(zone);
+        let query = |predicate: &str| {
+            let sql = format!("SELECT id FROM events WHERE {predicate}");
+            parse_and_lower_sql(&sql, schema.catalog(), schema.session()).unwrap()
+        };
+        assert_eq!(query(membership), query(expanded));
+    }
+}

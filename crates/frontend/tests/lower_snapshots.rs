@@ -1230,3 +1230,43 @@ fn count_distinct_resolves_qualified_sort_keys_without_conflating_plain_counts()
     let (err, _) = lower_ir_err("SELECT COUNT(DISTINCT missing) AS n FROM orders");
     assert!(matches!(err, IrError::UnknownColumn(_)));
 }
+
+#[test]
+fn in_list_compares_columns_at_their_own_types_and_resolves_numeric_constants() {
+    for (membership, expanded) in [
+        ("note IN ('one', 'two')", "note = 'one' OR note = 'two'"),
+        ("customer_id NOT IN (NULL, amount)", "NOT (customer_id = NULL OR customer_id = amount)"),
+        ("amount IN (1.25, '2.5')", "amount = 1.25 OR amount = 2.5"),
+        ("order_id IN (1)", "order_id = 1"),
+        ("amount IN (-5, 0)", "amount = -5 OR amount = 0"),
+        ("-5 NOT IN (amount, -1)", "NOT (-5 = amount OR -5 = -1)"),
+    ] {
+        let query = |expr: &str| lower_ok(&format!("SELECT {expr} AS test FROM orders"));
+        assert_eq!(query(membership), query(expanded));
+    }
+    let sql = "SELECT o.order_id FROM orders o JOIN payments p ON ";
+    assert_eq!(
+        lower_ok(&format!("{sql}o.order_id IN (p.order_id, p.payment_id)")),
+        lower_ok(&format!("{sql}o.order_id = p.order_id OR o.order_id = p.payment_id"))
+    );
+}
+
+#[test]
+fn in_list_rejects_invalid_columns_types_and_row_values() {
+    let (err, _) = lower_ir_err("SELECT note FROM orders WHERE note IN ('a', absent)");
+    assert!(matches!(err, IrError::UnknownColumn(_)));
+    for expr in [
+        "amount IN (1, note)",
+        "order_id IN (1,'oops')",
+        "(order_id, amount) IN ((1,2),(3,4))",
+        "note IN (NULL, DATE '2024-01-01')",
+    ] {
+        lower_err(&format!("SELECT order_id FROM orders WHERE {expr}"));
+    }
+}
+
+#[test]
+fn in_list_has_bounded_expression_depth_for_long_lists() {
+    let items = (0..4096).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    lower_ok(&format!("SELECT order_id FROM orders WHERE order_id IN ({items})"));
+}

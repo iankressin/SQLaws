@@ -5,6 +5,7 @@ mod compare;
 mod containment;
 mod expr;
 mod from;
+mod membership;
 mod order;
 mod preimage;
 mod range;
