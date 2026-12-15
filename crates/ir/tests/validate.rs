@@ -1241,3 +1241,30 @@ fn text_patterns_validate_their_operands_before_symbolic_matching() {
     }
     assert_eq!(validate(BinaryOp::ILike, label(), text("é")), Err(IrError::InvalidTextPattern));
 }
+
+#[test]
+fn semijoin_checks_both_inputs_and_returns_only_the_left_schema() {
+    let catalog = sample_catalog();
+    let left = scan("orders", None);
+    let right = scan("customers", None);
+    for kind in [JoinKind::Semi, JoinKind::Anti] {
+        let join = |on| RelationalExpression::Join {
+            kind,
+            left: Box::new(left.clone()),
+            right: Box::new(right.clone()),
+            on,
+        };
+        let eq = |column| {
+            bin(
+                BinaryOp::Eq,
+                col_expr(Some("orders"), "customer_id"),
+                col_expr(Some("customers"), column),
+            )
+        };
+        assert_eq!(validate_plan(&catalog, &join(eq("id"))), validate_plan(&catalog, &left));
+        assert!(matches!(
+            validate_plan(&catalog, &join(eq("missing"))),
+            Err(IrError::UnknownColumn(_))
+        ));
+    }
+}

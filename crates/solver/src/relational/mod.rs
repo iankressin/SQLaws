@@ -150,7 +150,7 @@ fn encode_join(
     let mut scopes = left.visible_scopes();
     scopes.extend(right.visible_scopes());
     let right_nulls = match kind {
-        JoinKind::Inner => Vec::new(),
+        JoinKind::Inner | JoinKind::Semi | JoinKind::Anti => Vec::new(),
         JoinKind::Left => right.schema.iter().map(|meta| SymVal::null_of_type(meta.ty)).collect(),
     };
     let mut rows = Vec::new();
@@ -167,6 +167,10 @@ fn encode_join(
                     match_conds.push(matched);
                     present
                 }
+                JoinKind::Semi | JoinKind::Anti => {
+                    match_conds.push(Bool::and(&[&r_row.present, &cond]));
+                    continue;
+                }
             };
             rows.push(SymRow { present, vals });
         }
@@ -177,9 +181,20 @@ fn encode_join(
                 let present = Bool::and(&[&l_row.present, &z3_or(&match_conds).not()]);
                 rows.push(SymRow { present, vals: [l_row.vals.as_slice(), &right_nulls].concat() });
             }
+            JoinKind::Semi | JoinKind::Anti => {
+                let matched = z3_or(&match_conds);
+                let keep = if kind == JoinKind::Semi { matched } else { matched.not() };
+                let present = Bool::and(&[&l_row.present, &keep]);
+                rows.push(SymRow { present, vals: l_row.vals.clone() });
+            }
         }
     }
-    Ok(SymTable { schema, scopes, rows })
+    match kind {
+        JoinKind::Inner | JoinKind::Left => Ok(SymTable { schema, scopes, rows }),
+        JoinKind::Semi | JoinKind::Anti => {
+            Ok(SymTable { schema: left.schema.clone(), scopes: left.visible_scopes(), rows })
+        }
+    }
 }
 
 pub(crate) fn encode_distinct(input: &SymTable) -> Result<SymTable> {

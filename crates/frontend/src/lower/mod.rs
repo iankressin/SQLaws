@@ -11,6 +11,7 @@ mod pattern;
 mod preimage;
 mod range;
 mod scope;
+mod subquery;
 mod temporal;
 
 use std::collections::BTreeMap;
@@ -219,12 +220,12 @@ impl Lowerer<'_> {
         }
     }
 
-    fn lower_query(&self, query: &Query) -> Result<LoweredQuery> {
+    fn reject_query_clauses(&self, query: &Query) -> Result<()> {
         let Query {
-            with,
-            body,
-            order_by,
-            limit_clause,
+            with: _,
+            body: _,
+            order_by: _,
+            limit_clause: _,
             fetch,
             locks,
             for_clause,
@@ -243,7 +244,12 @@ impl Lowerer<'_> {
             (format_clause.is_some().then_some(query_span), "FORMAT"),
             ((!pipe_operators.is_empty()).then_some(query_span), "pipe operator"),
         ];
-        self.reject_clauses(query_span, clauses)?;
+        self.reject_clauses(query_span, clauses)
+    }
+
+    fn lower_query(&self, query: &Query) -> Result<LoweredQuery> {
+        self.reject_query_clauses(query)?;
+        let Query { with, body, order_by, limit_clause, .. } = query;
         let limit = limit_clause
             .as_ref()
             .map(|clause| self.lower_limit(clause, order_by.is_some()))
@@ -278,8 +284,7 @@ impl Lowerer<'_> {
         let (mut input, from_scope) = self.lower_from(&select.from, select_span)?;
         let scope = self.static_scope(&input);
         if let Some(predicate) = &select.selection {
-            let predicate = self.lower_row_expr(predicate, &scope, &from_scope)?;
-            input = RelationalExpression::Filter { input: Box::new(input), predicate };
+            input = self.lower_where(input, predicate, &scope, &from_scope)?;
         }
         let mut aggs = SelectAggregates::new(self, &input, group_by, &from_scope, select_span)?;
         let pending = self.lower_projection(&select.projection, &scope, &from_scope, &mut aggs)?;
@@ -575,10 +580,12 @@ fn has_wildcard_modifier(options: &WildcardAdditionalOptions) -> bool {
         || opt_alias.is_some()
 }
 
-// PostgreSQL folds unquoted identifiers to ASCII lowercase and preserves quoted identifier case.
+// PostgreSQL clips identifiers to NAMEDATALEN - 1 bytes without splitting a multibyte character.
 pub(super) fn normalize_ident(ident: &Ident) -> String {
-    match ident.quote_style {
+    let mut name = match ident.quote_style {
         Some(_) => ident.value.clone(),
         None => ident.value.to_ascii_lowercase(),
-    }
+    };
+    name.truncate(name.floor_char_boundary(63));
+    name
 }

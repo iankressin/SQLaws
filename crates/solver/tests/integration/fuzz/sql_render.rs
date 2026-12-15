@@ -249,6 +249,8 @@ impl SqlRenderer<'_> {
         let kind_sql = match kind {
             JoinKind::Inner => "INNER JOIN",
             JoinKind::Left => "LEFT JOIN",
+            JoinKind::Semi => "SEMI JOIN",
+            JoinKind::Anti => "ANTI JOIN",
         };
         let on_sql = render_scalar(on, ColumnScope::Qualified(&rewrites));
         let sql = format!("{} {kind_sql} {} ON ({on_sql})", left_rendered.sql, right_rendered.sql);

@@ -43,6 +43,7 @@ pub(super) struct BoundColumn {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) enum ScopeOrigin {
     Table,
+    Cte,
     UsingAlias,
 }
 
@@ -54,12 +55,17 @@ pub(super) struct QualifiedScope {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct TableScope {
+    origin: ScopeOrigin,
     pub(super) scope_name: TableQualifier,
     pub(super) columns: Vec<BoundColumn>,
 }
 
 impl TableScope {
-    pub(super) fn from_schema(scope_name: TableQualifier, schema: &OutputSchema) -> Self {
+    pub(super) fn from_schema(
+        scope_name: TableQualifier,
+        schema: &OutputSchema,
+        origin: ScopeOrigin,
+    ) -> Self {
         let columns = schema
             .columns
             .iter()
@@ -70,7 +76,7 @@ impl TableScope {
                 merged: false,
             })
             .collect();
-        Self { scope_name, columns }
+        Self { origin, scope_name, columns }
     }
 }
 
@@ -86,7 +92,7 @@ impl FromScope {
         let mut qualified = BTreeMap::new();
         qualified.insert(
             table.scope_name,
-            QualifiedScope { origin: ScopeOrigin::Table, columns: table.columns },
+            QualifiedScope { origin: table.origin, columns: table.columns },
         );
         Self { visible, qualified }
     }
@@ -97,6 +103,39 @@ impl FromScope {
 
     pub(super) fn visible(&self) -> &[BoundColumn] {
         &self.visible
+    }
+
+    // In a subquery a matching table name hides the outer table even if the column is missing.
+    pub(super) fn lookup(&self, column: &ColumnRef) -> Result<Option<&BoundColumn>, IrError> {
+        let columns = if let Some(table) = &column.table {
+            if !self.qualified.keys().any(|name| table.matches_scope(name)) {
+                return Ok(None);
+            }
+            self.qualified(table)?
+        } else {
+            self.visible()
+        };
+        let mut matches = columns.iter().filter(|c| c.name == column.column);
+        let first = matches.next();
+        if first.is_none() && (column.table.is_some() || self.has_system_column(&column.column)) {
+            return Err(IrError::UnknownColumn(column.clone()));
+        }
+        if matches.next().is_some() {
+            return Err(IrError::AmbiguousColumn(column.column.clone()));
+        }
+        Ok(first)
+    }
+
+    // A single base relation exposes hidden system columns before the search reaches
+    // outer scopes. A CTE or the result of a join has no implicit system columns.
+    fn has_system_column(&self, name: &ColumnName) -> bool {
+        self.qualified.len() == 1
+            && self.qualified.values().any(|scope| scope.origin == ScopeOrigin::Table)
+            && matches!(name.as_str(), "ctid" | "tableoid" | "xmin" | "xmax" | "cmin" | "cmax")
+    }
+
+    pub(super) fn bound(&self, column: &ColumnRef) -> Result<&BoundColumn, IrError> {
+        self.lookup(column)?.ok_or_else(|| IrError::UnknownColumn(column.clone()))
     }
 
     pub(super) fn qualified(&self, name: &TableQualifier) -> Result<&[BoundColumn], IrError> {
@@ -114,7 +153,7 @@ impl FromScope {
         self.visible.extend(right.columns.iter().cloned());
         self.qualified.insert(
             right.scope_name,
-            QualifiedScope { origin: ScopeOrigin::Table, columns: right.columns },
+            QualifiedScope { origin: right.origin, columns: right.columns },
         );
         self
     }
@@ -138,7 +177,7 @@ impl FromScope {
         self.visible = visible;
         self.qualified.insert(
             right.scope_name,
-            QualifiedScope { origin: ScopeOrigin::Table, columns: right.columns },
+            QualifiedScope { origin: right.origin, columns: right.columns },
         );
         if let Some(alias_name) = alias {
             self.qualified.insert(
@@ -207,7 +246,8 @@ mod tests {
     use sqlws_ir::{ColumnName, ColumnRef, IrError, RelationName, SqlType, TableName, TypeContext};
 
     use super::{
-        BoundColumn, FromScope, JoinSide, JoinUsingError, TableScope, resolve_unique_column,
+        BoundColumn, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
+        resolve_unique_column,
     };
     use crate::{FrontendError, LoweredQuery, SchemaSpec, parse_and_lower_sql, parse_schema_toml};
 
@@ -296,10 +336,12 @@ columns = [
             merged: false,
         };
         let left = TableScope {
+            origin: ScopeOrigin::Table,
             scope_name: TableName::public("a").qualifier(),
             columns: vec![col("a", "x"), col("a", "a_only")],
         };
         let right = TableScope {
+            origin: ScopeOrigin::Table,
             scope_name: TableName::public("b").qualifier(),
             columns: vec![col("b", "x"), col("b", "b_only")],
         };
@@ -322,6 +364,7 @@ columns = [
         );
 
         let extra = TableScope {
+            origin: ScopeOrigin::Table,
             scope_name: TableName::public("c").qualifier(),
             columns: vec![col("c", "x")],
         };

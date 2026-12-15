@@ -820,13 +820,112 @@ fn rejects_union_query() {
 }
 
 #[test]
-fn rejects_subqueries_in_from_and_where() {
+fn rejects_derived_tables_and_scalar_subqueries() {
     assert_unsupported_with_span("SELECT sub.order_id FROM (SELECT order_id FROM orders) sub");
     assert_unsupported_with_span(
         "SELECT order_id FROM orders WHERE amount > (SELECT SUM(amount) AS total FROM payments)",
     );
+}
+
+#[test]
+fn semijoin_binds_names_at_the_innermost_matching_query_level() {
+    for predicate in [
+        "order_id IN (SELECT order_id FROM payments)",
+        "order_id NOT IN (SELECT DISTINCT p.order_id FROM payments p)",
+        "EXISTS (SELECT * FROM payments p WHERE p.order_id = o.order_id)",
+        "NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.order_id)",
+        "EXISTS (SELECT 1 FROM payments WHERE customer_id IS NOT NULL)",
+        "EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = 2)",
+        "EXISTS (SELECT 1 FROM orders a JOIN payments b USING (order_id) WHERE order_id = o.order_id)",
+        "order_id IN (SELECT o.order_id FROM customers)",
+        "order_id IN (SELECT customer_id FROM customers WHERE customer_id > 1) AND amount > 0",
+    ] {
+        let sql = format!("SELECT o.order_id FROM orders o WHERE {predicate}");
+        let lowered = lower_ok(&sql);
+        assert_eq!(
+            schema_summary(&lowered.output_schema.columns),
+            [("order_id", SqlType::Int, false)]
+        );
+    }
+    let query = lower_ok(
+        "SELECT order_id FROM orders __sqlws_inner WHERE EXISTS (SELECT 1 FROM payments WHERE order_id = __sqlws_inner.order_id)",
+    );
+    assert!(query.plan.to_string().contains("__sqlws_inner_"));
+}
+
+#[test]
+fn semijoin_rejects_ambiguous_missing_shadowed_and_leaked_columns() {
+    for predicate in [
+        "EXISTS (SELECT 1 FROM payments o WHERE o.customer_id IS NULL)",
+        "EXISTS (SELECT missing FROM payments)",
+        "payment_id IN (SELECT payment_id FROM payments)",
+        "EXISTS (SELECT 1 FROM payments WHERE __sqlws_inner.c0 = 0)",
+        "EXISTS (SELECT 1 FROM payments p) AND p.order_id > 0",
+    ] {
+        let sql = format!("SELECT o.order_id FROM orders o WHERE {predicate}");
+        assert!(matches!(lower_ir_err(&sql).0, IrError::UnknownColumn(_)));
+    }
+    let sql = "SELECT order_id FROM orders WHERE EXISTS (SELECT 1 FROM orders a JOIN payments b ON a.order_id = b.order_id WHERE amount > 0)";
+    assert!(matches!(lower_ir_err(sql).0, IrError::AmbiguousColumn(_)));
+}
+
+#[test]
+fn semijoin_alias_shadowing_uses_the_postgresql_identifier_byte_limit() {
+    let plan = |outer: &str, inner: &str| {
+        lower_ok(&format!(
+            "SELECT NULL AS marker FROM orders {outer} WHERE {outer}.amount = 1
+             AND EXISTS (SELECT 1 FROM orders {inner} WHERE {outer}.amount = 2)"
+        ))
+        .plan
+    };
+    let bare = "z".repeat(63);
+    assert_eq!(plan(&format!("{bare}a"), &format!("{bare}b")), plan(&bare, &bare));
+    let prefix = "Z".repeat(62);
+    let short = format!("\"{prefix}\"");
+    let outer = format!("\"{prefix}é\"");
+    let inner = format!("\"{prefix}東\"");
+    assert_eq!(plan(&outer, &inner), plan(&short, &short));
+}
+
+#[test]
+fn semijoin_system_columns_do_not_capture_an_outer_cte_column() {
+    for system in ["ctid", "tableoid", "xmin", "xmax", "cmin", "cmax"] {
+        let query = format!(
+            "WITH q AS (SELECT customer_id AS {system} FROM orders)
+             SELECT NULL AS marker FROM q WHERE {system} IS NULL
+             AND EXISTS (SELECT 1 FROM payments p WHERE {system} IS NOT NULL)"
+        );
+        assert!(matches!(lower_ir_err(&query).0, IrError::UnknownColumn(_)));
+    }
+    for (source, column) in [
+        ("payments p", "q.ctid"),
+        ("r", "ctid"),
+        ("payments p JOIN customers c ON p.order_id = c.customer_id", "ctid"),
+    ] {
+        lower_ok(&format!(
+            "WITH q AS (SELECT customer_id AS ctid FROM orders), r AS (SELECT order_id FROM payments)
+             SELECT NULL AS marker FROM q WHERE ctid IS NULL
+             AND EXISTS (SELECT 1 FROM {source} WHERE {column} IS NOT NULL)"
+        ));
+    }
+}
+
+#[test]
+fn semijoin_rejects_shapes_that_would_change_presence_or_multiplicity() {
+    for predicate in [
+        "EXISTS (SELECT COUNT(*) FROM payments)",
+        "EXISTS (SELECT order_id FROM payments GROUP BY order_id)",
+        "EXISTS (SELECT 1 FROM payments ORDER BY order_id LIMIT 0)",
+        "order_id IN (SELECT order_id, amount FROM payments)",
+        "order_id IN (SELECT SUM(amount) FROM payments)",
+        "order_id IN (SELECT order_id FROM payments) OR amount > 0",
+        "EXISTS (SELECT 1 FROM payments WHERE EXISTS (SELECT 1 FROM customers))",
+    ] {
+        let sql = format!("SELECT order_id FROM orders WHERE {predicate}");
+        assert_unsupported_with_span(&sql);
+    }
     assert_unsupported_with_span(
-        "SELECT order_id FROM orders WHERE order_id IN (SELECT order_id FROM payments)",
+        "WITH p AS (SELECT order_id FROM payments ORDER BY amount LIMIT 1) SELECT order_id FROM orders WHERE EXISTS (SELECT 1 FROM p)",
     );
 }
 

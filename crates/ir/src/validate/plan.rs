@@ -122,10 +122,11 @@ fn validate_join(
         return Err(IrError::DuplicateTableScope(conflict.clone()));
     }
     // LEFT JOIN emits NULL-padded right columns when no right row satisfies the ON predicate.
-    let right_null_padded = match kind {
-        JoinKind::Inner => false,
-        JoinKind::Left => true,
+    let left_output = match kind {
+        JoinKind::Semi | JoinKind::Anti => Some(left.clone()),
+        JoinKind::Inner | JoinKind::Left => None,
     };
+    let right_null_padded = kind == JoinKind::Left;
     let right_columns = right
         .columns
         .into_iter()
@@ -135,7 +136,7 @@ fn validate_join(
     let combined =
         OutputSchema::with_scopes(left.columns.into_iter().chain(right_columns).collect(), scopes);
     validate_predicate(&combined, on)?;
-    Ok(combined)
+    Ok(left_output.unwrap_or(combined))
 }
 
 fn validate_project(

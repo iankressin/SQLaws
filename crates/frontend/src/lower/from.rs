@@ -11,7 +11,8 @@ use sqlws_ir::{
 };
 
 use super::scope::{
-    BoundColumn, FromScope, JoinSide, JoinUsingError, TableScope, resolve_unique_column,
+    BoundColumn, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
+    resolve_unique_column,
 };
 use super::{Lowerer, QualifiedNameRole, Result, normalize_ident};
 
@@ -187,7 +188,7 @@ impl Lowerer<'_> {
         Ok((merged, eq))
     }
 
-    fn join_scope(
+    pub(super) fn join_scope(
         &self,
         left: &RelationalExpression,
         right: &RelationalExpression,
@@ -312,7 +313,10 @@ impl Lowerer<'_> {
                 alias: scope_rel.clone(),
             };
             let scope_name = TableQualifier::unqualified(scope_rel);
-            return Ok((plan, TableScope::from_schema(scope_name, &cte.output_schema)));
+            return Ok((
+                plan,
+                TableScope::from_schema(scope_name, &cte.output_schema, ScopeOrigin::Cte),
+            ));
         }
         let table = self
             .session
@@ -324,7 +328,7 @@ impl Lowerer<'_> {
         let plan = RelationalExpression::Scan { table, alias: alias_name };
         let schema = validate_plan(self.catalog, &plan)
             .map_err(|source| self.ir_error(source, table_span))?;
-        Ok((plan, TableScope::from_schema(scope_name, &schema)))
+        Ok((plan, TableScope::from_schema(scope_name, &schema, ScopeOrigin::Table)))
     }
 
     fn lower_table_alias(&self, table_alias: &TableAlias) -> Result<(RelationName, Span)> {
@@ -339,7 +343,7 @@ impl Lowerer<'_> {
     }
 }
 
-fn contains_limit(plan: &RelationalExpression) -> bool {
+pub(super) fn contains_limit(plan: &RelationalExpression) -> bool {
     match plan {
         RelationalExpression::Limit { .. } => true,
         RelationalExpression::Scan { .. } => false,

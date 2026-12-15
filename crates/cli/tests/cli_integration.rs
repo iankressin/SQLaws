@@ -1450,3 +1450,31 @@ fn text_patterns_rule_out_conflicting_matches_and_orderings() {
     let (_, report) = run_check_json(schema, "tests/fixtures/like_order.sql");
     assert_eq!(outcome_names(&report), ["Proven"]);
 }
+
+#[test]
+fn semijoin_checks_duplicate_matches_empty_inputs_and_shadowed_names() {
+    let (_, report) = run_check_json(SCHEMA_PATH, "tests/fixtures/semi_exists.sql");
+    assert_eq!(outcome_names(&report), ["Proven", "Violated", "Violated"]);
+    let (_, report) = run_check_json(SCHEMA_PATH, "tests/fixtures/semi_shadow.sql");
+    assert_eq!(outcome_names(&report), ["Violated"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["inputs"]["public.orders"]["rows"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn semijoin_preserves_top_level_filtered_laws() {
+    let (_, report) = run_check_json(SCHEMA_PATH, "tests/fixtures/semi_filtered.sql");
+    assert_eq!(outcome_names(&report), ["Proven", "Proven", "Violated"]);
+}
+
+#[test]
+fn semijoin_distinguishes_not_in_from_not_exists_on_nulls() {
+    let run = |file| run_check_json(JOIN_USING_SCHEMA_PATH, file).1;
+    assert_eq!(outcome_names(&run("tests/fixtures/semi_in.sql")), ["Proven", "Violated"]);
+    assert_eq!(outcome_names(&run("tests/fixtures/anti_in.sql")), ["Proven"]);
+    assert_eq!(outcome_names(&run("tests/fixtures/anti_exists.sql")), ["Violated", "Violated"]);
+    let report = run("tests/fixtures/anti_in_empty.sql");
+    assert_eq!(outcome_names(&report), ["Violated"]);
+    let example = &law_results(&report)[0]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["inputs"]["public.carriers"]["rows"].as_array().unwrap().len(), 0);
+}

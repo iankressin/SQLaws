@@ -1124,3 +1124,30 @@ fn renders_count_distinct_without_changing_other_aggregates() {
     );
     assert_rendered_sql_matches_bag(&cat, &plan, &data, &expected);
 }
+
+#[test]
+fn semijoin_and_anti_join_preserve_left_duplicates_in_duckdb() {
+    let cat = catalog(vec![
+        table_schema("orders", vec![null_col("id", SqlType::Int)]),
+        table_schema("payments", vec![null_col("id", SqlType::Int)]),
+    ]);
+    let one = row([CellValue::Int(1)]);
+    let null = row([CellValue::Null]);
+    let left = table_rows(&["id"], vec![one.clone(), one.clone(), null.clone()]);
+    let right = left.clone();
+    let db = inputs([("orders", left.clone()), ("payments", right)]);
+    let empty = table_rows(&["id"], vec![]);
+    let without = inputs([("orders", left.clone()), ("payments", empty.clone())]);
+    for (kind, expected, absent) in
+        [(JoinKind::Semi, vec![one.clone(), one], empty), (JoinKind::Anti, vec![null], left)]
+    {
+        let plan = RelationalExpression::Join {
+            kind,
+            left: Box::new(scan("orders", Some("o"))),
+            right: Box::new(scan("payments", Some("p"))),
+            on: bin(BinaryOp::Eq, qcol("o", "id"), qcol("p", "id")),
+        };
+        assert_rendered_sql_matches_bag(&cat, &plan, &db, &table_rows(&["id"], expected));
+        assert_rendered_sql_matches_bag(&cat, &plan, &without, &absent);
+    }
+}
