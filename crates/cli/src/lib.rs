@@ -9,7 +9,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Parser, ValueEnum};
+use clap::builder::{PathBufValueParser, TypedValueParser};
+use clap::{ArgGroup, Args, Parser, ValueEnum};
 use sqlws_ir::VerificationBound;
 
 use crate::runner::CliError;
@@ -34,6 +35,7 @@ pub(crate) enum Cli {
 }
 
 #[derive(Debug, Args)]
+#[command(group(ArgGroup::new("input").required(true).args(["queries", "query"])))]
 pub(crate) struct CheckArgs {
     #[arg(long)]
     pub(crate) schema: PathBuf,
@@ -41,8 +43,31 @@ pub(crate) struct CheckArgs {
     pub(crate) bound: Option<VerificationBound>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub(crate) format: OutputFormat,
-    #[arg(required = true)]
-    pub(crate) queries: Vec<PathBuf>,
+    #[arg(
+        long,
+        value_name = "SQL",
+        allow_hyphen_values = true,
+        help = "Check one annotated SQL string"
+    )]
+    pub(crate) query: Option<String>,
+    #[arg(
+        value_parser = PathBufValueParser::new().map(QueryInput::from_path),
+        help = "Query files to check. Use '-' once to read annotated SQL from stdin"
+    )]
+    pub(crate) queries: Vec<QueryInput>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum QueryInput {
+    File(PathBuf),
+    Stdin,
+    Inline(String),
+}
+
+impl QueryInput {
+    fn from_path(path: PathBuf) -> Self {
+        if path.as_os_str() == "-" { Self::Stdin } else { Self::File(path) }
+    }
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
@@ -61,14 +86,15 @@ where
         Err(err) => return handle_clap_error(&err, out, err_out),
     };
     let Cli::Check(check_args) = cli;
-    let report = match runner::check(&check_args) {
+    let format = check_args.format;
+    let report = match runner::check(check_args) {
         Ok(report) => report,
         Err(err) => {
             render::write_error(&err, err_out);
             return ExitStatus::Error;
         }
     };
-    if let Err(err) = report.write(check_args.format, out) {
+    if let Err(err) = report.write(format, out) {
         render::write_error(&CliError::WriteOutput(err), err_out);
         return ExitStatus::Error;
     }
@@ -106,7 +132,7 @@ mod tests {
     use clap::{CommandFactory, Parser};
     use sqlws_ir::VerificationBound;
 
-    use super::{Cli, ExitStatus, OutputFormat, run};
+    use super::{Cli, ExitStatus, OutputFormat, QueryInput, run};
 
     struct FailingWriter;
 
@@ -182,7 +208,7 @@ mod tests {
         assert_eq!(args.schema, PathBuf::from("schema.toml"));
         assert_eq!(args.bound, VerificationBound::new(2));
         assert_eq!(args.format, OutputFormat::Json);
-        assert_eq!(args.queries, vec![PathBuf::from("a.sql"), PathBuf::from("b.sql")]);
+        assert_eq!(args.queries, ["a.sql", "b.sql"].map(|path| QueryInput::File(path.into())));
     }
 
     #[test]
@@ -191,7 +217,16 @@ mod tests {
         let Cli::Check(args) = cli;
         assert_eq!(args.bound, None);
         assert_eq!(args.format, OutputFormat::Text);
-        assert_eq!(args.queries, vec![PathBuf::from("q.sql")]);
+        assert_eq!(args.queries, [QueryInput::File("q.sql".into())]);
+    }
+
+    #[test]
+    fn only_a_bare_dash_selects_stdin_and_empty_paths_still_fail() {
+        let check = ["sqlws", "check", "--schema", "s.toml"];
+        let cli = Cli::try_parse_from(check.into_iter().chain(["-", "./-"])).unwrap();
+        let Cli::Check(args) = cli;
+        assert_eq!(args.queries, [QueryInput::Stdin, QueryInput::File("./-".into())]);
+        assert!(Cli::try_parse_from(check.into_iter().chain([""])).is_err());
     }
 
     #[test]
@@ -223,6 +258,6 @@ mod tests {
         let Cli::Check(args) = cli;
         assert_eq!(args.schema, PathBuf::from("s.toml"));
         assert_eq!(args.bound, VerificationBound::new(2));
-        assert_eq!(args.queries, vec![PathBuf::from("a.sql"), PathBuf::from("b.sql")]);
+        assert_eq!(args.queries, ["a.sql", "b.sql"].map(|path| QueryInput::File(path.into())));
     }
 }

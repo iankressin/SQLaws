@@ -59,6 +59,9 @@ impl Report {
 
 pub(crate) fn write_error(err: &CliError, err_out: &mut dyn Write) {
     match err {
+        CliError::RepeatedStdin => {
+            let _ = writeln!(err_out, "use '-' for stdin only once per check");
+        }
         CliError::ReadSource { kind, path, source } => {
             let _ = writeln!(err_out, "failed to read {} `{path}`: {source}", kind.label());
         }

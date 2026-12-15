@@ -224,15 +224,45 @@ The [schema skill](https://github.com/iankressin/sqlws/tree/main/skills/sqlws-sc
 
 ```text
 sqlws check --schema <PATH> [--bound <N>] [--format text|json] <QUERIES>...
+sqlws check --schema <PATH> [--bound <N>] [--format text|json] --query <SQL>
 ```
 
-Pass file paths in the order you want results. The CLI validates the whole batch before solving and takes queries from files only. Use `--bound N` to set the maximum rows per table for this run. The CLI flag takes precedence over a file's `-- @bound N`, then `max_bound` in the schema, then the default of `3`. The minimum is `1`.
+Pass query paths in the order you want results, or use `--query` for a single annotated SQL string. The CLI validates the whole batch before solving. A parse or validation error produces no partial output.
+
+Use `--bound N` to set the maximum rows per table for this run. The CLI flag takes precedence over the query's `-- @bound N`, then `max_bound` in the schema, then the default of `3`. The minimum is `1`.
 
 | Exit | Meaning |
 | --- | --- |
 | `0` | All laws hold within the bound. |
 | `1` | At least one law failed. The report includes a counterexample. |
 | `2` | The check could not finish. Look for invalid input, unsupported SQL, a file error or a solver error. |
+
+### Check SQL without a query file
+
+Pass `-` to read annotated SQL from standard input until EOF. A script or
+coding agent can send the laws and SQL together in one string.
+
+```sh
+sqlws check --schema schema.toml --format json - <<'SQL'
+-- @law unique(order_id)
+SELECT order_id FROM orders
+SQL
+```
+
+You can include `-` once among query paths. For example,
+`sqlws check --schema schema.toml first.sql - last.sql` reports the three inputs in that order.
+Use `./-` for a file named `-`.
+
+For a short query, pass the entire string as one argument to `--query`.
+Keep the newline between the law and the SQL.
+
+```sh
+sqlws check --schema schema.toml --format json --query '-- @law unique(order_id)
+SELECT order_id FROM orders'
+```
+
+Text reports, diagnostics and the JSON `files[].query` field identify standard
+input as `<stdin>` and the string passed to `--query` as `<query>`.
 
 <details>
 <summary>JSON output for CI and editors</summary>

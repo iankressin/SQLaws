@@ -2,8 +2,9 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
+use std::io::Write;
 use std::ops::RangeBounds;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 use sqlws::ExitStatus;
 
@@ -233,6 +234,126 @@ fn run_binary(args: &[&str]) -> (Option<i32>, String, String) {
     let stdout = String::from_utf8(output.stdout).expect("stdout should be valid UTF-8");
     let stderr = String::from_utf8(output.stderr).expect("stderr should be valid UTF-8");
     (output.status.code(), stdout, stderr)
+}
+
+fn check_with_stdin(args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sqlws"))
+        .args(["check", "--schema", SCHEMA_PATH])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("sqlws should start");
+    child.stdin.take().unwrap().write_all(input).expect("should send the query");
+    child.wait_with_output().expect("sqlws should finish")
+}
+
+#[test]
+fn stdin_accepts_annotated_sql_and_reports_json() {
+    let output = check_with_stdin(
+        &["--format", "json", "-"],
+        b"-- @bound 2\n-- @law unique(order_id)\nSELECT order_id FROM orders",
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["files"][0]["query"], "<stdin>");
+    assert_eq!(report["files"][0]["bound"], 2);
+    assert_all_outcomes_have_variant(&report["files"][0], "Proven");
+}
+
+#[test]
+fn stdin_preserves_file_order_and_respects_the_cli_bound() {
+    let output = check_with_stdin(
+        &[PASSING_QUERY_PATH, "-", FAILING_QUERY_PATH, "--bound", "2"],
+        include_bytes!("fixtures/bound_override.sql"),
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let headers: Vec<_> = stdout.lines().filter(|line| line.starts_with("==>")).collect();
+    assert_eq!(
+        headers,
+        [PASSING_QUERY_PATH, "<stdin>", FAILING_QUERY_PATH]
+            .map(|path| format!("==> {path} (bound: 2)"))
+    );
+}
+
+#[test]
+fn invalid_stdin_reports_the_source_without_partial_json() {
+    let output = check_with_stdin(
+        &["--format", "json", PASSING_QUERY_PATH, "-"],
+        include_bytes!("fixtures/bad_law_column.sql"),
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("<stdin>") && stderr.contains("ordr_id"), "{stderr}");
+}
+
+#[test]
+fn non_utf8_stdin_reports_a_query_read_error() {
+    let output = check_with_stdin(&["-"], &[0xff]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("failed to read query `<stdin>`"), "{stderr}");
+}
+
+#[test]
+fn repeated_stdin_is_rejected_before_reading_the_schema() {
+    let (code, stdout, stderr) = run_binary(&["check", "--schema", "missing.toml", "-", "-"]);
+    assert_eq!(code, Some(2));
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("stdin") && stderr.contains("only once"), "{stderr}");
+}
+
+#[test]
+fn query_flag_accepts_leading_directives_and_trailing_options() {
+    let (code, stdout, stderr) = run_binary(&[
+        "check",
+        "--schema",
+        SCHEMA_PATH,
+        "--query",
+        "-- @law unique(order_id)\nSELECT order_id FROM payments",
+        "--bound",
+        "2",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["files"][0]["query"], "<query>");
+    assert_eq!(report["files"][0]["bound"], 2);
+    assert_all_outcomes_have_variant(&report["files"][0], "Violated");
+}
+
+#[test]
+fn query_flag_requires_laws_and_identifies_the_source() {
+    let run =
+        run_cli(&["sqlws", "check", "--schema", SCHEMA_PATH, "--query", "SELECT * FROM orders"]);
+    assert_eq!(run.status, ExitStatus::Error);
+    assert!(run.stdout.is_empty());
+    assert!(
+        run.stderr.contains("<query>") && run.stderr.contains("law directive"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn query_flag_cannot_be_combined_with_other_inputs() {
+    let sql = include_str!("fixtures/passing_order_totals.sql");
+    for extra in [&[PASSING_QUERY_PATH][..], &["-"], &["--query", sql]] {
+        let mut args = vec!["sqlws", "check", "--schema", SCHEMA_PATH, "--query", sql];
+        args.extend_from_slice(extra);
+        let run = run_cli(&args);
+        assert_eq!(run.status, ExitStatus::Error);
+        assert!(run.stdout.is_empty());
+        assert!(run.stderr.contains("--query"), "{}", run.stderr);
+    }
 }
 
 #[test]
