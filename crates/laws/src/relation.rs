@@ -45,6 +45,7 @@ impl<'c> Relation<'c> {
         &self.columns
     }
 
+    #[must_use]
     pub(crate) fn column_names(&self) -> Vec<ColumnName> {
         self.columns.columns.iter().map(|column| column.name.clone()).collect()
     }

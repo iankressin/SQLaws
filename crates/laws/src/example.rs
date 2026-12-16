@@ -221,9 +221,11 @@ mod tests {
     fn forms_follow_the_query() {
         let query = ones_of_t();
         assert_eq!(query.forms(Forms::Both), [Form::Law]);
+        assert_eq!(query.forms(Forms::Law), [Form::Law]);
         assert_eq!(query.forms(Forms::Axiom), []);
         let table = null_cell();
         assert_eq!(table.forms(Forms::Both), [Form::Law, Form::Axiom]);
+        assert_eq!(table.forms(Forms::Law), [Form::Law]);
         assert_eq!(table.forms(Forms::Axiom), [Form::Axiom]);
     }
 }
