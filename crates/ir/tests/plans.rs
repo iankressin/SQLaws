@@ -7,7 +7,7 @@ use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, Times
 use sqlws_ir::TypeContext::{ArithmeticOperand, EqualityComparison, OrderingComparison};
 use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
-    AggFunc, AggOp, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
+    AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
     ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal, IrError,
     JoinKind, LawName, Literal, Message, Numeric as NumericValue, NumericTypmod, OutputColumn,
     OutputSchema, Piece, Probe, ProjectionItem, RelationName, RelationalExpression,
@@ -755,6 +755,168 @@ fn extrema_preserve_the_column_type_and_known_scale_but_allow_null() {
         }
         let bool_extreme = "MIN and MAX do not support BOOL arguments";
         assert_rejected(&sample_catalog(), &select("orders", "active"), bool_extreme);
+    }
+}
+
+#[test]
+fn result_types_follow_postgresql_aggregate_signatures() {
+    let of = |ty: SqlType| Some(ColumnType::from(ty));
+    let (integer, fixed_scale) = (of(Int), Some(fixed(10, 2)));
+    let count = Some(AggResult { ty: Int.into(), nullable: false });
+    let nullable = |ty: Option<ColumnType>| ty.map(|ty| AggResult { ty, nullable: true });
+    let cases = [
+        (Count, None, false, count),
+        (Count, None, true, None),
+        (Count, of(Opaque), false, count),
+        (Count, of(Opaque), true, None),
+        (Sum, None, false, None),
+        (Sum, integer, false, nullable(integer)),
+        (Sum, of(Date), false, None),
+        (Avg, integer, false, nullable(of(Numeric))),
+        (Avg, fixed_scale, false, nullable(of(Numeric))),
+        (Avg, of(Numeric), false, None),
+        (Max, fixed_scale, false, nullable(fixed_scale)),
+        (Min, of(Text), false, nullable(of(Text))),
+        (Min, of(Bool), false, None),
+    ];
+    for (func, argument, distinct, expected) in cases {
+        assert_eq!(func.result(argument, distinct), expected, "{func:?} {argument:?}");
+    }
+}
+
+#[test]
+fn rejections_name_the_function_and_argument() {
+    let opaque_equality = "COUNT(DISTINCT ...) requires known equality for opaque column `v`";
+    let cases = [
+        (AggOp::count_star(), None, "COUNT does not accept this argument form"),
+        (AggOp::distinct(Count, cref("v")), Some(Opaque), opaque_equality),
+        (agg(Avg, "v"), Some(Numeric), "AVG requires a known numeric scale for column `v`"),
+        (agg(Sum, "v"), Some(Text), "type mismatch in SUM argument: expected INT, found TEXT"),
+        (agg(Max, "v"), Some(Bool), "MIN and MAX do not support BOOL arguments"),
+    ];
+    for (op, ty, message) in cases {
+        assert_eq!(op.rejection(ty), message);
+    }
+}
+
+mod names {
+    use std::fmt::{Debug, Display};
+
+    use serde::de::DeserializeOwned;
+    use serde::de::value::{Error, StrDeserializer};
+    use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName, TableName, TableQualifier};
+
+    use super::{cref, qualifier};
+
+    fn from_text<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
+        T::deserialize(StrDeserializer::<Error>::new(text))
+    }
+
+    fn assert_round_trips<T>(cases: Vec<(T, &str)>, invalid: &[&str])
+    where
+        T: DeserializeOwned + Display + Debug + PartialEq,
+    {
+        for (value, expected) in cases {
+            let rendered = value.to_string();
+            assert_eq!(rendered, expected);
+            assert_eq!(from_text::<T>(&rendered), Ok(value));
+        }
+        for text in invalid {
+            assert!(from_text::<T>(text).is_err(), "expected `{text}` to fail deserialization");
+        }
+    }
+
+    #[test]
+    fn string_names_expose_inner_text() {
+        let schema = SchemaName::public();
+        let relation = RelationName::new("orders");
+        let column = ColumnName::new("customer_id");
+        let law = LawName::new("preserves_sum");
+        let cases = [
+            (schema.as_str(), schema.as_ref(), schema.to_string(), "public"),
+            (relation.as_str(), relation.as_ref(), relation.to_string(), "orders"),
+            (column.as_str(), column.as_ref(), column.to_string(), "customer_id"),
+            (law.as_str(), law.as_ref(), law.to_string(), "preserves_sum"),
+        ];
+        for (as_str, as_ref, display, expected) in cases {
+            assert_eq!([as_str, as_ref, display.as_str()], [expected; 3]);
+        }
+    }
+
+    #[test]
+    fn table_name_formats_and_round_trips_canonically() {
+        let table = |schema, name| TableName::qualified(schema, name);
+        let cases = vec![
+            (TableName::public("orders"), "public.orders"),
+            (table("analytics", "int_binance_token_prices"), "analytics.int_binance_token_prices"),
+            (TableName::public("Orders"), r#"public."Orders""#),
+            (table("MySchema", "Orders"), r#""MySchema"."Orders""#),
+            (table("a.b", "c"), r#""a.b".c"#),
+            (table("a", "b.c"), r#"a."b.c""#),
+            (table(r#"a"b"#, r#"c""d"#), r#""a""b"."c""""d""#),
+            (table("123", "with space"), r#""123"."with space""#),
+            (table("", ""), r#"""."""#),
+        ];
+        let invalid = ["orders", "a.b.c", r#""unterminated.orders"#, "public.", ".orders"];
+        assert_round_trips(cases, &invalid);
+        assert_ne!(table("a.b", "c").to_string(), table("a", "b.c").to_string());
+    }
+
+    #[test]
+    fn table_qualifier_formats_and_round_trips_canonically() {
+        let table = |schema, name| TableQualifier::from_table(&TableName::qualified(schema, name));
+        let cases = vec![
+            (TableQualifier::unqualified(RelationName::new("orders")), "orders"),
+            (TableQualifier::unqualified(RelationName::new("a.b")), r#""a.b""#),
+            (table("a", "b"), "a.b"),
+            (table("a.b", "c"), r#""a.b".c"#),
+            (table("a", "b.c"), r#"a."b.c""#),
+        ];
+        assert_round_trips(cases, &["", "a.b.c", r#""unterminated"#, "public.", ".orders"]);
+    }
+
+    #[test]
+    fn table_qualifier_matches_scope_and_conflicts_like_postgresql() {
+        let cases = [
+            ("orders", "s1.orders", true, true),
+            ("orders", "s2.orders", true, true),
+            ("orders", "orders", true, true),
+            ("s1.orders", "s1.orders", true, true),
+            ("s1.orders", "s2.orders", false, false),
+            ("s1.orders", "orders", false, true),
+            ("s1", "s1.orders", false, false),
+        ];
+        for (reference, scope, matches, conflicts) in cases {
+            let (reference, scope) = (qualifier(reference), qualifier(scope));
+            assert_eq!(reference.matches_scope(&scope), matches, "{reference} in {scope}");
+            assert_eq!(reference.conflicts_with(&scope), conflicts, "{reference} vs {scope}");
+        }
+    }
+
+    #[test]
+    fn column_ref_matches_respects_qualifier_and_name() {
+        let cases = [
+            ("id", None, "id", true),
+            ("id", Some("s1.orders"), "id", true),
+            ("id", Some("s1.orders"), "amount", false),
+            ("orders.id", Some("s1.orders"), "id", true),
+            ("orders.id", Some("s2.orders"), "id", true),
+            ("orders.id", Some("orders"), "id", true),
+            ("orders.id", None, "id", false),
+            ("s1.orders.id", Some("s1.orders"), "id", true),
+            ("s1.orders.id", Some("s2.orders"), "id", false),
+            ("s1.orders.id", Some("orders"), "id", false),
+            ("s1.orders.id", None, "id", false),
+            ("public.orders.id", Some("public.orders"), "id", true),
+            ("public.orders.id", Some("public.customers"), "id", false),
+            ("id", Some("public.customers"), "id", true),
+        ];
+        for (reference, scope, column, expected) in cases {
+            let column_ref = cref(reference);
+            let scope = scope.map(qualifier);
+            let matches = column_ref.matches(scope.as_ref(), &ColumnName::new(column));
+            assert_eq!(matches, expected, "{reference} against {scope:?}.{column}");
+        }
     }
 }
 
