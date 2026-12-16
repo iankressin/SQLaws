@@ -1,0 +1,242 @@
+[session]
+time_zone = "America/New_York"
+
+[[tables]]
+name = "patients"
+columns = [
+  { name = "patient_id", type = "int", nullable = false },
+  { name = "medical_record_number", type = "text", nullable = false },
+  { name = "interpreter_language", type = "text" },
+]
+
+[[tables]]
+name = "clinicians"
+columns = [
+  { name = "clinician_id", type = "int", nullable = false },
+  { name = "display_name", type = "text", nullable = false },
+  { name = "specialty", type = "text", nullable = false },
+]
+
+[[tables]]
+name = "appointments"
+columns = [
+  { name = "appointment_id", type = "int", nullable = false },
+  { name = "patient_id", type = "int", nullable = false },
+  { name = "clinician_id", type = "int", nullable = false },
+  { name = "visit_type", type = "text", nullable = false },
+  { name = "starts_at", type = "timestamptz", nullable = false },
+  { name = "ends_at", type = "timestamptz", nullable = false },
+  { name = "status", type = "text", nullable = false },
+]
+
+[[tables]]
+name = "encounters"
+columns = [
+  { name = "encounter_id", type = "int", nullable = false },
+  { name = "appointment_id", type = "int" },
+  { name = "patient_id", type = "int", nullable = false },
+  { name = "clinician_id", type = "int", nullable = false },
+  { name = "started_at", type = "timestamptz", nullable = false },
+  { name = "closed_at", type = "timestamptz" },
+]
+
+[[tables]]
+name = "lab_orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "encounter_id", type = "int", nullable = false },
+  { name = "ordering_clinician_id", type = "int", nullable = false },
+  { name = "test_code", type = "text", nullable = false },
+  { name = "ordered_at", type = "timestamptz", nullable = false },
+  { name = "collected_at", type = "timestamptz" },
+  { name = "expected_by", type = "timestamptz" },
+  { name = "canceled_at", type = "timestamptz" },
+]
+
+[[tables]]
+name = "lab_results"
+columns = [
+  { name = "result_id", type = "int", nullable = false },
+  { name = "order_id", type = "int", nullable = false },
+  { name = "status", type = "text", nullable = false },
+  { name = "released_at", type = "timestamptz", nullable = false },
+  { name = "superseded_at", type = "timestamptz" },
+  { name = "reviewed_at", type = "timestamptz" },
+]
+
+[[tables]]
+name = "claims"
+columns = [
+  { name = "claim_id", type = "int", nullable = false },
+  { name = "encounter_id", type = "int", nullable = false },
+  { name = "payer_code", type = "text", nullable = false },
+  { name = "payer_claim_number", type = "text" },
+  { name = "submitted_at", type = "timestamptz" },
+]
+
+[[tables]]
+name = "claim_lines"
+columns = [
+  { name = "claim_id", type = "int", nullable = false },
+  { name = "line_number", type = "int", nullable = false },
+  { name = "procedure_code", type = "text", nullable = false },
+  { name = "billed_amount", type = "numeric(12,2)", nullable = false },
+]
+
+[[tables]]
+name = "claim_payments"
+columns = [
+  { name = "payment_id", type = "int", nullable = false },
+  { name = "claim_id", type = "int", nullable = false },
+  { name = "posted_at", type = "timestamptz", nullable = false },
+  { name = "paid_amount", type = "numeric(12,2)", nullable = false },
+]
+
+[[axioms]]
+kind = "unique"
+table = "patients"
+columns = ["patient_id"]
+
+[[axioms]]
+kind = "unique"
+table = "patients"
+columns = ["medical_record_number"]
+
+[[axioms]]
+kind = "unique"
+table = "clinicians"
+columns = ["clinician_id"]
+
+[[axioms]]
+kind = "unique"
+table = "appointments"
+columns = ["appointment_id"]
+
+[[axioms]]
+kind = "unique"
+table = "encounters"
+columns = ["encounter_id"]
+
+[[axioms]]
+kind = "unique"
+table = "encounters"
+columns = ["appointment_id"]
+nulls_distinct = true
+
+[[axioms]]
+kind = "unique"
+table = "lab_orders"
+columns = ["order_id"]
+
+[[axioms]]
+kind = "unique"
+table = "lab_results"
+columns = ["result_id"]
+
+[[axioms]]
+kind = "unique"
+table = "claims"
+columns = ["claim_id"]
+
+[[axioms]]
+kind = "unique"
+table = "claims"
+columns = ["payer_code", "payer_claim_number"]
+nulls_distinct = true
+
+[[axioms]]
+kind = "unique"
+table = "claim_lines"
+columns = ["claim_id", "line_number"]
+
+[[axioms]]
+kind = "unique"
+table = "claim_payments"
+columns = ["payment_id"]
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "appointments"
+child_column = "patient_id"
+parent_table = "patients"
+parent_column = "patient_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "appointments"
+child_column = "clinician_id"
+parent_table = "clinicians"
+parent_column = "clinician_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "encounters"
+child_column = "appointment_id"
+parent_table = "appointments"
+parent_column = "appointment_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "encounters"
+child_column = "patient_id"
+parent_table = "patients"
+parent_column = "patient_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "encounters"
+child_column = "clinician_id"
+parent_table = "clinicians"
+parent_column = "clinician_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "lab_orders"
+child_column = "encounter_id"
+parent_table = "encounters"
+parent_column = "encounter_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "lab_orders"
+child_column = "ordering_clinician_id"
+parent_table = "clinicians"
+parent_column = "clinician_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "lab_results"
+child_column = "order_id"
+parent_table = "lab_orders"
+parent_column = "order_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "claims"
+child_column = "encounter_id"
+parent_table = "encounters"
+parent_column = "encounter_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "claim_lines"
+child_column = "claim_id"
+parent_table = "claims"
+parent_column = "claim_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "claim_payments"
+child_column = "claim_id"
+parent_table = "claims"
+parent_column = "claim_id"
+
+[[axioms]]
+kind = "finite"
+table = "claim_lines"
+column = "billed_amount"
+
+[[axioms]]
+kind = "finite"
+table = "claim_payments"
+column = "paid_amount"

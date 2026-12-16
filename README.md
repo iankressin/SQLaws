@@ -136,6 +136,8 @@ sqlws check --schema schema.toml complete.sql
 
 </details>
 
+The [healthcare example](examples/healthcare/README.md) uses one schema for six outpatient clinic queries, from the daily schedule to insurance claims with multiple payments.
+
 ## Check your own SQL
 
 Start with a report you review by hand. Put the rule you usually check above the query. PostgreSQL treats it as a comment, so your application can run the same file.
