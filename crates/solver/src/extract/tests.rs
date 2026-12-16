@@ -1,6 +1,6 @@
 use crate::test_support::*;
 
-use super::{OpaqueDecoder, eval_int, parse_smt_int};
+use super::{eval_int, parse_smt_int};
 
 fn decoded_cells() -> [(SymVal, CellValue); 14] {
     let opaque = |label: &str| CellValue::Opaque(String::from(label));
@@ -68,12 +68,6 @@ fn cells_and_tables_decode_by_type_and_position_and_reject_out_of_domain_or_misa
         assert_eq!(extracted.rows.len(), 1);
         assert_eq!(extracted.rows[0].cells, vec![CellValue::Int(10), CellValue::Int(20)]);
     });
-    let mut decoder = OpaqueDecoder::default();
-    let first_seen = [(42, "v0"), (-7, "v1"), (i128::MAX, "v2"), (i128::MIN, "v3"), (0, "v4")];
-    for (raw, label) in first_seen.into_iter().chain([(-7, "v1"), (42, "v0")]) {
-        assert_eq!(decoder.decode(raw), label, "{raw}");
-    }
-    assert_eq!(decoder.labels.len(), 5);
 }
 
 #[test]

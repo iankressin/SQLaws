@@ -118,7 +118,6 @@ fn mismatched_pairs() -> [(SymVal, SymVal); 10] {
 fn assert_equalities(lhs: &SymVal, rhs: &SymVal, sql_eq: TriBool, not_distinct: bool) {
     let row = (lhs, rhs);
     assert_sym_bool(&lhs.sql_eq(rhs).expect("same type"), sql_eq, &row);
-    assert_eq!(eval_z3_bool(&lhs.eq_non_null(rhs).expect("same type")), sql_eq == True, "{row:?}");
     let indistinct = lhs.is_not_distinct_from(rhs).expect("same type");
     assert_eq!(eval_z3_bool(&indistinct), not_distinct, "{row:?}");
 }
@@ -135,7 +134,6 @@ fn equality_operations_handle_values_nulls_and_type_mismatches() {
     for (first, second) in mismatched_pairs() {
         for (lhs, rhs) in [(&first, &second), (&second, &first)] {
             assert_invariant_err(&lhs.is_not_distinct_from(rhs));
-            assert_invariant_err(&lhs.eq_non_null(rhs));
             assert_invariant_err(&lhs.sql_eq(rhs));
             assert_invariant_err(&lhs.require_same_type(rhs));
         }

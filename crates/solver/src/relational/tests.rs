@@ -51,7 +51,7 @@ fn select_column(input: Plan, col_ref: ColumnRef, alias: &str) -> Plan {
 }
 
 fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, SolverError> {
-    encode_rel(plan, inputs, &TextDomain::from_plan(plan))
+    encode_rel(plan, inputs, &TextDomain::from_plans([plan]))
 }
 
 #[test]

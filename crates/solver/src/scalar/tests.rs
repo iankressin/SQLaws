@@ -53,7 +53,7 @@ fn text_domain_with(literals: &[&str]) -> TextDomain {
     let predicate = literals
         .iter()
         .fold(lit_bool(true), |all, text| bin(BinaryOp::And, all, eq(col("s"), lit_text(text))));
-    TextDomain::from_plan(&filter(scan("t"), predicate))
+    TextDomain::from_plans([&filter(scan("t"), predicate)])
 }
 
 /// A column of every type. Int, bool and text NULLs carry a non-NULL neighbour's payload, so

@@ -1,4 +1,4 @@
-use super::TextDomain;
+use super::{SyntheticLabels, TextDomain};
 use crate::test_support::*;
 
 fn text_eq(name: &str, value: &str) -> Expr {
@@ -48,15 +48,15 @@ fn assert_decodes(domain: &TextDomain, ids: LiteralIds<'_>, sequence: Decodings<
         if domain.id_for_literal(name).is_none() {
             synthetic.insert(id);
         }
-        assert_eq!(decoder.extras.len(), synthetic.len(), "extras after decode({id})");
+        assert_eq!(decoder.extras.labels.len(), synthetic.len(), "extras after decode({id})");
     }
 }
 
 #[test]
 fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_ids_freshly() {
     let plan = build_composite_plan();
-    let domain = TextDomain::from_plan(&plan);
-    assert_eq!(domain, TextDomain::from_plan(&plan));
+    let domain = TextDomain::from_plans([&plan]);
+    assert_eq!(domain, TextDomain::from_plans([&plan]));
     let literals = ["alpha", "beta", "delta", "mango", "zebra"];
     let mut ids: Vec<_> = (0..).zip(literals).map(|(id, literal)| (literal, Some(id))).collect();
     ids.push(("missing", None));
@@ -83,18 +83,23 @@ fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_i
         (&["s0", "s2"], &[], &[(10, "s1"), (11, "s3")]),
     ];
     for (literals, ids, sequence) in cases {
-        let domain = TextDomain::from_plan(&project_texts(scan("items"), literals));
+        let domain = TextDomain::from_plans([&project_texts(scan("items"), literals)]);
         assert_decodes(&domain, ids, sequence);
     }
-    let scan_only = TextDomain::from_plan(&scan("empty"));
+    let scan_only = TextDomain::from_plans([&scan("empty")]);
     let non_text_plan = filter(scan("empty"), eq(col("id"), lit_int(42)));
-    assert_eq!(scan_only, TextDomain::from_plan(&non_text_plan));
+    assert_eq!(scan_only, TextDomain::from_plans([&non_text_plan]));
     assert_decodes(&scan_only, &[("s0", None), ("", None)], &[(0, "s0"), (-1, "s1"), (99, "s2")]);
     let named = |value: &str| filter(scan("t"), text_eq("name", value));
     let (b, a) = (named("b"), named("a"));
     let domain = TextDomain::from_plans([&b, &a, &b]);
     assert_eq!(domain.id_for_literal("a"), Some(0));
     assert_eq!(domain.id_for_literal("b"), Some(1));
-    assert_eq!(TextDomain::from_plans([&a]), TextDomain::from_plan(&a));
     assert_eq!(TextDomain::from_plans([]).id_for_literal("a"), None);
+    let mut opaque_labels = SyntheticLabels::default();
+    let first_seen = [(42, "v0"), (-7, "v1"), (i128::MAX, "v2"), (i128::MIN, "v3"), (0, "v4")];
+    for (raw, label) in first_seen.into_iter().chain([(-7, "v1"), (42, "v0")]) {
+        assert_eq!(opaque_labels.label(raw, 'v', |_| false), label, "{raw}");
+    }
+    assert_eq!(opaque_labels.labels.len(), 5);
 }
