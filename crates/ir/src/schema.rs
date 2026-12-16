@@ -115,27 +115,20 @@ impl OutputSchema {
     /// The columns of base table `name`, visible by its table name.
     #[must_use]
     pub fn of_table(name: &TableName, table: &TableSchema) -> Self {
-        let columns = table
-            .columns
-            .iter()
-            .map(|col| OutputColumn {
-                qualifier: None,
-                name: col.name.clone(),
-                ty: col.ty,
-                nullable: col.nullable,
-            })
-            .collect();
-        Self::with_scopes(columns, BTreeSet::new()).requalified(name.qualifier())
+        let columns = table.columns.iter().map(|col| OutputColumn {
+            qualifier: None,
+            name: col.name.clone(),
+            ty: col.ty,
+            nullable: col.nullable,
+        });
+        Self::with_scopes(columns.collect(), BTreeSet::new()).requalified(name.qualifier())
     }
 
     /// The same columns, all visible only through `qualifier`.
     #[must_use]
     pub fn requalified(self, qualifier: TableQualifier) -> Self {
-        let columns = self
-            .columns
-            .into_iter()
-            .map(|col| OutputColumn { qualifier: Some(qualifier.clone()), ..col })
-            .collect();
+        let requalify = |col| OutputColumn { qualifier: Some(qualifier.clone()), ..col };
+        let columns = self.columns.into_iter().map(requalify).collect();
         Self::with_scopes(columns, BTreeSet::from([qualifier]))
     }
 
