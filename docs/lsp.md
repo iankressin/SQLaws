@@ -27,7 +27,7 @@ hints refresh to reflect checks and schema changes that happened while it
 was hidden. Hints you switched off stay off. The configuration leaves your
 keymaps and SQL highlighting in place. Files without SQLWS directives stay quiet.
 
-Save [the example schema](../crates/cli/tests/fixtures/schema.toml) as
+Save [the example schema](../crates/cli/tests/fixtures/schemas/schema.toml) as
 `schema.toml` in a new directory. Create `orders.sql` beside it and save this
 query.
 

@@ -49,7 +49,7 @@ f=crates/cli/tests/fixtures
 "$cli" --version
 "$cli" --help
 "$cli" check --help
-"$cli" check "$f/failing_left_join_fanout.sql" --schema "$f/schema.toml" --format json "$f/passing_order_totals.sql"
+"$cli" check "$f/cli/reports/failing_left_join_fanout.sql" --schema "$f/schemas/schema.toml" --format json "$f/cli/reports/passing_order_totals.sql"
 ```
 
 - Check bound precedence, file order, stdin via `-`, single-file success, counterexamples, invalid input and discovery of supported laws. Try two independent invalid files, a typo in an axiom column, and a one-table violation with 100 unused tables. Parse the JSON and check its fields. Preserve examples of output that require a human to interpret.
