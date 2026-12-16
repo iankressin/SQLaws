@@ -2275,6 +2275,7 @@ dependencies = [
  "sqlws-frontend",
  "sqlws-ir",
  "sqlws-solver",
+ "thiserror",
 ]
 
 [[package]]
