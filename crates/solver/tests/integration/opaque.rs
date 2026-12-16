@@ -84,7 +84,6 @@ fn opaque_equality_keeps_duplicate_rows_whose_tokens_match() {
     let ids = column_cells(&cx.output, "id");
     assert_eq!(ids, column_cells(&cx.output, "owner"), "{cx:?}");
     assert!(ids.iter().all(is_synthetic_token), "{cx:?}");
-
     accounts().with(vec![unique_axiom("accounts", &["id"], false)]).proves(&plan, &law);
 }
 
@@ -109,9 +108,7 @@ fn opaque_null_checks_are_two_valued_and_typed_nulls_project_as_null() {
     let cx = accounts().violates(&missing, &law, sql);
     assert!(!cx.output.rows.is_empty(), "{cx:?}");
     assert!(column_cells(&cx.output, "owner").iter().all(CellValue::is_null), "{cx:?}");
-
     accounts().proves(&accounts_where(is_not_null(ucol("owner")), &["owner"]), &law);
-
     let typed_null =
         project(scan("accounts", None), vec![(typed_null_lit(SqlType::Opaque), "owner")]);
     let sql = "SELECT CAST(NULL AS VARCHAR) AS owner FROM accounts";
@@ -125,15 +122,12 @@ fn left_join_on_an_opaque_key_pads_unmatched_sessions_until_a_foreign_key_holds(
     let law = not_null_law("account");
     let cx = sessions_and_accounts("opaque not null").violates(&plan, &law, SESSIONS_LEFT_JOIN_SQL);
     assert!(column_cells(&cx.output, "account").iter().any(CellValue::is_null), "{cx:?}");
-
     let fk = fk_axiom("sessions", "account_id", "accounts", "id");
     sessions_and_accounts("opaque not null").with(vec![fk.clone()]).proves(&plan, &law);
-
     let optional = sessions_and_accounts("opaque").with(vec![fk.clone()]);
     let cx = optional.violates(&plan, &law, SESSIONS_LEFT_JOIN_SQL);
     let sessions = input_table(&cx, "sessions");
     assert!(column_cells(sessions, "account_id").iter().any(CellValue::is_null), "{cx:?}");
-
     let axioms = vec![fk, not_null_axiom("sessions", "account_id")];
     sessions_and_accounts("opaque").with(axioms).proves(&plan, &law);
 }
@@ -145,11 +139,9 @@ fn left_join_fans_out_on_duplicate_opaque_keys_until_the_key_is_unique() {
     let session_key = unique_axiom("sessions", &["sid"], false);
     let fan_out = sessions_and_accounts("opaque not null").with(vec![session_key.clone()]);
     let cx = fan_out.violates(&plan, &law, SESSIONS_LEFT_JOIN_SQL);
-    let accounts = input_table(&cx, "accounts");
-    assert_eq!(accounts.rows.len(), 2, "{cx:?}");
-    assert!(is_synthetic_token(cell(accounts, 0, "id")), "{cx:?}");
-    assert_eq!(cell(accounts, 0, "id"), cell(accounts, 1, "id"), "{cx:?}");
-
+    let ids = column_cells(input_table(&cx, "accounts"), "id");
+    assert_eq!(ids.len(), 2, "{cx:?}");
+    assert!(is_synthetic_token(&ids[0]) && ids[0] == ids[1], "{cx:?}");
     let axioms = vec![session_key, unique_axiom("accounts", &["id"], true)];
     sessions_and_accounts("opaque not null").with(axioms).proves(&plan, &law);
 }
@@ -174,7 +166,6 @@ fn duplicate_opaque_tokens_break_unique_until_distinct_collapses_them() {
         column_cells(&cx.output, "owner").into_iter().filter(|value| !value.is_null()).collect();
     assert!(tokens.iter().all(is_synthetic_token), "{cx:?}");
     assert!(tokens.iter().collect::<BTreeSet<_>>().len() < tokens.len(), "{cx:?}");
-
     for nulls_distinct in [false, true] {
         accounts().proves(&distinct(owners()), &unique_law(&["owner"], nulls_distinct));
     }
@@ -196,7 +187,6 @@ fn opaque_column_axioms_prove_not_null_and_unique_in_their_nulls_distinct_mode()
     for law in [nulls_equal, nulls_apart] {
         accounts().with(vec![unique_axiom("accounts", &["owner"], false)]).proves(&owners(), &law);
     }
-
     let law = not_null_law("owner");
     let cx = accounts().violates(&owners(), &law, sql);
     assert!(column_cells(&cx.output, "owner").iter().any(CellValue::is_null), "{cx:?}");
@@ -214,7 +204,6 @@ fn ungrouped_aggregate_over_no_matching_opaque_rows_sums_to_null_and_counts_zero
     let cx = accounts().violates(&plan, &not_null_law("total"), MATCHED_TOTALS_SQL);
     let zero = || CellValue::Int(0);
     assert_eq!(cx.output.rows, vec![row([CellValue::Null, zero(), zero()])], "{cx:?}");
-
     accounts().proves(&plan, &not_null_law("owners"));
 }
 
@@ -235,11 +224,7 @@ fn sample_accounts() -> TableInstance {
     )
 }
 
-fn run_with_schema_hints(
-    plan: &RelationalExpression,
-    sql: &str,
-    accounts: TableInstance,
-) -> TableInstance {
+fn run_hinted(plan: &RelationalExpression, sql: &str, accounts: TableInstance) -> TableInstance {
     let cat = accounts_catalog();
     let output = validate_plan(&cat, plan).expect("opaque plan validates");
     let hints = OutputTypeHints::from_schema(&output);
@@ -251,30 +236,22 @@ fn run_with_schema_hints(
 
 #[test]
 fn duckdb_groups_and_deduplicates_opaque_tokens_with_bag_semantics() {
-    let grouped = run_with_schema_hints(&owner_groups(), OWNER_GROUPS_SQL, sample_accounts());
+    let grouped = run_hinted(&owner_groups(), OWNER_GROUPS_SQL, sample_accounts());
     let group = |owner: CellValue, total: i128, counted: i128| {
         row([owner, CellValue::Int(total), CellValue::Int(counted)])
     };
-    let expected = table_rows(
-        &["owner", "total_rows", "owners"],
-        vec![
-            group(opaque_cell("v1"), 2, 2),
-            group(CellValue::Null, 2, 0),
-            group(opaque_cell("v0"), 1, 1),
-        ],
-    );
+    let (v0, v1, null) = (opaque_cell("v0"), opaque_cell("v1"), CellValue::Null);
+    let groups = vec![group(v1.clone(), 2, 2), group(null.clone(), 2, 0), group(v0.clone(), 1, 1)];
+    let expected = table_rows(&["owner", "total_rows", "owners"], groups);
     assert_eq!(assert_bag_eq(&expected, &grouped), Ok(()));
 
     let sql = "SELECT DISTINCT owner FROM accounts";
-    let deduplicated = run_with_schema_hints(&distinct(owners()), sql, sample_accounts());
-    let expected = table_rows(
-        &["owner"],
-        vec![row([opaque_cell("v1")]), row([CellValue::Null]), row([opaque_cell("v0")])],
-    );
+    let deduplicated = run_hinted(&distinct(owners()), sql, sample_accounts());
+    let expected = table_rows(&["owner"], vec![row([v1]), row([null]), row([v0])]);
     assert_eq!(assert_bag_eq(&expected, &deduplicated), Ok(()));
 
     let empty = table_rows(&["id", "owner", "n"], Vec::new());
-    let no_groups = run_with_schema_hints(&owner_groups(), OWNER_GROUPS_SQL, empty);
+    let no_groups = run_hinted(&owner_groups(), OWNER_GROUPS_SQL, empty);
     let expected = table_rows(&["owner", "total_rows", "owners"], Vec::new());
     assert_eq!(assert_bag_eq(&expected, &no_groups), Ok(()));
 }
@@ -287,9 +264,8 @@ fn duckdb_decodes_varchar_outputs_as_opaque_only_under_an_opaque_hint() {
         execute_in_duckdb(sql, &accounts_catalog(), &inputs([("accounts", one_account())]))
             .unwrap_or_else(|err| panic!("DuckDB failed for `{sql}`: {err:?}"));
     assert_eq!(untyped.rows, vec![row([text_cell("v0")])]);
-
     let ids = project_columns(scan("accounts", None), &["id"]);
-    let hinted = run_with_schema_hints(&ids, sql, one_account());
+    let hinted = run_hinted(&ids, sql, one_account());
     assert_eq!(hinted.rows, vec![row([opaque_cell("v0")])]);
 }
 
@@ -298,13 +274,11 @@ fn oracle_checks_opaque_foreign_keys_and_cell_types() {
     let fk = fk_axiom("sessions", "account_id", "accounts", "id");
     let verification =
         sessions_and_accounts("opaque").with(vec![fk.clone()]).spec(&not_null_law("account"));
-    let session_rows = |account_id: CellValue| {
-        table_rows(&["sid", "account_id"], vec![row([CellValue::Int(1), account_id])])
-    };
     let dataset = |account_id: CellValue| {
-        inputs([("accounts", sample_accounts()), ("sessions", session_rows(account_id))])
+        let sessions =
+            table_rows(&["sid", "account_id"], vec![row([CellValue::Int(1), account_id])]);
+        inputs([("accounts", sample_accounts()), ("sessions", sessions)])
     };
-
     for valid in [opaque_cell("v3"), CellValue::Null] {
         assert_eq!(check_schema_and_axioms(&verification, &dataset(valid)), Ok(()));
     }
@@ -314,7 +288,6 @@ fn oracle_checks_opaque_foreign_keys_and_cell_types() {
         panic!("a dangling opaque child key must violate the foreign key");
     };
     assert_eq!(*axiom, fk);
-
     let text_key = text_cell("v3");
     assert_eq!(
         check_schema_and_axioms(&verification, &dataset(text_key.clone())),

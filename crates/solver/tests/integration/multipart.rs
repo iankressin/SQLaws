@@ -28,11 +28,7 @@ fn cross_schema_orders_catalog() -> (TableName, TableName, Catalog) {
     (s1, s2, cat)
 }
 
-fn cross_schema_orders_join_plan(
-    s1: &TableName,
-    s2: &TableName,
-    kind: JoinKind,
-) -> RelationalExpression {
+fn s1_join_s2(s1: &TableName, s2: &TableName, kind: JoinKind) -> RelationalExpression {
     let joined = join(kind, qscan(s1), qscan(s2), eq(q3col(s1, "id"), q3col(s2, "id")));
     let items =
         vec![(q3col(s1, "id"), "order_id"), (q3col(s1, "tag"), "tag"), (q3col(s2, "note"), "note")];
@@ -45,18 +41,15 @@ fn cross_schema_unaliased_inner_and_left_join_verify_and_replay() {
     let orders = verifier(cat, 3);
     let not_null_note = not_null_law("note");
     let unique_order = unique_law(&["order_id"], false);
-
-    let inner_plan = cross_schema_orders_join_plan(&s1, &s2, JoinKind::Inner);
+    let inner_plan = s1_join_s2(&s1, &s2, JoinKind::Inner);
     orders.proves(&inner_plan, &not_null_note);
     let inner_cx = orders.violates(&inner_plan, &unique_order, &render_sql(&inner_plan));
     assert!(inner_cx.output.rows.len() >= 2);
-
-    let left_plan = cross_schema_orders_join_plan(&s1, &s2, JoinKind::Left);
+    let left_plan = s1_join_s2(&s1, &s2, JoinKind::Left);
     let left_sql = render_sql(&left_plan);
     let left_cx = orders.violates(&left_plan, &not_null_note, &left_sql);
     assert_eq!(left_cx.inputs[&s1].rows.len(), 1);
     assert!(column_cells(&left_cx.output, "note").contains(&CellValue::Null));
-
     let dup_cx = orders.violates(&left_plan, &unique_order, &left_sql);
     assert!(dup_cx.output.rows.len() >= 2);
 }
@@ -64,8 +57,8 @@ fn cross_schema_unaliased_inner_and_left_join_verify_and_replay() {
 #[test]
 fn cross_schema_join_duckdb_handles_empty_nulls_duplicates_and_left_padding() {
     let (s1, s2, cat) = cross_schema_orders_catalog();
-    let inner_sql = render_sql(&cross_schema_orders_join_plan(&s1, &s2, JoinKind::Inner));
-    let left_sql = render_sql(&cross_schema_orders_join_plan(&s1, &s2, JoinKind::Left));
+    let inner_sql = render_sql(&s1_join_s2(&s1, &s2, JoinKind::Inner));
+    let left_sql = render_sql(&s1_join_s2(&s1, &s2, JoinKind::Left));
     let out_cols = &["order_id", "tag", "note"];
 
     let empty = BTreeMap::from([
@@ -88,12 +81,9 @@ fn cross_schema_join_duckdb_handles_empty_nulls_duplicates_and_left_padding() {
 
     let inner_actual =
         execute_in_duckdb(&inner_sql, &cat, &populated).expect("inner cross-schema join");
-    assert_bag_eq(
-        &table_rows(out_cols, vec![matched_row.clone(), matched_row.clone()]),
-        &inner_actual,
-    )
-    .expect("inner join keeps duplicate bag rows and drops unmatched left row");
-
+    let doubled = vec![matched_row.clone(), matched_row.clone()];
+    assert_bag_eq(&table_rows(out_cols, doubled), &inner_actual)
+        .expect("inner join keeps duplicate bag rows and drops unmatched left row");
     let left_actual =
         execute_in_duckdb(&left_sql, &cat, &populated).expect("left cross-schema join");
     let padded = vec![matched_row.clone(), matched_row, unmatched_row];
@@ -123,7 +113,6 @@ fn cross_schema_foreign_key_proves_when_non_null_and_allows_null_child() {
     let fk = as_axiom(&fk_axiom("invoices", "order_id", "orders", "order_id"), &invoices)
         .expect("foreign_key must have an axiom subject");
     let law = not_null_law("customer");
-
     invoices_and_orders("int not null").with(vec![fk.clone()]).proves(&plan, &law);
 
     // SQL foreign keys are vacuously satisfied when the child column is NULL.
@@ -131,7 +120,6 @@ fn cross_schema_foreign_key_proves_when_non_null_and_allows_null_child() {
         invoices_and_orders("int").with(vec![fk.clone()]).violates(&plan, &law, &render_sql(&plan));
     assert_eq!(cell(&cx.inputs[&invoices], 0, "order_id"), &CellValue::Null);
     assert_eq!(cell(&cx.output, 0, "customer"), &CellValue::Null);
-
     let not_null_child = as_axiom(&not_null_law("order_id"), &invoices)
         .expect("not_null must have an axiom subject");
     invoices_and_orders("int").with(vec![fk, not_null_child]).proves(&plan, &law);
@@ -144,11 +132,9 @@ fn preserves_sum_on_non_public_schema_table_proves_and_violates_with_oracle() {
         verifier(catalog(vec![qtable("analytics", "orders", "region text, amount int")]), 3);
     let law = preserves_sum_law("orders", "amount", "total")
         .with("input_schema", Value::Schema(orders.schema().clone()));
-
     let totals = vec![agg_sum(q3ref(&orders, "amount"), "total")];
     let grouped_plan = aggregate(qscan(&orders), vec![q3ref(&orders, "region")], totals);
     analytics.proves(&grouped_plan, &law);
-
     let distinct_plan =
         distinct(project(qscan(&orders), vec![(q3col(&orders, "amount"), "total")]));
     let cx = analytics.violates(&distinct_plan, &law, &render_sql(&distinct_plan));
@@ -170,19 +156,13 @@ fn pathological_dotted_schema_and_table_names_keep_z3_symbols_independent() {
     let smt2 = law_smt2(&plan, &test_spec, &law, 2).expect("dump_smt2 must succeed");
     assert!(smt2.contains("t0_a.\"b.c\""), "expected indexed t0 symbol in:\n{smt2}");
     assert!(smt2.contains("t1_\"a.b\".c"), "expected indexed t1 symbol in:\n{smt2}");
-
     let left_only = project(qscan(&left_table), vec![(q3col(&left_table, "v"), "left_v")]);
     let left_sql = render_sql(&left_only);
     let cx = verifier(cat.clone(), 1).violates(&left_only, &not_null_law("left_v"), &left_sql);
     assert_eq!(cell(&cx.output, 0, "left_v"), &CellValue::Null);
-
     let neq_cx = verifier(cat, 2).violates(&plan, &law, &render_sql(&plan));
-    for row_idx in 0..neq_cx.output.rows.len() {
-        assert_ne!(
-            cell(&neq_cx.output, row_idx, "left_v"),
-            cell(&neq_cx.output, row_idx, "right_v")
-        );
-    }
+    let right = column_cells(&neq_cx.output, "right_v");
+    assert!(column_cells(&neq_cx.output, "left_v").iter().zip(&right).all(|(l, r)| l != r));
 }
 
 #[test]
@@ -205,24 +185,12 @@ fn pathological_delimiter_names_in_table_and_column_keep_z3_symbols_independent(
 
 #[test]
 fn duckdb_session_set_search_path_resolves_unqualified_tables_in_order() {
-    let cat = catalog(vec![
-        qtable("billing", "orders", "id int not null"),
-        qtable("public", "orders", "id int not null"),
-        qtable("public", "customers", "id int not null"),
-    ]);
-    let data = BTreeMap::from([
-        (TableName::qualified("billing", "orders"), ids(101)),
-        (TableName::public("orders"), ids(202)),
-        (TableName::public("customers"), ids(303)),
-    ]);
-
+    let entries =
+        [("billing", "orders", 101), ("public", "orders", 202), ("public", "customers", 303)];
+    let (cat, data) = search_path_fixture(&entries);
     let mut session = DuckDbSession::open().expect("session must open");
-    assert_eq!(
-        query(&mut session, &cat, &data, "SELECT id FROM orders"),
-        ids(202),
-        "public.orders"
-    );
-
+    let public_orders = query(&mut session, &cat, &data, "SELECT id FROM orders");
+    assert_eq!(public_orders, ids(202), "public.orders");
     session
         .set_search_path(&[SchemaName::new("billing"), SchemaName::public()])
         .expect("set search_path to billing, public");
@@ -236,27 +204,24 @@ fn query(session: &mut DuckDbSession, cat: &Catalog, data: &Dataset, sql: &str) 
     session.execute_one(sql, cat, data).unwrap_or_else(|err| panic!("`{sql}` failed: {err:?}"))
 }
 
-fn special_search_path_fixture() -> (Catalog, Dataset) {
-    let entries = [
+fn search_path_fixture(entries: &[(&str, &str, i128)]) -> (Catalog, Dataset) {
+    let tables = entries.iter().map(|&(schema, table, _)| qtable(schema, table, "id int not null"));
+    let data =
+        entries.iter().map(|&(schema, table, id)| (TableName::qualified(schema, table), ids(id)));
+    (catalog(tables.collect()), data.collect())
+}
+
+#[test]
+fn duckdb_session_set_search_path_handles_empty_and_special_schema_names() {
+    let (cat, data) = search_path_fixture(&[
         ("a,b", "orders", 1),
         ("o'reilly", "orders", 2),
         ("a\"b", "orders", 3),
         ("o'reilly", "quote_only", 20),
         ("a\"b", "dquote_only", 30),
         ("public", "orders", 4),
-    ];
-    let tables = entries.iter().map(|&(schema, table, _)| qtable(schema, table, "id int not null"));
-    let data = entries
-        .into_iter()
-        .map(|(schema, table, id)| (TableName::qualified(schema, table), ids(id)));
-    (catalog(tables.collect()), data.collect())
-}
-
-#[test]
-fn duckdb_session_set_search_path_handles_empty_and_special_schema_names() {
-    let (cat, data) = special_search_path_fixture();
+    ]);
     let mut session = DuckDbSession::open().expect("session must open");
-
     session.set_search_path(&[]).expect("empty search_path must succeed");
     assert!(
         session.execute_one("SELECT id FROM orders", &cat, &data).is_err(),
@@ -264,7 +229,6 @@ fn duckdb_session_set_search_path_handles_empty_and_special_schema_names() {
     );
     let explicit = query(&mut session, &cat, &data, "SELECT id FROM public.orders");
     assert_eq!(explicit, ids(4), "qualified lookup must still work with an empty search_path");
-
     for (schema, expected_id) in [("a,b", 1), ("o'reilly", 2), ("a\"b", 3)] {
         session
             .set_search_path(&[SchemaName::new(schema), SchemaName::public()])
