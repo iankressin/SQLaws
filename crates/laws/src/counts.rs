@@ -135,9 +135,8 @@ pub(crate) type QueryCase =
 /// An example's name, the input table's flags, and whether it holds.
 pub(crate) type NumericCase = (&'static str, &'static [i128], bool);
 
-/// An example's name, the input's `(symbol, flag)` rows, the output's `(token, count)` rows, and
-/// whether it holds.
-pub(crate) type BySumCase = (
+/// An example's name, the input's and the output's `(text key, int)` rows, and whether it holds.
+pub(crate) type KeyedCase = (
     &'static str,
     &'static [(Option<&'static str>, i128)],
     &'static [(Option<&'static str>, i128)],
@@ -230,11 +229,26 @@ impl Tables {
         self.query_examples(key, &call, cases)
     }
 
-    /// Examples summing `out(token, output)` per `input(symbol, flag)` key.
-    pub(crate) fn by_sum_examples(self, cases: &[BySumCase]) -> Vec<Example> {
-        let call = self.summing().with("by", Value::pairs(&[("symbol", "token")]));
-        let input_columns = [("symbol", SqlType::Text), (self.flag, SqlType::Int)];
-        let output_columns = [("token", SqlType::Text), (self.output, SqlType::Int)];
+    /// Examples summing `out(output_key, output)` per `input(input_key, flag)` key.
+    pub(crate) fn by_sum_examples(
+        self,
+        (input_key, output_key): (&'static str, &'static str),
+        cases: &[KeyedCase],
+    ) -> Vec<Example> {
+        let call = self.summing().with("by", Value::pairs(&[(input_key, output_key)]));
+        self.keyed_examples([input_key, self.flag], [output_key, self.output], &call, cases)
+    }
+
+    /// Examples whose `input` and `out` hold `(text, int)` rows in the named columns.
+    pub(crate) fn keyed_examples(
+        self,
+        input_columns: [&'static str; 2],
+        output_columns: [&'static str; 2],
+        call: &Call,
+        cases: &[KeyedCase],
+    ) -> Vec<Example> {
+        let typed = |[key, count]: [&'static str; 2]| [(key, SqlType::Text), (count, SqlType::Int)];
+        let (input_columns, output_columns) = (typed(input_columns), typed(output_columns));
         let examples = cases.iter().map(|&(name, input, out, holds)| {
             let input = ExampleTable::public(self.input, &input_columns, keyed_counts(input));
             let out = ExampleTable::public("out", &output_columns, keyed_counts(out));

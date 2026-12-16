@@ -2,7 +2,7 @@ use sqlws_ir::{CellValue, SqlType};
 
 use crate::call::Value;
 use crate::counts::{
-    BTC, BY_FILTERED, BySumCase, CountKind, ETH, NumericCase, SOL, TableCase, Tables, filtered,
+    BTC, BY_FILTERED, CountKind, ETH, KeyedCase, NumericCase, SOL, TableCase, Tables, filtered,
 };
 use crate::example::{Example, ExampleTable, column, int_cell, select_where};
 use crate::law::LawDoc;
@@ -24,7 +24,7 @@ impl CountKind for AtMostOnce {
         examples.extend(TOKENS.table_examples(&TOKENS.summing(), SUMS));
         examples.extend(TOKENS.numeric_examples("1.25", NUMERIC).into_iter().flatten());
         examples.extend(FILTERED.iter().map(weight_example));
-        examples.extend(TOKENS.by_sum_examples(BY_SUM));
+        examples.extend(TOKENS.by_sum_examples(("symbol", "token"), BY_SUM));
         examples.extend(TOKENS.by_filtered_examples("symbol", &[BY_FILTERED]));
         examples
     }
@@ -64,7 +64,7 @@ const FILTERED: &[WeightCase] = &[
     ("filtered_tightens_bound_and_fails", &[(Some(1), 2), (Some(0), 10)], &[2], false),
 ];
 
-const BY_SUM: &[BySumCase] = &[
+const BY_SUM: &[KeyedCase] = &[
     ("by_sum_both_empty", &[], &[], true),
     (
         "by_sum_dropped_and_zero_keys_pass",

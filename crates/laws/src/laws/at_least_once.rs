@@ -1,5 +1,5 @@
 use crate::counts::{
-    BTC, BY_FILTERED, BySumCase, CountKind, NumericCase, QueryCase, SOL, TableCase, Tables,
+    BTC, BY_FILTERED, CountKind, KeyedCase, NumericCase, QueryCase, SOL, TableCase, Tables,
     filtered,
 };
 use crate::example::Example;
@@ -23,7 +23,7 @@ impl CountKind for AtLeastOnce {
         examples.extend(TOKENS.numeric_examples("1.25", NUMERIC).into_iter().flatten());
         examples.extend(TOKENS.query_examples("symbol", &filtered(counting.clone()), FILTERED));
         examples.extend(TOKENS.query_examples("symbol", &counting, WHERE_WITHOUT_FILTERED));
-        examples.extend(TOKENS.by_sum_examples(BY_SUM));
+        examples.extend(TOKENS.by_sum_examples(("symbol", "token"), BY_SUM));
         examples.extend(TOKENS.by_filtered_examples("symbol", &[BY_FILTERED]));
         examples
     }
@@ -76,7 +76,7 @@ const WHERE_WITHOUT_FILTERED: &[QueryCase] = &[(
     false,
 )];
 
-const BY_SUM: &[BySumCase] = &[
+const BY_SUM: &[KeyedCase] = &[
     ("by_sum_both_empty", &[], &[], true),
     ("by_sum_fanout_and_extra_key_pass", &[(BTC, 1)], &[(BTC, 2), (SOL, 1)], true),
     ("by_sum_missing_key_fails", &[(BTC, 1)], &[], false),
