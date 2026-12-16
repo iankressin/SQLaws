@@ -2264,7 +2264,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "clap",
  "comfy-table",
@@ -2280,7 +2280,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-frontend"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "jiff",
  "serde",
@@ -2293,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-ir"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "serde",
  "thiserror",
@@ -2301,7 +2301,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-laws"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "sqlws-ir",
  "thiserror",
@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-lsp"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "crossbeam-channel",
  "ls-types",
@@ -2323,7 +2323,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-solver"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "duckdb",
  "insta",
