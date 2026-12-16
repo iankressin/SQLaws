@@ -48,7 +48,6 @@ pub(crate) fn decode(output: &Output, job: &CheckJob) -> Result<FileReport, Chec
         let consistent = match &result.outcome {
             Outcome::Proven { bound, .. } => *bound == file.bound && result.violation.is_none(),
             Outcome::Violated { counterexample, .. } => {
-                violated = true;
                 result.violation.as_ref().is_some_and(|text| !text.trim().is_empty())
                     && valid_rows(&counterexample.output)
                     && counterexample.inputs.values().all(valid_rows)
@@ -57,6 +56,7 @@ pub(crate) fn decode(output: &Output, job: &CheckJob) -> Result<FileReport, Chec
         if result.label != site.label || !consistent {
             return Err(CheckError::Incompatible);
         }
+        violated |= matches!(result.outcome, Outcome::Violated { .. });
     }
     if violated != violations {
         return Err(CheckError::Incompatible);

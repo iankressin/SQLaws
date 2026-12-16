@@ -388,28 +388,24 @@ fn initialize_result() -> InitializeResult {
 
 fn handle_notification(session: &mut Session, note: Notification, now: Instant) -> Update {
     match note.method.as_str() {
-        DidOpenTextDocument::METHOD => match serde_json::from_value(note.params) {
-            Ok(params) => session.open(params, now),
-            Err(_) => Ok(None),
-        },
-        DidChangeTextDocument::METHOD => match serde_json::from_value(note.params) {
-            Ok(params) => session.change(params, now),
-            Err(_) => Ok(None),
-        },
+        DidOpenTextDocument::METHOD => {
+            let Ok(params) = serde_json::from_value(note.params) else { return Ok(None) };
+            session.open(params, now)
+        }
+        DidChangeTextDocument::METHOD => {
+            let Ok(params) = serde_json::from_value(note.params) else { return Ok(None) };
+            session.change(params, now)
+        }
         DidSaveTextDocument::METHOD => {
-            if let Ok(params) = serde_json::from_value(note.params) {
-                session.save(params, now)?;
-            }
+            let Ok(params) = serde_json::from_value(note.params) else { return Ok(None) };
+            session.save(params, now)?;
             Ok(None)
         }
         DidCloseTextDocument::METHOD => {
-            let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(note.params)
-            else {
-                return Ok(None);
-            };
-            let uri = params.text_document.uri;
-            let Some(document) = session.close(&uri) else { return Ok(None) };
-            Ok(Some(PublishDiagnosticsParams::new(uri, Vec::new(), Some(document.version))))
+            let Ok(params) = serde_json::from_value(note.params) else { return Ok(None) };
+            let DidCloseTextDocumentParams { text_document: item } = params;
+            let Some(document) = session.close(&item.uri) else { return Ok(None) };
+            Ok(Some(PublishDiagnosticsParams::new(item.uri, Vec::new(), Some(document.version))))
         }
         _ => Ok(None),
     }
