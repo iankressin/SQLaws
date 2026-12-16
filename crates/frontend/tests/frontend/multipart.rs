@@ -2,7 +2,8 @@ use sqlws_frontend::LoweredQuery;
 use sqlws_ir::{ColumnName, ColumnRef, IrError, RelationName, TableName, TableQualifier};
 
 use crate::common::{
-    assert_ir_error, assert_unsupported, columns, ir_source, lower_err, lower_ok, plan_report, rows,
+    assert_ir_error, assert_plan_report, assert_unsupported, columns, ir_source, lower_err,
+    lower_ok, rows,
 };
 
 const SCHEMA: &str = r#"
@@ -99,9 +100,7 @@ SELECT public."a.b".id FROM "a.b"
 
 #[test]
 fn multi_part_references_lower_to_schema_qualified_plans() {
-    let queries: Vec<&str> =
-        PLANS.lines().filter(|line| !line.is_empty() && !line.starts_with(' ')).collect();
-    assert_eq!(plan_report(SCHEMA, &queries), PLANS.trim_start());
+    assert_plan_report(SCHEMA, PLANS);
 }
 
 const UNKNOWN_COLUMNS: &str = r#"

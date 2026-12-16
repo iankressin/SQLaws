@@ -84,6 +84,26 @@ pub(crate) fn plan_report(schema: &str, queries: &[&str]) -> String {
     report
 }
 
+/// Asserts an inline [`plan_report`]: every query, on one or more unindented lines, is followed by
+/// the indented plan and `columns:` line it lowers to. Lines starting with `## ` are headings.
+pub(crate) fn assert_plan_report(schema: &str, report: &str) {
+    let mut entries: Vec<String> = Vec::new();
+    let mut previous_indented = true;
+    for line in report.lines().filter(|line| !line.is_empty() && !line.starts_with("## ")) {
+        let indented = line.starts_with(' ');
+        if previous_indented && !indented {
+            entries.push(String::new());
+        }
+        let entry = entries.last_mut().expect("a plan report starts with a query");
+        writeln!(entry, "{line}").expect("writing to a String succeeds");
+        previous_indented = indented;
+    }
+    for entry in entries {
+        let query: Vec<&str> = entry.lines().take_while(|line| !line.starts_with(' ')).collect();
+        assert_eq!(plan_report(schema, &[&query.join("\n")]), entry);
+    }
+}
+
 pub(crate) fn lower(schema_toml: &str, sql: &str) -> Result<LoweredQuery, FrontendError> {
     let schema = parse_schema(schema_toml);
     parse_and_lower_sql(sql, schema.catalog(), schema.session())
