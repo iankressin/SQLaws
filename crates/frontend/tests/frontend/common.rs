@@ -4,7 +4,10 @@ use sqlws_frontend::{
     FrontendError, LoweredQuery, RangeError, SchemaSpec, TextSpan, parse_and_lower_sql,
     parse_schema_toml,
 };
-use sqlws_ir::{ColumnDef, ColumnName, IrError, OutputColumn, RelationalExpression, SqlType};
+use sqlws_ir::{
+    ColumnDef, ColumnName, ColumnRef, IrError, OutputColumn, RelationName, RelationalExpression,
+    SqlType, TableName, TableQualifier,
+};
 
 /// Parses a test schema: TOML in which a line `[schema.]table(column type [not null], ...)`
 /// stands for one `[[tables]]` entry. Names are verbatim, types have no spaces, and a column is
@@ -188,6 +191,47 @@ pub(crate) fn assert_unsupported(sql: &str, err: &FrontendError, construct: &str
 pub(crate) fn assert_ir_error(sql: &str, err: &FrontendError, expected: &IrError, spanned: &str) {
     assert_eq!(ir_source(err), expected, "`{sql}`");
     assert_eq!(span_text(sql, err), spanned, "`{sql}`");
+}
+
+/// Asserts every `sql | construct | spanned` row of `table` with [`assert_unsupported`].
+pub(crate) fn assert_unsupported_rows(schema_toml: &str, table: &str) {
+    for [sql, construct, spanned] in rows(table) {
+        assert_unsupported(sql, &lower_err(schema_toml, sql), construct, spanned);
+    }
+}
+
+fn table_qualifier(qualifier: &str) -> TableQualifier {
+    match qualifier.split_once('.') {
+        Some((schema, table)) => TableName::qualified(schema, table).qualifier(),
+        None => TableQualifier::unqualified(RelationName::new(qualifier)),
+    }
+}
+
+/// Builds the IR error that `description` names: `unknown table`, `unknown column`, `ambiguous
+/// table`, `ambiguous column`, `duplicate column` or `duplicate scope`, then a dotted name.
+pub(crate) fn described_ir_error(description: &str) -> IrError {
+    let (kind, name) = description.rsplit_once(' ').expect("an IR error kind and a name");
+    match kind {
+        "unknown table" => IrError::UnknownTable(table_qualifier(name)),
+        "unknown column" => {
+            let (table, column) = name.rsplit_once('.').expect("a qualified column reference");
+            let column = ColumnRef::qualified(table_qualifier(table), ColumnName::new(column));
+            IrError::UnknownColumn(column)
+        }
+        "ambiguous table" => IrError::AmbiguousTable(RelationName::new(name)),
+        "ambiguous column" => IrError::AmbiguousColumn(ColumnName::new(name)),
+        "duplicate column" => IrError::DuplicateColumnName(ColumnName::new(name)),
+        "duplicate scope" => IrError::DuplicateTableScope(table_qualifier(name)),
+        other => panic!("unknown IR error kind `{other}`"),
+    }
+}
+
+/// Asserts that lowering the `sql` of every `sql | error | spanned` row fails with the
+/// [`described_ir_error`] `error`, spanning `spanned`.
+pub(crate) fn assert_ir_error_rows(schema_toml: &str, table: &str) {
+    for [sql, error, spanned] in rows(table) {
+        assert_ir_error(sql, &lower_err(schema_toml, sql), &described_ir_error(error), spanned);
+    }
 }
 
 /// Asserts that `sql` is rejected as an unsupported construct spanning `spanned`.

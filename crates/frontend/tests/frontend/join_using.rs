@@ -1,11 +1,10 @@
-use sqlws_frontend::{FrontendError, JoinSide, JoinUsingError};
-use sqlws_ir::{
-    ColumnName, ColumnRef, IrError, RelationName, SqlType, TableQualifier, TypeContext,
-};
+use sqlws_frontend::JoinSide::{self, Left, Right};
+use sqlws_frontend::{FrontendError, JoinUsingError};
+use sqlws_ir::{ColumnName, IrError, SqlType, TypeContext};
 
 use crate::common::{
-    assert_ir_error, assert_plan_report, assert_unsupported, columns, ir_source, lower_err,
-    lower_ok, rows, span_text,
+    assert_ir_error, assert_ir_error_rows, assert_plan_report, assert_unsupported_rows, columns,
+    described_ir_error, ir_source, lower_err, lower_ok, rows, span_text,
 };
 
 const SCHEMA: &str = "
@@ -305,8 +304,8 @@ fn equivalent_join_and_group_by_spellings_lower_identically() {
 
 #[test]
 fn join_using_clause_errors_point_at_the_last_spelling_of_the_column() {
-    use JoinSide::{Left, Right};
     let duplicate = JoinUsingError::DuplicateColumn(ColumnName::new("x"));
+    let rejoined_b = "SELECT a.x FROM a JOIN b USING (x) JOIN d ON a.x = d.x JOIN b b2 USING (x)";
     let cases = [
         ("SELECT a.x FROM a JOIN b USING (x, x)", duplicate.clone(), "x"),
         ("SELECT a.x FROM a JOIN b USING (x, X)", duplicate, "X"),
@@ -314,11 +313,7 @@ fn join_using_clause_errors_point_at_the_last_spelling_of_the_column() {
         ("SELECT a.x FROM a JOIN b USING (a_only)", missing("a_only", Right), "a_only"),
         ("SELECT * FROM left_items INNER JOIN right_items USING (Id)", missing("id", Left), "Id"),
         ("SELECT a.x FROM a JOIN b ON a.x = b.x JOIN k USING (x)", ambiguous("x", Left), "x"),
-        (
-            "SELECT a.x FROM a JOIN b USING (x) JOIN d ON a.x = d.x JOIN b b2 USING (x)",
-            ambiguous("x", Left),
-            "x",
-        ),
+        (rejoined_b, ambiguous("x", Left), "x"),
         ("SELECT a.x FROM a JOIN b USING (x) JOIN c USING (y)", ambiguous("y", Left), "y"),
     ];
     for (sql, expected, spanned) in cases {
@@ -334,7 +329,6 @@ fn join_using_clause_errors_point_at_the_last_spelling_of_the_column() {
 
 #[test]
 fn join_using_errors_display_postgresql_messages() {
-    use JoinSide::{Left, Right};
     assert_eq!([Left, Right].map(|side| side.to_string()), ["left", "right"]);
     let duplicate = JoinUsingError::DuplicateColumn(ColumnName::new("x"));
     let cases = [
@@ -357,48 +351,28 @@ fn join_using_errors_display_postgresql_messages() {
     }
 }
 
-const NON_USING_ALIAS_REFERENCES: [&str; 6] = [
-    "SELECT j.a_only FROM a JOIN b USING (x) AS j",
-    "SELECT j.x FROM a JOIN b USING (x) AS j WHERE j.a_only > 0",
-    "SELECT j.x, COUNT(*) AS cnt FROM a JOIN b USING (x) AS j GROUP BY j.a_only",
-    "SELECT SUM(j.a_only) AS total FROM a JOIN b USING (x) AS j",
-    "SELECT j.a_only::int AS bad FROM a JOIN b USING (x) AS j",
-    "SELECT j.x FROM a JOIN d USING (x) AS j INNER JOIN k ON j.a_only = k.x",
-];
+const NAME_ERRORS: &str = "
+SELECT j.a_only FROM a JOIN b USING (x) AS j | unknown column j.a_only | j.a_only
+SELECT j.x FROM a JOIN b USING (x) AS j WHERE j.a_only > 0 | unknown column j.a_only | j.a_only
+SELECT j.x, COUNT(*) AS cnt FROM a JOIN b USING (x) AS j GROUP BY j.a_only | unknown column j.a_only | j.a_only
+SELECT SUM(j.a_only) AS total FROM a JOIN b USING (x) AS j | unknown column j.a_only | j.a_only
+SELECT j.a_only::int AS bad FROM a JOIN b USING (x) AS j | unknown column j.a_only | j.a_only
+SELECT j.x FROM a JOIN d USING (x) AS j INNER JOIN k ON j.a_only = k.x | unknown column j.a_only | j.a_only
+SELECT x FROM a JOIN d USING (x) INNER JOIN k ON a.x = k.x | ambiguous column x | x
+SELECT y FROM a JOIN b USING (x) | ambiguous column y | y
+SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY x, a.x | duplicate column x | a.x
+SELECT b.x FROM ghost JOIN b USING (x) | unknown table ghost | ghost
+SELECT a.x FROM a JOIN ghost USING (x) | unknown table ghost | ghost
+";
 
 #[test]
-fn using_alias_rejects_references_to_non_using_columns_in_every_clause() {
-    let j_a_only = ColumnRef::qualified(RelationName::new("j"), ColumnName::new("a_only"));
-    let expected = IrError::UnknownColumn(j_a_only);
-    for sql in NON_USING_ALIAS_REFERENCES {
-        assert_ir_error(sql, &lower_err(SCHEMA, sql), &expected, "j.a_only");
-    }
-}
-
-#[test]
-fn merged_references_reject_ambiguous_duplicate_and_unknown_table_names_with_a_span() {
-    let ambiguous_column = |name| IrError::AmbiguousColumn(ColumnName::new(name));
-    let duplicate_column = |name| IrError::DuplicateColumnName(ColumnName::new(name));
-    let ghost = IrError::UnknownTable(TableQualifier::unqualified(RelationName::new("ghost")));
-    let cases = [
-        ("SELECT x FROM a JOIN d USING (x) INNER JOIN k ON a.x = k.x", ambiguous_column("x"), "x"),
-        ("SELECT y FROM a JOIN b USING (x)", ambiguous_column("y"), "y"),
-        (
-            "SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY x, a.x",
-            duplicate_column("x"),
-            "a.x",
-        ),
-        ("SELECT b.x FROM ghost JOIN b USING (x)", ghost.clone(), "ghost"),
-        ("SELECT a.x FROM a JOIN ghost USING (x)", ghost, "ghost"),
-    ];
-    for (sql, expected, spanned) in cases {
-        assert_ir_error(sql, &lower_err(SCHEMA, sql), &expected, spanned);
-    }
+fn using_aliases_hide_non_using_columns_and_merged_references_reject_ambiguous_names() {
+    assert_ir_error_rows(SCHEMA, NAME_ERRORS);
     let ambiguous_on = "SELECT a.x, k.k_only FROM a JOIN d USING (x) INNER JOIN k ON x = k.x";
     let star = "SELECT * FROM a JOIN b USING (x)";
-    for (sql, expected) in [(ambiguous_on, ambiguous_column("x")), (star, duplicate_column("y"))] {
+    for (sql, error) in [(ambiguous_on, "ambiguous column x"), (star, "duplicate column y")] {
         let err = lower_err(SCHEMA, sql);
-        assert_eq!(ir_source(&err), &expected, "`{sql}`");
+        assert_eq!(ir_source(&err), &described_ir_error(error), "`{sql}`");
         assert!(!span_text(sql, &err).is_empty());
     }
 }
@@ -414,8 +388,7 @@ const ALIAS_COLLISIONS: [(&str, &str); 4] = [
 fn using_alias_cannot_reuse_a_table_scope_name() {
     for (sql, alias) in ALIAS_COLLISIONS {
         let err = lower_err(SCHEMA, sql);
-        let scope = TableQualifier::unqualified(RelationName::new(alias));
-        assert_ir_error(sql, &err, &IrError::DuplicateTableScope(scope), alias);
+        assert_ir_error(sql, &err, &described_ir_error(&format!("duplicate scope {alias}")), alias);
         let alias_offset = sql.rfind(&format!("AS {alias}")).map(|offset| offset + 3);
         assert_eq!(err.span().map(|span| span.offset), alias_offset, "`{sql}`");
     }
@@ -449,9 +422,7 @@ SELECT a.x FROM a NATURAL JOIN b | NATURAL JOIN | b
 
 #[test]
 fn ungrouped_columns_cross_type_casts_qualified_using_and_other_join_kinds_are_unsupported() {
-    for [sql, construct, spanned] in rows(UNSUPPORTED) {
-        assert_unsupported(sql, &lower_err(SCHEMA, sql), construct, spanned);
-    }
+    assert_unsupported_rows(SCHEMA, UNSUPPORTED);
     let qualified = "SELECT a.x FROM a JOIN b USING (a.x)";
     assert_span_is_last_occurrence(qualified, &lower_err(SCHEMA, qualified), "a.x");
 }

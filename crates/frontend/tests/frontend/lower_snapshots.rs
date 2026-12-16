@@ -1,14 +1,11 @@
 use sqlws_frontend::{
-    FrontendError, LoweredQuery, PreparedQuery, QueryDirectives, TextSpan, parse_sql_directives,
-    prepare_query,
+    FrontendError, LoweredQuery, PreparedQuery, TextSpan, parse_sql_directives, prepare_query,
 };
-use sqlws_ir::{
-    AggFunc, ColumnName, IrError, RelationName, TableName, TableQualifier, VerificationBound,
-};
+use sqlws_ir::{AggFunc, ColumnName, IrError, TableName, VerificationBound};
 
 use crate::common::{
-    self, assert_plan_report, assert_unsupported, columns, ir_source, parse_schema, rows,
-    span_slice, span_text,
+    self, assert_ir_error_rows, assert_plan_report, assert_unsupported_rows, columns, ir_source,
+    parse_schema, rows, span_slice, span_text,
 };
 
 const SAMPLE_SCHEMA_TOML: &str = r#"
@@ -39,17 +36,8 @@ fn lower_err(sql: &str) -> FrontendError {
 }
 
 fn unsupported_span(sql: &str) -> TextSpan {
-    let err = lower_err(sql);
-    let FrontendError::UnsupportedConstruct { span: Some(span), .. } = err else {
-        panic!("expected a spanned UnsupportedConstruct for `{sql}`, got {err:?}");
-    };
-    assert!(!span_slice(sql, span).is_empty(), "expected a non-empty span for `{sql}`");
-    span
-}
-
-fn ir_error(sql: &str) -> (IrError, &str) {
-    let err = lower_err(sql);
-    (ir_source(&err).clone(), span_text(sql, &err))
+    assert_outcome(SAMPLE_SCHEMA_TOML, sql, "unsupported");
+    lower_err(sql).span().expect("an unsupported construct has a span")
 }
 
 fn collated(schema: &str) -> String {
@@ -87,7 +75,6 @@ fn assert_outcomes(schema: &str, table: &str) {
 }
 
 const SAMPLE_PLANS: &str = "
-## select
 SELECT order_id AS id, amount AS order_amount, note AS order_note FROM orders WHERE amount > 100 AND note IS NOT NULL
   Project [order_id AS id, amount AS order_amount, note AS order_note]
     Filter [(amount > 100) AND (note IS NOT NULL)]
@@ -209,7 +196,6 @@ SELECT DISTINCT amount AS a FROM orders ORDER BY orders.amount LIMIT 2
       Project [amount AS a]
         Scan public.orders
   columns: a int not null
-## with
 WITH big AS (SELECT order_id, amount FROM orders WHERE amount > 100) SELECT order_id, amount FROM big WHERE amount < 500
   Project [order_id AS order_id, amount AS amount]
     Filter [amount < 500]
@@ -321,7 +307,6 @@ WITH r AS (SELECT order_id FROM orders), s AS (WITH r AS (SELECT payment_id FROM
           Project [payment_id AS payment_id]
             Scan public.payments
   columns: payment_id int not null
-## laws
 -- @bound 4
 -- @law unique(order_id)
 -- @law not_null(order_id)
@@ -349,27 +334,6 @@ SELECT t.order_id, t.total FROM totals t
   columns: order_id int not null, total int
 ";
 
-const SHARED_ID_PLANS: &str = "
-WITH r AS (SELECT id, customer_id FROM orders WHERE amount > 0)
-SELECT r.id AS cte_id, o.id AS base_id, o.amount FROM r INNER JOIN orders o ON r.id = o.id
-  Project [r.id AS cte_id, o.id AS base_id, o.amount AS amount]
-    Join [INNER ON r.id = o.id]
-      Rename AS r
-        Project [id AS id, customer_id AS customer_id]
-          Filter [amount > 0]
-            Scan public.orders
-      Scan public.orders AS o
-  columns: cte_id int not null, base_id int not null, amount int not null
-SELECT o.id AS order_id, c.id AS customer_id, COUNT(*) AS row_count, SUM(o.amount) AS total_amount FROM orders o
-LEFT JOIN customers c ON o.customer_id = c.id GROUP BY o.id, c.id
-  Project [o.id AS order_id, c.id AS customer_id, row_count AS row_count, total_amount AS total_amount]
-    Aggregate [group_by: o.id, c.id; aggs: COUNT(*) AS row_count, SUM(o.amount) AS total_amount]
-      Join [LEFT ON o.customer_id = c.id]
-        Scan public.orders AS o
-        Scan public.customers AS c
-  columns: order_id int not null, customer_id int, row_count int not null, total_amount int
-";
-
 const LAWS_ON_A_JOIN: &str = "-- @bound 4\n\
     -- @law unique(order_id)\n\
     -- @law not_null(order_id)\n\
@@ -388,7 +352,6 @@ const LAWS_ON_A_CTE: &str = "-- @law unique(order_id)\n\
 #[test]
 fn queries_lower_to_their_plans_and_output_columns() {
     assert_plan_report(SAMPLE_SCHEMA_TOML, SAMPLE_PLANS);
-    assert_plan_report(SHARED_ID_SCHEMA_TOML, SHARED_ID_PLANS);
 }
 
 fn prepare(sql: &str) -> PreparedQuery {
@@ -450,8 +413,7 @@ fn totals_connect_both_sides_even_when_only_one_side_is_queried() {
 
 #[test]
 fn prepare_query_reads_the_bound_and_laws_of_its_directives() {
-    let directives: QueryDirectives =
-        parse_sql_directives(LAWS_ON_A_JOIN).expect("directives should parse");
+    let directives = parse_sql_directives(LAWS_ON_A_JOIN).expect("directives should parse");
     assert_eq!(directives.bound_override.map(|(bound, _)| bound.get()), Some(4));
     assert_eq!(directives.laws.len(), 3);
     for law in &directives.laws {
@@ -487,19 +449,38 @@ fn lowers_out_of_range_integer_literals_as_numeric_and_keeps_quoted_identifiers(
 
 #[test]
 fn cte_materialized_hints_do_not_change_the_plan() {
-    let sql_with_hint = |hint: &str| {
-        format!(
-            "WITH big AS {hint} (SELECT order_id FROM orders WHERE amount > 100) \
-             SELECT order_id FROM big"
-        )
-    };
-    let plain = lower_ok(&sql_with_hint(""));
-    assert_eq!(lower_ok(&sql_with_hint("MATERIALIZED")), plain);
-    assert_eq!(lower_ok(&sql_with_hint("NOT MATERIALIZED")), plain);
+    let sql =
+        "WITH big AS (SELECT order_id FROM orders WHERE amount > 100) SELECT order_id FROM big";
+    for hint in ["MATERIALIZED", "NOT MATERIALIZED"] {
+        let hinted = sql.replace("big AS", &format!("big AS {hint}"));
+        assert_eq!(lower_ok(&hinted), lower_ok(sql), "{hint}");
+    }
 }
+
+const SHARED_ID_PLANS: &str = "
+WITH r AS (SELECT id, customer_id FROM orders WHERE amount > 0)
+SELECT r.id AS cte_id, o.id AS base_id, o.amount FROM r INNER JOIN orders o ON r.id = o.id
+  Project [r.id AS cte_id, o.id AS base_id, o.amount AS amount]
+    Join [INNER ON r.id = o.id]
+      Rename AS r
+        Project [id AS id, customer_id AS customer_id]
+          Filter [amount > 0]
+            Scan public.orders
+      Scan public.orders AS o
+  columns: cte_id int not null, base_id int not null, amount int not null
+SELECT o.id AS order_id, c.id AS customer_id, COUNT(*) AS row_count, SUM(o.amount) AS total_amount FROM orders o
+LEFT JOIN customers c ON o.customer_id = c.id GROUP BY o.id, c.id
+  Project [o.id AS order_id, c.id AS customer_id, row_count AS row_count, total_amount AS total_amount]
+    Aggregate [group_by: o.id, c.id; aggs: COUNT(*) AS row_count, SUM(o.amount) AS total_amount]
+      Join [LEFT ON o.customer_id = c.id]
+        Scan public.orders AS o
+        Scan public.customers AS c
+  columns: order_id int not null, customer_id int, row_count int not null, total_amount int
+";
 
 #[test]
 fn cte_and_base_table_sharing_a_column_name_need_qualified_references() {
+    assert_plan_report(SHARED_ID_SCHEMA_TOML, SHARED_ID_PLANS);
     let ambiguous =
         "WITH r AS (SELECT id FROM orders) SELECT id FROM r INNER JOIN orders o ON r.id = o.id";
     let err = common::lower_err(SHARED_ID_SCHEMA_TOML, ambiguous);
@@ -524,13 +505,6 @@ SELECT ghost.*, COUNT(*) AS cnt FROM orders | wildcard in aggregate query | ghos
 SELECT a.b.c.d FROM orders | multi-part identifier with more than three parts | a.b.c.d
 SELECT order_id FROM db.public.orders | catalog-qualified table name | db.public.orders
 ";
-
-#[test]
-fn rejects_unsupported_constructs_with_their_spans() {
-    for [sql, construct, spanned] in rows(UNSUPPORTED_CONSTRUCTS) {
-        assert_unsupported(sql, &lower_err(sql), construct, spanned);
-    }
-}
 
 const OUTCOMES: &str = "
 ## unsupported clauses, joins, statements, derived tables and aggregate shapes
@@ -644,6 +618,7 @@ SELECT order_id FROM orders WHERE note IN (NULL, DATE '2024-01-01') | unsupporte
 
 #[test]
 fn queries_lower_to_their_output_columns_or_fail_as_listed() {
+    assert_unsupported_rows(SAMPLE_SCHEMA_TOML, UNSUPPORTED_CONSTRUCTS);
     assert_outcomes(SAMPLE_SCHEMA_TOML, OUTCOMES);
 }
 
@@ -685,37 +660,21 @@ fn equivalent_spellings_and_unlimited_sort_keys_lower_identically() {
     }
 }
 
-const UNKNOWN_TABLES: &str = "
-WITH ghost AS (SELECT order_id FROM ghost) SELECT order_id FROM ghost | ghost
-WITH a AS (SELECT order_id FROM b), b AS (SELECT order_id FROM orders) SELECT order_id FROM a | b
-WITH s AS (WITH inner_cte AS (SELECT order_id FROM orders) SELECT order_id FROM inner_cte) SELECT order_id FROM inner_cte | inner_cte
-SELECT ghost.* FROM orders | ghost
+const NAME_ERRORS: &str = "
+WITH ghost AS (SELECT order_id FROM ghost) SELECT order_id FROM ghost | unknown table ghost | ghost
+WITH a AS (SELECT order_id FROM b), b AS (SELECT order_id FROM orders) SELECT order_id FROM a | unknown table b | b
+WITH s AS (WITH inner_cte AS (SELECT order_id FROM orders) SELECT order_id FROM inner_cte) SELECT order_id FROM inner_cte | unknown table inner_cte | inner_cte
+SELECT ghost.* FROM orders | unknown table ghost | ghost
+WITH r AS (SELECT order_id FROM orders), r AS (SELECT order_id FROM ghost) SELECT order_id FROM r | duplicate scope r | r
+SELECT order_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id | ambiguous column order_id | order_id
+SELECT order_id FROM orders LEFT JOIN orders ON orders.order_id = orders.order_id | duplicate scope public.orders | orders
 ";
 
 #[test]
 fn rejects_unknown_duplicate_and_ambiguous_names_with_spans() {
-    let unqualified = |name: &str| TableQualifier::unqualified(RelationName::new(name));
-    for [sql, name] in rows(UNKNOWN_TABLES) {
-        assert_eq!(ir_error(sql), (IrError::UnknownTable(unqualified(name)), name), "`{sql}`");
-    }
+    assert_ir_error_rows(SAMPLE_SCHEMA_TOML, NAME_ERRORS);
     let duplicate = "WITH r AS (SELECT order_id FROM orders), r AS (SELECT order_id FROM ghost) \
                      SELECT order_id FROM r";
-    let cases = [
-        (duplicate, IrError::DuplicateTableScope(unqualified("r")), "r"),
-        (
-            "SELECT order_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id",
-            IrError::AmbiguousColumn(ColumnName::new("order_id")),
-            "order_id",
-        ),
-        (
-            "SELECT order_id FROM orders LEFT JOIN orders ON orders.order_id = orders.order_id",
-            IrError::DuplicateTableScope(TableName::public("orders").qualifier()),
-            "orders",
-        ),
-    ];
-    for (sql, expected, spanned) in cases {
-        assert_eq!(ir_error(sql), (expected, spanned), "`{sql}`");
-    }
     let duplicate_offset = lower_err(duplicate).span().map(|span| span.offset);
     assert_eq!(duplicate_offset, duplicate.find("r AS (SELECT order_id FROM ghost"));
 }
@@ -832,7 +791,7 @@ fn semijoin_system_columns_do_not_capture_an_outer_cte_column() {
              SELECT NULL AS marker FROM q WHERE {system} IS NULL
              AND EXISTS (SELECT 1 FROM payments p WHERE {system} IS NOT NULL)"
         );
-        assert!(matches!(ir_error(&query).0, IrError::UnknownColumn(_)));
+        assert_outcome(SAMPLE_SCHEMA_TOML, &query, "unknown column");
     }
     for (source, column) in [
         ("payments p", "q.ctid"),
@@ -930,9 +889,7 @@ fn text_order_rejects_nul_input_and_identifies_a_missing_collation() {
     let sql = "SELECT note FROM orders WHERE note > 'é' AND note < 'é\0'";
     let err = lower_err(sql);
     assert!(err.to_string().contains("NUL"), "{err}");
-    let span = err.span().unwrap();
-    assert_eq!(span.offset, sql.find('\0').unwrap());
-    assert_eq!(span.len, 1);
+    assert_eq!(span_text(sql, &err), "\0");
     for sql in [
         "SELECT note FROM orders WHERE note <= 'z'",
         "SELECT note FROM orders ORDER BY note LIMIT 1",
@@ -985,7 +942,6 @@ fn average_uses_postgresql_numeric_sources_for_nested_averages_and_merged_join_c
 #[test]
 fn extrema_require_known_order_and_keep_a_known_numeric_scale() {
     let toml = "t(category text, price numeric(12,4), active bool, unknown opaque)";
-    let lower = |sql: &str| common::lower(toml, sql);
     let ordered = collated(toml);
     for op in ["MIN", "MAX"] {
         for sql in [
@@ -997,7 +953,7 @@ fn extrema_require_known_order_and_keep_a_known_numeric_scale() {
         }
         for invalid in ["*", "price + 1", "COUNT(*)", "active", "unknown", "missing", "t.*"] {
             let query = format!("SELECT {op}({invalid}) AS x FROM t");
-            assert!(lower(&query).is_err(), "{query}");
+            assert!(common::lower(toml, &query).is_err(), "{query}");
         }
         let query = format!(
             "WITH p AS (SELECT {op}((price)) AS x FROM t GROUP BY category)

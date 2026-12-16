@@ -1,7 +1,8 @@
 use sqlws_ir::{IrError, SqlType, TypeContext};
 
 use crate::common::{
-    assert_unsupported, assert_where_rows, columns, ir_source, lower_err, lower_ok, rows, span_text,
+    assert_unsupported, assert_unsupported_rows, assert_where_rows, columns, ir_source, lower_err,
+    lower_ok, rows, span_text,
 };
 
 const ACCOUNTS: &str = r#"
@@ -116,9 +117,7 @@ SELECT v FROM accounts WHERE id = 'abc'::uuid | cast to UUID | 'abc'
 
 #[test]
 fn casts_from_opaque_columns_and_to_unmodelled_types_are_rejected() {
-    for [sql, construct, spanned] in rows(UNSUPPORTED_CASTS) {
-        assert_unsupported(sql, &lower_err(ACCOUNTS, sql), construct, spanned);
-    }
+    assert_unsupported_rows(ACCOUNTS, UNSUPPORTED_CASTS);
 }
 
 const UNKNOWN_EQUALITY_REJECTIONS: &str = "
