@@ -34,7 +34,7 @@ fn rows(columns: &str, data: &str) -> TableInstance {
 
 struct Db {
     catalog: Catalog,
-    tables: BTreeMap<TableName, TableInstance>,
+    tables: Dataset,
 }
 
 /// Tables as `(name, columns as in [`columns`], rows as in [`rows`])`, where `schema.table` names
@@ -57,8 +57,7 @@ fn db(specs: &[(&str, &str, &str)]) -> Db {
 
 impl Db {
     fn emptied(&self) -> Self {
-        let empty = |table: &TableInstance| TableInstance { rows: Vec::new(), ..table.clone() };
-        let tables = self.tables.iter().map(|(name, table)| (name.clone(), empty(table))).collect();
+        let tables = normalize_inputs(&self.catalog, &Dataset::new());
         Self { catalog: self.catalog.clone(), tables }
     }
 
