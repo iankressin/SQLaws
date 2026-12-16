@@ -131,15 +131,6 @@ pub(crate) fn assert_where_rows(schema_toml: &str, select_from: &str, table: &st
     }
 }
 
-pub(crate) fn where_report(schema_toml: &str, select_from: &str, conditions: &[&str]) -> String {
-    let mut report = String::new();
-    for condition in conditions {
-        let predicate = where_predicate(schema_toml, select_from, condition);
-        writeln!(report, "{condition}\n  => {predicate}").expect("writing to a String succeeds");
-    }
-    report
-}
-
 pub(crate) type ColumnSummary<'a> = (&'a str, SqlType, bool);
 
 pub(crate) fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
