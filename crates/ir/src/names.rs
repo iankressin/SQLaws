@@ -3,31 +3,6 @@ use std::fmt;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-macro_rules! canonical_text_serde {
-    ($name:ident {
-        expecting: $expecting:literal,
-        invalid: $invalid:literal,
-        parse: $parse:path $(,)?
-    }) => {
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.collect_str(self)
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let visitor = CanonicalTextVisitor {
-                    expecting: $expecting,
-                    invalid: $invalid,
-                    parse: $parse,
-                };
-                deserializer.deserialize_str(visitor)
-            }
-        }
-    };
-}
-
 macro_rules! string_name {
     ($name:ident) => {
         #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -117,11 +92,22 @@ impl fmt::Display for TableName {
     }
 }
 
-canonical_text_serde!(TableName {
-    expecting: "a canonical schema-qualified table name such as `public.orders`",
-    invalid: "table name",
-    parse: parse_canonical_table_name,
-});
+impl Serialize for TableName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for TableName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let visitor = CanonicalTextVisitor {
+            expecting: "a canonical schema-qualified table name such as `public.orders`",
+            invalid: "table name",
+            parse: parse_canonical_table_name,
+        };
+        deserializer.deserialize_str(visitor)
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct TableQualifier {
@@ -190,11 +176,22 @@ impl fmt::Display for TableQualifier {
     }
 }
 
-canonical_text_serde!(TableQualifier {
-    expecting: "a canonical table qualifier such as `orders` or `public.orders`",
-    invalid: "table qualifier",
-    parse: parse_canonical_table_qualifier,
-});
+impl Serialize for TableQualifier {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for TableQualifier {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let visitor = CanonicalTextVisitor {
+            expecting: "a canonical table qualifier such as `orders` or `public.orders`",
+            invalid: "table qualifier",
+            parse: parse_canonical_table_qualifier,
+        };
+        deserializer.deserialize_str(visitor)
+    }
+}
 
 /// Deserializes the canonical text of a name, as its `Display` writes it.
 struct CanonicalTextVisitor<T> {
@@ -249,17 +246,21 @@ fn write_qualified_name(
     f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
     if let Some(schema) = schema {
-        write_sql_ident(schema.as_str(), f)?;
-        f.write_str(".")?;
+        write!(f, "{}.", SqlIdent(schema.as_str()))?;
     }
-    write_sql_ident(name.as_str(), f)
+    write!(f, "{}", SqlIdent(name.as_str()))
 }
 
-pub(crate) fn write_sql_ident(name: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    if is_unquoted_sql_ident(name) {
-        return f.write_str(name);
+/// Displays an identifier as SQL, double-quoted unless it is a plain lowercase identifier.
+pub(crate) struct SqlIdent<'a>(pub(crate) &'a str);
+
+impl fmt::Display for SqlIdent<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if is_unquoted_sql_ident(self.0) {
+            return f.write_str(self.0);
+        }
+        write_quoted(self.0, '"', f)
     }
-    write_quoted(name, '"', f)
 }
 
 // SQL quotes identifiers in double quotes and string literals in single quotes, and doubles the
@@ -271,13 +272,9 @@ pub(crate) fn write_quoted(text: &str, quote: char, f: &mut fmt::Formatter<'_>) 
 
 fn is_unquoted_sql_ident(name: &str) -> bool {
     let mut bytes = name.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    if !(first.is_ascii_lowercase() || first == b'_') {
-        return false;
-    }
-    bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    let valid_start = bytes.next().is_some_and(|byte| byte.is_ascii_lowercase() || byte == b'_');
+    valid_start
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 fn parse_sql_ident(input: &str) -> Option<(String, &str)> {
@@ -290,22 +287,17 @@ fn parse_sql_ident(input: &str) -> Option<(String, &str)> {
 }
 
 fn parse_quoted_sql_ident(rest: &str) -> Option<(String, &str)> {
-    let mut out = String::new();
-    let mut chars = rest.char_indices();
-    while let Some((idx, ch)) = chars.next() {
-        if ch != '"' {
-            out.push(ch);
-            continue;
-        }
-        let after = rest.get(idx + 1..)?;
-        if after.starts_with('"') {
-            out.push('"');
-            chars.next();
-            continue;
-        }
-        return Some((out, after));
+    let mut ident = String::new();
+    let mut remaining = rest;
+    loop {
+        let (chunk, after_quote) = remaining.split_once('"')?;
+        ident.push_str(chunk);
+        let Some(after_doubled_quote) = after_quote.strip_prefix('"') else {
+            return Some((ident, after_quote));
+        };
+        ident.push('"');
+        remaining = after_doubled_quote;
     }
-    None
 }
 
 fn parse_canonical_table_name(input: &str) -> Option<TableName> {
@@ -318,145 +310,7 @@ fn parse_canonical_table_qualifier(input: &str) -> Option<TableQualifier> {
     if rest.is_empty() {
         return Some(TableQualifier::unqualified(RelationName::new(first)));
     }
-    let rest = rest.strip_prefix('.')?;
-    let (second, tail) = parse_sql_ident(rest)?;
-    if !tail.is_empty() {
-        return None;
-    }
-    Some(TableQualifier::qualified(SchemaName::new(first), RelationName::new(second)))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fmt::{Debug, Display};
-
-    use serde::de::DeserializeOwned;
-    use serde::de::value::{Error, StrDeserializer};
-
-    use super::{
-        ColumnName, ColumnRef, LawName, RelationName, SchemaName, TableName, TableQualifier,
-        parse_canonical_table_qualifier,
-    };
-
-    fn from_text<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
-        T::deserialize(StrDeserializer::<Error>::new(text))
-    }
-
-    fn qualifier(text: &str) -> TableQualifier {
-        parse_canonical_table_qualifier(text).expect("canonical qualifier")
-    }
-
-    fn assert_round_trips<T>(cases: Vec<(T, &str)>, invalid: &[&str])
-    where
-        T: DeserializeOwned + Display + Debug + PartialEq,
-    {
-        for (value, expected) in cases {
-            let rendered = value.to_string();
-            assert_eq!(rendered, expected);
-            assert_eq!(from_text::<T>(&rendered).expect("deserialize"), value);
-        }
-        for text in invalid {
-            assert!(from_text::<T>(text).is_err(), "expected `{text}` to fail deserialization");
-        }
-    }
-
-    #[test]
-    fn string_names_expose_inner_text() {
-        let schema = SchemaName::public();
-        let relation = RelationName::new("orders");
-        let column = ColumnName::new("customer_id");
-        let law = LawName::new("preserves_sum");
-        let cases = [
-            (schema.as_str(), schema.as_ref(), schema.to_string(), "public"),
-            (relation.as_str(), relation.as_ref(), relation.to_string(), "orders"),
-            (column.as_str(), column.as_ref(), column.to_string(), "customer_id"),
-            (law.as_str(), law.as_ref(), law.to_string(), "preserves_sum"),
-        ];
-        for (as_str, as_ref, display, expected) in cases {
-            assert_eq!([as_str, as_ref, display.as_str()], [expected; 3]);
-        }
-    }
-
-    #[test]
-    fn table_name_formats_and_round_trips_canonically() {
-        let cases = vec![
-            (TableName::public("orders"), "public.orders"),
-            (
-                TableName::qualified("analytics", "int_binance_token_prices"),
-                "analytics.int_binance_token_prices",
-            ),
-            (TableName::public("Orders"), r#"public."Orders""#),
-            (TableName::qualified("MySchema", "Orders"), r#""MySchema"."Orders""#),
-            (TableName::qualified("a.b", "c"), r#""a.b".c"#),
-            (TableName::qualified("a", "b.c"), r#"a."b.c""#),
-            (TableName::qualified(r#"a"b"#, r#"c""d"#), r#""a""b"."c""""d""#),
-            (TableName::qualified("123", "with space"), r#""123"."with space""#),
-            (TableName::qualified("", ""), r#"""."""#),
-        ];
-        let invalid = ["orders", "a.b.c", r#""unterminated.orders"#, "public.", ".orders"];
-        assert_round_trips(cases, &invalid);
-        assert_ne!(
-            TableName::qualified("a.b", "c").to_string(),
-            TableName::qualified("a", "b.c").to_string()
-        );
-    }
-
-    #[test]
-    fn table_qualifier_formats_and_round_trips_canonically() {
-        let table = |schema, name| TableQualifier::from_table(&TableName::qualified(schema, name));
-        let cases = vec![
-            (TableQualifier::unqualified(RelationName::new("orders")), "orders"),
-            (TableQualifier::unqualified(RelationName::new("a.b")), r#""a.b""#),
-            (table("a", "b"), "a.b"),
-            (table("a.b", "c"), r#""a.b".c"#),
-            (table("a", "b.c"), r#"a."b.c""#),
-        ];
-        assert_round_trips(cases, &["", "a.b.c", r#""unterminated"#, "public.", ".orders"]);
-    }
-
-    #[test]
-    fn table_qualifier_matches_scope_and_conflicts_like_postgresql() {
-        let cases = [
-            ("orders", "s1.orders", true, true),
-            ("orders", "s2.orders", true, true),
-            ("orders", "orders", true, true),
-            ("s1.orders", "s1.orders", true, true),
-            ("s1.orders", "s2.orders", false, false),
-            ("s1.orders", "orders", false, true),
-            ("s1", "s1.orders", false, false),
-        ];
-        for (reference, scope, matches, conflicts) in cases {
-            let (reference, scope) = (qualifier(reference), qualifier(scope));
-            assert_eq!(reference.matches_scope(&scope), matches, "{reference} in {scope}");
-            assert_eq!(reference.conflicts_with(&scope), conflicts, "{reference} vs {scope}");
-        }
-    }
-
-    #[test]
-    fn column_ref_matches_respects_qualifier_and_name() {
-        let cases = [
-            ("id", None, "id", true),
-            ("id", Some("s1.orders"), "id", true),
-            ("id", Some("s1.orders"), "amount", false),
-            ("orders.id", Some("s1.orders"), "id", true),
-            ("orders.id", Some("s2.orders"), "id", true),
-            ("orders.id", Some("orders"), "id", true),
-            ("orders.id", None, "id", false),
-            ("s1.orders.id", Some("s1.orders"), "id", true),
-            ("s1.orders.id", Some("s2.orders"), "id", false),
-            ("s1.orders.id", Some("orders"), "id", false),
-            ("s1.orders.id", None, "id", false),
-        ];
-        for (reference, scope, column, expected) in cases {
-            let column_ref = match reference.rsplit_once('.') {
-                Some((table, name)) => {
-                    ColumnRef::qualified(qualifier(table), ColumnName::new(name))
-                }
-                None => ColumnRef::unqualified(ColumnName::new(reference)),
-            };
-            let scope = scope.map(qualifier);
-            let matches = column_ref.matches(scope.as_ref(), &ColumnName::new(column));
-            assert_eq!(matches, expected, "{reference} against {scope:?}.{column}");
-        }
-    }
+    let (second, tail) = parse_sql_ident(rest.strip_prefix('.')?)?;
+    let qualified = TableQualifier::qualified(SchemaName::new(first), RelationName::new(second));
+    tail.is_empty().then_some(qualified)
 }

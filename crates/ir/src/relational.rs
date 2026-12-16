@@ -161,14 +161,10 @@ impl RelationalExpression {
     /// The base table of every `Scan` in the plan, with repeats.
     #[must_use]
     pub fn scanned_tables(&self) -> Vec<&TableName> {
-        self.nodes().into_iter().filter_map(Self::scanned_table).collect()
-    }
-
-    const fn scanned_table(&self) -> Option<&TableName> {
-        let Self::Scan { table, .. } = self else {
-            return None;
-        };
-        Some(table)
+        self.nodes()
+            .into_iter()
+            .filter_map(|node| if let Self::Scan { table, .. } = node { Some(table) } else { None })
+            .collect()
     }
 
     /// An upper bound on the rows this plan can emit, or `None` when it depends on input size.

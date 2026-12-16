@@ -112,11 +112,8 @@ impl Date {
 
     #[must_use]
     pub const fn from_days(days: i32) -> Option<Self> {
-        if days == i32::MIN || days == i32::MAX || (days >= MIN_DATE_DAYS && days <= MAX_DATE_DAYS)
-        {
-            return Some(Self(days));
-        }
-        None
+        let in_range = days >= MIN_DATE_DAYS && days <= MAX_DATE_DAYS;
+        if in_range || days == i32::MIN || days == i32::MAX { Some(Self(days)) } else { None }
     }
 
     #[must_use]
@@ -175,13 +172,8 @@ impl Timestamp {
 
     #[must_use]
     pub const fn from_micros(micros: i64) -> Option<Self> {
-        if micros == i64::MIN
-            || micros == i64::MAX
-            || (micros >= MIN_TIMESTAMP_MICROS && micros <= MAX_TIMESTAMP_MICROS)
-        {
-            return Some(Self(micros));
-        }
-        None
+        let in_range = micros >= MIN_TIMESTAMP_MICROS && micros <= MAX_TIMESTAMP_MICROS;
+        if in_range || micros == i64::MIN || micros == i64::MAX { Some(Self(micros)) } else { None }
     }
 
     #[must_use]
@@ -295,32 +287,30 @@ fn civil_from_days(days_since_unix_epoch: i64) -> Option<CivilDate> {
 }
 
 // PostgreSQL ISO output prints astronomical year 0 as 0001 BC, year -1 as 0002 BC, and so on.
-fn write_civil_date(f: &mut fmt::Formatter<'_>, date: CivilDate) -> fmt::Result {
-    let display_year = if date.year > 0 { i64::from(date.year) } else { 1 - i64::from(date.year) };
-    write!(f, "{display_year:04}-{:02}-{:02}", date.month, date.day)
-}
-
-fn write_era(f: &mut fmt::Formatter<'_>, date: CivilDate) -> fmt::Result {
-    f.write_str(if date.year > 0 { "" } else { " BC" })
+fn write_iso(f: &mut fmt::Formatter<'_>, date: CivilDate, time_and_zone: &str) -> fmt::Result {
+    let (year, era) = match date.year {
+        year @ 1.. => (i64::from(year), ""),
+        year => (1 - i64::from(year), " BC"),
+    };
+    write!(f, "{year:04}-{:02}-{:02}{time_and_zone}{era}", date.month, date.day)
 }
 
 // PostgreSQL prints fractional seconds only when non-zero, without trailing zeros.
-fn write_civil_time(f: &mut fmt::Formatter<'_>, time: CivilTime) -> fmt::Result {
-    write!(f, "{:02}:{:02}:{:02}", time.hour, time.minute, time.second)?;
+fn time_and_zone(time: CivilTime, zone: &str) -> String {
+    let clock = format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second);
     if time.microsecond == 0 {
-        return Ok(());
+        return format!(" {clock}{zone}");
     }
     let fraction = format!("{:06}", time.microsecond);
-    write!(f, ".{}", fraction.trim_end_matches('0'))
+    format!(" {clock}.{}{zone}", fraction.trim_end_matches('0'))
 }
 
 impl fmt::Display for Date {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Some(date) = self.civil() else {
-            return f.write_str(if self.0 == i32::MIN { "-infinity" } else { "infinity" });
-        };
-        write_civil_date(f, date)?;
-        write_era(f, date)
+        match self.civil() {
+            Some(date) => write_iso(f, date, ""),
+            None => f.write_str(if self.0 == i32::MIN { "-infinity" } else { "infinity" }),
+        }
     }
 }
 
@@ -337,21 +327,18 @@ impl fmt::Display for TimestampTzDisplay {
 }
 
 fn write_timestamp(f: &mut fmt::Formatter<'_>, timestamp: Timestamp, zone: &str) -> fmt::Result {
-    let Some((date, time)) = timestamp.civil() else {
-        return f.write_str(if timestamp.0 == i64::MIN { "-infinity" } else { "infinity" });
-    };
-    write_civil_date(f, date)?;
-    f.write_str(" ")?;
-    write_civil_time(f, time)?;
-    f.write_str(zone)?;
-    write_era(f, date)
+    match timestamp.civil() {
+        Some((date, time)) => write_iso(f, date, &time_and_zone(time, zone)),
+        None => f.write_str(if timestamp.0 == i64::MIN { "-infinity" } else { "infinity" }),
+    }
 }
 
-fn parse_civil_date(text: &str) -> Option<CivilDate> {
+fn parse_civil_date(text: &str, bc: bool) -> Option<CivilDate> {
     let mut parts = text.rsplitn(3, '-');
     let day = parts.next()?.parse().ok()?;
     let month = parts.next()?.parse().ok()?;
-    let year = parts.next()?.parse().ok()?;
+    let era_year: i32 = parts.next()?.parse().ok()?;
+    let year = if bc { 1_i32.checked_sub(era_year)? } else { era_year };
     Some(CivilDate { year, month, day })
 }
 
@@ -364,16 +351,8 @@ fn parse_civil_time(text: &str) -> Option<CivilTime> {
     Some(CivilTime { hour, minute, second, microsecond })
 }
 
-fn split_era(text: &str) -> (&str, i32) {
-    match text.strip_suffix(" BC") {
-        Some(common_era_text) => (common_era_text, -1),
-        None => (text, 1),
-    }
-}
-
-fn to_astronomical(date: CivilDate, era_sign: i32) -> Option<CivilDate> {
-    let year = if era_sign < 0 { 1_i32.checked_sub(date.year)? } else { date.year };
-    Some(CivilDate { year, ..date })
+fn split_era(text: &str) -> (&str, bool) {
+    text.strip_suffix(" BC").map_or((text, false), |body| (body, true))
 }
 
 fn parse_date_output(text: &str) -> Option<Date> {
@@ -381,29 +360,24 @@ fn parse_date_output(text: &str) -> Option<Date> {
         "-infinity" => Some(Date::NEG_INFINITY),
         "infinity" => Some(Date::INFINITY),
         _ => {
-            let (body, era_sign) = split_era(text);
-            Date::from_civil(to_astronomical(parse_civil_date(body)?, era_sign)?)
+            let (body, bc) = split_era(text);
+            Date::from_civil(parse_civil_date(body, bc)?)
         }
     }
 }
 
-fn parse_timestamp_output(text: &str) -> Option<Timestamp> {
+/// Parses timestamp output whose finite values end in `zone` before any ` BC` era suffix.
+fn parse_timestamp_output(text: &str, zone: &str) -> Option<Timestamp> {
     match text {
         "-infinity" => Some(Timestamp::NEG_INFINITY),
         "infinity" => Some(Timestamp::INFINITY),
         _ => {
-            let (body, era_sign) = split_era(text);
-            let (date_text, time_text) = body.split_once(' ')?;
-            let date = to_astronomical(parse_civil_date(date_text)?, era_sign)?;
+            let (body, bc) = split_era(text);
+            let (date_text, time_text) = body.strip_suffix(zone)?.split_once(' ')?;
+            let date = parse_civil_date(date_text, bc)?;
             Timestamp::from_civil(date, parse_civil_time(time_text)?)
         }
     }
-}
-
-fn utc_output_to_naive(text: &str) -> Option<String> {
-    let (body, era_sign) = split_era(text);
-    let naive = body.strip_suffix("+00")?;
-    Some(if era_sign < 0 { format!("{naive} BC") } else { naive.to_owned() })
 }
 
 impl Serialize for Date {
@@ -428,7 +402,8 @@ impl Serialize for Timestamp {
 impl<'de> Deserialize<'de> for Timestamp {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let expected = "a timestamp in PostgreSQL ISO output format";
-        deserialize_canonical(deserializer, expected, parse_timestamp_output, Self::to_string)
+        let parse = |text: &str| parse_timestamp_output(text, "");
+        deserialize_canonical(deserializer, expected, parse, Self::to_string)
     }
 }
 
@@ -436,7 +411,7 @@ impl<'de> Deserialize<'de> for Timestamp {
 pub(crate) mod utc_text {
     use serde::{Deserializer, Serializer};
 
-    use super::{Timestamp, deserialize_canonical, parse_timestamp_output, utc_output_to_naive};
+    use super::{Timestamp, deserialize_canonical, parse_timestamp_output};
 
     #[expect(
         clippy::trivially_copy_pass_by_ref,
@@ -453,15 +428,9 @@ pub(crate) mod utc_text {
         deserializer: D,
     ) -> Result<Timestamp, D::Error> {
         let expected = "a timestamptz in PostgreSQL ISO output format at UTC";
+        let parse = |text: &str| parse_timestamp_output(text, "+00");
         let render = |timestamp: &Timestamp| timestamp.display_utc().to_string();
-        deserialize_canonical(deserializer, expected, parse_utc_output, render)
-    }
-
-    fn parse_utc_output(text: &str) -> Option<Timestamp> {
-        match text {
-            "-infinity" | "infinity" => parse_timestamp_output(text),
-            _ => parse_timestamp_output(&utc_output_to_naive(text)?),
-        }
+        deserialize_canonical(deserializer, expected, parse, render)
     }
 }
 
@@ -522,10 +491,7 @@ mod tests {
     fn timestamp_range_limits_match_postgres() {
         assert_eq!(timestamp(-4713, 11, 24, CivilTime::default()), Timestamp::MIN);
         assert_eq!(timestamp(294_276, 12, 31, hms(23, 59, 59, 999_999)), Timestamp::MAX);
-        assert_eq!(
-            Timestamp::from_civil(CivilDate::new(294_277, 1, 1), CivilTime::default()),
-            None
-        );
+        assert_eq!(Timestamp::from_civil(CivilDate::new(294_277, 1, 1), hms(0, 0, 0, 0)), None);
         assert_eq!(Timestamp::from_micros(Timestamp::MIN.micros() - 1), None);
         assert_eq!(Timestamp::from_micros(i64::MIN), Some(Timestamp::NEG_INFINITY));
         assert_eq!(Timestamp::from_micros(i64::MAX), Some(Timestamp::INFINITY));
@@ -544,10 +510,8 @@ mod tests {
         let next_midnight = timestamp(2000, 1, 2, CivilTime::default());
         assert_eq!(Timestamp::from_civil(day, hms(24, 0, 0, 0)), Some(next_midnight));
         assert_eq!(Timestamp::from_civil(day, hms(23, 59, 60, 0)), Some(next_midnight));
-        assert_eq!(
-            Timestamp::from_civil(day, hms(12, 30, 60, 999_999)),
-            Some(timestamp(2000, 1, 1, hms(12, 31, 0, 999_999)))
-        );
+        let after_leap_second = timestamp(2000, 1, 1, hms(12, 31, 0, 999_999));
+        assert_eq!(Timestamp::from_civil(day, hms(12, 30, 60, 999_999)), Some(after_leap_second));
         let rejected = [
             hms(0, 60, 0, 0),
             hms(0, 99, 0, 0),
@@ -595,10 +559,8 @@ mod tests {
         assert_eq!(round(hms(0, 0, 0, 1_500), 3), timestamp(2026, 11, 1, hms(0, 0, 0, 2_000)));
         assert_eq!(round(hms(0, 0, 0, 499_999), 0), timestamp(2026, 11, 1, hms(0, 0, 0, 0)));
         let before_epoch = timestamp(1999, 12, 31, hms(23, 59, 59, 999_500));
-        assert_eq!(
-            before_epoch.round_to_precision(3),
-            Some(timestamp(1999, 12, 31, hms(23, 59, 59, 999_000)))
-        );
+        let rounded_toward_2000 = timestamp(1999, 12, 31, hms(23, 59, 59, 999_000));
+        assert_eq!(before_epoch.round_to_precision(3), Some(rounded_toward_2000));
         assert_eq!(Timestamp::INFINITY.round_to_precision(0), Some(Timestamp::INFINITY));
         assert_eq!(Timestamp::MAX.round_to_precision(0), None);
     }

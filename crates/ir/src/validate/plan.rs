@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::aggregate::AggregateExpression;
+use crate::aggregate::{AggResult, AggregateExpression};
 use crate::error::{IrError, TypeContext};
 use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
 use crate::names::{ColumnRef, RelationName, TableName, TableQualifier};
@@ -34,28 +34,30 @@ pub fn validate_plan(
     catalog: &Catalog,
     plan: &RelationalExpression,
 ) -> Result<OutputSchema, IrError> {
+    use RelationalExpression::{Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan};
     match plan {
-        RelationalExpression::Scan { table, alias } => {
-            validate_scan(catalog, table, alias.as_ref())
+        Scan { table, alias } => {
+            let table_schema = lookup_table(catalog, table)?;
+            validate_table_columns(table_schema)?;
+            let qualifier = scan_qualifier(table, alias.as_ref());
+            Ok(OutputSchema::of_table(table, table_schema).requalified(qualifier))
         }
-        RelationalExpression::Filter { input, predicate } => {
+        Filter { input, predicate } => {
             let input_schema = validate_plan(catalog, input)?;
             validate_predicate(&input_schema, predicate)?;
             Ok(input_schema)
         }
-        RelationalExpression::Project { input, items } => {
-            project_schema(&validate_plan(catalog, input)?, items)
-        }
-        RelationalExpression::Join { kind, left, right, on } => {
+        Project { input, items } => project_schema(&validate_plan(catalog, input)?, items),
+        Join { kind, left, right, on } => {
             let left_schema = validate_plan(catalog, left)?;
             let right_schema = validate_plan(catalog, right)?;
             join_schema(*kind, left_schema, right_schema, on)
         }
-        RelationalExpression::Aggregate { input, group_by, aggregates } => {
+        Aggregate { input, group_by, aggregates } => {
             aggregate_schema(&validate_plan(catalog, input)?, group_by, aggregates)
         }
-        RelationalExpression::Distinct { input } => validate_plan(catalog, input),
-        RelationalExpression::Limit { input, limit } => {
+        Distinct { input } => validate_plan(catalog, input),
+        Limit { input, limit } => {
             let schema = validate_plan(catalog, input)?;
             if limit.keys.is_empty() {
                 return Err(IrError::EmptyOrder);
@@ -68,9 +70,7 @@ pub fn validate_plan(
             }
             Ok(schema)
         }
-        RelationalExpression::Rename { input, alias } => {
-            rename_schema(validate_plan(catalog, input)?, alias)
-        }
+        Rename { input, alias } => rename_schema(validate_plan(catalog, input)?, alias),
     }
 }
 
@@ -80,20 +80,8 @@ pub fn validate_plan(
 /// Returns [`IrError::DuplicateColumnName`] when two input columns share a name.
 pub fn rename_schema(input: OutputSchema, alias: &RelationName) -> Result<OutputSchema, IrError> {
     let mut seen_names = BTreeSet::new();
-    for col in &input.columns {
-        claim_unique_name(&mut seen_names, &col.name)?;
-    }
+    input.columns.iter().try_for_each(|col| claim_unique_name(&mut seen_names, &col.name))?;
     Ok(input.requalified(TableQualifier::unqualified(alias.clone())))
-}
-
-fn validate_scan(
-    catalog: &Catalog,
-    table: &TableName,
-    alias: Option<&RelationName>,
-) -> Result<OutputSchema, IrError> {
-    let table_schema = lookup_table(catalog, table)?;
-    validate_table_columns(table_schema)?;
-    Ok(OutputSchema::of_table(table, table_schema).requalified(scan_qualifier(table, alias)))
 }
 
 /// The name a scan of `table` is visible by: its alias, or else the table name.
@@ -120,16 +108,14 @@ pub fn join_schema(
     {
         return Err(IrError::DuplicateTableScope(conflict.clone()));
     }
-    // LEFT JOIN emits NULL-padded right columns when no right row satisfies the ON predicate.
     let left_output = match kind {
         JoinKind::Semi | JoinKind::Anti => Some(left.clone()),
         JoinKind::Inner | JoinKind::Left => None,
     };
-    let right_null_padded = kind == JoinKind::Left;
-    let right_columns = right
-        .columns
-        .into_iter()
-        .map(|col| OutputColumn { nullable: col.nullable || right_null_padded, ..col });
+    // LEFT JOIN emits NULL-padded right columns when no right row satisfies the ON predicate.
+    let null_padded = kind == JoinKind::Left;
+    let pad = |col: OutputColumn| OutputColumn { nullable: col.nullable || null_padded, ..col };
+    let right_columns = right.columns.into_iter().map(pad);
     let mut scopes = left_qualifiers;
     scopes.extend(right_qualifiers);
     let combined =
@@ -206,19 +192,13 @@ fn aggregate_column(
     agg: &AggregateExpression,
 ) -> Result<OutputColumn, IrError> {
     let argument = agg.op.column().map(|column| input.resolve(column)).transpose()?;
-    let result =
-        agg.op.func.result(argument.map(|column| column.ty), agg.op.distinct).ok_or_else(|| {
-            IrError::UnsupportedAggregateArgument {
-                op: agg.op.clone(),
-                ty: argument.map(|column| column.ty.sql),
-            }
-        })?;
-    Ok(OutputColumn {
-        qualifier: None,
-        name: agg.alias.clone(),
-        ty: result.ty,
-        nullable: result.nullable,
-    })
+    let argument_type = argument.map(|column| column.ty);
+    let Some(AggResult { ty, nullable }) = agg.op.func.result(argument_type, agg.op.distinct)
+    else {
+        let ty = argument_type.map(|ty| ty.sql);
+        return Err(IrError::UnsupportedAggregateArgument { op: agg.op.clone(), ty });
+    };
+    Ok(OutputColumn { qualifier: None, name: agg.alias.clone(), ty, nullable })
 }
 
 fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<(), IrError> {
@@ -241,7 +221,7 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
     match expr {
         ScalarExpression::Column(col_ref) => {
             let col = schema.resolve(col_ref)?;
-            Ok(Typed { ty: Some(col.ty), nullable: col.nullable })
+            Ok(Typed::known(col.ty, col.nullable))
         }
         ScalarExpression::Literal(lit) => Ok(typecheck_literal(lit)),
         ScalarExpression::Unary { op, expr } => {
