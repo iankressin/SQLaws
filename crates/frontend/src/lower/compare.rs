@@ -121,6 +121,7 @@ impl Lowerer<'_> {
             Operand::Untyped { text, span } if counterpart == Some(SqlType::Numeric) => {
                 self.untyped_numeric(&text, span)
             }
+            // PostgreSQL resolves a string literal with no typed counterpart as `text`.
             Operand::Untyped { text, .. } => Ok(ScalarExpression::Literal(Literal::Text(text))),
             Operand::Typed(expr) => Ok(expr),
         }
