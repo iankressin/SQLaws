@@ -1,6 +1,5 @@
 ---
-source: crates/frontend/tests/lower_snapshots.rs
-assertion_line: 449
+source: crates/frontend/tests/frontend/lower_snapshots.rs
 expression: "format!(\"{sql}\\n\\n{}\\n\\n{schema:?}\", lowered.plan)"
 ---
 WITH r AS (SELECT order_id FROM orders), s AS (WITH r AS (SELECT payment_id FROM payments) SELECT payment_id FROM r) SELECT payment_id FROM s

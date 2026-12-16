@@ -1,6 +1,6 @@
 ---
-source: crates/frontend/tests/temporal_named_zones.rs
-expression: "where_cases(\"Asia/Kathmandu\",\n&[\"event_day = TIMESTAMPTZ '1985-12-31 18:30+00'\",\n\"local_ts = TIMESTAMPTZ '1985-12-31 18:35+00'\",\n\"local_ts >= TIMESTAMPTZ '1985-12-31 18:35+00'\",\n\"instant = DATE '1986-01-01'\",],)"
+source: crates/frontend/tests/frontend/temporal_named_zones.rs
+expression: session + &report
 ---
 [session] time_zone = "Asia/Kathmandu"
 event_day = TIMESTAMPTZ '1985-12-31 18:30+00'

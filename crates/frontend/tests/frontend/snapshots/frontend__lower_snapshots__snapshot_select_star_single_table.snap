@@ -1,6 +1,6 @@
 ---
-source: crates/frontend/tests/lower_snapshots.rs
-expression: "format!(\"{}\", lowered.plan)"
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: lowered.plan.to_string()
 ---
 Project [public.orders.order_id AS order_id, public.orders.customer_id AS customer_id, public.orders.amount AS amount, public.orders.note AS note]
   Scan public.orders

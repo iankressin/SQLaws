@@ -1,5 +1,5 @@
 ---
-source: crates/frontend/tests/typed_null.rs
+source: crates/frontend/tests/frontend/typed_null.rs
 expression: "where_cases(&[\"NULL::date = '2026-11-01'\", \"'2026-11-01' <> NULL::date\",\n\"NULL::timestamptz >= '2026-11-01 10:00'\",\n\"NULL::timestamp(3) < '2026-11-01 10:00:00.5'\", \"NULL::text = 'x'\",\n\"NULL::varchar(3) = 'abcdef'\", \"event_day < NULL::timestamp\",\n\"NULL::date < instant\", \"local_ts = NULL::timestamptz\",\n\"NULL::date < TIMESTAMP '2026-11-01 12:00'\",\n\"TIMESTAMPTZ '2026-11-01 00:00+00' = NULL::date\",\n\"NULL::timestamptz <> NULL::date\",\n\"id = NULL::bigint AND NULL::smallint < id\", \"label = NULL::varchar(2)\",])"
 ---
 NULL::date = '2026-11-01'

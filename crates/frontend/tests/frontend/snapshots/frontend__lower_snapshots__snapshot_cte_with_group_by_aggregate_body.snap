@@ -1,6 +1,5 @@
 ---
-source: crates/frontend/tests/lower_snapshots.rs
-assertion_line: 449
+source: crates/frontend/tests/frontend/lower_snapshots.rs
 expression: "format!(\"{sql}\\n\\n{}\\n\\n{schema:?}\", lowered.plan)"
 ---
 WITH totals AS (SELECT order_id, SUM(amount) AS total, COUNT(*) AS cnt FROM payments GROUP BY order_id) SELECT o.order_id, t.total, t.cnt FROM orders o LEFT JOIN totals t ON o.order_id = t.order_id

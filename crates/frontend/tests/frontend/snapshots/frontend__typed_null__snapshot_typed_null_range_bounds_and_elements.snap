@@ -1,5 +1,5 @@
 ---
-source: crates/frontend/tests/typed_null.rs
+source: crates/frontend/tests/frontend/typed_null.rs
 expression: "where_cases(&[\"event_day <@ daterange(NULL::date, '2026-11-08')\",\n\"event_day <@ daterange(NULL::date, NULL::date)\",\n\"instant <@ tstzrange(NULL::date, '2026-11-08')\",\n\"instant <@ tstzrange('2026-11-01', NULL::timestamp, '[]')\",\n\"local_ts <@ tsrange(NULL::date, NULL)\",\n\"NULL::date <@ daterange('2026-11-01', '2026-11-08')\",\n\"tsrange(NULL, NULL) @> NULL::timestamp\",])"
 ---
 event_day <@ daterange(NULL::date, '2026-11-08')

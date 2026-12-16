@@ -1,6 +1,5 @@
 ---
-source: crates/frontend/tests/lower_snapshots.rs
-assertion_line: 449
+source: crates/frontend/tests/frontend/lower_snapshots.rs
 expression: "format!(\"{sql}\\n\\n{}\\n\\n{schema:?}\", lowered.plan)"
 ---
 WITH big AS (SELECT order_id FROM orders WHERE amount > 100), summary AS (WITH big_paid AS (SELECT b.order_id, p.payment_id FROM big b INNER JOIN payments p ON b.order_id = p.order_id) SELECT order_id, COUNT(payment_id) AS paid_cnt FROM big_paid GROUP BY order_id) SELECT order_id, paid_cnt FROM summary

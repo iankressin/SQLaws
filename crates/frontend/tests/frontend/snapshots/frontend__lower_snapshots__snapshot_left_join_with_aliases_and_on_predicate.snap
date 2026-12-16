@@ -1,6 +1,6 @@
 ---
-source: crates/frontend/tests/lower_snapshots.rs
-expression: "format!(\"{}\", lowered.plan)"
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: lowered.plan.to_string()
 ---
 Project [o.order_id AS order_id, o.amount AS amount, p.payment_id AS payment_id, p.amount AS paid_amount]
   Join [LEFT ON (o.order_id = p.order_id) AND (p.amount > 0)]

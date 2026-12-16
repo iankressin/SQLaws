@@ -1,6 +1,6 @@
 ---
-source: crates/frontend/tests/lower_snapshots.rs
-expression: "format!(\"{}\", prepared.plan)"
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: prepared.plan.to_string()
 ---
 Project [o.order_id AS order_id, o.amount AS total_amount, payment_count AS payment_count]
   Aggregate [group_by: o.order_id, o.amount; aggs: COUNT(p.payment_id) AS payment_count]

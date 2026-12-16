@@ -1,5 +1,5 @@
 ---
-source: crates/frontend/tests/temporal_lowering.rs
+source: crates/frontend/tests/frontend/temporal_lowering.rs
 expression: "where_cases(&[\"id BETWEEN 1 AND 10\", \"id NOT BETWEEN 1 AND 10\",\n\"event_day BETWEEN '2026-11-01' AND TIMESTAMP '2026-11-08 12:00'\",\n\"local_ts NOT BETWEEN DATE '2026-11-01' AND '2026-11-08'\",\n\"'2026-11-03' BETWEEN event_day AND event_day\",\n\"instant BETWEEN NULL AND '2026-11-08'\",])"
 ---
 id BETWEEN 1 AND 10

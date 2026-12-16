@@ -1,5 +1,5 @@
 ---
-source: crates/frontend/tests/temporal_lowering.rs
+source: crates/frontend/tests/frontend/temporal_lowering.rs
 expression: lowered.plan.to_string()
 ---
 Project [e.id AS id, s.starts_on >= DATE '2026-11-01' AS upcoming, e.instant < TIMESTAMPTZ '2026-11-01 07:00:00+00' AS before_noon]

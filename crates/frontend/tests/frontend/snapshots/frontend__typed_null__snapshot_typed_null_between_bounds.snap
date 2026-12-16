@@ -1,5 +1,5 @@
 ---
-source: crates/frontend/tests/typed_null.rs
+source: crates/frontend/tests/frontend/typed_null.rs
 expression: "where_cases(&[\"event_day BETWEEN NULL::date AND '2026-11-08'\",\n\"NULL::date BETWEEN '2026-11-01' AND '2026-11-08'\",\n\"instant BETWEEN NULL::date AND '2026-11-08'\",\n\"local_ts NOT BETWEEN NULL::timestamptz AND DATE '2026-11-08'\",\n\"'2026-11-03' BETWEEN NULL::date AND event_day\",\n\"id BETWEEN NULL::bigint AND 5\",])"
 ---
 event_day BETWEEN NULL::date AND '2026-11-08'

@@ -1,6 +1,5 @@
 ---
-source: crates/frontend/tests/lower_snapshots.rs
-assertion_line: 449
+source: crates/frontend/tests/frontend/lower_snapshots.rs
 expression: "format!(\"{sql}\\n\\n{}\\n\\n{schema:?}\", lowered.plan)"
 ---
 WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) SELECT o.note, p.* FROM orders o LEFT JOIN paid p ON o.order_id = p.order_id

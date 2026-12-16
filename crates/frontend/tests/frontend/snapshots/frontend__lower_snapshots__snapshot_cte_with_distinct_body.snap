@@ -1,6 +1,5 @@
 ---
-source: crates/frontend/tests/lower_snapshots.rs
-assertion_line: 449
+source: crates/frontend/tests/frontend/lower_snapshots.rs
 expression: "format!(\"{sql}\\n\\n{}\\n\\n{schema:?}\", lowered.plan)"
 ---
 WITH buyers AS (SELECT DISTINCT customer_id FROM orders) SELECT c.name FROM customers c INNER JOIN buyers b ON c.customer_id = b.customer_id

@@ -1,6 +1,6 @@
 ---
-source: crates/frontend/tests/temporal_named_zones.rs
-expression: "where_cases(\"Australia/Lord_Howe\",\n&[\"local_ts <= TIMESTAMPTZ '2026-10-03 15:45+00'\",\n\"local_ts > TIMESTAMPTZ '2026-10-03 15:45+00'\",\n\"local_ts < TIMESTAMPTZ '2026-04-04 14:45+00'\",\n\"instant = TIMESTAMP '2026-10-04 02:15'\",\n\"instant = TIMESTAMP '2026-04-05 01:45'\",],)"
+source: crates/frontend/tests/frontend/temporal_named_zones.rs
+expression: session + &report
 ---
 [session] time_zone = "Australia/Lord_Howe"
 local_ts <= TIMESTAMPTZ '2026-10-03 15:45+00'

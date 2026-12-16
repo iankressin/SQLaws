@@ -1,6 +1,6 @@
 ---
-source: crates/frontend/tests/temporal_named_zones.rs
-expression: "where_cases(\"Pacific/Apia\",\n&[\"event_day = TIMESTAMPTZ '2011-12-30 10:00+00'\",\n\"event_day <> TIMESTAMPTZ '2011-12-30 10:00+00'\",\n\"event_day < TIMESTAMPTZ '2011-12-30 10:00+00'\",\n\"event_day <= TIMESTAMPTZ '2011-12-30 10:00+00'\",\n\"event_day > TIMESTAMPTZ '2011-12-30 10:00+00'\",\n\"event_day >= TIMESTAMPTZ '2011-12-30 10:00+00'\",\n\"event_day > TIMESTAMPTZ '2011-12-30 09:00+00'\",\n\"local_ts = TIMESTAMPTZ '2011-12-30 10:00+00'\",\n\"local_ts = TIMESTAMPTZ '2011-12-30 12:00+00'\",\n\"local_ts < TIMESTAMPTZ '2011-12-30 22:00+00'\",\n\"local_ts > TIMESTAMPTZ '2011-12-30 22:00+00'\",\n\"instant = TIMESTAMP '2011-12-30 12:00'\", \"instant = DATE '2011-12-30'\",\n\"local_ts = TIMESTAMPTZ '2011-12-30 10:00+00'::timestamp\",\n\"event_day = TIMESTAMPTZ '2011-12-30 10:00+00'::date\",],)"
+source: crates/frontend/tests/frontend/temporal_named_zones.rs
+expression: session + &report
 ---
 [session] time_zone = "Pacific/Apia"
 event_day = TIMESTAMPTZ '2011-12-30 10:00+00'

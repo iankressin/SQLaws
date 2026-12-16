@@ -1,6 +1,6 @@
 ---
-source: crates/frontend/tests/temporal_named_zones.rs
-expression: "where_cases(\"Europe/Dublin\",\n&[\"local_ts > TIMESTAMPTZ '2026-10-25 00:30+00'\",\n\"local_ts = TIMESTAMPTZ '2026-03-29 01:30+00'\",\n\"instant = TIMESTAMP '2026-03-29 01:30'\",],)"
+source: crates/frontend/tests/frontend/temporal_named_zones.rs
+expression: session + &report
 ---
 [session] time_zone = "Europe/Dublin"
 local_ts > TIMESTAMPTZ '2026-10-25 00:30+00'

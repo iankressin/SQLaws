@@ -1,6 +1,6 @@
 ---
-source: crates/frontend/tests/temporal_named_zones.rs
-expression: "where_cases(\"America/New_York\",\n&[\"local_ts < TIMESTAMPTZ '2026-03-08 07:30+00'\",\n\"local_ts <= TIMESTAMPTZ '2026-03-08 07:30+00'\",\n\"local_ts > TIMESTAMPTZ '2026-03-08 07:30+00'\",\n\"local_ts >= TIMESTAMPTZ '2026-03-08 07:30+00'\",\n\"local_ts = TIMESTAMPTZ '2026-03-08 07:30+00'\",\n\"local_ts <> TIMESTAMPTZ '2026-03-08 07:30+00'\",\n\"TIMESTAMPTZ '2026-03-08 07:30+00' > local_ts\",\n\"TIMESTAMPTZ '2026-03-08 07:30+00' = local_ts\",\n\"local_ts = TIMESTAMPTZ '2026-03-08 07:00+00'\",\n\"local_ts < TIMESTAMPTZ '2026-03-08 07:00+00'\",\n\"local_ts >= TIMESTAMPTZ '2026-03-08 07:00+00'\",\n\"local_ts = TIMESTAMPTZ '2026-03-08 07:59:59.999999+00'\",\n\"local_ts < TIMESTAMPTZ '2026-03-08 06:59:59.999999+00'\",\n\"local_ts < TIMESTAMPTZ '2026-03-08 08:00+00'\",\n\"local_ts = TIMESTAMPTZ '2026-03-08 08:00+00'\",\n\"local_ts > '2026-03-08 07:30+00'::timestamptz\",\n\"event_day = TIMESTAMPTZ '2026-03-08 05:00+00'\",\n\"event_day < TIMESTAMPTZ '2026-03-08 07:30+00'\",],)"
+source: crates/frontend/tests/frontend/temporal_named_zones.rs
+expression: session + &report
 ---
 [session] time_zone = "America/New_York"
 local_ts < TIMESTAMPTZ '2026-03-08 07:30+00'

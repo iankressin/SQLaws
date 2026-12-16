@@ -1,6 +1,6 @@
 ---
-source: crates/frontend/tests/lower_snapshots.rs
-expression: "format!(\"{}\", lowered.plan)"
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: lowered.plan.to_string()
 ---
 Distinct
   Project [o.customer_id AS customer_id, p.order_id AS order_id]

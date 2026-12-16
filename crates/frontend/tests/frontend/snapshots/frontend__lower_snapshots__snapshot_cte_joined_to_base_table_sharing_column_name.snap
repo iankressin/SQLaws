@@ -1,6 +1,6 @@
 ---
-source: crates/frontend/tests/lower_snapshots.rs
-expression: "format!(\"{}\", lowered.plan)"
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: lowered.plan.to_string()
 ---
 Project [r.id AS cte_id, o.id AS base_id, o.amount AS amount]
   Join [INNER ON r.id = o.id]

@@ -1,5 +1,5 @@
 ---
-source: crates/frontend/tests/temporal_lowering.rs
+source: crates/frontend/tests/frontend/temporal_lowering.rs
 expression: lowered.plan.to_string()
 ---
 Project [token AS token, open_time AS open_time, close_time AS close_time, open AS open, high AS high, low AS low, close AS close]

@@ -1,6 +1,6 @@
 ---
-source: crates/frontend/tests/temporal_named_zones.rs
-expression: "where_cases(\"America/New_York\",\n&[\"instant = TIMESTAMP '2026-03-08 02:30'\",\n\"instant = TIMESTAMP '2026-03-08 03:30'\",\n\"instant = TIMESTAMP '2026-11-01 01:30'\", \"instant >= DATE '2026-03-08'\",\n\"instant > '2026-03-08 02:30'\",\n\"instant = TIMESTAMP '2026-03-08 02:30'::timestamptz\",\n\"local_ts = TIMESTAMPTZ '2026-03-08 07:30+00'::timestamp\",\n\"local_ts = TIMESTAMPTZ '2026-11-01 05:30+00'::timestamp\",\n\"event_day = TIMESTAMPTZ '2026-11-01 04:30+00'::date\",\n\"instant = DATE '2026-11-01'::timestamptz\",\n\"instant > TIMESTAMP '4714-11-24 00:00:00 BC'\",\n\"local_ts < TIMESTAMPTZ 'infinity'\", \"event_day >= TIMESTAMPTZ '-infinity'\",\n\"local_ts > TIMESTAMPTZ '294276-12-31 23:00:00+00'\",\n\"event_day > TIMESTAMPTZ '294276-12-31 23:00:00+00'\",],)"
+source: crates/frontend/tests/frontend/temporal_named_zones.rs
+expression: session + &report
 ---
 [session] time_zone = "America/New_York"
 instant = TIMESTAMP '2026-03-08 02:30'

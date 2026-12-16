@@ -1,5 +1,5 @@
 ---
-source: crates/frontend/tests/typed_null.rs
+source: crates/frontend/tests/frontend/typed_null.rs
 expression: "where_cases(&[\"event_day = NULL::date\", \"instant = CAST(NULL AS timestamptz)\",\n\"local_ts = NULL::timestamp(3)\",\n\"local_ts = NULL::timestamp without time zone\",\n\"instant = NULL::timestamp with time zone\",\n\"instant = CAST(NULL AS timestamp(0) with time zone)\",\n\"id = NULL::smallint AND id = NULL::int2\",\n\"id = NULL::integer AND id = NULL::int AND id = NULL::int4\",\n\"id = NULL::bigint AND id = NULL::int8\",\n\"flag = NULL::boolean AND flag = NULL::bool\", \"label = NULL::text\",\n\"label = NULL::varchar AND label = NULL::varchar(5)\",\n\"label = NULL::character varying AND label = CAST(NULL AS character varying(3))\",\n\"event_day = (NULL)::date\", \"NULL::bool\", \"NOT NULL::boolean\",\n\"NULL::date IS NULL\", \"(id + NULL::int) IS NULL\",])"
 ---
 event_day = NULL::date
