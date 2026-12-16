@@ -48,12 +48,9 @@ impl Verifier {
         law: &Call,
         domain: InputDomain,
     ) -> Outcome {
-        let law_spec = self.spec(law);
-        let pairs = verified_in_domain(plan, &law_spec, domain);
-        let mut matching = pairs.into_iter().filter(|(call, _)| call == law);
-        let (Some((_, result)), None) = (matching.next(), matching.next()) else {
-            panic!("expected exactly one result for {law:?}, laws: {:#?}", law_spec.laws);
-        };
+        let pairs = verified_in_domain(plan, &self.spec(law), domain);
+        let [(_, result)] = <[_; 1]>::try_from(pairs)
+            .unwrap_or_else(|pairs| panic!("expected exactly one result for {law:?}: {pairs:#?}"));
         result.outcome
     }
 
@@ -86,8 +83,7 @@ impl Verifier {
         dump_smt2(plan, &bound_spec.spec, claim, bound(self.max_bound))
     }
 
-    /// [`Self::smt2`], asserting that a second dump is identical and that it matches the snapshot
-    /// `name`.
+    /// [`Self::smt2`], asserting that a second dump is identical and matches the snapshot `name`.
     pub(crate) fn assert_smt2_snapshot(
         &self,
         plan: &RelationalExpression,
