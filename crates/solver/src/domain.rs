@@ -161,16 +161,6 @@ mod tests {
     }
 
     #[test]
-    fn default_is_postgresql_full_finite_timestamp_range() {
-        let domain = InputDomain::default();
-        assert_eq!(domain, InputDomain::POSTGRES);
-        assert_eq!(bounds(domain), (Timestamp::MIN, Timestamp::MAX));
-        assert_eq!(domain.numeric_domain(), NumericDomain::Postgres);
-        let full = InputDomain::with_finite_timestamp_range(Timestamp::MIN, Timestamp::MAX);
-        assert_eq!(full, Ok(InputDomain::POSTGRES));
-    }
-
-    #[test]
     fn bounded_numeric_keeps_the_timestamp_range_and_validates_precision_and_scale() {
         let (from, until) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
         let narrowed = InputDomain::with_finite_timestamp_range(from, until).expect("valid range");
@@ -193,7 +183,13 @@ mod tests {
     }
 
     #[test]
-    fn narrowing_accepts_finite_non_empty_ranges_and_rejects_infinite_bounds_and_empty_ranges() {
+    fn default_is_postgresql_and_narrowing_rejects_infinite_bounds_and_empty_ranges_readably() {
+        let domain = InputDomain::default();
+        assert_eq!(domain, InputDomain::POSTGRES);
+        assert_eq!(bounds(domain), (Timestamp::MIN, Timestamp::MAX));
+        assert_eq!(domain.numeric_domain(), NumericDomain::Postgres);
+        let full = InputDomain::with_finite_timestamp_range(Timestamp::MIN, Timestamp::MAX);
+        assert_eq!(full, Ok(InputDomain::POSTGRES));
         let (from, until) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
         let (earlier, midday) =
             (civil_timestamp(2026, 11, 1, 11), civil_timestamp(2026, 11, 1, 12));
@@ -210,12 +206,6 @@ mod tests {
         ] {
             assert_eq!(InputDomain::with_finite_timestamp_range(min, max).map(bounds), expected);
         }
-    }
-
-    #[test]
-    fn errors_name_the_offending_bounds() {
-        let (earlier, midday) =
-            (civil_timestamp(2026, 11, 1, 11), civil_timestamp(2026, 11, 1, 12));
         for (error, message) in [
             (
                 InfiniteTimestampBound { bound: Timestamp::INFINITY },

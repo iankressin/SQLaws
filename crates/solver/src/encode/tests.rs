@@ -1,26 +1,16 @@
 use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
 use sqlws_ir::{
-    Catalog, ColumnDef, ColumnName, ColumnType, Date, NumericTypmod, SqlType, TableName,
-    TableSchema, Timestamp,
+    Catalog, ColumnDef, ColumnType, Date, NumericTypmod, SqlType, TableName, Timestamp,
 };
+use z3::SatResult;
 use z3::ast::{Bool, Int, Real};
-use z3::{SatResult, Solver};
 
 use crate::domain::{DecimalRefinement, InputDomain};
 use crate::sym::{NumericKind, SymNumericVal, SymVal};
-use crate::test_support::{civil_timestamp, numeric_sym};
+use crate::test_support::{catalog, check, civil_timestamp, column_def, numeric_sym};
 use crate::z3_ops::pow10_int;
 
 use super::{alloc_input_tables, decimal_refinement_constraints, unconstrained_numeric_cells};
-
-fn column_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable }
-}
-
-fn catalog<const N: usize>(tables: [(&str, Vec<ColumnDef>); N]) -> Catalog {
-    let table = |(name, columns)| (TableName::public(name), TableSchema { columns });
-    Catalog { tables: tables.into_iter().map(table).collect() }
-}
 
 fn table_t(columns: Vec<ColumnDef>) -> Catalog {
     catalog([("t", columns)])
@@ -39,14 +29,6 @@ fn temporal_catalog() -> Catalog {
         column_def("tz", SqlType::TimestampTz, false),
         column_def("n", SqlType::Int, true),
     ])
-}
-
-fn check(constraints: &[Bool], extra: impl IntoIterator<Item = Bool>) -> SatResult {
-    let solver = Solver::new();
-    for constraint in constraints.iter().cloned().chain(extra) {
-        solver.assert(&constraint);
-    }
-    solver.check()
 }
 
 fn sat(constraints: &[Bool], extra: impl IntoIterator<Item = Bool>) -> bool {
@@ -102,8 +84,15 @@ fn alloc_input_tables_enforces_prefix_packed_symmetry_and_not_null() {
 }
 
 #[test]
-fn temporal_columns_admit_only_the_finite_range_and_the_two_infinities() {
+fn temporal_columns_admit_their_finite_range_and_both_infinities_in_full_and_narrowed_domains() {
     assert_temporal_domain(InputDomain::POSTGRES, &timestamp_edges(Timestamp::MIN, Timestamp::MAX));
+    let (min, max) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
+    let domain = InputDomain::with_finite_timestamp_range(min, max).expect("valid range");
+    let postgres_extremes =
+        [(Timestamp::MIN.micros().into(), false), (Timestamp::MAX.micros().into(), false)];
+    let mut cases = timestamp_edges(min, max);
+    cases.extend(postgres_extremes);
+    assert_temporal_domain(domain, &cases);
 }
 
 #[test]
@@ -145,17 +134,6 @@ fn opaque_columns_allocate_unconstrained_integer_ids() {
     }
 }
 
-#[test]
-fn narrowed_domain_bounds_only_finite_timestamps_and_keeps_infinities_and_dates() {
-    let (min, max) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
-    let domain = InputDomain::with_finite_timestamp_range(min, max).expect("valid range");
-    let postgres_extremes =
-        [(Timestamp::MIN.micros().into(), false), (Timestamp::MAX.micros().into(), false)];
-    let mut cases = timestamp_edges(min, max);
-    cases.extend(postgres_extremes);
-    assert_temporal_domain(domain, &cases);
-}
-
 fn numeric_catalog() -> Catalog {
     let typmod_col = |name: &str, precision: u16, scale: i16| ColumnDef {
         ty: ColumnType::numeric(Some(NumericTypmod::new(precision, scale).expect("valid typmod"))),
@@ -190,7 +168,7 @@ fn assert_numeric_domain(domain: InputDomain, column_cases: &[NumericColumnCases
 }
 
 #[test]
-fn postgres_numeric_columns_admit_exactly_the_values_their_typmod_stores() {
+fn numeric_columns_admit_exactly_their_typmod_values_in_postgres_and_bounded_domains() {
     let huge = format!("{}.{}", "9".repeat(50), "1".repeat(30));
     let free = ["-Infinity", "Infinity", "NaN", "0.001", huge.as_str()];
     let money_rejected = ["1000", "0.001", "Infinity", "-Infinity"];
@@ -203,10 +181,20 @@ fn postgres_numeric_columns_admit_exactly_the_values_their_typmod_stores() {
             (3, &["0.00999", "-0.0012"], &["0.01", "0.000001"]),
         ],
     );
+    let domain = InputDomain::POSTGRES.with_bounded_numeric(18, 6).expect("valid domain");
+    let free_rejected = ["1234567890123.123456", "0.0000001", "NaN", "Infinity"];
+    assert_numeric_domain(
+        domain,
+        &[
+            (0, &["123456789012.123456", "-999999999999.999999"], &free_rejected),
+            (1, &["999.99"], &["NaN", "1000"]),
+            (4, &["9999999999999999.99"], &["10000000000000000", "0.001"]),
+        ],
+    );
 }
 
 #[test]
-fn unconstrained_postgres_numeric_kind_stays_in_range_and_special_values_are_canonical() {
+fn unconstrained_numeric_cells_keep_kinds_canonical_and_exist_only_in_the_postgres_domain() {
     let (inputs, constraints) = alloc_input_tables(&numeric_catalog(), 1, InputDomain::POSTGRES);
     let cell = numeric_cell(&inputs[&TableName::public("t")].rows[0].vals[0]);
     let kind_four = cell.kind.eq(Int::from_i64(4));
@@ -223,24 +211,6 @@ fn unconstrained_postgres_numeric_kind_stays_in_range_and_special_values_are_can
         &cell.finite.eq(Real::from_rational(1, 3)),
     ]);
     assert_eq!(check(&constraints, [third]), SatResult::Sat);
-}
-
-#[test]
-fn bounded_numeric_domain_is_finite_and_caps_precision() {
-    let domain = InputDomain::POSTGRES.with_bounded_numeric(18, 6).expect("valid domain");
-    let free_rejected = ["1234567890123.123456", "0.0000001", "NaN", "Infinity"];
-    assert_numeric_domain(
-        domain,
-        &[
-            (0, &["123456789012.123456", "-999999999999.999999"], &free_rejected),
-            (1, &["999.99"], &["NaN", "1000"]),
-            (4, &["9999999999999999.99"], &["10000000000000000", "0.001"]),
-        ],
-    );
-}
-
-#[test]
-fn unconstrained_numeric_cells_are_the_postgres_domain_cells_without_typmod() {
     let (inputs, _) = alloc_input_tables(&numeric_catalog(), 2, InputDomain::POSTGRES);
     let cells = unconstrained_numeric_cells(&numeric_catalog(), &inputs, InputDomain::POSTGRES)
         .expect("cells resolve");
@@ -264,10 +234,10 @@ fn decimal_parts(text: &str) -> (String, String) {
 }
 
 #[test]
-fn scale_refinement_admits_exactly_the_decimals_with_at_most_16383_fractional_digits() {
+fn scale_refinement_bounds_fractional_digits_and_magnitude_refinement_also_integer_digits() {
     let free = free_finite_cell();
-    let constraints =
-        decimal_refinement_constraints(&[(String::from("free"), &free)], DecimalRefinement::Scale);
+    let cells = [(String::from("free"), &free)];
+    let constraints = decimal_refinement_constraints(&cells, DecimalRefinement::Scale);
     assert_eq!(constraints.len(), 1);
     let finest = format!("0.{}1", "0".repeat(16_382));
     let too_fine = format!("0.{}1", "0".repeat(16_383));
@@ -281,12 +251,6 @@ fn scale_refinement_admits_exactly_the_decimals_with_at_most_16383_fractional_di
     }
     let third = free.finite.eq(Real::from_rational(1, 3));
     assert_eq!(check(&constraints, [third]), SatResult::Unsat);
-}
-
-#[test]
-fn magnitude_refinement_also_bounds_integer_digits() {
-    let free = free_finite_cell();
-    let cells = [(String::from("free"), &free)];
     let constraints = decimal_refinement_constraints(&cells, DecimalRefinement::ScaleAndMagnitude);
     assert_eq!(constraints.len(), 2);
     let limit = Real::from_int(&pow10_int(MAX_INTEGER_DIGITS));

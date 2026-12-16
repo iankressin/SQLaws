@@ -184,23 +184,15 @@ mod tests {
     };
 
     use super::TextDomain;
-    use crate::test_support::{binary, column, scan, uref};
-
-    fn text(value: &str) -> ScalarExpression {
-        ScalarExpression::Literal(Literal::Text(String::from(value)))
-    }
+    use crate::test_support::{bin, col, eq, filter, join, lit, lit_int, lit_text, scan, un, uref};
 
     fn text_eq(name: &str, value: &str) -> ScalarExpression {
-        binary(BinaryOp::Eq, column(name), text(value))
-    }
-
-    fn filter(input: RelationalExpression, predicate: ScalarExpression) -> RelationalExpression {
-        RelationalExpression::Filter { input: Box::new(input), predicate }
+        eq(col(name), lit_text(value))
     }
 
     fn project_texts(input: RelationalExpression, literals: &[&str]) -> RelationalExpression {
         let item = |(idx, literal): (usize, &&str)| ProjectionItem {
-            expr: text(literal),
+            expr: lit_text(literal),
             alias: ColumnName::new(format!("c{idx}")),
         };
         let items = literals.iter().enumerate().map(item).collect();
@@ -208,31 +200,23 @@ mod tests {
     }
 
     fn build_composite_plan() -> RelationalExpression {
-        let literal_eq =
-            |name, literal| binary(BinaryOp::Eq, column(name), ScalarExpression::Literal(literal));
-        let non_text_pred = binary(
-            BinaryOp::And,
-            literal_eq("count", Literal::Int(7)),
-            binary(
-                BinaryOp::Or,
-                literal_eq("flag", Literal::Bool(true)),
-                literal_eq("note", Literal::Null),
-            ),
+        let literal_eq = |name, literal| eq(col(name), lit(literal));
+        let flag_or_note = bin(
+            BinaryOp::Or,
+            literal_eq("flag", Literal::Bool(true)),
+            literal_eq("note", Literal::Null),
         );
-        let or_text = binary(BinaryOp::Or, text_eq("status", "zebra"), text_eq("kind", "alpha"));
-        let text_pred = ScalarExpression::Unary { op: UnaryOp::Not, expr: Box::new(or_text) };
-        let filtered_left = filter(scan("orders"), binary(BinaryOp::And, non_text_pred, text_pred));
-        let kind_not_alpha = binary(BinaryOp::Neq, column("kind"), text("alpha"));
+        let non_text_pred = bin(BinaryOp::And, literal_eq("count", Literal::Int(7)), flag_or_note);
+        let or_text = bin(BinaryOp::Or, text_eq("status", "zebra"), text_eq("kind", "alpha"));
+        let text_pred = un(UnaryOp::Not, or_text);
+        let filtered_left = filter(scan("orders"), bin(BinaryOp::And, non_text_pred, text_pred));
+        let kind_not_alpha = bin(BinaryOp::Neq, col("kind"), lit_text("alpha"));
         let renamed_right = RelationalExpression::Rename {
             input: Box::new(filter(scan("customers"), text_eq("tier", "delta"))),
             alias: RelationName::new("vip"),
         };
-        let joined = RelationalExpression::Join {
-            kind: JoinKind::Left,
-            left: Box::new(filtered_left),
-            right: Box::new(renamed_right),
-            on: binary(BinaryOp::And, text_eq("region", "mango"), kind_not_alpha),
-        };
+        let on = bin(BinaryOp::And, text_eq("region", "mango"), kind_not_alpha);
+        let joined = join(JoinKind::Left, filtered_left, renamed_right, on);
         let count_all =
             AggregateExpression { op: AggOp::count_star(), alias: ColumnName::new("n") };
         let aggregated = RelationalExpression::Aggregate {
@@ -312,17 +296,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_plan_has_no_literals_and_allocates_from_s0() {
+    fn empty_plans_allocate_from_s0_and_from_plans_collects_sorted_deduplicated_literals() {
         let scan_only = TextDomain::from_plan(&scan("empty"));
-        let int_lit = ScalarExpression::Literal(Literal::Int(42));
-        let non_text_plan = filter(scan("empty"), binary(BinaryOp::Eq, column("id"), int_lit));
+        let non_text_plan = filter(scan("empty"), eq(col("id"), lit_int(42)));
         assert_eq!(scan_only, TextDomain::from_plan(&non_text_plan));
         let ids = [("s0", None), ("", None)];
         assert_decodes(&scan_only, &ids, &[(0, "s0"), (0, "s0"), (-1, "s1"), (99, "s2")]);
-    }
-
-    #[test]
-    fn from_plans_collects_literals_of_every_plan_sorted_and_deduplicated() {
         let named = |value: &str| filter(scan("t"), text_eq("name", value));
         let (b, a) = (named("b"), named("a"));
         let domain = TextDomain::from_plans([&b, &a, &b]);

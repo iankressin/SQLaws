@@ -179,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn text_patterns_keep_exactly_the_available_case_variants_in_small_sets() {
+    fn text_patterns_keep_exactly_the_available_case_variants_and_never_truncate_a_domain() {
         for (pattern, expected) in [("a", 2), ("k", 3), ("jfk", 12), ("", 1)] {
             let rule = ilike(pattern);
             let words = representatives(vec![rule.clone()], 13).unwrap();
@@ -191,6 +191,14 @@ mod tests {
         let words = representatives(vec![long.clone()], 20).unwrap();
         assert!(words.iter().filter(|s| long.matches(s)).count() >= 20);
         assert!(words.len() < 1000);
+        assert_eq!(representatives(vec![like("_")], MAX_WORDS + 1), Err(SolverError::PatternLimit));
+        let too_long = like(&"_".repeat(1025));
+        assert_eq!(representatives(vec![too_long], 1), Err(SolverError::PatternLimit));
+        let wide = ('!'..=char::MAX)
+            .take(2049)
+            .map(|letter| TextPattern::literal(&letter.to_string()))
+            .collect();
+        assert_eq!(representatives(wide, 1), Err(SolverError::PatternLimit));
     }
 
     #[test]
@@ -202,18 +210,6 @@ mod tests {
         for word in literals {
             assert!(words.binary_search(&word).is_ok());
         }
-    }
-
-    #[test]
-    fn text_patterns_stop_before_truncating_a_domain() {
-        assert_eq!(representatives(vec![like("_")], MAX_WORDS + 1), Err(SolverError::PatternLimit));
-        let long = like(&"_".repeat(1025));
-        assert_eq!(representatives(vec![long], 1), Err(SolverError::PatternLimit));
-        let wide = ('!'..=char::MAX)
-            .take(2049)
-            .map(|letter| TextPattern::literal(&letter.to_string()))
-            .collect();
-        assert_eq!(representatives(wide, 1), Err(SolverError::PatternLimit));
     }
 
     fn sequences(words: &[String], patterns: &[TextPattern]) -> BTreeSet<Vec<Vec<bool>>> {

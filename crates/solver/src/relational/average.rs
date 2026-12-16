@@ -179,7 +179,7 @@ mod tests {
     use super::{Average, GroupView, Source, divide, leading_cutoff, pow10_int, rounded_multiple};
     use crate::sym::SymRow;
     use crate::test_support::{
-        assert_numeric_eq, col_meta, eval_z3_bool, int_val, numeric_sym, numeric_val, sym_row,
+        assert_numeric_sym, col_meta, int_val, numeric_sym, numeric_val, sym_row,
     };
 
     fn simplifies_equal(actual: &Real, expected: &Real) -> bool {
@@ -191,10 +191,7 @@ mod tests {
         let schema = [col_meta(None, "v", ty)];
         let members = members.iter().map(|&member| Bool::from_bool(member)).collect();
         let mean = average.mean(&GroupView::new(&schema, rows, members)).unwrap();
-        assert_eq!(eval_z3_bool(&mean.is_null), expected.is_none(), "{expected:?}");
-        if let Some(text) = expected {
-            assert_numeric_eq(&mean.val, text);
-        }
+        assert_numeric_sym(&mean, expected, &expected);
     }
 
     fn assert_rounding(count: u64, places: u32) {
@@ -218,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn average_matches_postgresql_at_decimal_and_weight_boundaries() {
+    fn average_matches_postgresql_at_decimal_and_weight_boundaries_and_under_precision_bounds() {
         for (sum, count, scale, expected) in [
             ("1", 3, 0, "0.33333333333333333333"),
             ("4", 3, 0, "1.3333333333333333"),
@@ -239,10 +236,6 @@ mod tests {
             let equal = simplifies_equal(&actual, &numeric_sym(expected).finite);
             assert!(equal, "sum {sum}, count {count}, scale {scale}");
         }
-    }
-
-    #[test]
-    fn average_precision_bound_preserves_the_result_at_the_largest_finite_inputs() {
         for (precision, scale, sum) in [
             (4, 0, "29997"),
             (6, 2, "-29999.96"),
@@ -276,32 +269,23 @@ mod tests {
     }
 
     #[test]
-    fn average_skips_nulls_and_nonmembers_in_both_sum_and_count() {
-        let average = Average { column: 0, source: Source::Integer };
+    fn average_skips_nulls_nonmembers_and_null_keys_and_rounds_to_the_declared_scale() {
+        let integer = Average { column: 0, source: Source::Integer };
         let rows = [Some(1), None, Some(2), Some(8)].map(|n| sym_row(true, vec![int_val(n)]));
-        assert_mean(average, &rows, &[true, true, true, false], Some("1.5"));
-        assert_mean(average, &rows, &[false, true, false, false], None);
-    }
+        assert_mean(integer, &rows, &[true, true, true, false], Some("1.5"));
+        assert_mean(integer, &rows, &[false, true, false, false], None);
 
-    #[test]
-    fn average_of_a_null_group_key_is_null() {
         let key = Average { column: 0, source: Source::GroupingKey };
         let rows = [None, Some("5")].map(|n| sym_row(true, vec![numeric_val(n)]));
         assert_mean(key, &rows, &[true, false], None);
-    }
 
-    #[test]
-    fn average_negative_declared_scale_means_integer_units() {
-        let average =
-            Average { column: 0, source: Source::Decimal(NumericTypmod::new(2, -3).unwrap()) };
+        let decimal =
+            |precision, scale| Source::Decimal(NumericTypmod::new(precision, scale).unwrap());
+        let thousands = Average { column: 0, source: decimal(2, -3) };
         let rows = ["-1000", "0", "0"].map(|n| sym_row(true, vec![numeric_val(Some(n))]));
-        assert_mean(average, &rows, &[true; 3], Some("-333.3333333333333333"));
-    }
+        assert_mean(thousands, &rows, &[true; 3], Some("-333.3333333333333333"));
 
-    #[test]
-    fn average_rounds_within_fixed_scale_endpoints_and_keeps_nan() {
-        let average =
-            Average { column: 0, source: Source::Decimal(NumericTypmod::new(22, 2).unwrap()) };
+        let cents = Average { column: 0, source: decimal(22, 2) };
         let rows =
             [Some("100000000000000000.00"), Some("100000000000000000.01"), None, Some("NaN")]
                 .map(|v| sym_row(true, vec![numeric_val(v)]));
@@ -311,7 +295,7 @@ mod tests {
             ([true, true, true, true], Some("NaN")),
             ([false, false, true, false], None),
         ] {
-            assert_mean(average, &rows, &mask, expected);
+            assert_mean(cents, &rows, &mask, expected);
         }
     }
 }

@@ -1,10 +1,8 @@
 use std::collections::BTreeSet;
-use std::fmt::Debug;
 
 use sqlws_ir::{
-    BinaryOp, ColumnName, ColumnRef, Date, IrError, Literal, OutputColumn, OutputSchema,
-    RelationalExpression, ScalarExpression, SqlType, TableName, Timestamp, UnaryOp,
-    expression_type,
+    BinaryOp, Date, IrError, Literal, OutputColumn, OutputSchema, ScalarExpression, SqlType,
+    Timestamp, UnaryOp, expression_type,
 };
 use z3::ast::{Bool, Int};
 
@@ -12,9 +10,11 @@ use crate::error::{Result, SolverError};
 use crate::sym::{SymInt, SymVal};
 use crate::test_support::TriBool::{False, True, Unknown};
 use crate::test_support::{
-    ALL_SQL_TYPES, TriBool, assert_invariant_err, assert_numeric_eq, assert_sym_bool, assert_unsat,
-    civil_date, civil_timestamp, col_meta, date_val, eval_z3_bool, eval_z3_int, mk_bool, mk_int,
-    numeric, numeric_val, opaque_val, text_val, timestamp_val, timestamptz_val,
+    ALL_SQL_TYPES, TriBool, assert_int_sym, assert_invariant_err, assert_numeric_sym,
+    assert_sym_bool, assert_unsat, bin, civil_date, civil_timestamp, col, col_meta, date_val, eq,
+    eval_z3_bool, filter, lit, lit_bool, lit_int, lit_null, lit_numeric, lit_text, lit_typed_null,
+    mk_bool, mk_int, numeric_val, opaque_val, qcol, scan, text_val, timestamp_val, timestamptz_val,
+    un,
 };
 use crate::text_domain::TextDomain;
 
@@ -60,7 +60,7 @@ impl Env {
         let Ok(Some(SymVal::Int(value))) = self.eval(expr) else {
             panic!("{expr:?} must evaluate to an int");
         };
-        assert_int_cell(&value, expected, expr);
+        assert_int_sym(&value, expected, expr);
     }
 
     fn assert_numeric(&self, expr: &ScalarExpression, expected: Option<&str>) {
@@ -68,26 +68,15 @@ impl Env {
         let Ok(Some(SymVal::Numeric(value))) = self.eval(expr) else {
             panic!("{expr:?} must evaluate to a numeric");
         };
-        assert_eq!(eval_z3_bool(&value.is_null), expected.is_none(), "{expr:?}");
-        if let Some(text) = expected {
-            assert_numeric_eq(&value.val, text);
-        }
-    }
-}
-
-fn assert_int_cell(value: &SymInt, expected: Option<i64>, row: &dyn Debug) {
-    assert_eq!(eval_z3_bool(&value.is_null), expected.is_none(), "{row:?}");
-    if let Some(expected) = expected {
-        assert_eq!(eval_z3_int(&value.val), expected, "{row:?}");
+        assert_numeric_sym(&value, expected, expr);
     }
 }
 
 fn text_domain_with(literals: &[&str]) -> TextDomain {
-    let scan = RelationalExpression::Scan { table: TableName::public("t"), alias: None };
-    let predicate = literals.iter().fold(lit_bool(true), |all, text| {
-        bin(BinaryOp::And, all, bin(BinaryOp::Eq, col("s"), lit_text(text)))
-    });
-    TextDomain::from_plan(&RelationalExpression::Filter { input: Box::new(scan), predicate })
+    let predicate = literals
+        .iter()
+        .fold(lit_bool(true), |all, text| bin(BinaryOp::And, all, eq(col("s"), lit_text(text))));
+    TextDomain::from_plan(&filter(scan("t"), predicate))
 }
 
 /// One row with a column of every type. The int, bool and text NULLs carry the payload of a
@@ -117,50 +106,6 @@ fn sample_row() -> Env {
     ];
     let schema = columns.iter().map(|(name, val)| col_meta(None, name, val.sql_type())).collect();
     Env::new(domain, schema, columns.into_iter().map(|(_, val)| val).collect())
-}
-
-fn lit_null() -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Null)
-}
-
-fn lit_typed_null(ty: SqlType) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::TypedNull(ty))
-}
-
-fn lit_int(value: i64) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Int(value))
-}
-
-fn lit_bool(value: bool) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Bool(value))
-}
-
-fn lit_text(value: &str) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Text(value.to_owned()))
-}
-
-fn lit_numeric(text: &str) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Numeric(numeric(text)))
-}
-
-fn lit(literal: Literal) -> ScalarExpression {
-    ScalarExpression::Literal(literal)
-}
-
-fn col(name: &str) -> ScalarExpression {
-    ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new(name)))
-}
-
-fn qcol(table: &str, name: &str) -> ScalarExpression {
-    ScalarExpression::Column(ColumnRef::qualified(TableName::public(table), ColumnName::new(name)))
-}
-
-fn un(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
-    ScalarExpression::Unary { op, expr: Box::new(expr) }
-}
-
-fn bin(op: BinaryOp, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) }
 }
 
 #[test]
@@ -307,7 +252,7 @@ fn columns_resolve_by_qualified_or_bare_name_and_symbolic_equality_excludes_null
     env.assert_int(&qcol("orders", "amount"), Some(25));
     env.assert_truth(&col("paid"), True);
     let Ok(Some(SymVal::Text(label))) = env.eval(&col("label")) else { panic!("label is text") };
-    assert_int_cell(&label, Some(hello), &"label");
+    assert_int_sym(&label, Some(hello), &"label");
     for expr in [col("missing"), qcol("other", "amount")] {
         let unresolved = env.eval(&expr);
         assert!(matches!(unresolved, Err(SolverError::Ir(IrError::UnknownColumn(_)))), "{expr:?}");

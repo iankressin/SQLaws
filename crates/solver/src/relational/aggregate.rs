@@ -249,17 +249,12 @@ mod tests {
 
     #[test]
     fn extrema_skip_nulls_and_nonmembers_and_preserve_special_values() {
+        let (neg_infinity, infinity) = (Some(Timestamp::NEG_INFINITY), Some(Timestamp::INFINITY));
         for (lo, hi) in [
             (int_val(Some(-1)), int_val(Some(3))),
             (date_val(Some(Date::NEG_INFINITY)), date_val(Some(Date::INFINITY))),
-            (
-                timestamp_val(Some(Timestamp::NEG_INFINITY)),
-                timestamp_val(Some(Timestamp::INFINITY)),
-            ),
-            (
-                timestamptz_val(Some(Timestamp::NEG_INFINITY)),
-                timestamptz_val(Some(Timestamp::INFINITY)),
-            ),
+            (timestamp_val(neg_infinity), timestamp_val(infinity)),
+            (timestamptz_val(neg_infinity), timestamptz_val(infinity)),
             (numeric_val(Some("-1.23")), numeric_val(Some("0.1"))),
             (numeric_val(Some("-Infinity")), numeric_val(Some("Infinity"))),
             (numeric_val(Some("Infinity")), numeric_val(Some("NaN"))),

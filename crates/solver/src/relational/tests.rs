@@ -2,16 +2,17 @@ use std::collections::BTreeSet;
 
 use sqlws_ir::{
     AggFunc, AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, Date, IrError, JoinKind,
-    Literal, OutputColumn, ProjectionItem, RelationName, RelationalExpression, ScalarExpression,
-    SqlType, TableName, Timestamp,
+    OutputColumn, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
+    Timestamp,
 };
 
 use crate::error::SolverError;
 use crate::sym::{SymInputs, SymTable, SymVal};
 use crate::test_support::{
-    assert_numeric_eq, binary, bool_val, civil_date, civil_timestamp, col_meta, col_meta_qualified,
-    column, date_val, eval_z3_bool, eval_z3_int, int_val, numeric_val, qref, scan, sym_row,
-    sym_table, sym_table_with_scopes, text_val, timestamp_val, timestamptz_val, uref,
+    assert_int_sym, assert_numeric_sym, bin, bool_val, civil_date, civil_timestamp, col, col_meta,
+    col_meta_qualified, date_val, eq, eval_z3_bool, int_val, join, lit_bool, lit_int, lit_null,
+    lit_typed_null, numeric_val, project, qcol, qref, qref_in, scan, sym_row, sym_table,
+    sym_table_with_scopes, text_val, timestamp_val, timestamptz_val, uref,
 };
 use crate::text_domain::TextDomain;
 
@@ -38,11 +39,7 @@ fn visible(table: &SymTable) -> Vec<bool> {
 }
 
 fn assert_int_val(val: &SymVal, expected: Option<i64>) {
-    let sym = val.as_int().expect("expected SymVal::Int");
-    assert_eq!(eval_z3_bool(&sym.is_null), expected.is_none());
-    if let Some(v) = expected {
-        assert_eq!(eval_z3_int(&sym.val), v);
-    }
+    assert_int_sym(val.as_int().expect("expected SymVal::Int"), expected, &expected);
 }
 
 fn assert_ints(vals: &[SymVal], expected: &[Option<i64>]) {
@@ -53,11 +50,7 @@ fn assert_ints(vals: &[SymVal], expected: &[Option<i64>]) {
 }
 
 fn assert_numeric_val(val: &SymVal, expected: Option<&str>) {
-    let sym = val.as_numeric().expect("expected SymVal::Numeric");
-    assert_eq!(eval_z3_bool(&sym.is_null), expected.is_none());
-    if let Some(text) = expected {
-        assert_numeric_eq(&sym.val, text);
-    }
+    assert_numeric_sym(val.as_numeric().expect("expected SymVal::Numeric"), expected, &expected);
 }
 
 fn assert_typed_nulls(vals: &[SymVal], types: &[SqlType]) {
@@ -78,14 +71,6 @@ fn count_star(alias: &str) -> AggregateExpression {
     AggregateExpression { op: AggOp::count_star(), alias: ColumnName::new(alias) }
 }
 
-fn col(col_ref: ColumnRef) -> ScalarExpression {
-    ScalarExpression::Column(col_ref)
-}
-
-fn eq(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    binary(BinaryOp::Eq, left, right)
-}
-
 const TEMPORAL: [(&str, SqlType); 3] =
     [("d", SqlType::Date), ("ts", SqlType::Timestamp), ("tz", SqlType::TimestampTz)];
 
@@ -93,40 +78,16 @@ fn columns(qualifier: Option<&str>, columns: &[(&str, SqlType)]) -> Vec<OutputCo
     columns.iter().map(|&(name, ty)| col_meta(qualifier, name, ty)).collect()
 }
 
-fn join(
-    kind: JoinKind,
-    left: RelationalExpression,
-    right: RelationalExpression,
-    on: ScalarExpression,
-) -> RelationalExpression {
-    RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on }
-}
-
-fn project(
-    input: RelationalExpression,
-    items: Vec<(ScalarExpression, &str)>,
-) -> RelationalExpression {
-    let item = |(expr, alias): (_, &str)| ProjectionItem { expr, alias: ColumnName::new(alias) };
-    RelationalExpression::Project {
-        input: Box::new(input),
-        items: items.into_iter().map(item).collect(),
-    }
-}
-
 fn select_column(
     input: RelationalExpression,
     col_ref: ColumnRef,
     alias: &str,
 ) -> RelationalExpression {
-    project(input, vec![(col(col_ref), alias)])
+    project(input, vec![(ScalarExpression::Column(col_ref), alias)])
 }
 
 fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, SolverError> {
     encode_rel(plan, inputs, &TextDomain::from_plan(plan))
-}
-
-fn bool_literal(value: bool) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Bool(value))
 }
 
 #[test]
@@ -135,10 +96,10 @@ fn left_join_with_an_empty_right_table_null_pads_right_columns_with_their_own_ty
         vec![col_meta(Some("orders"), "id", SqlType::Int)],
         vec![sym_row(true, vec![int_val(Some(10))]), sym_row(false, vec![int_val(Some(20))])],
     );
-    let key_match = eq(col(qref("orders", "id")), col(qref("payments", "order_id")));
+    let key_match = eq(qcol("orders", "id"), qcol("payments", "order_id"));
     for (right, on) in [
         ([("order_id", SqlType::Int), ("paid", SqlType::Bool), ("note", SqlType::Text)], key_match),
-        (TEMPORAL, bool_literal(true)),
+        (TEMPORAL, lit_bool(true)),
     ] {
         let right_schema = columns(Some("payments"), &right);
         let inputs = SymInputs::from([
@@ -266,10 +227,6 @@ fn distinct_and_group_by_treat_equal_and_null_temporal_values_as_one_key() {
     assert_sum_rejected(&table, &["d", "ts", "tz"]);
 }
 
-fn typed_null(ty: SqlType, alias: &str) -> (ScalarExpression, &str) {
-    (ScalarExpression::Literal(Literal::TypedNull(ty)), alias)
-}
-
 fn single_column_inputs(presences: &[bool]) -> SymInputs {
     let rows = presences.iter().map(|&present| sym_row(present, vec![int_val(Some(7))])).collect();
     let table = sym_table(vec![col_meta(Some("t"), "id", SqlType::Int)], rows);
@@ -280,8 +237,8 @@ fn single_column_inputs(presences: &[bool]) -> SymInputs {
 fn projected_typed_nulls_keep_their_types_and_untyped_null_defaults_to_text() {
     let typed = [[("i", SqlType::Int), ("b", SqlType::Bool), ("s", SqlType::Text)], TEMPORAL];
     let mut items: Vec<_> =
-        typed.iter().flatten().map(|&(alias, ty)| typed_null(ty, alias)).collect();
-    items.push((ScalarExpression::Literal(Literal::Null), "untyped"));
+        typed.iter().flatten().map(|&(alias, ty)| (lit_typed_null(ty), alias)).collect();
+    items.push((lit_null(), "untyped"));
     let plan = project(scan("t"), items);
     let mut expected_types: Vec<SqlType> = typed.iter().flatten().map(|&(_, ty)| ty).collect();
     expected_types.push(SqlType::Text);
@@ -301,7 +258,7 @@ fn projected_typed_nulls_keep_their_types_and_untyped_null_defaults_to_text() {
 
 #[test]
 fn distinct_and_group_by_collapse_a_typed_null_column_into_one_row() {
-    let projected = project(scan("t"), vec![typed_null(SqlType::Date, "d")]);
+    let projected = project(scan("t"), vec![(lit_typed_null(SqlType::Date), "d")]);
     let distinct = RelationalExpression::Distinct { input: Box::new(projected.clone()) };
     let grouped = RelationalExpression::Aggregate {
         input: Box::new(projected),
@@ -350,7 +307,7 @@ fn join_both_orders(on: ScalarExpression) -> RelationalExpression {
 }
 
 fn bare_orders(name: &str) -> ColumnRef {
-    ColumnRef::qualified(RelationName::new("orders"), ColumnName::new(name))
+    qref_in(RelationName::new("orders"), name)
 }
 
 fn assert_ambiguous_orders(plan: &RelationalExpression, inputs: &SymInputs, context: &str) {
@@ -368,25 +325,25 @@ fn assert_scopes_dropped_and_seven(plan: &RelationalExpression, inputs: &SymInpu
 #[test]
 fn empty_column_table_join_tracks_scopes_for_ambiguity() {
     let inputs = two_schema_orders_inputs("only_s1", None);
-    let join = join_both_orders(bool_literal(true));
-    let ambiguous_on = join_both_orders(eq(
-        col(bare_orders("only_s1")),
-        ScalarExpression::Literal(Literal::Int(7)),
-    ));
+    let join = join_both_orders(lit_bool(true));
+    let ambiguous_on =
+        join_both_orders(eq(ScalarExpression::Column(bare_orders("only_s1")), lit_int(7)));
 
     let ambiguous = select_column(join.clone(), bare_orders("only_s1"), "v");
     assert_ambiguous_orders(&ambiguous, &inputs, "with empty s2.orders in scope");
     assert_ambiguous_orders(&ambiguous_on, &inputs, "in the ON clause");
-    let exact = ColumnRef::qualified(orders_in("s1"), ColumnName::new("only_s1"));
+    let exact = qref_in(orders_in("s1"), "only_s1");
     assert_scopes_dropped_and_seven(&select_column(join, exact, "v"), &inputs);
 }
 
 #[test]
 fn aggregate_preserves_input_scopes_for_post_aggregate_project() {
     let inputs = two_schema_orders_inputs("id", Some("id"));
-    let s1_id = ColumnRef::qualified(orders_in("s1"), ColumnName::new("id"));
-    let s2_id = ColumnRef::qualified(orders_in("s2"), ColumnName::new("id"));
-    let join = join_both_orders(eq(col(s1_id.clone()), col(s2_id)));
+    let (s1_id, s2_id) = (qref_in(orders_in("s1"), "id"), qref_in(orders_in("s2"), "id"));
+    let join = join_both_orders(eq(
+        ScalarExpression::Column(s1_id.clone()),
+        ScalarExpression::Column(s2_id),
+    ));
     let aggregate = |group_by| RelationalExpression::Aggregate {
         input: Box::new(join.clone()),
         group_by,
@@ -457,7 +414,7 @@ fn distinct_and_group_by_treat_equal_numerics_and_nans_as_one_key() {
 #[test]
 fn projected_numeric_arithmetic_and_left_join_padding_keep_the_numeric_type() {
     let inputs = SymInputs::from([(TableName::public("t"), numeric_amounts(&[Some("2.5")]))]);
-    let shifted = binary(BinaryOp::Add, column("k"), column("amt"));
+    let shifted = bin(BinaryOp::Add, col("k"), col("amt"));
     let projected =
         encode(&project(scan("t"), vec![(shifted, "shifted")]), &inputs).expect("project");
     assert_eq!(schema_of(&projected)[0].ty.sql, SqlType::Numeric);
@@ -465,7 +422,7 @@ fn projected_numeric_arithmetic_and_left_join_padding_keep_the_numeric_type() {
 
     let right =
         RelationalExpression::Rename { input: Box::new(scan("t")), alias: RelationName::new("r") };
-    let plan = join(JoinKind::Left, scan("t"), right, bool_literal(false));
+    let plan = join(JoinKind::Left, scan("t"), right, lit_bool(false));
     let joined = encode(&plan, &inputs).expect("left join");
     let padded = joined.rows.iter().find(|row| eval_z3_bool(&row.present)).expect("padded row");
     assert_numeric_val(&padded.vals[3], None);
@@ -479,7 +436,7 @@ mod ordered_limit {
     use crate::relational::limit::encode_limit;
 
     fn key(name: &str, direction: SortDirection, nulls: NullPlacement) -> OrderKey {
-        OrderKey { expr: column(name), direction, nulls }
+        OrderKey { expr: col(name), direction, nulls }
     }
 
     fn limit(table: SymTable, keys: Vec<OrderKey>, count: u64) -> SymTable {

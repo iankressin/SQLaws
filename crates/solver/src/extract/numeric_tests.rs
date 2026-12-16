@@ -65,7 +65,7 @@ fn postgresql_scale_grid_decides_non_terminating_fractions_in_milliseconds() {
 }
 
 #[test]
-fn parse_smt_real_accepts_plain_and_fraction_numerals_only() {
+fn smt_reals_parse_plain_and_fraction_numerals_and_terminate_only_within_postgresql_scale() {
     let plain = |text: &str| Ok(SmtReal::Plain(text.to_owned()));
     let fraction = |den: &str| Ok(SmtReal::Fraction { denominator: den.to_owned() });
     assert_eq!(parse_smt_real("5.0"), plain("5.0"));
@@ -79,10 +79,6 @@ fn parse_smt_real_accepts_plain_and_fraction_numerals_only() {
     {
         assert_eq!(parse_smt_real(bad), Err(SolverError::RealParseFailed { raw: bad.to_owned() }));
     }
-}
-
-#[test]
-fn terminating_scale_accepts_only_powers_of_two_and_five_up_to_postgresql_scale() {
     let max_scale = format!("1{}", "0".repeat(16_383));
     let beyond = format!("1{}", "0".repeat(16_384));
     for (denominator, expected) in [

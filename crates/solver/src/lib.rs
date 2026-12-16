@@ -86,39 +86,32 @@ pub fn dump_smt2(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::fmt::Debug;
 
     use sqlws_ir::{
-        BinaryOp, Catalog, CellValue, Claim, ClaimLabel, ColumnDef, ColumnName, IrError, LawName,
-        Message, Outcome, Piece, Probe, RelationalExpression, ScalarExpression, SqlType, TableName,
-        TableSchema, UnaryOp, VerificationBound, VerificationSpec,
+        BinaryOp, CellValue, Claim, ClaimLabel, IrError, LawName, Message, Outcome, Piece, Probe,
+        ScalarExpression, SqlType, UnaryOp, VerificationBound, VerificationSpec,
     };
 
-    use crate::test_support::{binary, column, scan};
+    use crate::test_support::{bin, catalog, col, column_def, filter, scan, un};
     use crate::{SolverError, dump_smt2, verify};
 
-    fn test(op: UnaryOp, name: &str) -> ScalarExpression {
-        ScalarExpression::Unary { op, expr: Box::new(column(name)) }
+    fn is_null(name: &str) -> ScalarExpression {
+        un(UnaryOp::IsNull, col(name))
     }
 
     fn claim(text: &str, table: &str, predicate: ScalarExpression) -> Claim {
-        let rows = RelationalExpression::Filter { input: Box::new(scan(table)), predicate };
+        let rows = filter(scan(table), predicate);
         let says = Message(vec![Piece::Text(text.to_owned())]);
         let label =
             ClaimLabel { law: LawName::new(text), text: text.to_owned(), part_of: None, on: None };
         Claim { label, probes: vec![Probe { rows, says }] }
     }
 
-    fn a_is_null(text: &str) -> Claim {
-        claim(text, "t", test(UnaryOp::IsNull, "a"))
-    }
-
     fn spec(axioms: Vec<Claim>, laws: Vec<Claim>) -> VerificationSpec {
-        let a = ColumnDef { name: ColumnName::new("a"), ty: SqlType::Int.into(), nullable: true };
-        let tables = BTreeMap::from([(TableName::public("t"), TableSchema { columns: vec![a] })]);
+        let catalog = catalog([("t", vec![column_def("a", SqlType::Int, true)])]);
         let max_bound = VerificationBound::new(2).expect("2 is non-zero");
-        VerificationSpec { catalog: Catalog { tables }, axioms, laws, max_bound }
+        VerificationSpec { catalog, axioms, laws, max_bound }
     }
 
     fn assert_unknown_table<T: Debug>(result: &Result<T, SolverError>) {
@@ -128,11 +121,13 @@ mod tests {
 
     #[test]
     fn verify_returns_one_result_per_law_in_order() {
-        let never =
-            binary(BinaryOp::And, test(UnaryOp::IsNull, "a"), test(UnaryOp::IsNotNull, "a"));
-        let laws = vec![a_is_null("first"), claim("second", "t", never), a_is_null("third")];
+        let never = bin(BinaryOp::And, is_null("a"), un(UnaryOp::IsNotNull, col("a")));
+        let laws = vec![
+            claim("first", "t", is_null("a")),
+            claim("second", "t", never),
+            claim("third", "t", is_null("a")),
+        ];
         let results = verify(&scan("t"), &spec(vec![], laws)).expect("verifies");
-
         let labels: Vec<&str> = results.iter().map(|result| result.label.text.as_str()).collect();
         assert_eq!(labels, ["first", "second", "third"]);
         let witness_cells = |outcome: &Outcome| match outcome {
@@ -144,18 +139,11 @@ mod tests {
     }
 
     #[test]
-    fn verify_checks_axioms_before_laws() {
-        let ghost_axiom = claim("ghost", "ghost", test(UnaryOp::IsNull, "a"));
-        let missing_column_law = claim("missing", "t", test(UnaryOp::IsNull, "missing"));
-        assert_unknown_table(&verify(
-            &scan("t"),
-            &spec(vec![ghost_axiom], vec![missing_column_law]),
-        ));
-    }
-
-    #[test]
-    fn dump_smt2_validates_the_claim() {
-        let ghost = claim("ghost", "ghost", test(UnaryOp::IsNull, "a"));
+    fn verify_checks_axioms_before_laws_and_dump_smt2_validates_the_claim() {
+        let ghost = claim("ghost", "ghost", is_null("a"));
+        let missing_column_law = claim("missing", "t", is_null("missing"));
+        let axiom_first = spec(vec![ghost.clone()], vec![missing_column_law]);
+        assert_unknown_table(&verify(&scan("t"), &axiom_first));
         let empty = spec(vec![], vec![]);
         assert_unknown_table(&dump_smt2(&scan("t"), &empty, &ghost, VerificationBound::MIN));
     }

@@ -1,8 +1,6 @@
 use std::collections::BTreeSet;
 
-use sqlws_ir::{
-    ColumnName, ColumnRef, Date, RelationName, SqlType, TableName, TableQualifier, Timestamp,
-};
+use sqlws_ir::{ColumnRef, Date, RelationName, SqlType, TableName, Timestamp};
 use z3::ast::{Bool, Int};
 
 use crate::error::SolverError;
@@ -10,8 +8,8 @@ use crate::test_support::TriBool::{False, True, Unknown};
 use crate::test_support::{
     ALL_SQL_TYPES, TriBool, assert_invariant_err, assert_numeric_eq, assert_sym_bool, assert_unsat,
     bool_val, civil_date, civil_timestamp, col_meta, col_meta_qualified, date_val, eval_z3_bool,
-    eval_z3_int, int_val, mk_bool, mk_int, opaque_val, sym_row, sym_table, sym_table_with_scopes,
-    text_val, timestamp_val, timestamptz_val,
+    eval_z3_int, int_val, mk_bool, mk_int, opaque_val, qref, qref_in, sym_row, sym_table,
+    sym_table_with_scopes, text_val, timestamp_val, timestamptz_val, uref,
 };
 
 use super::{SymBool, SymInt, SymTable, SymVal};
@@ -70,7 +68,7 @@ fn expected_not(input: TriBool) -> TriBool {
 }
 
 #[test]
-fn is_true_is_false_and_kleene_truth_tables() {
+fn kleene_truth_tables_and_symbolic_identities_hold() {
     assert_sym_bool(&SymBool::null(), Unknown, &"SymBool::null()");
     for (is_null, val, kind) in KLEENE_INPUTS {
         let lhs = mk_bool(is_null, val);
@@ -89,6 +87,16 @@ fn is_true_is_false_and_kleene_truth_tables() {
             }
         }
     }
+    let a = SymBool { is_null: Bool::new_const("a_null"), val: Bool::new_const("a_val") };
+    let b = SymBool { is_null: Bool::new_const("b_null"), val: Bool::new_const("b_val") };
+    let lhs = SymVal::Bool(a.kleene_and(&b).kleene_not());
+    let rhs = SymVal::Bool(a.kleene_not().kleene_or(&b.kleene_not()));
+    let de_morgan = lhs.is_not_distinct_from(&rhs).expect("matching SymBool variants");
+    assert_unsat(&[&de_morgan.not()]);
+    let x = SymInt { is_null: Bool::new_const("x_null"), val: Int::new_const("x_val") };
+    let x = SymVal::Int(x);
+    let reflexive = x.is_not_distinct_from(&x).expect("same SymInt");
+    assert_unsat(&[&reflexive.not()]);
 }
 
 /// Per type: a value, a different value, a NULL and a second NULL.
@@ -157,28 +165,6 @@ fn equality_operations_handle_values_nulls_and_type_mismatches() {
     }
 }
 
-#[test]
-fn symbolic_identities_hold_for_unconstrained_variables() {
-    let a = SymBool { is_null: Bool::new_const("a_null"), val: Bool::new_const("a_val") };
-    let b = SymBool { is_null: Bool::new_const("b_null"), val: Bool::new_const("b_val") };
-    let lhs = SymVal::Bool(a.kleene_and(&b).kleene_not());
-    let rhs = SymVal::Bool(a.kleene_not().kleene_or(&b.kleene_not()));
-    let de_morgan = lhs.is_not_distinct_from(&rhs).expect("matching SymBool variants");
-    assert_unsat(&[&de_morgan.not()]);
-    let x = SymInt { is_null: Bool::new_const("x_null"), val: Int::new_const("x_val") };
-    let x = SymVal::Int(x);
-    let reflexive = x.is_not_distinct_from(&x).expect("same SymInt");
-    assert_unsat(&[&reflexive.not()]);
-}
-
-fn uref(column: &str) -> ColumnRef {
-    ColumnRef::unqualified(ColumnName::new(column))
-}
-
-fn qref(table: impl Into<TableQualifier>, column: &str) -> ColumnRef {
-    ColumnRef::qualified(table, ColumnName::new(column))
-}
-
 fn assert_resolves(table: &SymTable, cases: &[(ColumnRef, Result<usize, &str>)]) {
     for (column, expected) in cases {
         let resolved = table.resolve(column);
@@ -190,7 +176,6 @@ fn assert_resolves(table: &SymTable, cases: &[(ColumnRef, Result<usize, &str>)])
 
 #[test]
 fn sym_table_resolve_handles_qualified_unqualified_unknown_and_ambiguous() {
-    let users = || TableName::public("users");
     let null_row = [SqlType::Int, SqlType::Text, SqlType::Bool, SqlType::Int]
         .map(SymVal::null_of_type)
         .to_vec();
@@ -206,19 +191,19 @@ fn sym_table_resolve_handles_qualified_unqualified_unknown_and_ambiguous() {
     assert_resolves(
         &table,
         &[
-            (qref(users(), "id"), Ok(0)),
-            (qref(TableName::public("orders"), "id"), Ok(1)),
+            (qref("users", "id"), Ok(0)),
+            (qref("orders", "id"), Ok(1)),
             (uref("active"), Ok(2)),
             (uref("total"), Ok(3)),
-            (qref(TableName::public("other"), "id"), Err("unknown column `public.other.id`")),
-            (qref(users(), "total"), Err("unknown column `public.users.total`")),
+            (qref("other", "id"), Err("unknown column `public.other.id`")),
+            (qref("users", "total"), Err("unknown column `public.users.total`")),
             (uref("missing"), Err("unknown column `missing`")),
             (uref("id"), Err("ambiguous column `id`")),
         ],
     );
     let id_twice = [SqlType::Int, SqlType::Text].map(|ty| col_meta(Some("users"), "id", ty));
     let duplicated = sym_table(id_twice.to_vec(), Vec::new());
-    assert_resolves(&duplicated, &[(qref(users(), "id"), Err("ambiguous column `id`"))]);
+    assert_resolves(&duplicated, &[(qref("users", "id"), Err("ambiguous column `id`"))]);
 }
 
 #[test]
@@ -231,11 +216,11 @@ fn sym_table_resolve_checks_table_qualifier_ambiguity_and_scopes_before_column_l
     assert_resolves(
         &two_schemas,
         &[
-            (qref(s1.clone(), "only_s1"), Ok(1)),
-            (qref(s2.clone(), "id"), Ok(2)),
+            (qref_in(s1.clone(), "only_s1"), Ok(1)),
+            (qref_in(s2.clone(), "id"), Ok(2)),
             (uref("only_s1"), Ok(1)),
-            (qref(RelationName::new("orders"), "only_s1"), ambiguous),
-            (qref(RelationName::new("ghost"), "id"), Err("unknown column `ghost.id`")),
+            (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
+            (qref_in(RelationName::new("ghost"), "id"), Err("unknown column `ghost.id`")),
         ],
     );
     let scopes = BTreeSet::from([s1.qualifier(), s2.qualifier()]);
@@ -243,10 +228,10 @@ fn sym_table_resolve_checks_table_qualifier_ambiguity_and_scopes_before_column_l
     assert_resolves(
         &with_empty_s2_scope,
         &[
-            (qref(s1, "only_s1"), Ok(0)),
+            (qref_in(s1, "only_s1"), Ok(0)),
             (uref("only_s1"), Ok(0)),
-            (qref(RelationName::new("orders"), "only_s1"), ambiguous),
-            (qref(s2, "only_s1"), Err("unknown column `s2.orders.only_s1`")),
+            (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
+            (qref_in(s2, "only_s1"), Err("unknown column `s2.orders.only_s1`")),
         ],
     );
 }

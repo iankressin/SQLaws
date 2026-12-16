@@ -9,7 +9,7 @@ use crate::test_support::{
 use super::{NumericKind, SymNumeric, promote_int_to_numeric, sum_numerics};
 
 #[test]
-fn kind_codes_follow_postgresql_category_order_and_reject_unknown_codes() {
+fn kinds_follow_postgresql_order_and_literals_and_promoted_ints_encode_exact_values() {
     let kinds =
         [NumericKind::NegInfinity, NumericKind::Finite, NumericKind::Infinity, NumericKind::NaN];
     for (code, kind) in (0..).zip(kinds) {
@@ -23,10 +23,6 @@ fn kind_codes_follow_postgresql_category_order_and_reject_unknown_codes() {
     for pair in values.windows(2) {
         assert!(eval_z3_bool(&pair[0].kind.lt(&pair[1].kind)));
     }
-}
-
-#[test]
-fn literals_and_promoted_ints_encode_exact_values_and_keep_nullness() {
     let huge = format!("-{}.{}", "9".repeat(60), "1".repeat(40));
     for text in ["-Infinity", "0", "12.5", "-0.001", "7", "Infinity", "NaN", huge.as_str()] {
         assert_numeric_eq(&numeric_sym(text), text);

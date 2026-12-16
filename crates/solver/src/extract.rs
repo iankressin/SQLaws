@@ -508,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_smt_int_reads_i128_numerals_and_rejects_malformed_or_overflowing_inputs() {
+    fn smt_integers_parse_as_i128_reject_malformed_numerals_and_evaluate_beyond_i64() {
         for (raw, expected) in [
             ("0", Some(0)),
             ("123456789012345678901234567890", Some(123_456_789_012_345_678_901_234_567_890)),
@@ -530,10 +530,6 @@ mod tests {
                 expected.ok_or_else(|| SolverError::IntegerParseFailed { raw: raw.to_owned() });
             assert_eq!(parse_smt_int(raw), expected, "{raw}");
         }
-    }
-
-    #[test]
-    fn eval_int_extracts_values_outside_i64_range_from_z3_model() {
         let big_pos = i128::from(i64::MAX) + 1_000_000;
         let big_neg = i128::from(i64::MIN) - 1_000_000;
         let (x, y) = (Int::new_const("x"), Int::new_const("y"));

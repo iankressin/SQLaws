@@ -202,12 +202,12 @@ fn present_flags(tables: &[SymTable]) -> Vec<Bool> {
 mod tests {
     use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
     use sqlws_ir::{Catalog, OutputSchema, SqlType};
+    use z3::SatResult;
     use z3::ast::Real;
-    use z3::{SatResult, Solver};
 
     use crate::domain::{DecimalRefinement, InputDomain};
     use crate::sym::{NumericKind, SymInputs, SymNumeric, SymNumericVal, SymVal};
-    use crate::test_support::{col_meta, scan, sym_row, sym_table};
+    use crate::test_support::{check, col_meta, scan, sym_row, sym_table};
     use crate::z3_ops::pow10_int;
 
     use super::{Encoded, Engine};
@@ -234,12 +234,8 @@ mod tests {
             (DecimalRefinement::ScaleAndMagnitude, limit.clone(), SatResult::Unsat),
             (DecimalRefinement::ScaleAndMagnitude, widest, SatResult::Sat),
         ] {
-            let solver = Solver::new();
-            for constraint in engine.refinement_constraints(&encoded, needed).unwrap() {
-                solver.assert(&constraint);
-            }
-            solver.assert(free.eq(&value));
-            assert_eq!(solver.check(), expected, "{needed:?}");
+            let constraints = engine.refinement_constraints(&encoded, needed).unwrap();
+            assert_eq!(check(&constraints, [free.eq(&value)]), expected, "{needed:?}");
         }
     }
 }
