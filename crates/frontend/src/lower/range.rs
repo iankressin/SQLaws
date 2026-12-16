@@ -37,13 +37,19 @@ pub enum RangeError {
 }
 
 /// `PostgreSQL`'s `DETAIL` line for a malformed range literal.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
 pub enum MalformedRangeDetail {
+    #[error("Junk after \"empty\" key word.")]
     JunkAfterEmpty,
+    #[error("Missing left parenthesis or bracket.")]
     MissingLeftBracket,
+    #[error("Missing comma after lower bound.")]
     MissingComma,
+    #[error("Too many commas.")]
     TooManyCommas,
+    #[error("Junk after right parenthesis or bracket.")]
     JunkAfterRightBracket,
+    #[error("Unexpected end of input.")]
     UnexpectedEnd,
 }
 
@@ -98,19 +104,6 @@ impl fmt::Display for RangeType {
             Self::DateRange => "daterange",
             Self::TsRange => "tsrange",
             Self::TstzRange => "tstzrange",
-        })
-    }
-}
-
-impl fmt::Display for MalformedRangeDetail {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::JunkAfterEmpty => "Junk after \"empty\" key word.",
-            Self::MissingLeftBracket => "Missing left parenthesis or bracket.",
-            Self::MissingComma => "Missing comma after lower bound.",
-            Self::TooManyCommas => "Too many commas.",
-            Self::JunkAfterRightBracket => "Junk after right parenthesis or bracket.",
-            Self::UnexpectedEnd => "Unexpected end of input.",
         })
     }
 }

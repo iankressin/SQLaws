@@ -9,7 +9,9 @@ use crate::temporal::{
 
 const MAX_TIMESTAMP_PRECISION: u64 = 6;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+// PostgreSQL's implicit casts widen date -> timestamp -> timestamptz, never the other way, so each
+// type implicitly casts to itself and to the types declared after it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum TemporalType {
     Date,
     Timestamp,
@@ -56,21 +58,12 @@ impl TemporalType {
         }
     }
 
-    // PostgreSQL's implicit casts widen date -> timestamp -> timestamptz, never the other way.
-    const fn implicit_cast_rank(self) -> u8 {
-        match self {
-            Self::Date => 0,
-            Self::Timestamp => 1,
-            Self::TimestampTz => 2,
-        }
+    pub(super) fn is_narrower_than(self, other: Self) -> bool {
+        self < other
     }
 
-    pub(super) const fn is_narrower_than(self, other: Self) -> bool {
-        self.implicit_cast_rank() < other.implicit_cast_rank()
-    }
-
-    pub(super) const fn implicitly_casts_to(self, target: Self) -> bool {
-        self.implicit_cast_rank() <= target.implicit_cast_rank()
+    pub(super) fn implicitly_casts_to(self, target: Self) -> bool {
+        self <= target
     }
 
     pub(super) const fn neg_infinity(self) -> TemporalValue {
