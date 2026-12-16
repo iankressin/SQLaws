@@ -79,9 +79,6 @@ pub(crate) fn sample_valid_datasets(
         .collect();
     let empty_included = is_valid(&empty);
     let mut accepted = if empty_included { vec![empty] } else { Vec::new() };
-    if accepted.len() >= target_count {
-        return accepted;
-    }
     let plan = build_sampling_plan(spec, bound);
     let mut rng = SplitMix64(seed);
     for _ in 0..target_count.saturating_mul(ATTEMPTS_PER_TARGET) {
@@ -180,9 +177,7 @@ fn generate_dataset(spec: &CallSpec, plan: &SamplingPlan, rng: &mut SplitMix64) 
         let row_count = rng.gen_range_usize(plan.bound.saturating_add(1));
         let source = |column| resolve_column_source(table_name, column, plan, &generated);
         let mut rows = Vec::with_capacity(row_count);
-        if row_count > 0
-            && let Some(sources) = schema.columns.iter().map(source).collect::<Option<Vec<_>>>()
-        {
+        if let Some(sources) = schema.columns.iter().map(source).collect::<Option<Vec<_>>>() {
             for _ in 0..row_count {
                 let cells = sources.iter().map(|source| sample_cell(source, rng)).collect();
                 rows.push(Row { cells });
@@ -267,10 +262,8 @@ fn sample_unconstrained_value(ty: ColumnType, rng: &mut SplitMix64) -> CellValue
         }
         SqlType::Numeric => {
             let domain = NUMERIC_DOMAIN.iter().filter_map(|text| Numeric::parse_output(text).ok());
-            let fitting: Vec<CellValue> = domain
-                .map(CellValue::Numeric)
-                .filter(|value| fits_column(value, ty.typmod))
-                .collect();
+            let cells = domain.map(CellValue::Numeric);
+            let fitting: Vec<_> = cells.filter(|value| fits_column(value, ty.typmod)).collect();
             rng.pick(&fitting, CellValue::Null)
         }
         SqlType::Opaque => CellValue::Opaque(rng.pick(&OPAQUE_DOMAIN, "v0").to_owned()),

@@ -161,12 +161,8 @@ fn site_candidates(catalog: &Catalog, site: &Site<'_>, place: impl Fn(&Call) -> 
 
 fn flag_copies(law: &LawName, call: &Call) -> Vec<Call> {
     let law_params = params(law).unwrap_or_else(|err| panic!("`{law}` has params: {err:?}"));
-    law_params
-        .options
-        .iter()
-        .filter_map(flag_field)
-        .map(|field| call.clone().with(field, Value::Flag(true)))
-        .collect()
+    let flag_fields = law_params.options.iter().filter_map(flag_field);
+    flag_fields.map(|field| call.clone().with(field, Value::Flag(true))).collect()
 }
 
 const fn flag_field(param: &Param) -> Option<&'static str> {

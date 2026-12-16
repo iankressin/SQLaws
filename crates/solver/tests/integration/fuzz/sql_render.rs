@@ -133,8 +133,14 @@ impl SqlRenderer<'_> {
         };
         let where_sql = render_where_clause(&predicates, scope);
         let group_by_sql = match select_list {
-            SelectList::Aggregate { group_by, .. } => render_group_by_clause(group_by, scope),
-            SelectList::Star | SelectList::Projection(_) => String::new(),
+            SelectList::Aggregate { group_by, .. } if !group_by.is_empty() => {
+                let columns = group_by.iter().map(|col_ref| render_column_ref(col_ref, scope));
+                format!(" GROUP BY {}", comma_separated(columns))
+            }
+            // SQL ungrouped global aggregates omit GROUP BY and return 1 row on empty input.
+            SelectList::Aggregate { .. } | SelectList::Star | SelectList::Projection(_) => {
+                String::new()
+            }
         };
         let suffix = limit.map(|limit| render_limit(limit, scope)).unwrap_or_default();
         let keyword = match distinct {
@@ -160,8 +166,7 @@ impl SqlRenderer<'_> {
                 let mut rewrites = left.rewrites;
                 rewrites.extend(right.rewrites);
                 let on_sql = render_scalar(on, ColumnScope::Qualified(&rewrites));
-                let sql =
-                    format!("{} {} {} ON ({on_sql})", left.sql, join_keyword(*kind), right.sql);
+                let sql = format!("{} {kind} JOIN {} ON ({on_sql})", left.sql, right.sql);
                 let sql = match position {
                     FromPosition::Select => sql,
                     FromPosition::JoinOperand => format!("({sql})"),
@@ -211,15 +216,6 @@ impl SqlRenderer<'_> {
     }
 }
 
-fn join_keyword(kind: JoinKind) -> &'static str {
-    match kind {
-        JoinKind::Inner => "INNER JOIN",
-        JoinKind::Left => "LEFT JOIN",
-        JoinKind::Semi => "SEMI JOIN",
-        JoinKind::Anti => "ANTI JOIN",
-    }
-}
-
 fn star_or_list(items: impl Iterator<Item = String>) -> String {
     let items = comma_separated(items);
     if items.is_empty() { String::from("*") } else { items }
@@ -231,15 +227,6 @@ fn comma_separated(items: impl Iterator<Item = String>) -> String {
 
 fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope<'_>) -> String {
     format!("{} AS {}", InDialect(&agg.op, &DuckDb { scope }), quote_ident(agg.alias.as_str()))
-}
-
-fn render_group_by_clause(group_by: &[ColumnRef], scope: ColumnScope<'_>) -> String {
-    if group_by.is_empty() {
-        // SQL ungrouped global aggregates omit GROUP BY and return 1 row on empty input.
-        return String::new();
-    }
-    let columns = comma_separated(group_by.iter().map(|col_ref| render_column_ref(col_ref, scope)));
-    format!(" GROUP BY {columns}")
 }
 
 fn collect_filters(mut plan: &Rel) -> (&Rel, Vec<&ScalarExpression>) {
@@ -333,12 +320,10 @@ fn resolve_rewrite<'a>(table: &TableQualifier, rewrites: &'a Rewrites) -> Option
 
 fn render_literal(literal: &Literal) -> String {
     match literal {
-        Literal::Null => String::from("NULL"),
+        Literal::Null | Literal::Int(_) | Literal::Bool(_) | Literal::Text(_) => {
+            literal.to_string()
+        }
         Literal::TypedNull(ty) => format!("CAST(NULL AS {})", sql_type_name(*ty)),
-        Literal::Int(value) => value.to_string(),
-        Literal::Bool(true) => String::from("TRUE"),
-        Literal::Bool(false) => String::from("FALSE"),
-        Literal::Text(text) => format!("'{}'", text.replace('\'', "''")),
         Literal::Date(date) => format!("DATE '{}'", duckdb_date_text(*date)),
         Literal::Timestamp(at) => format!("TIMESTAMP '{}'", duckdb_timestamp_text(*at, "")),
         Literal::TimestampTz(at) => format!("TIMESTAMPTZ '{}'", duckdb_timestamp_text(*at, "+00")),

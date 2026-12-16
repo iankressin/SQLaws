@@ -36,20 +36,22 @@ fn run_fuzz_suite(default_cases: u32, case_strategy: BoxedStrategy<FuzzCase>) {
 
 fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &mut DuckDbSession) {
     let checked = Checked { case, sql: render_sql(&case.plan) };
-    let bound = case.bound_spec();
-    let results =
-        verify_in_domain(&case.plan, &bound.spec, duckdb_input_domain()).unwrap_or_else(|err| {
-            panic!("sqlws_solver::verify_in_domain failed:\n{}\nerror: {err:?}", checked.context())
-        });
-    assert_eq!(
-        results.len(),
-        bound.law_calls.len(),
-        "law result count mismatch:\n{}\nresults: {results:#?}",
-        checked.context(),
-    );
-    let (violated, proven) = checked.partition(bound.law_calls.into_iter().zip(results).collect());
-    for (law, cx) in &violated {
-        checked.assert_violated(law, cx, session);
+    let mut proven = Vec::new();
+    for (law, result) in verified_in_domain(&case.plan, &case.spec, duckdb_input_domain()) {
+        match result.outcome {
+            Outcome::Violated { counterexample, .. } => {
+                checked.assert_violated(&law, &counterexample, session);
+            }
+            Outcome::Proven { bound, .. } => {
+                assert_eq!(
+                    bound,
+                    case.spec.max_bound,
+                    "proven bound mismatch:\n{}\nlaw: {law:#?}",
+                    checked.context(),
+                );
+                proven.push(law);
+            }
+        }
     }
     if !proven.is_empty() {
         checked.assert_proven(&proven, sample_seed, session);
@@ -69,29 +71,6 @@ impl Checked<'_> {
     fn output_schema(&self) -> OutputSchema {
         validate_plan(&self.case.spec.catalog, &self.case.plan)
             .unwrap_or_else(|err| panic!("fuzz plan must validate: {err:?}\n{}", self.context()))
-    }
-
-    fn partition(
-        &self,
-        results: Vec<(Call, ClaimResult)>,
-    ) -> (Vec<(Call, Counterexample)>, Vec<Call>) {
-        let mut violated = Vec::new();
-        let mut proven = Vec::new();
-        for (law, ClaimResult { outcome, .. }) in results {
-            match outcome {
-                Outcome::Violated { counterexample, .. } => violated.push((law, counterexample)),
-                Outcome::Proven { bound, .. } => {
-                    assert_eq!(
-                        bound,
-                        self.case.spec.max_bound,
-                        "proven bound mismatch:\n{}\nlaw: {law:#?}",
-                        self.context(),
-                    );
-                    proven.push(law);
-                }
-            }
-        }
-        (violated, proven)
     }
 
     fn assert_violated(&self, law: &Call, cx: &Counterexample, session: &mut DuckDbSession) {
@@ -135,12 +114,7 @@ impl Checked<'_> {
         let hints = OutputTypeHints::from_schema(&self.output_schema());
         let outputs = session
             .execute_batch_with_hints(sql, &spec.catalog, &datasets, &hints)
-            .unwrap_or_else(|err| {
-                panic!(
-                    "DuckDB failed to execute SQL for proven laws:\n{}\nerror: {err:?}",
-                    context()
-                )
-            });
+            .unwrap_or_else(|err| panic!("DuckDB failed on proven laws: {err:?}\n{}", context()));
         for (dataset, actual) in datasets.iter().zip(&outputs) {
             for law in laws {
                 let verdict = spec.law_holds(&self.case.plan, law, dataset, actual);
@@ -192,10 +166,13 @@ fn committed_regression_case_replays_postgres_domain_witnesses_in_duckdb() {
             "a PostgreSQL-domain witness replays or lies above DuckDB's maximum: {replay:?}\n{cx:#?}"
         );
     };
-    let checked = Checked { case: &case, sql: sql.clone() };
-    let (violated, _) = checked.partition(verified(&case.plan, &case.spec));
-    let [(law, cx)] = violated.as_slice() else { panic!("one violated law: {violated:#?}") };
-    assert_replays_or_exceeds_duckdb(law, cx);
+    let results = verified(&case.plan, &case.spec);
+    let [(law, ClaimResult { outcome: Outcome::Violated { counterexample, .. }, .. })] =
+        results.as_slice()
+    else {
+        panic!("one violated law: {results:#?}");
+    };
+    assert_replays_or_exceeds_duckdb(law, counterexample);
 
     let t0_row = |micros| {
         let at = Timestamp::from_micros(micros).expect("PostgreSQL timestamp");

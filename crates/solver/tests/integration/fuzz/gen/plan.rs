@@ -6,7 +6,6 @@ use proptest::sample::select;
 use proptest::strategy::Union;
 use sqlws_ir::RelationalExpression as Rel;
 
-use super::JoinShape;
 use super::expr::{
     RefStyle, any_proj_expr_strategy, col_ref_choices, column_ref, int_expr_strategy,
     join_on_strategy, numeric_expr_strategy, numeric_weight, predicate_strategy,
@@ -23,8 +22,7 @@ pub(super) struct PlanState {
 
 impl PlanState {
     fn from_plan(catalog: Catalog, plan: Rel) -> Self {
-        let schema = validate_plan(&catalog, &plan)
-            .unwrap_or_else(|err| panic!("generated plan failed validate_plan: {err:?}"));
+        let schema = validate_plan(&catalog, &plan).expect("generated plan failed validate_plan");
         Self { catalog, plan, schema }
     }
 
@@ -49,22 +47,22 @@ pub(super) fn single_table_plan_strategy(catalog: &Catalog) -> BoxedStrategy<Pla
         .boxed()
 }
 
-pub(super) fn join_plan_strategy(setup: &JoinSetup, shape: JoinShape) -> BoxedStrategy<PlanState> {
-    let join_stage = join_stage_strategy(setup).prop_flat_map(optional_filter_strategy);
-    match shape {
-        JoinShape::Aggregated => join_stage
-            .prop_flat_map(aggregate_strategy)
-            .prop_flat_map(optional_rename_strategy)
-            .prop_flat_map(project_strategy)
-            .boxed(),
-        JoinShape::Plain => join_stage
-            .prop_flat_map(project_strategy)
-            .prop_flat_map(optional_distinct_strategy)
-            .boxed(),
-    }
+pub(super) fn join_plan_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
+    filtered_join_strategy(setup)
+        .prop_flat_map(project_strategy)
+        .prop_flat_map(optional_distinct_strategy)
+        .boxed()
 }
 
-fn join_stage_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
+pub(super) fn join_aggregate_plan_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
+    filtered_join_strategy(setup)
+        .prop_flat_map(aggregate_strategy)
+        .prop_flat_map(optional_rename_strategy)
+        .prop_flat_map(project_strategy)
+        .boxed()
+}
+
+fn filtered_join_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
     let catalog = setup.catalog.clone();
     let left = PlanState::from_plan(catalog.clone(), scan("t0", Some("a")));
     let right = PlanState::from_plan(catalog.clone(), scan(setup.right_table, Some("b")));
@@ -79,6 +77,7 @@ fn join_stage_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
             join_on_strategy(left_schema, right_schema, &combined)
                 .prop_map(move |on| PlanState::from_plan(catalog.clone(), join_on(on)))
         })
+        .prop_flat_map(optional_filter_strategy)
         .boxed()
 }
 
