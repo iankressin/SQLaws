@@ -53,6 +53,42 @@ fn arguments_keep_source_order_during_edits_and_flag_words_in_column_positions_a
 }
 
 #[test]
+fn multiline_law_keeps_token_positions_and_flag_context() {
+    let sql = concat!(
+        "-- @law preserves_sum(\r\n",
+        "  --   orders.\"🦀)\" -> total,\r\n",
+        "-- by = (\r\n",
+        "--\tid -> order_id),\r\n",
+        "-- filtered\r\n",
+        "--\r\n",
+        "--   =\r\n",
+        "--   true)\r\n",
+        "-- ordinary comment\r\n",
+        "-- @bound 4\r\n",
+        "SELECT 1",
+    );
+    let parsed = parse_sql_directives(sql).unwrap();
+    let lines = scan_directives(sql);
+    let [law, bound] = lines.as_slice() else { panic!("{lines:?}") };
+    let expected = "Directive @law, LawName preserves_sum, Identifier orders, Identifier \"🦀)\", \
+                    Operator ->, Identifier total, Option by, Operator =, Identifier id, \
+                    Operator ->, Identifier order_id, Option filtered, Operator =, Boolean true";
+    assert_eq!(tokens(sql, law), expected);
+    assert_eq!(law.span, parsed.laws[0].span);
+    assert_eq!(span_slice(sql, bound.span), "@bound 4");
+}
+
+#[test]
+fn incomplete_law_highlights_continuations_only_until_the_next_boundary() {
+    for stop in ["\n-- @bound 3", "\n\n-- unrelated", "\nSELECT 1", ""] {
+        let sql = format!("-- @law unique(\n--   order_id{stop}");
+        let lines = scan_directives(&sql);
+        assert_eq!(tokens(&sql, &lines[0]), "Directive @law, LawName unique, Identifier order_id");
+        assert_eq!(span_slice(&sql, lines[0].span), "@law unique(\n--   order_id");
+    }
+}
+
+#[test]
 fn misplaced_directives_retain_their_placement() {
     let sql = "/* 🦀 */ -- @law unique(x)\n/* @bound 4 */\nSELECT x -- @law not_null(x)";
     let lines = scan_directives(sql);
