@@ -9,7 +9,7 @@ use sqlws_ir::{
 };
 
 use super::aggregate::SelectAggregates;
-use super::compare::static_type;
+use super::analyze::{Names, sql_type};
 use super::parse::{normalize_ident, reserved_name};
 use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
@@ -154,20 +154,16 @@ impl Lowerer<'_> {
             }
             return Ok(key);
         }
-        let Some(column) = self.column_ref(expr)? else {
+        let Some(column) = self.bind_column(expr, Names::Local(scope.from))? else {
             return Err(self.unsupported("ORDER BY expression", span));
         };
-        let form = scope.from.column_form(&column);
-        let modifier = scope
-            .from
-            .lookup(&column)
-            .map_err(|err| self.ir_error(err, span))?
-            .and_then(|col| col.ty.typmod);
-        let column = scope.from.resolve_ref(column).map_err(|err| self.ir_error(err, span))?;
-        let resolved = scope.input.resolve(&column).map_err(|err| self.ir_error(err, span))?;
-        aggs.record_column(column.clone(), span, form);
+        let modifier = self.declared_type(&column, scope.from)?.and_then(|ty| ty.typmod);
+        let resolved =
+            scope.input.resolve(&column.target).map_err(|err| self.ir_error(err, span))?;
+        let target = column.target.clone();
+        aggs.record_column(column);
         if !scope.distinct {
-            return Ok(ScalarExpression::Column(column));
+            return Ok(ScalarExpression::Column(target));
         }
         let selected = scope.items.iter().zip(scope.modifiers).find(|(item, claimed)| {
             matches!(&item.expr, ScalarExpression::Column(projected)
@@ -187,14 +183,12 @@ impl Lowerer<'_> {
         limit: Option<LimitCount>,
     ) -> Result<()> {
         for key in keys {
-            if limit.is_some() && static_type(scope, &key.key.expr) == Some(SqlType::Text) {
-                self.require_text_order(key.span)?;
+            if limit.is_some() && sql_type(scope, &key.key.expr) == Some(SqlType::Text) {
+                self.require_collation("text ordering", key.span)?;
             }
             let ScalarExpression::Column(column) = &key.key.expr else { continue };
             let resolved = scope.resolve(column).map_err(|err| self.ir_error(err, key.span))?;
-            if resolved.ty.sql == SqlType::Opaque {
-                return Err(self.unsupported("ORDER BY on an opaque column", key.span));
-            }
+            self.reject_opaque([Some(resolved.ty.sql)], "ORDER BY on an opaque column", key.span)?;
         }
         Ok(())
     }

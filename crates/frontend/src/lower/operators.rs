@@ -1,7 +1,12 @@
 use std::cmp::Ordering;
 
 use sqlparser::ast::{BinaryOperator, UnaryOperator};
+use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, ScalarExpression, UnaryOp};
+
+use crate::error::FrontendError;
+
+use super::Lowerer;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ComparisonOp {
@@ -52,6 +57,12 @@ pub(super) fn binary_operator(op: &BinaryOperator) -> Option<OperatorKind> {
 
 pub(super) fn unary_operator(op: UnaryOperator) -> Option<UnaryOp> {
     UNARY_OPERATORS.iter().find(|(sql, _)| *sql == op).map(|(_, unary)| *unary)
+}
+
+impl Lowerer<'_> {
+    pub(super) fn unsupported_operator(&self, op: &BinaryOperator, span: Span) -> FrontendError {
+        self.unsupported(format!("binary operator `{op}`"), span)
+    }
 }
 
 impl ComparisonOp {

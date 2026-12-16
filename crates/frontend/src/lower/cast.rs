@@ -1,7 +1,8 @@
 use sqlparser::ast::{CastKind, DataType, Expr, Spanned, TypedString, ValueWithSpan};
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{ColumnRef, Literal, Numeric, NumericTypmod, ScalarExpression, SqlType, UnaryOp};
+use sqlws_ir::{Literal, Numeric, NumericTypmod, ScalarExpression, SqlType, UnaryOp};
 
+use super::analyze::ColumnBinding;
 use super::cast_type::{CastTarget, CastType, ExplicitCast, TemporalTarget};
 use super::expr::ExprCx;
 use super::functions::range_type_named;
@@ -89,8 +90,8 @@ impl Lowerer<'_> {
         if let Some((text, text_span)) = single_quoted(operand) {
             return self.text_constant(target, text, text_span, span);
         }
-        if let Some(col_ref) = self.column_ref(operand)? {
-            return self.cast_column(&col_ref, operand, target, cx);
+        if let Some(column) = self.bind_column(operand, cx.names)? {
+            return self.cast_column(column, target, cx);
         }
         let lowered = self.lower_expr(operand, cx)?;
         let literal = match lowered {
@@ -113,22 +114,18 @@ impl Lowerer<'_> {
 
     fn cast_column(
         &self,
-        col_ref: &ColumnRef,
-        operand: &Expr,
+        column: ColumnBinding,
         target: CastTarget,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        let resolved = cx
-            .resolve_ref(col_ref.clone())
-            .map_err(|source| self.ir_error(source, operand.span()))?;
-        let source_type = cx.scope.resolve(&resolved).ok().map(|column| column.ty.sql);
+        let source_type = cx.scope.resolve(&column.target).ok().map(|source| source.ty.sql);
         let is_noop = target.is_identity_on_own_type()
             && source_type.is_none_or(|ty| ty == target.ty.sql_type());
         if !is_noop {
-            let construct = format!("cast of column `{col_ref}` to {}", target.ty);
-            return Err(self.unsupported(construct, operand.span()));
+            let construct = format!("cast of column `{}` to {}", column.reference, target.ty);
+            return Err(self.unsupported(construct, column.span));
         }
-        self.lower_expr(operand, cx)
+        Ok(cx.read_column(column))
     }
 
     fn cast_literal(

@@ -5,8 +5,8 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{Literal, ScalarExpression, SqlType};
 
+use super::analyze::operator_type;
 use super::cast::{ConstantOperand, TypedConstant, range_type_of};
-use super::compare::static_type;
 use super::expr::ExprCx;
 use super::functions::range_type_named;
 use super::parse::{single_quoted, single_quoted_value};
@@ -75,7 +75,7 @@ impl Lowerer<'_> {
             return Err(self.unsupported("range-to-range containment", span));
         }
         let lowered = self.lower_expr(element, cx)?;
-        match static_type(cx.scope, &lowered) {
+        match operator_type(cx.scope, &lowered) {
             Some(actual) if actual != range_type.subtype() => {
                 let source = RangeError::ElementType { range: range_type, element: actual };
                 Err(self.range_error(source, element.span()))

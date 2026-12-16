@@ -10,6 +10,8 @@ use sqlws_ir::{
     RelationalExpression, ScalarExpression, validate_plan,
 };
 
+use super::analyze::Names;
+
 use crate::error::FrontendError;
 use crate::temporal::SessionSettings;
 
@@ -182,12 +184,13 @@ impl Lowerer<'_> {
             input = self.lower_where(input, predicate, &scope, &from_scope)?;
         }
         let mut aggs = SelectAggregates::new(self, &input, group_by, &from_scope, select_span)?;
-        let pending = self.lower_projection(&select.projection, &scope, &from_scope, &mut aggs)?;
-        let items = if aggs.is_aggregate() {
-            self.collect_aggregate_items(pending)?
-        } else {
-            self.expand_row_items(&from_scope, pending)?
-        };
+        let pending = select
+            .projection
+            .iter()
+            .map(|item| self.lower_select_item(item, &scope, &from_scope, &mut aggs))
+            .collect::<Result<_>>()?;
+        let items =
+            self.expand_wildcards(pending, (!aggs.is_aggregate()).then_some(&from_scope))?;
         let (items, modifiers): (Vec<_>, Vec<_>) = items.into_iter().unzip();
         let order_scope = OrderScope {
             projection: &select.projection,
@@ -202,8 +205,7 @@ impl Lowerer<'_> {
             input = aggs.finish(self, input, select_span)?;
         }
         if !keys.is_empty() {
-            let rows = validate_plan(self.catalog, &input)
-                .map_err(|source| self.ir_error(source, select_span))?;
+            let rows = self.plan_schema(&input, select_span)?;
             self.validate_sort_keys(&keys, &rows, limit)?;
         }
         let limit = limit.map(|count| self.bind_limit(count, keys, &order_scope)).transpose()?;
@@ -256,19 +258,6 @@ impl Lowerer<'_> {
         }
     }
 
-    fn lower_projection<'p>(
-        &self,
-        projection: &'p [SelectItem],
-        scope: &OutputSchema,
-        from_scope: &FromScope,
-        aggs: &mut SelectAggregates,
-    ) -> Result<Vec<PendingItem<'p>>> {
-        projection
-            .iter()
-            .map(|item| self.lower_select_item(item, scope, from_scope, aggs))
-            .collect()
-    }
-
     fn lower_select_item<'p>(
         &self,
         item: &'p SelectItem,
@@ -310,11 +299,8 @@ impl Lowerer<'_> {
         from_scope: &FromScope,
     ) -> Result<Option<NumericTypmod>> {
         let expr = unwrap_nested(expr);
-        if let Some(column) = self.column_ref(expr)? {
-            return Ok(from_scope
-                .lookup(&column)
-                .map_err(|source| self.ir_error(source, expr.span()))?
-                .and_then(|bound| bound.ty.typmod));
+        if let Some(column) = self.bind_column(expr, Names::Local(from_scope))? {
+            return Ok(self.declared_type(&column, from_scope)?.and_then(|ty| ty.typmod));
         }
         let Some(constant) = self.typed_constant(expr)? else {
             return Ok(None);
@@ -324,33 +310,22 @@ impl Lowerer<'_> {
         Ok(target.and_then(|cast| cast.typmod))
     }
 
-    fn collect_aggregate_items(
+    /// The projection with each wildcard expanded in `row_scope`. An aggregate query has no row
+    /// scope and rejects wildcards.
+    fn expand_wildcards(
         &self,
         pending: Vec<PendingItem<'_>>,
+        row_scope: Option<&FromScope>,
     ) -> Result<Vec<BoundProjection>> {
         let mut items = Vec::with_capacity(pending.len());
         for entry in pending {
-            match entry {
-                PendingItem::Projection(item) => items.push(item),
-                PendingItem::Wildcard { item, .. } => {
-                    return Err(self.unsupported("wildcard in aggregate query", item.span()));
-                }
-            }
-        }
-        Ok(items)
-    }
-
-    fn expand_row_items(
-        &self,
-        from_scope: &FromScope,
-        pending: Vec<PendingItem<'_>>,
-    ) -> Result<Vec<BoundProjection>> {
-        let mut items = Vec::with_capacity(pending.len());
-        for entry in pending {
-            match entry {
-                PendingItem::Projection(item) => items.push(item),
-                PendingItem::Wildcard { options, qualifier, .. } => {
+            match (entry, row_scope) {
+                (PendingItem::Projection(item), _) => items.push(item),
+                (PendingItem::Wildcard { options, qualifier, .. }, Some(from_scope)) => {
                     items.extend(self.lower_wildcard(from_scope, options, qualifier)?);
+                }
+                (PendingItem::Wildcard { item, .. }, None) => {
+                    return Err(self.unsupported("wildcard in aggregate query", item.span()));
                 }
             }
         }
@@ -369,7 +344,7 @@ impl Lowerer<'_> {
         let columns = match qualifier {
             None => from_scope.visible(),
             Some(SelectItemQualifiedWildcardKind::ObjectName(name)) => {
-                let qualifier = self.table_qualifier(name, QualifiedNameRole::Wildcard)?;
+                let qualifier = self.table_qualifier(name, QualifiedNameRole::WILDCARD)?;
                 from_scope
                     .qualified(&qualifier)
                     .map_err(|source| self.ir_error(source, name.span()))?

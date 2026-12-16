@@ -119,33 +119,25 @@ pub(super) fn single_quoted_value(value: &ValueWithSpan) -> Option<&str> {
     Some(text)
 }
 
+/// How a rejected qualified name is reported, by what the name denotes.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(super) enum QualifiedNameRole {
-    Table,
-    Wildcard,
+pub(super) struct QualifiedNameRole {
+    catalog: &'static str,
+    too_many_parts: &'static str,
+    non_identifier: &'static str,
 }
 
 impl QualifiedNameRole {
-    const fn catalog_construct(self) -> &'static str {
-        match self {
-            Self::Table => "catalog-qualified table name",
-            Self::Wildcard => "catalog-qualified wildcard",
-        }
-    }
-
-    const fn too_many_parts_construct(self) -> &'static str {
-        match self {
-            Self::Table => "table name with more than two parts",
-            Self::Wildcard => "wildcard qualifier with more than two parts",
-        }
-    }
-
-    const fn non_identifier_construct(self) -> &'static str {
-        match self {
-            Self::Table => "multi-part table name",
-            Self::Wildcard => "multi-part wildcard qualifier",
-        }
-    }
+    pub(super) const TABLE: Self = Self {
+        catalog: "catalog-qualified table name",
+        too_many_parts: "table name with more than two parts",
+        non_identifier: "multi-part table name",
+    };
+    pub(super) const WILDCARD: Self = Self {
+        catalog: "catalog-qualified wildcard",
+        too_many_parts: "wildcard qualifier with more than two parts",
+        non_identifier: "multi-part wildcard qualifier",
+    };
 }
 
 impl Lowerer<'_> {
@@ -207,7 +199,7 @@ impl Lowerer<'_> {
             })
             .collect::<Option<Vec<_>>>()
         else {
-            return Err(self.unsupported(role.non_identifier_construct(), name.span()));
+            return Err(self.unsupported(role.non_identifier, name.span()));
         };
         match idents.as_slice() {
             [table] => Ok(TableQualifier::unqualified(RelationName::new(normalize_ident(table)))),
@@ -215,9 +207,9 @@ impl Lowerer<'_> {
                 SchemaName::new(normalize_ident(schema)),
                 RelationName::new(normalize_ident(table)),
             )),
-            [_, _, _] => Err(self.unsupported(role.catalog_construct(), name.span())),
-            [] => Err(self.unsupported(role.non_identifier_construct(), name.span())),
-            [_, _, _, _, ..] => Err(self.unsupported(role.too_many_parts_construct(), name.span())),
+            [_, _, _] => Err(self.unsupported(role.catalog, name.span())),
+            [] => Err(self.unsupported(role.non_identifier, name.span())),
+            [_, _, _, _, ..] => Err(self.unsupported(role.too_many_parts, name.span())),
         }
     }
 }

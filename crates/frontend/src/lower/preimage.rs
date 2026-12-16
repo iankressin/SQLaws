@@ -7,6 +7,7 @@ use sqlws_ir::{BinaryOp, Date, ScalarExpression, Timestamp};
 use crate::temporal::{SessionSettings, TemporalError, ZoneRules};
 
 use super::operators::ComparisonOp;
+use super::rewrite::fold;
 use super::temporal::{TemporalType, TemporalValue};
 
 // PostgreSQL converts a local time to an instant at most the zone's largest UTC offset away
@@ -100,12 +101,12 @@ impl Preimage {
         }
         if let Some(excluded) = self.excluded_points() {
             let inequalities = excluded.into_iter().map(|point| atom(ComparisonOp::Neq, point));
-            return combine(BinaryOp::And, inequalities)
+            return fold(BinaryOp::And, inequalities)
                 .unwrap_or_else(|| atom(ComparisonOp::Gte, negative_infinity));
         }
         let members =
             self.intervals.iter().map(|interval| self.interval_predicate(*interval, &atom));
-        combine(BinaryOp::Or, members).unwrap_or_else(|| atom(ComparisonOp::Lt, negative_infinity))
+        fold(BinaryOp::Or, members).unwrap_or_else(|| atom(ComparisonOp::Lt, negative_infinity))
     }
 
     fn interval_predicate(
@@ -125,7 +126,7 @@ impl Preimage {
             Edge::Closed(value) => atom(ComparisonOp::Lte, value),
             Edge::Open(value) => atom(ComparisonOp::Lt, value),
         });
-        combine(BinaryOp::And, lower.into_iter().chain(upper))
+        fold(BinaryOp::And, lower.into_iter().chain(upper))
             .unwrap_or_else(|| atom(ComparisonOp::Gte, self.domain.negative_infinity()))
     }
 
@@ -150,17 +151,6 @@ impl Preimage {
             _ => None,
         }
     }
-}
-
-fn combine(
-    op: BinaryOp,
-    operands: impl IntoIterator<Item = ScalarExpression>,
-) -> Option<ScalarExpression> {
-    operands.into_iter().reduce(|left, right| ScalarExpression::Binary {
-        op,
-        left: Box::new(left),
-        right: Box::new(right),
-    })
 }
 
 impl Domain {

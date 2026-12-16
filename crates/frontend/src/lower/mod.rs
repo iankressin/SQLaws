@@ -1,4 +1,5 @@
 mod aggregate;
+mod analyze;
 mod cast;
 mod cast_type;
 mod compare;
@@ -22,7 +23,7 @@ use std::collections::BTreeMap;
 
 use sqlparser::ast::{Function, Spanned};
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{Catalog, IrError, OutputSchema, RelationName, RelationalExpression, validate_plan};
+use sqlws_ir::{Catalog, IrError, RelationName};
 
 use crate::error::FrontendError;
 use crate::numeric::NumericError;
@@ -50,10 +51,6 @@ impl Lowerer<'_> {
         from_sqlparser_span(self.sql, span)
     }
 
-    pub(super) fn span_or(&self, span: Span, fallback: Span) -> Option<TextSpan> {
-        self.span(span).or_else(|| self.span(fallback))
-    }
-
     pub(super) fn unsupported(&self, construct: impl Into<String>, span: Span) -> FrontendError {
         FrontendError::UnsupportedConstruct { construct: construct.into(), span: self.span(span) }
     }
@@ -66,7 +63,7 @@ impl Lowerer<'_> {
     ) -> FrontendError {
         FrontendError::UnsupportedConstruct {
             construct: construct.into(),
-            span: self.span_or(span, fallback),
+            span: self.span(span).or_else(|| self.span(fallback)),
         }
     }
 
@@ -97,10 +94,6 @@ impl Lowerer<'_> {
         let closing_len =
             if after_space.starts_with(')') { rest.len() - after_space.len() + 1 } else { 0 };
         Some(TextSpan { offset: span.offset, len: span.len + closing_len })
-    }
-
-    pub(super) fn static_scope(&self, plan: &RelationalExpression) -> OutputSchema {
-        validate_plan(self.catalog, plan).unwrap_or_default()
     }
 
     pub(super) fn reject_clauses<'c>(

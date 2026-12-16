@@ -2,6 +2,7 @@ use sqlparser::ast::{Expr, Spanned, UnaryOperator};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlType, UnaryOp};
 
+use super::analyze::wider_type;
 use super::compare::Operand;
 use super::expr::ExprCx;
 use super::operators::ComparisonOp;
@@ -15,6 +16,14 @@ pub(super) fn unwrap_nested(mut expr: &Expr) -> &Expr {
         expr = inner;
     }
     expr
+}
+
+/// Joins `operands` left to right with `op`, or `None` when there are none.
+pub(super) fn fold(
+    op: BinaryOp,
+    operands: impl IntoIterator<Item = ScalarExpression>,
+) -> Option<ScalarExpression> {
+    operands.into_iter().reduce(|left, right| ScalarExpression::binary(op, left, right))
 }
 
 pub(super) fn negated_if(negated: bool, expr: ScalarExpression) -> ScalarExpression {
@@ -82,9 +91,8 @@ impl Lowerer<'_> {
     fn membership_operand(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<Operand> {
         let expr = unwrap_nested(expr);
         let operand = self.lower_operand(expr, cx)?;
-        if operand.static_type(cx.scope) == Some(SqlType::Opaque) {
-            return Err(self.unsupported("IN comparison on an opaque column", expr.span()));
-        }
+        let construct = "IN comparison on an opaque column";
+        self.reject_opaque([operand.sql_type(cx.scope)], construct, expr.span())?;
         if let Operand::Typed(ScalarExpression::Unary { op: UnaryOp::Neg, expr }) = &operand
             && matches!(expr.as_ref(), ScalarExpression::Literal(Literal::Int(_)))
         {
@@ -111,7 +119,7 @@ impl Lowerer<'_> {
         if constants.clone().take(2).count() < 2 {
             return Ok(None);
         }
-        let mut types = std::iter::once(left).chain(constants).filter_map(|v| v.static_type(scope));
+        let mut types = std::iter::once(left).chain(constants).filter_map(|v| v.sql_type(scope));
         let first = types.next().unwrap_or(SqlType::Text);
         types
             .try_fold(first, |a, b| {
@@ -149,18 +157,6 @@ impl Lowerer<'_> {
 
 fn is_column(value: &Operand) -> bool {
     matches!(value, Operand::Typed(ScalarExpression::Column(_)))
-}
-
-fn wider_type(a: SqlType, b: SqlType) -> Option<SqlType> {
-    if a == b {
-        return Some(a);
-    }
-    if matches!((a, b), (SqlType::Int, SqlType::Numeric) | (SqlType::Numeric, SqlType::Int)) {
-        return Some(SqlType::Numeric);
-    }
-    let lhs = TemporalType::from_sql_type(a)?;
-    let rhs = TemporalType::from_sql_type(b)?;
-    Some(if lhs.is_narrower_than(rhs) { b } else { a })
 }
 
 fn disjunction(

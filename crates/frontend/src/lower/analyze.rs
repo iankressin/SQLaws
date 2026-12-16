@@ -1,0 +1,196 @@
+//! Name binding and type resolution shared by every lowering stage.
+
+use std::collections::BTreeMap;
+use std::fmt::Display;
+
+use sqlparser::ast::{Expr, Spanned};
+use sqlparser::tokenizer::Span;
+use sqlws_ir::{
+    BinaryOp, ColumnRef, ColumnType, IrError, OutputSchema, RelationalExpression, ScalarExpression,
+    SqlType, UnaryOp, expression_type, validate_plan,
+};
+
+use crate::temporal::TextCollation;
+
+use super::scope::{BoundColumn, ColumnForm, FromScope};
+use super::temporal::TemporalType;
+use super::{Lowerer, Result};
+
+/// The FROM scope a column name binds in. A correlated subquery binds a name in its own FROM
+/// scope first and in the outer query's scope otherwise, and reads its own columns through the
+/// renamed outputs of its isolated FROM plan.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Names<'s> {
+    Local(&'s FromScope),
+    Correlated {
+        inner: &'s FromScope,
+        outer: &'s FromScope,
+        targets: &'s BTreeMap<ColumnRef, ColumnRef>,
+    },
+}
+
+impl<'s> Names<'s> {
+    pub(super) const fn scope(self) -> &'s FromScope {
+        match self {
+            Self::Local(scope) | Self::Correlated { inner: scope, .. } => scope,
+        }
+    }
+
+    fn resolve(self, column: ColumnRef) -> Result<ColumnRef, IrError> {
+        let Self::Correlated { inner, outer, targets } = self else {
+            return self.scope().resolve_ref(column);
+        };
+        let Some(bound) = inner.lookup(&column)? else {
+            return Ok(outer.bound(&column)?.target.clone());
+        };
+        targets.get(&bound.target).cloned().ok_or(IrError::UnknownColumn(column))
+    }
+}
+
+/// A column reference bound in a FROM scope: as written, as the plan reads it, and whether a
+/// `JOIN USING` merge relabeled it.
+#[derive(Clone, Debug)]
+pub(super) struct ColumnBinding {
+    pub(super) reference: ColumnRef,
+    pub(super) target: ColumnRef,
+    pub(super) form: ColumnForm,
+    pub(super) span: Span,
+}
+
+impl Lowerer<'_> {
+    pub(super) fn bind_column(
+        &self,
+        expr: &Expr,
+        names: Names<'_>,
+    ) -> Result<Option<ColumnBinding>> {
+        let Some(reference) = self.column_ref(expr)? else {
+            return Ok(None);
+        };
+        let span = expr.span();
+        let form = names.scope().column_form(&reference);
+        let target =
+            names.resolve(reference.clone()).map_err(|source| self.ir_error(source, span))?;
+        Ok(Some(ColumnBinding { reference, target, form, span }))
+    }
+
+    /// The declared type of a bound column, or `None` when it binds in an outer scope.
+    pub(super) fn declared_type(
+        &self,
+        column: &ColumnBinding,
+        scope: &FromScope,
+    ) -> Result<Option<ColumnType>> {
+        let bound = scope.lookup(&column.reference).map_err(|e| self.ir_error(e, column.span))?;
+        Ok(bound.map(|bound| bound.ty))
+    }
+
+    pub(super) fn bound_column<'s>(
+        &self,
+        column: &ColumnBinding,
+        scope: &'s FromScope,
+    ) -> Result<&'s BoundColumn> {
+        scope.bound(&column.reference).map_err(|source| self.ir_error(source, column.span))
+    }
+
+    // PostgreSQL compares, sorts and coerces values of an opaque type with that type's own
+    // operators and input function, which sqlws does not model.
+    pub(super) fn reject_opaque(
+        &self,
+        types: impl IntoIterator<Item = Option<SqlType>>,
+        construct: &str,
+        span: Span,
+    ) -> Result<()> {
+        if types.into_iter().any(|ty| ty == Some(SqlType::Opaque)) {
+            return Err(self.unsupported(construct, span));
+        }
+        Ok(())
+    }
+
+    // PostgreSQL orders and matches text under its collation, which sqlws models only for the
+    // byte order of C.UTF-8.
+    pub(super) fn require_collation(&self, construct: impl Display, span: Span) -> Result<()> {
+        if self.session.text_collation != TextCollation::BuiltinCUtf8 {
+            let construct = format!("{construct} without a confirmed [session].text_collation");
+            return Err(self.unsupported(construct, span));
+        }
+        Ok(())
+    }
+
+    pub(super) fn plan_schema(
+        &self,
+        plan: &RelationalExpression,
+        span: Span,
+    ) -> Result<OutputSchema> {
+        validate_plan(self.catalog, plan).map_err(|source| self.ir_error(source, span))
+    }
+
+    pub(super) fn static_scope(&self, plan: &RelationalExpression) -> OutputSchema {
+        validate_plan(self.catalog, plan).unwrap_or_default()
+    }
+
+    pub(super) fn join_scope(
+        &self,
+        left: &RelationalExpression,
+        right: &RelationalExpression,
+    ) -> OutputSchema {
+        let left_scope = self.static_scope(left);
+        let right_scope = self.static_scope(right);
+        let mut columns = left_scope.columns;
+        columns.extend(right_scope.columns);
+        let mut scopes = left_scope.scopes;
+        scopes.extend(right_scope.scopes);
+        OutputSchema::with_scopes(columns, scopes)
+    }
+}
+
+/// The type of a well-typed `expr`, or `None` for an untyped `NULL`, an unknown column or an
+/// ill-typed expression.
+pub(super) fn sql_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {
+    expression_type(scope, expr).ok().flatten().map(|ty| ty.sql)
+}
+
+/// The type `PostgreSQL` operator resolution gives `expr`: an operator's result type follows from
+/// the operator alone, even when its operands are ill-typed.
+pub(super) fn operator_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {
+    match expr {
+        ScalarExpression::Column(_) | ScalarExpression::Literal(_) => sql_type(scope, expr),
+        ScalarExpression::Unary { op, expr } => Some(match op {
+            UnaryOp::Not | UnaryOp::IsNull | UnaryOp::IsNotNull => SqlType::Bool,
+            UnaryOp::Neg => arithmetic_type(&[operator_type(scope, expr)]),
+        }),
+        ScalarExpression::Binary { op, left, right } => Some(match op {
+            BinaryOp::Eq
+            | BinaryOp::Neq
+            | BinaryOp::Lt
+            | BinaryOp::Lte
+            | BinaryOp::Gt
+            | BinaryOp::Gte
+            | BinaryOp::TextBefore
+            | BinaryOp::Like
+            | BinaryOp::ILike
+            | BinaryOp::And
+            | BinaryOp::Or => SqlType::Bool,
+            BinaryOp::Add | BinaryOp::Sub => {
+                arithmetic_type(&[operator_type(scope, left), operator_type(scope, right)])
+            }
+        }),
+    }
+}
+
+// PostgreSQL promotes an integer operand of `+`, `-` or unary `-` to numeric when another
+// operand is numeric, so the result is numeric; otherwise it is an integer.
+fn arithmetic_type(operands: &[Option<SqlType>]) -> SqlType {
+    if operands.contains(&Some(SqlType::Numeric)) { SqlType::Numeric } else { SqlType::Int }
+}
+
+// PostgreSQL implicitly widens integer to numeric and date -> timestamp -> timestamptz.
+pub(super) fn wider_type(a: SqlType, b: SqlType) -> Option<SqlType> {
+    if a == b {
+        return Some(a);
+    }
+    if matches!((a, b), (SqlType::Int, SqlType::Numeric) | (SqlType::Numeric, SqlType::Int)) {
+        return Some(SqlType::Numeric);
+    }
+    let lhs = TemporalType::from_sql_type(a)?;
+    let rhs = TemporalType::from_sql_type(b)?;
+    Some(if lhs.is_narrower_than(rhs) { b } else { a })
+}

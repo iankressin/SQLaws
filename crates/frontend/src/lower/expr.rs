@@ -1,51 +1,33 @@
-use std::collections::BTreeMap;
-
 use sqlparser::ast::{
     BinaryOperator, Expr, Function, InTarget, Spanned, UnaryOperator, Value, ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{
-    BinaryOp, ColumnRef, IrError, Literal, Numeric, OutputSchema, ScalarExpression, UnaryOp,
-};
+use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, UnaryOp};
 
 use crate::numeric::parse_numeric;
 
 use super::aggregate::SelectAggregates;
+use super::analyze::{ColumnBinding, Names};
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
 use super::rewrite::{negated_if, unwrap_nested};
 use super::scope::FromScope;
 use super::{Lowerer, Result};
 
-enum ExprTarget<'a> {
-    Row,
-    Select(&'a mut SelectAggregates),
-    Correlated { outer: &'a FromScope, targets: &'a BTreeMap<ColumnRef, ColumnRef> },
-}
-
+/// What an expression can see: the static types of its input, the scope its names bind in, and,
+/// in a SELECT list, the aggregates of the query.
 pub(super) struct ExprCx<'c> {
     pub(super) scope: &'c OutputSchema,
-    pub(super) from_scope: &'c FromScope,
-    target: ExprTarget<'c>,
+    pub(super) names: Names<'c>,
+    pub(super) aggs: Option<&'c mut SelectAggregates>,
 }
 
-impl<'c> ExprCx<'c> {
-    pub(super) fn correlated(
-        scope: &'c OutputSchema,
-        from_scope: &'c FromScope,
-        outer: &'c FromScope,
-        targets: &'c BTreeMap<ColumnRef, ColumnRef>,
-    ) -> Self {
-        Self { scope, from_scope, target: ExprTarget::Correlated { outer, targets } }
-    }
-
-    pub(super) fn resolve_ref(&self, col: ColumnRef) -> std::result::Result<ColumnRef, IrError> {
-        let ExprTarget::Correlated { outer, targets } = &self.target else {
-            return self.from_scope.resolve_ref(col);
-        };
-        let Some(inner) = self.from_scope.lookup(&col)? else {
-            return Ok(outer.bound(&col)?.target.clone());
-        };
-        targets.get(&inner.target).cloned().ok_or(IrError::UnknownColumn(col))
+impl ExprCx<'_> {
+    /// The plan expression reading `column`; a SELECT list also records it for the GROUP BY check.
+    pub(super) fn read_column(&mut self, column: ColumnBinding) -> ScalarExpression {
+        if let Some(aggs) = &mut self.aggs {
+            aggs.record_column(column.clone());
+        }
+        ScalarExpression::Column(column.target)
     }
 }
 
@@ -56,7 +38,7 @@ impl Lowerer<'_> {
         scope: &OutputSchema,
         from_scope: &FromScope,
     ) -> Result<ScalarExpression> {
-        self.lower_expr(expr, &mut ExprCx { scope, from_scope, target: ExprTarget::Row })
+        self.lower_expr(expr, &mut ExprCx { scope, names: Names::Local(from_scope), aggs: None })
     }
 
     pub(super) fn lower_select_expr(
@@ -66,19 +48,14 @@ impl Lowerer<'_> {
         from_scope: &FromScope,
         aggs: &mut SelectAggregates,
     ) -> Result<ScalarExpression> {
-        self.lower_expr(expr, &mut ExprCx { scope, from_scope, target: ExprTarget::Select(aggs) })
+        let names = Names::Local(from_scope);
+        self.lower_expr(expr, &mut ExprCx { scope, names, aggs: Some(aggs) })
     }
 
     pub(super) fn lower_expr(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<ScalarExpression> {
         let expr = unwrap_nested(expr);
-        if let Some(col_ref) = self.column_ref(expr)? {
-            let form = cx.from_scope.column_form(&col_ref);
-            let col_ref =
-                cx.resolve_ref(col_ref).map_err(|source| self.ir_error(source, expr.span()))?;
-            if let ExprTarget::Select(aggs) = &mut cx.target {
-                aggs.record_column(col_ref.clone(), expr.span(), form);
-            }
-            return Ok(ScalarExpression::Column(col_ref));
+        if let Some(column) = self.bind_column(expr, cx.names)? {
+            return Ok(cx.read_column(column));
         }
         let span = expr.span();
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
@@ -160,30 +137,24 @@ impl Lowerer<'_> {
         let Some(kind) = binary_operator(op) else {
             return Err(self.unsupported_operator(op, span));
         };
-        let op = match kind {
+        match kind {
             OperatorKind::Containment { element: Side::Left } => {
-                return self.lower_containment(left, right, span, cx);
+                self.lower_containment(left, right, span, cx)
             }
             OperatorKind::Containment { element: Side::Right } => {
-                return self.lower_containment(right, left, span, cx);
+                self.lower_containment(right, left, span, cx)
             }
             OperatorKind::Comparison(comparison) => {
                 let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
-                return self.lower_comparison(comparison, operands, span, cx.scope);
+                self.lower_comparison(comparison, operands, span, cx.scope)
             }
-            OperatorKind::Arithmetic(op) | OperatorKind::Logical(op) => op,
-        };
-        let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
-        let [left, right] = self.resolve_arithmetic_operands(operands, cx.scope)?;
-        Ok(ScalarExpression::binary(op, left, right))
-    }
-
-    pub(super) fn unsupported_operator(
-        &self,
-        op: &BinaryOperator,
-        span: Span,
-    ) -> crate::FrontendError {
-        self.unsupported(format!("binary operator `{op}`"), span)
+            OperatorKind::Arithmetic(op) | OperatorKind::Logical(op) => {
+                let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
+                let [left, right] =
+                    self.resolve_operands(operands, cx.scope, Self::resolve_arithmetic_operand)?;
+                Ok(ScalarExpression::binary(op, left, right))
+            }
+        }
     }
 
     fn lower_function_expr(
@@ -193,15 +164,13 @@ impl Lowerer<'_> {
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
         self.reject_clock_function(func, span)?;
-        match &mut cx.target {
-            ExprTarget::Select(aggs) => aggs.aggregate(self, func, None, cx.from_scope),
-            ExprTarget::Row | ExprTarget::Correlated { .. } if func.over.is_some() => {
-                Err(self.unsupported("window function (OVER)", span))
-            }
-            ExprTarget::Row | ExprTarget::Correlated { .. } => {
-                Err(self.unsupported(format!("function `{}` outside SELECT", func.name), span))
-            }
+        if let Some(aggs) = &mut cx.aggs {
+            return aggs.aggregate(self, func, None, cx.names.scope());
         }
+        if func.over.is_some() {
+            return Err(self.unsupported("window function (OVER)", span));
+        }
+        Err(self.unsupported(format!("function `{}` outside SELECT", func.name), span))
     }
 
     fn lower_literal(&self, value: &ValueWithSpan) -> Result<Literal> {

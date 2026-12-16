@@ -5,6 +5,7 @@ use std::str::Chars;
 use sqlws_ir::{BinaryOp, Date, ScalarExpression, SqlType};
 use thiserror::Error;
 
+use super::rewrite::fold;
 use super::temporal::{TemporalType, TemporalValue};
 use crate::temporal::TemporalError;
 
@@ -287,29 +288,22 @@ pub(super) fn containment(
 ) -> ScalarExpression {
     let neg_infinity = ScalarExpression::Literal(subtype.neg_infinity().literal());
     let ConstRange::Bounded { lower, upper } = range else {
-        return binary(BinaryOp::Lt, element, neg_infinity);
+        return ScalarExpression::binary(BinaryOp::Lt, element, neg_infinity);
     };
     let lower_check = lower.map(|bound| {
         let op = if bound.inclusive { BinaryOp::Gte } else { BinaryOp::Gt };
-        binary(op, element.clone(), bound_literal(bound))
+        ScalarExpression::binary(op, element.clone(), bound_literal(bound))
     });
     let upper_check = upper.map(|bound| {
         let op = if bound.inclusive { BinaryOp::Lte } else { BinaryOp::Lt };
-        binary(op, element.clone(), bound_literal(bound))
+        ScalarExpression::binary(op, element.clone(), bound_literal(bound))
     });
-    match (lower_check, upper_check) {
-        (Some(lower_check), Some(upper_check)) => binary(BinaryOp::And, lower_check, upper_check),
-        (Some(check), None) | (None, Some(check)) => check,
-        (None, None) => binary(BinaryOp::Gte, element, neg_infinity),
-    }
+    fold(BinaryOp::And, lower_check.into_iter().chain(upper_check))
+        .unwrap_or_else(|| ScalarExpression::binary(BinaryOp::Gte, element, neg_infinity))
 }
 
 fn bound_literal(bound: RangeBound) -> ScalarExpression {
     ScalarExpression::Literal(bound.value.literal())
-}
-
-fn binary(op: BinaryOp, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) }
 }
 
 #[cfg(test)]
