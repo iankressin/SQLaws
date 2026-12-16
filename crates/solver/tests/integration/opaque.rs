@@ -52,12 +52,8 @@ fn owner_groups() -> RelationalExpression {
 fn sessions_left_join_accounts() -> RelationalExpression {
     let on = eq(qcol("s", "account_id"), qcol("a", "id"));
     let joined = join(JoinKind::Left, scan("sessions", Some("s")), scan("accounts", Some("a")), on);
-    let items = vec![
-        (qcol("s", "sid"), "sid"),
-        (qcol("a", "id"), "account"),
-        (qcol("a", "owner"), "owner"),
-    ];
-    project(joined, items)
+    let a = |column| qcol("a", column);
+    project(joined, vec![(qcol("s", "sid"), "sid"), (a("id"), "account"), (a("owner"), "owner")])
 }
 
 fn is_synthetic_token(value: &CellValue) -> bool {

@@ -21,6 +21,11 @@ fn probe(rows: RelationalExpression) -> Probe {
     Probe { rows, says: Message(Vec::new()) }
 }
 
+fn claim_spec(catalog: &Catalog, axioms: &[Claim], law: Claim, max: usize) -> VerificationSpec {
+    let (catalog, axioms) = (catalog.clone(), axioms.to_vec());
+    VerificationSpec { catalog, axioms, laws: vec![law], max_bound: bound(max) }
+}
+
 fn outcome(
     plan: &RelationalExpression,
     catalog: &Catalog,
@@ -28,13 +33,7 @@ fn outcome(
     law: &Claim,
     max: usize,
 ) -> Outcome {
-    let spec = VerificationSpec {
-        catalog: catalog.clone(),
-        axioms: axioms.to_vec(),
-        laws: vec![law.clone()],
-        max_bound: bound(max),
-    };
-    let results = verify(plan, &spec)
+    let results = verify(plan, &claim_spec(catalog, axioms, law.clone(), max))
         .unwrap_or_else(|err| panic!("verify must succeed for `{}`: {err:?}", law.label.text));
     let [result]: [ClaimResult; 1] = results.try_into().unwrap_or_else(|results: Vec<_>| {
         panic!("expected one result for `{}`, got {}: {results:#?}", law.label.text, results.len())
@@ -152,15 +151,7 @@ fn numeric_witness_is_read_after_decimal_refinement() {
 #[test]
 fn invalid_claims_are_rejected_before_solving() {
     let catalog = orders_catalog();
-    let check = |axioms: &[Claim], law: Claim| {
-        let spec = VerificationSpec {
-            catalog: catalog.clone(),
-            axioms: axioms.to_vec(),
-            laws: vec![law],
-            max_bound: bound(2),
-        };
-        verify(&orders(), &spec)
-    };
+    let check = |axioms: &[Claim], law| verify(&orders(), &claim_spec(&catalog, axioms, law, 2));
     let ghost_table =
         || Err(SolverError::Ir(IrError::UnknownTable(TableName::public("ghost").qualifier())));
     let over_ghost = || claim("ghost is empty", vec![probe(scan("ghost", None))]);

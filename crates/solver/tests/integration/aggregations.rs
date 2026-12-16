@@ -200,13 +200,9 @@ fn group_by_qualified_shared_bare_name_plan() -> RelationalExpression {
     let joined = join(JoinKind::Left, scan("orders", Some("o")), scan("customers", Some("c")), on);
     let totals = vec![agg_count_star("row_count"), agg_sum(qref("o", "amount"), "total_amount")];
     let aggregated = aggregate(joined, vec![qref("o", "id"), qref("c", "id")], totals);
-    let items = vec![
-        (qcol("o", "id"), "order_id"),
-        (qcol("c", "id"), "customer_id"),
-        (ucol("row_count"), "row_count"),
-        (ucol("total_amount"), "total_amount"),
-    ];
-    project(aggregated, items)
+    let ids = vec![(qcol("o", "id"), "order_id"), (qcol("c", "id"), "customer_id")];
+    let totals = [(ucol("row_count"), "row_count"), (ucol("total_amount"), "total_amount")];
+    project(aggregated, ids.into_iter().chain(totals).collect())
 }
 
 #[test]
@@ -225,34 +221,27 @@ fn group_by_qualified_shared_bare_name_proves_laws_and_validates_null_key_counte
 fn group_by_qualified_shared_bare_name_duckdb_handles_empty_duplicates_and_null_keys() {
     let cat = shared_id_orders_customers_catalog();
     let output_cols = &["order_id", "customer_id", "row_count", "total_amount"];
-    let empty_inputs = inputs([
-        ("orders", table_rows(&["id", "customer_id", "amount"], Vec::new())),
-        ("customers", table_rows(&["id"], Vec::new())),
-    ]);
-    let empty_actual =
-        execute_in_duckdb(GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL, &cat, &empty_inputs)
-            .expect("DuckDB must execute empty-input query");
-    assert_bag_eq(&table_rows(output_cols, Vec::new()), &empty_actual)
+    let run = |orders: Vec<Row>, customers: Vec<Row>| {
+        let data = inputs([
+            ("orders", table_rows(&["id", "customer_id", "amount"], orders)),
+            ("customers", table_rows(&["id"], customers)),
+        ]);
+        execute_in_duckdb(GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL, &cat, &data)
+            .expect("DuckDB must execute the grouped shared-bare-name query")
+    };
+    assert_bag_eq(&table_rows(output_cols, Vec::new()), &run(Vec::new(), Vec::new()))
         .expect("empty input must produce empty grouped output");
-    let int = CellValue::Int;
+    let (int, null) = (CellValue::Int, CellValue::Null);
+    let duplicated = row([int(1), int(10), int(25)]);
     let orders = vec![
-        row([int(1), int(10), int(25)]),
-        row([int(1), int(10), int(25)]),
-        row([int(2), CellValue::Null, int(7)]),
+        duplicated.clone(),
+        duplicated,
+        row([int(2), null.clone(), int(7)]),
         row([int(2), int(99), int(3)]),
     ];
-    let populated_inputs = inputs([
-        ("orders", table_rows(&["id", "customer_id", "amount"], orders)),
-        ("customers", table_rows(&["id"], vec![row([int(10)])])),
-    ]);
-    let groups = vec![
-        row([int(1), int(10), int(2), int(50)]),
-        row([int(2), CellValue::Null, int(2), int(10)]),
-    ];
-    let actual =
-        execute_in_duckdb(GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL, &cat, &populated_inputs)
-            .expect("DuckDB must execute grouped shared-bare-name query");
-    assert_bag_eq(&table_rows(output_cols, groups), &actual)
+    let groups =
+        vec![row([int(1), int(10), int(2), int(50)]), row([int(2), null, int(2), int(10)])];
+    assert_bag_eq(&table_rows(output_cols, groups), &run(orders, vec![row([int(10)])]))
         .expect("duplicate matched and unmatched NULL-key rows must collapse into single groups");
 }
 

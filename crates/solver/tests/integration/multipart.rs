@@ -102,11 +102,9 @@ fn cross_schema_foreign_key_proves_when_non_null_and_allows_null_child() {
     };
     let on = eq(q3col(&invoices, "order_id"), q3col(&orders, "order_id"));
     let joined = join(JoinKind::Left, qscan(&invoices), qscan(&orders), on);
-    let items = vec![
-        (q3col(&invoices, "invoice_id"), "invoice_id"),
-        (q3col(&orders, "customer"), "customer"),
-    ];
-    let plan = project(joined, items);
+    let invoice_id = q3col(&invoices, "invoice_id");
+    let plan =
+        project(joined, vec![(invoice_id, "invoice_id"), (q3col(&orders, "customer"), "customer")]);
     let fk = as_axiom(&fk_axiom("invoices", "order_id", "orders", "order_id"), &invoices)
         .expect("foreign_key must have an axiom subject");
     let law = not_null_law("customer");
