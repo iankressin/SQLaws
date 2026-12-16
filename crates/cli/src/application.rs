@@ -116,10 +116,18 @@ impl fmt::Display for Report {
 #[derive(Debug)]
 pub struct RawSql;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct Schema<'a, I = SqlNames> {
     toml: &'a str,
     inputs: PhantomData<fn(I)>,
+}
+
+impl<I> Copy for Schema<'_, I> {}
+
+impl<I> Clone for Schema<'_, I> {
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
 impl<'a> Schema<'a> {
