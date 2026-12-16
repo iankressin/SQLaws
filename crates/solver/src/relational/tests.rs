@@ -354,8 +354,9 @@ fn bare_orders(name: &str) -> ColumnRef {
 }
 
 fn assert_ambiguous_orders(plan: &RelationalExpression, inputs: &SymInputs, context: &str) {
-    let err = encode(plan, inputs).expect_err(context);
-    assert_eq!(err, SolverError::Ir(IrError::AmbiguousTable(RelationName::new("orders"))));
+    let ambiguous = SolverError::Ir(IrError::AmbiguousTable(RelationName::new("orders")));
+    let result = encode(plan, inputs).map(|_| ());
+    assert_eq!(result, Err(ambiguous), "bare orders ref must be ambiguous {context}");
 }
 
 fn assert_scopes_dropped_and_seven(plan: &RelationalExpression, inputs: &SymInputs) {
@@ -374,10 +375,8 @@ fn empty_column_table_join_tracks_scopes_for_ambiguity() {
     ));
 
     let ambiguous = select_column(join.clone(), bare_orders("only_s1"), "v");
-    let in_scope = "bare orders ref must be ambiguous when empty s2.orders is in scope";
-    assert_ambiguous_orders(&ambiguous, &inputs, in_scope);
-    let on_clause = "ON clause must also detect ambiguous bare orders ref";
-    assert_ambiguous_orders(&ambiguous_on, &inputs, on_clause);
+    assert_ambiguous_orders(&ambiguous, &inputs, "with empty s2.orders in scope");
+    assert_ambiguous_orders(&ambiguous_on, &inputs, "in the ON clause");
     let exact = ColumnRef::qualified(orders_in("s1"), ColumnName::new("only_s1"));
     assert_scopes_dropped_and_seven(&select_column(join, exact, "v"), &inputs);
 }
@@ -401,8 +400,7 @@ fn aggregate_preserves_input_scopes_for_post_aggregate_project() {
     }
 
     let ambiguous = select_column(grouped.clone(), bare_orders("id"), "id");
-    let context = "post-aggregate Project must reject ambiguous bare orders.id";
-    assert_ambiguous_orders(&ambiguous, &inputs, context);
+    assert_ambiguous_orders(&ambiguous, &inputs, "in a post-aggregate Project");
     assert_scopes_dropped_and_seven(&select_column(grouped, s1_id, "id"), &inputs);
 }
 
@@ -513,11 +511,8 @@ mod ordered_limit {
                 solver.assert(row.present.eq(z3::ast::Bool::from_bool(mask & (1 << slot) != 0)));
             }
             let legal = matches!(mask, 0b00_0111 | 0b01_0011 | 0b01_0110);
-            assert_eq!(
-                solver.check(),
-                if legal { SatResult::Sat } else { SatResult::Unsat },
-                "mask {mask:06b}"
-            );
+            let expected = if legal { SatResult::Sat } else { SatResult::Unsat };
+            assert_eq!(solver.check(), expected, "mask {mask:06b}");
             solver.pop(1).unwrap();
         }
     }
