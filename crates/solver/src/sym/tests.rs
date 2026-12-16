@@ -19,24 +19,16 @@ use super::{SymBool, SymInt, SymTable, SymVal};
 fn assert_null_of_type(ty: SqlType) {
     let null = SymVal::null_of_type(ty);
     assert_eq!(null.sql_type(), ty);
+    assert!(eval_z3_bool(null.is_null()), "{ty}");
     match null {
         SymVal::Int(sym)
         | SymVal::Text(sym)
         | SymVal::Date(sym)
         | SymVal::Timestamp(sym)
         | SymVal::TimestampTz(sym)
-        | SymVal::Opaque(sym) => {
-            assert!(eval_z3_bool(&sym.is_null));
-            assert_eq!(eval_z3_int(&sym.val), 0);
-        }
-        SymVal::Bool(sym) => {
-            assert!(eval_z3_bool(&sym.is_null));
-            assert!(!eval_z3_bool(&sym.val));
-        }
-        SymVal::Numeric(sym) => {
-            assert!(eval_z3_bool(&sym.is_null));
-            assert_numeric_eq(&sym.val, "0");
-        }
+        | SymVal::Opaque(sym) => assert_eq!(eval_z3_int(&sym.val), 0),
+        SymVal::Bool(sym) => assert!(!eval_z3_bool(&sym.val)),
+        SymVal::Numeric(sym) => assert_numeric_eq(&sym.val, "0"),
     }
 }
 
