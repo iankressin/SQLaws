@@ -148,8 +148,7 @@ fn join_using_clause_errors_point_at_the_last_spelling_of_the_column() {
 #[test]
 fn join_using_errors_display_postgresql_messages() {
     use JoinSide::{Left, Right};
-    assert_eq!(Left.to_string(), "left");
-    assert_eq!(Right.to_string(), "right");
+    assert_eq!([Left, Right].map(|side| side.to_string()), ["left", "right"]);
     let duplicate = JoinUsingError::DuplicateColumn(ColumnName::new("x"));
     let cases = [
         (duplicate, "column name `x` appears more than once in USING clause"),
@@ -209,11 +208,8 @@ fn merged_references_reject_ambiguous_duplicate_and_unknown_table_names_with_a_s
         assert_ir_error(sql, &lower_err(SCHEMA, sql), &expected, spanned);
     }
     let ambiguous_on = "SELECT a.x, k.k_only FROM a JOIN d USING (x) INNER JOIN k ON x = k.x";
-    let spanned_cases = [
-        (ambiguous_on, ambiguous_column("x")),
-        ("SELECT * FROM a JOIN b USING (x)", duplicate_column("y")),
-    ];
-    for (sql, expected) in spanned_cases {
+    let star = "SELECT * FROM a JOIN b USING (x)";
+    for (sql, expected) in [(ambiguous_on, ambiguous_column("x")), (star, duplicate_column("y"))] {
         let err = lower_err(SCHEMA, sql);
         assert_eq!(ir_source(&err), &expected, "`{sql}`");
         assert!(!span_text(sql, &err).is_empty());
