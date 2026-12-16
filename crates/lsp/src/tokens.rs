@@ -25,14 +25,22 @@ pub(crate) fn options() -> SemanticTokensOptions {
     }
 }
 
-fn token_type(kind: DirectiveTokenKind) -> u32 {
-    match kind {
-        DirectiveTokenKind::Directive | DirectiveTokenKind::Boolean => 0,
-        DirectiveTokenKind::LawName => 1,
-        DirectiveTokenKind::Identifier => 2,
-        DirectiveTokenKind::Option => 3,
-        DirectiveTokenKind::Operator => 4,
-        DirectiveTokenKind::Number => 5,
+fn encode(previous: Position, range: Range, kind: DirectiveTokenKind) -> SemanticToken {
+    let delta_line = range.start.line - previous.line;
+    let origin = if delta_line == 0 { previous.character } else { 0 };
+    SemanticToken {
+        delta_line,
+        delta_start: range.start.character - origin,
+        length: range.end.character - range.start.character,
+        token_type: match kind {
+            DirectiveTokenKind::Directive | DirectiveTokenKind::Boolean => 0,
+            DirectiveTokenKind::LawName => 1,
+            DirectiveTokenKind::Identifier => 2,
+            DirectiveTokenKind::Option => 3,
+            DirectiveTokenKind::Operator => 4,
+            DirectiveTokenKind::Number => 5,
+        },
+        token_modifiers_bitset: 0,
     }
 }
 
@@ -57,16 +65,4 @@ pub(crate) fn tokens(doc: &Document) -> SemanticTokens {
         }
     }
     SemanticTokens { result_id: None, data }
-}
-
-fn encode(previous: Position, range: Range, kind: DirectiveTokenKind) -> SemanticToken {
-    let delta_line = range.start.line - previous.line;
-    let origin = if delta_line == 0 { previous.character } else { 0 };
-    SemanticToken {
-        delta_line,
-        delta_start: range.start.character - origin,
-        length: range.end.character - range.start.character,
-        token_type: token_type(kind),
-        token_modifiers_bitset: 0,
-    }
 }
