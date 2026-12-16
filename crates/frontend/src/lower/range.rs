@@ -148,8 +148,7 @@ pub(super) fn parse_range_text(input: &str) -> Result<RangeText, MalformedRangeD
     let upper = parse_bound(&mut chars)?;
     let upper_bracket = chars.next().and_then(|ch| is_inclusive(ch, ']', ')'));
     let upper_inclusive = upper_bracket.ok_or(MalformedRangeDetail::TooManyCommas)?;
-    skip_c_spaces(&mut chars);
-    if chars.next().is_some() {
+    if !chars.all(is_c_space) {
         return Err(MalformedRangeDetail::JunkAfterRightBracket);
     }
     Ok(RangeText::Bounds { lower, upper, flags: BoundFlags { lower_inclusive, upper_inclusive } })
@@ -179,10 +178,6 @@ fn parse_bound(chars: &mut Peekable<Chars<'_>>) -> Result<Option<String>, Malfor
             other => bound.push(other),
         }
     }
-}
-
-fn skip_c_spaces(chars: &mut Peekable<Chars<'_>>) {
-    while chars.next_if(|ch| is_c_space(*ch)).is_some() {}
 }
 
 // PostgreSQL skips C isspace() characters, which include vertical tab and form feed.

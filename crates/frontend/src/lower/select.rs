@@ -239,7 +239,11 @@ impl Lowerer<'_> {
         let (expr, alias, lowered) = match item {
             SelectItem::UnnamedExpr(expr) => {
                 let lowered = self.lower_local_expr(expr, scope, from_scope, Some(aggs))?;
-                (expr, self.bare_column_alias(expr)?, lowered)
+                let Some(column) = self.column_ref(expr)? else {
+                    let span = self.span(expr.span());
+                    return Err(FrontendError::MissingAlias { expr: expr.to_string(), span });
+                };
+                (expr, column.column, lowered)
             }
             SelectItem::ExprWithAlias { expr, alias } => {
                 let alias = ColumnName::new(normalize_ident(alias));
@@ -323,14 +327,6 @@ impl Lowerer<'_> {
             (ProjectionItem { expr, alias: col.name.clone() }, col.ty.typmod)
         };
         Ok(columns.iter().map(project).collect())
-    }
-
-    fn bare_column_alias(&self, expr: &Expr) -> Result<ColumnName> {
-        let Some(col_ref) = self.column_ref(expr)? else {
-            let span = self.span(expr.span());
-            return Err(FrontendError::MissingAlias { expr: expr.to_string(), span });
-        };
-        Ok(col_ref.column)
     }
 }
 

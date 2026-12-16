@@ -264,7 +264,11 @@ fn date_preimage(
     instant: Timestamp,
     session: &SessionSettings,
 ) -> Result<Vec<Interval>, TemporalError> {
-    let (first, last) = date_window(instant.micros());
+    let (min, max) = TemporalType::Date.finite_ordinals();
+    let radius = ZoneRules::MAX_NAMED_OFFSET_MICROS;
+    let day_of = |micros: i64| micros.div_euclid(MICROS_PER_DAY).clamp(min, max);
+    let first = day_of(instant.micros().saturating_sub(radius));
+    let last = day_of(instant.micros().saturating_add(radius));
     let mut intervals = outer_intervals(op, TemporalType::Date, first, last);
     for days in first..=last {
         let date = date_at(days);
@@ -273,13 +277,6 @@ fn date_preimage(
         }
     }
     Ok(intervals)
-}
-
-fn date_window(instant: i64) -> (i64, i64) {
-    let (min, max) = TemporalType::Date.finite_ordinals();
-    let day_of = |micros: i64| micros.div_euclid(MICROS_PER_DAY).clamp(min, max);
-    let radius = ZoneRules::MAX_NAMED_OFFSET_MICROS;
-    (day_of(instant.saturating_sub(radius)), day_of(instant.saturating_add(radius)))
 }
 
 fn timestamp_preimage(

@@ -190,7 +190,13 @@ impl Lowerer<'_> {
             Side::Left => (&right, op.flipped()),
         };
         let (bound_op, bound) = comparison_bound(column_op, placement);
-        if let Some(preimage) = self.zone_conversion_preimage(conversion, column_op)?
+        // PostgreSQL converts a date or timestamp operand compared with a timestamptz to
+        // timestamptz in the session time zone. Across a daylight-saving transition that
+        // conversion skips or repeats instants, so the operand values satisfying the comparison
+        // need not be those on one side of the literal's wall-clock time.
+        if let TemporalValue::TimestampTz(instant) = conversion.value
+            && let Some(preimage) =
+                Preimage::of_zone_conversion(conversion.target, column_op, instant, self.session)?
             && !preimage.matches_comparison(bound_op, bound)
         {
             return Ok(preimage.predicate(column));
@@ -199,19 +205,6 @@ impl Lowerer<'_> {
             Side::Right => bound_op.apply(left, bound.expr()),
             Side::Left => bound_op.flipped().apply(bound.expr(), right),
         })
-    }
-
-    // PostgreSQL converts a date or timestamp operand compared with a timestamptz to timestamptz
-    // in the session time zone. Across a daylight-saving transition that conversion skips or
-    // repeats instants, so the operand values satisfying the comparison need not be those on one
-    // side of the literal's wall-clock time.
-    fn zone_conversion_preimage(
-        &self,
-        conversion: LiteralConversion,
-        column_op: ComparisonOp,
-    ) -> Result<Option<Preimage>, TemporalError> {
-        let TemporalValue::TimestampTz(instant) = conversion.value else { return Ok(None) };
-        Preimage::of_zone_conversion(conversion.target, column_op, instant, self.session)
     }
 }
 
