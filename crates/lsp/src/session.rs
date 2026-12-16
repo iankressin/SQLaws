@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ls_types::{
-    DiagnosticSeverity, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
+    Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
     DidSaveTextDocumentParams, MarkupKind, PublishDiagnosticsParams, Uri,
 };
 use lsp_server::{ErrorCode, RequestId, Response};
@@ -280,13 +280,9 @@ impl Session {
         let analysis = Analysis::scan(&text);
         let query = analysis.first_marker().and_then(|_| file_path(&uri));
         let previous = self.close(&uri);
+        let is_warning = |issue: &Diagnostic| issue.severity == Some(DiagnosticSeverity::WARNING);
         let had_results = previous.as_ref().is_some_and(|old| {
-            old.report.is_some()
-                || old
-                    .analysis
-                    .diagnostics
-                    .iter()
-                    .any(|issue| issue.severity == Some(DiagnosticSeverity::WARNING))
+            old.report.is_some() || old.analysis.diagnostics.iter().any(is_warning)
         });
         let clear =
             previous.as_ref().is_some_and(|old| old.query.is_some() || old.deadline.is_some());

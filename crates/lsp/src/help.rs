@@ -126,12 +126,9 @@ pub(crate) fn hover(doc: &Document, at: Position, catalog: &[DirectiveHelp]) -> 
         (MarkupKind::PlainText, format!("{signature}\n\n{meaning}\n\nExample\n{example}"))
     };
     if let Some(result) = results::verdict(doc, line.span.offset) {
+        let result = if doc.markdown { code_block(&result, "") } else { result };
         value.push_str("\n\n");
-        if doc.markdown {
-            value.push_str(&code_block(&result, ""));
-        } else {
-            value.push_str(&result);
-        }
+        value.push_str(&result);
     }
     Some(Hover {
         range: Some(position::range(&doc.text, line.span)?),

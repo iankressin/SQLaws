@@ -32,12 +32,8 @@ pub(crate) fn analyze(text: &str, schema: &SchemaState) -> Analysis {
     if let Some(first) = analysis.first_marker()
         && let Err(error) = analysis.validate(text, first, schema)
     {
-        analysis.issue(
-            text,
-            diagnostic_span(text, &error),
-            DiagnosticSeverity::ERROR,
-            error.to_string(),
-        );
+        let span = diagnostic_span(text, &error);
+        analysis.issue(text, span, DiagnosticSeverity::ERROR, error.to_string());
     }
     analysis
 }

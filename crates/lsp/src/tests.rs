@@ -233,7 +233,7 @@ fn overdue_polls_allow_queued_edits_and_shutdown() {
     let start = Instant::now();
     let mut now = start;
     let mut sent = 1;
-    crate::server::serve_with_clock(&server, || {
+    let overdue_clock = || {
         if sent == 1 && client.receiver.len() == 2 {
             notify(&client, "textDocument/didChange", change_params(&uri, 2, VALID));
             sent = 2;
@@ -245,8 +245,8 @@ fn overdue_polls_allow_queued_edits_and_shutdown() {
         now += Duration::from_secs(2);
         assert!(now < start + Duration::from_secs(30), "overdue polls starved queued messages");
         now
-    })
-    .unwrap();
+    };
+    serve_with_worker(&server, overdue_clock, worker::run).unwrap();
     assert!(matches!(receive(&client), Message::Response(_)));
     let errors = published(&client, &uri, 1);
     assert_eq!(errors.len(), 1);
