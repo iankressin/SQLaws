@@ -13,6 +13,12 @@ pub(crate) fn rows<'a, const N: usize>(table: &'a str, header: [&str; N]) -> Vec
         .collect()
 }
 
+/// Fails listing every case for which `mismatch_of` describes a mismatch.
+pub(crate) fn assert_no_mismatches<C>(cases: &[C], mismatch_of: impl Fn(&C) -> Option<String>) {
+    let mismatches: Vec<String> = cases.iter().filter_map(mismatch_of).collect();
+    assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
+}
+
 /// Decodes the Rust string escapes `\t`, `\n`, `\r`, `\\` and `\u{hex}` that table fields use
 /// for characters a tab-separated line cannot hold or would hide.
 pub(crate) fn unescape(field: &str) -> String {

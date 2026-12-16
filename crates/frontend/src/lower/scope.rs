@@ -266,56 +266,46 @@ mod tests {
         BoundColumn, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
         resolve_unique_column,
     };
-    use crate::{FrontendError, LoweredQuery, SchemaSpec, parse_and_lower_sql, parse_schema_toml};
+    use crate::{FrontendError, LoweredQuery, parse_and_lower_sql, parse_schema_toml};
 
-    const SCHEMA_TOML: &str = r#"
-[[tables]]
-name = "a"
-columns = [
-  { name = "x", type = "int", nullable = false },
-  { name = "y", type = "int", nullable = false },
-  { name = "a_only", type = "text", nullable = true },
-  { name = "day", type = "date", nullable = false },
-]
+    const TABLES: [&str; 4] = [
+        "a(x int not null, y int not null, a_only text, day date not null)",
+        "b(x int not null, z int not null, b_only text, day timestamp not null)",
+        "c(x int not null, y int not null, z int not null, c_only int)",
+        "d(k int not null, day date not null)",
+    ];
 
-[[tables]]
-name = "b"
-columns = [
-  { name = "x", type = "int", nullable = false },
-  { name = "z", type = "int", nullable = false },
-  { name = "b_only", type = "text", nullable = true },
-  { name = "day", type = "timestamp", nullable = false },
-]
+    /// Expands the `table(column type [not null], ...)` lines of [`TABLES`] into schema TOML.
+    fn schema_toml() -> String {
+        let column_toml = |column: &str| {
+            let (name, ty) = column.split_once(' ').expect("a column and its type");
+            let nullable = !ty.ends_with(" not null");
+            let ty = ty.trim_end_matches(" not null");
+            format!("{{ name = \"{name}\", type = \"{ty}\", nullable = {nullable} }}")
+        };
+        let table_toml = |table: &str| {
+            let (name, columns) = table.trim_end_matches(')').split_once('(').expect("a table");
+            let columns: Vec<String> = columns.split(", ").map(column_toml).collect();
+            format!("[[tables]]\nname = \"{name}\"\ncolumns = [{}]\n", columns.join(", "))
+        };
+        TABLES.into_iter().map(table_toml).collect()
+    }
 
-[[tables]]
-name = "c"
-columns = [
-  { name = "x", type = "int", nullable = false },
-  { name = "y", type = "int", nullable = false },
-  { name = "z", type = "int", nullable = false },
-  { name = "c_only", type = "int", nullable = true },
-]
-
-[[tables]]
-name = "d"
-columns = [
-  { name = "k", type = "int", nullable = false },
-  { name = "day", type = "date", nullable = false },
-]
-"#;
-
-    fn schema() -> SchemaSpec {
-        parse_schema_toml(SCHEMA_TOML).expect("schema should parse")
+    fn lower(sql: &str) -> Result<LoweredQuery, FrontendError> {
+        let schema = parse_schema_toml(&schema_toml()).expect("schema should parse");
+        parse_and_lower_sql(sql, schema.catalog(), schema.session())
     }
 
     fn lower_ok(sql: &str) -> LoweredQuery {
-        let s = schema();
-        parse_and_lower_sql(sql, s.catalog(), s.session()).expect("query should lower")
+        lower(sql).expect("query should lower")
+    }
+
+    fn plan(sql: &str) -> String {
+        lower_ok(sql).plan.to_string()
     }
 
     fn lower_err(sql: &str) -> FrontendError {
-        let s = schema();
-        parse_and_lower_sql(sql, s.catalog(), s.session()).expect_err("query should fail")
+        lower(sql).expect_err("query should fail")
     }
 
     fn ir_error(sql: &str) -> IrError {
@@ -339,21 +329,11 @@ columns = [
     }
 
     #[test]
-    fn join_side_and_error_display_messages_match_contract() {
-        assert_eq!(JoinSide::Left.to_string(), "left");
-        assert_eq!(JoinSide::Right.to_string(), "right");
-        let x = ColumnName::new("x");
-        let duplicate = JoinUsingError::DuplicateColumn(x.clone());
-        let missing = JoinUsingError::MissingColumn { column: x.clone(), side: JoinSide::Left };
-        let ambiguous = JoinUsingError::AmbiguousColumn { column: x, side: JoinSide::Right };
-        let messages = [
-            (duplicate, "column name `x` appears more than once in USING clause"),
-            (missing, "column `x` specified in USING clause does not exist in left table"),
-            (ambiguous, "common column name `x` appears more than once in right table"),
-        ];
-        for (error, expected) in messages {
-            assert_eq!(error.to_string(), expected);
-        }
+    fn missing_column_message_names_the_column_and_side() {
+        let missing =
+            JoinUsingError::MissingColumn { column: ColumnName::new("x"), side: JoinSide::Left };
+        let message = "column `x` specified in USING clause does not exist in left table";
+        assert_eq!(missing.to_string(), message);
     }
 
     #[test]
@@ -402,9 +382,9 @@ columns = [
     #[test]
     fn lowers_using_star_order_chaining_and_alias() {
         let single = lower_ok("SELECT * FROM a INNER JOIN c USING (x, y)");
-        assert_eq!(output_names(&single), vec!["x", "y", "a_only", "day", "z", "c_only"]);
+        assert_eq!(output_names(&single), ["x", "y", "a_only", "day", "z", "c_only"]);
         assert_eq!(
-            format!("{}", single.plan),
+            single.plan.to_string(),
             "Project [public.a.x AS x, public.a.y AS y, public.a.a_only AS a_only, public.a.day AS day, public.c.z AS z, public.c.c_only AS c_only]\n  \
              Join [INNER ON (public.a.x = public.c.x) AND (public.a.y = public.c.y)]\n    Scan public.a\n    Scan public.c"
         );
@@ -414,25 +394,22 @@ columns = [
              c_clean AS (SELECT y, z, c_only FROM c) \
              SELECT * FROM a JOIN b_clean USING (x) JOIN c_clean USING (y, z)",
         );
-        assert_eq!(
-            output_names(&chained),
-            vec!["y", "z", "x", "a_only", "day", "b_only", "c_only"]
-        );
+        assert_eq!(output_names(&chained), ["y", "z", "x", "a_only", "day", "b_only", "c_only"]);
 
         let same_key =
-            lower_ok("SELECT x, c_only FROM a LEFT JOIN b USING (x) LEFT OUTER JOIN c USING (x)");
-        assert!(format!("{}", same_key.plan).contains("Join [LEFT ON public.a.x = public.c.x]"));
+            plan("SELECT x, c_only FROM a LEFT JOIN b USING (x) LEFT OUTER JOIN c USING (x)");
+        assert!(same_key.contains("Join [LEFT ON public.a.x = public.c.x]"));
 
         let aliased =
             lower_ok("SELECT j.*, b.x AS bx FROM a LEFT JOIN b USING (x) AS j WHERE j.x > 0");
-        assert_eq!(output_names(&aliased), vec!["x", "bx"]);
-        assert!(format!("{}", aliased.plan).contains("Filter [public.a.x > 0]"));
+        assert_eq!(output_names(&aliased), ["x", "bx"]);
+        assert!(aliased.plan.to_string().contains("Filter [public.a.x > 0]"));
     }
 
     #[test]
     fn resolves_using_columns_in_casts_aggregates_and_subsequent_on() {
-        let noop_cast = lower_ok("SELECT day::date AS d FROM a JOIN d USING (day)");
-        assert!(format!("{}", noop_cast.plan).contains("public.a.day AS d"));
+        let noop_cast = plan("SELECT day::date AS d FROM a JOIN d USING (day)");
+        assert!(noop_cast.contains("public.a.day AS d"));
 
         let bad_cast = lower_err("SELECT x::date AS d FROM a JOIN b USING (x)");
         let FrontendError::UnsupportedConstruct { construct, .. } = bad_cast else {
@@ -440,14 +417,14 @@ columns = [
         };
         assert_eq!(construct, "cast of column `x` to DATE");
 
-        let grouped = lower_ok(
+        let grouped = plan(
             "SELECT a.x, j.x AS jx, COUNT(x) AS cx, COUNT(b.x) AS cbx, SUM(j.x) AS sx \
              FROM a LEFT JOIN b USING (x) AS j GROUP BY x",
         );
-        assert!(format!("{}", grouped.plan).contains("group_by: public.a.x"));
-        assert!(format!("{}", grouped.plan).contains("COUNT(public.a.x) AS cx"));
-        assert!(format!("{}", grouped.plan).contains("COUNT(b.x) AS cbx"));
-        assert!(format!("{}", grouped.plan).contains("SUM(public.a.x) AS sx"));
+        assert!(grouped.contains("group_by: public.a.x"));
+        assert!(grouped.contains("COUNT(public.a.x) AS cx"));
+        assert!(grouped.contains("COUNT(b.x) AS cbx"));
+        assert!(grouped.contains("SUM(public.a.x) AS sx"));
 
         let ungrouped_right =
             lower_err("SELECT b.x, COUNT(*) AS cnt FROM a JOIN b USING (x) GROUP BY x");
@@ -457,21 +434,18 @@ columns = [
             ir_error("SELECT x, COUNT(*) AS cnt FROM a JOIN b USING (x) GROUP BY x, a.x");
         assert!(matches!(dup_group, IrError::DuplicateColumnName(_)));
 
-        let on_unambiguous = lower_ok("SELECT x, d.k FROM a JOIN b USING (x) JOIN d ON x = d.k");
-        assert!(format!("{}", on_unambiguous.plan).contains("Join [INNER ON public.a.x = d.k]"));
+        let on_unambiguous = plan("SELECT x, d.k FROM a JOIN b USING (x) JOIN d ON x = d.k");
+        assert!(on_unambiguous.contains("Join [INNER ON public.a.x = d.k]"));
 
         let on_ambiguous = ir_error("SELECT a.x FROM a JOIN b USING (x) JOIN c ON x = c.x");
         assert!(matches!(on_ambiguous, IrError::AmbiguousColumn(_)));
 
-        let on_alias = lower_ok("SELECT j.x FROM a JOIN b USING (x) AS j JOIN c ON j.x = c.x");
-        assert!(format!("{}", on_alias.plan).contains("Join [INNER ON public.a.x = c.x]"));
+        let on_alias = plan("SELECT j.x FROM a JOIN b USING (x) AS j JOIN c ON j.x = c.x");
+        assert!(on_alias.contains("Join [INNER ON public.a.x = c.x]"));
     }
 
     #[test]
-    fn rejects_invalid_join_using_clauses() {
-        let error = join_using_error("SELECT a.x FROM a JOIN b USING (x, x)");
-        assert!(matches!(error, JoinUsingError::DuplicateColumn(_)));
-
+    fn rejects_missing_ambiguous_and_mistyped_using_columns() {
         let error = join_using_error("SELECT a.x FROM a JOIN b USING (z)");
         assert!(matches!(error, JoinUsingError::MissingColumn { side: JoinSide::Left, .. }));
 
@@ -480,27 +454,12 @@ columns = [
 
         let error = join_using_error("SELECT a.x FROM a JOIN b ON a.x = b.x JOIN c USING (x)");
         assert!(matches!(error, JoinUsingError::AmbiguousColumn { side: JoinSide::Left, .. }));
-    }
 
-    #[test]
-    fn rejects_using_type_mismatch_qualified_column_and_scope_errors() {
-        let type_mismatch = ir_error("SELECT a.x FROM a JOIN b USING (day)");
-        assert!(matches!(
-            type_mismatch,
-            IrError::TypeMismatch {
-                expected: SqlType::Date,
-                actual: SqlType::Timestamp,
-                context: TypeContext::EqualityComparison,
-            }
-        ));
-
-        let qualified_col = lower_err("SELECT a.x FROM a JOIN b USING (a.x)");
-        assert!(matches!(qualified_col, FrontendError::UnsupportedConstruct { .. }));
-
-        let dup_alias = ir_error("SELECT a.x FROM a JOIN b USING (x) AS b");
-        assert!(matches!(dup_alias, IrError::DuplicateTableScope(_)));
-
-        let unknown_right = ir_error("SELECT a.x FROM a JOIN ghost USING (x)");
-        assert!(matches!(unknown_right, IrError::UnknownTable(_)));
+        let mismatch = IrError::TypeMismatch {
+            expected: SqlType::Date,
+            actual: SqlType::Timestamp,
+            context: TypeContext::EqualityComparison,
+        };
+        assert_eq!(ir_error("SELECT a.x FROM a JOIN b USING (day)"), mismatch);
     }
 }

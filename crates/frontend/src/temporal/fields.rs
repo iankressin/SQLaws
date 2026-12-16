@@ -197,16 +197,10 @@ mod tests {
     #[test]
     fn splits_iso_timestamps_month_and_zone_names_and_dotted_numbers() {
         use FieldKind::{Date, Number, SignedNumber, SignedWord, Time, Word};
+        let iso =
+            [(Date, "2026-11-01"), (Word, "t"), (Time, "10:00:00.5"), (SignedNumber, "+05:30")];
         let cases: [(&str, &[(FieldKind, &str)]); 6] = [
-            (
-                "2026-11-01T10:00:00.5+05:30",
-                &[
-                    (Date, "2026-11-01"),
-                    (Word, "t"),
-                    (Time, "10:00:00.5"),
-                    (SignedNumber, "+05:30"),
-                ],
-            ),
+            ("2026-11-01T10:00:00.5+05:30", &iso),
             ("Nov-01-2026 America/New_York", &[(Date, "nov-01-2026"), (Date, "america/new_york")]),
             ("J2451545 - infinity", &[(Word, "j"), (Number, "2451545"), (SignedWord, "-infinity")]),
             ("2026.305", &[(Number, "2026.305")]),
@@ -223,14 +217,11 @@ mod tests {
 
     #[test]
     fn rejects_stray_bytes_and_overlong_input() {
-        for input in
-            ["2026-11-01 \u{e9}".to_owned(), "+".to_owned(), "1 ".repeat(26), "1".repeat(153)]
-        {
-            assert_eq!(
-                split_fields(&input, FieldBuffer::TIMESTAMP),
-                Err(MalformedInput),
-                "{input}"
-            );
+        let inputs =
+            ["2026-11-01 \u{e9}".to_owned(), "+".to_owned(), "1 ".repeat(26), "1".repeat(153)];
+        for input in inputs {
+            let fields = split_fields(&input, FieldBuffer::TIMESTAMP);
+            assert_eq!(fields, Err(MalformedInput), "{input}");
         }
     }
 }

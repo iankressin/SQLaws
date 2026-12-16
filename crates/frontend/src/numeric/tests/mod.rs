@@ -80,38 +80,43 @@ fn mismatch<T: Display>(
     })
 }
 
-fn assert_no_mismatches<C>(cases: &[C], mismatch_of: impl Fn(&C) -> Option<String>) {
-    let mismatches: Vec<String> = cases.iter().filter_map(mismatch_of).collect();
-    assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
-}
-
 fn as_numeric((input, token): &Case) -> Option<String> {
     mismatch("as numeric", input, parse_numeric(input), token)
 }
 
 #[test]
-fn parses_like_postgres_16() {
-    assert_no_mismatches(&recorded_cases(), as_numeric);
+fn parses_like_postgres_16_with_every_recorded_outcome() {
+    let cases = recorded_cases();
+    assert!(cases.len() >= 200);
+    let tokens: Vec<&str> = cases.iter().map(|(_, token)| *token).collect();
+    for outcome in ["syntax", "overflow", "NaN", "Infinity", "-Infinity"] {
+        assert!(tokens.contains(&outcome), "no {outcome} case");
+    }
+    assert!(tokens.iter().any(|token| token.starts_with("digest ")), "no digest case");
+    tsv::assert_no_mismatches(&cases, as_numeric);
 }
 
 #[test]
 fn long_decimal_inputs_hit_postgres_16_digit_limits() {
-    assert_no_mismatches(&long_cases(include_str!("pg16_long_decimal_cases.tsv")), as_numeric);
+    tsv::assert_no_mismatches(&long_cases(include_str!("pg16_long_decimal_cases.tsv")), as_numeric);
 }
 
 #[test]
 fn long_hexadecimal_inputs_hit_postgres_16_digit_limits() {
-    assert_no_mismatches(&long_cases(include_str!("pg16_long_hexadecimal_cases.tsv")), as_numeric);
+    tsv::assert_no_mismatches(
+        &long_cases(include_str!("pg16_long_hexadecimal_cases.tsv")),
+        as_numeric,
+    );
 }
 
 #[test]
 fn long_octal_inputs_hit_postgres_16_digit_limits() {
-    assert_no_mismatches(&long_cases(include_str!("pg16_long_octal_cases.tsv")), as_numeric);
+    tsv::assert_no_mismatches(&long_cases(include_str!("pg16_long_octal_cases.tsv")), as_numeric);
 }
 
 #[test]
 fn long_binary_inputs_hit_postgres_16_digit_limits() {
-    assert_no_mismatches(&long_cases(include_str!("pg16_long_binary_cases.tsv")), as_numeric);
+    tsv::assert_no_mismatches(&long_cases(include_str!("pg16_long_binary_cases.tsv")), as_numeric);
 }
 
 #[test]
@@ -119,7 +124,7 @@ fn typmods_round_and_overflow_like_postgres_16() {
     let header = ["input", "precision", "scale", "expected"];
     let rows = tsv::rows(include_str!("pg16_typmod_cases.tsv"), header);
     assert!(rows.iter().any(|row| row[3] == "NaN"));
-    assert_no_mismatches(&rows, |[input, precision, scale, expected]| {
+    tsv::assert_no_mismatches(&rows, |[input, precision, scale, expected]| {
         let (input, precision, scale) =
             (tsv::unescape(input), tsv::number(precision), tsv::number(scale));
         let typmod = NumericTypmod::new(precision, scale).expect("a valid typmod");
@@ -134,7 +139,7 @@ fn integer_casts_round_and_overflow_like_postgres_16() {
     for target in INTEGER_TARGETS {
         assert!(rows.iter().any(|row| row[1] == target.to_string()), "no {target} case");
     }
-    assert_no_mismatches(&rows, |[input, name, expected]| {
+    tsv::assert_no_mismatches(&rows, |[input, name, expected]| {
         let target = INTEGER_TARGETS.into_iter().find(|target| target.to_string() == *name);
         let target = target.unwrap_or_else(|| panic!("unknown integer target {name:?}"));
         let input = tsv::unescape(input);
@@ -142,17 +147,6 @@ fn integer_casts_round_and_overflow_like_postgres_16() {
             parse_numeric(&input).and_then(|value| cast_numeric_to_integer(&value, target));
         mismatch(&format!("as numeric::{target}"), &input, result, expected)
     });
-}
-
-#[test]
-fn recorded_cases_cover_every_outcome() {
-    let cases = recorded_cases();
-    assert!(cases.len() >= 200);
-    let tokens: Vec<&str> = cases.iter().map(|(_, token)| *token).collect();
-    for outcome in ["syntax", "overflow", "NaN", "Infinity", "-Infinity"] {
-        assert!(tokens.contains(&outcome), "no {outcome} case");
-    }
-    assert!(tokens.iter().any(|token| token.starts_with("digest ")), "no digest case");
 }
 
 #[test]
