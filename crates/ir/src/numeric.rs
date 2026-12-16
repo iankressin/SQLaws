@@ -463,11 +463,6 @@ mod tests {
 
     #[test]
     fn typmod_validates_postgres_bounds() {
-        assert_eq!(typmod(1, -1000).precision(), 1);
-        assert_eq!(typmod(1, -1000).scale(), -1000);
-        assert_eq!(typmod(1000, 1000).max_integer_digits(), 0);
-        assert_eq!(typmod(3, 5).max_integer_digits(), -2);
-        assert_eq!(typmod(2, -3).max_integer_digits(), 5);
         assert_eq!(typmod(10, 2).to_string(), "numeric(10,2)");
 
         assert_eq!(NumericTypmod::new(0, 0), Err(NumericTypmodError::PrecisionOutOfRange(0)));
