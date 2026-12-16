@@ -332,6 +332,20 @@ fn check_schema() -> sqlws::Result<()> {
 
 Renaming `payments.order_id` in TOML invalidates `db::payments::ORDER_ID` on the next build. A column from `db::orders` cannot stand in for a payment column. Use `db::billing::payments` for tables in a non-public schema. If names collide or cannot be written as Rust identifiers, `Verifier::from_toml` keeps the string-based path available.
 
+### Check a query from TypeScript
+
+Use [`@sqlws/node`](packages/node/README.md) with the matching `sqlws` binary. Choose the adapter explicitly. This example reads the table definitions from Drizzle and checks a selected result property.
+
+```ts
+import { sqlws } from "@sqlws/node"
+
+const verifier = await sqlws.fromDrizzle({ tables: { orders, payments } })
+const query = db.select({ orderId: orders.orderId }).from(orders)
+await verifier.assert(query, law => [law.unique("orderId")])
+```
+
+For TypeORM use `sqlws.fromTypeORM({ dataSource, entities: [Order, Payment] })`. Either adapter accepts `schemaFile: "schema.toml"` as an explicit replacement for inferred schema constraints. For plain SQL, use `sqlws.fromFile("schema.toml")` and `assertSql`.
+
 ### Check on save
 
 Install the language server alongside the CLI and make sure your editor can find both on `PATH`.

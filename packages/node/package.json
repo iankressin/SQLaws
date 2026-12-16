@@ -1,0 +1,47 @@
+{
+  "name": "@sqlws/node",
+  "version": "0.8.4",
+  "description": "Check the SQL your TypeScript application builds against laws its results must satisfy",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iankressin/sqlws.git",
+    "directory": "packages/node"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "pretest": "npm run build",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "peerDependencies": {
+    "drizzle-orm": ">=0.44 <1",
+    "typeorm": "^0.3.20 || ^1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "drizzle-orm": {
+      "optional": true
+    },
+    "typeorm": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "drizzle-orm": "^0.45.4",
+    "pg": "^8.16.0",
+    "typeorm": "^1.1.4",
+    "typescript": "~5.9.3"
+  }
+}
