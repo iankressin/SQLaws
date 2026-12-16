@@ -1,0 +1,26 @@
+---
+source: crates/cli/src/render.rs
+expression: reports.concat()
+---
+--- spanned query error
+  × unknown directive `@bogus`
+   ╭─[queries/bad.sql:1:4]
+ 1 │ -- @bogus
+   ·    ──────
+ 2 │ SELECT 1;
+   ╰────
+--- unspanned query error
+source: queries/empty.sql
+  × query contains no SQL statement
+--- unspanned schema error
+source: schemas/empty.toml
+  × schema must define at least one table
+--- multi-line directive span
+  × invalid directive syntax: `preserves_sum` takes no option `sorted`
+   ╭─[queries/multiline.sql:1:4]
+ 1 │ ╭─▶ -- @law preserves_sum(
+ 2 │ │   --   orders.amount -> total_amount,
+ 3 │ │   --   sorted = true
+ 4 │ ╰─▶ -- )
+ 5 │     SELECT 1
+   ╰────
