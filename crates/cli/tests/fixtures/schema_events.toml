@@ -1,3 +1,5 @@
+axioms = [{ kind = "unique", table = "events", columns = ["event_id"] }]
+
 [[tables]]
 name = "events"
 columns = [
@@ -6,8 +8,3 @@ columns = [
   { name = "logged_at", type = "timestamp", nullable = false },
   { name = "seen_at", type = "timestamptz" },
 ]
-
-[[axioms]]
-kind = "unique"
-table = "events"
-columns = ["event_id"]

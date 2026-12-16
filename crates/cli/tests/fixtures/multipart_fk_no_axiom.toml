@@ -1,3 +1,5 @@
+axioms = [{ kind = "unique", schema = "public", table = "orders", columns = ["order_id"] }]
+
 [[tables]]
 schema = "billing"
 name = "invoices"
@@ -9,12 +11,4 @@ columns = [
 [[tables]]
 schema = "public"
 name = "orders"
-columns = [
-  { name = "order_id", type = "int", nullable = false },
-]
-
-[[axioms]]
-kind = "unique"
-schema = "public"
-table = "orders"
-columns = ["order_id"]
+columns = [{ name = "order_id", type = "int", nullable = false }]

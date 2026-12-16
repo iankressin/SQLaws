@@ -1,3 +1,9 @@
+axioms = [
+  { kind = "unique", table = "accounts", columns = ["account_id"] },
+  { kind = "unique", table = "entries", columns = ["entry_id"] },
+  { kind = "foreign_key", child_table = "entries", child_column = "account_id", parent_table = "accounts", parent_column = "account_id" },
+]
+
 [[tables]]
 name = "accounts"
 columns = [
@@ -11,20 +17,3 @@ columns = [
   { name = "entry_id", type = "opaque", nullable = false },
   { name = "account_id", type = "opaque", nullable = false },
 ]
-
-[[axioms]]
-kind = "unique"
-table = "accounts"
-columns = ["account_id"]
-
-[[axioms]]
-kind = "unique"
-table = "entries"
-columns = ["entry_id"]
-
-[[axioms]]
-kind = "foreign_key"
-child_table = "entries"
-child_column = "account_id"
-parent_table = "accounts"
-parent_column = "account_id"

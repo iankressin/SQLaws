@@ -1,5 +1,4 @@
-[session]
-search_path = ["billing", "public"]
+session = { search_path = ["billing", "public"] }
 
 [[tables]]
 schema = "billing"

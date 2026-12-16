@@ -1,3 +1,2 @@
 -- check: schema_numeric.toml => error: cannot cast type NUMERIC to BOOL
---   text: tests/fixtures/numeric_cast_to_bool.sql
 --   snapshot: numeric_cast_to_bool_stderr
