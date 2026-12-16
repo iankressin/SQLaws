@@ -58,14 +58,18 @@ pub(crate) fn columns(columns: &[OutputColumn]) -> String {
 /// Splits every non-blank line of a text table, other than `## heading` lines, into its `N` cells,
 /// separated by ` | `. A table with headings must start with one and have rows under each.
 pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
-    if table.contains("\n## ") {
-        for (heading, section) in split_sections(table) {
-            assert!(!section.trim().is_empty(), "no rows under `## {heading}`");
-        }
+    let lines: Vec<&str> = table.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let is_heading = |line: &&str| line.starts_with("## ");
+    let sectioned = lines.iter().any(is_heading);
+    let starts_with_heading = lines.first().is_some_and(is_heading);
+    assert!(!sectioned || starts_with_heading, "text before the first `## heading` in {table:?}");
+    for (index, heading) in lines.iter().enumerate().filter(|&(_, line)| is_heading(line)) {
+        let has_rows = lines.get(index + 1).is_some_and(|next| !is_heading(next));
+        assert!(has_rows, "no rows under `{heading}`");
     }
-    let is_row = |line: &&str| !line.is_empty() && !line.starts_with("## ");
-    let lines = table.lines().map(str::trim).filter(is_row);
     let rows: Vec<[&str; N]> = lines
+        .into_iter()
+        .filter(|line| !is_heading(line))
         .map(|line| {
             let cells: Vec<&str> = line.split(" | ").collect();
             cells.try_into().unwrap_or_else(|cells| panic!("expected {N} cells, got {cells:?}"))

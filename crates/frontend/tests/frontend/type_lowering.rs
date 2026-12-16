@@ -383,6 +383,7 @@ CAST(amount AS decimal) <= fee::dec | amount <= fee
 ";
 
 const OPAQUE_WHERE_CONDITIONS: &str = "
+## opaque_columns_compare_with_each_other_and_with_null
 id = other_id | id = other_id
 other_id <> id | other_id != id
 id IS NULL | id IS NULL
@@ -398,6 +399,12 @@ fn where_conditions_lower_like_postgres() {
     assert_where_rows(SCHEMA, "SELECT id FROM events", WHERE_CONDITIONS);
     assert_where_rows(SCHEMA, "SELECT id FROM ledger", NUMERIC_WHERE_CONDITIONS);
     assert_where_rows(SCHEMA, "SELECT v FROM accounts", OPAQUE_WHERE_CONDITIONS);
+}
+
+#[test]
+fn between_symmetric_is_not_parsed_by_sqlparser() {
+    let err = lower_err(SCHEMA, "SELECT id FROM events WHERE id BETWEEN SYMMETRIC 10 AND 1");
+    assert!(matches!(err, FrontendError::SqlParse { .. }), "{err:?}");
 }
 
 /// Each `condition | literal | type | message` row: `SELECT id FROM events WHERE {condition}`
@@ -461,6 +468,12 @@ NULL::date <@ tstzrange('2026-11-01', '2026-11-08') | NULL | operator does not e
 NULL::int <@ daterange('2026-11-01', NULL) | NULL | operator does not exist: INT <@ daterange (its elements are DATE)
 "#;
 
+#[test]
+fn range_errors_report_postgres_messages_and_spans() {
+    let is_range_error = |err: &FrontendError| matches!(err, FrontendError::InvalidRange { .. });
+    assert_error_rows(SCHEMA, "SELECT id FROM events WHERE ", RANGE_ERRORS, is_range_error);
+}
+
 const NUMERIC_ERRORS: &str = r#"
 ## conversion_errors
 fee = 'abc'::numeric | 'abc' | invalid input syntax for type numeric: "abc"
@@ -493,9 +506,7 @@ fee = 1.5::dec(5,-1001) | 1.5 | NUMERIC scale -1001 must be between -1000 and 10
 "#;
 
 #[test]
-fn range_and_numeric_errors_repeat_postgres_messages_and_spans() {
-    let is_range_error = |err: &FrontendError| matches!(err, FrontendError::InvalidRange { .. });
-    assert_error_rows(SCHEMA, "SELECT id FROM events WHERE ", RANGE_ERRORS, is_range_error);
+fn numeric_errors_repeat_postgres_messages_and_spans() {
     let is_numeric_error =
         |err: &FrontendError| matches!(err, FrontendError::InvalidNumeric { .. });
     assert_error_rows(SCHEMA, "SELECT id FROM ledger WHERE ", NUMERIC_ERRORS, is_numeric_error);
@@ -504,6 +515,7 @@ fn range_and_numeric_errors_repeat_postgres_messages_and_spans() {
 }
 
 const UNSUPPORTED_CONSTRUCTS: &str = "
+## temporal_casts_ranges_and_clock_dependent_functions
 SELECT id FROM events WHERE event_day::timestamp > TIMESTAMP '2026-11-01' | cast of column `event_day` to TIMESTAMP | event_day
 SELECT id FROM events WHERE local_ts::timestamp(3) > TIMESTAMP '2026-11-01' | cast of column `local_ts` to TIMESTAMP | local_ts
 SELECT id FROM events WHERE instant <@ tstzrange(instant, NULL) | non-constant range bound | instant
@@ -521,6 +533,7 @@ SELECT id FROM events WHERE seen_at < CURRENT_TIMESTAMP | `current_timestamp`, w
 SELECT id FROM events WHERE event_day = current_date | `current_date`, which depends on the current time | current_date
 SELECT id FROM events WHERE seen_at > pg_catalog.now() | `now`, which depends on the current time | pg_catalog.now
 SELECT clock_timestamp() AS checked_at FROM events | `clock_timestamp`, which depends on the current time | clock_timestamp
+## unsupported_casts_of_typed_nulls_literals_and_columns
 SELECT NULL::int::bool AS f FROM events | cast of INT to BOOL (PostgreSQL casts only a 4-byte integer to boolean, and sqlws INT does not keep the width) | NULL
 SELECT NULL::integer::boolean AS f FROM events | cast of INT to BOOL (PostgreSQL casts only a 4-byte integer to boolean, and sqlws INT does not keep the width) | NULL
 SELECT NULL::real AS n FROM events | cast to REAL | NULL
@@ -540,6 +553,7 @@ SELECT TRUE::bool AS f FROM events | cast of BOOL literal to BOOL | TRUE
 SELECT id::bigint AS n FROM events | cast of column `id` to BIGINT | id
 SELECT label::text AS t FROM events | cast of column `label` to TEXT | label
 SELECT (id + 1)::int AS n FROM events | cast of a non-constant expression to INT | id + 1
+## unmodelled_numeric_casts_are_unsupported
 SELECT 1.5::text AS t FROM ledger | cast of NUMERIC literal to TEXT | 1.5
 SELECT fee::numeric(5,2) AS n FROM ledger | cast of column `fee` to NUMERIC | fee
 SELECT id::numeric AS n FROM ledger | cast of column `id` to NUMERIC | id
@@ -547,6 +561,7 @@ SELECT fee::int AS n FROM ledger | cast of column `fee` to INT | fee
 SELECT (fee + 1)::numeric AS n FROM ledger | cast of a non-constant expression to NUMERIC | fee + 1
 SELECT NULL::decimal unsigned AS n FROM ledger | cast to DECIMAL UNSIGNED | NULL
 SELECT NULL::bignumeric AS n FROM ledger | cast to BIGNUMERIC | NULL
+## casts_from_opaque_columns_and_to_unmodelled_types_are_rejected
 SELECT v FROM accounts WHERE id::text = label | cast of column `id` to TEXT | id
 SELECT id::int AS n FROM accounts | cast of column `id` to INT | id
 SELECT CAST(other_id AS numeric) AS n FROM accounts | cast of column `other_id` to NUMERIC | other_id
@@ -645,6 +660,7 @@ fn casts_postgres_lacks_report_its_errors_and_spans() {
 /// Each `sql | message` row fails with the IR error `message`, spanning its SELECT. An untyped
 /// string beside a non-numeric operand keeps its text reading, so `id + '1.5'` is a type mismatch.
 const TYPE_MISMATCHES: &str = "
+## typed_null_and_temporal_operands_keep_their_types
 SELECT id FROM events WHERE NULL::int = label | type mismatch in equality comparison: expected INT, found TEXT
 SELECT id FROM events WHERE label = NULL::date | type mismatch in equality comparison: expected TEXT, found DATE
 SELECT id FROM events WHERE NULL::text = event_day | type mismatch in equality comparison: expected TEXT, found DATE
@@ -653,10 +669,12 @@ SELECT id FROM events WHERE id BETWEEN NULL::date AND 5 | type mismatch in order
 SELECT id FROM events WHERE NULL::int | predicate must have type BOOL, found INT
 SELECT NULL::int = label AS same FROM events | type mismatch in equality comparison: expected INT, found TEXT
 SELECT id FROM events WHERE event_day < local_ts | type mismatch in ordering comparison: expected DATE, found TIMESTAMP
+## operands_still_type_check_against_other_types
 SELECT id FROM ledger WHERE label = 1.5 | type mismatch in equality comparison: expected TEXT, found NUMERIC
 SELECT id FROM ledger WHERE posted_on < fee | type mismatch in ordering comparison: expected DATE, found NUMERIC
 SELECT id FROM ledger WHERE fee + flag = 1 | type mismatch in arithmetic operand: expected NUMERIC, found BOOL
 SELECT id FROM ledger WHERE id + '1.5' = 0 | type mismatch in arithmetic operand: expected INT, found TEXT
+## opaque_operands_reject_ordering_arithmetic_sum_and_other_types
 SELECT v FROM accounts WHERE id < other_id | type mismatch in ordering comparison: expected INT, found OPAQUE
 SELECT v FROM accounts WHERE id >= v | type mismatch in ordering comparison: expected INT, found OPAQUE
 SELECT id + 1 AS next FROM accounts | type mismatch in arithmetic operand: expected INT, found OPAQUE
@@ -682,20 +700,8 @@ fn type_mismatches_are_ir_errors_spanning_the_select() {
     }
 }
 
-#[test]
-fn between_symmetric_is_not_parsed_by_sqlparser() {
-    let err = lower_err(SCHEMA, "SELECT id FROM events WHERE id BETWEEN SYMMETRIC 10 AND 1");
-    assert!(matches!(err, FrontendError::SqlParse { .. }), "{err:?}");
-}
-
 const LITERAL_COMPARISON: &str = "comparing an opaque column with a string literal (literal \
      parsing and equivalence depend on the unmodelled PostgreSQL type)";
-
-fn assert_rejected_mentioning(schema: &str, sql: &str, needle: &str) {
-    let err = lower_err(schema, sql);
-    assert!(err.to_string().contains(needle), "{err}");
-    assert!(!span_text(sql, &err).is_empty());
-}
 
 const OPAQUE_LITERAL_COMPARISONS: &str = "
 SELECT v FROM accounts WHERE id = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' AND id = 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11' | 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
@@ -731,6 +737,12 @@ SELECT DISTINCT other_id FROM accounts | other_id opaque
 #[test]
 fn opaque_columns_join_group_deduplicate_and_count() {
     assert_outcomes(SCHEMA, OPAQUE_OUTPUT_COLUMNS);
+}
+
+fn assert_rejected_mentioning(schema: &str, sql: &str, needle: &str) {
+    let err = lower_err(schema, sql);
+    assert!(err.to_string().contains(needle), "{err}");
+    assert!(!span_text(sql, &err).is_empty());
 }
 
 const UNKNOWN_EQUALITY_REJECTIONS: &str = "

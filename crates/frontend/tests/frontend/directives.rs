@@ -463,35 +463,38 @@ fn prepare_query_binds_one_claim_per_directive_in_order_and_across_lines() {
     assert_eq!(labels(&prepared), [label]);
 }
 
-#[test]
-fn directive_tables_resolve_through_the_catalog_and_search_path() {
-    let tables = "billing.orders(amount int)\norders(amount int)";
-    let search_path_schema = |search_path: &str| {
-        parse_schema(&format!("[session]\nsearch_path = {search_path}\n{tables}"))
-    };
-    let totals = "SELECT id, amount AS total FROM orders";
-    let qualified = header(["preserves_sum(public.orders.amount -> total)"], totals);
-    let unqualified = header(["preserves_sum(orders.amount -> total)"], totals);
-    let on_path =
-        header(["preserves_sum(orders.amount -> amount)"], "SELECT amount FROM public.orders");
-    let default = catalog();
-    let billing_first = search_path_schema(r#"["billing", "public"]"#);
-    let missing_first = search_path_schema(r#"["nope", "public"]"#);
-    let public_total = "preserves_sum(public.orders.amount -> total)";
-    let cases = [
-        (&default, &qualified, public_total),
-        (&default, &unqualified, public_total),
-        (&billing_first, &on_path, "preserves_sum(billing.orders.amount -> amount)"),
-        (&missing_first, &on_path, "preserves_sum(public.orders.amount -> amount)"),
-    ];
-    for (schema, sql, label) in cases {
-        assert_eq!(labels(&prepare(schema, sql)), [label], "`{sql}`");
-    }
+/// Laws over `SELECT amount FROM public.orders` with `billing.orders` and `public.orders` in the
+/// catalog, resolved through a `[session]` search path (`default` without one): the path, the law
+/// and its label, or the IR error reported at its directive.
+const RESOLVED_TABLES: &str = r#"
+default | preserves_sum(orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
+default | preserves_sum(public.orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
+["billing", "public"] | preserves_sum(orders.amount -> amount) | preserves_sum(billing.orders.amount -> amount)
+["nope", "billing", "public"] | preserves_sum(orders.amount -> amount) | preserves_sum(billing.orders.amount -> amount)
+["nope", "public"] | preserves_sum(orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
+["public"] | preserves_sum(billing.orders.amount -> amount) | preserves_sum(billing.orders.amount -> amount)
+["nope"] | preserves_sum(orders.amount -> amount) | unknown table orders
+["nope"] | preserves_sum(nope.orders.amount -> amount) | unknown table nope.orders
+"#;
 
-    let err = prepare_query(&on_path, &search_path_schema(r#"["nope"]"#), None)
-        .expect_err("no search_path schema holds orders");
-    assert_eq!(span_text(&on_path, &err), "@law preserves_sum(orders.amount -> amount)");
-    assert_eq!(ir_source(&err), &described_ir_error("unknown table orders"));
+#[test]
+fn directive_tables_resolve_through_the_search_path_unless_qualified() {
+    for [search_path, law, expected] in rows(RESOLVED_TABLES) {
+        let session = match search_path {
+            "default" => String::new(),
+            path => format!("[session]\nsearch_path = {path}\n"),
+        };
+        let schema =
+            parse_schema(&format!("{session}billing.orders(amount int)\norders(amount int)"));
+        let sql = header([law], "SELECT amount FROM public.orders");
+        match prepare_query(&sql, &schema, None) {
+            Ok(prepared) => assert_eq!(labels(&prepared), [expected], "`{sql}`"),
+            Err(err) => {
+                assert_eq!(span_text(&sql, &err), format!("@law {law}"), "`{sql}`");
+                assert_eq!(ir_source(&err), &described_ir_error(expected), "`{sql}`");
+            }
+        }
+    }
 }
 
 /// Laws over [`CATALOG`] refused at their directive: the error kind (an unresolvable argument

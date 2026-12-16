@@ -22,7 +22,7 @@ const SQL_FEATURES: &str = "\
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators, `numrange` |
 ";
 
-/// The README table of supported and rejected SQL, generated from `SQL_FEATURES`.
+/// The README table of supported and rejected SQL: the header followed by `SQL_FEATURES`.
 #[must_use]
 pub fn sql_reference_table() -> String {
     format!("| Supported | Explicitly Rejected (Exit 2) |\n| :--- | :--- |\n{SQL_FEATURES}")
