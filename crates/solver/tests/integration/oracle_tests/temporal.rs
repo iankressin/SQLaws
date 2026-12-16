@@ -59,7 +59,7 @@ fn duckdb_orders_both_infinities_around_every_finite_pool_value() {
 }
 
 #[test]
-fn duckdb_reads_utc_timestamptz_text_and_postgresql_extremes_and_its_own_max() {
+fn duckdb_reads_utc_timestamptz_and_temporal_extremes_and_rejects_text_beyond_either_range() {
     let mut session = open_session();
     let max = duckdb_max_timestamp();
     let utc_midnight = CellValue::TimestampTz(midnight(2026, 11, 1));
@@ -78,11 +78,6 @@ fn duckdb_reads_utc_timestamptz_text_and_postgresql_extremes_and_its_own_max() {
         let actual = session.query_current(&sql).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
         assert_eq!(actual.rows, vec![row([expected])], "{sql}");
     }
-}
-
-#[test]
-fn duckdb_rejects_temporal_text_outside_postgresql_or_its_own_range() {
-    let mut session = open_session();
     for (sql, expected_ty) in [
         ("SELECT DATE '4714-11-23 (BC)' AS v", SqlType::Date),
         ("SELECT DATE '5874898-01-01' AS v", SqlType::Date),

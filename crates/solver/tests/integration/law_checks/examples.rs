@@ -34,9 +34,11 @@ fn every_example_agrees_in_holds_duckdb_and_solver() {
 }
 
 #[test]
-fn duckdb_cannot_load_some_violation_of_a_law_it_cannot_judge() {
+fn duckdb_judges_every_law_but_finite_and_cannot_load_some_violation_of_finite() {
+    let unjudged: Vec<LawName> = names().into_iter().filter(|law| !duckdb_judges(law)).collect();
+    assert_eq!(unjudged, [LawName::new("finite")]);
     let mut session = DuckDbSession::open().expect("DuckDB must open in memory");
-    for law in names().into_iter().filter(|law| !duckdb_judges(law)) {
+    for law in unjudged {
         let mut violations = law_examples(&law).into_iter().filter(|example| !example.holds);
         let refused = violations.any(|example| {
             let loaded =
@@ -180,20 +182,13 @@ fn every_law_has_the_three_kinds_of_example_and_sets_every_option() {
             let set = examples.iter().any(|example| sets(&example.call, option));
             assert!(set, "no example of `{law}` sets {option:?}");
         }
-        assert!(examples.iter().any(has_an_empty_table), "`{law}` needs an empty table");
-        assert!(examples.iter().any(has_duplicate_rows), "`{law}` needs duplicate rows");
+        let tables = || examples.iter().flat_map(|example| &example.tables);
+        assert!(tables().any(|table| table.rows.is_empty()), "`{law}` needs an empty table");
+        let duplicated = |rows: &[Row]| rows.iter().collect::<BTreeSet<_>>().len() < rows.len();
+        assert!(tables().any(|table| duplicated(&table.rows)), "`{law}` needs duplicate rows");
         let reads_null = examples.iter().any(|example| reads_a_null_cell(&law_params, example));
         assert!(reads_null, "`{law}` needs a NULL in a column it reads");
     }
-}
-
-fn has_an_empty_table(example: &Example) -> bool {
-    example.tables.iter().any(|table| table.rows.is_empty())
-}
-
-fn has_duplicate_rows(example: &Example) -> bool {
-    let distinct = |rows: &[Row]| rows.iter().collect::<BTreeSet<_>>().len();
-    example.tables.iter().any(|table| distinct(&table.rows) < table.rows.len())
 }
 
 fn reads_a_null_cell(law_params: &Params, example: &Example) -> bool {
@@ -302,7 +297,7 @@ fn int_rows<const N: usize>(rows: &[[Option<i128>; N]]) -> Vec<Vec<CellValue>> {
 }
 
 #[test]
-fn query_rows_must_match_duckdb() {
+fn query_rows_must_match_duckdb_and_a_failing_query_example_gives_its_dataset() {
     let mut session = DuckDbSession::open().expect("DuckDB must open in memory");
     let rows =
         || int_rows(&[[Some(1), Some(0)], [Some(1), Some(0)], [None, Some(0)], [Some(2), None]]);
@@ -325,11 +320,6 @@ fn query_rows_must_match_duckdb() {
             check_example(&mut session, Forms::Both, &example);
         }
     }
-}
-
-#[test]
-fn query_example_that_fails_gives_its_dataset() {
-    let mut session = DuckDbSession::open().expect("DuckDB must open in memory");
     let t_rows = int_rows(&[[Some(1), Some(1)], [None, Some(1)], [Some(2), Some(0)]]);
     let out_rows = int_rows(&[[Some(1)], [None]]);
     let example = query_example(t_rows, eq(ucol("b"), int_lit(1)), out_rows, false);

@@ -11,18 +11,14 @@ pub(crate) fn assert_bag_eq(
             actual: actual.columns.clone(),
         });
     }
-    if !bags_equal(&expected.rows, &actual.rows) {
+    // SQL results use bag (multiset) semantics: row order is ignored and multiplicities must match.
+    if sorted(&expected.rows) != sorted(&actual.rows) {
         return Err(OracleError::OutputBagMismatch {
             expected: expected.clone(),
             actual: actual.clone(),
         });
     }
     Ok(())
-}
-
-// SQL results use bag (multiset) semantics: row order is ignored and multiplicities must match.
-fn bags_equal(expected: &[Row], actual: &[Row]) -> bool {
-    expected.len() == actual.len() && sorted(expected) == sorted(actual)
 }
 
 fn sorted(rows: &[Row]) -> Vec<&Row> {

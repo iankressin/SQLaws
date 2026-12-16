@@ -10,23 +10,32 @@ fn assert_batch(db: &mut DuckDbSession, sql: &str, catalog: &Catalog, datasets: 
 }
 
 #[test]
-fn execute_in_duckdb_returns_the_rows_of_the_query() {
+fn execute_in_duckdb_returns_query_rows_or_rejects_coercions_duplicates_and_unsupported_values() {
     let (first, second) = (i128::from(i64::MAX / 2) + 10, i128::from(i64::MAX / 2) + 20);
     assert!(first + second > i128::from(i64::MAX));
     let ordered_left_join = format!("{LEFT_JOIN_SQL} ORDER BY p.id ASC");
     let fan_out = tbl(["order_id", "payment_id"], [[int(1), int(10)], [int(1), int(20)]]);
     let (both, only) = (orders_payments_catalog(), orders_only_catalog());
     let huge = orders([[int(1), int(first)], [int(2), int(second)]]);
+    let (text_amount, coerced) =
+        (orders([[int(1), text_cell("123")]]), text_in_int_column("orders", "amount", "123"));
+    let duplicate = OracleError::DuckDb("query returned duplicate output column `a`".into());
+    let double = OracleError::UnsupportedDuckDbValue("Double(1.5)".into());
     let cases = [
-        (ordered_left_join.as_str(), &both, fan_out_inputs(), fan_out),
-        ("SELECT amount AS total FROM orders", &only, orders([]), tbl(["total"], [])),
+        (ordered_left_join.as_str(), &both, fan_out_inputs(), Ok(fan_out)),
+        ("SELECT amount AS total FROM orders", &only, orders([]), Ok(tbl(["total"], []))),
         // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
-        (SUM_SQL, &only, orders([]), tbl(["total"], [[NULL]])),
-        (SUM_SQL, &only, huge, tbl(["total"], [[int(first + second)]])),
+        (SUM_SQL, &only, orders([]), Ok(tbl(["total"], [[NULL]]))),
+        (SUM_SQL, &only, huge, Ok(tbl(["total"], [[int(first + second)]]))),
+        ("SELECT amount FROM orders", &only, text_amount, Err(coerced)),
+        ("SELECT 1 AS a, 2 AS a", &only, BTreeMap::new(), Err(duplicate)),
+        ("SELECT CAST(1.5 AS DOUBLE) AS price", &only, BTreeMap::new(), Err(double)),
     ];
     for (sql, catalog, dataset, expected) in cases {
-        assert_eq!(execute_in_duckdb(sql, catalog, &dataset), Ok(expected), "{sql}");
+        assert_eq!(execute_in_duckdb(sql, catalog, &dataset), expected, "{sql}");
     }
+    let syntax = execute_in_duckdb("SELECT FROM", &only, &BTreeMap::new());
+    assert!(matches!(syntax, Err(OracleError::DuckDb(_))), "SELECT FROM: {syntax:?}");
 }
 
 #[test]
@@ -60,25 +69,6 @@ fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
     let cx = Counterexample { inputs: input_tables, output: rows };
     let plan = select(table_name, &columns);
     assert_eq!(verify_counterexample(sql, &plan, &verification_spec, &law, &cx), Ok(()));
-}
-
-#[test]
-fn execute_in_duckdb_rejects_type_coercion_duplicate_columns_and_unsupported_values() {
-    let orders_catalog = orders_only_catalog();
-    let (text_amount, coerced) =
-        (orders([[int(1), text_cell("123")]]), text_in_int_column("orders", "amount", "123"));
-    let duplicate = OracleError::DuckDb("query returned duplicate output column `a`".into());
-    let double = OracleError::UnsupportedDuckDbValue("Double(1.5)".into());
-    let cases = [
-        ("SELECT amount FROM orders", text_amount, coerced),
-        ("SELECT 1 AS a, 2 AS a", BTreeMap::new(), duplicate),
-        ("SELECT CAST(1.5 AS DOUBLE) AS price", BTreeMap::new(), double),
-    ];
-    for (sql, dataset, expected) in cases {
-        assert_eq!(execute_in_duckdb(sql, &orders_catalog, &dataset), Err(expected), "{sql}");
-    }
-    let syntax = execute_in_duckdb("SELECT FROM", &orders_catalog, &BTreeMap::new());
-    assert!(matches!(syntax, Err(OracleError::DuckDb(_))), "SELECT FROM: {syntax:?}");
 }
 
 #[test]

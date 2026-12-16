@@ -213,18 +213,15 @@ fn load_dataset_into_tables(
     inputs: &Dataset,
 ) -> Result<(), OracleError> {
     let mut staged = Vec::new();
-    for (index, table) in tables.iter().enumerate() {
+    for table in tables {
         let desired: &[Row] = inputs.get(&table.name).map_or(&[], |instance| &instance.rows);
         if loaded_rows.get(&table.name).is_none_or(|rows| rows.as_slice() != desired) {
             let encode = |row: &Row| encode_row(row, &table.columns);
             let encoded = desired.iter().map(encode).collect::<Result<Vec<_>, _>>()?;
-            staged.push((index, desired, encoded));
+            staged.push((table, desired, encoded));
         }
     }
-    for (index, desired, encoded) in staged {
-        let Some(table) = tables.get_mut(index) else {
-            continue;
-        };
+    for (table, desired, encoded) in staged {
         if loaded_rows.remove(&table.name).is_none_or(|previous| !previous.is_empty()) {
             table.delete_stmt.execute([])?;
         }
