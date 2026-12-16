@@ -1,15 +1,11 @@
 axioms = [{ kind = "unique", table = "orders", columns = ["order_id"] }]
-
-[[tables]]
-name = "orders"
-columns = [
-  { name = "order_id", type = "int", nullable = false },
-  { name = "amount", type = "int", nullable = false },
-]
-
-[[tables]]
-name = "payments"
-columns = [
-  { name = "payment_id", type = "int", nullable = false },
-  { name = "order_id", type = "int", nullable = false },
+tables = [
+  { name = "orders", columns = [
+    { name = "order_id", type = "int", nullable = false },
+    { name = "amount", type = "int", nullable = false },
+  ] },
+  { name = "payments", columns = [
+    { name = "payment_id", type = "int", nullable = false },
+    { name = "order_id", type = "int", nullable = false },
+  ] },
 ]

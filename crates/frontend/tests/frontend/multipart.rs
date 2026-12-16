@@ -1,8 +1,8 @@
 use sqlws_frontend::LoweredQuery;
 
 use crate::common::{
-    assert_ir_error, assert_ir_error_rows, assert_plan_report, assert_unsupported_rows, columns,
-    described_ir_error, ir_source, lower_err, lower_ok, rows,
+    assert_ir_error_rows, assert_plan_report, assert_unsupported_rows, described_ir_error,
+    ir_source, lower_err, lower_ok, rows,
 };
 
 const SCHEMA: &str = r#"
@@ -56,7 +56,12 @@ fn schema_qualified_alias_cte_and_quoted_references_resolve_to_the_expected_colu
     }
 }
 
+const PRICES: &str = "analytics.int_binance_token_prices(token text not null, \
+                      open_time timestamptz not null, close_time timestamptz not null, \
+                      open int not null, high int not null, low int not null, close int not null)";
+
 const PLANS: &str = r#"
+## schema-qualified, quoted and dotted table names
 SELECT analytics.orders.id, orders.amount FROM analytics.orders
   Project [analytics.orders.id AS id, orders.amount AS amount]
     Scan analytics.orders
@@ -83,11 +88,20 @@ SELECT public."a.b".id FROM "a.b"
   Project [public."a.b".id AS id]
     Scan public."a.b"
   columns: id int not null
+## ADR-0006 schema-qualified form of the ADR-0004 motivating query
+SELECT token, open_time, close_time, open, high, low, close
+FROM analytics.int_binance_token_prices
+WHERE token = 'BTC'
+AND open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')
+  Project [token AS token, open_time AS open_time, close_time AS close_time, open AS open, high AS high, low AS low, close AS close]
+    Filter [(token = 'BTC') AND ((open_time >= TIMESTAMPTZ '2026-11-01 00:00:00+00') AND (open_time < TIMESTAMPTZ '2026-11-08 00:00:00+00'))]
+      Scan analytics.int_binance_token_prices
+  columns: token text not null, open_time timestamptz not null, close_time timestamptz not null, open int not null, high int not null, low int not null, close int not null
 "#;
 
 #[test]
 fn multi_part_references_lower_to_schema_qualified_plans() {
-    assert_plan_report(SCHEMA, PLANS);
+    assert_plan_report(&format!("{SCHEMA}{PRICES}"), PLANS);
 }
 
 const UNKNOWN_COLUMNS: &str = r#"
@@ -147,9 +161,7 @@ fn search_path_orders_resolution_and_empty_search_path_requires_qualification() 
     assert_eq!(ir_source(&shadowed), &described_ir_error("unknown column s1.orders.id"));
 
     let empty = search_path("");
-    let unqualified = "SELECT id FROM orders";
-    let expected = described_ir_error("unknown table orders");
-    assert_ir_error(unqualified, &lower_err(&empty, unqualified), &expected, "orders");
+    assert_ir_error_rows(&empty, "SELECT id FROM orders | unknown table orders | orders");
     assert_eq!(output_names(&lower_ok(&empty, "SELECT id FROM s1.orders")), "id");
 }
 
@@ -165,21 +177,4 @@ SELECT pg_catalog.sum(id) AS s FROM s1.orders | qualified function name | pg_cat
 #[test]
 fn rejects_unsupported_multi_part_constructs_with_exact_spans() {
     assert_unsupported_rows(SCHEMA, UNSUPPORTED);
-}
-
-const PRICE_COLUMNS: &str = "token text not null, open_time timestamptz not null, \
-                             close_time timestamptz not null, open int not null, \
-                             high int not null, low int not null, close int not null";
-
-#[test]
-fn lowers_adr_0004_motivating_analytics_query_verbatim() {
-    let schema = format!("{SCHEMA}analytics.int_binance_token_prices({PRICE_COLUMNS})");
-    let sql = "SELECT token, open_time, close_time, open, high, low, close\n\
-               FROM analytics.int_binance_token_prices\n\
-               WHERE token = 'BTC'\n\
-                 AND open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')";
-    let lowered = lower_ok(&schema, sql);
-    assert_eq!(columns(&lowered.output_schema.columns), PRICE_COLUMNS);
-    let plan = lowered.plan.to_string();
-    assert!(plan.contains("Scan analytics.int_binance_token_prices"), "unexpected plan:\n{plan}");
 }

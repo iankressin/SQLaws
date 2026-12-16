@@ -86,8 +86,16 @@ fn read_call<E: de::Error>(law: LawName, params: &Params, entry: toml::Table) ->
         if call.get(field.name).is_some() {
             continue;
         }
-        if let Some(value) = absent_value(field)? {
-            call = call.with(field.name, value);
+        if field.required {
+            return Err(E::missing_field(field.name));
+        }
+        match field.kind {
+            FieldKind::Schema => call = call.with(field.name, Value::Schema(SchemaName::public())),
+            FieldKind::Table
+            | FieldKind::Column
+            | FieldKind::Columns
+            | FieldKind::Flag
+            | FieldKind::KeyMap => {}
         }
     }
     Ok(call)
@@ -165,20 +173,6 @@ fn field_value<E: de::Error>(field: &Field, value: &toml::Value) -> Result<Value
     }
 }
 
-fn absent_value<E: de::Error>(field: &Field) -> Result<Option<Value>, E> {
-    if field.required {
-        return Err(E::missing_field(field.name));
-    }
-    match field.kind {
-        FieldKind::Schema => Ok(Some(Value::Schema(SchemaName::public()))),
-        FieldKind::Table
-        | FieldKind::Column
-        | FieldKind::Columns
-        | FieldKind::Flag
-        | FieldKind::KeyMap => Ok(None),
-    }
-}
-
 fn name<E: de::Error>(field: &Field, value: &toml::Value, kind: &str) -> Result<String, E> {
     let text = value.as_str().ok_or_else(|| invalid_type(field, "a string"))?;
     validate_identifier(kind, text.to_owned())
@@ -206,23 +200,19 @@ mod tests {
 
     use serde::de::value::Error;
     use sqlws_ir::LawName;
-    use sqlws_laws::{Call, Form, Params, Value, forms, names, params};
+    use sqlws_laws::{Call, Form, Value, forms, names, params};
 
     use super::{axiom_call, axiom_fields, read_call};
     use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
 
-    fn entry(text: &str) -> toml::Table {
-        toml::from_str(text).unwrap()
-    }
-
     type Case = (&'static str, Result<Call, &'static str>);
 
-    /// Reads `base` plus each case's extra lines as a `law` axiom with `params`.
-    fn assert_reads<const N: usize>(params: &Params, base: &str, cases: [Case; N]) {
+    /// Reads `base` plus each case's extra lines as an axiom table with `read`.
+    fn assert_reads(read: impl Fn(toml::Table) -> Result<Call, Error>, base: &str, cases: &[Case]) {
         for (extra, expected) in cases {
             let text = format!("{base}\n{extra}");
-            let call = read_call::<Error>(law(), params, entry(&text)).map_err(|e| e.to_string());
-            assert_eq!(call, expected.map_err(str::to_owned), "{text:?}");
+            let call = read(toml::from_str(&text).unwrap()).map_err(|error| error.to_string());
+            assert_eq!(call, expected.clone().map_err(str::to_owned), "{text:?}");
         }
     }
 
@@ -270,9 +260,11 @@ mod tests {
             ("input_table = 'transactions'\noutput_column = 1", Err(number)),
             ("output_column = 'n'", Err("missing field `input_table`")),
         ];
-        assert_reads(&KEYED, "table = 't'", keyed);
-        assert_reads(&INTERVAL, "table = 't'\nstart = 'a'\nend = 'b'", interval);
-        assert_reads(&COUNTED, "output_table = 'blocks'", counted);
+        let interval_base = "table = 't'\nstart = 'a'\nend = 'b'";
+        let counted_base = "output_table = 'blocks'";
+        assert_reads(|entry| read_call(law(), &KEYED, entry), "table = 't'", &keyed);
+        assert_reads(|entry| read_call(law(), &INTERVAL, entry), interval_base, &interval);
+        assert_reads(|entry| read_call(law(), &COUNTED, entry), counted_base, &counted);
     }
 
     #[test]
@@ -298,9 +290,6 @@ mod tests {
             ("kind = 'unique'\ntable = 't'\ncolumns = ['a']", Ok(unique)),
             ("kind = 'unique'\ntable = 't'\ncolumns = ['a']\nnulls_distinct = 'yes'", Err(flag)),
         ];
-        for (text, expected) in cases {
-            let call = axiom_call::<Error>(entry(text)).map_err(|error| error.to_string());
-            assert_eq!(call, expected.map_err(str::to_owned), "{text:?}");
-        }
+        assert_reads(axiom_call, "", &cases);
     }
 }

@@ -9,7 +9,9 @@ use crate::temporal::{
 
 const MAX_TIMESTAMP_PRECISION: u64 = 6;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+// PostgreSQL's implicit casts widen date -> timestamp -> timestamptz, never the other way, so each
+// type implicitly casts to itself and to the types declared after it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum TemporalType {
     Date,
     Timestamp,
@@ -56,21 +58,12 @@ impl TemporalType {
         }
     }
 
-    // PostgreSQL's implicit casts widen date -> timestamp -> timestamptz, never the other way.
-    const fn implicit_cast_rank(self) -> u8 {
-        match self {
-            Self::Date => 0,
-            Self::Timestamp => 1,
-            Self::TimestampTz => 2,
-        }
+    pub(super) fn is_narrower_than(self, other: Self) -> bool {
+        self < other
     }
 
-    pub(super) const fn is_narrower_than(self, other: Self) -> bool {
-        self.implicit_cast_rank() < other.implicit_cast_rank()
-    }
-
-    pub(super) const fn implicitly_casts_to(self, target: Self) -> bool {
-        self.implicit_cast_rank() <= target.implicit_cast_rank()
+    pub(super) fn implicitly_casts_to(self, target: Self) -> bool {
+        self <= target
     }
 
     pub(super) const fn neg_infinity(self) -> TemporalValue {
@@ -333,216 +326,149 @@ fn date_successor(date: Date) -> Date {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{CivilDate, CivilTime, Date, SqlType, Timestamp};
-
     use super::{Placement, TemporalType, TemporalValue, rounding_precision};
     use crate::temporal::{SessionSettings, SessionTimeZone, TemporalError, UtcOffset};
 
-    const DATE_INFINITY: TemporalValue = TemporalValue::Date(Date::INFINITY);
-    const DATE_NEG_INFINITY: TemporalValue = TemporalValue::Date(Date::NEG_INFINITY);
-    const DATE_MIN: TemporalValue = TemporalValue::Date(Date::MIN);
-    const LOCAL_INFINITY: TemporalValue = TemporalValue::Timestamp(Timestamp::INFINITY);
-    const LOCAL_NEG_INFINITY: TemporalValue = TemporalValue::Timestamp(Timestamp::NEG_INFINITY);
-    const LOCAL_MIN: TemporalValue = TemporalValue::Timestamp(Timestamp::MIN);
-    const UTC_INFINITY: TemporalValue = TemporalValue::TimestampTz(Timestamp::INFINITY);
-    const UTC_NEG_INFINITY: TemporalValue = TemporalValue::TimestampTz(Timestamp::NEG_INFINITY);
-    const UTC_MIN: TemporalValue = TemporalValue::TimestampTz(Timestamp::MIN);
-    const UTC_MAX: TemporalValue = TemporalValue::TimestampTz(Timestamp::MAX);
+    // PostgreSQL reads a local time that a named zone skips or repeats as the later instant.
+    const CASTS: &str = "
++05 | timestamp 2026-11-01 10:00:00 | timestamptz 2026-11-01 05:00:00+00
++05 | timestamp 2026-11-01 23:00:00.9 | date 2026-11-01
++05 | timestamptz 2026-11-01 22:00:00+00 | date 2026-11-02
++05 | timestamptz 2026-11-01 22:00:00+00 | timestamp 2026-11-02 03:00:00
+America/New_York | timestamp 2026-03-08 02:00:00 | timestamptz 2026-03-08 07:00:00+00
+America/New_York | timestamp 2026-11-01 01:00:00 | timestamptz 2026-11-01 06:00:00+00
+America/Sao_Paulo | date 2018-11-04 | timestamptz 2018-11-04 03:00:00+00
+America/Sao_Paulo | timestamptz 2018-11-04 02:00:00.999999+00 | date 2018-11-03
+America/Sao_Paulo | timestamptz 2018-11-04 03:00:00+00 | timestamp 2018-11-04 01:00:00
++05 | timestamptz 294276-12-31 23:00:00+00 | date 294277-01-01
++05 | timestamptz 294276-12-31 23:59:59.999999+00 | date 294277-01-01
++05 | timestamptz 294276-12-31 18:00:00.999999+00 | date 294276-12-31
+-05 | timestamptz 4714-11-24 05:00:00+00 BC | date 4714-11-24 BC
+America/Sao_Paulo | timestamptz -infinity | timestamp -infinity
+";
 
-    type CastCase = (TemporalValue, TemporalType, TemporalValue);
-    type PlaceCase = (TemporalValue, TemporalType, Placement);
+    // PostgreSQL 16 returns 4714-11-23 BC for the last cast, a value below the date range that
+    // DATE input rejects with "date out of range".
+    const OUT_OF_RANGE_CASTS: &str = "
++00 | date 294277-01-01 | timestamp 294277-01-01
++05 | timestamp 4714-11-24 00:00:00 BC | timestamptz 4714-11-24 00:00:00 BC
++05 | timestamptz 294276-12-31 23:00:00+00 | timestamp 294276-12-31 23:00:00
+-05 | timestamptz 4714-11-24 00:00:00+00 BC | date 4714-11-24 00:00:00+00 BC
+";
 
-    fn day(year: i32, month: u8, day_of_month: u8) -> TemporalValue {
-        let civil = CivilDate::new(year, month, day_of_month);
-        TemporalValue::Date(Date::from_civil(civil).expect("valid date"))
+    const PLACEMENTS: &str = "
+America/Sao_Paulo | date infinity | timestamptz infinity
+America/Sao_Paulo | timestamp -infinity | timestamptz -infinity
+America/Sao_Paulo | timestamptz -infinity | date -infinity
+America/Sao_Paulo | timestamptz infinity | timestamp infinity
++05 | date 2026-11-01 | timestamp 2026-11-01 00:00:00
++05 | date 2026-11-01 | timestamptz 2026-10-31 19:00:00+00
++05 | date 294277-01-01 | timestamp 294276-12-31 23:59:59.999999 .. timestamp infinity
++05 | date 294277-01-01 | timestamptz 294276-12-31 23:59:59.999999+00 .. timestamptz infinity
++05 | date 4714-11-24 BC | timestamptz -infinity .. timestamptz 4714-11-24 00:00:00+00 BC
++05 | timestamp 4714-11-24 00:00:00 BC | timestamptz -infinity .. timestamptz 4714-11-24 00:00:00+00 BC
++05 | date infinity | timestamptz infinity
++05 | timestamp 2026-11-01 12:00:00 | date 2026-11-01 .. date 2026-11-02
++05 | timestamp 2026-11-01 00:00:00 | date 2026-11-01
++05 | timestamptz 2026-11-01 19:00:00+00 | date 2026-11-02
++05 | timestamptz 2026-11-01 20:00:00+00 | date 2026-11-02 .. date 2026-11-03
++05 | timestamptz 2026-11-01 00:00:00+00 | timestamp 2026-11-01 05:00:00
++05 | timestamptz 294276-12-31 23:59:59.999999+00 | date 294276-12-31 .. date 294277-01-01
++05 | timestamptz 294276-12-31 23:59:59.999999+00 | timestamp 294276-12-31 23:59:59.999999 .. timestamp infinity
++05 | timestamptz -infinity | date -infinity
+-05 | timestamptz 4714-11-24 00:00:00+00 BC | date -infinity .. date 4714-11-24 BC
+-05 | timestamptz 4714-11-24 00:00:00+00 BC | timestamp -infinity .. timestamp 4714-11-24 00:00:00 BC
+";
+
+    const UTC: &str = "+00";
+
+    /// The rows of `table`: a session zone (hours east of UTC, or a zone name), a typed value and
+    /// the expected result: a typed value in `CASTS`, a placement in `PLACEMENTS`, and the target
+    /// type and the rejected input in `OUT_OF_RANGE_CASTS`.
+    fn rows(table: &str) -> impl Iterator<Item = (SessionSettings, TemporalValue, &str)> {
+        table.lines().filter(|line| !line.is_empty()).map(|line| {
+            let cells: Vec<&str> = line.split(" | ").collect();
+            let [zone, typed, last] = cells.as_slice() else { panic!("three cells in {line}") };
+            (session(zone), value(typed), *last)
+        })
     }
 
-    fn at(year: i32, month: u8, day: u8, hour: u8, microsecond: u32) -> Timestamp {
-        let time = CivilTime { hour, minute: 0, second: 0, microsecond };
-        Timestamp::from_civil(CivilDate::new(year, month, day), time).expect("valid timestamp")
-    }
-
-    fn local(year: i32, month: u8, day: u8, hour: u8, microsecond: u32) -> TemporalValue {
-        TemporalValue::Timestamp(at(year, month, day, hour, microsecond))
-    }
-
-    fn utc(year: i32, month: u8, day: u8, hour: u8, microsecond: u32) -> TemporalValue {
-        TemporalValue::TimestampTz(at(year, month, day, hour, microsecond))
-    }
-
-    fn session(time_zone: SessionTimeZone) -> SessionSettings {
+    fn session(zone: &str) -> SessionSettings {
+        let time_zone = match zone.parse::<i32>() {
+            Ok(hours_east) => {
+                SessionTimeZone::Fixed(UtcOffset::from_seconds_east(hours_east * 3600))
+            }
+            Err(_) => SessionTimeZone::Named(zone.into()),
+        };
         SessionSettings { time_zone, ..SessionSettings::default() }
     }
 
-    fn zone(hours_east: i32) -> SessionSettings {
-        session(SessionTimeZone::Fixed(UtcOffset::from_seconds_east(hours_east * 3600)))
-    }
-
-    fn named(time_zone: &str) -> SessionSettings {
-        session(SessionTimeZone::Named(time_zone.into()))
-    }
-
-    fn exact(value: TemporalValue) -> Placement {
-        Placement::Exact(value)
-    }
-
-    fn between(below: TemporalValue, above: TemporalValue) -> Placement {
-        Placement::Between { below, above }
-    }
-
-    fn below_finite(wrap: fn(Timestamp) -> TemporalValue) -> Placement {
-        between(wrap(Timestamp::NEG_INFINITY), wrap(Timestamp::MIN))
-    }
-
-    fn above_finite(wrap: fn(Timestamp) -> TemporalValue) -> Placement {
-        between(wrap(Timestamp::MAX), wrap(Timestamp::INFINITY))
-    }
-
-    fn assert_casts(session: &SessionSettings, cases: &[CastCase]) {
-        for &(value, target, expected) in cases {
-            assert_eq!(value.cast(target, session), Ok(expected), "{value:?} as {target:?}");
+    fn temporal_type(name: &str) -> TemporalType {
+        match name {
+            "date" => TemporalType::Date,
+            "timestamp" => TemporalType::Timestamp,
+            "timestamptz" => TemporalType::TimestampTz,
+            other => panic!("unknown temporal type {other}"),
         }
     }
 
-    fn assert_places(session: &SessionSettings, cases: &[PlaceCase]) {
-        for &(value, target, expected) in cases {
-            assert_eq!(value.place_in(target, session), Ok(expected), "{value:?} in {target:?}");
+    /// A value written as its type and its text, read in UTC.
+    fn value(typed: &str) -> TemporalValue {
+        let (ty, text) = typed.split_once(' ').expect("a type and a value");
+        TemporalValue::parse(temporal_type(ty), text, &session(UTC)).expect("valid value")
+    }
+
+    /// One value, or two values with ` .. ` between them for a placement strictly between them.
+    fn placement(text: &str) -> Placement {
+        match text.split_once(" .. ") {
+            Some((below, above)) => Placement::Between { below: value(below), above: value(above) },
+            None => Placement::Exact(value(text)),
         }
     }
 
     #[test]
     fn casts_between_temporal_types_through_the_session_zone() {
-        let nov1 = day(2026, 11, 1);
-        let casts = [
-            (nov1, TemporalType::Timestamp, local(2026, 11, 1, 0, 0)),
-            (nov1, TemporalType::TimestampTz, utc(2026, 10, 31, 19, 0)),
-            (local(2026, 11, 1, 10, 0), TemporalType::TimestampTz, utc(2026, 11, 1, 5, 0)),
-            (local(2026, 11, 1, 23, 900_000), TemporalType::Date, nov1),
-            (utc(2026, 11, 1, 22, 0), TemporalType::Date, day(2026, 11, 2)),
-            (utc(2026, 11, 1, 22, 0), TemporalType::Timestamp, local(2026, 11, 2, 3, 0)),
-            (DATE_INFINITY, TemporalType::TimestampTz, UTC_INFINITY),
-            (UTC_NEG_INFINITY, TemporalType::Date, DATE_NEG_INFINITY),
-        ];
-        assert_casts(&zone(5), &casts);
-    }
-
-    #[test]
-    fn casts_through_named_zones_take_the_later_instant_of_skipped_and_repeated_times() {
-        let new_york = [
-            (local(2026, 3, 8, 2, 0), TemporalType::TimestampTz, utc(2026, 3, 8, 7, 0)),
-            (local(2026, 11, 1, 1, 0), TemporalType::TimestampTz, utc(2026, 11, 1, 6, 0)),
-        ];
-        assert_casts(&named("America/New_York"), &new_york);
-        let sao_paulo = [
-            (day(2018, 11, 4), TemporalType::TimestampTz, utc(2018, 11, 4, 3, 0)),
-            (utc(2018, 11, 4, 2, 999_999), TemporalType::Date, day(2018, 11, 3)),
-            (utc(2018, 11, 4, 3, 0), TemporalType::Timestamp, local(2018, 11, 4, 1, 0)),
-        ];
-        assert_casts(&named("America/Sao_Paulo"), &sao_paulo);
-    }
-
-    #[test]
-    fn casts_past_the_timestamp_range_reach_late_local_dates_or_fail() {
-        let (plus5, minus5) = (zone(5), zone(-5));
-        assert_eq!(
-            day(294_277, 1, 1).cast(TemporalType::Timestamp, &zone(0)),
-            Err(TemporalError::OutOfRange { ty: SqlType::Timestamp, input: "294277-01-01".into() })
-        );
-        assert!(matches!(
-            LOCAL_MIN.cast(TemporalType::TimestampTz, &plus5),
-            Err(TemporalError::OutOfRange { ty: SqlType::TimestampTz, .. })
-        ));
-        let late = utc(294_276, 12, 31, 23, 0);
-        let late_casts = [
-            (late, TemporalType::Date, day(294_277, 1, 1)),
-            (UTC_MAX, TemporalType::Date, day(294_277, 1, 1)),
-            (utc(294_276, 12, 31, 18, 999_999), TemporalType::Date, day(294_276, 12, 31)),
-        ];
-        assert_casts(&plus5, &late_casts);
-        assert!(matches!(
-            late.cast(TemporalType::Timestamp, &plus5),
-            Err(TemporalError::OutOfRange { ty: SqlType::Timestamp, .. })
-        ));
-        assert_casts(&minus5, &[(utc(-4713, 11, 24, 5, 0), TemporalType::Date, DATE_MIN)]);
-        // PostgreSQL 16 returns 4714-11-23 BC here, a value below the date range that DATE input
-        // rejects with "date out of range".
-        assert_eq!(
-            UTC_MIN.cast(TemporalType::Date, &minus5),
-            Err(TemporalError::OutOfRange {
-                ty: SqlType::Date,
-                input: "4714-11-24 00:00:00+00 BC".into()
-            })
-        );
-    }
-
-    #[test]
-    fn infinities_cast_and_compare_without_resolving_a_named_session_zone() {
-        let sao_paulo = named("America/Sao_Paulo");
-        let casts = [
-            (DATE_INFINITY, TemporalType::TimestampTz, UTC_INFINITY),
-            (LOCAL_NEG_INFINITY, TemporalType::TimestampTz, UTC_NEG_INFINITY),
-            (UTC_NEG_INFINITY, TemporalType::Timestamp, LOCAL_NEG_INFINITY),
-            (UTC_NEG_INFINITY, TemporalType::Date, DATE_NEG_INFINITY),
-        ];
-        assert_casts(&sao_paulo, &casts);
-        let placements = [
-            (DATE_INFINITY, TemporalType::TimestampTz, exact(UTC_INFINITY)),
-            (LOCAL_NEG_INFINITY, TemporalType::TimestampTz, exact(UTC_NEG_INFINITY)),
-            (UTC_NEG_INFINITY, TemporalType::Date, exact(DATE_NEG_INFINITY)),
-            (UTC_INFINITY, TemporalType::Timestamp, exact(LOCAL_INFINITY)),
-        ];
-        assert_places(&sao_paulo, &placements);
-    }
-
-    #[test]
-    fn rounds_timestamps_like_postgres_typmod_and_caps_precision_at_six() {
-        let round = |timestamp: Timestamp, digits: u8| {
-            TemporalValue::Timestamp(timestamp).round_to_precision(digits)
-        };
-        assert_eq!(round(at(2026, 11, 1, 0, 250_000), 1), Ok(local(2026, 11, 1, 0, 300_000)));
-        let before_epoch = Timestamp::from_micros(-500_000).expect("valid");
-        let rounded_away = Timestamp::from_micros(-1_000_000).expect("valid");
-        assert_eq!(round(before_epoch, 0), Ok(TemporalValue::Timestamp(rounded_away)));
-        let precision_cases = [(None, None), (Some(3), Some(3)), (Some(6), None), (Some(7), None)];
-        for (precision, expected) in precision_cases {
-            assert_eq!(rounding_precision(precision), expected, "precision {precision:?}");
+        // PostgreSQL casts to the value that an exact cross-type placement compares equal to.
+        let exact_placements = rows(PLACEMENTS).filter(|(.., placed)| !placed.contains(" .. "));
+        for (session, source, expected) in rows(CASTS).chain(exact_placements) {
+            let expected = value(expected);
+            let cast = source.cast(expected.ty(), &session);
+            assert_eq!(cast, Ok(expected), "{source:?} as {expected:?}");
         }
     }
 
     #[test]
-    fn places_narrower_literals_in_wider_domains_like_postgres_comparisons() {
-        let nov1 = day(2026, 11, 1);
-        let past_range = day(294_277, 1, 1);
-        let placements = [
-            (nov1, TemporalType::Timestamp, exact(local(2026, 11, 1, 0, 0))),
-            (nov1, TemporalType::TimestampTz, exact(utc(2026, 10, 31, 19, 0))),
-            (past_range, TemporalType::Timestamp, above_finite(TemporalValue::Timestamp)),
-            (past_range, TemporalType::TimestampTz, above_finite(TemporalValue::TimestampTz)),
-            (DATE_MIN, TemporalType::TimestampTz, below_finite(TemporalValue::TimestampTz)),
-            (LOCAL_MIN, TemporalType::TimestampTz, below_finite(TemporalValue::TimestampTz)),
-            (DATE_INFINITY, TemporalType::TimestampTz, exact(UTC_INFINITY)),
-        ];
-        assert_places(&zone(5), &placements);
+    fn casts_past_the_timestamp_or_date_range_fail() {
+        for (session, source, expected_error) in rows(OUT_OF_RANGE_CASTS) {
+            let (target, input) = expected_error.split_once(' ').expect("a type and an input");
+            let target = temporal_type(target);
+            let error = TemporalError::OutOfRange { ty: target.sql_type(), input: input.into() };
+            assert_eq!(source.cast(target, &session), Err(error), "{source:?} as {target:?}");
+        }
     }
 
     #[test]
-    fn places_wider_literals_among_narrower_values_like_postgres_comparisons() {
-        let (nov1, nov2, nov3) = (day(2026, 11, 1), day(2026, 11, 2), day(2026, 11, 3));
-        let east_placements = [
-            (local(2026, 11, 1, 12, 0), TemporalType::Date, between(nov1, nov2)),
-            (local(2026, 11, 1, 0, 0), TemporalType::Date, exact(nov1)),
-            (utc(2026, 11, 1, 19, 0), TemporalType::Date, exact(nov2)),
-            (utc(2026, 11, 1, 20, 0), TemporalType::Date, between(nov2, nov3)),
-            (utc(2026, 11, 1, 0, 0), TemporalType::Timestamp, exact(local(2026, 11, 1, 5, 0))),
-            (UTC_MAX, TemporalType::Date, between(day(294_276, 12, 31), day(294_277, 1, 1))),
-            (UTC_MAX, TemporalType::Timestamp, above_finite(TemporalValue::Timestamp)),
-            (UTC_NEG_INFINITY, TemporalType::Date, exact(DATE_NEG_INFINITY)),
+    fn places_values_among_the_values_of_another_type_like_postgres_comparisons() {
+        for (session, source, expected) in rows(PLACEMENTS) {
+            let expected = placement(expected);
+            let (Placement::Exact(target) | Placement::Between { below: target, .. }) = expected;
+            let placed = source.place_in(target.ty(), &session);
+            assert_eq!(placed, Ok(expected), "{source:?} in {target:?}");
+        }
+    }
+
+    #[test]
+    fn rounds_timestamps_like_postgres_typmod_and_caps_precision_at_six() {
+        let roundings = [
+            ("timestamp 2026-11-01 00:00:00.25", 1, "timestamp 2026-11-01 00:00:00.3"),
+            ("timestamp 1999-12-31 23:59:59.5", 0, "timestamp 1999-12-31 23:59:59"),
         ];
-        assert_places(&zone(5), &east_placements);
-        let west_placements = [
-            (UTC_MIN, TemporalType::Date, between(DATE_NEG_INFINITY, DATE_MIN)),
-            (UTC_MIN, TemporalType::Timestamp, below_finite(TemporalValue::Timestamp)),
-        ];
-        assert_places(&zone(-5), &west_placements);
+        for (timestamp, digits, expected) in roundings {
+            assert_eq!(value(timestamp).round_to_precision(digits), Ok(value(expected)));
+        }
+        let precision_cases = [(None, None), (Some(3), Some(3)), (Some(6), None), (Some(7), None)];
+        for (precision, expected) in precision_cases {
+            assert_eq!(rounding_precision(precision), expected, "precision {precision:?}");
+        }
     }
 }

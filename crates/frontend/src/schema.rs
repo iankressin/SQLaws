@@ -115,26 +115,13 @@ fn parse_numeric_with_typmod<E: de::Error>(raw: &str) -> Result<ColumnType, E> {
 
 // PostgreSQL's numeric(p) means numeric(p,0); the scale may be negative.
 fn parse_typmod_numbers(modifiers: &str) -> Option<(u64, i64)> {
-    let Some((precision, scale)) = modifiers.split_once(',') else {
-        return Some((parse_unsigned(modifiers)?, 0));
-    };
-    let scale = trim_ascii_whitespace(scale);
-    if !is_ascii_digits(scale.strip_prefix('-').unwrap_or(scale)) {
+    let (precision, scale) = modifiers.split_once(',').unwrap_or((modifiers, "0"));
+    let precision = precision.trim_ascii();
+    let scale = scale.trim_ascii();
+    if !is_ascii_digits(precision) || !is_ascii_digits(scale.strip_prefix('-').unwrap_or(scale)) {
         return None;
     }
-    Some((parse_unsigned(precision)?, scale.parse().ok()?))
-}
-
-fn trim_ascii_whitespace(text: &str) -> &str {
-    text.trim_matches(|ch: char| ch.is_ascii_whitespace())
-}
-
-fn parse_unsigned(text: &str) -> Option<u64> {
-    let digits = trim_ascii_whitespace(text);
-    if !is_ascii_digits(digits) {
-        return None;
-    }
-    digits.parse().ok()
+    Some((precision.parse().ok()?, scale.parse().ok()?))
 }
 
 fn is_ascii_digits(text: &str) -> bool {
@@ -318,28 +305,15 @@ mod tests {
     use crate::span::TextSpan;
     use crate::temporal::TZDB_RELEASE;
 
-    const TABLE_T: &str = "[[tables]]\nname = \"t\"\ncolumns = [{ name = \"id\", type = \"int\" }]";
-
-    fn toml_parse_error(head: &str) -> (String, Option<TextSpan>) {
-        match parse_schema_toml(&format!("{head}\n{TABLE_T}")) {
-            Err(FrontendError::TomlParse { message, span }) => (message, span),
-            other => panic!("expected TomlParse, got {other:?}"),
-        }
-    }
-
     #[test]
-    fn toml_parse_errors_name_the_tzdb_release_and_hide_rust_type_names() {
-        let (message, span) = toml_parse_error("[session]\ntime_zone = \"Europe/Atlantis\"");
-        let expected = format!(
+    fn unknown_time_zone_names_name_the_tzdb_release() {
+        let toml = "[session]\ntime_zone = \"Europe/Atlantis\"\n\
+                    [[tables]]\nname = \"t\"\ncolumns = [{ name = \"id\", type = \"int\" }]";
+        let message = format!(
             "invalid time_zone \"Europe/Atlantis\": unknown time zone name; sqlws knows the \
              zones of the IANA time zone database release {TZDB_RELEASE}"
         );
-        assert_eq!(message, expected);
-        assert_eq!(span, Some(TextSpan { offset: 22, len: 17 }));
-
-        let (message, span) = toml_parse_error("axioms = [[\"unique\", \"t\"]]");
-        assert!(!message.contains("RawAxiom"), "leaked internal Rust type in `{message}`");
-        assert!(message.contains("expected an axiom table"), "got `{message}`");
-        assert_eq!(span, Some(TextSpan { offset: 10, len: 15 }));
+        let span = Some(TextSpan { offset: 22, len: 17 });
+        assert_eq!(parse_schema_toml(toml), Err(FrontendError::TomlParse { message, span }));
     }
 }

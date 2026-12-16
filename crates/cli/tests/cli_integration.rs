@@ -1,7 +1,7 @@
 //! End-to-end tests of `sqlws check`.
 //!
 //! Every `.sql` file under `tests/fixtures/` declares its own checks in plain comment lines, which
-//! the `every_*_fixture_*` tests run in process:
+//! the `every_*_fixture_*` tests run through the compiled binary:
 //!
 //! ```text
 //! -- check: schema_numeric.toml => Violated, Proven
@@ -12,11 +12,14 @@
 //! --   snapshot: session_unknown_time_zone_stderr
 //! ```
 //!
-//! A `-- check:` line runs `sqlws check --schema tests/fixtures/<schema> [args] <fixture>`.
-//! `=> A, B` adds `--format json` and expects these outcomes in law order, through every file of
-//! the run, a violation sentence on exactly the violated laws, an empty stderr, and exit 1 when a
-//! law is violated, else 0. `=> error: <message>` expects exit 2, an empty stdout, and `<message>`
-//! in stderr.
+//! A `-- check:` line runs `sqlws check --schema tests/fixtures/<schema> [args] <fixture>`. In
+//! `<schema> [args] with <key> = <value>`, the schema is a copy of `<schema>` that starts with the
+//! line `<key> = <value>` and drops its own one-line `<key> = ...` entry, if any; a JSON snapshot
+//! shows the declared `<schema> with <key> = <value>` in place of the copy's path. `=> A, B` adds
+//! `--format json` and expects these outcomes in law order, through every file of the run, a
+//! violation sentence on exactly the violated laws, an empty stderr, and exit 1 when a law is
+//! violated, else 0. `=> error: <message>` expects exit 2, an empty stdout, and `<message>` in
+//! stderr.
 //!
 //! The indented lines below a check assert on its output. For an error that is its stderr, which
 //! must not quote the check lines. Otherwise the JSON assertions read the JSON report, and the
@@ -42,19 +45,21 @@
 //! `schema.toml`, and every result must be labelled `<law>` and be `Proven` or `Violated`
 //! respectively.
 //!
-//! The Rust tests cover the rest: stdin, `--query`, the compiled binary, and a text report read
-//! failure by failure.
+//! The Rust tests cover the rest: stdin, `--query`, and a text report read failure by failure.
 #![cfg(test)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::{fs, panic};
+use std::process::{self, Command, Stdio};
+use std::{fs, panic, thread};
 
 use serde_json::Value;
 use sqlws::ExitStatus;
+use sqlws_ir::LawName;
 
 const FIXTURES: &str = "tests/fixtures";
 const SCHEMA_PATH: &str = "tests/fixtures/schema.toml";
@@ -62,19 +67,24 @@ const PASSING_QUERY_PATH: &str = "tests/fixtures/passing_order_totals.sql";
 const FAILING_QUERY_PATH: &str = "tests/fixtures/failing_left_join_fanout.sql";
 
 struct CliRun {
-    status: ExitStatus,
+    code: Option<i32>,
     stdout: String,
     stderr: String,
 }
 
-fn run_check(schema: &str, args: &[&str]) -> CliRun {
-    let args = [&["sqlws", "check", "--schema", schema], args].concat();
-    let mut out = Vec::new();
-    let mut err_out = Vec::new();
-    let status = sqlws::run(args, &mut out, &mut err_out);
-    let stdout = String::from_utf8(out).expect("stdout should be valid UTF-8");
-    let stderr = String::from_utf8(err_out).expect("stderr should be valid UTF-8");
-    CliRun { status, stdout, stderr }
+fn run_sqlws(schema: &str, args: &[&str], stdin: &[u8]) -> CliRun {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sqlws"))
+        .args(["check", "--schema", schema])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("sqlws should start");
+    child.stdin.take().unwrap().write_all(stdin).expect("should send stdin");
+    let output = child.wait_with_output().expect("sqlws should finish");
+    let utf8 = |bytes| String::from_utf8(bytes).expect("output should be valid UTF-8");
+    CliRun { code: output.status.code(), stdout: utf8(output.stdout), stderr: utf8(output.stderr) }
 }
 
 fn fixture(name: &str) -> String {
@@ -132,6 +142,7 @@ type Sections = Vec<(String, String)>;
 struct Check {
     query: String,
     schema: String,
+    schema_file: String,
     args: Vec<String>,
     expected: Expected,
     text: Vec<TextAssertion>,
@@ -172,20 +183,30 @@ impl Check {
     fn new(query: &str, schema: String, args: Vec<String>, expected: Expected) -> Self {
         let query = query.to_owned();
         let (text, json, json_snapshot) = (Vec::new(), Vec::new(), None);
-        Self { query, schema, args, expected, text, json, json_snapshot }
+        let schema_file = schema.clone();
+        Self { query, schema, schema_file, args, expected, text, json, json_snapshot }
     }
 
     fn parse(query: &str, declaration: &str) -> Self {
         let (invocation, expected) = declaration
             .split_once(" => ")
             .unwrap_or_else(|| panic!("`{query}`: `{declaration}` should hold ` => `"));
+        let (invocation, overlay) = match invocation.split_once(" with ") {
+            Some((schema, line)) => (schema, Some(line)),
+            None => (invocation, None),
+        };
         let mut words = invocation.split_whitespace().map(str::to_owned);
         let schema = words.next().unwrap_or_else(|| panic!("`{query}`: a check needs a schema"));
         let expected = match expected.strip_prefix("error: ") {
             Some(message) => Expected::Error(message.to_owned()),
             None => Expected::Outcomes(expected.split(", ").map(str::to_owned).collect()),
         };
-        Self::new(query, fixture(&schema), words.collect(), expected)
+        let mut check = Self::new(query, fixture(&schema), words.collect(), expected);
+        if let Some(line) = overlay {
+            check.schema_file = overlay_schema(&schema, line);
+            check.schema = format!("{} with {line}", check.schema);
+        }
+        check
     }
 
     fn law_folder(query: &str) -> Option<Self> {
@@ -229,7 +250,7 @@ impl Check {
         let mut args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         args.extend(format.into_iter().flat_map(|format| ["--format", format]));
         args.push(&self.query);
-        run_check(&self.schema, &args)
+        run_sqlws(&self.schema_file, &args, b"")
     }
 
     fn verify(&self) -> Sections {
@@ -265,19 +286,24 @@ impl Check {
         assert_violation_sentences(results.iter().copied());
         let violated = results.into_iter().any(is_violated);
         let status = if violated { ExitStatus::Violated } else { ExitStatus::Pass };
-        assert_eq!(json_run.status, status, "{self}");
+        let code = Some(status as i32);
+        assert_eq!(json_run.code, code, "{self}");
         for comparison in &self.json {
             self.verify_comparison(report, comparison);
         }
         let mut sections = Sections::new();
         if let Some(name) = &self.json_snapshot {
-            sections.push((name.clone(), reflow_json(&json_run.stdout)));
+            let declared = json_run.stdout.replace(
+                &Value::from(self.schema_file.as_str()).to_string(),
+                &Value::from(self.schema.as_str()).to_string(),
+            );
+            sections.push((name.clone(), reflow_json(&declared)));
         }
         if self.text.is_empty() {
             return sections;
         }
         let text_run = self.run(Some("text"));
-        assert_eq!(text_run.status, status, "{self} --format text");
+        assert_eq!(text_run.code, code, "{self} --format text");
         assert!(text_run.stderr.is_empty(), "{self}: expected empty stderr: {}", text_run.stderr);
         assert_eq!(text_run.stdout.contains("FAIL"), violated, "{self}: {}", text_run.stdout);
         sections.extend(self.verify_text(&text_run.stdout));
@@ -308,7 +334,7 @@ impl Check {
         let reads_json = self.json_snapshot.is_some() || !self.json.is_empty();
         assert!(!reads_json, "{self}: an error has no JSON report");
         let run = self.run(None);
-        assert_eq!(run.status, ExitStatus::Error, "{self}: {}", run.stdout);
+        assert_eq!(run.code, Some(ExitStatus::Error as i32), "{self}: {}", run.stdout);
         assert!(run.stdout.is_empty(), "{self}: expected empty stdout, got: {}", run.stdout);
         assert!(run.stderr.contains(message), "{self}: expected `{message}` in: {}", run.stderr);
         let quotes_checks = run.stderr.contains("-- check:") || run.stderr.contains("--   ");
@@ -338,6 +364,32 @@ impl Check {
         }
         sections
     }
+}
+
+/// Writes the copy of fixture `schema` that starts with `line`, which sets `<key>`, and drops the
+/// one-line `<key> = ...` entry of `schema` if it has one, and returns the path of the copy with `/`
+/// separators, as sqlws prints it. The copy is renamed into place, so a sqlws run in another test
+/// process never reads it half-written.
+fn overlay_schema(schema: &str, line: &str) -> String {
+    let (key, _) = line.split_once(" = ").unwrap_or_else(|| panic!("`{line}` should set a key"));
+    assert!(!line.contains(" --"), "`{line}`: arguments go before ` with `");
+    let replaced = format!("{key} = ");
+    let base = fs::read_to_string(fixture(schema)).expect("an overlaid schema should be readable");
+    let (dropped, kept): (Vec<&str>, Vec<&str>) =
+        base.lines().partition(|base_line| base_line.starts_with(&replaced));
+    let one_line =
+        |entry: &&str| entry.matches(['[', '{']).count() == entry.matches([']', '}']).count();
+    assert!(dropped.iter().all(one_line), "`{schema}` should set `{key}` on one line");
+    let toml = format!("{line}\n{}\n", kept.join("\n"));
+    let mut hasher = DefaultHasher::new();
+    toml.hash(&mut hasher);
+    let path =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{:x}-{schema}", hasher.finish()));
+    let partial = path.with_extension(format!("{}.partial", process::id()));
+    fs::write(&partial, toml).expect("the overlaid schema should be writable");
+    fs::rename(&partial, &path).expect("the overlaid schema should move into place");
+    let path = path.to_str().expect("the overlaid schema path should be UTF-8");
+    path.replace('\\', "/")
 }
 
 fn json_operand(root: &Value, operand: &str) -> Value {
@@ -426,6 +478,10 @@ fn fixture_checks(query: &str) -> Vec<Check> {
     checks
 }
 
+fn verify_each(checks: &[Check]) -> Vec<thread::Result<Sections>> {
+    checks.iter().map(|check| panic::catch_unwind(|| check.verify())).collect()
+}
+
 fn verify_fixtures(queries: impl Iterator<Item = String>) -> BTreeMap<String, String> {
     let mut checks = Vec::new();
     let mut unchecked = Vec::new();
@@ -437,10 +493,16 @@ fn verify_fixtures(queries: impl Iterator<Item = String>) -> BTreeMap<String, St
         checks.extend(found);
     }
     assert!(unchecked.is_empty(), "fixtures without checks: {unchecked:?}");
+    let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let verified: Vec<_> = thread::scope(|scope| {
+        let chunks = checks.chunks(checks.len().div_ceil(workers).max(1));
+        let handles: Vec<_> = chunks.map(|chunk| scope.spawn(|| verify_each(chunk))).collect();
+        handles.into_iter().flat_map(|handle| handle.join().expect("checks catch panics")).collect()
+    });
     let mut sections = BTreeMap::new();
     let mut failures = Vec::new();
-    for check in &checks {
-        let Ok(outputs) = panic::catch_unwind(|| check.verify()) else {
+    for (check, verified) in checks.iter().zip(verified) {
+        let Ok(outputs) = verified else {
             failures.push(check.to_string());
             continue;
         };
@@ -481,16 +543,8 @@ fn every_checks_file_sits_beside_its_query() {
 #[test]
 fn every_directive_law_has_a_fixture_folder() {
     let laws = Path::new(FIXTURES).join("laws");
-    let folders: BTreeSet<String> = fs::read_dir(&laws)
-        .expect("the law fixtures should be listable")
-        .map(|entry| entry.expect("a law fixture entry should be readable").path())
-        .filter(|path| path.is_dir())
-        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
-        .collect();
-    let directive_laws: BTreeSet<String> =
-        sqlws_frontend::directive_laws().iter().map(|law| law.as_str().to_owned()).collect();
-    assert_eq!(folders, directive_laws);
-    for law in &folders {
+    let directive_laws = sqlws_frontend::directive_laws();
+    for law in directive_laws.iter().map(LawName::as_str) {
         let folder = laws.join(law);
         assert!(folder.join("schema.toml").is_file(), "`{law}` should have a schema.toml");
         for verdict in ["pass", "fail"] {
@@ -498,25 +552,16 @@ fn every_directive_law_has_a_fixture_folder() {
             assert!(!queries.is_empty(), "`{law}/{verdict}` should hold at least one .sql file");
         }
     }
-}
-
-fn run_binary(schema: &str, args: &[&str], stdin: &[u8]) -> (Option<i32>, String, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sqlws"))
-        .args(["check", "--schema", schema])
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("sqlws should start");
-    child.stdin.take().unwrap().write_all(stdin).expect("should send stdin");
-    let output = child.wait_with_output().expect("sqlws should finish");
-    let utf8 = |bytes| String::from_utf8(bytes).expect("output should be valid UTF-8");
-    (output.status.code(), utf8(output.stdout), utf8(output.stderr))
+    for entry in fs::read_dir(&laws).expect("the law fixtures should be listable") {
+        let path = entry.expect("a law fixture entry should be readable").path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let names_a_law = directive_laws.iter().any(|law| law.as_str() == name);
+        assert!(!path.is_dir() || names_a_law, "law folder `{name}` names no directive law");
+    }
 }
 
 fn assert_one_file_report(args: &[&str], stdin: &[u8], code: i32, source: &str, variant: &str) {
-    let (actual, stdout, stderr) = run_binary(SCHEMA_PATH, args, stdin);
+    let CliRun { code: actual, stdout, stderr } = run_sqlws(SCHEMA_PATH, args, stdin);
     assert_eq!(actual, Some(code), "{args:?}: {stderr}");
     assert!(stderr.is_empty(), "{args:?}: expected empty stderr, got: {stderr}");
     let report: Value = serde_json::from_str(&stdout).expect("stdout should be valid JSON");
@@ -539,7 +584,7 @@ fn stdin_and_query_sources_accept_leading_directives_and_trailing_options() {
 fn stdin_preserves_file_order_and_respects_the_cli_bound() {
     let args = [PASSING_QUERY_PATH, "-", FAILING_QUERY_PATH, "--bound", "2"];
     let stdin = include_bytes!("fixtures/bound_override.sql");
-    let (code, stdout, stderr) = run_binary(SCHEMA_PATH, &args, stdin);
+    let CliRun { code, stdout, stderr } = run_sqlws(SCHEMA_PATH, &args, stdin);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.is_empty());
     let headers: Vec<_> = stdout.lines().filter(|line| line.starts_with("==>")).collect();
@@ -551,7 +596,7 @@ fn stdin_preserves_file_order_and_respects_the_cli_bound() {
 }
 
 fn assert_rejected(schema: &str, args: &[&str], stdin: &[u8], messages: &[&str]) {
-    let (code, stdout, stderr) = run_binary(schema, args, stdin);
+    let CliRun { code, stdout, stderr } = run_sqlws(schema, args, stdin);
     assert_eq!(code, Some(2), "{args:?}: {stderr}");
     assert!(stdout.is_empty(), "{args:?}: expected empty stdout, got: {stdout}");
     for message in messages {
@@ -577,31 +622,8 @@ fn rejected_inputs_exit_2_with_an_empty_stdout() {
 }
 
 #[test]
-fn compiled_binary_exits_with_the_verdict_code() {
-    for (schema, query, code, verdict) in [
-        ("schema.toml", "passing_order_totals.sql", 0, Some("PASS")),
-        ("schema.toml", "failing_left_join_fanout.sql", 1, Some("FAIL")),
-        ("schema_temporal.toml", "temporal_btc_week.sql", 0, Some("PASS")),
-        ("schema_temporal_no_key.toml", "temporal_btc_week.sql", 1, Some("FAIL")),
-        ("schema_temporal.toml", "temporal_inverted_range.sql", 2, None),
-        ("schema_numeric.toml", "numeric_quantity_totals.sql", 0, Some("PASS")),
-        ("schema_numeric.toml", "numeric_left_join_fanout.sql", 1, Some("FAIL")),
-        ("schema_numeric.toml", "numeric_invalid_literal.sql", 2, None),
-    ] {
-        let (schema, query) = (fixture(schema), fixture(query));
-        let (actual, stdout, stderr) = run_binary(&schema, &[&query], b"");
-        assert_eq!(actual, Some(code), "{query}\nstdout: {stdout}\nstderr: {stderr}");
-        let Some(verdict) = verdict else {
-            continue;
-        };
-        assert!(stderr.is_empty(), "{query}: expected empty stderr, got: {stderr}");
-        assert!(stdout.contains(verdict), "{query}: expected `{verdict}` in: {stdout}");
-    }
-}
-
-#[test]
 fn each_failure_renders_only_its_own_inputs() {
-    let run = run_check(SCHEMA_PATH, &[&fixture("law_inputs.sql")]);
+    let run = run_sqlws(SCHEMA_PATH, &[&fixture("law_inputs.sql")], b"");
     assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
     let (first, second) = run.stdout.split_once("FAIL  preserves_count").unwrap();
     assert!(first.contains("FAIL  unique(amount)  [counterexample found: 2 input rows]"));

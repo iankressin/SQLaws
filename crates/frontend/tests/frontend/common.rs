@@ -55,17 +55,32 @@ pub(crate) fn columns(columns: &[OutputColumn]) -> String {
     columns.iter().map(column).collect::<Vec<_>>().join(", ")
 }
 
-/// Splits every non-blank line of a text table into its `N` cells, separated by ` | `.
+/// The non-blank lines of `table`, untrimmed, other than `## heading` lines. A table with headings
+/// must start with one and have lines under each.
+fn checked_lines(table: &str) -> Vec<&str> {
+    let lines: Vec<&str> = table.lines().filter(|line| !line.trim().is_empty()).collect();
+    let is_heading = |line: &&str| line.trim_start().starts_with("## ");
+    let sectioned = lines.iter().any(is_heading);
+    let starts_with_heading = lines.first().is_some_and(is_heading);
+    assert!(!sectioned || starts_with_heading, "text before the first `## heading` in {table:?}");
+    for (index, heading) in lines.iter().enumerate().filter(|&(_, line)| is_heading(line)) {
+        let has_rows = lines.get(index + 1).is_some_and(|next| !is_heading(next));
+        assert!(has_rows, "no rows under `{}`", heading.trim());
+    }
+    assert!(lines.iter().any(|line| !is_heading(line)), "expected at least one row in {table:?}");
+    lines.into_iter().filter(|line| !is_heading(line)).collect()
+}
+
+/// Splits every [`checked_lines`] line of a text table, trimmed, into its `N` cells, separated by
+/// ` | `.
 pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
-    let lines = table.lines().map(str::trim).filter(|line| !line.is_empty());
-    let rows: Vec<[&str; N]> = lines
+    checked_lines(table)
+        .into_iter()
         .map(|line| {
-            let cells: Vec<&str> = line.split(" | ").collect();
+            let cells: Vec<&str> = line.trim().split(" | ").collect();
             cells.try_into().unwrap_or_else(|cells| panic!("expected {N} cells, got {cells:?}"))
         })
-        .collect();
-    assert!(!rows.is_empty(), "expected at least one row in {table:?}");
-    rows
+        .collect()
 }
 
 /// Groups every `N` consecutive non-blank lines of `text`, trimmed, into one case.
@@ -83,7 +98,7 @@ pub(crate) fn split_sections(table: &str) -> Vec<(&str, &str)> {
     let preamble = sections.next().unwrap_or_default();
     assert!(preamble.trim().is_empty(), "text before the first `## heading`: {preamble:?}");
     let sections: Vec<(&str, &str)> =
-        sections.map(|section| section.split_once('\n').expect("a `## heading` line")).collect();
+        sections.map(|section| section.split_once('\n').unwrap_or((section, ""))).collect();
     assert!(!sections.is_empty(), "expected `## heading` sections in {table:?}");
     sections
 }
@@ -94,32 +109,13 @@ pub(crate) fn join_wrapped_cells(table: &str) -> String {
     table.replace("\n  => ", " | ")
 }
 
-/// Joins named report sections into the body of one batched snapshot.
-pub(crate) fn sections<'a>(parts: impl IntoIterator<Item = (&'a str, String)>) -> String {
-    let parts: Vec<String> =
-        parts.into_iter().map(|(name, body)| format!("## {name}\n{body}")).collect();
-    parts.join("\n")
-}
-
-/// Lists each query with its indented plan and its output columns.
-pub(crate) fn plan_report(schema: &str, queries: &[&str]) -> String {
-    let mut report = String::new();
-    for sql in queries {
-        let lowered = lower_ok(schema, sql);
-        let plan = lowered.plan.to_string().replace('\n', "\n  ");
-        let columns = columns(&lowered.output_schema.columns);
-        writeln!(report, "{sql}\n  {plan}\n  columns: {columns}")
-            .expect("writing to a String succeeds");
-    }
-    report
-}
-
-/// Asserts an inline [`plan_report`]: every query, on one or more unindented lines, is followed by
-/// the indented plan and `columns:` line it lowers to. Lines starting with `## ` are headings.
+/// Asserts an inline plan report: every query, on one or more unindented lines, is followed by
+/// its indented plan and the `columns:` line of its output columns, under optional `## headings`
+/// as in [`checked_lines`].
 pub(crate) fn assert_plan_report(schema: &str, report: &str) {
     let mut entries: Vec<String> = Vec::new();
     let mut previous_indented = true;
-    for line in report.lines().filter(|line| !line.is_empty() && !line.starts_with("## ")) {
+    for line in checked_lines(report) {
         let indented = line.starts_with(' ');
         if previous_indented && !indented {
             entries.push(String::new());
@@ -128,10 +124,13 @@ pub(crate) fn assert_plan_report(schema: &str, report: &str) {
         writeln!(entry, "{line}").expect("writing to a String succeeds");
         previous_indented = indented;
     }
-    assert!(!entries.is_empty(), "a plan report lists at least one query");
     for entry in entries {
         let query: Vec<&str> = entry.lines().take_while(|line| !line.starts_with(' ')).collect();
-        assert_eq!(plan_report(schema, &[&query.join("\n")]), entry);
+        let sql = query.join("\n");
+        let lowered = lower_ok(schema, &sql);
+        let plan = lowered.plan.to_string().replace('\n', "\n  ");
+        let columns = columns(&lowered.output_schema.columns);
+        assert_eq!(format!("{sql}\n  {plan}\n  columns: {columns}\n"), entry);
     }
 }
 
@@ -151,11 +150,8 @@ pub(crate) fn lower_err(schema_toml: &str, sql: &str) -> FrontendError {
 pub(crate) fn where_predicate(schema_toml: &str, select_from: &str, condition: &str) -> String {
     let plan = lower_ok(schema_toml, &format!("{select_from} WHERE {condition}")).plan;
     let predicate = plan.nodes().into_iter().find_map(|node| {
-        if let RelationalExpression::Filter { predicate, .. } = node {
-            Some(predicate)
-        } else {
-            None
-        }
+        let RelationalExpression::Filter { predicate, .. } = node else { return None };
+        Some(predicate)
     });
     predicate.unwrap_or_else(|| panic!("expected a Filter in {plan}")).to_string()
 }
@@ -168,11 +164,52 @@ pub(crate) fn assert_where_rows(schema_toml: &str, select_from: &str, table: &st
     }
 }
 
-/// Asserts the `condition | predicate` rows of every `## heading` section of `table` with
-/// [`assert_where_rows`].
-pub(crate) fn assert_where_sections(schema_toml: &str, select_from: &str, table: &str) {
-    for (_, rows) in split_sections(table) {
-        assert_where_rows(schema_toml, select_from, rows);
+/// Asserts that lowering `sql` gives `outcome`: `unsupported` (a spanned unsupported construct),
+/// `unknown column` or `ambiguous column` (a spanned IR error), `rejected` (any error), or else the
+/// output columns of the lowered query.
+pub(crate) fn assert_outcome(schema_toml: &str, sql: &str, outcome: &str) {
+    let err = match (lower(schema_toml, sql), outcome) {
+        (Ok(_), "rejected" | "unsupported" | "unknown column" | "ambiguous column") => {
+            panic!("`{sql}` should be {outcome}, but it lowered")
+        }
+        (Ok(lowered), expected_columns) => {
+            assert_eq!(columns(&lowered.output_schema.columns), expected_columns, "`{sql}`");
+            return;
+        }
+        (Err(_), "rejected") => return,
+        (Err(err), _) => err,
+    };
+    let is_expected_error = match outcome {
+        "unsupported" => matches!(err, FrontendError::UnsupportedConstruct { .. }),
+        "unknown column" => matches!(ir_source(&err), IrError::UnknownColumn(_)),
+        "ambiguous column" => matches!(ir_source(&err), IrError::AmbiguousColumn(_)),
+        expected_columns => panic!("`{sql}` should lower to `{expected_columns}`, got {err:?}"),
+    };
+    assert!(is_expected_error, "`{sql}` should be {outcome}, got {err:?}");
+    span_text(sql, &err);
+}
+
+/// Asserts every `sql | outcome` row of `table` with [`assert_outcome`].
+pub(crate) fn assert_outcomes(schema_toml: &str, table: &str) {
+    for [sql, outcome] in rows(table) {
+        assert_outcome(schema_toml, sql, outcome);
+    }
+}
+
+/// Asserts that lowering `{select}{sql}` for every `sql | spanned | message` row of `table` fails
+/// with an error that `is_kind` accepts, displayed as `message` and spanning `spanned`.
+pub(crate) fn assert_error_rows(
+    schema_toml: &str,
+    select: &str,
+    table: &str,
+    is_kind: fn(&FrontendError) -> bool,
+) {
+    for [row, spanned, message] in rows(table) {
+        let sql = format!("{select}{row}");
+        let err = lower_err(schema_toml, &sql);
+        assert!(is_kind(&err), "`{sql}`: {err:?}");
+        assert_eq!(err.to_string(), message, "`{sql}`");
+        assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
     }
 }
 
@@ -206,12 +243,6 @@ pub(crate) fn assert_unsupported(sql: &str, err: &FrontendError, construct: &str
     };
     assert_eq!(actual, construct, "`{sql}`");
     assert_eq!(err.to_string(), format!("unsupported SQL construct: {construct}"), "`{sql}`");
-    assert_eq!(span_text(sql, err), spanned, "`{sql}`");
-}
-
-/// Asserts that lowering `sql` failed with the IR error `expected`, spanning `spanned`.
-pub(crate) fn assert_ir_error(sql: &str, err: &FrontendError, expected: &IrError, spanned: &str) {
-    assert_eq!(ir_source(err), expected, "`{sql}`");
     assert_eq!(span_text(sql, err), spanned, "`{sql}`");
 }
 
@@ -252,13 +283,8 @@ pub(crate) fn described_ir_error(description: &str) -> IrError {
 /// [`described_ir_error`] `error`, spanning `spanned`.
 pub(crate) fn assert_ir_error_rows(schema_toml: &str, table: &str) {
     for [sql, error, spanned] in rows(table) {
-        assert_ir_error(sql, &lower_err(schema_toml, sql), &described_ir_error(error), spanned);
+        let err = lower_err(schema_toml, sql);
+        assert_eq!(ir_source(&err), &described_ir_error(error), "`{sql}`");
+        assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
     }
-}
-
-/// Asserts that `sql` is rejected as an unsupported construct spanning `spanned`.
-pub(crate) fn assert_unsupported_span(schema_toml: &str, sql: &str, spanned: &str) {
-    let err = lower_err(schema_toml, sql);
-    assert!(matches!(err, FrontendError::UnsupportedConstruct { .. }), "`{sql}`: {err:?}");
-    assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
 }

@@ -16,53 +16,31 @@ pub(super) enum Duplicates {
     Ignored,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum SqlFunction {
-    Aggregate(AggFunc, Duplicates),
-    Clock,
-    RangeConstructor(RangeType),
-}
-
-const FUNCTIONS: [(&str, SqlFunction); 18] = [
-    ("count", SqlFunction::Aggregate(AggFunc::Count, Duplicates::Counted)),
-    ("sum", SqlFunction::Aggregate(AggFunc::Sum, Duplicates::Rejected)),
-    ("avg", SqlFunction::Aggregate(AggFunc::Avg, Duplicates::AllOnly)),
-    ("min", SqlFunction::Aggregate(AggFunc::Min, Duplicates::Ignored)),
-    ("max", SqlFunction::Aggregate(AggFunc::Max, Duplicates::Ignored)),
-    ("now", SqlFunction::Clock),
-    ("current_timestamp", SqlFunction::Clock),
-    ("current_date", SqlFunction::Clock),
-    ("current_time", SqlFunction::Clock),
-    ("localtimestamp", SqlFunction::Clock),
-    ("localtime", SqlFunction::Clock),
-    ("transaction_timestamp", SqlFunction::Clock),
-    ("statement_timestamp", SqlFunction::Clock),
-    ("clock_timestamp", SqlFunction::Clock),
-    ("timeofday", SqlFunction::Clock),
-    ("daterange", SqlFunction::RangeConstructor(RangeType::DateRange)),
-    ("tsrange", SqlFunction::RangeConstructor(RangeType::TsRange)),
-    ("tstzrange", SqlFunction::RangeConstructor(RangeType::TstzRange)),
+const AGGREGATES: [(&str, AggFunc, Duplicates); 5] = [
+    ("count", AggFunc::Count, Duplicates::Counted),
+    ("sum", AggFunc::Sum, Duplicates::Rejected),
+    ("avg", AggFunc::Avg, Duplicates::AllOnly),
+    ("min", AggFunc::Min, Duplicates::Ignored),
+    ("max", AggFunc::Max, Duplicates::Ignored),
 ];
 
-fn lookup(lowercase_name: &str) -> Option<SqlFunction> {
-    FUNCTIONS.iter().find(|(name, _)| *name == lowercase_name).map(|(_, function)| *function)
-}
+const CLOCK_FUNCTIONS: &str = "now current_timestamp current_date current_time localtimestamp \
+    localtime transaction_timestamp statement_timestamp clock_timestamp timeofday";
+
+const RANGE_CONSTRUCTORS: [(&str, RangeType); 3] = [
+    ("daterange", RangeType::DateRange),
+    ("tsrange", RangeType::TsRange),
+    ("tstzrange", RangeType::TstzRange),
+];
 
 pub(super) fn aggregate_named(name: &str) -> Option<(AggFunc, Duplicates)> {
-    match lookup(&name.to_ascii_lowercase())? {
-        SqlFunction::Aggregate(func, duplicates) => Some((func, duplicates)),
-        SqlFunction::Clock | SqlFunction::RangeConstructor(_) => None,
-    }
+    let name = name.to_ascii_lowercase();
+    let (_, func, duplicates) = AGGREGATES.iter().find(|(known, ..)| *known == name)?;
+    Some((*func, *duplicates))
 }
 
 pub(super) fn supported_aggregates() -> String {
-    let names: Vec<_> = FUNCTIONS
-        .iter()
-        .filter_map(|(_, function)| match function {
-            SqlFunction::Aggregate(func, _) => Some(func.name()),
-            SqlFunction::Clock | SqlFunction::RangeConstructor(_) => None,
-        })
-        .collect();
+    let names: Vec<_> = AGGREGATES.iter().map(|(_, func, _)| func.name()).collect();
     match names.split_last() {
         Some((last, [])) => (*last).to_owned(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
@@ -73,22 +51,19 @@ pub(super) fn supported_aggregates() -> String {
 /// The range type whose constructor function, and type, is called `name`.
 pub(super) fn range_type_named(name: &ObjectName) -> Option<RangeType> {
     let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else { return None };
-    match lookup(&normalize_ident(ident))? {
-        SqlFunction::RangeConstructor(range_type) => Some(range_type),
-        SqlFunction::Aggregate(..) | SqlFunction::Clock => None,
-    }
+    let name = normalize_ident(ident);
+    RANGE_CONSTRUCTORS.iter().find(|(known, _)| *known == name).map(|(_, range_type)| *range_type)
 }
 
 fn clock_function_name(func: &Function) -> Option<String> {
     let name = func.name.0.last()?.as_ident()?.value.to_ascii_lowercase();
-    (lookup(&name)? == SqlFunction::Clock).then_some(name)
+    CLOCK_FUNCTIONS.split_ascii_whitespace().any(|clock| clock == name).then_some(name)
 }
 
 impl Lowerer<'_> {
     pub(super) fn reject_clock_function(&self, func: &Function, span: Span) -> Result<()> {
         let Some(name) = clock_function_name(func) else { return Ok(()) };
-        let construct = format!("`{name}`, which depends on the current time");
-        Err(self.unsupported(construct, span))
+        Err(self.unsupported(format!("`{name}`, which depends on the current time"), span))
     }
 
     pub(super) fn reject_call_modifiers(

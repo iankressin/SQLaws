@@ -47,11 +47,7 @@ impl ZoneRules {
         if let Some(zone) = BUNDLED_TZDB.get(database_name).ok().filter(|zone| !zone.is_unknown()) {
             return Some(Self::Named(zone));
         }
-        let spec = posix::parse(name)?;
-        if spec.daylight_west.is_none() {
-            return Some(Self::Fixed(UtcOffset::from_seconds_east(-spec.standard_west)));
-        }
-        TimeZone::posix(&spec.jiff_spec()?).ok().map(Self::Named)
+        posix::zone_rules(name)
     }
 
     /// The instant a local wall-clock time denotes, as `PostgreSQL` reads it: a time skipped by
@@ -64,7 +60,6 @@ impl ZoneRules {
         shift(local, -offset.micros_east(), SqlType::TimestampTz)
     }
 
-    /// The local wall-clock time of an instant.
     pub(crate) fn instant_to_local(&self, instant: Timestamp) -> Result<Timestamp, TemporalError> {
         if !instant.is_finite() {
             return Ok(instant);

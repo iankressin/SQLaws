@@ -81,40 +81,25 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let cli = match Cli::try_parse_from(args) {
-        Ok(cli) => cli,
-        Err(err) => return handle_clap_error(&err, out, err_out),
-    };
-    let Cli::Check(check_args) = cli;
-    let format = check_args.format;
-    let report = match runner::check(check_args) {
-        Ok(report) => report,
-        Err(err) => {
-            render::write_error(&err, err_out);
+    let outcome = match Cli::try_parse_from(args) {
+        Ok(Cli::Check(check_args)) => run_check(check_args, out),
+        Err(err) if err.use_stderr() => {
+            let _ = write!(err_out, "{err}");
             return ExitStatus::Error;
         }
+        Err(err) => write!(out, "{err}").map(|()| ExitStatus::Pass).map_err(CliError::WriteOutput),
     };
-    if let Err(err) = report.write(format, out) {
-        render::write_error(&CliError::WriteOutput(err), err_out);
-        return ExitStatus::Error;
-    }
-    report.exit_status()
+    outcome.unwrap_or_else(|err| {
+        render::write_error(&err, err_out);
+        ExitStatus::Error
+    })
 }
 
-fn handle_clap_error(
-    err: &clap::Error,
-    out: &mut dyn Write,
-    err_out: &mut dyn Write,
-) -> ExitStatus {
-    if err.use_stderr() {
-        let _ = write!(err_out, "{err}");
-        ExitStatus::Error
-    } else if let Err(write_err) = write!(out, "{err}") {
-        render::write_error(&CliError::WriteOutput(write_err), err_out);
-        ExitStatus::Error
-    } else {
-        ExitStatus::Pass
-    }
+fn run_check(args: CheckArgs, out: &mut dyn Write) -> Result<ExitStatus, CliError> {
+    let format = args.format;
+    let report = runner::check(args)?;
+    report.write(format, out).map_err(CliError::WriteOutput)?;
+    Ok(report.exit_status())
 }
 
 fn parse_positive_bound(raw: &str) -> Result<VerificationBound, String> {

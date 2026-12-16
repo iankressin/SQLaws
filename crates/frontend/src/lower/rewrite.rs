@@ -18,7 +18,6 @@ pub(super) fn unwrap_nested(mut expr: &Expr) -> &Expr {
     expr
 }
 
-/// Joins `operands` left to right with `op`, or `None` when there are none.
 pub(super) fn fold(
     op: BinaryOp,
     operands: impl IntoIterator<Item = ScalarExpression>,

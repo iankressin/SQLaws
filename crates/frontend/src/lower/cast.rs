@@ -3,16 +3,16 @@ use sqlparser::tokenizer::Span;
 use sqlws_ir::{Literal, Numeric, ScalarExpression, SqlType, UnaryOp};
 
 use super::analyze::ColumnBinding;
-use super::cast_type::{CastTarget, CastType, ExplicitCast, TemporalTarget};
+use super::cast_type::{CastTarget, CastType, ExplicitCast};
 use super::expr::ExprCx;
 use super::functions::range_type_named;
 use super::parse::{single_quoted, single_quoted_value};
 use super::range::RangeType;
 use super::rewrite::unwrap_nested;
-use super::temporal::TemporalValue;
+use super::temporal::{TemporalType, TemporalValue};
 use super::{Lowerer, Result};
 use crate::error::FrontendError;
-use crate::numeric::{IntegerTarget, apply_typmod, cast_numeric_to_integer};
+use crate::numeric::{IntegerTarget, cast_numeric_to_integer};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TypedConstant<'e> {
@@ -92,8 +92,7 @@ impl Lowerer<'_> {
         if let Some(column) = self.bind_column(operand, cx.names)? {
             return self.cast_column(column, target, cx);
         }
-        let lowered = self.lower_expr(operand, cx)?;
-        let literal = match lowered {
+        let literal = match self.lower_expr(operand, cx)? {
             ScalarExpression::Literal(literal) => Some(literal),
             ScalarExpression::Unary { op: UnaryOp::Neg, expr } => {
                 negated_integer(&expr).filter(|_| target.ty == CastType::Numeric)
@@ -146,11 +145,11 @@ impl Lowerer<'_> {
             self.require_explicit_cast(source, target.ty, span)?;
             return self.cast_numeric_literal(literal, target, span).map(ScalarExpression::Literal);
         }
-        let value = TemporalValue::from_literal(literal).zip(target.temporal());
-        let Some((value, temporal_target)) = value else {
+        let value = TemporalValue::from_literal(literal).zip(target.temporal_type());
+        let Some((value, temporal_type)) = value else {
             return Err(self.unsupported_literal_cast(literal, target.ty, span));
         };
-        self.convert(value, temporal_target, span)
+        self.convert(value, temporal_type, target.rounding, span)
     }
 
     fn unsupported_literal_cast(
@@ -221,7 +220,7 @@ impl Lowerer<'_> {
     // then rejects it unless its absolute value is below 10^(p - s).
     fn fit_to_typmod(&self, value: Numeric, target: CastTarget, span: Span) -> Result<Numeric> {
         let Some(typmod) = target.typmod else { return Ok(value) };
-        apply_typmod(&value, typmod).map_err(|source| self.numeric_error(source, span))
+        value.apply_typmod(typmod).map_err(|source| self.numeric_error(source.into(), span))
     }
 
     fn text_constant(
@@ -236,22 +235,23 @@ impl Lowerer<'_> {
             let value = self.fit_to_typmod(value, target, span)?;
             return Ok(ScalarExpression::Literal(Literal::Numeric(value)));
         }
-        let Some(temporal_target) = target.temporal() else {
+        let Some(temporal_type) = target.temporal_type() else {
             let construct = format!("cast of a string literal to {}", target.ty);
             return Err(self.unsupported(construct, span));
         };
-        let value = self.parse_temporal(temporal_target.ty, text, text_span)?;
-        self.convert(value, temporal_target, span)
+        let value = self.parse_temporal(temporal_type, text, text_span)?;
+        self.convert(value, temporal_type, target.rounding, span)
     }
 
     fn convert(
         &self,
         value: TemporalValue,
-        target: TemporalTarget,
+        target: TemporalType,
+        rounding: Option<u8>,
         span: Span,
     ) -> Result<ScalarExpression> {
-        let converted = value.cast(target.ty, self.session).and_then(|converted| {
-            target.rounding.map_or(Ok(converted), |digits| converted.round_to_precision(digits))
+        let converted = value.cast(target, self.session).and_then(|converted| {
+            rounding.map_or(Ok(converted), |digits| converted.round_to_precision(digits))
         });
         converted.map(TemporalValue::expr).map_err(|source| self.temporal_error(source, span))
     }

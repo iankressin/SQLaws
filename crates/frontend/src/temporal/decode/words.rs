@@ -1,7 +1,7 @@
 use super::clock::TimeOfDay;
 use super::mask::FieldMask;
-use super::{DecodeError, Decoder, Prefix, SpecialValue, ZoneName};
-use crate::temporal::keywords::{self, Keyword, Reserved, Unit};
+use super::{DecodeError, Decoder, InputZone, YearMonthDay};
+use crate::temporal::keywords::{self, Keyword, Prefix};
 use crate::temporal::rules::ZoneRules;
 use crate::temporal::zones::{self, ZoneAbbreviation};
 
@@ -18,7 +18,7 @@ impl Decoder {
             return self.keyword(keyword);
         }
         let zone = ZoneRules::named(word).ok_or(DecodeError::Malformed)?;
-        self.zone_name = Some(ZoneName::Named(zone));
+        self.named_zone = Some(InputZone::Named { zone });
         Ok(FieldMask::ZONE)
     }
 
@@ -40,7 +40,7 @@ impl Decoder {
                 let zone = ZoneRules::named(name)
                     .ok_or_else(|| DecodeError::UnknownTimeZone { name: name.to_owned() })?;
                 let abbreviation = word.to_owned();
-                self.zone_name = Some(ZoneName::Abbreviated { abbreviation, zone });
+                self.named_zone = Some(InputZone::Abbreviated { abbreviation, zone });
                 Ok(FieldMask::DYNAMIC_ZONE | FieldMask::ZONE)
             }
         }
@@ -49,7 +49,18 @@ impl Decoder {
     fn keyword(&mut self, keyword: Keyword) -> Result<FieldMask, DecodeError> {
         Ok(match keyword {
             Keyword::Filler => FieldMask::NONE,
-            Keyword::Reserved(reserved) => self.reserved(reserved),
+            Keyword::Special(value) => {
+                self.special = Some(value);
+                FieldMask::DATE | FieldMask::TIME | FieldMask::ZONE
+            }
+            Keyword::Now => self.read_clock() | FieldMask::TIME | FieldMask::ZONE,
+            Keyword::RelativeDay => self.read_clock(),
+            Keyword::Midnight => {
+                self.special = None;
+                self.time = TimeOfDay { micros: self.time.micros, ..TimeOfDay::default() };
+                self.offset_east = 0;
+                FieldMask::TIME | FieldMask::ZONE
+            }
             Keyword::Month(month) => self.month_name(month),
             Keyword::DaylightSaving => {
                 self.offset_east += DST_SHIFT_SECONDS;
@@ -64,50 +75,21 @@ impl Decoder {
                 FieldMask::ERA
             }
             Keyword::Weekday => FieldMask::WEEKDAY,
-            Keyword::Unit(Unit::Julian) => self.start_prefix(Prefix::Julian)?,
-            Keyword::Unit(Unit::Other) => self.start_prefix(Prefix::OtherUnit)?,
-            Keyword::TimeMarker if self.seen.contains(FieldMask::DATE) => {
-                self.start_prefix(Prefix::Time)?
+            Keyword::Prefix(Prefix::Time) if !self.seen.contains(FieldMask::DATE) => {
+                return Err(DecodeError::Malformed);
             }
-            Keyword::TimeMarker => return Err(DecodeError::Malformed),
+            Keyword::Prefix(_) if self.prefix.is_some() => return Err(DecodeError::Malformed),
+            Keyword::Prefix(prefix) => {
+                self.prefix = Some(prefix);
+                FieldMask::NONE
+            }
         })
-    }
-
-    fn start_prefix(&mut self, prefix: Prefix) -> Result<FieldMask, DecodeError> {
-        if self.prefix.is_some() {
-            return Err(DecodeError::Malformed);
-        }
-        self.prefix = Some(prefix);
-        Ok(FieldMask::NONE)
-    }
-
-    fn reserved(&mut self, reserved: Reserved) -> FieldMask {
-        match reserved {
-            Reserved::Epoch => self.special_value(SpecialValue::Epoch),
-            Reserved::Infinity => self.special_value(SpecialValue::Infinity),
-            Reserved::NegativeInfinity => self.special_value(SpecialValue::NegativeInfinity),
-            Reserved::Now => self.read_clock() | FieldMask::TIME | FieldMask::ZONE,
-            Reserved::Today | Reserved::Tomorrow | Reserved::Yesterday => self.read_clock(),
-            Reserved::Midnight => {
-                self.special = None;
-                self.tm.time = TimeOfDay { micros: self.tm.time.micros, ..TimeOfDay::default() };
-                self.offset_east = 0;
-                FieldMask::TIME | FieldMask::ZONE
-            }
-        }
-    }
-
-    fn special_value(&mut self, value: SpecialValue) -> FieldMask {
-        self.special = Some(value);
-        FieldMask::DATE | FieldMask::TIME | FieldMask::ZONE
     }
 
     fn read_clock(&mut self) -> FieldMask {
         self.special = None;
         self.reads_clock = true;
-        self.tm.year = 2000;
-        self.tm.month = 1;
-        self.tm.day = 1;
+        self.date = YearMonthDay { year: 2000, month: 1, day: 1 };
         FieldMask::DATE
     }
 
@@ -116,15 +98,15 @@ impl Decoder {
         let number_was_day = self.seen.contains(FieldMask::MONTH)
             && !self.text_month
             && !self.seen.contains(FieldMask::DAY)
-            && (1..=31).contains(&self.tm.month);
+            && (1..=31).contains(&self.date.month);
         let claimed = if number_was_day {
-            self.tm.day = self.tm.month;
+            self.date.day = self.date.month;
             FieldMask::DAY
         } else {
             FieldMask::MONTH
         };
         self.text_month = true;
-        self.tm.month = i64::from(month);
+        self.date.month = i64::from(month);
         claimed
     }
 }

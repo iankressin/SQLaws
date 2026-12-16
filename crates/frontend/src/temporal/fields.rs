@@ -1,3 +1,5 @@
+use super::Target;
+use super::decode::DecodeError;
 use super::keywords;
 
 const MAX_FIELDS: usize = 25;
@@ -18,29 +20,16 @@ pub(super) struct Field {
     pub(super) text: String,
 }
 
-/// `PostgreSQL` copies fields into a fixed buffer: the field texts plus one terminator each
-/// must fit, which caps the input length.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(super) struct FieldBuffer {
-    bytes: usize,
-}
-
-impl FieldBuffer {
-    pub(super) const DATE: Self = Self { bytes: 129 };
-    pub(super) const TIMESTAMP: Self = Self { bytes: 153 };
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(super) struct MalformedInput;
-
 struct Scanner<'a> {
     bytes: &'a [u8],
     position: usize,
 }
 
 /// Splits a date/time literal into lower-cased fields, classified by their leading character
-/// and the punctuation they embed.
-pub(super) fn split_fields(input: &str, buffer: FieldBuffer) -> Result<Vec<Field>, MalformedInput> {
+/// and the punctuation they embed. `PostgreSQL` copies the fields into a fixed buffer whose size
+/// depends on `target`: the field texts plus one terminator each must fit, which caps the input
+/// length.
+pub(super) fn split_fields(input: &str, target: Target) -> Result<Vec<Field>, DecodeError> {
     let mut scanner = Scanner { bytes: input.as_bytes(), position: 0 };
     let mut fields = Vec::new();
     while let Some(byte) = scanner.peek() {
@@ -49,7 +38,7 @@ pub(super) fn split_fields(input: &str, buffer: FieldBuffer) -> Result<Vec<Field
             continue;
         }
         if fields.len() >= MAX_FIELDS {
-            return Err(MalformedInput);
+            return Err(DecodeError::Malformed);
         }
         if is_skippable_punctuation(byte) {
             scanner.position += 1;
@@ -57,9 +46,13 @@ pub(super) fn split_fields(input: &str, buffer: FieldBuffer) -> Result<Vec<Field
         }
         fields.push(scanner.field(byte)?);
     }
+    let buffer_bytes = match target {
+        Target::Date => 129,
+        Target::Timestamp | Target::TimestampTz => 153,
+    };
     let used: usize = fields.iter().map(|field| field.text.len() + 1).sum();
-    if used > buffer.bytes {
-        return Err(MalformedInput);
+    if used > buffer_bytes {
+        return Err(DecodeError::Malformed);
     }
     Ok(fields)
 }
@@ -98,14 +91,14 @@ impl Scanner<'_> {
         }
     }
 
-    fn field(&mut self, first: u8) -> Result<Field, MalformedInput> {
+    fn field(&mut self, first: u8) -> Result<Field, DecodeError> {
         let mut text = String::new();
         let kind = match first {
             b'0'..=b'9' => self.digit_field(&mut text),
             b'.' => self.fraction_field(&mut text),
             b'a'..=b'z' | b'A'..=b'Z' => self.word_field(&mut text),
             b'+' | b'-' => self.signed_field(&mut text)?,
-            _ => return Err(MalformedInput),
+            _ => return Err(DecodeError::Malformed),
         };
         Ok(Field { kind, text })
     }
@@ -157,7 +150,7 @@ impl Scanner<'_> {
         FieldKind::Date
     }
 
-    fn signed_field(&mut self, text: &mut String) -> Result<FieldKind, MalformedInput> {
+    fn signed_field(&mut self, text: &mut String) -> Result<FieldKind, DecodeError> {
         self.take_one(text);
         while self.next_is(is_c_space) {
             self.position += 1;
@@ -172,7 +165,7 @@ impl Scanner<'_> {
             self.take_while(text, |byte| byte.is_ascii_alphabetic());
             return Ok(FieldKind::SignedWord);
         }
-        Err(MalformedInput)
+        Err(DecodeError::Malformed)
     }
 }
 
@@ -194,7 +187,7 @@ mod tests {
             (".5", &[(Number, ".5")]),
         ];
         for (input, expected) in cases {
-            let fields = split_fields(input, FieldBuffer::TIMESTAMP).unwrap();
+            let fields = split_fields(input, Target::Timestamp).unwrap();
             let found: Vec<_> =
                 fields.iter().map(|field| (field.kind, field.text.as_str())).collect();
             assert_eq!(found, expected, "{input}");
@@ -206,8 +199,8 @@ mod tests {
         let inputs =
             ["2026-11-01 \u{e9}".to_owned(), "+".to_owned(), "1 ".repeat(26), "1".repeat(153)];
         for input in inputs {
-            let fields = split_fields(&input, FieldBuffer::TIMESTAMP);
-            assert_eq!(fields, Err(MalformedInput), "{input}");
+            let fields = split_fields(&input, Target::Timestamp);
+            assert_eq!(fields, Err(DecodeError::Malformed), "{input}");
         }
     }
 }

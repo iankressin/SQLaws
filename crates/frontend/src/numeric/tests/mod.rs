@@ -2,7 +2,7 @@ use std::fmt::Display;
 
 use sqlws_ir::NumericTypmod;
 
-use super::{IntegerTarget, NumericError, apply_typmod, cast_numeric_to_integer, parse_numeric};
+use super::{IntegerTarget, NumericError, cast_numeric_to_integer, parse_numeric};
 use crate::tsv;
 
 /// An input and the outcome `PostgreSQL` 16 recorded for it: the canonical value text (as
@@ -12,13 +12,6 @@ type Case = (String, &'static str);
 
 const INTEGER_TARGETS: [IntegerTarget; 3] =
     [IntegerTarget::SmallInt, IntegerTarget::Int, IntegerTarget::BigInt];
-
-fn recorded_cases() -> Vec<Case> {
-    tsv::rows(include_str!("pg16_cases.tsv"), ["input", "expected"])
-        .into_iter()
-        .map(|[input, expected]| (tsv::unescape(input), expected))
-        .collect()
-}
 
 /// Cases whose input is `prefix + fill.repeat(count) + suffix`.
 fn long_cases(table: &'static str) -> Vec<Case> {
@@ -86,7 +79,9 @@ fn as_numeric((input, token): &Case) -> Option<String> {
 
 #[test]
 fn parses_like_postgres_16_with_every_recorded_outcome() {
-    let cases = recorded_cases();
+    let rows = tsv::rows(include_str!("pg16_cases.tsv"), ["input", "expected"]);
+    let cases: Vec<Case> =
+        rows.into_iter().map(|[input, expected]| (tsv::unescape(input), expected)).collect();
     assert!(cases.len() >= 200);
     let tokens: Vec<&str> = cases.iter().map(|(_, token)| *token).collect();
     for outcome in ["syntax", "overflow", "NaN", "Infinity", "-Infinity"] {
@@ -94,10 +89,6 @@ fn parses_like_postgres_16_with_every_recorded_outcome() {
     }
     assert!(tokens.iter().any(|token| token.starts_with("digest ")), "no digest case");
     tsv::assert_no_mismatches(&cases, as_numeric);
-}
-
-#[test]
-fn long_decimal_inputs_hit_postgres_16_digit_limits() {
     tsv::assert_no_mismatches(&long_cases(include_str!("pg16_long_decimal_cases.tsv")), as_numeric);
 }
 
@@ -128,7 +119,8 @@ fn typmods_round_and_overflow_like_postgres_16() {
         let (input, precision, scale) =
             (tsv::unescape(input), tsv::number(precision), tsv::number(scale));
         let typmod = NumericTypmod::new(precision, scale).expect("a valid typmod");
-        let result = parse_numeric(&input).and_then(|value| apply_typmod(&value, typmod));
+        let result = parse_numeric(&input)
+            .and_then(|value| value.apply_typmod(typmod).map_err(NumericError::from));
         mismatch(&format!("as numeric({precision},{scale})"), &input, result, expected)
     });
 }

@@ -1,8 +1,0 @@
-session = { time_zone = "+05:30" }
-axioms = [{ kind = "unique", table = "events", columns = ["event_id"] }]
-tables = [{ name = "events", columns = [
-  { name = "event_id", type = "int", nullable = false },
-  { name = "event_day", type = "date", nullable = false },
-  { name = "logged_at", type = "timestamp", nullable = false },
-  { name = "seen_at", type = "timestamptz" },
-] }]

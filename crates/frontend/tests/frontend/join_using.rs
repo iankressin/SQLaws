@@ -1,10 +1,10 @@
 use sqlws_frontend::JoinSide::{Left, Right};
 use sqlws_frontend::{FrontendError, JoinUsingError};
-use sqlws_ir::{ColumnName, IrError, SqlType, TypeContext};
+use sqlws_ir::ColumnName;
 
 use crate::common::{
-    assert_ir_error, assert_ir_error_rows, assert_plan_report, assert_unsupported_rows,
-    described_ir_error, ir_source, lower_err, lower_ok, rows, span_text,
+    assert_ir_error_rows, assert_plan_report, assert_unsupported_rows, described_ir_error,
+    ir_source, lower_err, lower_ok, rows, span_text,
 };
 
 const SCHEMA: &str = "
@@ -13,6 +13,7 @@ b(x int, y int not null, b_only int not null)
 c(y int not null, z text not null, c_only bool not null)
 d(x int, d_only int not null)
 k(x int not null, y int not null, z text not null, k_only bool not null)
+e(x int not null, y int not null, e_z int not null, e_only int)
 t1(id int not null, t1_only text not null)
 t2(a_id int not null, val int not null)
 t3(val int not null, t3_only bool not null)
@@ -25,7 +26,6 @@ mismatch_text(id text not null, note text)
 mismatch_ts(event_day timestamp not null, extra int)
 ";
 
-/// Asserts that the error spans the last occurrence of `spanned` in `sql`.
 fn assert_span_is_last_occurrence(sql: &str, err: &FrontendError, spanned: &str) {
     assert_eq!(span_text(sql, err), spanned, "`{sql}`");
     assert_eq!(err.span().map(|span| span.offset), sql.rfind(spanned), "`{sql}`");
@@ -69,6 +69,12 @@ SELECT * FROM a INNER JOIN k USING (x, y, z)
       Scan public.a
       Scan public.k
   columns: x int not null, y int, z text not null, a_only text not null, k_only bool not null
+SELECT * FROM a INNER JOIN e USING (x, y)
+  Project [public.a.x AS x, public.a.y AS y, public.a.z AS z, public.a.a_only AS a_only, public.e.e_z AS e_z, public.e.e_only AS e_only]
+    Join [INNER ON (public.a.x = public.e.x) AND (public.a.y = public.e.y)]
+      Scan public.a
+      Scan public.e
+  columns: x int not null, y int, z text not null, a_only text not null, e_z int not null, e_only int
 SELECT * FROM left_items INNER JOIN right_items USING ("Id")
   Project [public.left_items.Id AS Id, public.left_items.left_val AS left_val, public.right_items.right_val AS right_val]
     Join [INNER ON public.left_items.Id = public.right_items.Id]
@@ -117,6 +123,14 @@ SELECT x, a.a_only, b.b_only, k.k_only FROM a LEFT JOIN b USING (x) INNER JOIN k
         Scan public.b
       Scan public.k
   columns: x int not null, a_only text not null, b_only int, k_only bool not null
+SELECT x, k_only FROM a LEFT JOIN b USING (x) LEFT OUTER JOIN k USING (x)
+  Project [public.a.x AS x, k_only AS k_only]
+    Join [LEFT ON public.a.x = public.k.x]
+      Join [LEFT ON public.a.x = public.b.x]
+        Scan public.a
+        Scan public.b
+      Scan public.k
+  columns: x int not null, k_only bool
 SELECT * FROM a JOIN d USING (x) JOIN c USING (y, z)
   Project [public.a.y AS y, public.a.z AS z, public.a.x AS x, public.a.a_only AS a_only, public.d.d_only AS d_only, public.c.c_only AS c_only]
     Join [INNER ON (public.a.y = public.c.y) AND (public.a.z = public.c.z)]
@@ -125,6 +139,18 @@ SELECT * FROM a JOIN d USING (x) JOIN c USING (y, z)
         Scan public.d
       Scan public.c
   columns: y int, z text not null, x int not null, a_only text not null, d_only int not null, c_only bool not null
+WITH a_clean AS (SELECT x, z, a_only FROM a), c_clean AS (SELECT y, z, c_only FROM c) SELECT * FROM b JOIN a_clean USING (x) JOIN c_clean USING (y, z)
+  Project [public.b.y AS y, a_clean.z AS z, public.b.x AS x, public.b.b_only AS b_only, a_clean.a_only AS a_only, c_clean.c_only AS c_only]
+    Join [INNER ON (public.b.y = c_clean.y) AND (a_clean.z = c_clean.z)]
+      Join [INNER ON public.b.x = a_clean.x]
+        Scan public.b
+        Rename AS a_clean
+          Project [x AS x, z AS z, a_only AS a_only]
+            Scan public.a
+      Rename AS c_clean
+        Project [y AS y, z AS z, c_only AS c_only]
+          Scan public.c
+  columns: y int not null, z text not null, x int, b_only int not null, a_only text not null, c_only bool not null
 SELECT * FROM t1 LEFT JOIN t2 ON t1.id = t2.a_id LEFT JOIN t3 USING (val)
   Project [public.t2.val AS val, public.t1.id AS id, public.t1.t1_only AS t1_only, public.t2.a_id AS a_id, public.t3.t3_only AS t3_only]
     Join [LEFT ON public.t2.val = public.t3.val]
@@ -148,6 +174,13 @@ SELECT j.x AS jx, a.x AS ax, b.x AS bx, x FROM a LEFT JOIN b USING (x) AS j
       Scan public.a
       Scan public.b
   columns: jx int not null, ax int not null, bx int, x int not null
+SELECT j.*, b.x AS bx FROM a LEFT JOIN b USING (x) AS j WHERE j.x > 0
+  Project [public.a.x AS x, b.x AS bx]
+    Filter [public.a.x > 0]
+      Join [LEFT ON public.a.x = public.b.x]
+        Scan public.a
+        Scan public.b
+  columns: x int not null, bx int
 SELECT j.* FROM a INNER JOIN b USING (y, x) AS j
   Project [public.a.y AS y, public.a.x AS x]
     Join [INNER ON (public.a.y = public.b.y) AND (public.a.x = public.b.x)]
@@ -240,6 +273,13 @@ SELECT COUNT(x) AS c, SUM(x) AS s FROM a LEFT JOIN b USING (x)
         Scan public.a
         Scan public.b
   columns: c int not null, s int
+SELECT a.x, j.x AS jx, COUNT(x) AS cx, COUNT(b.x) AS cbx, SUM(j.x) AS sx FROM a LEFT JOIN b USING (x) AS j GROUP BY x
+  Project [a.x AS x, public.a.x AS jx, cx AS cx, cbx AS cbx, sx AS sx]
+    Aggregate [group_by: public.a.x; aggs: COUNT(public.a.x) AS cx, COUNT(b.x) AS cbx, SUM(public.a.x) AS sx]
+      Join [LEFT ON public.a.x = public.b.x]
+        Scan public.a
+        Scan public.b
+  columns: x int not null, jx int not null, cx int not null, cbx int not null, sx int
 ## temporal_predicates_and_same_type_casts_apply_to_merged_columns
 SELECT ta.id FROM ta JOIN tb USING (event_day) WHERE event_day = '2026-11-01'
   Project [ta.id AS id]
@@ -290,52 +330,32 @@ fn equivalent_join_and_group_by_spellings_lower_identically() {
     }
 }
 
+const JOIN_USING_ERRORS: &str = "
+SELECT a.x FROM a JOIN b USING (x, x) | x | column name `x` appears more than once in USING clause
+SELECT a.x FROM a JOIN b USING (x, X) | X | column name `x` appears more than once in USING clause
+SELECT a.x FROM a JOIN b USING (b_only) | b_only | column `b_only` specified in USING clause does not exist in left table
+SELECT a.x FROM a JOIN b USING (a_only) | a_only | column `a_only` specified in USING clause does not exist in right table
+SELECT * FROM left_items INNER JOIN right_items USING (Id) | Id | column `id` specified in USING clause does not exist in left table
+SELECT a.x FROM a JOIN b ON a.x = b.x JOIN k USING (x) | x | common column name `x` appears more than once in left table
+SELECT a.x FROM a JOIN b USING (x) JOIN d ON a.x = d.x JOIN b b2 USING (x) | x | common column name `x` appears more than once in left table
+SELECT a.x FROM a JOIN b USING (x) JOIN c USING (y) | y | common column name `y` appears more than once in left table
+";
+
 #[test]
 fn join_using_errors_point_at_the_last_spelling_and_display_postgresql_messages() {
-    let missing =
-        |column, side| JoinUsingError::MissingColumn { column: ColumnName::new(column), side };
-    let ambiguous =
-        |column, side| JoinUsingError::AmbiguousColumn { column: ColumnName::new(column), side };
-    let duplicate = JoinUsingError::DuplicateColumn(ColumnName::new("x"));
-    let rejoined_b = "SELECT a.x FROM a JOIN b USING (x) JOIN d ON a.x = d.x JOIN b b2 USING (x)";
-    let cases = [
-        ("SELECT a.x FROM a JOIN b USING (x, x)", duplicate.clone(), "x"),
-        ("SELECT a.x FROM a JOIN b USING (x, X)", duplicate.clone(), "X"),
-        ("SELECT a.x FROM a JOIN b USING (b_only)", missing("b_only", Left), "b_only"),
-        ("SELECT a.x FROM a JOIN b USING (a_only)", missing("a_only", Right), "a_only"),
-        ("SELECT * FROM left_items INNER JOIN right_items USING (Id)", missing("id", Left), "Id"),
-        ("SELECT a.x FROM a JOIN b ON a.x = b.x JOIN k USING (x)", ambiguous("x", Left), "x"),
-        (rejoined_b, ambiguous("x", Left), "x"),
-        ("SELECT a.x FROM a JOIN b USING (x) JOIN c USING (y)", ambiguous("y", Left), "y"),
-    ];
-    for (sql, expected, spanned) in cases {
+    for [sql, spanned, message] in rows(JOIN_USING_ERRORS) {
         let err = lower_err(SCHEMA, sql);
-        let FrontendError::InvalidJoinUsing { source, .. } = &err else {
-            panic!("expected InvalidJoinUsing for `{sql}`, got {err:?}");
-        };
-        assert_eq!(source, &expected, "`{sql}`");
-        assert_eq!(err.to_string(), expected.to_string(), "`{sql}`");
+        assert!(matches!(err, FrontendError::InvalidJoinUsing { .. }), "`{sql}`: {err:?}");
+        assert_eq!(err.to_string(), message, "`{sql}`");
         assert_span_is_last_occurrence(sql, &err, spanned);
     }
     assert_eq!([Left, Right].map(|side| side.to_string()), ["left", "right"]);
-    let messages = [
-        (duplicate, "column name `x` appears more than once in USING clause"),
-        (missing("id", Left), "column `id` specified in USING clause does not exist in left table"),
-        (
-            missing("b_only", Left),
-            "column `b_only` specified in USING clause does not exist in left table",
-        ),
-        (
-            missing("a_only", Right),
-            "column `a_only` specified in USING clause does not exist in right table",
-        ),
-        (ambiguous("x", Left), "common column name `x` appears more than once in left table"),
-        (ambiguous("y", Left), "common column name `y` appears more than once in left table"),
-        (ambiguous("x", Right), "common column name `x` appears more than once in right table"),
-    ];
-    for (error, message) in messages {
-        assert_eq!(error.to_string(), message);
-    }
+    let missing = JoinUsingError::MissingColumn { column: ColumnName::new("x"), side: Left };
+    let missing_message = "column `x` specified in USING clause does not exist in left table";
+    assert_eq!(missing.to_string(), missing_message);
+    let ambiguous = JoinUsingError::AmbiguousColumn { column: ColumnName::new("x"), side: Right };
+    let ambiguous_message = "common column name `x` appears more than once in right table";
+    assert_eq!(ambiguous.to_string(), ambiguous_message);
 }
 
 const NAME_ERRORS: &str = "
@@ -347,6 +367,7 @@ SELECT j.a_only::int AS bad FROM a JOIN b USING (x) AS j | unknown column j.a_on
 SELECT j.x FROM a JOIN d USING (x) AS j INNER JOIN k ON j.a_only = k.x | unknown column j.a_only | j.a_only
 SELECT x FROM a JOIN d USING (x) INNER JOIN k ON a.x = k.x | ambiguous column x | x
 SELECT y FROM a JOIN b USING (x) | ambiguous column y | y
+SELECT a.x, k.k_only FROM a JOIN d USING (x) INNER JOIN k ON x = k.x | ambiguous column x | SELECT a.x, k.k_only FROM a JOIN d USING (x) INNER JOIN k ON x = k.x
 SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY x, a.x | duplicate column x | a.x
 SELECT b.x FROM ghost JOIN b USING (x) | unknown table ghost | ghost
 SELECT a.x FROM a JOIN ghost USING (x) | unknown table ghost | ghost
@@ -355,44 +376,38 @@ SELECT a.x FROM a JOIN ghost USING (x) | unknown table ghost | ghost
 #[test]
 fn using_aliases_hide_non_using_columns_and_merged_references_reject_ambiguous_names() {
     assert_ir_error_rows(SCHEMA, NAME_ERRORS);
-    let ambiguous_on = "SELECT a.x, k.k_only FROM a JOIN d USING (x) INNER JOIN k ON x = k.x";
     let star = "SELECT * FROM a JOIN b USING (x)";
-    for (sql, error) in [(ambiguous_on, "ambiguous column x"), (star, "duplicate column y")] {
-        let err = lower_err(SCHEMA, sql);
-        assert_eq!(ir_source(&err), &described_ir_error(error), "`{sql}`");
-        assert!(!span_text(sql, &err).is_empty());
-    }
+    let err = lower_err(SCHEMA, star);
+    assert_eq!(ir_source(&err), &described_ir_error("duplicate column y"));
+    span_text(star, &err);
 }
 
-const ALIAS_COLLISIONS: [(&str, &str); 4] = [
-    ("SELECT a.x FROM a JOIN b USING (x) AS a", "a"),
-    ("SELECT a.x FROM a JOIN b USING (x) AS b", "b"),
-    ("SELECT a.x FROM a JOIN d USING (x) AS j JOIN k USING (x) AS j", "j"),
-    ("SELECT a.x FROM a JOIN d USING (x) AS j JOIN k AS j ON a.x = j.x", "j"),
-];
+const ALIAS_COLLISIONS: &str = "
+SELECT a.x FROM a JOIN b USING (x) AS a | duplicate scope a | a
+SELECT a.x FROM a JOIN b USING (x) AS b | duplicate scope b | b
+SELECT a.x FROM a JOIN d USING (x) AS j JOIN k USING (x) AS j | duplicate scope j | j
+SELECT a.x FROM a JOIN d USING (x) AS j JOIN k AS j ON a.x = j.x | duplicate scope j | j
+";
 
 #[test]
 fn using_alias_cannot_reuse_a_table_scope_name() {
-    for (sql, alias) in ALIAS_COLLISIONS {
-        let err = lower_err(SCHEMA, sql);
-        assert_ir_error(sql, &err, &described_ir_error(&format!("duplicate scope {alias}")), alias);
+    assert_ir_error_rows(SCHEMA, ALIAS_COLLISIONS);
+    for [sql, _, alias] in rows(ALIAS_COLLISIONS) {
         let alias_offset = sql.rfind(&format!("AS {alias}")).map(|offset| offset + 3);
-        assert_eq!(err.span().map(|span| span.offset), alias_offset, "`{sql}`");
+        assert_eq!(lower_err(SCHEMA, sql).span().map(|span| span.offset), alias_offset, "`{sql}`");
     }
 }
 
+const USING_TYPE_MISMATCHES: &str = "
+SELECT ta.id FROM ta JOIN mismatch_text m USING (id) | id | type mismatch in equality comparison: expected INT, found TEXT
+SELECT ta.id FROM ta JOIN mismatch_ts m USING (event_day) | event_day | type mismatch in equality comparison: expected DATE, found TIMESTAMP
+";
+
 #[test]
 fn using_columns_must_have_equal_types_on_both_sides() {
-    use SqlType::{Date, Int, Text, Timestamp};
-    let cases = [
-        ("SELECT ta.id FROM ta JOIN mismatch_text m USING (id)", "id", Int, Text),
-        ("SELECT ta.id FROM ta JOIN mismatch_ts m USING (event_day)", "event_day", Date, Timestamp),
-    ];
-    for (sql, column, expected, actual) in cases {
+    for [sql, column, message] in rows(USING_TYPE_MISMATCHES) {
         let err = lower_err(SCHEMA, sql);
-        let mismatch =
-            IrError::TypeMismatch { expected, actual, context: TypeContext::EqualityComparison };
-        assert_eq!(ir_source(&err), &mismatch, "`{sql}`");
+        assert_eq!(ir_source(&err).to_string(), message, "`{sql}`");
         assert_span_is_last_occurrence(sql, &err, column);
     }
 }
@@ -401,6 +416,7 @@ const UNSUPPORTED: &str = "
 SELECT b.x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY x | ungrouped column `x` in aggregate query | b.x
 SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY b.x | ungrouped column `x` in aggregate query | x
 SELECT event_day::timestamp AS ts FROM ta JOIN tb USING (event_day) | cast of column `event_day` to TIMESTAMP | event_day
+SELECT x::date AS d FROM a JOIN b USING (x) | cast of column `x` to DATE | x
 SELECT a.x FROM a JOIN b USING (a.x) | qualified column name in JOIN USING | a.x
 SELECT a.x FROM a RIGHT JOIN b USING (x) | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | x
 SELECT a.x FROM a FULL OUTER JOIN b USING (x) | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | x

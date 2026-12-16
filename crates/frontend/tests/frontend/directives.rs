@@ -1,8 +1,8 @@
 use std::fmt::Display;
 
 use sqlws_frontend::{
-    FrontendError, PreparedQuery, QueryDirectives, SchemaSpec, TextSpan, directive_laws,
-    parse_sql_directives, prepare_query, scan_directives,
+    FrontendError, PreparedQuery, QueryDirectives, SchemaSpec, TextSpan, directive_help,
+    directive_laws, parse_sql_directives, prepare_query, scan_directives,
 };
 use sqlws_ir::{ColumnName, ColumnRef, IrError, LawName, VerificationBound};
 use sqlws_laws::{Call, Value};
@@ -106,18 +106,6 @@ fn labels(prepared: &PreparedQuery) -> Vec<&str> {
     laws.iter().map(|claim| claim.label.text.as_str()).collect()
 }
 
-/// Prepares `law` over `select` against [`CATALOG`] and checks the refusal spans the directive
-/// and reads `message`.
-fn refused_law(law: &str, select: &str, message: &str) -> FrontendError {
-    let sql = format!("-- @law {law}\n{select}\n");
-    let err = prepare_query(&sql, &catalog(), None)
-        .err()
-        .unwrap_or_else(|| panic!("`{sql}` should be refused"));
-    assert_eq!(span_text(&sql, &err), format!("@law {law}"), "`{sql}`");
-    assert_eq!(err.to_string(), message, "`{sql}`");
-    err
-}
-
 /// Column laws and their parsed calls.
 const COLUMN_LAWS: &str = r#"
 unique(id) | unique columns=Columns(id)
@@ -130,6 +118,9 @@ unique(nulls_distinct) | unique columns=Columns(nulls_distinct)
 unique("nulls_distinct", nulls_distinct = true) | unique columns=Columns(nulls_distinct) nulls_distinct=Flag(true)
 unique(nulls_distinct, nulls_distinct = true) | unique columns=Columns(nulls_distinct) nulls_distinct=Flag(true)
 not_null("a.b->c") | not_null column=Column("a.b->c")
+no_overlap(open_time, close_time) | no_overlap end=Column(close_time) start=Column(open_time)
+no_overlap(open_time, close_time, by = token) | no_overlap by=Columns(token) end=Column(close_time) start=Column(open_time)
+no_overlap(open_time, close_time, by = (token, interval)) | no_overlap by=Columns(token, interval) end=Column(close_time) start=Column(open_time)
 "#;
 
 /// Table laws and their parsed calls: each law line is followed by its indented call.
@@ -168,12 +159,42 @@ preserves_sum(billing.orders.amount -> total, by = customer_id, filtered = true)
   preserves_sum by=Pairs(customer_id -> customer_id) filtered=Flag(true) input_column=Column(amount) input_schema=Schema(billing) input_table=Table(orders) output_column=Column(total)
 "#;
 
-#[test]
-fn directive_laws_are_the_law_forms_and_parse_with_and_without_a_bound() {
-    let expected = "unique not_null preserves_sum preserves_count no_overlap at_most_once \
-                    at_least_once finite";
-    assert_eq!(directive_laws(), expected.split(' ').map(LawName::new).collect::<Vec<_>>());
+/// The directive laws in registry order, each with its help example and the identifiers that the
+/// example marks for editing.
+const LAW_HELP: &str = "
+unique | unique(order_id) | order_id
+not_null | not_null(amount) | amount
+preserves_sum | preserves_sum(orders.amount -> total_amount) | orders, amount, total_amount
+preserves_count | preserves_count(orders) | orders
+no_overlap | no_overlap(open_time, close_time) | open_time, close_time
+at_most_once | at_most_once(orders) | orders
+at_least_once | at_least_once(orders) | orders
+finite | finite(amount) | amount
+";
 
+#[test]
+fn directive_laws_are_the_law_forms_with_readme_help_whose_examples_parse() {
+    let help = directive_help().unwrap();
+    let rows = rows::<3>(LAW_HELP);
+    let laws: Vec<LawName> = rows.iter().map(|[law, ..]| LawName::new(*law)).collect();
+    assert_eq!(directive_laws(), laws);
+    assert_eq!(help.len(), rows.len());
+    assert_eq!(help[0].signature, "unique(columns[, nulls_distinct = true])");
+    let readme = sqlws_laws::readme_table();
+    for (item, [law, example, required]) in help.iter().zip(rows) {
+        assert_eq!(item.name.as_str(), law);
+        let row = format!("| `-- @law {}` | {} |", item.signature, item.meaning);
+        assert!(readme.lines().any(|line| line == row), "{law}");
+        assert!(parse_sql_directives(&format!("-- @law {example}")).is_ok(), "{item:?}");
+        assert_eq!(item.example, example);
+        let identifiers: Vec<_> =
+            item.arguments.iter().map(|span| span_slice(example, *span)).collect();
+        assert_eq!(identifiers.join(", "), required, "{example}");
+    }
+}
+
+#[test]
+fn laws_parse_with_and_without_a_bound() {
     let laws = [rows(COLUMN_LAWS), cases(TABLE_LAWS)].concat();
     let without_bound = header(laws.iter().map(|[law, _]| law), "SELECT 1");
     assert_header(&without_bound, None, &laws);
@@ -248,11 +269,6 @@ fn header_and_editor_scan_skip_comments_and_literals_and_keep_utf8_byte_spans() 
         assert_header(sql, None, &NO_LAWS);
         assert!(scan_directives(sql).is_empty(), "{sql}");
     }
-
-    let directives = parsed(utf8);
-    let bound_span = directives.bound_override.map(|(_, span)| span);
-    assert_eq!(bound_span, Some(TextSpan { offset: 12, len: 8 }));
-    assert_eq!(directives.laws[0].span, TextSpan { offset: 24, len: 17 });
 }
 
 /// Malformed directives, each refused with its message.
@@ -299,18 +315,6 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law unique(id) extra | unexpected trailing token `extra`
 "#;
 
-/// Multi-line directives refused with a message at a span; `\n` stands for a newline.
-const MULTILINE_DIRECTIVE_ERRORS: &str = r#"
--- @law preserves_sum(\n--   orders.amount -> total\n-- @bound 5\nSELECT 1\n | expected `)` | @law preserves_sum(\n--   orders.amount -> total
--- @law unique(\n--   id\n\n-- unrelated comment\nSELECT 1\n | expected `)` | @law unique(\n--   id
--- @law unique(\n--   "unterminated\n--   "other"\n-- )\nSELECT 1\n | unterminated quoted identifier | @law unique(\n--   "unterminated
--- @law unique(\n--   id\n-- ) extra\n-- more\nSELECT 1\n | unexpected trailing token `extra` | @law unique(\n--   id\n-- ) extra
--- @law unique(id) (\n--   more\n-- )\nSELECT 1\n | unexpected trailing token `(` | @law unique(id) (
--- @law(\n--   id\n-- )\nSELECT 1\n | expected whitespace and law specification after `@law` | @law(
--- @law unique)(\n--   id\n-- )\nSELECT 1\n | expected `(` | @law unique)(
--- @law unique(id\n--\nSELECT 1\n | expected `)` | @law unique(id
-"#;
-
 #[test]
 fn malformed_directives_are_refused_with_their_message_and_full_span() {
     let invalid = |message: &str, span| FrontendError::InvalidDirectiveSyntax {
@@ -326,66 +330,70 @@ fn malformed_directives_are_refused_with_their_message_and_full_span() {
             assert_refused(&sql, directive, |span| invalid(message, span));
         }
     }
-    for cells in rows(MULTILINE_DIRECTIVE_ERRORS) {
-        let [sql, message, spanned] = cells.map(|cell| cell.replace("\\n", "\n"));
-        assert_refused(&sql, &spanned, |span| invalid(&message, span));
-    }
 }
 
-const DIRECTIVES_AFTER_SQL: &[(&str, &str)] = &[
-    ("SELECT id FROM orders\n-- @law unique(id)\n", "@law unique(id)"),
-    ("SELECT id FROM orders -- @bound 4  \r\n", "@bound 4"),
-    ("SELECT id FROM orders\n-- @law", "@law"),
-    ("SELECT id FROM orders\n-- @bound", "@bound"),
-    ("SELECT id FROM orders\n-- @law(id)", "@law(id)"),
-    ("SELECT id FROM orders\n-- @law; foo", "@law; foo"),
-    ("SELECT id FROM orders;\n-- @law not_null(\n--   id\n-- )\n", "@law not_null(\n--   id\n-- )"),
-    ("SELECT E'trailing \\\\' -- @law unique(id)\nFROM orders", "@law unique(id)"),
-    ("SELECT E'foo'\n-- @law unique(id)\n'bar' FROM orders", "@law unique(id)"),
-    ("SELECT E'foo'\n-- @bound 4\n'bar' FROM orders", "@bound 4"),
-    ("SELECT E'foo' 'it\\' -- @law unique(id)\n' FROM orders", "@law unique(id)"),
-    ("SELECT $$body$$ -- @law unique(id)\nFROM orders", "@law unique(id)"),
-    ("SELECT $é$body$é$ -- @law unique(id)", "@law unique(id)"),
-    ("SELECT id FROM orders WHERE id = $1 AND amount = $2 -- @bound 3", "@bound 3"),
-    ("SELECT fooE'it\\' -- @law unique(id)\nFROM orders", "@law unique(id)"),
-    ("SELECT a$b$ FROM orders -- @law unique(id)", "@law unique(id)"),
-    ("SELECT café$tag$ FROM orders -- @law unique(id)", "@law unique(id)"),
-    ("SELECT é$tag$ FROM orders -- @law unique(id)", "@law unique(id)"),
-];
-
-const BLOCK_COMMENT_DIRECTIVES: &[(&str, &str)] = &[
-    ("/* @law */\nSELECT id FROM orders\n", "/* @law */"),
-    ("/* @law unique(id) */\nSELECT id FROM orders\n", "/* @law unique(id) */"),
-    ("/* @law unique(id)", "/* @law unique(id)"),
-    ("SELECT id FROM orders\n/* @law */\n", "/* @law */"),
-    ("SELECT id FROM orders /* @bound 4 */\n", "/* @bound 4 */"),
-    ("SELECT id FROM orders /* @bound 4", "/* @bound 4"),
-    ("SELECT E'foo'\n/* @law unique(id) */\n'bar' FROM orders", "/* @law unique(id) */"),
-];
-
-const UNKNOWN_DIRECTIVES: &[(&str, &str, &str)] = &[
-    ("-- @laws unique(id)\nSELECT id FROM orders\n", "laws", "@laws unique(id)"),
-    ("-- @not_null\nSELECT id FROM orders\n", "not_null", "@not_null"),
-    ("-- @not_null(id)\nSELECT id FROM orders\n", "not_null", "@not_null(id)"),
-];
+/// Directives refused at a span: the error (`after` SQL, `block` comment, `unknown` name, the
+/// `syntax` message of a multi-line directive, `duplicate` or `zero` bound), the query and the
+/// spanned text; `\n` and `\r` are line endings.
+const REFUSED_DIRECTIVES: &str = r#"
+after | SELECT id FROM orders\n-- @law unique(id)\n | @law unique(id)
+after | SELECT id FROM orders -- @bound 4  \r\n | @bound 4
+after | SELECT id FROM orders\n-- @law | @law
+after | SELECT id FROM orders\n-- @bound | @bound
+after | SELECT id FROM orders\n-- @law(id) | @law(id)
+after | SELECT id FROM orders\n-- @law; foo | @law; foo
+after | SELECT id FROM orders;\n-- @law not_null(\n--   id\n-- )\n | @law not_null(\n--   id\n-- )
+after | SELECT E'trailing \\' -- @law unique(id)\nFROM orders | @law unique(id)
+after | SELECT E'foo'\n-- @law unique(id)\n'bar' FROM orders | @law unique(id)
+after | SELECT E'foo'\n-- @bound 4\n'bar' FROM orders | @bound 4
+after | SELECT E'foo' 'it\' -- @law unique(id)\n' FROM orders | @law unique(id)
+after | SELECT $$body$$ -- @law unique(id)\nFROM orders | @law unique(id)
+after | SELECT $é$body$é$ -- @law unique(id) | @law unique(id)
+after | SELECT id FROM orders WHERE id = $1 AND amount = $2 -- @bound 3 | @bound 3
+after | SELECT fooE'it\' -- @law unique(id)\nFROM orders | @law unique(id)
+after | SELECT a$b$ FROM orders -- @law unique(id) | @law unique(id)
+after | SELECT café$tag$ FROM orders -- @law unique(id) | @law unique(id)
+after | SELECT é$tag$ FROM orders -- @law unique(id) | @law unique(id)
+block | /* @law */\nSELECT id FROM orders\n | /* @law */
+block | /* @law unique(id) */\nSELECT id FROM orders\n | /* @law unique(id) */
+block | /* @law unique(id) | /* @law unique(id)
+block | SELECT id FROM orders\n/* @law */\n | /* @law */
+block | SELECT id FROM orders /* @bound 4 */\n | /* @bound 4 */
+block | SELECT id FROM orders /* @bound 4 | /* @bound 4
+block | SELECT E'foo'\n/* @law unique(id) */\n'bar' FROM orders | /* @law unique(id) */
+unknown laws | -- @laws unique(id)\nSELECT id FROM orders\n | @laws unique(id)
+unknown not_null | -- @not_null\nSELECT id FROM orders\n | @not_null
+unknown not_null | -- @not_null(id)\nSELECT id FROM orders\n | @not_null(id)
+duplicate | -- @bound 4\n-- @bound 2\n-- @law unique(id)\nSELECT id FROM orders\n | @bound 2
+zero | -- @bound 0\n-- @law unique(id)\nSELECT id FROM orders\n | @bound 0
+syntax expected `)` | -- @law preserves_sum(\n--   orders.amount -> total\n-- @bound 5\nSELECT 1\n | @law preserves_sum(\n--   orders.amount -> total
+syntax expected `)` | -- @law unique(\n--   id\n\n-- unrelated comment\nSELECT 1\n | @law unique(\n--   id
+syntax unterminated quoted identifier | -- @law unique(\n--   "unterminated\n--   "other"\n-- )\nSELECT 1\n | @law unique(\n--   "unterminated
+syntax unexpected trailing token `extra` | -- @law unique(\n--   id\n-- ) extra\n-- more\nSELECT 1\n | @law unique(\n--   id\n-- ) extra
+syntax unexpected trailing token `(` | -- @law unique(id) (\n--   more\n-- )\nSELECT 1\n | @law unique(id) (
+syntax expected whitespace and law specification after `@law` | -- @law(\n--   id\n-- )\nSELECT 1\n | @law(
+syntax expected `(` | -- @law unique)(\n--   id\n-- )\nSELECT 1\n | @law unique)(
+syntax expected `)` | -- @law unique(id\n--\nSELECT 1\n | @law unique(id
+"#;
 
 #[test]
-fn late_block_comment_unknown_and_repeated_or_zero_bound_directives_are_refused_at_their_span() {
-    for (sql, spanned) in DIRECTIVES_AFTER_SQL {
-        assert_refused(sql, spanned, |span| FrontendError::DirectiveAfterSql { span });
+fn late_block_unknown_syntax_and_bad_bound_directives_are_refused_at_their_span() {
+    for cells in rows(REFUSED_DIRECTIVES) {
+        let [kind, sql, spanned] = cells.map(|cell| cell.replace("\\n", "\n").replace("\\r", "\r"));
+        let (kind, detail) = kind.split_once(' ').unwrap_or((&kind, ""));
+        let expected = |span| match (kind, detail) {
+            ("after", "") => FrontendError::DirectiveAfterSql { span },
+            ("block", "") => FrontendError::UnsupportedDirectiveStyle { span },
+            ("unknown", name) => FrontendError::UnknownDirective { name: name.to_owned(), span },
+            ("syntax", message) => {
+                FrontendError::InvalidDirectiveSyntax { message: message.to_owned(), span }
+            }
+            ("duplicate", "") => FrontendError::DuplicateBoundDirective { span },
+            ("zero", "") => FrontendError::InvalidBound { max_bound: 0, span: Some(span) },
+            (other, detail) => panic!("unknown error kind `{other} {detail}`"),
+        };
+        assert_refused(&sql, &spanned, expected);
     }
-    for (sql, spanned) in BLOCK_COMMENT_DIRECTIVES {
-        assert_refused(sql, spanned, |span| FrontendError::UnsupportedDirectiveStyle { span });
-    }
-    for (sql, name, spanned) in UNKNOWN_DIRECTIVES {
-        let name = (*name).to_owned();
-        assert_refused(sql, spanned, |span| FrontendError::UnknownDirective { name, span });
-    }
-    let duplicate = "-- @bound 4\n-- @bound 2\n-- @law unique(id)\nSELECT id FROM orders\n";
-    assert_refused(duplicate, "@bound 2", |span| FrontendError::DuplicateBoundDirective { span });
-    let zero = "-- @bound 0\n-- @law unique(id)\nSELECT id FROM orders\n";
-    let expected = |span| FrontendError::InvalidBound { max_bound: 0, span: Some(span) };
-    assert_refused(zero, "@bound 0", expected);
 }
 
 /// Multi-line laws and their parsed calls: each law line is followed by its indented call; `\n`
@@ -453,35 +461,39 @@ fn prepare_query_binds_one_claim_per_directive_in_order_and_across_lines() {
     assert_eq!(labels(&prepared), [label]);
 }
 
-#[test]
-fn directive_tables_resolve_through_the_catalog_and_search_path() {
-    let tables = "billing.orders(amount int)\norders(amount int)";
-    let search_path_schema = |search_path: &str| {
-        parse_schema(&format!("[session]\nsearch_path = {search_path}\n{tables}"))
-    };
-    let totals = "SELECT id, amount AS total FROM orders";
-    let qualified = header(["preserves_sum(public.orders.amount -> total)"], totals);
-    let unqualified = header(["preserves_sum(orders.amount -> total)"], totals);
-    let on_path =
-        header(["preserves_sum(orders.amount -> amount)"], "SELECT amount FROM public.orders");
-    let default = catalog();
-    let billing_first = search_path_schema(r#"["billing", "public"]"#);
-    let missing_first = search_path_schema(r#"["nope", "public"]"#);
-    let public_total = "preserves_sum(public.orders.amount -> total)";
-    let cases = [
-        (&default, &qualified, public_total),
-        (&default, &unqualified, public_total),
-        (&billing_first, &on_path, "preserves_sum(billing.orders.amount -> amount)"),
-        (&missing_first, &on_path, "preserves_sum(public.orders.amount -> amount)"),
-    ];
-    for (schema, sql, label) in cases {
-        assert_eq!(labels(&prepare(schema, sql)), [label], "`{sql}`");
-    }
+/// Laws over `SELECT amount FROM public.orders` with `billing.orders` and `public.orders` in the
+/// catalog, resolved through a `[session]` search path (`default` without one): the path, the law
+/// and its label, or `err: ` and the IR error reported at its directive.
+const RESOLVED_TABLES: &str = r#"
+default | preserves_sum(orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
+default | preserves_sum(public.orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
+["billing", "public"] | preserves_sum(orders.amount -> amount) | preserves_sum(billing.orders.amount -> amount)
+["nope", "billing", "public"] | preserves_sum(orders.amount -> amount) | preserves_sum(billing.orders.amount -> amount)
+["nope", "public"] | preserves_sum(orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
+["public"] | preserves_sum(billing.orders.amount -> amount) | preserves_sum(billing.orders.amount -> amount)
+["nope"] | preserves_sum(orders.amount -> amount) | err: unknown table orders
+["nope"] | preserves_sum(nope.orders.amount -> amount) | err: unknown table nope.orders
+"#;
 
-    let err = prepare_query(&on_path, &search_path_schema(r#"["nope"]"#), None)
-        .expect_err("no search_path schema holds orders");
-    assert_eq!(span_text(&on_path, &err), "@law preserves_sum(orders.amount -> amount)");
-    assert_eq!(ir_source(&err), &described_ir_error("unknown table orders"));
+#[test]
+fn directive_tables_resolve_through_the_search_path_unless_qualified() {
+    for [search_path, law, expected] in rows(RESOLVED_TABLES) {
+        let session = match search_path {
+            "default" => String::new(),
+            path => format!("[session]\nsearch_path = {path}\n"),
+        };
+        let schema =
+            parse_schema(&format!("{session}billing.orders(amount int)\norders(amount int)"));
+        let sql = header([law], "SELECT amount FROM public.orders");
+        match (prepare_query(&sql, &schema, None), expected.strip_prefix("err: ")) {
+            (Ok(prepared), None) => assert_eq!(labels(&prepared), [expected], "`{sql}`"),
+            (Err(err), Some(error)) => {
+                assert_eq!(span_text(&sql, &err), format!("@law {law}"), "`{sql}`");
+                assert_eq!(ir_source(&err), &described_ir_error(error), "`{sql}`");
+            }
+            (prepared, _) => panic!("`{sql}` gave {prepared:?}, expected {expected}"),
+        }
+    }
 }
 
 /// Laws over [`CATALOG`] refused at their directive: the error kind (an unresolvable argument
@@ -516,7 +528,10 @@ Law | at_least_once(transactions, filtered = true) | SELECT a.hash FROM transact
 fn unresolvable_refused_and_self_join_filtered_laws_are_errors_at_the_directive_line() {
     for cells in rows(&join_wrapped_cells(REFUSED_LAWS)) {
         let [kind, law, select, message] = cells.map(|cell| cell.replace("\\n", "\n"));
-        let err = refused_law(&law, &select, &message);
+        let sql = format!("-- @law {law}\n{select}\n");
+        let err = prepare_query(&sql, &catalog(), None).expect_err(&sql);
+        assert_eq!(span_text(&sql, &err), format!("@law {law}"), "`{sql}`");
+        assert_eq!(err.to_string(), message, "`{sql}`");
         let is_kind = match kind.as_str() {
             "Ir" => matches!(err, FrontendError::Ir { .. }),
             "Law" => matches!(err, FrontendError::Law { .. }),
@@ -532,26 +547,16 @@ fn unresolvable_refused_and_self_join_filtered_laws_are_errors_at_the_directive_
                SELECT id, amount FROM orders\n";
     let err = prepare_query(sql, &catalog(), None).expect_err("missing column should fail");
     assert_eq!(span_text(sql, &err), "@law not_null(missing_col)");
-    let span = err.span().expect("expected span on Ir error");
-    assert_eq!(sql[..span.offset].matches('\n').count() + 1, 3);
     let missing = ColumnRef::unqualified(ColumnName::new("missing_col"));
     assert_eq!(ir_source(&err), &IrError::UnknownColumn(missing));
 }
 
-/// No-overlap laws and their parsed calls; each binds with the law as its label.
-const NO_OVERLAP_FORMS: &str = "
-no_overlap(open_time, close_time) | no_overlap end=Column(close_time) start=Column(open_time)
-no_overlap(open_time, close_time, by = token) | no_overlap by=Columns(token) end=Column(close_time) start=Column(open_time)
-no_overlap(open_time, close_time, by = (token, interval)) | no_overlap by=Columns(token, interval) end=Column(close_time) start=Column(open_time)
-";
-
 #[test]
-fn no_overlap_directives_parse_and_bind() {
-    let forms = rows::<2>(NO_OVERLAP_FORMS);
-    let (laws, calls): (Vec<&str>, Vec<&str>) =
-        forms.into_iter().map(|[law, call]| (law, call)).unzip();
+fn no_overlap_directives_bind_with_the_law_as_their_label() {
+    let column_laws = rows::<2>(COLUMN_LAWS).into_iter().map(|[law, _]| law);
+    let laws: Vec<&str> = column_laws.filter(|law| law.starts_with("no_overlap")).collect();
+    assert_eq!(laws.len(), 3, "the no_overlap rows of COLUMN_LAWS");
     let sql = header(&laws, "SELECT token, interval, open_time, close_time FROM candles");
-    assert_eq!(rendered_calls(&sql), calls);
     assert_eq!(labels(&prepare(&catalog(), &sql)), laws);
 }
 

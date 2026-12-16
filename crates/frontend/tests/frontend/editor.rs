@@ -84,7 +84,6 @@ fn diagnostic_spans_count_unicode_scalars_keep_directive_spans_and_skip_bad_mess
     let sql = "-- @law unique(order_id)\nSELECT ) FROM orders";
     assert_eq!(check_sql_syntax(sql).unwrap_err().span(), None);
     assert_eq!(located(sql), Some(TextSpan { offset: 32, len: 1 }));
-    assert_eq!(span_slice(sql, located(sql).unwrap()), ")");
     let sql = "SELECT order_id FROM";
     assert_eq!(located(sql), Some(TextSpan { offset: sql.len(), len: 0 }));
     let sql = "-- 🦀\r\n-- @law unique(order_id)\r\nSELECT ) FROM orders";

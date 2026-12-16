@@ -221,7 +221,13 @@ fn aggregate_argument(
     let name = func.name();
     let problem = match argument.expr {
         FunctionArgExpr::Expr(expr) => {
-            let column = argument_column(lowerer, unwrap_nested(expr), name, from_scope)?;
+            let expr = unwrap_nested(expr);
+            let Some(column) = lowerer.bind_column(expr, Names::Local(from_scope))? else {
+                let nested = matches!(expr, Expr::Function(_));
+                let construct =
+                    if nested { "nested aggregate inside" } else { "non-column argument to" };
+                return Err(lowerer.unsupported(format!("{construct} {name}"), expr.span()));
+            };
             return Ok((AggArg::Column(column.target), column.form));
         }
         FunctionArgExpr::Wildcard if func.accepts_star() => {
@@ -271,18 +277,6 @@ fn single_argument<'f>(
             Err(lowerer.unsupported_or("named aggregate argument", argument.span(), func_span))
         }
     }
-}
-
-fn argument_column(
-    lowerer: &Lowerer<'_>,
-    expr: &Expr,
-    fn_name: &str,
-    from_scope: &FromScope,
-) -> Result<ColumnBinding> {
-    let nested = matches!(expr, Expr::Function(_));
-    let problem = if nested { "nested aggregate inside" } else { "non-column argument to" };
-    let column = lowerer.bind_column(expr, Names::Local(from_scope))?;
-    column.ok_or_else(|| lowerer.unsupported(format!("{problem} {fn_name}"), expr.span()))
 }
 
 fn resolved_op(op: &AggOp, input: &OutputSchema) -> AggOp {
