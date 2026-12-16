@@ -126,7 +126,6 @@ impl SessionSettings {
         self.zone_rules()?.instant_to_local(instant)
     }
 
-    /// The rules of the session `TimeZone`.
     pub(crate) fn zone_rules(&self) -> Result<ZoneRules, TemporalError> {
         match &self.time_zone {
             SessionTimeZone::Fixed(offset) => Ok(ZoneRules::Fixed(*offset)),

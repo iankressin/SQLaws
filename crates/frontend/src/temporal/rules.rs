@@ -60,7 +60,6 @@ impl ZoneRules {
         shift(local, -offset.micros_east(), SqlType::TimestampTz)
     }
 
-    /// The local wall-clock time of an instant.
     pub(crate) fn instant_to_local(&self, instant: Timestamp) -> Result<Timestamp, TemporalError> {
         if !instant.is_finite() {
             return Ok(instant);

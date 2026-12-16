@@ -103,7 +103,10 @@ impl Decoder {
         let claimed = match field.kind {
             FieldKind::Date => self.date_field(text)?,
             FieldKind::Time => self.time_field(text)?,
-            FieldKind::SignedNumber => self.offset_field(text)?,
+            FieldKind::SignedNumber => {
+                self.offset_east = zones::parse_numeric_offset(text)?;
+                FieldMask::ZONE
+            }
             FieldKind::Number => self.number_field(text)?,
             FieldKind::Word | FieldKind::SignedWord => self.word_field(text)?,
         };
@@ -175,11 +178,6 @@ impl Decoder {
             None | Some(Prefix::Time) => Ok(()),
             Some(Prefix::Julian | Prefix::OtherUnit) => Err(DecodeError::Malformed),
         }
-    }
-
-    fn offset_field(&mut self, text: &str) -> Result<FieldMask, DecodeError> {
-        self.offset_east = zones::parse_numeric_offset(text)?;
-        Ok(FieldMask::ZONE)
     }
 
     fn finish(mut self) -> Result<Decoded, DecodeError> {

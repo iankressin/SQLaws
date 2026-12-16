@@ -15,27 +15,8 @@ pub(super) enum ZoneAbbreviation {
     Dynamic(&'static str),
 }
 
-const UTC_ZONE_NAMES: &[&str] = &[
-    "etc/gmt",
-    "etc/gmt+0",
-    "etc/gmt-0",
-    "etc/gmt0",
-    "etc/greenwich",
-    "etc/uct",
-    "etc/universal",
-    "etc/utc",
-    "etc/zulu",
-    "gmt",
-    "gmt+0",
-    "gmt-0",
-    "gmt0",
-    "greenwich",
-    "uct",
-    "universal",
-    "utc",
-    "z",
-    "zulu",
-];
+const UTC_ZONE_NAMES: &str = "etc/gmt etc/gmt+0 etc/gmt-0 etc/gmt0 etc/greenwich etc/uct \
+    etc/universal etc/utc etc/zulu gmt gmt+0 gmt-0 gmt0 greenwich uct universal utc z zulu";
 
 /// The abbreviations of `PostgreSQL`'s `Default` set, one row per meaning.
 const ABBREVIATIONS: &[(&[&str], ZoneAbbreviation)] = &[
@@ -142,7 +123,7 @@ pub(super) fn abbreviation(word: &str) -> Option<ZoneAbbreviation> {
 
 /// Whether a lower-cased zone name always denotes UTC, whatever time-zone database is installed.
 pub(super) fn is_utc_zone_name(name: &str) -> bool {
-    UTC_ZONE_NAMES.binary_search(&name).is_ok()
+    UTC_ZONE_NAMES.split_ascii_whitespace().any(|utc_name| utc_name == name)
 }
 
 /// Reads a signed numeric UTC offset (`-8`, `-0800`, `+05:30`, `+05:30:15`) into seconds east of
@@ -193,7 +174,8 @@ mod tests {
         let names: Vec<&str> =
             ABBREVIATIONS.iter().flat_map(|(names, _)| *names).copied().collect();
         assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
-        assert!(UTC_ZONE_NAMES.windows(2).all(|pair| pair[0] < pair[1]));
+        let utc_names: Vec<&str> = UTC_ZONE_NAMES.split_ascii_whitespace().collect();
+        assert!(utc_names.windows(2).all(|pair| pair[0] < pair[1]));
         for (names, abbreviation) in ABBREVIATIONS {
             if let Dynamic(zone) = abbreviation {
                 assert!(ZoneRules::named(zone).is_some(), "{names:?} -> {zone}");
