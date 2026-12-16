@@ -1,3 +1,4 @@
+use super::decode::DecodeError;
 use super::keywords;
 
 const MAX_FIELDS: usize = 25;
@@ -30,9 +31,6 @@ impl FieldBuffer {
     pub(super) const TIMESTAMP: Self = Self { bytes: 153 };
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(super) struct MalformedInput;
-
 struct Scanner<'a> {
     bytes: &'a [u8],
     position: usize,
@@ -40,7 +38,7 @@ struct Scanner<'a> {
 
 /// Splits a date/time literal into lower-cased fields, classified by their leading character
 /// and the punctuation they embed.
-pub(super) fn split_fields(input: &str, buffer: FieldBuffer) -> Result<Vec<Field>, MalformedInput> {
+pub(super) fn split_fields(input: &str, buffer: FieldBuffer) -> Result<Vec<Field>, DecodeError> {
     let mut scanner = Scanner { bytes: input.as_bytes(), position: 0 };
     let mut fields = Vec::new();
     while let Some(byte) = scanner.peek() {
@@ -49,7 +47,7 @@ pub(super) fn split_fields(input: &str, buffer: FieldBuffer) -> Result<Vec<Field
             continue;
         }
         if fields.len() >= MAX_FIELDS {
-            return Err(MalformedInput);
+            return Err(DecodeError::Malformed);
         }
         if is_skippable_punctuation(byte) {
             scanner.position += 1;
@@ -59,7 +57,7 @@ pub(super) fn split_fields(input: &str, buffer: FieldBuffer) -> Result<Vec<Field
     }
     let used: usize = fields.iter().map(|field| field.text.len() + 1).sum();
     if used > buffer.bytes {
-        return Err(MalformedInput);
+        return Err(DecodeError::Malformed);
     }
     Ok(fields)
 }
@@ -98,14 +96,14 @@ impl Scanner<'_> {
         }
     }
 
-    fn field(&mut self, first: u8) -> Result<Field, MalformedInput> {
+    fn field(&mut self, first: u8) -> Result<Field, DecodeError> {
         let mut text = String::new();
         let kind = match first {
             b'0'..=b'9' => self.digit_field(&mut text),
             b'.' => self.fraction_field(&mut text),
             b'a'..=b'z' | b'A'..=b'Z' => self.word_field(&mut text),
             b'+' | b'-' => self.signed_field(&mut text)?,
-            _ => return Err(MalformedInput),
+            _ => return Err(DecodeError::Malformed),
         };
         Ok(Field { kind, text })
     }
@@ -157,7 +155,7 @@ impl Scanner<'_> {
         FieldKind::Date
     }
 
-    fn signed_field(&mut self, text: &mut String) -> Result<FieldKind, MalformedInput> {
+    fn signed_field(&mut self, text: &mut String) -> Result<FieldKind, DecodeError> {
         self.take_one(text);
         while self.next_is(is_c_space) {
             self.position += 1;
@@ -172,7 +170,7 @@ impl Scanner<'_> {
             self.take_while(text, |byte| byte.is_ascii_alphabetic());
             return Ok(FieldKind::SignedWord);
         }
-        Err(MalformedInput)
+        Err(DecodeError::Malformed)
     }
 }
 
@@ -207,7 +205,7 @@ mod tests {
             ["2026-11-01 \u{e9}".to_owned(), "+".to_owned(), "1 ".repeat(26), "1".repeat(153)];
         for input in inputs {
             let fields = split_fields(&input, FieldBuffer::TIMESTAMP);
-            assert_eq!(fields, Err(MalformedInput), "{input}");
+            assert_eq!(fields, Err(DecodeError::Malformed), "{input}");
         }
     }
 }

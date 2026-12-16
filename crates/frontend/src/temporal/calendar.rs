@@ -3,7 +3,7 @@ const JULIAN_DAY_OF_1970_01_01: i64 = 2_440_588;
 const DAYS_PER_400_YEARS: i64 = 146_097;
 const DAYS_FROM_0000_03_01_TO_1970_01_01: i64 = 719_468;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct YearMonthDay {
     pub(super) year: i64,
     pub(super) month: i64,

@@ -107,9 +107,9 @@ impl Target {
     }
 
     fn decode(self, input: &str, session: &SessionSettings) -> Result<Decoded, TemporalError> {
-        let fields = fields::split_fields(input, self.field_buffer())
-            .map_err(|_| self.error(DecodeError::Malformed, input))?;
-        decode::decode(&fields, session.date_order).map_err(|kind| self.error(kind, input))
+        fields::split_fields(input, self.field_buffer())
+            .and_then(|fields| decode::decode(&fields, session.date_order))
+            .map_err(|kind| self.error(kind, input))
     }
 }
 

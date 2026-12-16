@@ -1,3 +1,4 @@
+use super::decode::DecodeError;
 use super::numbers::{int_prefix, split_sign};
 
 const MAX_OFFSET_HOURS: i32 = 15;
@@ -11,12 +12,6 @@ pub(super) enum ZoneAbbreviation {
     Standard(i32),
     Daylight(i32),
     Dynamic(&'static str),
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(super) enum OffsetError {
-    Malformed,
-    OutOfRange,
 }
 
 const UTC_ZONE_NAMES: &[&str] = &[
@@ -41,207 +36,112 @@ const UTC_ZONE_NAMES: &[&str] = &[
     "zulu",
 ];
 
-const ABBREVIATIONS: &[(&str, ZoneAbbreviation)] = &[
-    ("acdt", ZoneAbbreviation::Daylight(37_800)),
-    ("acsst", ZoneAbbreviation::Daylight(37_800)),
-    ("acst", ZoneAbbreviation::Standard(34_200)),
-    ("act", ZoneAbbreviation::Standard(-18_000)),
-    ("acwst", ZoneAbbreviation::Standard(31_500)),
-    ("adt", ZoneAbbreviation::Daylight(-10_800)),
-    ("aedt", ZoneAbbreviation::Daylight(39_600)),
-    ("aesst", ZoneAbbreviation::Daylight(39_600)),
-    ("aest", ZoneAbbreviation::Standard(36_000)),
-    ("aft", ZoneAbbreviation::Standard(16_200)),
-    ("akdt", ZoneAbbreviation::Daylight(-28_800)),
-    ("akst", ZoneAbbreviation::Standard(-32_400)),
-    ("almst", ZoneAbbreviation::Daylight(25_200)),
-    ("almt", ZoneAbbreviation::Standard(21_600)),
-    ("amst", ZoneAbbreviation::Dynamic("Asia/Yerevan")),
-    ("amt", ZoneAbbreviation::Standard(-14_400)),
-    ("anast", ZoneAbbreviation::Dynamic("Asia/Anadyr")),
-    ("anat", ZoneAbbreviation::Dynamic("Asia/Anadyr")),
-    ("arst", ZoneAbbreviation::Dynamic("America/Argentina/Buenos_Aires")),
-    ("art", ZoneAbbreviation::Dynamic("America/Argentina/Buenos_Aires")),
-    ("ast", ZoneAbbreviation::Standard(-14_400)),
-    ("awsst", ZoneAbbreviation::Daylight(32_400)),
-    ("awst", ZoneAbbreviation::Standard(28_800)),
-    ("azost", ZoneAbbreviation::Daylight(0)),
-    ("azot", ZoneAbbreviation::Standard(-3600)),
-    ("azst", ZoneAbbreviation::Dynamic("Asia/Baku")),
-    ("azt", ZoneAbbreviation::Dynamic("Asia/Baku")),
-    ("bdst", ZoneAbbreviation::Daylight(7200)),
-    ("bdt", ZoneAbbreviation::Standard(21_600)),
-    ("bnt", ZoneAbbreviation::Standard(28_800)),
-    ("bort", ZoneAbbreviation::Standard(28_800)),
-    ("bot", ZoneAbbreviation::Standard(-14_400)),
-    ("bra", ZoneAbbreviation::Standard(-10_800)),
-    ("brst", ZoneAbbreviation::Daylight(-7200)),
-    ("brt", ZoneAbbreviation::Standard(-10_800)),
-    ("bst", ZoneAbbreviation::Daylight(3600)),
-    ("btt", ZoneAbbreviation::Standard(21_600)),
-    ("cadt", ZoneAbbreviation::Daylight(37_800)),
-    ("cast", ZoneAbbreviation::Standard(34_200)),
-    ("cct", ZoneAbbreviation::Standard(28_800)),
-    ("cdt", ZoneAbbreviation::Daylight(-18_000)),
-    ("cest", ZoneAbbreviation::Daylight(7200)),
-    ("cet", ZoneAbbreviation::Standard(3600)),
-    ("cetdst", ZoneAbbreviation::Daylight(7200)),
-    ("chadt", ZoneAbbreviation::Daylight(49_500)),
-    ("chast", ZoneAbbreviation::Standard(45_900)),
-    ("chut", ZoneAbbreviation::Standard(36_000)),
-    ("ckt", ZoneAbbreviation::Dynamic("Pacific/Rarotonga")),
-    ("clst", ZoneAbbreviation::Daylight(-10_800)),
-    ("clt", ZoneAbbreviation::Dynamic("America/Santiago")),
-    ("cot", ZoneAbbreviation::Standard(-18_000)),
-    ("cst", ZoneAbbreviation::Standard(-21_600)),
-    ("cxt", ZoneAbbreviation::Standard(25_200)),
-    ("davt", ZoneAbbreviation::Dynamic("Antarctica/Davis")),
-    ("ddut", ZoneAbbreviation::Standard(36_000)),
-    ("easst", ZoneAbbreviation::Dynamic("Pacific/Easter")),
-    ("east", ZoneAbbreviation::Dynamic("Pacific/Easter")),
-    ("eat", ZoneAbbreviation::Standard(10_800)),
-    ("edt", ZoneAbbreviation::Daylight(-14_400)),
-    ("eest", ZoneAbbreviation::Daylight(10_800)),
-    ("eet", ZoneAbbreviation::Standard(7200)),
-    ("eetdst", ZoneAbbreviation::Daylight(10_800)),
-    ("egst", ZoneAbbreviation::Daylight(0)),
-    ("egt", ZoneAbbreviation::Standard(-3600)),
-    ("est", ZoneAbbreviation::Standard(-18_000)),
-    ("fet", ZoneAbbreviation::Standard(10_800)),
-    ("fjst", ZoneAbbreviation::Daylight(46_800)),
-    ("fjt", ZoneAbbreviation::Standard(43_200)),
-    ("fkst", ZoneAbbreviation::Dynamic("Atlantic/Stanley")),
-    ("fkt", ZoneAbbreviation::Dynamic("Atlantic/Stanley")),
-    ("fnst", ZoneAbbreviation::Daylight(-3600)),
-    ("fnt", ZoneAbbreviation::Standard(-7200)),
-    ("galt", ZoneAbbreviation::Standard(-21_600)),
-    ("gamt", ZoneAbbreviation::Standard(-32_400)),
-    ("gest", ZoneAbbreviation::Dynamic("Asia/Tbilisi")),
-    ("get", ZoneAbbreviation::Dynamic("Asia/Tbilisi")),
-    ("gft", ZoneAbbreviation::Standard(-10_800)),
-    ("gilt", ZoneAbbreviation::Standard(43_200)),
-    ("gmt", ZoneAbbreviation::Standard(0)),
-    ("gyt", ZoneAbbreviation::Dynamic("America/Guyana")),
-    ("hkt", ZoneAbbreviation::Standard(28_800)),
-    ("hst", ZoneAbbreviation::Standard(-36_000)),
-    ("ict", ZoneAbbreviation::Standard(25_200)),
-    ("idt", ZoneAbbreviation::Daylight(10_800)),
-    ("iot", ZoneAbbreviation::Dynamic("Indian/Chagos")),
-    ("irkst", ZoneAbbreviation::Dynamic("Asia/Irkutsk")),
-    ("irkt", ZoneAbbreviation::Dynamic("Asia/Irkutsk")),
-    ("irt", ZoneAbbreviation::Standard(12_600)),
-    ("ist", ZoneAbbreviation::Standard(7200)),
-    ("jayt", ZoneAbbreviation::Standard(32_400)),
-    ("jst", ZoneAbbreviation::Standard(32_400)),
-    ("kdt", ZoneAbbreviation::Daylight(36_000)),
-    ("kgst", ZoneAbbreviation::Daylight(21_600)),
-    ("kgt", ZoneAbbreviation::Dynamic("Asia/Bishkek")),
-    ("kost", ZoneAbbreviation::Dynamic("Pacific/Kosrae")),
-    ("krast", ZoneAbbreviation::Dynamic("Asia/Krasnoyarsk")),
-    ("krat", ZoneAbbreviation::Dynamic("Asia/Krasnoyarsk")),
-    ("kst", ZoneAbbreviation::Standard(32_400)),
-    ("lhdt", ZoneAbbreviation::Dynamic("Australia/Lord_Howe")),
-    ("lhst", ZoneAbbreviation::Standard(37_800)),
-    ("ligt", ZoneAbbreviation::Standard(36_000)),
-    ("lint", ZoneAbbreviation::Dynamic("Pacific/Kiritimati")),
-    ("lkt", ZoneAbbreviation::Dynamic("Asia/Colombo")),
-    ("magst", ZoneAbbreviation::Dynamic("Asia/Magadan")),
-    ("magt", ZoneAbbreviation::Dynamic("Asia/Magadan")),
-    ("mart", ZoneAbbreviation::Standard(-34_200)),
-    ("mawt", ZoneAbbreviation::Dynamic("Antarctica/Mawson")),
-    ("mdt", ZoneAbbreviation::Daylight(-21_600)),
-    ("mest", ZoneAbbreviation::Daylight(7200)),
-    ("mesz", ZoneAbbreviation::Daylight(7200)),
-    ("met", ZoneAbbreviation::Standard(3600)),
-    ("metdst", ZoneAbbreviation::Daylight(7200)),
-    ("mez", ZoneAbbreviation::Standard(3600)),
-    ("mht", ZoneAbbreviation::Standard(43_200)),
-    ("mmt", ZoneAbbreviation::Standard(23_400)),
-    ("mpt", ZoneAbbreviation::Standard(36_000)),
-    ("msd", ZoneAbbreviation::Daylight(14_400)),
-    ("msk", ZoneAbbreviation::Dynamic("Europe/Moscow")),
-    ("mst", ZoneAbbreviation::Standard(-25_200)),
-    ("must", ZoneAbbreviation::Daylight(18_000)),
-    ("mut", ZoneAbbreviation::Standard(14_400)),
-    ("mvt", ZoneAbbreviation::Standard(18_000)),
-    ("myt", ZoneAbbreviation::Standard(28_800)),
-    ("ndt", ZoneAbbreviation::Daylight(-9000)),
-    ("nft", ZoneAbbreviation::Standard(-12_600)),
-    ("novst", ZoneAbbreviation::Dynamic("Asia/Novosibirsk")),
-    ("novt", ZoneAbbreviation::Dynamic("Asia/Novosibirsk")),
-    ("npt", ZoneAbbreviation::Standard(20_700)),
-    ("nst", ZoneAbbreviation::Standard(-12_600)),
-    ("nut", ZoneAbbreviation::Dynamic("Pacific/Niue")),
-    ("nzdt", ZoneAbbreviation::Daylight(46_800)),
-    ("nzst", ZoneAbbreviation::Standard(43_200)),
-    ("nzt", ZoneAbbreviation::Standard(43_200)),
-    ("omsst", ZoneAbbreviation::Dynamic("Asia/Omsk")),
-    ("omst", ZoneAbbreviation::Dynamic("Asia/Omsk")),
-    ("pdt", ZoneAbbreviation::Daylight(-25_200)),
-    ("pet", ZoneAbbreviation::Standard(-18_000)),
-    ("petst", ZoneAbbreviation::Dynamic("Asia/Kamchatka")),
-    ("pett", ZoneAbbreviation::Dynamic("Asia/Kamchatka")),
-    ("pgt", ZoneAbbreviation::Standard(36_000)),
-    ("pht", ZoneAbbreviation::Standard(28_800)),
-    ("pkst", ZoneAbbreviation::Daylight(21_600)),
-    ("pkt", ZoneAbbreviation::Standard(18_000)),
-    ("pmdt", ZoneAbbreviation::Daylight(-7200)),
-    ("pmst", ZoneAbbreviation::Standard(-10_800)),
-    ("pont", ZoneAbbreviation::Standard(39_600)),
-    ("pst", ZoneAbbreviation::Standard(-28_800)),
-    ("pwt", ZoneAbbreviation::Standard(32_400)),
-    ("pyst", ZoneAbbreviation::Daylight(-10_800)),
-    ("pyt", ZoneAbbreviation::Dynamic("America/Asuncion")),
-    ("ret", ZoneAbbreviation::Standard(14_400)),
-    ("sadt", ZoneAbbreviation::Daylight(37_800)),
-    ("sast", ZoneAbbreviation::Standard(7200)),
-    ("sct", ZoneAbbreviation::Standard(14_400)),
-    ("sgt", ZoneAbbreviation::Dynamic("Asia/Singapore")),
-    ("taht", ZoneAbbreviation::Standard(-36_000)),
-    ("tft", ZoneAbbreviation::Standard(18_000)),
-    ("tjt", ZoneAbbreviation::Standard(18_000)),
-    ("tkt", ZoneAbbreviation::Dynamic("Pacific/Fakaofo")),
-    ("tmt", ZoneAbbreviation::Dynamic("Asia/Ashgabat")),
-    ("tot", ZoneAbbreviation::Standard(46_800)),
-    ("trut", ZoneAbbreviation::Standard(36_000)),
-    ("tvt", ZoneAbbreviation::Standard(43_200)),
-    ("uct", ZoneAbbreviation::Standard(0)),
-    ("ulast", ZoneAbbreviation::Daylight(32_400)),
-    ("ulat", ZoneAbbreviation::Dynamic("Asia/Ulaanbaatar")),
-    ("ut", ZoneAbbreviation::Standard(0)),
-    ("utc", ZoneAbbreviation::Standard(0)),
-    ("uyst", ZoneAbbreviation::Daylight(-7200)),
-    ("uyt", ZoneAbbreviation::Standard(-10_800)),
-    ("uzst", ZoneAbbreviation::Daylight(21_600)),
-    ("uzt", ZoneAbbreviation::Standard(18_000)),
-    ("vet", ZoneAbbreviation::Dynamic("America/Caracas")),
-    ("vlast", ZoneAbbreviation::Dynamic("Asia/Vladivostok")),
-    ("vlat", ZoneAbbreviation::Dynamic("Asia/Vladivostok")),
-    ("volt", ZoneAbbreviation::Dynamic("Europe/Volgograd")),
-    ("vut", ZoneAbbreviation::Standard(39_600)),
-    ("wadt", ZoneAbbreviation::Daylight(28_800)),
-    ("wakt", ZoneAbbreviation::Standard(43_200)),
-    ("wast", ZoneAbbreviation::Standard(25_200)),
-    ("wat", ZoneAbbreviation::Standard(3600)),
-    ("wdt", ZoneAbbreviation::Daylight(32_400)),
-    ("wet", ZoneAbbreviation::Standard(0)),
-    ("wetdst", ZoneAbbreviation::Daylight(3600)),
-    ("wft", ZoneAbbreviation::Standard(43_200)),
-    ("wgst", ZoneAbbreviation::Daylight(-7200)),
-    ("wgt", ZoneAbbreviation::Standard(-10_800)),
-    ("xjt", ZoneAbbreviation::Standard(21_600)),
-    ("yakst", ZoneAbbreviation::Dynamic("Asia/Yakutsk")),
-    ("yakt", ZoneAbbreviation::Dynamic("Asia/Yakutsk")),
-    ("yapt", ZoneAbbreviation::Standard(36_000)),
-    ("yekst", ZoneAbbreviation::Daylight(21_600)),
-    ("yekt", ZoneAbbreviation::Dynamic("Asia/Yekaterinburg")),
-    ("z", ZoneAbbreviation::Standard(0)),
-    ("zulu", ZoneAbbreviation::Standard(0)),
+const ABBREVIATIONS: &[(&[&str], ZoneAbbreviation)] = &[
+    (&["acdt", "acsst", "cadt", "sadt"], ZoneAbbreviation::Daylight(37_800)),
+    (&["acst", "cast"], ZoneAbbreviation::Standard(34_200)),
+    (&["act", "cot", "est", "pet"], ZoneAbbreviation::Standard(-18_000)),
+    (&["acwst"], ZoneAbbreviation::Standard(31_500)),
+    (&["adt", "clst", "pyst"], ZoneAbbreviation::Daylight(-10_800)),
+    (&["aedt", "aesst"], ZoneAbbreviation::Daylight(39_600)),
+    (
+        &["aest", "chut", "ddut", "ligt", "mpt", "pgt", "trut", "yapt"],
+        ZoneAbbreviation::Standard(36_000),
+    ),
+    (&["aft"], ZoneAbbreviation::Standard(16_200)),
+    (&["akdt"], ZoneAbbreviation::Daylight(-28_800)),
+    (&["akst", "gamt"], ZoneAbbreviation::Standard(-32_400)),
+    (&["almst"], ZoneAbbreviation::Daylight(25_200)),
+    (&["almt", "bdt", "btt", "xjt"], ZoneAbbreviation::Standard(21_600)),
+    (&["amst"], ZoneAbbreviation::Dynamic("Asia/Yerevan")),
+    (&["amt", "ast", "bot"], ZoneAbbreviation::Standard(-14_400)),
+    (&["anast", "anat"], ZoneAbbreviation::Dynamic("Asia/Anadyr")),
+    (&["arst", "art"], ZoneAbbreviation::Dynamic("America/Argentina/Buenos_Aires")),
+    (&["awsst", "ulast", "wdt"], ZoneAbbreviation::Daylight(32_400)),
+    (&["awst", "bnt", "bort", "cct", "hkt", "myt", "pht"], ZoneAbbreviation::Standard(28_800)),
+    (&["azost", "egst"], ZoneAbbreviation::Daylight(0)),
+    (&["azot", "egt"], ZoneAbbreviation::Standard(-3600)),
+    (&["azst", "azt"], ZoneAbbreviation::Dynamic("Asia/Baku")),
+    (&["bdst", "cest", "cetdst", "mest", "mesz", "metdst"], ZoneAbbreviation::Daylight(7200)),
+    (&["bra", "brt", "gft", "pmst", "uyt", "wgt"], ZoneAbbreviation::Standard(-10_800)),
+    (&["brst", "pmdt", "uyst", "wgst"], ZoneAbbreviation::Daylight(-7200)),
+    (&["bst", "wetdst"], ZoneAbbreviation::Daylight(3600)),
+    (&["cdt"], ZoneAbbreviation::Daylight(-18_000)),
+    (&["cet", "met", "mez", "wat"], ZoneAbbreviation::Standard(3600)),
+    (&["chadt"], ZoneAbbreviation::Daylight(49_500)),
+    (&["chast"], ZoneAbbreviation::Standard(45_900)),
+    (&["ckt"], ZoneAbbreviation::Dynamic("Pacific/Rarotonga")),
+    (&["clt"], ZoneAbbreviation::Dynamic("America/Santiago")),
+    (&["cst", "galt"], ZoneAbbreviation::Standard(-21_600)),
+    (&["cxt", "ict", "wast"], ZoneAbbreviation::Standard(25_200)),
+    (&["davt"], ZoneAbbreviation::Dynamic("Antarctica/Davis")),
+    (&["easst", "east"], ZoneAbbreviation::Dynamic("Pacific/Easter")),
+    (&["eat", "fet"], ZoneAbbreviation::Standard(10_800)),
+    (&["edt"], ZoneAbbreviation::Daylight(-14_400)),
+    (&["eest", "eetdst", "idt"], ZoneAbbreviation::Daylight(10_800)),
+    (&["eet", "ist", "sast"], ZoneAbbreviation::Standard(7200)),
+    (&["fjst", "nzdt"], ZoneAbbreviation::Daylight(46_800)),
+    (
+        &["fjt", "gilt", "mht", "nzst", "nzt", "tvt", "wakt", "wft"],
+        ZoneAbbreviation::Standard(43_200),
+    ),
+    (&["fkst", "fkt"], ZoneAbbreviation::Dynamic("Atlantic/Stanley")),
+    (&["fnst"], ZoneAbbreviation::Daylight(-3600)),
+    (&["fnt"], ZoneAbbreviation::Standard(-7200)),
+    (&["gest", "get"], ZoneAbbreviation::Dynamic("Asia/Tbilisi")),
+    (&["gmt", "uct", "ut", "utc", "wet", "z", "zulu"], ZoneAbbreviation::Standard(0)),
+    (&["gyt"], ZoneAbbreviation::Dynamic("America/Guyana")),
+    (&["hst", "taht"], ZoneAbbreviation::Standard(-36_000)),
+    (&["iot"], ZoneAbbreviation::Dynamic("Indian/Chagos")),
+    (&["irkst", "irkt"], ZoneAbbreviation::Dynamic("Asia/Irkutsk")),
+    (&["irt"], ZoneAbbreviation::Standard(12_600)),
+    (&["jayt", "jst", "kst", "pwt"], ZoneAbbreviation::Standard(32_400)),
+    (&["kdt"], ZoneAbbreviation::Daylight(36_000)),
+    (&["kgst", "pkst", "uzst", "yekst"], ZoneAbbreviation::Daylight(21_600)),
+    (&["kgt"], ZoneAbbreviation::Dynamic("Asia/Bishkek")),
+    (&["kost"], ZoneAbbreviation::Dynamic("Pacific/Kosrae")),
+    (&["krast", "krat"], ZoneAbbreviation::Dynamic("Asia/Krasnoyarsk")),
+    (&["lhdt"], ZoneAbbreviation::Dynamic("Australia/Lord_Howe")),
+    (&["lhst"], ZoneAbbreviation::Standard(37_800)),
+    (&["lint"], ZoneAbbreviation::Dynamic("Pacific/Kiritimati")),
+    (&["lkt"], ZoneAbbreviation::Dynamic("Asia/Colombo")),
+    (&["magst", "magt"], ZoneAbbreviation::Dynamic("Asia/Magadan")),
+    (&["mart"], ZoneAbbreviation::Standard(-34_200)),
+    (&["mawt"], ZoneAbbreviation::Dynamic("Antarctica/Mawson")),
+    (&["mdt"], ZoneAbbreviation::Daylight(-21_600)),
+    (&["mmt"], ZoneAbbreviation::Standard(23_400)),
+    (&["msd"], ZoneAbbreviation::Daylight(14_400)),
+    (&["msk"], ZoneAbbreviation::Dynamic("Europe/Moscow")),
+    (&["mst"], ZoneAbbreviation::Standard(-25_200)),
+    (&["must"], ZoneAbbreviation::Daylight(18_000)),
+    (&["mut", "ret", "sct"], ZoneAbbreviation::Standard(14_400)),
+    (&["mvt", "pkt", "tft", "tjt", "uzt"], ZoneAbbreviation::Standard(18_000)),
+    (&["ndt"], ZoneAbbreviation::Daylight(-9000)),
+    (&["nft", "nst"], ZoneAbbreviation::Standard(-12_600)),
+    (&["novst", "novt"], ZoneAbbreviation::Dynamic("Asia/Novosibirsk")),
+    (&["npt"], ZoneAbbreviation::Standard(20_700)),
+    (&["nut"], ZoneAbbreviation::Dynamic("Pacific/Niue")),
+    (&["omsst", "omst"], ZoneAbbreviation::Dynamic("Asia/Omsk")),
+    (&["pdt"], ZoneAbbreviation::Daylight(-25_200)),
+    (&["petst", "pett"], ZoneAbbreviation::Dynamic("Asia/Kamchatka")),
+    (&["pont", "vut"], ZoneAbbreviation::Standard(39_600)),
+    (&["pst"], ZoneAbbreviation::Standard(-28_800)),
+    (&["pyt"], ZoneAbbreviation::Dynamic("America/Asuncion")),
+    (&["sgt"], ZoneAbbreviation::Dynamic("Asia/Singapore")),
+    (&["tkt"], ZoneAbbreviation::Dynamic("Pacific/Fakaofo")),
+    (&["tmt"], ZoneAbbreviation::Dynamic("Asia/Ashgabat")),
+    (&["tot"], ZoneAbbreviation::Standard(46_800)),
+    (&["ulat"], ZoneAbbreviation::Dynamic("Asia/Ulaanbaatar")),
+    (&["vet"], ZoneAbbreviation::Dynamic("America/Caracas")),
+    (&["vlast", "vlat"], ZoneAbbreviation::Dynamic("Asia/Vladivostok")),
+    (&["volt"], ZoneAbbreviation::Dynamic("Europe/Volgograd")),
+    (&["wadt"], ZoneAbbreviation::Daylight(28_800)),
+    (&["yakst", "yakt"], ZoneAbbreviation::Dynamic("Asia/Yakutsk")),
+    (&["yekt"], ZoneAbbreviation::Dynamic("Asia/Yekaterinburg")),
 ];
 
 pub(super) fn abbreviation(word: &str) -> Option<ZoneAbbreviation> {
-    let index = ABBREVIATIONS.binary_search_by(|(name, _)| (*name).cmp(word)).ok()?;
-    ABBREVIATIONS.get(index).map(|(_, abbreviation)| *abbreviation)
+    let (_, abbreviation) = ABBREVIATIONS.iter().find(|(names, _)| names.contains(&word))?;
+    Some(*abbreviation)
 }
 
 /// Whether a lower-cased zone name always denotes UTC, whatever time-zone database is installed.
@@ -251,9 +151,9 @@ pub(super) fn is_utc_zone_name(name: &str) -> bool {
 
 /// Reads a signed numeric UTC offset (`-8`, `-0800`, `+05:30`, `+05:30:15`) into seconds east of
 /// UTC. Hours run to 15, and four or more characters without a colon are `hhmm`.
-pub(super) fn parse_numeric_offset(text: &str) -> Result<i32, OffsetError> {
+pub(super) fn parse_numeric_offset(text: &str) -> Result<i32, DecodeError> {
     if !text.starts_with(['-', '+']) {
-        return Err(OffsetError::Malformed);
+        return Err(DecodeError::Malformed);
     }
     let (negative, digits) = split_sign(text);
     let ([hours, minutes, seconds], rest) = offset_parts(digits, text.len())?;
@@ -261,17 +161,17 @@ pub(super) fn parse_numeric_offset(text: &str) -> Result<i32, OffsetError> {
         && (0..MINUTES_PER_HOUR).contains(&minutes)
         && (0..SECONDS_PER_MINUTE).contains(&seconds);
     if !in_range {
-        return Err(OffsetError::OutOfRange);
+        return Err(DecodeError::OffsetOutOfRange);
     }
     if !rest.is_empty() {
-        return Err(OffsetError::Malformed);
+        return Err(DecodeError::Malformed);
     }
     let magnitude = (hours * MINUTES_PER_HOUR + minutes) * SECONDS_PER_MINUTE + seconds;
     Ok(if negative { -magnitude } else { magnitude })
 }
 
-fn offset_parts(digits: &str, signed_length: usize) -> Result<([i32; 3], &str), OffsetError> {
-    let (hours, rest) = int_prefix(digits).map_err(|_| OffsetError::OutOfRange)?;
+fn offset_parts(digits: &str, signed_length: usize) -> Result<([i32; 3], &str), DecodeError> {
+    let (hours, rest) = int_prefix(digits).map_err(|_| DecodeError::OffsetOutOfRange)?;
     if rest.is_empty() && signed_length > 3 {
         return Ok(([hours / 100, hours % 100, 0], rest));
     }
@@ -280,23 +180,27 @@ fn offset_parts(digits: &str, signed_length: usize) -> Result<([i32; 3], &str), 
     Ok(([hours, minutes, seconds], rest))
 }
 
-fn colon_part(text: &str) -> Result<(i32, &str), OffsetError> {
+fn colon_part(text: &str) -> Result<(i32, &str), DecodeError> {
     let Some(digits) = text.strip_prefix(':') else { return Ok((0, text)) };
-    int_prefix(digits).map_err(|_| OffsetError::OutOfRange)
+    int_prefix(digits).map_err(|_| DecodeError::OffsetOutOfRange)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::temporal::rules::ZoneRules;
 
     #[test]
-    fn tables_are_strictly_sorted_and_dynamic_abbreviations_name_bundled_zones() {
-        assert!(ABBREVIATIONS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    fn abbreviations_are_listed_once_and_dynamic_ones_name_bundled_zones() {
+        let names: Vec<&str> =
+            ABBREVIATIONS.iter().flat_map(|(names, _)| *names).copied().collect();
+        assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
         assert!(UTC_ZONE_NAMES.windows(2).all(|pair| pair[0] < pair[1]));
-        for (name, abbreviation) in ABBREVIATIONS {
+        for (names, abbreviation) in ABBREVIATIONS {
             if let ZoneAbbreviation::Dynamic(zone) = abbreviation {
-                assert!(ZoneRules::named(zone).is_some(), "{name} -> {zone}");
+                assert!(ZoneRules::named(zone).is_some(), "{names:?} -> {zone}");
             }
         }
     }
@@ -316,9 +220,9 @@ mod tests {
         assert_eq!(parse_numeric_offset("+0530"), Ok(19_800));
         assert_eq!(parse_numeric_offset("+05:30:15"), Ok(19_815));
         assert_eq!(parse_numeric_offset("+05:"), Ok(18_000));
-        assert_eq!(parse_numeric_offset("+053015"), Err(OffsetError::OutOfRange));
-        assert_eq!(parse_numeric_offset("+16"), Err(OffsetError::OutOfRange));
-        assert_eq!(parse_numeric_offset("+05.5"), Err(OffsetError::Malformed));
-        assert_eq!(parse_numeric_offset("08"), Err(OffsetError::Malformed));
+        assert_eq!(parse_numeric_offset("+053015"), Err(DecodeError::OffsetOutOfRange));
+        assert_eq!(parse_numeric_offset("+16"), Err(DecodeError::OffsetOutOfRange));
+        assert_eq!(parse_numeric_offset("+05.5"), Err(DecodeError::Malformed));
+        assert_eq!(parse_numeric_offset("08"), Err(DecodeError::Malformed));
     }
 }
