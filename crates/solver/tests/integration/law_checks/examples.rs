@@ -217,13 +217,8 @@ fn table_column(call: &Call, table: &str, schema: &str, column: &str) -> Option<
 
 fn has_a_null(example: &Example, table: &TableName, column: &ColumnName) -> bool {
     let dataset = example.dataset();
-    let Some(instance) = dataset.get(table) else {
-        return false;
-    };
-    let Some(index) = instance.column_index(column) else {
-        return false;
-    };
-    instance.rows.iter().any(|row| row.cells.get(index).is_some_and(CellValue::is_null))
+    let cells = dataset.get(table).map(|instance| column_cells(instance, column.as_str()));
+    cells.is_some_and(|cells| cells.contains(&CellValue::Null))
 }
 
 /// An example whose `t` and `out` rows are written as in [`rows`].
