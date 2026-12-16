@@ -2,15 +2,13 @@ use sqlws_frontend::{
     FrontendError, LoweredQuery, PreparedQuery, QueryDirectives, TextSpan, parse_sql_directives,
     prepare_query,
 };
-use sqlws_ir::SqlType::{Int, Numeric, Text};
 use sqlws_ir::{
-    AggFunc, AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, JoinKind, ProjectionItem,
-    RelationName, RelationalExpression, ScalarExpression, TableName, TableQualifier,
-    VerificationBound,
+    AggFunc, AggOp, ColumnName, IrError, RelationName, RelationalExpression, TableName,
+    TableQualifier, VerificationBound,
 };
 
 use crate::common::{
-    self, ColumnSummary, assert_unsupported, ir_source, parse_schema, rows, schema_summary,
+    self, assert_unsupported, columns, ir_source, parse_schema, plan_report, rows, sections,
     span_slice, span_text,
 };
 
@@ -75,129 +73,127 @@ fn ir_error(sql: &str) -> (IrError, &str) {
     (ir_source(&err).clone(), span_text(sql, &err))
 }
 
-const PLAN_SNAPSHOTS: [(&str, &str, &[ColumnSummary]); 12] = [
-    (
-        "snapshot_simple_select_where_with_aliases",
-        "SELECT order_id AS id, amount AS order_amount, note AS order_note \
-         FROM orders WHERE amount > 100 AND note IS NOT NULL",
-        &[("id", Int, false), ("order_amount", Int, false), ("order_note", Text, true)],
-    ),
-    (
-        "snapshot_select_star_single_table",
-        "SELECT * FROM orders",
-        &[
-            ("order_id", Int, false),
-            ("customer_id", Int, true),
-            ("amount", Int, false),
-            ("note", Text, true),
-        ],
-    ),
-    (
-        "snapshot_qualified_wildcard_with_left_join",
-        "SELECT o.*, p.amount AS payment_amount \
-         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id",
-        &[
-            ("order_id", Int, false),
-            ("customer_id", Int, true),
-            ("amount", Int, false),
-            ("note", Text, true),
-            ("payment_amount", Int, true),
-        ],
-    ),
-    (
-        "snapshot_left_join_with_aliases_and_on_predicate",
-        "SELECT o.order_id, o.amount, p.payment_id, p.amount AS paid_amount FROM orders AS o \
-         LEFT JOIN payments AS p ON o.order_id = p.order_id AND p.amount > 0",
-        &[
-            ("order_id", Int, false),
-            ("amount", Int, false),
-            ("payment_id", Int, true),
-            ("paid_amount", Int, true),
-        ],
-    ),
-    (
-        "snapshot_chained_three_table_join",
-        "SELECT c.name AS customer_name, o.order_id, o.amount, p.payment_id FROM orders o \
-         INNER JOIN customers c ON o.customer_id = c.customer_id \
-         LEFT JOIN payments p ON o.order_id = p.order_id",
-        &[
-            ("customer_name", Text, false),
-            ("order_id", Int, false),
-            ("amount", Int, false),
-            ("payment_id", Int, true),
-        ],
-    ),
-    (
-        "snapshot_self_join",
-        "SELECT o1.order_id AS primary_order_id, o2.order_id AS related_order_id, \
-         o2.amount AS related_amount FROM orders o1 \
-         LEFT JOIN orders o2 ON o1.customer_id = o2.customer_id AND o1.order_id <> o2.order_id",
-        &[
-            ("primary_order_id", Int, false),
-            ("related_order_id", Int, true),
-            ("related_amount", Int, true),
-        ],
-    ),
-    (
-        "snapshot_where_boolean_arithmetic_and_i64_min",
-        "SELECT order_id, amount FROM orders \
-         WHERE (note IS NULL OR (note IS NOT NULL AND NOT (amount <> 0))) \
-         AND (amount + 10 - 5) > -9223372036854775808",
-        &[("order_id", Int, false), ("amount", Int, false)],
-    ),
-    (
-        "snapshot_group_by_with_sum_and_counts",
-        "SELECT o.order_id, SUM(p.amount) AS total, COUNT(*) AS cnt, \
-         COUNT(p.payment_id) AS non_null_cnt \
-         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id",
-        &[
-            ("order_id", Int, false),
-            ("total", Int, true),
-            ("cnt", Int, false),
-            ("non_null_cnt", Int, false),
-        ],
-    ),
-    (
-        "snapshot_ungrouped_global_aggregate",
-        "SELECT SUM(amount) AS total, COUNT(*) AS cnt FROM orders",
-        &[("total", Int, true), ("cnt", Int, false)],
-    ),
-    (
-        "snapshot_compound_aggregate_expression",
-        "SELECT o.order_id, SUM(p.amount) + 1 AS adjusted \
-         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id",
-        &[("order_id", Int, false), ("adjusted", Int, true)],
-    ),
-    (
-        "snapshot_select_distinct_with_where_and_left_join",
-        "SELECT DISTINCT o.customer_id, p.order_id \
-         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id WHERE o.amount >= 50",
-        &[("customer_id", Int, true), ("order_id", Int, true)],
-    ),
-    (
-        "snapshot_literals_negation_and_bool_predicate",
-        "SELECT o.order_id, -o.amount AS negated_amount, NULL AS empty_tag FROM orders o \
-         INNER JOIN customers c ON o.customer_id = c.customer_id WHERE c.active AND c.name = 'vip'",
-        &[("order_id", Int, false), ("negated_amount", Int, false), ("empty_tag", Text, true)],
-    ),
+const SELECT_PLANS: [&str; 12] = [
+    "SELECT order_id AS id, amount AS order_amount, note AS order_note \
+     FROM orders WHERE amount > 100 AND note IS NOT NULL",
+    "SELECT * FROM orders",
+    "SELECT o.*, p.amount AS payment_amount \
+     FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id",
+    "SELECT o.order_id, o.amount, p.payment_id, p.amount AS paid_amount FROM orders AS o \
+     LEFT JOIN payments AS p ON o.order_id = p.order_id AND p.amount > 0",
+    "SELECT c.name AS customer_name, o.order_id, o.amount, p.payment_id FROM orders o \
+     INNER JOIN customers c ON o.customer_id = c.customer_id \
+     LEFT JOIN payments p ON o.order_id = p.order_id",
+    "SELECT o1.order_id AS primary_order_id, o2.order_id AS related_order_id, \
+     o2.amount AS related_amount FROM orders o1 \
+     LEFT JOIN orders o2 ON o1.customer_id = o2.customer_id AND o1.order_id <> o2.order_id",
+    "SELECT order_id, amount FROM orders \
+     WHERE (note IS NULL OR (note IS NOT NULL AND NOT (amount <> 0))) \
+     AND (amount + 10 - 5) > -9223372036854775808",
+    "SELECT o.order_id, SUM(p.amount) AS total, COUNT(*) AS cnt, \
+     COUNT(p.payment_id) AS non_null_cnt \
+     FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id",
+    "SELECT SUM(amount) AS total, COUNT(*) AS cnt FROM orders",
+    "SELECT o.order_id, SUM(p.amount) + 1 AS adjusted \
+     FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id",
+    "SELECT DISTINCT o.customer_id, p.order_id \
+     FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id WHERE o.amount >= 50",
+    "SELECT o.order_id, -o.amount AS negated_amount, NULL AS empty_tag FROM orders o \
+     INNER JOIN customers c ON o.customer_id = c.customer_id WHERE c.active AND c.name = 'vip'",
+];
+
+const CTE_PLANS: [&str; 12] = [
+    "WITH big AS (SELECT order_id, amount FROM orders WHERE amount > 100) \
+     SELECT order_id, amount FROM big WHERE amount < 500",
+    "WITH big AS (SELECT order_id, customer_id, amount FROM orders WHERE amount > 100), \
+     big_known AS (SELECT order_id, customer_id FROM big WHERE customer_id IS NOT NULL) \
+     SELECT order_id, customer_id FROM big_known",
+    "WITH open_orders AS (SELECT order_id, customer_id, note, NULL AS memo FROM orders) \
+     SELECT c.name, oo.order_id, oo.note, oo.memo \
+     FROM customers c LEFT JOIN open_orders oo ON c.customer_id = oo.customer_id",
+    "WITH big AS (SELECT order_id, customer_id FROM orders WHERE amount > 100) \
+     SELECT a.order_id AS first_id, b.order_id AS second_id FROM big a INNER JOIN big b \
+     ON a.customer_id = b.customer_id AND a.order_id <> b.order_id",
+    "WITH totals AS (SELECT order_id, SUM(amount) AS total, COUNT(*) AS cnt \
+     FROM payments GROUP BY order_id) SELECT o.order_id, t.total, t.cnt \
+     FROM orders o LEFT JOIN totals t ON o.order_id = t.order_id",
+    "WITH buyers AS (SELECT DISTINCT customer_id FROM orders) \
+     SELECT c.name FROM customers c INNER JOIN buyers b ON c.customer_id = b.customer_id",
+    "WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) SELECT * FROM paid",
+    "WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) \
+     SELECT o.note, p.* FROM orders o LEFT JOIN paid p ON o.order_id = p.order_id",
+    "WITH orders AS (SELECT payment_id, amount FROM payments) SELECT * FROM orders",
+    "WITH orders AS (SELECT order_id FROM orders WHERE amount > 0) SELECT order_id FROM orders",
+    "WITH big AS (SELECT order_id FROM orders WHERE amount > 100), \
+     summary AS (\
+       WITH big_paid AS (SELECT b.order_id, p.payment_id FROM big b \
+         INNER JOIN payments p ON b.order_id = p.order_id) \
+       SELECT order_id, COUNT(payment_id) AS paid_cnt FROM big_paid GROUP BY order_id) \
+     SELECT order_id, paid_cnt FROM summary",
+    "WITH r AS (SELECT order_id FROM orders), \
+     s AS (WITH r AS (SELECT payment_id FROM payments) SELECT payment_id FROM r) \
+     SELECT payment_id FROM s",
+];
+
+const LAWS_ON_A_JOIN: &str = "-- @bound 4\n\
+    -- @law unique(order_id)\n\
+    -- @law not_null(order_id)\n\
+    -- @law preserves_sum(orders.amount -> total_amount)\n\
+    SELECT o.order_id, o.amount AS total_amount, COUNT(p.payment_id) AS payment_count\n\
+    FROM orders o\n\
+    LEFT JOIN payments p ON o.order_id = p.order_id\n\
+    GROUP BY o.order_id, o.amount";
+
+const LAWS_ON_A_CTE: &str = "-- @law unique(order_id)\n\
+    -- @law not_null(order_id)\n\
+    -- @law preserves_sum(payments.amount -> total)\n\
+    WITH totals AS (SELECT order_id, SUM(amount) AS total FROM payments GROUP BY order_id)\n\
+    SELECT t.order_id, t.total FROM totals t";
+
+const SHARED_ID_PLANS: [&str; 2] = [
+    "WITH r AS (SELECT id, customer_id FROM orders WHERE amount > 0) \
+     SELECT r.id AS cte_id, o.id AS base_id, o.amount \
+     FROM r INNER JOIN orders o ON r.id = o.id",
+    "SELECT o.id AS order_id, c.id AS customer_id, \
+     COUNT(*) AS row_count, SUM(o.amount) AS total_amount \
+     FROM orders o \
+     LEFT JOIN customers c ON o.customer_id = c.id \
+     GROUP BY o.id, c.id",
 ];
 
 #[test]
-fn snapshot_query_plans_and_output_schemas() {
-    for (name, sql, schema) in PLAN_SNAPSHOTS {
-        let lowered = lower_ok(sql);
-        insta::assert_snapshot!(name, lowered.plan.to_string());
-        assert_eq!(schema_summary(&lowered.output_schema.columns), schema, "{name}");
-    }
+fn snapshot_query_plans_and_output_columns() {
+    insta::assert_snapshot!(sections([
+        ("select", plan_report(SAMPLE_SCHEMA_TOML, &SELECT_PLANS)),
+        ("with", plan_report(SAMPLE_SCHEMA_TOML, &CTE_PLANS)),
+        ("laws", plan_report(SAMPLE_SCHEMA_TOML, &[LAWS_ON_A_JOIN, LAWS_ON_A_CTE])),
+        ("orders and customers share the column name id", {
+            plan_report(SHARED_ID_SCHEMA_TOML, &SHARED_ID_PLANS)
+        }),
+    ]));
+}
+
+fn prepare(sql: &str) -> PreparedQuery {
+    let schema = parse_schema(SAMPLE_SCHEMA_TOML);
+    let prepared = prepare_query(sql, &schema, None).expect("query should prepare");
+    let lowered = lower_ok(sql);
+    let lowering = (&prepared.plan, &prepared.output_schema);
+    assert_eq!(lowering, (&lowered.plan, &lowered.output_schema), "`{sql}`");
+    prepared
+}
+
+fn law_labels(prepared: &PreparedQuery) -> Vec<&str> {
+    prepared.spec.laws.iter().map(|claim| claim.label.text.as_str()).collect()
 }
 
 #[test]
 fn preparation_follows_foreign_keys_from_children_to_parents() {
     let schema = parse_schema(SAMPLE_SCHEMA_TOML);
-    let sql = "-- @law not_null(order_id)\n\
-               WITH recent AS (SELECT order_id FROM orders WHERE amount > 0)\n\
-               SELECT DISTINCT order_id FROM recent";
-    let prepared = prepare_query(sql, &schema, None).unwrap();
+    let prepared = prepare(
+        "-- @law not_null(order_id)\n\
+         WITH recent AS (SELECT order_id FROM orders WHERE amount > 0)\n\
+         SELECT DISTINCT order_id FROM recent",
+    );
     let names: Vec<_> = prepared.spec.catalog.tables.keys().cloned().collect();
     assert_eq!(names, [TableName::public("customers"), TableName::public("orders")]);
     let labels: Vec<_> = prepared.spec.axioms.iter().map(|a| a.label.text.as_str()).collect();
@@ -210,8 +206,7 @@ fn preparation_follows_foreign_keys_from_children_to_parents() {
             "foreign_key(public.orders.customer_id -> public.customers.customer_id)",
         ]
     );
-    let sql = "-- @law unique(payment_id)\nSELECT payment_id FROM payments";
-    let prepared = prepare_query(sql, &schema, None).unwrap();
+    let prepared = prepare("-- @law unique(payment_id)\nSELECT payment_id FROM payments");
     assert_eq!(prepared.spec.catalog, *schema.catalog());
     assert_eq!(prepared.spec.axioms, schema.axioms());
 }
@@ -233,10 +228,7 @@ fn totals_connect_both_sides_even_when_only_one_side_is_queried() {
              input_table = '{input}'
              output_table = '{output}'
              {by}
-             [[tables]]
-             schema = 'archive'
-             name = 'orders'
-             columns = [{{ name = 'id', type = 'int' }}]"
+             archive.orders(id int)"
         ));
         let sql = "-- @law unique(order_id)\nSELECT order_id FROM orders";
         let prepared = prepare_query(sql, &schema, None).unwrap();
@@ -250,50 +242,25 @@ fn totals_connect_both_sides_even_when_only_one_side_is_queried() {
 }
 
 #[test]
-fn snapshot_prepare_query_end_to_end_with_directives() {
-    let schema = parse_schema(SAMPLE_SCHEMA_TOML);
-    let sql = concat!(
-        "-- @bound 4\n",
-        "-- @law unique(order_id)\n",
-        "-- @law not_null(order_id)\n",
-        "-- @law preserves_sum(orders.amount -> total_amount)\n",
-        "SELECT o.order_id, o.amount AS total_amount, COUNT(p.payment_id) AS payment_count\n",
-        "FROM orders o\n",
-        "LEFT JOIN payments p ON o.order_id = p.order_id\n",
-        "GROUP BY o.order_id, o.amount",
-    );
-
-    let directives: QueryDirectives = parse_sql_directives(sql).expect("directives should parse");
+fn prepare_query_reads_the_bound_and_laws_of_its_directives() {
+    let directives: QueryDirectives =
+        parse_sql_directives(LAWS_ON_A_JOIN).expect("directives should parse");
     assert_eq!(directives.bound_override.map(|(bound, _)| bound.get()), Some(4));
     assert_eq!(directives.laws.len(), 3);
     for law in &directives.laws {
-        assert!(!span_slice(sql, law.span).is_empty(), "expected non-empty law directive span");
+        assert!(!span_slice(LAWS_ON_A_JOIN, law.span).is_empty(), "expected a law directive span");
     }
-
-    let prepared: PreparedQuery = prepare_query(sql, &schema, None).expect("query should prepare");
-    insta::assert_snapshot!(prepared.plan.to_string());
+    let schema = parse_schema(SAMPLE_SCHEMA_TOML);
+    let prepared = prepare(LAWS_ON_A_JOIN);
     assert_eq!(prepared.spec.max_bound.get(), 4);
     assert_eq!(&prepared.spec.catalog, schema.catalog());
     assert_eq!(prepared.spec.axioms.as_slice(), schema.axioms());
-    let labels: Vec<&str> =
-        prepared.spec.laws.iter().map(|claim| claim.label.text.as_str()).collect();
-    assert_eq!(
-        labels,
-        [
-            "unique(order_id)",
-            "not_null(order_id)",
-            "preserves_sum(public.orders.amount -> total_amount)",
-        ]
-    );
-    assert_eq!(
-        schema_summary(&prepared.output_schema.columns),
-        [("order_id", Int, false), ("total_amount", Int, false), ("payment_count", Int, false)]
-    );
-
+    let sum = "preserves_sum(public.orders.amount -> total_amount)";
+    assert_eq!(law_labels(&prepared), ["unique(order_id)", "not_null(order_id)", sum]);
     let cli_bound = VerificationBound::new(6).expect("non-zero bound");
-    let overridden =
-        prepare_query(sql, &schema, Some(cli_bound)).expect("cli override should prepare");
+    let overridden = prepare_query(LAWS_ON_A_JOIN, &schema, Some(cli_bound)).unwrap();
     assert_eq!(overridden.spec.max_bound.get(), 6);
+    assert_eq!(prepare(LAWS_ON_A_CTE).spec.laws.len(), 3);
 }
 
 const EXACT_PLANS: [(&str, &str); 5] = [
@@ -320,14 +287,14 @@ const EXACT_PLANS: [(&str, &str); 5] = [
     ),
 ];
 
-const OUTPUT_SCHEMAS: [(&str, &[ColumnSummary]); 4] = [
-    ("SELECT (SUM(amount)) AS total FROM orders", &[("total", Int, true)]),
-    ("SELECT 1.5 AS ratio FROM orders", &[("ratio", Numeric, false)]),
+const OUTPUT_COLUMNS: [(&str, &str); 4] = [
+    ("SELECT (SUM(amount)) AS total FROM orders", "total int"),
+    ("SELECT 1.5 AS ratio FROM orders", "ratio numeric not null"),
     (
         "SELECT ORDER_ID, AMOUNT FROM ORDERS WHERE AMOUNT != 0",
-        &[("order_id", Int, false), ("amount", Int, false)],
+        "order_id int not null, amount int not null",
     ),
-    ("SELECT public.orders.order_id FROM public.orders", &[("order_id", Int, false)]),
+    ("SELECT public.orders.order_id FROM public.orders", "order_id int not null"),
 ];
 
 #[test]
@@ -343,91 +310,12 @@ fn lowers_numeric_literals_aliases_grouping_and_identifiers_exactly() {
     for (sql, plan) in EXACT_PLANS {
         assert_eq!(lower_ok(sql).plan.to_string(), plan, "`{sql}`");
     }
-    for (sql, schema) in OUTPUT_SCHEMAS {
-        assert_eq!(schema_summary(&lower_ok(sql).output_schema.columns), schema, "`{sql}`");
+    for (sql, expected) in OUTPUT_COLUMNS {
+        assert_eq!(columns(&lower_ok(sql).output_schema.columns), expected, "`{sql}`");
     }
-    let cased_schema = "[[tables]]\nname = \"Orders\"\n\
-                        columns = [{ name = \"OrderId\", type = \"int\", nullable = false }]\n";
-    let quoted = common::lower_ok(cased_schema, r#"SELECT "OrderId" FROM "Orders""#);
-    assert_eq!(schema_summary(&quoted.output_schema.columns), [("OrderId", Int, false)]);
-}
-
-const CTE_PLAN_CASES: [(&str, &str); 12] = [
-    (
-        "snapshot_cte_single",
-        "WITH big AS (SELECT order_id, amount FROM orders WHERE amount > 100) \
-         SELECT order_id, amount FROM big WHERE amount < 500",
-    ),
-    (
-        "snapshot_cte_chained_second_reads_first",
-        "WITH big AS (SELECT order_id, customer_id, amount FROM orders WHERE amount > 100), \
-         big_known AS (SELECT order_id, customer_id FROM big WHERE customer_id IS NOT NULL) \
-         SELECT order_id, customer_id FROM big_known",
-    ),
-    (
-        "snapshot_left_join_onto_cte_with_null_literal_and_nullable_columns",
-        "WITH open_orders AS (SELECT order_id, customer_id, note, NULL AS memo FROM orders) \
-         SELECT c.name, oo.order_id, oo.note, oo.memo \
-         FROM customers c LEFT JOIN open_orders oo ON c.customer_id = oo.customer_id",
-    ),
-    (
-        "snapshot_cte_self_join_with_two_aliases",
-        "WITH big AS (SELECT order_id, customer_id FROM orders WHERE amount > 100) \
-         SELECT a.order_id AS first_id, b.order_id AS second_id FROM big a INNER JOIN big b \
-         ON a.customer_id = b.customer_id AND a.order_id <> b.order_id",
-    ),
-    (
-        "snapshot_cte_with_group_by_aggregate_body",
-        "WITH totals AS (SELECT order_id, SUM(amount) AS total, COUNT(*) AS cnt \
-         FROM payments GROUP BY order_id) SELECT o.order_id, t.total, t.cnt \
-         FROM orders o LEFT JOIN totals t ON o.order_id = t.order_id",
-    ),
-    (
-        "snapshot_cte_with_distinct_body",
-        "WITH buyers AS (SELECT DISTINCT customer_id FROM orders) \
-         SELECT c.name FROM customers c INNER JOIN buyers b ON c.customer_id = b.customer_id",
-    ),
-    (
-        "snapshot_cte_star_wildcard",
-        "WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) SELECT * FROM paid",
-    ),
-    (
-        "snapshot_cte_qualified_wildcard_with_left_join",
-        "WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) \
-         SELECT o.note, p.* FROM orders o LEFT JOIN paid p ON o.order_id = p.order_id",
-    ),
-    (
-        "snapshot_cte_shadows_catalog_table",
-        "WITH orders AS (SELECT payment_id, amount FROM payments) SELECT * FROM orders",
-    ),
-    (
-        "snapshot_cte_body_naming_itself_reads_the_catalog_table",
-        "WITH orders AS (SELECT order_id FROM orders WHERE amount > 0) SELECT order_id FROM orders",
-    ),
-    (
-        "snapshot_nested_with_inside_cte_body_sees_outer_cte",
-        "WITH big AS (SELECT order_id FROM orders WHERE amount > 100), \
-         summary AS (\
-           WITH big_paid AS (SELECT b.order_id, p.payment_id FROM big b \
-             INNER JOIN payments p ON b.order_id = p.order_id) \
-           SELECT order_id, COUNT(payment_id) AS paid_cnt FROM big_paid GROUP BY order_id) \
-         SELECT order_id, paid_cnt FROM summary",
-    ),
-    (
-        "snapshot_nested_with_may_shadow_an_outer_cte",
-        "WITH r AS (SELECT order_id FROM orders), \
-         s AS (WITH r AS (SELECT payment_id FROM payments) SELECT payment_id FROM r) \
-         SELECT payment_id FROM s",
-    ),
-];
-
-#[test]
-fn snapshot_cte_plans_and_output_schemas() {
-    for (name, sql) in CTE_PLAN_CASES {
-        let lowered = lower_ok(sql);
-        let schema = schema_summary(&lowered.output_schema.columns);
-        insta::assert_snapshot!(name, format!("{sql}\n\n{}\n\n{schema:?}", lowered.plan));
-    }
+    let quoted =
+        common::lower_ok("Orders(OrderId int not null)", r#"SELECT "OrderId" FROM "Orders""#);
+    assert_eq!(columns(&quoted.output_schema.columns), "OrderId int not null");
 }
 
 #[test]
@@ -444,42 +332,11 @@ fn cte_materialized_hints_do_not_change_the_plan() {
 }
 
 #[test]
-fn snapshot_cte_joined_to_base_table_sharing_column_name() {
-    let sql = "WITH r AS (SELECT id, customer_id FROM orders WHERE amount > 0) \
-               SELECT r.id AS cte_id, o.id AS base_id, o.amount \
-               FROM r INNER JOIN orders o ON r.id = o.id";
-    let lowered = common::lower_ok(SHARED_ID_SCHEMA_TOML, sql);
-    insta::assert_snapshot!(lowered.plan.to_string());
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        [("cte_id", Int, false), ("base_id", Int, false), ("amount", Int, false)]
-    );
-
+fn cte_and_base_table_sharing_a_column_name_need_qualified_references() {
     let ambiguous =
         "WITH r AS (SELECT id FROM orders) SELECT id FROM r INNER JOIN orders o ON r.id = o.id";
     let err = common::lower_err(SHARED_ID_SCHEMA_TOML, ambiguous);
     assert_eq!(*ir_source(&err), IrError::AmbiguousColumn(ColumnName::new("id")));
-}
-
-#[test]
-fn snapshot_prepare_query_with_laws_over_cte_output_columns() {
-    let sql = concat!(
-        "-- @law unique(order_id)\n",
-        "-- @law not_null(order_id)\n",
-        "-- @law preserves_sum(payments.amount -> total)\n",
-        "WITH totals AS (\n",
-        "  SELECT order_id, SUM(amount) AS total FROM payments GROUP BY order_id\n",
-        ")\n",
-        "SELECT t.order_id, t.total FROM totals t",
-    );
-    let prepared =
-        prepare_query(sql, &parse_schema(SAMPLE_SCHEMA_TOML), None).expect("query should prepare");
-    insta::assert_snapshot!(prepared.plan.to_string());
-    assert_eq!(prepared.spec.laws.len(), 3);
-    assert_eq!(
-        schema_summary(&prepared.output_schema.columns),
-        [("order_id", Int, false), ("total", Int, true)]
-    );
 }
 
 const UNSUPPORTED_CONSTRUCTS: &str = "
@@ -792,7 +649,7 @@ fn semijoin_binds_names_at_the_innermost_matching_query_level() {
         "order_id IN (SELECT customer_id FROM customers WHERE customer_id > 1) AND amount > 0",
     ] {
         let lowered = lower_ok(&format!("SELECT o.order_id FROM orders o WHERE {predicate}"));
-        assert_eq!(schema_summary(&lowered.output_schema.columns), [("order_id", Int, false)]);
+        assert_eq!(columns(&lowered.output_schema.columns), "order_id int not null");
     }
     let query = lower_ok(
         "SELECT order_id FROM orders __sqlws_inner WHERE EXISTS (SELECT 1 FROM payments WHERE order_id = __sqlws_inner.order_id)",
@@ -872,58 +729,6 @@ fn semijoin_rejects_shapes_that_would_change_presence_or_multiplicity() {
     }
     unsupported_span(
         "WITH p AS (SELECT order_id FROM payments ORDER BY amount LIMIT 1) SELECT order_id FROM orders WHERE EXISTS (SELECT 1 FROM p)",
-    );
-}
-
-#[test]
-fn lowers_group_by_qualified_columns_sharing_bare_name_with_distinct_aliases() {
-    let sql = "SELECT o.id AS order_id, c.id AS customer_id, \
-               COUNT(*) AS row_count, SUM(o.amount) AS total_amount \
-               FROM orders o \
-               LEFT JOIN customers c ON o.customer_id = c.id \
-               GROUP BY o.id, c.id";
-    let lowered = common::lower_ok(SHARED_ID_SCHEMA_TOML, sql);
-    let qref = |t: &str, c: &str| ColumnRef::qualified(RelationName::new(t), ColumnName::new(c));
-    let uref = |c: &str| ColumnRef::unqualified(ColumnName::new(c));
-    let item = |col_ref: ColumnRef, alias: &str| ProjectionItem {
-        expr: ScalarExpression::Column(col_ref),
-        alias: ColumnName::new(alias),
-    };
-    let aggregate =
-        |op: AggOp, alias: &str| AggregateExpression { op, alias: ColumnName::new(alias) };
-    let RelationalExpression::Project { input, items } = &lowered.plan else {
-        panic!("expected Project root, got {:?}", lowered.plan);
-    };
-    let RelationalExpression::Aggregate { input: agg_input, group_by, aggregates } = input.as_ref()
-    else {
-        panic!("expected Aggregate under Project, got {input:?}");
-    };
-    assert!(matches!(agg_input.as_ref(), RelationalExpression::Join { kind: JoinKind::Left, .. }));
-    assert_eq!(group_by, &[qref("o", "id"), qref("c", "id")]);
-    assert_eq!(
-        aggregates,
-        &[
-            aggregate(AggOp::count_star(), "row_count"),
-            aggregate(AggOp::of(AggFunc::Sum, qref("o", "amount")), "total_amount"),
-        ]
-    );
-    assert_eq!(
-        items,
-        &[
-            item(qref("o", "id"), "order_id"),
-            item(qref("c", "id"), "customer_id"),
-            item(uref("row_count"), "row_count"),
-            item(uref("total_amount"), "total_amount"),
-        ]
-    );
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        [
-            ("order_id", Int, false),
-            ("customer_id", Int, true),
-            ("row_count", Int, false),
-            ("total_amount", Int, true)
-        ]
     );
 }
 
@@ -1028,7 +833,7 @@ fn ordered_limit_rejects_transitive_inlining_of_tied_choices() {
 fn count_distinct_resolves_qualified_sort_keys_without_conflating_plain_counts() {
     let sql = "SELECT DISTINCT COUNT(DISTINCT customer_id) AS n FROM orders";
     let lowered = lower_ok(sql);
-    assert_eq!(schema_summary(&lowered.output_schema.columns), [("n", Int, false)]);
+    assert_eq!(columns(&lowered.output_schema.columns), "n int not null");
     assert!(lowered.plan.to_string().contains("COUNT(DISTINCT customer_id)"));
     assert_eq!(lowered, lower_ok(&format!("{sql} ORDER BY COUNT(DISTINCT orders.customer_id)")));
     unsupported_span(&format!("{sql} ORDER BY COUNT(customer_id)"));
@@ -1155,10 +960,7 @@ fn average_supports_all_grouping_and_ordering_but_rejects_unsupported_arguments(
     let query = lower_ok(
         "SELECT customer_id, AVG(ALL amount) AS mean FROM orders GROUP BY customer_id ORDER BY AVG(amount) DESC LIMIT 2",
     );
-    assert_eq!(
-        schema_summary(&query.output_schema.columns),
-        [("customer_id", Int, true), ("mean", Numeric, true),]
-    );
+    assert_eq!(columns(&query.output_schema.columns), "customer_id int, mean numeric");
     for arg in ["*", "amount + 1", "DISTINCT amount", "COUNT(*)"] {
         unsupported_span(&format!("SELECT AVG({arg}) AS mean FROM orders"));
     }
