@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    CellValue, CivilDate, ColumnName, Date, IrError, LawName, Message, Numeric, Piece, Probe,
-    SqlType,
+    CellValue, CivilDate, ColumnName, Date, IrError, Message, Numeric, Piece, Probe, SqlType,
 };
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable, column, select_where};
+use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::relation::Relation;
@@ -50,7 +49,7 @@ impl Law for NoOverlap {
         let end_type = orderable_type(site.subject, &end)?;
         if !keys_comparable(start_type, end_type) {
             return Err(LawError::BoundTypeMismatch {
-                law: law(),
+                law: Self::name(),
                 start,
                 start_type,
                 end,
@@ -153,14 +152,14 @@ impl NoOverlap {
     }
 }
 
-fn law() -> LawName {
-    LawName::new(NoOverlap::DOC.name)
-}
-
 fn orderable_type(subject: &Relation<'_>, column: &ColumnName) -> Result<SqlType, LawError> {
     let actual = subject.column_type(column)?;
     if !actual.is_orderable() {
-        return Err(LawError::NotOrderable { law: law(), column: column.clone(), actual });
+        return Err(LawError::NotOrderable {
+            law: NoOverlap::name(),
+            column: column.clone(),
+            actual,
+        });
     }
     Ok(actual)
 }
@@ -197,7 +196,7 @@ fn bound_calls(
     start: &ColumnName,
     end: &ColumnName,
 ) -> Vec<Call> {
-    let unkeyed = Call::new(law())
+    let unkeyed = NoOverlap::call()
         .with("start", Value::Column(start.clone()))
         .with("end", Value::Column(end.clone()));
     let keys: Vec<ColumnName> = columns
@@ -215,22 +214,18 @@ fn bound_calls(
 }
 
 fn ranges_call() -> Call {
-    Call::new(law())
+    NoOverlap::call()
         .with("start", Value::column("open_time"))
         .with("end", Value::column("close_time"))
 }
 
-fn cell(value: Option<i128>) -> CellValue {
-    value.map_or(CellValue::Null, CellValue::Int)
-}
-
 fn table_example(name: &'static str, table: ExampleTable, call: Call, holds: bool) -> Example {
-    Example { name, subject: table.name.clone(), tables: vec![table], query: None, call, holds }
+    Example::new(name, Vec::new(), table, call, holds)
 }
 
 fn unkeyed_examples() -> Vec<Example> {
     let ranges = |rows: &[(Option<i128>, Option<i128>)]| {
-        let rows = rows.iter().map(|(start, end)| vec![cell(*start), cell(*end)]).collect();
+        let rows = rows.iter().map(|(start, end)| vec![int_cell(*start), int_cell(*end)]).collect();
         let columns = [("open_time", SqlType::Int), ("close_time", SqlType::Int)];
         ExampleTable::public("ranges", &columns, rows)
     };
@@ -263,7 +258,7 @@ fn keyed_examples() -> Vec<Example> {
     ];
     let call = ranges_call().with("by", Value::columns(&["token", "interval"]));
     let row = |token: Option<&str>, interval: i128, start: i128, end: i128| {
-        let token = token.map_or(CellValue::Null, |token| CellValue::Text(token.to_owned()));
+        let token = token.map_or(CellValue::Null, text);
         vec![token, CellValue::Int(interval), CellValue::Int(start), CellValue::Int(end)]
     };
     let example = |name, rows, holds| {
@@ -313,7 +308,7 @@ fn date_examples() -> Option<Vec<Example>> {
     let day = |day: u8| Date::from_civil(CivilDate::new(2026, 11, day)).map(CellValue::Date);
     let columns = [("check_in", SqlType::Date), ("check_out", SqlType::Date)];
     let bookings = |rows| ExampleTable::public("bookings", &columns, rows);
-    let call = Call::new(law())
+    let call = NoOverlap::call()
         .with("start", Value::column("check_in"))
         .with("end", Value::column("check_out"));
     let touch = vec![vec![day(1)?, day(5)?], vec![day(5)?, day(8)?]];
@@ -340,12 +335,6 @@ fn query_example() -> Example {
     );
     let query =
         select_where("candles", "c", &["open_time", "close_time"], eq(column("interval"), int(60)));
-    Example {
-        name: "query_where_isolates_non_overlapping_interval",
-        subject: out.name.clone(),
-        tables: vec![candles, out],
-        query: Some(query),
-        call: ranges_call(),
-        holds: true,
-    }
+    let name = "query_where_isolates_non_overlapping_interval";
+    Example::new(name, vec![candles], out, ranges_call(), true).with_query(query)
 }

@@ -53,6 +53,24 @@ pub struct Example {
 }
 
 impl Example {
+    /// An example over `inputs` and then `subject`, the table the law speaks about.
+    pub(crate) fn new(
+        name: &'static str,
+        inputs: Vec<ExampleTable>,
+        subject: ExampleTable,
+        call: Call,
+        holds: bool,
+    ) -> Self {
+        let subject_name = subject.name.clone();
+        let mut tables = inputs;
+        tables.push(subject);
+        Self { name, tables, subject: subject_name, query: None, call, holds }
+    }
+
+    pub(crate) fn with_query(self, query: RelationalExpression) -> Self {
+        Self { query: Some(query), ..self }
+    }
+
     #[must_use]
     pub fn catalog(&self) -> Catalog {
         let tables = self.tables.iter().map(|table| (table.name.clone(), table.schema()));
@@ -101,6 +119,14 @@ pub(crate) fn select_where(
 
 pub(crate) fn column(name: &str) -> ScalarExpression {
     ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new(name)))
+}
+
+pub(crate) fn text(value: &str) -> CellValue {
+    CellValue::Text(value.to_owned())
+}
+
+pub(crate) fn int_cell(value: Option<i128>) -> CellValue {
+    value.map_or(CellValue::Null, CellValue::Int)
 }
 
 #[cfg(test)]

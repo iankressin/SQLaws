@@ -1,12 +1,11 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
-    CellValue, ColumnName, IrError, LawName, Message, OutputColumn, Piece, Probe, SqlType,
-    TableName,
+    CellValue, ColumnName, IrError, Message, OutputColumn, Piece, Probe, SqlType, TableName,
 };
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable};
+use crate::example::{Example, ExampleTable, int_cell};
 use crate::host::{HostError, TableRef};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
@@ -122,15 +121,11 @@ fn parent_columns(site: &Site<'_>) -> Vec<(TableName, OutputColumn)> {
 }
 
 fn candidate(child: &ColumnName, parent: &TableName, column: &ColumnName) -> Call {
-    call()
+    ForeignKey::call()
         .with("child_column", Value::Column(child.clone()))
         .with("parent_table", Value::Table(parent.name().clone()))
         .with("parent_schema", Value::Schema(parent.schema().clone()))
         .with("parent_column", Value::Column(column.clone()))
-}
-
-fn call() -> Call {
-    Call::new(LawName::new(ForeignKey::DOC.name))
 }
 
 fn example(
@@ -147,7 +142,7 @@ fn example(
         subject: child.name.clone(),
         tables: vec![child, parent],
         query: None,
-        call: call()
+        call: ForeignKey::call()
             .with("child_column", Value::column("parent_id"))
             .with("parent_table", Value::table("parent"))
             .with("parent_column", Value::column("id")),
@@ -156,5 +151,5 @@ fn example(
 }
 
 fn one_column_rows(keys: &[Option<i128>]) -> Vec<Vec<CellValue>> {
-    keys.iter().map(|key| vec![key.map_or(CellValue::Null, CellValue::Int)]).collect()
+    keys.iter().map(|key| vec![int_cell(*key)]).collect()
 }

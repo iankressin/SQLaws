@@ -1,5 +1,6 @@
 mod at_least_once;
 mod at_most_once;
+mod counts;
 mod finite;
 mod foreign_key;
 mod no_overlap;
@@ -15,6 +16,7 @@ use crate::example::Example;
 use crate::host::TableRef;
 use crate::label::label;
 use crate::law::{DuckDb, Law, LawDoc, LawError};
+use crate::laws::counts::Count;
 use crate::params::{Form, Forms, Params};
 use crate::shared::world::World;
 use crate::site::Site;
@@ -62,11 +64,11 @@ pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<unique::Unique>(Forms::Both),
     LawDef::of::<not_null::NotNull>(Forms::Both),
     LawDef::of::<preserves_sum::PreservesSum>(Forms::Both),
-    LawDef::of::<preserves_count::PreservesCount>(Forms::Both),
+    LawDef::of::<Count<preserves_count::PreservesCount>>(Forms::Both),
     LawDef::of::<foreign_key::ForeignKey>(Forms::Axiom),
     LawDef::of::<no_overlap::NoOverlap>(Forms::Both),
-    LawDef::of::<at_most_once::AtMostOnce>(Forms::Both),
-    LawDef::of::<at_least_once::AtLeastOnce>(Forms::Both),
+    LawDef::of::<Count<at_most_once::AtMostOnce>>(Forms::Both),
+    LawDef::of::<Count<at_least_once::AtLeastOnce>>(Forms::Both),
     LawDef::of::<finite::Finite>(Forms::Both),
 ];
 

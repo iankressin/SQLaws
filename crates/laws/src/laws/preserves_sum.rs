@@ -1,10 +1,10 @@
 use sqlws_ir::{
-    CellValue, ColumnName, IrError, LawName, Numeric, Probe, ScalarExpression, SqlType, TableName,
+    CellValue, ColumnName, IrError, Numeric, Probe, ScalarExpression, SqlType, TableName,
     TypeContext,
 };
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable, column, select_where};
+use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
 use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
@@ -53,8 +53,8 @@ impl Law for PreservesSum {
             output_column,
             not_summable(TypeContext::PreservesSumOutputColumn),
         )?;
-        let filter = Filtered::bind(&law(), site, &rows, filtered)?;
-        let by = By::bind(&law(), &rows, site.subject, by)?;
+        let filter = Filtered::bind(&Self::name(), site, &rows, filtered)?;
+        let by = By::bind(&Self::name(), &rows, site.subject, by)?;
         let input = InputSide { table: input, filter, measure: input_measure };
         let totals = Totals::bind(site, input, output_measure, by, Compare::Equal)?;
         Ok(Self { totals })
@@ -123,7 +123,7 @@ fn input_columns(site: &Site<'_>) -> Vec<(TableName, ColumnName)> {
 }
 
 fn candidate(table: &TableName, input: &ColumnName, output: &ColumnName) -> Call {
-    call()
+    PreservesSum::call()
         .with("input_table", Value::Table(table.name().clone()))
         .with("input_schema", Value::Schema(table.schema().clone()))
         .with("input_column", Value::Column(input.clone()))
@@ -154,14 +154,6 @@ fn keyed_candidates(site: &Site<'_>) -> Vec<Call> {
 fn first_summable(rows: &Relation<'_>) -> Option<ColumnName> {
     let first = rows.columns().columns.iter().find(|column| summable(column.ty.sql))?;
     Some(first.name.clone())
-}
-
-fn call() -> Call {
-    Call::new(law())
-}
-
-fn law() -> LawName {
-    LawName::new(PreservesSum::DOC.name)
 }
 
 fn int_against_numeric() -> Option<Example> {
@@ -244,21 +236,18 @@ fn example(
     totals: Vec<CellValue>,
     holds: bool,
 ) -> Example {
-    let amounts = amounts.iter().map(|amount| vec![amount.map_or(CellValue::Null, CellValue::Int)]);
+    let amounts = amounts.iter().map(|amount| vec![int_cell(*amount)]);
     let orders = ExampleTable::public("orders", &[("amount", SqlType::Int)], amounts.collect());
     let totals = totals.into_iter().map(|total| vec![total]).collect();
     let out = ExampleTable::public("out", &[("total", SqlType::Numeric)], totals);
-    Example {
-        name,
-        subject: out.name.clone(),
-        tables: vec![orders, out],
-        call: call()
-            .with("input_table", Value::table("orders"))
-            .with("input_column", Value::column("amount"))
-            .with("output_column", Value::column("total")),
-        query: None,
-        holds,
-    }
+    Example::new(name, vec![orders], out, amount_to_total(), holds)
+}
+
+fn amount_to_total() -> Call {
+    PreservesSum::call()
+        .with("input_table", Value::table("orders"))
+        .with("input_column", Value::column("amount"))
+        .with("output_column", Value::column("total"))
 }
 
 struct KeyedSite {
@@ -333,7 +322,7 @@ fn by_customer_examples() -> Vec<Example> {
 fn by_two_keys_examples() -> Vec<Example> {
     let site = &BY_TWO_KEYS;
     let row = |key: Option<i128>, label: &str, amount: i128| {
-        vec![key.map_or(CellValue::Null, int), text(label), int(amount)]
+        vec![int_cell(key), text(label), int(amount)]
     };
     vec![
         keyed_example(
@@ -413,22 +402,12 @@ fn keyed_example(
 ) -> Example {
     let orders = ExampleTable::public("orders", site.orders, orders);
     let out = ExampleTable::public("out", site.out, out);
-    Example {
-        name,
-        subject: out.name.clone(),
-        tables: vec![orders, out],
-        call: call()
-            .with("input_table", Value::table("orders"))
-            .with("input_column", Value::column("amount"))
-            .with("output_column", Value::column("total"))
-            .with("by", Value::pairs(site.by)),
-        query: None,
-        holds,
-    }
+    let call = amount_to_total().with("by", Value::pairs(site.by));
+    Example::new(name, vec![orders], out, call, holds)
 }
 
 fn amount_call() -> Call {
-    call()
+    PreservesSum::call()
         .with("input_table", Value::table("orders"))
         .with("input_column", Value::column("amount"))
         .with("output_column", Value::column("amount"))
@@ -461,9 +440,7 @@ fn keyed_tables(orders: &[[Option<i128>; 3]], out: &[[Option<i128>; 2]]) -> [Exa
 }
 
 fn int_rows<const WIDTH: usize>(rows: &[[Option<i128>; WIDTH]]) -> Vec<Vec<CellValue>> {
-    rows.iter()
-        .map(|row| row.iter().map(|cell| cell.map_or(CellValue::Null, int)).collect())
-        .collect()
+    rows.iter().map(|row| row.iter().copied().map(int_cell).collect()).collect()
 }
 
 fn query_example(
@@ -475,18 +452,7 @@ fn query_example(
 ) -> Example {
     let selected: Vec<&str> = out.columns.iter().map(|column| column.name.as_str()).collect();
     let query = select_where("orders", "o", &selected, condition);
-    Example {
-        name,
-        subject: out.name.clone(),
-        tables: vec![orders, out],
-        call,
-        query: Some(query),
-        holds,
-    }
-}
-
-fn text(value: &str) -> CellValue {
-    CellValue::Text(value.to_owned())
+    Example::new(name, vec![orders], out, call, holds).with_query(query)
 }
 
 const fn int(value: i128) -> CellValue {
