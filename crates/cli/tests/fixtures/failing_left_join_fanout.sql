@@ -1,4 +1,5 @@
 -- check: schema.toml => Violated, Violated
+--   text: FAIL  unique(order_id)
 -- check: schema.toml tests/fixtures/passing_order_totals.sql => Proven, Proven, Proven, Violated, Violated
 --   json: /schema = "tests/fixtures/schema.toml"
 --   json: len(/files) = 2
