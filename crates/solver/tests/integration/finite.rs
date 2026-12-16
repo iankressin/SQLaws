@@ -1,20 +1,19 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggFunc, AggOp, BinaryOp, Catalog, CellValue, ClaimResult, Counterexample, Outcome,
-    RelationalExpression, Row, SqlType, TableInstance, TableName, Witness,
+    BinaryOp, Catalog, CellValue, ClaimResult, Counterexample, Outcome, RelationalExpression, Row,
+    TableInstance, TableName, Witness,
 };
 use sqlws_laws::Call;
-use sqlws_solver::verify;
+use sqlws_solver::{InputDomain, verify};
 
 use crate::law_checks::pin::pin_dataset;
 use crate::oracle::assert_bag_eq;
-use crate::support::assert::assert_proven;
-use crate::support::case::{CallSpec, verified};
+use crate::support::assert::{Verifier, verifier};
 use crate::support::dsl::{
-    agg_item, bin, bound, catalog, finite_axiom, finite_law, inputs, not_null_axiom, null_col,
-    numeric_cell, numeric_col, numeric_lit, numeric_typmod_col, proj_item, row, scan, spec,
-    table_rows, table_schema, ucol, uref,
+    agg_sum, aggregate, and, bin, bound, finite_axiom, finite_law, gt, inputs, neq, not_null_axiom,
+    numeric_cell, numeric_lit, numeric_typmod_col, project, row, scan, scan_where, spec,
+    table_catalog, table_rows, tables, ucol, uref,
 };
 
 type Dataset = BTreeMap<TableName, TableInstance>;
@@ -23,11 +22,11 @@ const X_VALUES: [Option<&str>; 6] =
     [None, Some("-Infinity"), Some("-1.5"), Some("0"), Some("Infinity"), Some("NaN")];
 
 fn x_catalog() -> Catalog {
-    catalog(vec![table_schema("t", vec![numeric_col("x", true)])])
+    tables(&[("t", "x numeric")])
 }
 
 fn kx_catalog() -> Catalog {
-    catalog(vec![table_schema("t", vec![null_col("k", SqlType::Int), numeric_col("x", true)])])
+    tables(&[("t", "k int, x numeric")])
 }
 
 fn x_rows(values: &[Option<&str>]) -> Dataset {
@@ -66,39 +65,28 @@ fn verdict_on(
     }
 }
 
-fn witness_of(plan: &RelationalExpression, checked: &CallSpec) -> Option<Witness> {
-    let pairs = verified(plan, checked);
-    let [(_, result)] = <[(Call, ClaimResult); 1]>::try_from(pairs).expect("one law, one result");
-    match result.outcome {
+fn witness_of(plan: &RelationalExpression, checked: &Verifier, law: &Call) -> Option<Witness> {
+    match checked.outcome_in(plan, law, InputDomain::POSTGRES) {
         Outcome::Violated { counterexample: _, witness } => Some(witness),
         Outcome::Proven { bound: _, uses: _ } => None,
     }
 }
 
+fn nan_witness() -> Witness {
+    Witness { probe: 0, row: row([numeric_cell("NaN")]) }
+}
+
 fn sum_of_x(group_by: &[&str]) -> RelationalExpression {
-    RelationalExpression::Aggregate {
-        input: Box::new(scan("t", None)),
-        group_by: group_by.iter().copied().map(uref).collect(),
-        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("x")), "total")],
-    }
+    let group_by = group_by.iter().copied().map(uref).collect();
+    aggregate(scan("t", None), group_by, vec![agg_sum(uref("x"), "total")])
 }
 
 fn x_minus_x(input: RelationalExpression) -> RelationalExpression {
-    RelationalExpression::Project {
-        input: Box::new(input),
-        items: vec![proj_item(bin(BinaryOp::Sub, ucol("x"), ucol("x")), "total")],
-    }
+    project(input, vec![(bin(BinaryOp::Sub, ucol("x"), ucol("x")), "total")])
 }
 
 fn t_without_nan() -> RelationalExpression {
-    RelationalExpression::Filter {
-        input: Box::new(scan("t", None)),
-        predicate: bin(BinaryOp::Neq, ucol("x"), numeric_lit("NaN")),
-    }
-}
-
-fn x_never_null(law: &Call) -> CallSpec {
-    spec(kx_catalog(), vec![not_null_axiom("t", "x")], vec![law.clone()], 3)
+    scan_where("t", neq(ucol("x"), numeric_lit("NaN")))
 }
 
 #[test]
@@ -149,42 +137,38 @@ fn a_sum_is_finite_unless_it_is_null_or_a_special_value_reaches_it() {
 #[test]
 fn a_finite_axiom_on_the_input_proves_the_output() {
     let law = finite_law("total");
+    let x_never_null = verifier(kx_catalog(), 3).with(vec![not_null_axiom("t", "x")]);
     for plan in [sum_of_x(&["k"]), x_minus_x(scan("t", None))] {
-        let with_axiom = spec(kx_catalog(), vec![finite_axiom("t", "x")], vec![law.clone()], 3);
-        assert_proven(&plan, &with_axiom, &law, 3);
-        let witness = witness_of(&plan, &x_never_null(&law));
+        verifier(kx_catalog(), 3).with(vec![finite_axiom("t", "x")]).proves(&plan, &law);
+        let witness = witness_of(&plan, &x_never_null, &law);
         let total = witness.as_ref().and_then(|witness| witness.row.cells.last());
         assert!(
             total.is_some_and(|total| *total != CellValue::Null),
             "a non-NULL `x` must still break `finite(total)` over {plan:#?}: {witness:?}"
         );
     }
-    let nan = Witness { probe: 0, row: row([numeric_cell("NaN")]) };
     let infinite_x = x_minus_x(t_without_nan());
-    assert_eq!(witness_of(&infinite_x, &x_never_null(&law)), Some(nan), "Infinity - Infinity");
+    assert_eq!(
+        witness_of(&infinite_x, &x_never_null, &law),
+        Some(nan_witness()),
+        "Infinity - Infinity"
+    );
 }
 
 #[test]
-fn a_positive_filter_keeps_nan() {
+fn nan_breaks_finite_past_a_positive_filter_and_in_a_typmod_column() {
     let law = finite_law("x");
-    let never_null = catalog(vec![table_schema("t", vec![numeric_col("x", false)])]);
-    let checked = spec(never_null, Vec::new(), vec![law], 2);
-    let positive = bin(BinaryOp::Gt, ucol("x"), numeric_lit("0"));
-    let below_infinity = bin(BinaryOp::Neq, ucol("x"), numeric_lit("Infinity"));
-    let plan = RelationalExpression::Filter {
-        input: Box::new(scan("t", None)),
-        predicate: bin(BinaryOp::And, positive, below_infinity),
-    };
-    let nan = Witness { probe: 0, row: row([numeric_cell("NaN")]) };
-    assert_eq!(witness_of(&plan, &checked), Some(nan), "NaN sorts above every number");
-}
+    let never_null = verifier(tables(&[("t", "x numeric not null")]), 2);
+    let positive = gt(ucol("x"), numeric_lit("0"));
+    let below_infinity = neq(ucol("x"), numeric_lit("Infinity"));
+    let plan = scan_where("t", and(positive, below_infinity));
+    assert_eq!(
+        witness_of(&plan, &never_null, &law),
+        Some(nan_witness()),
+        "NaN sorts above every number"
+    );
 
-#[test]
-fn a_typmod_column_breaks_finite_only_with_nan() {
-    let law = finite_law("x");
-    let typmod = catalog(vec![table_schema("t", vec![numeric_typmod_col("x", false, 10, 2)])]);
-    let checked = spec(typmod, Vec::new(), vec![law.clone()], 2);
-    let nan = Witness { probe: 0, row: row([numeric_cell("NaN")]) };
-    assert_eq!(witness_of(&scan("t", None), &checked), Some(nan));
-    assert_proven(&t_without_nan(), &checked, &law, 2);
+    let typmod = verifier(table_catalog("t", vec![numeric_typmod_col("x", false, 10, 2)]), 2);
+    assert_eq!(witness_of(&scan("t", None), &typmod, &law), Some(nan_witness()));
+    typmod.proves(&t_without_nan(), &law);
 }

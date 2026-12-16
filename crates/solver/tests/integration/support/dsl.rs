@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef,
-    ColumnType, Date, LawName, Literal, Numeric, NumericTypmod, ProjectionItem, RelationName,
-    RelationalExpression, Row, ScalarExpression, SchemaName, SqlType, TableInstance, TableName,
-    TableSchema, Timestamp, UnaryOp, VerificationBound,
+    AggFunc, AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, CivilDate, CivilTime,
+    ColumnDef, ColumnName, ColumnRef, ColumnType, Counterexample, Date, JoinKind, LawName, Literal,
+    Numeric, NumericTypmod, ProjectionItem, RelationName, RelationalExpression, Row,
+    ScalarExpression, SchemaName, SqlType, TableInstance, TableName, TableSchema, Timestamp,
+    UnaryOp, VerificationBound,
 };
 use sqlws_laws::{Call, Value, as_axiom};
 
@@ -219,4 +220,181 @@ pub(crate) fn cell<'a>(table: &'a TableInstance, row_idx: usize, column: &str) -
         .column_index(&ColumnName::new(column))
         .unwrap_or_else(|| panic!("missing column `{column}`"));
     &table.rows[row_idx].cells[col_idx]
+}
+
+pub(crate) fn column_cells(table: &TableInstance, column: &str) -> Vec<CellValue> {
+    (0..table.rows.len()).map(|row_idx| cell(table, row_idx, column).clone()).collect()
+}
+
+pub(crate) fn input_table<'a>(cx: &'a Counterexample, table: &str) -> &'a TableInstance {
+    cx.inputs
+        .get(&TableName::public(table))
+        .unwrap_or_else(|| panic!("the counterexample has no `{table}` table: {cx:#?}"))
+}
+
+pub(crate) fn column(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
+    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable }
+}
+
+pub(crate) fn table_catalog(table: &str, columns: Vec<ColumnDef>) -> Catalog {
+    catalog(vec![table_schema(table, columns)])
+}
+
+/// Public tables, each with DDL-like columns as in [`columns`].
+pub(crate) fn tables(tables: &[(&str, &str)]) -> Catalog {
+    catalog(tables.iter().map(|&(table, ddl)| table_schema(table, columns(ddl))).collect())
+}
+
+/// Columns written like SQL DDL, `"id int not null, note text"`: a column is nullable unless it
+/// says `not null`, as in SQL.
+pub(crate) fn columns(ddl: &str) -> Vec<ColumnDef> {
+    let definition = |text: &str| {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        match words.as_slice() {
+            [name, ty] => column(name, sql_type(ty), true),
+            [name, ty, "not", "null"] => column(name, sql_type(ty), false),
+            _ => panic!("expected `name type [not null]`, got `{text}`"),
+        }
+    };
+    ddl.split(',').map(definition).collect()
+}
+
+fn sql_type(name: &str) -> SqlType {
+    match name {
+        "int" => SqlType::Int,
+        "bool" => SqlType::Bool,
+        "text" => SqlType::Text,
+        "date" => SqlType::Date,
+        "timestamp" => SqlType::Timestamp,
+        "timestamptz" => SqlType::TimestampTz,
+        "numeric" => SqlType::Numeric,
+        "opaque" => SqlType::Opaque,
+        _ => panic!("unknown column type `{name}`"),
+    }
+}
+
+pub(crate) fn midnight(year: i32, month: u8, day: u8) -> Timestamp {
+    Timestamp::from_civil(CivilDate::new(year, month, day), CivilTime::default())
+        .expect("valid timestamp")
+}
+
+pub(crate) fn text_lit(value: &str) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::Text(value.to_owned()))
+}
+
+pub(crate) fn text_cell(value: &str) -> CellValue {
+    CellValue::Text(value.to_owned())
+}
+
+pub(crate) fn null_lit() -> ScalarExpression {
+    ScalarExpression::Literal(Literal::Null)
+}
+
+pub(crate) fn and(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    bin(BinaryOp::And, left, right)
+}
+
+pub(crate) fn or(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    bin(BinaryOp::Or, left, right)
+}
+
+pub(crate) fn eq(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    bin(BinaryOp::Eq, left, right)
+}
+
+pub(crate) fn neq(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    bin(BinaryOp::Neq, left, right)
+}
+
+pub(crate) fn gt(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    bin(BinaryOp::Gt, left, right)
+}
+
+pub(crate) fn gte(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    bin(BinaryOp::Gte, left, right)
+}
+
+pub(crate) fn lt(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    bin(BinaryOp::Lt, left, right)
+}
+
+pub(crate) fn lte(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    bin(BinaryOp::Lte, left, right)
+}
+
+pub(crate) fn add(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    bin(BinaryOp::Add, left, right)
+}
+
+pub(crate) fn is_null(expr: ScalarExpression) -> ScalarExpression {
+    unary(UnaryOp::IsNull, expr)
+}
+
+pub(crate) fn is_not_null(expr: ScalarExpression) -> ScalarExpression {
+    unary(UnaryOp::IsNotNull, expr)
+}
+
+pub(crate) fn filter(
+    input: RelationalExpression,
+    predicate: ScalarExpression,
+) -> RelationalExpression {
+    RelationalExpression::Filter { input: Box::new(input), predicate }
+}
+
+pub(crate) fn scan_where(table: &str, predicate: ScalarExpression) -> RelationalExpression {
+    filter(scan(table, None), predicate)
+}
+
+pub(crate) fn project(
+    input: RelationalExpression,
+    items: Vec<(ScalarExpression, &str)>,
+) -> RelationalExpression {
+    RelationalExpression::Project {
+        input: Box::new(input),
+        items: items.into_iter().map(|(expr, alias)| proj_item(expr, alias)).collect(),
+    }
+}
+
+pub(crate) fn project_columns(
+    input: RelationalExpression,
+    columns: &[&str],
+) -> RelationalExpression {
+    project(input, columns.iter().map(|&column| (ucol(column), column)).collect())
+}
+
+pub(crate) fn notes_where(predicate: ScalarExpression) -> RelationalExpression {
+    project_columns(scan_where("events", predicate), &["note"])
+}
+
+pub(crate) fn distinct(input: RelationalExpression) -> RelationalExpression {
+    RelationalExpression::Distinct { input: Box::new(input) }
+}
+
+pub(crate) fn join(
+    kind: JoinKind,
+    left: RelationalExpression,
+    right: RelationalExpression,
+    on: ScalarExpression,
+) -> RelationalExpression {
+    RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on }
+}
+
+pub(crate) fn aggregate(
+    input: RelationalExpression,
+    group_by: Vec<ColumnRef>,
+    aggregates: Vec<AggregateExpression>,
+) -> RelationalExpression {
+    RelationalExpression::Aggregate { input: Box::new(input), group_by, aggregates }
+}
+
+pub(crate) fn agg_sum(column: ColumnRef, alias: &str) -> AggregateExpression {
+    agg_item(AggOp::of(AggFunc::Sum, column), alias)
+}
+
+pub(crate) fn agg_count(column: ColumnRef, alias: &str) -> AggregateExpression {
+    agg_item(AggOp::of(AggFunc::Count, column), alias)
+}
+
+pub(crate) fn agg_count_star(alias: &str) -> AggregateExpression {
+    agg_item(AggOp::count_star(), alias)
 }

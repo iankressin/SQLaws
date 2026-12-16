@@ -1,10 +1,72 @@
-use sqlws_ir::{ClaimResult, Counterexample, Outcome, RelationalExpression};
+use sqlws_ir::{Catalog, ClaimResult, Counterexample, Outcome, RelationalExpression};
 use sqlws_laws::Call;
 use sqlws_solver::{InputDomain, SolverError, dump_smt2};
 
 use crate::oracle::{duckdb_input_domain, verify_counterexample};
 use crate::support::case::{CallSpec, verified_in_domain};
-use crate::support::dsl::bound;
+use crate::support::dsl::{bound, spec};
+
+/// One catalog, axiom set and bound, checked against one law at a time.
+#[derive(Debug, Clone)]
+pub(crate) struct Verifier {
+    catalog: Catalog,
+    axioms: Vec<Call>,
+    max_bound: usize,
+}
+
+pub(crate) const fn verifier(catalog: Catalog, max_bound: usize) -> Verifier {
+    Verifier { catalog, axioms: Vec::new(), max_bound }
+}
+
+impl Verifier {
+    pub(crate) fn with(&self, axioms: Vec<Call>) -> Self {
+        Self { axioms, ..self.clone() }
+    }
+
+    pub(crate) fn spec(&self, law: &Call) -> CallSpec {
+        spec(self.catalog.clone(), self.axioms.clone(), vec![law.clone()], self.max_bound)
+    }
+
+    /// [`assert_proven`] up to this verifier's bound.
+    pub(crate) fn proves(&self, plan: &RelationalExpression, law: &Call) {
+        assert_proven(plan, &self.spec(law), law, self.max_bound);
+    }
+
+    /// [`expect_violated_oracle_ok`]: the counterexample must replay in `DuckDB` as `sql`.
+    pub(crate) fn violates(
+        &self,
+        plan: &RelationalExpression,
+        law: &Call,
+        sql: &str,
+    ) -> Counterexample {
+        expect_violated_oracle_ok(plan, &self.spec(law), law, sql)
+    }
+
+    pub(crate) fn outcome_in(
+        &self,
+        plan: &RelationalExpression,
+        law: &Call,
+        domain: InputDomain,
+    ) -> Outcome {
+        result_for(plan, &self.spec(law), law, domain).outcome
+    }
+
+    /// The counterexample over the `PostgreSQL` input domain, or `None` once the law is proven up to
+    /// this verifier's bound.
+    pub(crate) fn find_violation(
+        &self,
+        plan: &RelationalExpression,
+        law: &Call,
+    ) -> Option<Counterexample> {
+        match self.outcome_in(plan, law, InputDomain::POSTGRES) {
+            Outcome::Violated { counterexample, witness: _ } => Some(counterexample),
+            Outcome::Proven { bound: proven, uses: _ } => {
+                assert_eq!(proven, bound(self.max_bound));
+                None
+            }
+        }
+    }
+}
 
 pub(crate) fn assert_proven(
     plan: &RelationalExpression,
