@@ -94,7 +94,6 @@ fn opaque_null_checks_are_two_valued_and_column_axioms_prove_not_null_and_unique
     for law in [nulls_equal, nulls_apart] {
         accounts().with(vec![unique_axiom("accounts", &["owner"], false)]).proves(&owners(), &law);
     }
-    let law = not_null_law("owner");
     let cx = accounts().violates(&owners(), &law, sql);
     assert!(column_cells(&cx.output, "owner").iter().any(CellValue::is_null), "{cx:?}");
     accounts().with(vec![not_null_axiom("accounts", "owner")]).proves(&owners(), &law);
@@ -194,7 +193,7 @@ fn run_hinted(plan: &RelationalExpression, sql: &str, accounts: &str) -> TableIn
 }
 
 #[test]
-fn duckdb_groups_deduplicates_and_decodes_opaque_tokens_only_under_an_opaque_hint() {
+fn duckdb_decodes_opaque_tokens_only_under_a_hint_and_the_oracle_checks_their_keys_and_types() {
     let grouped = run_hinted(&owner_groups(), OWNER_GROUPS_SQL, SAMPLE_ACCOUNTS);
     let expected = opaque_rows("owner total_rows owners", "'v1' 2 2; NULL 2 0; 'v0' 1 1");
     assert_eq!(assert_bag_eq(&expected, &grouped), Ok(()));
@@ -212,10 +211,7 @@ fn duckdb_groups_deduplicates_and_decodes_opaque_tokens_only_under_an_opaque_hin
     let ids = project_columns(scan("accounts", None), &["id"]);
     let hinted = run_hinted(&ids, sql, "'v0' NULL 1");
     assert_eq!(hinted.rows, vec![row([opaque_cell("v0")])]);
-}
 
-#[test]
-fn oracle_checks_opaque_foreign_keys_and_cell_types() {
     let fk = fk_axiom("sessions", "account_id", "accounts", "id");
     let verification =
         sessions_and_accounts("opaque").with(vec![fk.clone()]).spec(&not_null_law("account"));

@@ -44,7 +44,7 @@ fn timestamp_filters_drop_unknown_null_comparisons_and_keep_duplicate_rows_insid
 }
 
 #[test]
-fn no_value_sorts_beyond_the_infinities_and_strict_bounds_drop_exactly_the_infinite_dates() {
+fn no_date_sorts_beyond_the_infinities_strict_bounds_drop_only_them_and_null_dates_group_as_one() {
     let days_table = days(3);
     let unique_id = unique_law(&["id"], false);
     let preserves_ids = preserves_sum_law("days", "id", "id");
@@ -75,10 +75,7 @@ fn no_value_sorts_beyond_the_infinities_and_strict_bounds_drop_exactly_the_infin
     assert!(dropped.iter().all(|date| !date.is_finite()), "only infinities are dropped: {cx:?}");
     let kept: Vec<Date> = column_cells(&cx.output, "d").iter().map(date_of).collect();
     assert!(kept.iter().all(|date| date.is_finite() && Date::MIN <= *date && *date <= Date::MAX));
-}
 
-#[test]
-fn date_aggregates_sum_unsatisfiable_filters_to_null_and_group_null_dates_into_one_key() {
     let empty_filter = scan_where("days", gt(ucol("d"), date_lit(Date::INFINITY)));
     let totals = vec![agg_sum(uref("id"), "total"), agg_count_star("n")];
     let plan = aggregate(empty_filter, Vec::new(), totals);

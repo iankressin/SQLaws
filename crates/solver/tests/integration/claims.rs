@@ -102,7 +102,7 @@ fn assert_no_overlap_agrees(ty: &str, rows: Vec<Row>, expected: bool) {
 }
 
 #[test]
-fn no_overlap_follows_postgres_numeric_nan_and_infinity_order() {
+fn no_overlap_and_token_bounds_follow_postgres_nan_and_infinity_order() {
     let numeric_spans = |spans: [(&str, &str); 2]| {
         spans.map(|(lo, hi)| row([numeric_cell(lo), numeric_cell(hi)])).to_vec()
     };
@@ -123,10 +123,7 @@ fn no_overlap_follows_postgres_numeric_nan_and_infinity_order() {
     for (rows, expected) in cases {
         assert_no_overlap_agrees("timestamptz", rows, expected);
     }
-}
 
-#[test]
-fn at_most_once_and_at_least_once_follow_postgres_numeric_special_values() {
     let catalog = tables(&[("tokens", "id int not null"), ("totals", "amount numeric")]);
     let cases = [
         ("at_most_once", "-Infinity", true),

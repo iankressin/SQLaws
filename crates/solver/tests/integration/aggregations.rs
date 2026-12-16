@@ -35,7 +35,7 @@ fn amount_sum() -> Call {
 }
 
 #[test]
-fn left_join_fan_out_breaks_preserves_sum_until_payments_are_unique_even_when_grouped() {
+fn joins_keep_sums_only_onto_unique_rows_and_inner_joins_only_behind_a_not_null_foreign_key() {
     let catalog = tables(&[
         ("orders", "order_id int not null, amount int not null"),
         ("payments", "payment_id int not null, order_id int not null"),
@@ -59,10 +59,7 @@ fn left_join_fan_out_breaks_preserves_sum_until_payments_are_unique_even_when_gr
         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id";
     let cx = keyed.violates(&plan, &amount_sum(), sql);
     assert_eq!(input_table(&cx, "payments").rows.len(), 2);
-}
 
-#[test]
-fn inner_join_preserves_sum_only_with_a_not_null_foreign_key_onto_a_unique_parent() {
     let on = eq(qcol("o", "customer_id"), qcol("c", "customer_id"));
     let joined = join(JoinKind::Inner, scan("orders", Some("o")), scan("customers", Some("c")), on);
     let plan = amounts_by_order(joined);
@@ -84,7 +81,7 @@ fn inner_join_preserves_sum_only_with_a_not_null_foreign_key_onto_a_unique_paren
 }
 
 #[test]
-fn distinct_breaks_preserves_sum_and_proves_unique_while_an_empty_ungrouped_sum_is_null() {
+fn distinct_breaks_preserves_sum_count_star_counts_null_rows_and_an_empty_sum_is_null() {
     let order_amounts =
         verifier(tables(&[("orders", "order_id int not null, amount int not null")]), 3);
     let amounts = distinct(project(scan("orders", None), vec![(ucol("amount"), "total_amount")]));
@@ -104,10 +101,7 @@ fn distinct_breaks_preserves_sum_and_proves_unique_while_an_empty_ungrouped_sum_
     assert_eq!(cx.output.rows, [row([CellValue::Null, CellValue::Int(0)])]);
     order_amounts.proves(&plan, &not_null_law("cnt"));
     order_amounts.proves(&plan, &preserves_sum_law("orders", "amount", "total"));
-}
 
-#[test]
-fn count_star_versus_count_nullable_column() {
     let ungrouped = count_aggregate(Vec::new());
     orders_with_nullable_note().proves(&ungrouped, &not_null_law("all_rows"));
     orders_with_nullable_note().proves(&ungrouped, &not_null_law("non_null_rows"));

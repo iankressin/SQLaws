@@ -25,7 +25,7 @@ impl Verifier {
 
     /// Asserts that `law` is proven over the `PostgreSQL` input domain up to this verifier's bound.
     pub(crate) fn proves(&self, plan: &RelationalExpression, law: &Call) {
-        let violation = self.find_violation(plan, law);
+        let violation = self.violation(plan, law);
         assert_eq!(violation, None, "expected Proven {{ bound: {} }}", self.max_bound);
     }
 
@@ -63,15 +63,6 @@ impl Verifier {
         law: &Call,
     ) -> Option<(Counterexample, Witness)> {
         violation_up_to(self.outcome_in(plan, law, InputDomain::POSTGRES), self.max_bound)
-    }
-
-    /// The counterexample of [`Self::violation`].
-    pub(crate) fn find_violation(
-        &self,
-        plan: &RelationalExpression,
-        law: &Call,
-    ) -> Option<Counterexample> {
-        self.violation(plan, law).map(|(counterexample, _)| counterexample)
     }
 
     /// The SMT-LIB dump of the claim `law` binds at `plan`, up to this verifier's bound.

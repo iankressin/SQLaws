@@ -41,7 +41,7 @@ fn assert_broken_only_outside(
 }
 
 #[test]
-fn a_law_broken_only_outside_the_narrowed_range_is_proven_there_and_violated_as_in_verify() {
+fn narrowed_timestamps_prove_laws_broken_outside_them_keep_infinities_and_leave_dates_alone() {
     let plan = notes_where(gt(ucol("at"), timestamp_lit(Timestamp::MAX)));
     let (verification, _) = events("timestamp", 2).spec(&not_null_law("note")).bind_one(&plan);
     assert_eq!(
@@ -58,12 +58,7 @@ fn a_law_broken_only_outside_the_narrowed_range_is_proven_there_and_violated_as_
         let below_min = and(lt(ucol("at"), literal(min)), gt(ucol("at"), neg_infinity));
         assert_broken_only_outside(ty, below_min, |at| at < min, "below the narrowed min");
     }
-}
 
-#[test]
-fn narrowed_timestamps_stay_in_range_or_infinite_while_dates_keep_postgresql_full_range() {
-    let domain = twentieth_and_twenty_first_centuries();
-    let (min, max) = (domain.finite_timestamp_min(), domain.finite_timestamp_max());
     let law = not_null_law("note");
     for (ty, literal) in TIMESTAMP_TYPES {
         let typed_events = events(ty, 3);
