@@ -730,21 +730,18 @@ fn rejections_name_the_function_and_argument() {
 mod names {
     use super::*;
 
-    fn from_text<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
-        T::deserialize(StrDeserializer::<Error>::new(text))
-    }
-
     fn assert_round_trips<T>(cases: Vec<(T, &str)>, invalid: &[&str])
     where
         T: DeserializeOwned + Display + Debug + PartialEq,
     {
+        let parse = |text: &str| T::deserialize(StrDeserializer::<Error>::new(text));
         for (value, expected) in cases {
             let rendered = value.to_string();
             assert_eq!(rendered, expected);
-            assert_eq!(from_text::<T>(&rendered), Ok(value));
+            assert_eq!(parse(&rendered), Ok(value));
         }
         for text in invalid {
-            assert!(from_text::<T>(text).is_err(), "expected `{text}` to fail deserialization");
+            assert!(parse(text).is_err(), "expected `{text}` to fail deserialization");
         }
     }
 

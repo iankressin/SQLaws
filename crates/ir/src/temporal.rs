@@ -507,7 +507,7 @@ mod tests {
         assert_eq!(Timestamp::from_civil(day, hms(23, 59, 60, 0)), Some(next_midnight));
         let after_leap_second = timestamp(2000, 1, 1, hms(12, 31, 0, 999_999));
         assert_eq!(Timestamp::from_civil(day, hms(12, 30, 60, 999_999)), Some(after_leap_second));
-        let rejected = [
+        for time in [
             hms(0, 60, 0, 0),
             hms(0, 99, 0, 0),
             hms(25, 0, 0, 0),
@@ -517,8 +517,7 @@ mod tests {
             hms(23, 59, 61, 0),
             hms(23, 59, 60, 500_000),
             hms(0, 0, 0, 1_000_000),
-        ];
-        for time in rejected {
+        ] {
             assert_eq!(Timestamp::from_civil(day, time), None, "{time:?}");
         }
     }
