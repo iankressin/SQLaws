@@ -61,39 +61,119 @@ impl fmt::Display for Literal {
     }
 }
 
-impl fmt::Display for ScalarExpression {
+/// The spellings that differ between SQL engines when printing scalar expressions.
+///
+/// [`fmt::Display`] on IR values prints the `PostgreSQL` spelling through [`Postgres`].
+pub trait SqlDialect {
+    /// Writes a column reference.
+    ///
+    /// # Errors
+    /// Returns any error from the formatter.
+    fn column(&self, column: &ColumnRef, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{column}")
+    }
+
+    /// Writes a literal.
+    ///
+    /// # Errors
+    /// Returns any error from the formatter.
+    fn literal(&self, literal: &Literal, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{literal}")
+    }
+
+    /// The escape clause written after `LIKE` and `ILIKE` patterns, such as ` ESCAPE '\'`.
+    fn pattern_escape(&self) -> &'static str {
+        ""
+    }
+}
+
+/// The `PostgreSQL` spelling.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Postgres;
+
+impl SqlDialect for Postgres {}
+
+/// Displays an expression or aggregate in a [`SqlDialect`].
+#[derive(Debug)]
+pub struct InDialect<'a, T: ?Sized, D: ?Sized>(pub &'a T, pub &'a D);
+
+impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Column(col) => write!(f, "{col}"),
-            Self::Literal(lit) => write!(f, "{lit}"),
-            Self::Unary { op: UnaryOp::Not, expr } => {
-                f.write_str("NOT ")?;
-                write_operand(expr, f)
+        let Self(expr, dialect) = *self;
+        match expr {
+            ScalarExpression::Column(col) => dialect.column(col, f),
+            ScalarExpression::Literal(lit) => dialect.literal(lit, f),
+            ScalarExpression::Unary { op: UnaryOp::Not, expr } => {
+                write!(f, "NOT {}", Operand(InDialect(expr.as_ref(), dialect)))
             }
-            Self::Unary { op: UnaryOp::Neg, expr } => {
-                f.write_str("-")?;
-                write_operand(expr, f)
+            // `--` starts a SQL comment, so a negative literal under a minus needs parentheses.
+            ScalarExpression::Unary { op: UnaryOp::Neg, expr } => match expr.as_ref() {
+                ScalarExpression::Literal(Literal::Int(value)) if *value < 0 => {
+                    write!(f, "-({})", InDialect(expr.as_ref(), dialect))
+                }
+                ScalarExpression::Column(_)
+                | ScalarExpression::Literal(_)
+                | ScalarExpression::Unary { .. }
+                | ScalarExpression::Binary { .. } => {
+                    write!(f, "-{}", Operand(InDialect(expr.as_ref(), dialect)))
+                }
+            },
+            ScalarExpression::Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
+                write!(f, "{} {op}", Operand(InDialect(expr.as_ref(), dialect)))
             }
-            Self::Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
-                write_operand(expr, f)?;
-                write!(f, " {op}")
-            }
-            Self::Binary { op, left, right } => {
-                write_operand(left, f)?;
-                write!(f, " {op} ")?;
-                write_operand(right, f)
+            ScalarExpression::Binary { op, left, right } => {
+                write!(
+                    f,
+                    "{} {op} {}",
+                    Operand(InDialect(left.as_ref(), dialect)),
+                    Operand(InDialect(right.as_ref(), dialect))
+                )?;
+                let escape =
+                    if op.pattern_case().is_some() { dialect.pattern_escape() } else { "" };
+                f.write_str(escape)
             }
         }
     }
 }
 
+/// Wraps a compound operand in parentheses so precedence never depends on the engine.
+#[derive(Debug)]
+struct Operand<'a, D: ?Sized>(InDialect<'a, ScalarExpression, D>);
+
+impl<D: SqlDialect + ?Sized> fmt::Display for Operand<'_, D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.0 {
+            ScalarExpression::Column(_) | ScalarExpression::Literal(_) => write!(f, "{}", self.0),
+            ScalarExpression::Unary { .. } | ScalarExpression::Binary { .. } => {
+                write!(f, "({})", self.0)
+            }
+        }
+    }
+}
+
+impl fmt::Display for ScalarExpression {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        InDialect(self, &Postgres).fmt(f)
+    }
+}
+
+impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, AggOp, D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(op, dialect) = *self;
+        let name = op.func.name();
+        let AggArg::Column(col) = &op.arg else {
+            return write!(f, "{name}(*)");
+        };
+        let distinct = if op.distinct { "DISTINCT " } else { "" };
+        write!(f, "{name}({distinct}")?;
+        dialect.column(col, f)?;
+        f.write_str(")")
+    }
+}
+
 impl fmt::Display for AggOp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let distinct = if self.distinct { "DISTINCT " } else { "" };
-        match &self.arg {
-            AggArg::Star => write!(f, "{}(*)", self.func.name()),
-            AggArg::Column(col) => write!(f, "{}({distinct}{col})", self.func.name()),
-        }
+        InDialect(self, &Postgres).fmt(f)
     }
 }
 
@@ -148,13 +228,6 @@ fn write_escaped_text(text: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(segment)?;
     }
     f.write_str("'")
-}
-
-fn write_operand(expr: &ScalarExpression, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match expr {
-        ScalarExpression::Column(_) | ScalarExpression::Literal(_) => write!(f, "{expr}"),
-        ScalarExpression::Unary { .. } | ScalarExpression::Binary { .. } => write!(f, "({expr})"),
-    }
 }
 
 fn write_joined<T: fmt::Display>(
@@ -300,6 +373,42 @@ mod tests {
 
     fn joined<T: Display>(items: &[T]) -> String {
         items.iter().map(ToString::to_string).collect::<Vec<_>>().join(" | ")
+    }
+
+    struct Bracketed;
+
+    impl super::SqlDialect for Bracketed {
+        fn column(&self, column: &ColumnRef, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "[{column}]")
+        }
+
+        fn literal(&self, literal: &Literal, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "<{literal}>")
+        }
+
+        fn pattern_escape(&self) -> &'static str {
+            " ESCAPE '!'"
+        }
+    }
+
+    #[test]
+    fn dialects_spell_columns_literals_and_pattern_escapes() {
+        let like =
+            Expr::binary(BinaryOp::Like, col("o.note"), Expr::Literal(Literal::Text("a%".into())));
+        let neg = |value| Expr::unary(UnaryOp::Neg, Expr::Literal(Literal::Int(value)));
+        let cases = [
+            (
+                Expr::binary(BinaryOp::And, like, eq(col("a"), neg(-5))),
+                "([o.note] LIKE <'a%'> ESCAPE '!') AND ([a] = (-(<-5>)))",
+            ),
+            (neg(5), "-<5>"),
+        ];
+        for (expr, text) in cases {
+            assert_eq!(super::InDialect(&expr, &Bracketed).to_string(), text);
+        }
+        let count = AggOp::distinct(AggFunc::Count, cref("o.id"));
+        assert_eq!(super::InDialect(&count, &Bracketed).to_string(), "COUNT(DISTINCT [o.id])");
+        assert_eq!(neg(-5).to_string(), "-(-5)");
     }
 
     #[test]

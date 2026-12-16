@@ -1,5 +1,7 @@
 use sqlws_ir::RelationalExpression as Rel;
 
+use sqlws_ir::{InDialect, SqlDialect};
+
 use crate::support::prelude::*;
 
 type Rewrites = BTreeMap<TableQualifier, RelationName>;
@@ -228,15 +230,7 @@ fn comma_separated(items: impl Iterator<Item = String>) -> String {
 }
 
 fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope<'_>) -> String {
-    let alias = quote_ident(agg.alias.as_str());
-    let distinct = if agg.op.distinct { "DISTINCT " } else { "" };
-    let op_sql = match &agg.op.arg {
-        AggArg::Star => format!("{}(*)", agg.op.func.name()),
-        AggArg::Column(col_ref) => {
-            format!("{}({distinct}{})", agg.op.func.name(), render_column_ref(col_ref, scope))
-        }
-    };
-    format!("{op_sql} AS {alias}")
+    format!("{} AS {}", InDialect(&agg.op, &DuckDb { scope }), quote_ident(agg.alias.as_str()))
 }
 
 fn render_group_by_clause(group_by: &[ColumnRef], scope: ColumnScope<'_>) -> String {
@@ -288,17 +282,28 @@ fn render_where_clause(predicates: &[&ScalarExpression], scope: ColumnScope<'_>)
     combined.map(|combined| format!(" WHERE {combined}")).unwrap_or_default()
 }
 
-fn render_scalar(expr: &ScalarExpression, scope: ColumnScope<'_>) -> String {
-    match expr {
-        ScalarExpression::Column(col_ref) => render_column_ref(col_ref, scope),
-        ScalarExpression::Literal(literal) => render_literal(literal),
-        ScalarExpression::Unary { op, expr: inner } => {
-            render_unary(*op, &render_scalar(inner, scope))
-        }
-        ScalarExpression::Binary { op, left, right } => {
-            render_binary(*op, &render_scalar(left, scope), &render_scalar(right, scope))
-        }
+/// `DuckDB` spellings for the oracle: quoted and rewritten column names, `DuckDB` literal syntax and
+/// an explicit `ESCAPE`, because `DuckDB` patterns have no default escape character.
+struct DuckDb<'a> {
+    scope: ColumnScope<'a>,
+}
+
+impl SqlDialect for DuckDb<'_> {
+    fn column(&self, column: &ColumnRef, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&render_column_ref(column, self.scope))
     }
+
+    fn literal(&self, literal: &Literal, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&render_literal(literal))
+    }
+
+    fn pattern_escape(&self) -> &'static str {
+        " ESCAPE '\\'"
+    }
+}
+
+fn render_scalar(expr: &ScalarExpression, scope: ColumnScope<'_>) -> String {
+    InDialect(expr, &DuckDb { scope }).to_string()
 }
 
 fn render_column_ref(col_ref: &ColumnRef, scope: ColumnScope<'_>) -> String {
@@ -368,32 +373,4 @@ fn duckdb_civil_date_text(date: CivilDate) -> String {
         (1 - i64::from(date.year), " (BC)")
     };
     format!("{year:04}-{:02}-{:02}{era}", date.month, date.day)
-}
-
-fn render_unary(op: UnaryOp, inner: &str) -> String {
-    match op {
-        UnaryOp::Not => format!("(NOT ({inner}))"),
-        UnaryOp::Neg => format!("(- ({inner}))"),
-        UnaryOp::IsNull => format!("(({inner}) IS NULL)"),
-        UnaryOp::IsNotNull => format!("(({inner}) IS NOT NULL)"),
-    }
-}
-
-fn render_binary(op: BinaryOp, left_sql: &str, right_sql: &str) -> String {
-    let op_sql = match op {
-        BinaryOp::Eq => "=",
-        BinaryOp::Neq => "!=",
-        BinaryOp::Lt | BinaryOp::TextBefore => "<",
-        BinaryOp::Like | BinaryOp::ILike => {
-            return format!("(({left_sql}) {op} ({right_sql}) ESCAPE '\\')");
-        }
-        BinaryOp::Lte => "<=",
-        BinaryOp::Gt => ">",
-        BinaryOp::Gte => ">=",
-        BinaryOp::And => "AND",
-        BinaryOp::Or => "OR",
-        BinaryOp::Add => "+",
-        BinaryOp::Sub => "-",
-    };
-    format!("(({left_sql}) {op_sql} ({right_sql}))")
 }
