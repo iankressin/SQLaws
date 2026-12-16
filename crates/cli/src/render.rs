@@ -176,8 +176,8 @@ fn row_word(count: usize) -> &'static str {
 mod tests {
     use std::io::{self, Write};
 
-    use serde_json::Value;
-    use sqlws_frontend::FrontendError;
+    use serde_json::{Value, json};
+    use sqlws_frontend::{FrontendError, TextSpan};
     use sqlws_ir::{
         CellValue, CivilDate, CivilTime, ClaimLabel, ColumnName, Counterexample, Date, Decimal,
         LawName, Numeric, Outcome, Row, TableInstance, TableName, Timestamp, VerificationBound,
@@ -185,15 +185,20 @@ mod tests {
     use sqlws_solver::SolverError;
 
     use super::{FileReport, Report, ReportedResult, format_cell, write_error};
-    use crate::OutputFormat;
     use crate::runner::{CliError, SourceFile, SourceKind};
     use crate::tests::{text, witness};
     use crate::violation::ViolationError;
+    use crate::{ExitStatus, OutputFormat};
 
     const NOV_1: CivilDate = CivilDate::new(2026, 11, 1);
     const BC_4714: CivilDate = CivilDate::new(-4713, 11, 24);
     const EMPTY_SUM_LAW: &str = "preserves_sum(public.empty_tbl.id -> id)";
     const EMPTY_SUM_SENTENCE: &str = "SUM(id) = 1, SUM(public.empty_tbl.id) = NULL";
+    const ORDERS_SUM_LAW: &str = "preserves_sum(public.orders.amount -> total_amount)";
+    const ORDERS_SUM_SENTENCE: &str = "SUM(total_amount) = -2, SUM(public.orders.amount) = -1";
+    const TOTAL_LAW: &str = "preserves_sum(public.orders.amount -> total)";
+    const MULTILINE_LAW: &str = "-- @law preserves_sum(\n--   orders.amount -> total_amount,\n\
+                                 --   sorted = true\n-- )\nSELECT 1\n";
     const NON_CANONICAL_CELL_JSON: &str = r#"[{"Opaque": 0}, {"Numeric": 12.5}, {"Numeric": "1e3"},
         {"Numeric": "12.50"}, {"Numeric": "012.5"}, {"Numeric": ".5"}, {"Numeric": "+12.5"},
         {"Numeric": "-0"}, {"Numeric": "nan"}, {"Numeric": "inf"}, {"Timestamp": 0}]"#;
@@ -358,6 +363,10 @@ mod tests {
         }
         writeln!(rendered, "--- end").unwrap();
         insta::assert_snapshot!(String::from_utf8(rendered).unwrap());
+        let proven_then_violated = vec![proven("not_null(id)", 2), every_cell_type()];
+        let files = vec![file("queries/sample.sql", 2, proven_then_violated)];
+        let report = Report { schema: String::from("schema.toml"), files };
+        assert_eq!(report.exit_status(), ExitStatus::Violated);
     }
 
     #[test]
@@ -370,13 +379,38 @@ mod tests {
         let empty = Report { schema: String::from("schema.toml"), files: Vec::new() };
         assert_eq!(json_of(&empty), "{\n  \"schema\": \"schema.toml\",\n  \"files\": []\n}\n");
 
-        let q1 = file("q1.sql", 3, vec![proven("unique(id)", 3), every_cell_type()]);
-        let files = vec![q1, file("q2.sql", 2, vec![proven("not_null(id)", 2)])];
+        let order = || vec![CellValue::Int(-1), CellValue::Int(-1)];
+        let orders = table(&["order_id", "amount"], vec![order()]);
+        let totals = table(&["order_id", "total_amount"], vec![order()]);
+        let orders_sum = counterexample(vec![("orders", orders)], totals);
+        let orders_sum = violated(ORDERS_SUM_LAW, orders_sum, ORDERS_SUM_SENTENCE);
+        let q1 = file("q1.sql", 3, vec![proven("unique(id)", 3), orders_sum]);
+        let files = vec![q1, file("q2.sql", 2, vec![proven(TOTAL_LAW, 2)])];
         let report = Report { schema: String::from("db/schema.toml"), files };
         let output = json_of(&report);
         assert!(output.starts_with("{\n  \"schema\": \"db/schema.toml\",\n"), "{output}");
         assert!(output.ends_with("\n}\n"), "{output}");
+        let order = json!({ "cells": [{ "Int": -1 }, { "Int": -1 }] });
+        let counterexample = json!({
+            "inputs": { "public.orders": { "columns": ["order_id", "amount"], "rows": [order] } },
+            "output": { "columns": ["order_id", "total_amount"], "rows": [order] }
+        });
+        let witness = json!({ "probe": 0, "row": { "cells": [{ "Int": -1 }, { "Int": -2 }] } });
+        let label = |law, text| json!({ "law": law, "text": text, "part_of": null, "on": null });
+        let proven = |law: &'static str, text: &'static str, bound: usize| {
+            let outcome = json!({ "Proven": { "bound": bound, "uses": [] } });
+            json!({ "label": label(law, text), "outcome": outcome, "violation": null })
+        };
+        let expected = json!({ "schema": "db/schema.toml", "files": [
+            { "query": "q1.sql", "bound": 3, "results": [proven("unique", "unique(id)", 3), {
+                "label": label("preserves_sum", ORDERS_SUM_LAW),
+                "outcome": { "Violated": { "counterexample": counterexample, "witness": witness } },
+                "violation": ORDERS_SUM_SENTENCE
+            }] },
+            { "query": "q2.sql", "bound": 2, "results": [proven("preserves_sum", TOTAL_LAW, 2)] }
+        ] });
         let parsed: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(parsed, expected);
         let decoded: Vec<FileReport> = serde_json::from_value(parsed["files"].clone()).unwrap();
         assert_eq!(decoded, report.files);
         assert!(serde_json::from_str::<VerificationBound>("0").is_err());
@@ -392,19 +426,25 @@ mod tests {
         let report = Report { schema: String::from("schema.toml"), files };
         let mut full_buffer: &mut [u8] = &mut [];
         let failed_write = report.write(OutputFormat::Text, &mut full_buffer).unwrap_err();
-        let frontend = |path: &str, error| {
-            let source = SourceFile { display_path: String::from(path), text: String::new() };
+        let multiline = sqlws_frontend::parse_sql_directives(MULTILINE_LAW).unwrap_err();
+        let frontend = |path: &str, text: &str, error| {
+            let source = SourceFile { display_path: String::from(path), text: String::from(text) };
             CliError::Frontend { error: Box::new(error), source }
         };
         let solver = CliError::Solver { query: query(), source: SolverError::ModelMissing };
+        let span = TextSpan { offset: 3, len: 6 };
+        let bogus = FrontendError::UnknownDirective { name: String::from("bogus"), span };
+        let bogus = frontend("queries/bad.sql", "-- @bogus\nSELECT 1;", bogus);
         let cases = [
             ("repeated stdin", CliError::RepeatedStdin),
             ("unreadable schema", CliError::ReadSource { kind, path, source: source_error }),
             ("solver failure", solver),
             ("undescribable violation", CliError::Violation { query: query(), source: probe }),
             ("failed output write", CliError::WriteOutput(failed_write)),
-            ("unspanned query", frontend("queries/empty.sql", FrontendError::EmptyQuery)),
-            ("unspanned schema", frontend("schemas/empty.toml", FrontendError::EmptyCatalog)),
+            ("spanned query", bogus),
+            ("unspanned query", frontend("queries/empty.sql", "", FrontendError::EmptyQuery)),
+            ("unspanned schema", frontend("schemas/empty.toml", "", FrontendError::EmptyCatalog)),
+            ("multi-line span", frontend("queries/multiline.sql", MULTILINE_LAW, multiline)),
         ];
         let stderr_of = |error: &CliError| {
             let mut buf = Vec::new();
