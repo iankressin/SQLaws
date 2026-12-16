@@ -79,9 +79,6 @@ pub(crate) fn sample_valid_datasets(
         .collect();
     let empty_included = is_valid(&empty);
     let mut accepted = if empty_included { vec![empty] } else { Vec::new() };
-    if accepted.len() >= target_count {
-        return accepted;
-    }
     let plan = build_sampling_plan(spec, bound);
     let mut rng = SplitMix64(seed);
     for _ in 0..target_count.saturating_mul(ATTEMPTS_PER_TARGET) {
