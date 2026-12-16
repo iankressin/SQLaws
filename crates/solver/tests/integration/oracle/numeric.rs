@@ -1,7 +1,7 @@
 use duckdb::types::{Decimal as DuckDbDecimal, Value};
-use sqlws_ir::{CellValue, Decimal, Numeric, NumericTypmod, SqlType};
 
 use super::error::OracleError;
+use crate::support::prelude::*;
 
 const DUCKDB_DECIMAL_WIDTH: u8 = 38;
 

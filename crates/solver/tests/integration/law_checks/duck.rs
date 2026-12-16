@@ -1,9 +1,3 @@
-use std::collections::BTreeMap;
-
-use sqlws_laws::{DuckDb, duckdb};
-
-use crate::fuzz::sql_render::render_sql;
-use crate::oracle::DuckDbSession;
 use crate::support::prelude::*;
 
 pub(crate) fn duckdb_judges(law: &LawName) -> bool {

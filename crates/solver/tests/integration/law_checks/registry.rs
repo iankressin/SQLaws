@@ -1,14 +1,9 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sqlws_ir::{LawName, TableName};
-use sqlws_laws::{Relation, Site, bind, candidates, forms, names, readme_table};
-
 use super::duck::duckdb_judges;
 use super::examples::{call_in, forms_of};
-use crate::support::dsl::tables;
-use crate::support::host::CatalogHost;
+use crate::support::prelude::*;
 
 const LAW_FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../laws/src/laws");
 const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md");

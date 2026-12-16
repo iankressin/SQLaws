@@ -3,17 +3,12 @@ use std::slice;
 
 use proptest::prelude::{BoxedStrategy, any};
 use proptest::test_runner::TestRunner;
-use sqlws_solver::verify_in_domain;
 
 use super::duck::probe_row_counts;
 use crate::fuzz::r#gen::{
     FuzzCase, join_aggregate_case_strategy, join_case_strategy, single_table_case_strategy,
 };
-use crate::fuzz::sample::sample_valid_datasets;
 use crate::fuzz_oracle::fuzz_config;
-use crate::oracle::{
-    DuckDbSession, check_schema_and_axioms, duckdb_input_domain, normalize_inputs,
-};
 use crate::support::prelude::*;
 
 const PROVEN_SAMPLE_COUNT: usize = 25;

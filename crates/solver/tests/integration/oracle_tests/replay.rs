@@ -1,9 +1,6 @@
-use std::collections::BTreeMap;
-
 use Verdict::{BadInputs, LawHolds, Replays, WrongOutput};
 
 use super::*;
-use crate::oracle::{check_schema_and_axioms, verify_counterexample};
 
 struct Query {
     sql: String,

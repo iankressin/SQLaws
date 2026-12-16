@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use crate::support::prelude::*;
 
 pub(crate) fn pin_dataset(

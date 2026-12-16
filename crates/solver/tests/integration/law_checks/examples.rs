@@ -1,17 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
-
-use sqlws_laws::{
-    Example, ExampleTable, Form, Forms, Param, Params, Site, Value, World, as_axiom, bind,
-    examples, forms, holds, names, params,
-};
-use sqlws_solver::verify;
 
 use super::duck::{duckdb_judges, probe_row_counts};
 use super::pin::{count_rows, label, largest_table, pin_dataset, table_scan};
-use crate::fuzz::sql_render::render_sql;
-use crate::oracle::{DuckDbSession, OracleError, OutputTypeHints, assert_bag_eq};
-use crate::support::host::CatalogHost;
 use crate::support::prelude::*;
 
 type Dataset = BTreeMap<TableName, TableInstance>;

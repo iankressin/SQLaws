@@ -4,9 +4,6 @@ mod numeric;
 mod replay;
 mod temporal;
 
-use std::collections::BTreeMap;
-
-use crate::oracle::OracleError;
 use crate::support::prelude::*;
 
 type Inputs = BTreeMap<TableName, TableInstance>;

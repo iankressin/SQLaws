@@ -1,10 +1,9 @@
 use duckdb::core::LogicalTypeId;
 use duckdb::types::{TimeUnit, Value};
-use sqlws_ir::{CellValue, Date, SqlType, Timestamp};
-use sqlws_solver::InputDomain;
 
 use super::error::OracleError;
 use super::numeric::{BOUNDED_NUMERIC_PRECISION, UNCONSTRAINED_NUMERIC_SCALE};
+use crate::support::prelude::*;
 
 const UNIX_EPOCH_DAYS_BEFORE_2000: i64 = 10_957;
 const UNIX_EPOCH_MICROS_BEFORE_2000: i64 = 946_684_800_000_000;

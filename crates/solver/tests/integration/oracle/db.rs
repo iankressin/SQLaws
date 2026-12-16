@@ -1,5 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use duckdb::core::LogicalTypeId;
 use duckdb::types::Value;
 use duckdb::{Config, Connection, Statement, params_from_iter};

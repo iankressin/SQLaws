@@ -1,9 +1,4 @@
-use std::collections::BTreeMap;
-
 use super::*;
-use crate::oracle::{
-    DuckDbSession, OracleError, assert_bag_eq, execute_in_duckdb, verify_counterexample,
-};
 
 fn assert_batch(db: &mut DuckDbSession, sql: &str, catalog: &Catalog, datasets: &[Inputs]) {
     let actuals = db.execute_batch(sql, catalog, datasets).expect("session batch must succeed");

@@ -1,8 +1,5 @@
 use super::*;
 use crate::fuzz::temporal_pool::{date_pool, timestamp_pool};
-use crate::oracle::{
-    DuckDbSession, OracleError, assert_bag_eq, duckdb_input_domain, duckdb_max_timestamp,
-};
 
 const SELECT_ALL: &str = "SELECT * FROM t";
 

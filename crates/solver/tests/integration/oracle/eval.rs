@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use super::error::OracleError;
 use super::normalize_inputs;
 use crate::support::prelude::*;

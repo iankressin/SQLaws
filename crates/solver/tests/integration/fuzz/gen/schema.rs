@@ -1,16 +1,10 @@
-use std::collections::BTreeSet;
-
 use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::subsequence;
 use sqlws_ir::RelationalExpression as Rel;
-use sqlws_laws::{
-    Form, LawError, Param, Relation, Site, Value, as_axiom, bind, candidates, forms, names, params,
-};
 
 use crate::law_checks::duck::duckdb_judges;
-use crate::support::host::CatalogHost;
 use crate::support::prelude::*;
 
 const MAX_FUZZ_NUMERIC_PRECISION: i16 = 12;

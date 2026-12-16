@@ -1,4 +1,3 @@
-use crate::oracle::{assert_bag_eq, execute_in_duckdb};
 use crate::support::prelude::*;
 
 const LEFT_JOIN_ORDERS_AMOUNT_SQL: &str = concat!(

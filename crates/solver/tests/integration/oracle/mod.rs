@@ -5,8 +5,6 @@ mod eval;
 mod numeric;
 mod temporal;
 
-use std::collections::BTreeMap;
-
 pub(crate) use bag::assert_bag_eq;
 pub(crate) use db::{
     DuckDbSession, OutputTypeHints, execute_in_duckdb, quote_ident, quote_table, sql_type_name,

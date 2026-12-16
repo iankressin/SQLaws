@@ -1,5 +1,3 @@
-use sqlws_laws::{Value, as_axiom};
-
 use crate::support::prelude::*;
 
 pub(crate) fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {

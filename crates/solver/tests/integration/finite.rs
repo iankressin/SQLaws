@@ -1,5 +1,4 @@
 use crate::law_checks::pin::pin_dataset;
-use crate::oracle::assert_bag_eq;
 use crate::support::prelude::*;
 
 type Dataset = BTreeMap<TableName, TableInstance>;

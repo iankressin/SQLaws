@@ -1,20 +1,12 @@
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 
 use proptest::prelude::{BoxedStrategy, any};
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
-use sqlws_laws::{Param, Value, as_axiom, params};
 
 use crate::fuzz::r#gen::{
     FuzzCase, axiom_candidates, join_aggregate_case_strategy, join_case_strategy, law_candidates,
     single_table_case_strategy,
-};
-use crate::fuzz::sample::sample_valid_datasets;
-use crate::fuzz::sql_render::render_sql;
-use crate::oracle::{
-    DuckDbSession, OracleError, OutputTypeHints, Query, check_schema_and_axioms,
-    duckdb_input_domain, execute_in_duckdb, verify_counterexample_with,
 };
 use crate::support::prelude::*;
 

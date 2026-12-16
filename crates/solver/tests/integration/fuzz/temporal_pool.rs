@@ -1,6 +1,4 @@
-use sqlws_ir::{CivilDate, CivilTime, Date, Timestamp};
-
-use crate::oracle::duckdb_max_timestamp;
+use crate::support::prelude::*;
 
 const CIVIL_DAYS: [CivilDate; 3] =
     [CivilDate::new(0, 12, 31), CivilDate::new(2000, 1, 1), CivilDate::new(2026, 11, 1)];

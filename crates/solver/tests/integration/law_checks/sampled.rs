@@ -1,15 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
-
-use sqlws_laws::{
-    Example, Form, Relation, Site, World, as_axiom, bind, examples, forms, holds, names,
-};
-
 use super::duck::{duckdb_judges, probe_row_counts};
 use super::examples::query_example;
-use crate::fuzz::sample::sample_valid_datasets;
-use crate::fuzz::sql_render::render_sql;
-use crate::oracle::{DuckDbSession, OutputTypeHints};
-use crate::support::host::CatalogHost;
 use crate::support::prelude::*;
 
 const SAMPLES_PER_SITE: usize = 500;

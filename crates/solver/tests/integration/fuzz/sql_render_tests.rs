@@ -1,10 +1,7 @@
-use std::collections::BTreeMap;
-
 use sqlws_ir::CellValue::{Bool, Int, Null};
 
 use super::sql_render::render_sql;
 use super::temporal_pool::{date_pool, timestamp_pool};
-use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
 use crate::support::prelude::*;
 
 fn scan_table(table: &TableName) -> RelationalExpression {

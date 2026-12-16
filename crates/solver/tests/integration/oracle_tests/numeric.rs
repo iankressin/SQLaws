@@ -1,8 +1,4 @@
 use super::*;
-use crate::oracle::{
-    DuckDbSession, OracleError, OutputTypeHints, check_schema_and_axioms, execute_in_duckdb,
-    verify_counterexample,
-};
 
 const SCALES_COLUMNS: [&str; 4] = ["one", "two", "whole", "free"];
 

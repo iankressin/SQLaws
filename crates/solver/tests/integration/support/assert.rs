@@ -1,4 +1,3 @@
-use crate::oracle::{duckdb_input_domain, verify_counterexample};
 use crate::support::prelude::*;
 
 /// One catalog, axiom set and bound, checked against one law at a time.

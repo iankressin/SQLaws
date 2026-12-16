@@ -1,8 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use sqlws_ir::RelationalExpression as Rel;
 
-use crate::oracle::{duckdb_decimal_type_name, quote_ident, quote_table, sql_type_name};
 use crate::support::prelude::*;
 
 type Rewrites = BTreeMap<TableQualifier, RelationName>;

@@ -1,5 +1,4 @@
 use super::*;
-use crate::oracle::{OracleError, assert_bag_eq, check_schema_and_axioms, execute_in_duckdb};
 
 fn nullable_int_column(table: &str, column: &str, cells: &[CellValue]) -> (Catalog, Inputs) {
     let rows = cells.iter().map(|cell| row([cell.clone()])).collect();
