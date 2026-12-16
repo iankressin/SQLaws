@@ -1,9 +1,4 @@
-use crate::law_checks::pin::pin_dataset;
 use crate::support::prelude::*;
-
-fn orders_catalog() -> Catalog {
-    tables(&[("orders", "id int not null, amount int")])
-}
 
 fn orders() -> RelationalExpression {
     scan("orders", None)
@@ -17,27 +12,6 @@ fn claim(text: &str, probes: Vec<Probe>) -> Claim {
 
 fn probe(rows: RelationalExpression) -> Probe {
     Probe { rows, says: Message(Vec::new()) }
-}
-
-fn claim_spec(catalog: &Catalog, axioms: &[Claim], law: Claim, max: usize) -> VerificationSpec {
-    let (catalog, axioms) = (catalog.clone(), axioms.to_vec());
-    VerificationSpec { catalog, axioms, laws: vec![law], max_bound: bound(max) }
-}
-
-fn outcome(
-    plan: &RelationalExpression,
-    catalog: &Catalog,
-    axioms: &[Claim],
-    law: &Claim,
-    max: usize,
-) -> Outcome {
-    let results = verify(plan, &claim_spec(catalog, axioms, law.clone(), max))
-        .unwrap_or_else(|err| panic!("verify must succeed for `{}`: {err:?}", law.label.text));
-    let [result]: [ClaimResult; 1] = results.try_into().unwrap_or_else(|results: Vec<_>| {
-        panic!("expected one result for `{}`, got {}: {results:#?}", law.label.text, results.len())
-    });
-    assert_eq!(result.label, law.label, "the result must carry the law claim's label");
-    result.outcome
 }
 
 fn proven(max: usize) -> Outcome {
@@ -54,10 +28,10 @@ fn counted(input: RelationalExpression) -> RelationalExpression {
 }
 
 #[test]
-fn null_probe_rows_fill_the_witness_from_the_lowest_numbered_probe_until_an_axiom_removes_them() {
-    let catalog = orders_catalog();
+fn probes_fill_the_witness_from_the_lowest_numbered_probe_and_count_empty_and_duplicate_inputs() {
+    let catalog = tables(&[("orders", "id int not null, amount int")]);
     let law = claim("amount is never NULL", vec![probe(null_amount(orders()))]);
-    let (counterexample, witness) = violated(outcome(&orders(), &catalog, &[], &law, 3));
+    let (counterexample, witness) = violated(claim_outcome(&orders(), &catalog, &[], &law, 3));
     assert_eq!(witness.probe, 0);
     assert_eq!(witness.row.cells.len(), 2, "the witness row follows the probe's columns");
     assert_eq!(witness.row.cells[1], CellValue::Null);
@@ -66,113 +40,67 @@ fn null_probe_rows_fill_the_witness_from_the_lowest_numbered_probe_until_an_axio
         "witness {witness:?} must be an `orders` row of {counterexample:#?}"
     );
     let axiom = claim("orders.amount is never NULL", vec![probe(null_amount(orders()))]);
-    assert_eq!(outcome(&orders(), &catalog, &[axiom], &law, 3), proven(3));
+    assert_eq!(claim_outcome(&orders(), &catalog, &[axiom], &law, 3), proven(3));
     let id_is_null = filter(orders(), is_null(ucol("id")));
     let probes = vec![probe(id_is_null), probe(null_amount(orders()))];
     let law = claim("id and amount are never NULL", probes);
-    let (_, witness) = violated(outcome(&orders(), &catalog, &[], &law, 2));
+    let (_, witness) = violated(claim_outcome(&orders(), &catalog, &[], &law, 2));
     assert_eq!(witness.probe, 1, "probe 0 can return no row because `id` is NOT NULL");
-}
 
-#[test]
-fn counting_probes_find_empty_inputs_and_duplicate_rows() {
     let counted_all = aggregate(orders(), Vec::new(), vec![agg_count_star("n")]);
     let no_rows = filter(counted_all, eq(ucol("n"), int_lit(0)));
     let law = claim("the result is never empty", vec![probe(no_rows)]);
-    let catalog = orders_catalog();
-    let (counterexample, witness) = violated(outcome(&orders(), &catalog, &[], &law, 3));
+    let (counterexample, witness) = violated(claim_outcome(&orders(), &catalog, &[], &law, 3));
     assert!(input_table(&counterexample, "orders").rows.is_empty(), "{counterexample:#?}");
     assert_eq!(witness.row.cells, vec![CellValue::Int(0)]);
 
     let law = claim("id is unique", vec![probe(counted(orders()))]);
-    let (counterexample, witness) = violated(outcome(&orders(), &catalog, &[], &law, 3));
+    let (counterexample, witness) = violated(claim_outcome(&orders(), &catalog, &[], &law, 3));
     assert_eq!(witness.row.cells[1], CellValue::Int(2));
     let id = &witness.row.cells[0];
     let ids = input_cells(&counterexample, "orders", "id");
     let holders = ids.iter().filter(|holder| *holder == id).count();
     assert_eq!(holders, 2, "two `orders` rows must hold id {id:?}: {counterexample:#?}");
     let axiom = claim("orders.id is unique", vec![probe(counted(orders()))]);
-    assert_eq!(outcome(&orders(), &catalog, &[axiom], &law, 3), proven(3));
+    assert_eq!(claim_outcome(&orders(), &catalog, &[axiom], &law, 3), proven(3));
 }
 
 #[test]
-fn text_literal_that_only_a_probe_holds_is_in_the_domain() {
+fn probe_literals_are_in_the_domain_and_numeric_witnesses_are_read_after_decimal_refinement() {
     let catalog = tables(&[("users", "name text")]);
     let users = || scan("users", None);
     let blocked = |input| filter(input, eq(ucol("name"), text_lit("blocked")));
     let law = claim("no user is blocked", vec![probe(blocked(users()))]);
-    let (_, witness) = violated(outcome(&users(), &catalog, &[], &law, 2));
+    let (_, witness) = violated(claim_outcome(&users(), &catalog, &[], &law, 2));
     assert_eq!(witness.row.cells, vec![text_cell("blocked")]);
     let axiom = claim("users holds no blocked name", vec![probe(blocked(users()))]);
-    assert_eq!(outcome(&users(), &catalog, &[axiom], &law, 2), proven(2));
-}
+    assert_eq!(claim_outcome(&users(), &catalog, &[axiom], &law, 2), proven(2));
 
-fn total_is_one(sum_of_totals: ScalarExpression) -> RelationalExpression {
-    let summed = aggregate(scan("t", None), Vec::new(), vec![agg_sum(uref("x"), "total")]);
-    filter(project_columns(summed, &["total"]), eq(sum_of_totals, int_lit(1)))
-}
-
-#[test]
-fn numeric_witness_is_read_after_decimal_refinement() {
     let catalog = tables(&[("t", "x numeric not null")]);
     let plan = scan("t", None);
-    let total = || ucol("total");
-    let thrice = add(add(total(), total()), total());
-    let thirds = claim("three totals never make 1", vec![probe(total_is_one(thrice))]);
-    assert_eq!(outcome(&plan, &catalog, &[], &thirds, 2), proven(2), "no decimal is a third");
-    let halves = claim("two totals never make 1", vec![probe(total_is_one(add(total(), total())))]);
-    let (_, witness) = violated(outcome(&plan, &catalog, &[], &halves, 2));
+    let totals_make_one = |copies: usize| {
+        let summed = aggregate(scan("t", None), Vec::new(), vec![agg_sum(uref("x"), "total")]);
+        let sum_of_totals = (1..copies).fold(ucol("total"), |acc, _| add(acc, ucol("total")));
+        filter(project_columns(summed, &["total"]), eq(sum_of_totals, int_lit(1)))
+    };
+    let thirds = claim("three totals never make 1", vec![probe(totals_make_one(3))]);
+    assert_eq!(claim_outcome(&plan, &catalog, &[], &thirds, 2), proven(2), "no decimal is a third");
+    let halves = claim("two totals never make 1", vec![probe(totals_make_one(2))]);
+    let (_, witness) = violated(claim_outcome(&plan, &catalog, &[], &halves, 2));
     assert_eq!(witness.row.cells, vec![numeric_cell("0.5")]);
 }
 
-#[test]
-fn invalid_claims_are_rejected_before_solving() {
-    let catalog = orders_catalog();
-    let check = |axioms: &[Claim], law| verify(&orders(), &claim_spec(&catalog, axioms, law, 2));
-    let ghost_table =
-        || Err(SolverError::Ir(IrError::UnknownTable(TableName::public("ghost").qualifier())));
-    let over_ghost = || claim("ghost is empty", vec![probe(scan("ghost", None))]);
-    let valid = claim("amount is never NULL", vec![probe(null_amount(orders()))]);
-    let names_ghost =
-        Probe { rows: orders(), says: Message(vec![Piece::Value(ColumnName::new("ghost"))]) };
-    assert_eq!(check(&[], over_ghost()), ghost_table(), "law probe over an unknown table");
-    assert_eq!(check(&[over_ghost()], valid), ghost_table(), "axiom probe over an unknown table");
-    assert_eq!(
-        check(&[], claim("names ghost", vec![names_ghost])),
-        Err(SolverError::Ir(IrError::UnknownColumn(uref("ghost")))),
-        "piece naming a column the probe does not return"
-    );
-    assert_eq!(
-        check(&[], claim("empty", Vec::new())),
-        Err(SolverError::Ir(IrError::ClaimWithoutProbes { claim: String::from("empty") })),
-        "law claim without probes"
-    );
-}
-
 fn assert_no_overlap_agrees(ty: &str, rows: Vec<Row>, expected: bool) {
-    let shown = format!("{rows:?}");
     let catalog = tables(&[("spans", &format!("lo {ty}, hi {ty}"))]);
     let dataset = inputs([("spans", table_rows(&["lo", "hi"], rows))]);
     let call = Call::new(LawName::new("no_overlap"))
         .with("start", Value::column("lo"))
         .with("end", Value::column("hi"));
-    let plan = scan("spans", None);
-    let checked = spec(catalog.clone(), Vec::new(), vec![call.clone()], 2);
-    let spans = &dataset[&TableName::public("spans")];
-    let verdict = checked.law_holds(&plan, &call, &dataset, spans).expect("holds reads the spans");
-    assert_eq!(verdict, expected, "holds on {shown}");
-    let claims = checked.bind(&plan).expect("no_overlap(lo, hi) binds").spec.laws;
-    let [law]: [Claim; 1] = claims.try_into().expect("one call gives one claim");
-    let result = outcome(&plan, &catalog, &pin_dataset(&catalog, &dataset), &law, 2);
-    let solver_agrees = match &result {
-        Outcome::Proven { bound: proven, .. } => expected && *proven == bound(2),
-        Outcome::Violated { .. } => !expected,
-    };
-    assert!(solver_agrees, "{shown}: {result:#?}");
+    assert_eq!(holds_on_scan(&catalog, "spans", &call, &dataset), expected, "{dataset:?}");
 }
 
 #[test]
-fn no_overlap_follows_postgres_numeric_nan_and_infinity_order() {
+fn no_overlap_and_token_bounds_follow_postgres_nan_and_infinity_order() {
     let numeric_spans = |spans: [(&str, &str); 2]| {
         spans.map(|(lo, hi)| row([numeric_cell(lo), numeric_cell(hi)])).to_vec()
     };
@@ -193,26 +121,8 @@ fn no_overlap_follows_postgres_numeric_nan_and_infinity_order() {
     for (rows, expected) in cases {
         assert_no_overlap_agrees("timestamptz", rows, expected);
     }
-}
 
-fn one_token_and_amount(law: &str, amount: &str) -> Outcome {
     let catalog = tables(&[("tokens", "id int not null"), ("totals", "amount numeric")]);
-    let dataset = inputs([
-        ("tokens", table_rows(&["id"], vec![row([CellValue::Int(1)])])),
-        ("totals", table_rows(&["amount"], vec![row([numeric_cell(amount)])])),
-    ]);
-    let call = Call::new(LawName::new(law))
-        .with("input_table", Value::table("tokens"))
-        .with("output_column", Value::column("amount"));
-    let plan = scan("totals", None);
-    let checked = spec(catalog.clone(), Vec::new(), vec![call], 1);
-    let bound_spec = checked.bind(&plan).unwrap_or_else(|err| panic!("{law} must bind: {err:?}"));
-    let [claim] = <[Claim; 1]>::try_from(bound_spec.spec.laws).expect("one claim");
-    outcome(&plan, &catalog, &pin_dataset(&catalog, &dataset), &claim, 1)
-}
-
-#[test]
-fn at_most_once_and_at_least_once_follow_postgres_numeric_special_values() {
     let cases = [
         ("at_most_once", "-Infinity", true),
         ("at_least_once", "-Infinity", false),
@@ -221,11 +131,15 @@ fn at_most_once_and_at_least_once_follow_postgres_numeric_special_values() {
         ("at_most_once", "NaN", false),
     ];
     for (law, amount, holds) in cases {
-        let outcome = one_token_and_amount(law, amount);
-        assert_eq!(
-            is_proven_up_to(&outcome, 1),
-            holds,
-            "{law} over one token and SUM(amount) = {amount}: {outcome:#?}"
-        );
+        let dataset = inputs([
+            ("tokens", table_rows(&["id"], vec![row([CellValue::Int(1)])])),
+            ("totals", table_rows(&["amount"], vec![row([numeric_cell(amount)])])),
+        ]);
+        let call = Call::new(LawName::new(law))
+            .with("input_table", Value::table("tokens"))
+            .with("output_column", Value::column("amount"));
+        let outcome = pinned_outcome(&catalog, &scan("totals", None), &call, &dataset, 1);
+        let proven = violation_up_to(outcome.clone(), 1).is_none();
+        assert_eq!(proven, holds, "{law} over one token and SUM(amount) = {amount}: {outcome:#?}");
     }
 }

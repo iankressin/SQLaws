@@ -207,9 +207,10 @@ pub(crate) fn input_cells(cx: &Counterexample, table: &str, column: &str) -> Vec
     column_cells(input_table(cx, table), column)
 }
 
-/// Public tables, each with DDL-like columns as in [`columns`].
+/// Tables named as in [`table_name`], each with DDL-like columns as in [`columns`].
 pub(crate) fn tables(tables: &[(&str, &str)]) -> Catalog {
-    catalog(tables.iter().map(|&(table, ddl)| table_schema(table, columns(ddl))).collect())
+    let schema = |ddl| TableSchema { columns: columns(ddl) };
+    catalog(tables.iter().map(|&(table, ddl)| (table_name(table), schema(ddl))).collect())
 }
 
 /// Columns written like SQL DDL and separated by `", "`, as in `"id int not null, amount

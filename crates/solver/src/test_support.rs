@@ -1,5 +1,3 @@
-use std::fmt::Debug;
-
 pub(crate) use std::collections::BTreeSet;
 
 pub(crate) use sqlws_ir::*;
@@ -27,14 +25,6 @@ pub(crate) fn eval_z3_bool(ast: &Bool) -> bool {
     ast.simplify().as_bool().unwrap_or_else(|| {
         let value = empty_model().eval(ast, true).and_then(|value| value.as_bool()).expect("bool");
         assert_unsat([ast.eq(Bool::from_bool(value)).not()]);
-        value
-    })
-}
-
-pub(crate) fn eval_z3_int(ast: &Int) -> i64 {
-    ast.simplify().as_i64().unwrap_or_else(|| {
-        let value = empty_model().eval(ast, true).and_then(|value| value.as_i64()).expect("int");
-        assert_unsat([ast.eq(Int::from_i64(value)).not()]);
         value
     })
 }
@@ -279,15 +269,6 @@ impl TriBool {
 impl From<bool> for TriBool {
     fn from(holds: bool) -> Self {
         if holds { Self::True } else { Self::False }
-    }
-}
-
-pub(crate) fn assert_sym_bool(actual: &SymBool, expected: TriBool, row: &dyn Debug) {
-    assert_eq!(eval_z3_bool(&actual.is_null), expected == TriBool::Unknown, "is_null: {row:?}");
-    assert_eq!(eval_z3_bool(&actual.is_true()), expected == TriBool::True, "is_true: {row:?}");
-    assert_eq!(eval_z3_bool(&actual.is_false()), expected == TriBool::False, "is_false: {row:?}");
-    if expected != TriBool::Unknown {
-        assert_eq!(eval_z3_bool(&actual.val), expected == TriBool::True, "val: {row:?}");
     }
 }
 

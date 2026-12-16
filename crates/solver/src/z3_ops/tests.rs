@@ -13,7 +13,7 @@ const BOOL_FOLDS: [(&[bool], bool, bool); 5] = [
 const INT_SUMS: [(&[i64], i64); 3] = [(&[], 0), (&[4, -9], -5), (&[1, 2, 7], 10)];
 
 #[test]
-fn folds_handle_empty_singleton_and_multiple_terms_and_pow10_is_one_numeral() {
+fn folds_handle_empty_singleton_and_multiple_terms_pow10_is_one_numeral_and_z3_solves_models() {
     for (bits, all, any) in BOOL_FOLDS {
         let terms: Vec<_> = bits.iter().map(|&bit| Bool::from_bool(bit)).collect();
         assert_eq!(eval_z3_bool(&z3_and(&terms)), all, "AND {bits:?}");
@@ -21,7 +21,7 @@ fn folds_handle_empty_singleton_and_multiple_terms_and_pow10_is_one_numeral() {
     }
     for (values, sum) in INT_SUMS {
         let terms: Vec<_> = values.iter().map(|&value| Int::from_i64(value)).collect();
-        assert_eq!(eval_z3_int(&z3_sum_ints(&terms)), sum, "SUM {values:?}");
+        assert!(eval_z3_bool(&z3_sum_ints(&terms).eq(sum)), "SUM {values:?} = {sum}");
     }
     let [lhs, mid, rhs] = ["lhs", "mid", "rhs"].map(Bool::new_const);
     assert_eq!(z3_and(std::slice::from_ref(&lhs)).to_string(), lhs.to_string());
@@ -40,4 +40,10 @@ fn folds_handle_empty_singleton_and_multiple_terms_and_pow10_is_one_numeral() {
         let expected = format!("1{}", "0".repeat(usize::try_from(exponent).expect("small")));
         assert_eq!(pow10_int(exponent).to_string(), expected);
     }
+    let x = Int::new_const("x");
+    let solver = Solver::new();
+    solver.assert(Bool::and(&[x.gt(0), x.lt(2)]));
+    assert_eq!(solver.check(), SatResult::Sat);
+    let model_x = solver.get_model().and_then(|model| model.eval(&x, true));
+    assert_eq!(model_x.and_then(|value| value.as_i64()), Some(1));
 }

@@ -8,11 +8,6 @@ fn days(max_bound: usize) -> Verifier {
     verifier(tables(&[("days", "id int not null, d date not null")]), max_bound)
 }
 
-fn timestamp_of(value: &CellValue) -> Timestamp {
-    let CellValue::Timestamp(at) = value else { panic!("expected a timestamp, got {value:?}") };
-    *at
-}
-
 fn date_of(value: &CellValue) -> Date {
     let CellValue::Date(date) = value else { panic!("expected a date, got {value:?}") };
     *date
@@ -35,6 +30,10 @@ fn timestamp_filters_drop_unknown_null_comparisons_and_keep_duplicate_rows_insid
     let sql = "SELECT seen_at FROM events WHERE seen_at >= TIMESTAMP '2026-11-01 00:00:00' \
         AND seen_at < TIMESTAMP '2026-11-08 00:00:00'";
     let cx = events("timestamp not null").violates(&plan, &unique_law(&["seen_at"], false), sql);
+    let timestamp_of = |value: &CellValue| {
+        let CellValue::Timestamp(at) = value else { panic!("expected a timestamp, got {value:?}") };
+        *at
+    };
     let output_instants: Vec<Timestamp> =
         column_cells(&cx.output, "seen_at").iter().map(timestamp_of).collect();
     assert!(output_instants.len() >= 2, "a duplicate needs two output rows: {cx:?}");
@@ -44,7 +43,7 @@ fn timestamp_filters_drop_unknown_null_comparisons_and_keep_duplicate_rows_insid
 }
 
 #[test]
-fn no_value_sorts_beyond_the_infinities_and_strict_bounds_drop_exactly_the_infinite_dates() {
+fn no_date_sorts_beyond_the_infinities_strict_bounds_drop_only_them_and_null_dates_group_as_one() {
     let days_table = days(3);
     let unique_id = unique_law(&["id"], false);
     let preserves_ids = preserves_sum_law("days", "id", "id");
@@ -75,10 +74,7 @@ fn no_value_sorts_beyond_the_infinities_and_strict_bounds_drop_exactly_the_infin
     assert!(dropped.iter().all(|date| !date.is_finite()), "only infinities are dropped: {cx:?}");
     let kept: Vec<Date> = column_cells(&cx.output, "d").iter().map(date_of).collect();
     assert!(kept.iter().all(|date| date.is_finite() && Date::MIN <= *date && *date <= Date::MAX));
-}
 
-#[test]
-fn date_aggregates_sum_unsatisfiable_filters_to_null_and_group_null_dates_into_one_key() {
     let empty_filter = scan_where("days", gt(ucol("d"), date_lit(Date::INFINITY)));
     let totals = vec![agg_sum(uref("id"), "total"), agg_count_star("n")];
     let plan = aggregate(empty_filter, Vec::new(), totals);

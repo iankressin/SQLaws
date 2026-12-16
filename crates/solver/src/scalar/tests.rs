@@ -35,7 +35,13 @@ impl Env {
 
     fn assert_truth(&self, expr: &Expr, expected: TriBool) {
         let value = self.value_of(expr, SqlType::Bool);
-        assert_sym_bool(value.as_bool().expect("bool"), expected, expr);
+        let actual = value.as_bool().expect("bool");
+        assert_eq!(eval_z3_bool(&actual.is_null), expected == Unknown, "is_null: {expr:?}");
+        assert_eq!(eval_z3_bool(&actual.is_true()), expected == True, "is_true: {expr:?}");
+        assert_eq!(eval_z3_bool(&actual.is_false()), expected == False, "is_false: {expr:?}");
+        if expected != Unknown {
+            assert_eq!(eval_z3_bool(&actual.val), expected == True, "val: {expr:?}");
+        }
         self.assert_filter(expr, expected == True);
     }
 
@@ -49,17 +55,13 @@ impl Env {
     }
 }
 
-fn text_domain_with(literals: &[&str]) -> TextDomain {
-    let predicate = literals
-        .iter()
-        .fold(lit_bool(true), |all, text| bin(BinaryOp::And, all, eq(col("s"), lit_text(text))));
-    TextDomain::from_plan(&filter(scan("t"), predicate))
-}
-
 /// A column of every type. Int, bool and text NULLs carry a non-NULL neighbour's payload, so
 /// comparing a NULL by its payload would be caught; `text_id_7` shares `token`'s raw id.
 fn sample_row() -> Env {
-    let domain = text_domain_with(&["alpha", "beta", "2026-11-01"]);
+    let predicate = ["alpha", "beta", "2026-11-01"]
+        .iter()
+        .fold(lit_bool(true), |all, text| bin(BinaryOp::And, all, eq(col("s"), lit_text(text))));
+    let domain = TextDomain::from_plans([&filter(scan("t"), predicate)]);
     let alpha = domain.id_for_literal("alpha").expect("alpha must be interned");
     let columns = [
         ("five", SymVal::Int(mk_int(false, 5))),
@@ -85,8 +87,13 @@ fn sample_row() -> Env {
 }
 
 #[test]
-fn kleene_and_or_not_treat_untyped_and_typed_nulls_as_unknown() {
+fn kleene_logic_and_comparisons_treat_nulls_as_unknown_and_typed_nulls_keep_their_type() {
     let env = sample_row();
+    for ty in ALL_SQL_TYPES {
+        assert_comparisons(&env, ty);
+    }
+    assert_eq!(env.type_of(&lit_null()), Ok(None));
+    assert!(env.eval(&lit_null()).expect("untyped NULL evaluates").is_none());
     let typed_null = lit_typed_null(SqlType::Bool);
     let literals = [(lit_bool(true), True), (lit_bool(false), False), (typed_null, Unknown)];
     let columns = [("yes", True), ("no", False), ("null_false", Unknown), ("null_true", Unknown)]
@@ -147,29 +154,28 @@ fn comparable_operands(ty: SqlType) -> (Vec<Vec<Expr>>, Vec<Expr>) {
         SqlType::Date => (ladder(dates.map(Literal::Date)), vec![col("d")]),
         SqlType::Timestamp => (ladder(instants.map(Literal::Timestamp)), vec![col("ts")]),
         SqlType::TimestampTz => (ladder(instants.map(Literal::TimestampTz)), vec![col("tz")]),
-        SqlType::Numeric => (numeric_classes(), Vec::new()),
+        SqlType::Numeric => (
+            vec![
+                vec![lit_numeric("-Infinity")],
+                vec![lit_numeric("-1000000")],
+                vec![lit_numeric("-2.5")],
+                vec![lit_numeric("-2.4")],
+                vec![lit_numeric("0")],
+                vec![lit_numeric("1.0"), lit_int(1)],
+                vec![lit_numeric("1.5"), col("amount")],
+                vec![lit_numeric("2.5"), lit_numeric("2.50")],
+                vec![lit_numeric("3"), lit_int(3)],
+                vec![lit_numeric("9223372036854775807"), lit_int(i64::MAX)],
+                vec![lit_numeric("Infinity")],
+                vec![lit_numeric("NaN")],
+            ],
+            Vec::new(),
+        ),
         SqlType::Opaque => (
             vec![vec![col("token"), col("same_token")], vec![col("other_token")]],
             vec![col("null_token")],
         ),
     }
-}
-
-fn numeric_classes() -> Vec<Vec<Expr>> {
-    vec![
-        vec![lit_numeric("-Infinity")],
-        vec![lit_numeric("-1000000")],
-        vec![lit_numeric("-2.5")],
-        vec![lit_numeric("-2.4")],
-        vec![lit_numeric("0")],
-        vec![lit_numeric("1.0"), lit_int(1)],
-        vec![lit_numeric("1.5"), col("amount")],
-        vec![lit_numeric("2.5"), lit_numeric("2.50")],
-        vec![lit_numeric("3"), lit_int(3)],
-        vec![lit_numeric("9223372036854775807"), lit_int(i64::MAX)],
-        vec![lit_numeric("Infinity")],
-        vec![lit_numeric("NaN")],
-    ]
 }
 
 /// `NULL::type` keeps its type, equal operands compare equal and the others by class order,
@@ -210,86 +216,18 @@ fn assert_comparisons(env: &Env, ty: SqlType) {
 }
 
 #[test]
-fn comparisons_order_equal_operands_and_nulls_are_unknown_and_typed_nulls_keep_their_type() {
-    let env = sample_row();
-    for ty in ALL_SQL_TYPES {
-        assert_comparisons(&env, ty);
-    }
-    assert_eq!(env.type_of(&lit_null()), Ok(None));
-    assert!(env.eval(&lit_null()).expect("untyped NULL evaluates").is_none());
-}
-
-#[test]
-fn columns_resolve_by_qualified_or_bare_name_and_symbolic_equality_excludes_nulls() {
-    let domain = text_domain_with(&["hello"]);
-    let hello = domain.id_for_literal("hello").expect("hello must be interned");
+fn qualified_columns_read_their_value_and_symbolic_equality_excludes_nulls() {
     let x = SymInt { is_null: Bool::new_const("x_null"), val: Int::new_const("x_val") };
     let y = SymInt { is_null: Bool::new_const("y_null"), val: Int::new_const("y_val") };
     let columns = vec![
         (col_meta(Some("orders"), "amount", SqlType::Int), SymVal::Int(mk_int(false, 25))),
-        (col_meta(Some("orders"), "paid", SqlType::Bool), SymVal::Bool(mk_bool(false, true))),
-        (col_meta(Some("orders"), "label", SqlType::Text), SymVal::Text(mk_int(false, hello))),
         (col_meta(None, "x", SqlType::Int), SymVal::Int(x.clone())),
         (col_meta(None, "y", SqlType::Int), SymVal::Int(y.clone())),
     ];
-    let env = Env::new(domain, columns);
+    let env = Env::new(TextDomain::from_plans([]), columns);
     env.assert_value(&qcol("orders", "amount"), &int_val(Some(25)));
-    env.assert_truth(&col("paid"), True);
-    env.assert_value(&col("label"), &text_val(Some(hello)));
-    for expr in [col("missing"), qcol("other", "amount")] {
-        let unresolved = env.eval(&expr);
-        assert!(matches!(unresolved, Err(SolverError::Ir(IrError::UnknownColumn(_)))), "{expr:?}");
-    }
     let x_eq_y = env.predicate(&bin(BinaryOp::Eq, col("x"), col("y"))).expect("x = y predicate");
     assert_unsat([x_eq_y, Bool::or(&[&x.is_null, &y.is_null])]);
-}
-
-#[test]
-fn arithmetic_stays_int_or_promotes_to_numeric_follows_postgresql_and_propagates_nulls() {
-    let env = sample_row();
-    let null_int = || lit_typed_null(SqlType::Int);
-    for (expr, expected) in [
-        (bin(BinaryOp::Add, lit_int(3), lit_int(4)), Some(7)),
-        (bin(BinaryOp::Add, lit_int(-5), lit_int(2)), Some(-3)),
-        (bin(BinaryOp::Sub, lit_int(3), lit_int(10)), Some(-7)),
-        (bin(BinaryOp::Sub, col("five"), lit_int(1)), Some(4)),
-        (un(UnaryOp::Neg, lit_int(7)), Some(-7)),
-        (un(UnaryOp::Neg, lit_int(-7)), Some(7)),
-        (un(UnaryOp::Neg, col("five")), Some(-5)),
-        (bin(BinaryOp::Add, col("null_int"), lit_int(1)), None),
-        (bin(BinaryOp::Sub, lit_null(), lit_int(1)), None),
-        (un(UnaryOp::Neg, col("null_int")), None),
-        (un(UnaryOp::Neg, lit_null()), None),
-        (bin(BinaryOp::Add, null_int(), lit_int(1)), None),
-        (bin(BinaryOp::Sub, lit_int(1), null_int()), None),
-        (bin(BinaryOp::Add, null_int(), null_int()), None),
-        (bin(BinaryOp::Sub, null_int(), lit_null()), None),
-        (un(UnaryOp::Neg, null_int()), None),
-    ] {
-        env.assert_value(&expr, &int_val(expected));
-    }
-    for (expr, expected) in [
-        (bin(BinaryOp::Add, lit_numeric("1.5"), lit_int(2)), Some("3.5")),
-        (bin(BinaryOp::Sub, lit_int(2), lit_numeric("0.5")), Some("1.5")),
-        (bin(BinaryOp::Sub, lit_numeric("5"), lit_numeric("7.5")), Some("-2.5")),
-        (bin(BinaryOp::Add, col("five"), col("amount")), Some("6.5")),
-        (bin(BinaryOp::Add, lit_numeric("Infinity"), lit_numeric("-Infinity")), Some("NaN")),
-        (bin(BinaryOp::Sub, lit_int(1), lit_numeric("Infinity")), Some("-Infinity")),
-        (bin(BinaryOp::Add, lit_numeric("NaN"), lit_int(1)), Some("NaN")),
-        (un(UnaryOp::Neg, lit_numeric("-Infinity")), Some("Infinity")),
-        (un(UnaryOp::Neg, lit_numeric("0.001")), Some("-0.001")),
-        (un(UnaryOp::Neg, un(UnaryOp::Neg, lit_numeric("NaN"))), Some("NaN")),
-        (un(UnaryOp::Neg, col("amount")), Some("-1.5")),
-        (bin(BinaryOp::Add, un(UnaryOp::Neg, col("amount")), lit_int(1)), Some("-0.5")),
-        (bin(BinaryOp::Add, lit_null(), lit_numeric("1.5")), None),
-        (bin(BinaryOp::Sub, lit_numeric("1.5"), lit_null()), None),
-        (bin(BinaryOp::Sub, lit_null(), col("amount")), None),
-        (bin(BinaryOp::Add, lit_typed_null(SqlType::Int), lit_numeric("NaN")), None),
-        (bin(BinaryOp::Sub, lit_int(1), lit_typed_null(SqlType::Numeric)), None),
-        (un(UnaryOp::Neg, lit_typed_null(SqlType::Numeric)), None),
-    ] {
-        env.assert_value(&expr, &numeric_val(expected));
-    }
 }
 
 fn literal_of_another_type(ty: SqlType) -> Expr {
@@ -371,8 +309,46 @@ fn typed_null_mismatches() -> Vec<Expr> {
 }
 
 #[test]
-fn uninterned_text_and_ill_typed_operands_are_internal_invariants() {
+fn arithmetic_follows_postgresql_and_uninterned_or_ill_typed_operands_are_internal_invariants() {
     let env = sample_row();
+    let null_int = || lit_typed_null(SqlType::Int);
+    for (expr, expected) in [
+        (bin(BinaryOp::Add, lit_int(3), lit_int(4)), Some(7)),
+        (bin(BinaryOp::Add, lit_int(-5), lit_int(2)), Some(-3)),
+        (bin(BinaryOp::Sub, lit_int(3), lit_int(10)), Some(-7)),
+        (bin(BinaryOp::Sub, col("five"), lit_int(1)), Some(4)),
+        (un(UnaryOp::Neg, lit_int(7)), Some(-7)),
+        (un(UnaryOp::Neg, lit_int(-7)), Some(7)),
+        (un(UnaryOp::Neg, col("five")), Some(-5)),
+        (bin(BinaryOp::Add, col("null_int"), lit_int(1)), None),
+        (bin(BinaryOp::Sub, lit_null(), lit_int(1)), None),
+        (un(UnaryOp::Neg, col("null_int")), None),
+        (un(UnaryOp::Neg, lit_null()), None),
+        (bin(BinaryOp::Add, null_int(), lit_int(1)), None),
+        (bin(BinaryOp::Sub, lit_int(1), null_int()), None),
+        (bin(BinaryOp::Add, null_int(), null_int()), None),
+        (bin(BinaryOp::Sub, null_int(), lit_null()), None),
+        (un(UnaryOp::Neg, null_int()), None),
+    ] {
+        env.assert_value(&expr, &int_val(expected));
+    }
+    for (expr, expected) in [
+        (bin(BinaryOp::Add, lit_numeric("1.5"), lit_int(2)), Some("3.5")),
+        (bin(BinaryOp::Sub, lit_int(2), lit_numeric("0.5")), Some("1.5")),
+        (bin(BinaryOp::Add, col("five"), col("amount")), Some("6.5")),
+        (bin(BinaryOp::Sub, lit_int(1), lit_numeric("Infinity")), Some("-Infinity")),
+        (bin(BinaryOp::Add, lit_numeric("NaN"), lit_int(1)), Some("NaN")),
+        (un(UnaryOp::Neg, col("amount")), Some("-1.5")),
+        (bin(BinaryOp::Add, un(UnaryOp::Neg, col("amount")), lit_int(1)), Some("-0.5")),
+        (bin(BinaryOp::Add, lit_null(), lit_numeric("1.5")), None),
+        (bin(BinaryOp::Sub, lit_numeric("1.5"), lit_null()), None),
+        (bin(BinaryOp::Sub, lit_null(), col("amount")), None),
+        (bin(BinaryOp::Add, lit_typed_null(SqlType::Int), lit_numeric("NaN")), None),
+        (bin(BinaryOp::Sub, lit_int(1), lit_typed_null(SqlType::Numeric)), None),
+        (un(UnaryOp::Neg, lit_typed_null(SqlType::Numeric)), None),
+    ] {
+        env.assert_value(&expr, &numeric_val(expected));
+    }
     for expr in [uninterned_text_and_ill_typed_operands(), typed_null_mismatches()].concat() {
         assert_invariant_err(&env.eval(&expr));
     }

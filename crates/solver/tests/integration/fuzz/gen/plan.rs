@@ -13,6 +13,8 @@ use super::expr::{
 use super::schema::JoinSetup;
 use crate::support::prelude::*;
 
+type Stage = fn(PlanState) -> BoxedStrategy<PlanState>;
+
 #[derive(Clone, Debug)]
 pub(super) struct PlanState {
     catalog: Catalog,
@@ -40,8 +42,8 @@ pub(super) fn single_table_plan_strategy(catalog: &Catalog) -> BoxedStrategy<Pla
     of(Just("a"))
         .prop_map(move |alias| PlanState::from_plan(catalog.clone(), scan("t0", alias)))
         .prop_flat_map(optional_filter_strategy)
-        .prop_flat_map(optional_aggregate_strategy)
-        .prop_flat_map(optional_rename_strategy)
+        .prop_flat_map(|input| optionally(input, aggregate_strategy))
+        .prop_flat_map(|input| optionally(input, renamed_strategy))
         .prop_flat_map(project_strategy)
         .prop_flat_map(optional_distinct_strategy)
         .boxed()
@@ -57,7 +59,7 @@ pub(super) fn join_plan_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> 
 pub(super) fn join_aggregate_plan_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
     filtered_join_strategy(setup)
         .prop_flat_map(aggregate_strategy)
-        .prop_flat_map(optional_rename_strategy)
+        .prop_flat_map(|input| optionally(input, renamed_strategy))
         .prop_flat_map(project_strategy)
         .boxed()
 }
@@ -86,27 +88,20 @@ fn optional_filter_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
         .boxed()
 }
 
-fn optional_aggregate_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
-    any::<bool>()
-        .prop_flat_map(move |apply_agg| {
-            if apply_agg { aggregate_strategy(input.clone()) } else { Just(input.clone()).boxed() }
-        })
-        .boxed()
-}
-
 fn optional_distinct_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
     any::<bool>().prop_map(move |apply| input.wrapped_if(apply, distinct)).boxed()
 }
 
-fn optional_rename_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
+fn optionally(input: PlanState, stage_strategy: Stage) -> BoxedStrategy<PlanState> {
     any::<bool>()
-        .prop_flat_map(move |apply_rename| {
-            if !apply_rename {
-                return Just(input.clone()).boxed();
-            }
-            optional_filter_strategy(input.with_plan(rename(input.plan.clone(), "r")))
+        .prop_flat_map(move |apply_stage| {
+            if apply_stage { stage_strategy(input.clone()) } else { Just(input.clone()).boxed() }
         })
         .boxed()
+}
+
+fn renamed_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
+    optional_filter_strategy(PlanState::from_plan(input.catalog, rename(input.plan, "r")))
 }
 
 fn aggregate_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
@@ -123,19 +118,16 @@ fn aggregate_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
     if !pair_groups.is_empty() {
         group_arms.push((2, select(pair_groups).boxed()));
     }
-    let group_mode = Union::new_weighted(group_arms).boxed();
     let op_strategy = agg_op_strategy(&input.schema);
-    group_mode
+    Union::new_weighted(group_arms)
         .prop_flat_map(move |group_cols| {
             let agg_count = if group_cols.is_empty() {
                 prop_oneof![3 => Just(1_usize), 2 => Just(2_usize)].boxed()
             } else {
                 prop_oneof![1 => Just(0_usize), 3 => Just(1_usize), 2 => Just(2_usize)].boxed()
             };
-            let ops = agg_count.prop_flat_map({
-                let op_strategy = op_strategy.clone();
-                move |count| vec(op_strategy.clone(), count)
-            });
+            let op_strategy = op_strategy.clone();
+            let ops = agg_count.prop_flat_map(move |count| vec(op_strategy.clone(), count));
             (Just(group_cols), ops)
         })
         .prop_map(move |(group_cols, ops): (Vec<OutputColumn>, Vec<AggOp>)| {

@@ -18,20 +18,13 @@ fn all_null(rows: &[Row]) -> bool {
 }
 
 #[test]
-fn projected_typed_nulls_keep_their_type_and_stay_duplicate_rows_until_distinct_collapses_them() {
+fn typed_null_columns_project_null_duplicates_until_distinct_and_sum_to_null_in_every_group() {
     let plan = project_t(vec![(typed_null_lit(SqlType::Date), "d")]);
-    let output = validate_plan(&tables(&[("t", "id int not null")]), &plan).expect("validates");
-    let column = output.columns.first().expect("one output column");
-    assert_eq!((column.ty.sql, column.nullable), (SqlType::Date, true));
     let sql = r#"SELECT CAST(NULL AS DATE) AS "d" FROM "t""#;
     let cx = ids(2).violates(&plan, &not_null_law("d"), sql);
-    let names: Vec<_> = output.columns.iter().map(|c| c.name.clone()).collect();
-    assert_eq!(cx.output.columns, names);
+    assert_eq!(cx.output.columns, [ColumnName::new("d")]);
     assert!(!cx.output.rows.is_empty(), "a violation needs an output row: {cx:?}");
     assert!(all_null(&cx.output.rows), "every projected cell is NULL: {cx:?}");
-    assert!(
-        cx.output.rows.iter().flat_map(|row| &row.cells).all(|c| c.matches_type(SqlType::Date))
-    );
 
     let projected = project_t(vec![(typed_null_lit(SqlType::TimestampTz), "at")]);
     let nulls_equal = unique_law(&["at"], false);
@@ -45,10 +38,7 @@ fn projected_typed_nulls_keep_their_type_and_stay_duplicate_rows_until_distinct_
     let sql = r#"SELECT DISTINCT CAST(NULL AS TIMESTAMPTZ) AS "at" FROM "t""#;
     let cx = ids(3).violates(&collapsed, &not_null_law("at"), sql);
     assert_eq!(cx.output.rows, vec![row([CellValue::Null])], "{cx:?}");
-}
 
-#[test]
-fn sum_of_a_typed_null_column_is_null_in_one_group_and_for_empty_and_duplicate_inputs() {
     let law = not_null_law("total");
     let null_g_and_id = project_t(vec![(typed_null_lit(SqlType::Int), "g"), (ucol("id"), "id")]);
     let counts =

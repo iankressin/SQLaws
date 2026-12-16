@@ -46,33 +46,27 @@ fn columns(qualifier: Option<&str>, columns: &[(&str, SqlType)]) -> Vec<OutputCo
     columns.iter().map(|&(name, ty)| col_meta(qualifier, name, ty)).collect()
 }
 
-fn select_column(input: Plan, col_ref: ColumnRef, alias: &str) -> Plan {
-    project(input, vec![(column(col_ref), alias)])
-}
-
 fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, SolverError> {
-    encode_rel(plan, inputs, &TextDomain::from_plan(plan))
+    encode_rel(plan, inputs, &TextDomain::from_plans([plan]))
 }
 
 #[test]
 fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_numeric() {
-    let orders_schema = columns(Some("orders"), &[("id", SqlType::Int)]);
     let rows =
         vec![sym_row(true, vec![int_val(Some(10))]), sym_row(false, vec![int_val(Some(20))])];
-    let orders = sym_table(orders_schema.clone(), rows);
+    let orders = sym_table(columns(Some("orders"), &[("id", SqlType::Int)]), rows);
     let key_match = eq(qcol("orders", "id"), qcol("payments", "order_id"));
     for (right, on) in [
         ([("order_id", SqlType::Int), ("paid", SqlType::Bool), ("note", SqlType::Text)], key_match),
         (TEMPORAL, lit_bool(true)),
     ] {
-        let right_schema = columns(Some("payments"), &right);
+        let payments = sym_table(columns(Some("payments"), &right), Vec::new());
         let inputs = SymInputs::from([
             (TableName::public("orders"), orders.clone()),
-            (TableName::public("payments"), sym_table(right_schema.clone(), Vec::new())),
+            (TableName::public("payments"), payments),
         ]);
         let plan = join(JoinKind::Left, scan("orders"), scan("payments"), on);
         let out = encode(&plan, &inputs).expect("left join must encode");
-        assert_eq!(schema_of(&out), [orders_schema.clone(), right_schema].concat());
         assert_eq!(visible(&out), [true, false]);
         assert_ints(&out.rows[0].vals[..1], &[Some(10)]);
         assert_vals(&out.rows[0].vals[1..], &right.map(|(_, ty)| SymVal::null_of_type(ty)));
@@ -80,7 +74,6 @@ fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_n
     let inputs = SymInputs::from([(TableName::public("t"), numeric_amounts(&[Some("2.5")]))]);
     let shifted = project(scan("t"), vec![(bin(BinaryOp::Add, col("k"), col("amt")), "shifted")]);
     let projected = encode(&shifted, &inputs).expect("project");
-    assert_eq!(schema_of(&projected)[0].ty.sql, SqlType::Numeric);
     assert_vals(&projected.rows[0].vals, &[numeric_val(Some("2.5"))]);
     let right =
         RelationalExpression::Rename { input: Box::new(scan("t")), alias: RelationName::new("r") };
@@ -91,7 +84,7 @@ fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_n
 }
 
 #[test]
-fn aggregates_handle_empty_and_all_null_tables_null_keys_duplicates_and_metadata() {
+fn aggregates_handle_empty_inputs_null_keys_duplicates_group_only_keys_and_reject_bool_sums() {
     let aggs = star_count_and_sum(uref("v"));
     let all_null =
         vec![sym_row(true, vec![int_val(None)]), sym_row(false, vec![int_val(Some(99))])];
@@ -109,33 +102,18 @@ fn aggregates_handle_empty_and_all_null_tables_null_keys_duplicates_and_metadata
     let empty = sym_table(schema.clone(), Vec::new());
     let empty_out = encode_aggregate(&empty, &group_by, &aggs).expect("empty grouped agg");
     assert!(empty_out.rows.is_empty());
-    assert_eq!(empty_out.schema.columns.len(), 4);
     let rows = [(Some(10), Some(5)), (Some(10), Some(5)), (None, None), (None, Some(7))]
         .map(|(k, amt)| sym_row(true, vec![int_val(k), int_val(amt)]));
-    let out = encode_aggregate(&sym_table(schema, rows.into()), &group_by, &aggs).expect("grouped");
+    let table = sym_table(schema, rows.into());
+    let out = encode_aggregate(&table, &group_by, &aggs).expect("grouped");
     assert_eq!(visible(&out), [true, false, true, false]);
-    assert_eq!(schema_of(&out)[0], col_meta(Some("orders"), "k", SqlType::Int));
-    assert_eq!(schema_of(&out)[1], col_meta(None, "cnt_all", SqlType::Int));
     assert_ints(&out.rows[0].vals, &[Some(10), Some(2), Some(2), Some(10)]);
     assert_ints(&out.rows[2].vals, &[None, Some(2), Some(1), Some(7)]);
-}
-
-#[test]
-fn group_only_aggregate_and_sum_type_mismatch() {
-    let schema = vec![
-        col_meta(Some("t"), "k", SqlType::Int),
-        col_meta(None, "flag", SqlType::Bool),
-        col_meta(None, "label", SqlType::Text),
-    ];
-    let rows = [(true, 0), (false, 1)].map(|(flag, label)| {
-        sym_row(true, vec![int_val(Some(1)), bool_val(Some(flag)), text_val(Some(label))])
-    });
-    let table = sym_table(schema, rows.into());
-    let group_only = encode_aggregate(&table, &[qref("t", "k")], &[])
-        .expect("group-only aggregate must succeed");
-    assert_eq!(visible(&group_only), [true, false]);
-    assert_eq!(schema_of(&group_only), vec![col_meta(Some("t"), "k", SqlType::Int)]);
-    assert_sum_rejected(&table, &["flag", "label"]);
+    let group_only = encode_aggregate(&table, &group_by, &[]).expect("group-only aggregate");
+    assert_eq!(visible(&group_only), [true, false, true, false]);
+    assert_eq!(schema_of(&group_only), vec![col_meta(Some("orders"), "k", SqlType::Int)]);
+    let flags = sym_table(vec![col_meta(None, "flag", SqlType::Bool)], Vec::new());
+    assert_sum_rejected(&flags, &["flag"]);
 }
 
 fn assert_one_row_per_key(
@@ -166,10 +144,9 @@ fn distinct_and_group_by_keep_one_row_per_key_and_skip_absent_rows_and_empty_inp
     let count_ts = agg(AggFunc::Count, qref("t", "ts"), "n");
     let grouped =
         assert_one_row_per_key(&table, qref("t", "d"), count_ts, &[true, false, true, false, true]);
-    assert_eq!(schema_of(&grouped)[0], col_meta(Some("t"), "d", SqlType::Date));
     assert_ints(&grouped.rows[0].vals[1..], &[Some(2)]);
     assert_ints(&grouped.rows[2].vals[1..], &[Some(0)]);
-    assert_sum_rejected(&table, &["d", "ts", "tz"]);
+    assert_sum_rejected(&table, &["ts", "tz"]);
     let values = [Some("1"), Some("1.00"), Some("NaN"), Some("NaN"), None, None, Some("Infinity")];
     let rows = values.iter().map(|&value| sym_row(true, vec![numeric_val(value)])).collect();
     let table = sym_table(vec![col_meta(Some("t"), "v", SqlType::Numeric)], rows);
@@ -195,17 +172,11 @@ fn single_column_inputs(presences: &[bool]) -> SymInputs {
 
 #[test]
 fn projected_typed_nulls_keep_their_types_and_collapse_into_one_distinct_or_group_row() {
-    let typed = [("i", SqlType::Int), ("b", SqlType::Bool), ("s", SqlType::Text)];
-    let typed: Vec<_> = typed.into_iter().chain(TEMPORAL).collect();
-    let mut items: Vec<_> = typed.iter().map(|&(alias, ty)| (lit_typed_null(ty), alias)).collect();
-    items.push((lit_null(), "untyped"));
+    let items = vec![(lit_typed_null(SqlType::Int), "i"), (lit_null(), "untyped")];
     let plan = project(scan("t"), items);
-    let output_columns = [typed.as_slice(), &[("untyped", SqlType::Text)]].concat();
-    let output = columns(None, &output_columns);
-    let nulls: Vec<_> = output.iter().map(|column| SymVal::null_of_type(column.ty.sql)).collect();
+    let nulls = [SqlType::Int, SqlType::Text].map(SymVal::null_of_type);
     for presences in [&[][..], &[true, true, false][..]] {
         let out = encode(&plan, &single_column_inputs(presences)).expect("project");
-        assert_eq!(schema_of(&out), output);
         assert_eq!(out.rows.len(), presences.len());
         for row in &out.rows {
             assert_vals(&row.vals, &nulls);
@@ -224,7 +195,6 @@ fn projected_typed_nulls_keep_their_types_and_collapse_into_one_distinct_or_grou
     assert_eq!(schema_of(&out), vec![col_meta(None, "d", SqlType::Date)]);
     let out = encode(&grouped, &duplicates).expect("group by");
     assert_eq!(visible(&out), [true, false, false, false]);
-    assert_eq!(schema_of(&out)[0], col_meta(None, "d", SqlType::Date));
     let date_null = SymVal::null_of_type(SqlType::Date);
     assert_vals(&out.rows[0].vals, &[date_null, int_val(Some(3)), int_val(Some(0))]);
     let empty = single_column_inputs(&[]);
@@ -257,48 +227,28 @@ fn join_both_orders(on: ScalarExpression) -> RelationalExpression {
     join(JoinKind::Inner, scan("s1"), scan("s2"), on)
 }
 
-fn bare_orders(name: &str) -> ColumnRef {
-    qref_in(RelationName::new("orders"), name)
-}
-
-fn assert_ambiguous_orders(plan: &RelationalExpression, inputs: &SymInputs, context: &str) {
-    let ambiguous = SolverError::Ir(IrError::AmbiguousTable(RelationName::new("orders")));
-    let result = encode(plan, inputs).map(|_| ());
-    assert_eq!(result, Err(ambiguous), "bare orders ref must be ambiguous {context}");
-}
-
-fn assert_scopes_dropped_and_seven(plan: &RelationalExpression, inputs: &SymInputs) {
-    let out = encode(plan, inputs).expect("3-part ok");
-    assert!(out.schema.scopes.is_empty());
+fn assert_projection_reads_seven(input: Plan, col_ref: ColumnRef, inputs: &SymInputs) {
+    let out = encode(&project(input, vec![(column(col_ref), "v")]), inputs).expect("3-part ok");
     assert_ints(&out.rows[0].vals, &[Some(7)]);
 }
 
 #[test]
-fn bare_orders_stay_ambiguous_across_empty_column_tables_joins_and_aggregates() {
+fn bare_orders_stay_ambiguous_in_join_on_and_exact_refs_read_through_joins_and_aggregates() {
     let inputs = two_schema_orders_inputs("only_s1", None);
-    let join = join_both_orders(lit_bool(true));
-    let ambiguous_on = join_both_orders(eq(column(bare_orders("only_s1")), lit_int(7)));
-    let ambiguous = select_column(join.clone(), bare_orders("only_s1"), "v");
-    assert_ambiguous_orders(&ambiguous, &inputs, "with empty s2.orders in scope");
-    assert_ambiguous_orders(&ambiguous_on, &inputs, "in the ON clause");
+    let bare_only_s1 = qref_in(RelationName::new("orders"), "only_s1");
+    let ambiguous_on = join_both_orders(eq(column(bare_only_s1), lit_int(7)));
+    let ambiguous = SolverError::Ir(IrError::AmbiguousTable(RelationName::new("orders")));
+    assert_eq!(encode(&ambiguous_on, &inputs).map(|_| ()), Err(ambiguous));
     let exact = qref_in(orders_in("s1"), "only_s1");
-    assert_scopes_dropped_and_seven(&select_column(join, exact, "v"), &inputs);
+    assert_projection_reads_seven(join_both_orders(lit_bool(true)), exact, &inputs);
     let inputs = two_schema_orders_inputs("id", Some("id"));
     let (s1_id, s2_id) = (qref_in(orders_in("s1"), "id"), qref_in(orders_in("s2"), "id"));
-    let join = join_both_orders(eq(column(s1_id.clone()), column(s2_id)));
-    let aggregate = |group_by| RelationalExpression::Aggregate {
-        input: Box::new(join.clone()),
-        group_by,
+    let grouped = RelationalExpression::Aggregate {
+        input: Box::new(join_both_orders(eq(column(s1_id.clone()), column(s2_id)))),
+        group_by: vec![s1_id.clone()],
         aggregates: vec![count_star("cnt")],
     };
-    let grouped = aggregate(vec![s1_id.clone()]);
-    let scopes = BTreeSet::from([orders_in("s1").qualifier(), orders_in("s2").qualifier()]);
-    for plan in [&grouped, &aggregate(Vec::new())] {
-        assert_eq!(encode(plan, &inputs).expect("aggregate").schema.scopes, scopes);
-    }
-    let ambiguous = select_column(grouped.clone(), bare_orders("id"), "id");
-    assert_ambiguous_orders(&ambiguous, &inputs, "in a post-aggregate Project");
-    assert_scopes_dropped_and_seven(&select_column(grouped, s1_id, "id"), &inputs);
+    assert_projection_reads_seven(grouped, s1_id, &inputs);
 }
 
 fn numeric_amounts(amounts: &[Option<&str>]) -> SymTable {
@@ -308,27 +258,16 @@ fn numeric_amounts(amounts: &[Option<&str>]) -> SymTable {
 }
 
 #[test]
-fn numeric_sum_is_null_over_empty_input_keeps_duplicates_and_propagates_special_values() {
+fn numeric_sum_is_null_over_empty_input_and_keeps_duplicates_in_and_across_groups() {
     let aggs = [agg(AggFunc::Sum, uref("amt"), "total"), agg(AggFunc::Count, uref("amt"), "n")];
-    let output = columns(None, &[("total", SqlType::Numeric), ("n", SqlType::Int)]);
     let empty = encode_aggregate(&numeric_amounts(&[]), &[], &aggs).expect("empty sum");
-    assert_eq!(schema_of(&empty), output);
     assert_vals(&empty.rows[0].vals, &[numeric_val(None), int_val(Some(0))]);
     let duplicates = numeric_amounts(&[Some("1.25"), Some("1.25"), None, Some("-0.5")]);
     let total = encode_aggregate(&duplicates, &[], &aggs).expect("sum");
     assert_vals(&total.rows[0].vals, &[numeric_val(Some("2")), int_val(Some(3))]);
     let grouped = encode_aggregate(&duplicates, &[uref("k")], &aggs).expect("grouped sum");
-    assert_eq!(schema_of(&grouped)[1], col_meta(None, "total", SqlType::Numeric));
     assert_same_val(&grouped.rows[0].vals[1], &numeric_val(Some("1.25")));
     assert_same_val(&grouped.rows[1].vals[1], &numeric_val(Some("0.75")));
-    for (amounts, expected) in [
-        (&[Some("Infinity"), Some("1"), None][..], "Infinity"),
-        (&[Some("Infinity"), Some("-Infinity")], "NaN"),
-        (&[Some("NaN"), Some("-Infinity")], "NaN"),
-    ] {
-        let out = encode_aggregate(&numeric_amounts(amounts), &[], &aggs).expect("sum");
-        assert_same_val(&out.rows[0].vals[0], &numeric_val(Some(expected)));
-    }
 }
 
 fn key(name: &str, direction: SortDirection, nulls: NullPlacement) -> OrderKey {

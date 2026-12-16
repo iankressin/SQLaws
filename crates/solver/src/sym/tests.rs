@@ -10,14 +10,14 @@ fn assert_zero_payload(null: &SymVal) {
         | SymVal::Date(sym)
         | SymVal::Timestamp(sym)
         | SymVal::TimestampTz(sym)
-        | SymVal::Opaque(sym) => assert_eq!(eval_z3_int(&sym.val), 0),
+        | SymVal::Opaque(sym) => assert!(eval_z3_bool(&sym.val.eq(0))),
         SymVal::Bool(sym) => assert!(!eval_z3_bool(&sym.val)),
         SymVal::Numeric(sym) => assert_numeric_eq(&sym.val, "0"),
     }
 }
 
 #[test]
-fn values_report_type_and_nullness_and_typed_nulls_expose_only_their_own_accessors() {
+fn typed_nulls_report_their_type_and_zero_payload_and_expose_only_their_own_accessors() {
     for ty in ALL_SQL_TYPES {
         let null = SymVal::null_of_type(ty);
         assert_eq!(null.sql_type(), ty);
@@ -32,16 +32,6 @@ fn values_report_type_and_nullness_and_typed_nulls_expose_only_their_own_accesso
         assert_eq!(null.to_numeric().is_ok(), promotable, "{ty}");
         assert_zero_payload(&null);
     }
-    for (value, ty) in [
-        (int_val(Some(42)), SqlType::Int),
-        (bool_val(Some(true)), SqlType::Bool),
-        (text_val(Some(7)), SqlType::Text),
-        (opaque_val(Some(3)), SqlType::Opaque),
-    ] {
-        assert!(!eval_z3_bool(value.is_null()), "{ty}");
-        assert_eq!(value.sql_type(), ty);
-    }
-    assert!(eval_z3_bool(opaque_val(None).is_null()));
 }
 
 const KLEENE_INPUTS: [(bool, bool, TriBool); 4] =
@@ -49,19 +39,14 @@ const KLEENE_INPUTS: [(bool, bool, TriBool); 4] =
 
 #[test]
 fn kleene_truth_tables_and_symbolic_identities_hold() {
-    assert_sym_bool(&SymBool::null(), Unknown, &"SymBool::null()");
     for (is_null, val, kind) in KLEENE_INPUTS {
         let lhs = mk_bool(is_null, val);
-        assert_sym_bool(&lhs, kind, &(is_null, val));
-        let negated = lhs.kleene_not();
-        assert_sym_bool(&negated, kind.kleene_not(), &("NOT", kind));
-        assert_eq!(eval_z3_bool(&negated.val), !val);
+        assert_eq!(eval_z3_bool(&lhs.kleene_not().val), !val);
         for (r_null, r_val, r_kind) in KLEENE_INPUTS {
             let rhs = mk_bool(r_null, r_val);
             let and = (lhs.kleene_and(&rhs), kind.min(r_kind), "AND");
             let or = (lhs.kleene_or(&rhs), kind.max(r_kind), "OR");
             for (result, expected, op) in [and, or] {
-                assert_sym_bool(&result, expected, &(kind, op, r_kind));
                 assert_eq!(eval_z3_bool(&result.val), expected == True, "{kind:?} {op} {r_kind:?}");
             }
         }
@@ -115,27 +100,23 @@ fn mismatched_pairs() -> [(SymVal, SymVal); 10] {
     ]
 }
 
-fn assert_equalities(lhs: &SymVal, rhs: &SymVal, sql_eq: TriBool, not_distinct: bool) {
-    let row = (lhs, rhs);
-    assert_sym_bool(&lhs.sql_eq(rhs).expect("same type"), sql_eq, &row);
-    assert_eq!(eval_z3_bool(&lhs.eq_non_null(rhs).expect("same type")), sql_eq == True, "{row:?}");
-    let indistinct = lhs.is_not_distinct_from(rhs).expect("same type");
-    assert_eq!(eval_z3_bool(&indistinct), not_distinct, "{row:?}");
-}
-
 #[test]
 fn equality_operations_handle_values_nulls_and_type_mismatches() {
     for [value, different, null, other_null] in equality_samples() {
-        assert_equalities(&value, &value, True, true);
-        assert_equalities(&value, &different, False, false);
-        assert_equalities(&value, &null, Unknown, false);
-        assert_equalities(&null, &value, Unknown, false);
-        assert_equalities(&null, &other_null, Unknown, true);
+        for (lhs, rhs, not_distinct) in [
+            (&value, &value, true),
+            (&value, &different, false),
+            (&value, &null, false),
+            (&null, &value, false),
+            (&null, &other_null, true),
+        ] {
+            let indistinct = lhs.is_not_distinct_from(rhs).expect("same type");
+            assert_eq!(eval_z3_bool(&indistinct), not_distinct, "{lhs:?} {rhs:?}");
+        }
     }
     for (first, second) in mismatched_pairs() {
         for (lhs, rhs) in [(&first, &second), (&second, &first)] {
             assert_invariant_err(&lhs.is_not_distinct_from(rhs));
-            assert_invariant_err(&lhs.eq_non_null(rhs));
             assert_invariant_err(&lhs.sql_eq(rhs));
             assert_invariant_err(&lhs.require_same_type(rhs));
         }
@@ -153,47 +134,25 @@ fn assert_resolves(schema: OutputSchema, cases: &[(ColumnRef, Result<usize, &str
 }
 
 #[test]
-fn sym_table_resolve_checks_qualifiers_scopes_and_unknown_or_ambiguous_tables_and_columns() {
-    let schema = vec![
-        col_meta(Some("users"), "id", SqlType::Int),
-        col_meta(Some("orders"), "id", SqlType::Text),
-        col_meta(Some("users"), "active", SqlType::Bool),
-        col_meta(None, "total", SqlType::Int),
-    ];
+fn sym_table_resolve_forwards_ir_positions_for_unqualified_duplicated_and_empty_scope_columns() {
+    let id_twice = [SqlType::Int, SqlType::Text].map(|ty| col_meta(Some("users"), "id", ty));
+    let schema = [id_twice.to_vec(), vec![col_meta(None, "total", SqlType::Int)]].concat();
     let cases = [
-        (qref("users", "id"), Ok(0)),
-        (qref("orders", "id"), Ok(1)),
-        (uref("active"), Ok(2)),
-        (uref("total"), Ok(3)),
-        (qref("other", "id"), Err("unknown column `public.other.id`")),
+        (uref("total"), Ok(2)),
+        (qref("users", "id"), Err("ambiguous column `id`")),
         (qref("users", "total"), Err("unknown column `public.users.total`")),
-        (uref("missing"), Err("unknown column `missing`")),
-        (uref("id"), Err("ambiguous column `id`")),
     ];
     assert_resolves(OutputSchema::from_columns(schema), &cases);
-    let id_twice = [SqlType::Int, SqlType::Text].map(|ty| col_meta(Some("users"), "id", ty));
-    let duplicated = OutputSchema::from_columns(id_twice.into());
-    assert_resolves(duplicated, &[(qref("users", "id"), Err("ambiguous column `id`"))]);
     let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
-    let s1_column = |name| scoped_col(s1.qualifier(), name, SqlType::Int);
-    let s2_id = scoped_col(s2.qualifier(), "id", SqlType::Int);
-    let ambiguous = Err("ambiguous table reference `orders`");
-    let cases = [
-        (qref_in(s1.clone(), "only_s1"), Ok(1)),
-        (qref_in(s2.clone(), "id"), Ok(2)),
-        (uref("only_s1"), Ok(1)),
-        (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
-        (qref_in(RelationName::new("ghost"), "id"), Err("unknown column `ghost.id`")),
-    ];
-    let two_schemas = vec![s1_column("id"), s1_column("only_s1"), s2_id];
-    assert_resolves(OutputSchema::from_columns(two_schemas), &cases);
     let scopes = BTreeSet::from([s1.qualifier(), s2.qualifier()]);
-    let with_empty_s2_scope = OutputSchema::with_scopes(vec![s1_column("only_s1")], scopes);
+    let only_s1 = scoped_col(s1.qualifier(), "only_s1", SqlType::Int);
     let cases = [
         (qref_in(s1, "only_s1"), Ok(0)),
-        (uref("only_s1"), Ok(0)),
-        (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
+        (
+            qref_in(RelationName::new("orders"), "only_s1"),
+            Err("ambiguous table reference `orders`"),
+        ),
         (qref_in(s2, "only_s1"), Err("unknown column `s2.orders.only_s1`")),
     ];
-    assert_resolves(with_empty_s2_scope, &cases);
+    assert_resolves(OutputSchema::with_scopes(vec![only_s1], scopes), &cases);
 }

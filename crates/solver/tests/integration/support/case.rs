@@ -32,6 +32,15 @@ impl CallSpec {
         Ok(BoundSpec { spec, law_calls })
     }
 
+    /// The bound spec and its one law claim, which `plan` must bind.
+    pub(crate) fn bind_one(&self, plan: &RelationalExpression) -> (VerificationSpec, Claim) {
+        let bound =
+            self.bind(plan).unwrap_or_else(|err| panic!("{:?} must bind: {err:?}", self.laws));
+        let [claim] = <[Claim; 1]>::try_from(bound.spec.laws.clone())
+            .unwrap_or_else(|claims| panic!("expected one claim for {:?}: {claims:#?}", self.laws));
+        (bound.spec, claim)
+    }
+
     pub(crate) fn law_holds(
         &self,
         plan: &RelationalExpression,
