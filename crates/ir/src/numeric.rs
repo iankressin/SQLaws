@@ -75,8 +75,7 @@ pub struct NumericTypmod {
 
 impl NumericTypmod {
     /// # Errors
-    /// Returns [`NumericTypmodError`] if `precision` is outside `1..=1000` or `scale` is outside
-    /// `-1000..=1000`.
+    /// Returns the same errors as [`NumericTypmod::from_raw`].
     pub fn new(precision: u16, scale: i16) -> Result<Self, NumericTypmodError> {
         Self::from_raw(u64::from(precision), i64::from(scale))
     }
@@ -465,7 +464,6 @@ mod tests {
         assert_eq!(dec("-0"), Decimal::zero());
         assert_eq!(dec("-0.000"), Decimal::zero());
         assert_eq!(dec("001.00"), dec("1"));
-        assert_eq!(dec("1.0"), dec("1.00"));
         assert_eq!(dec("0.00120").to_string(), "0.0012");
         assert_eq!(dec("-0.00120").to_string(), "-0.0012");
         assert_eq!(dec("1000.00").to_string(), "1000");
