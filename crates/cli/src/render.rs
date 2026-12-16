@@ -4,10 +4,7 @@ use comfy_table::{Table, presets};
 use miette::{Diagnostic, GraphicalReportHandler, GraphicalTheme, NamedSource, SourceSpan};
 use serde::{Deserialize, Serialize};
 use sqlws_frontend::FrontendError;
-use sqlws_ir::{
-    CellValue, ClaimLabel, ColumnName, Counterexample, Outcome, Row, TableInstance,
-    VerificationBound,
-};
+use sqlws_ir::{CellValue, ClaimLabel, ColumnName, Outcome, Row, TableInstance, VerificationBound};
 
 use crate::runner::{CliError, SourceFile};
 use crate::{ExitStatus, OutputFormat};
@@ -108,25 +105,16 @@ fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()
 
 fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> {
     let label = &result.label.text;
-    match &result.outcome {
+    let counterexample = match &result.outcome {
         Outcome::Proven { bound, .. } => {
-            writeln!(out, "PASS  {label}  [proven up to {bound} {}/table]", row_word(bound.get()))
+            let rows = row_word(bound.get());
+            return writeln!(out, "PASS  {label}  [proven up to {bound} {rows}/table]");
         }
-        Outcome::Violated { counterexample, .. } => {
-            write_violated(label, result.violation.as_deref(), counterexample, out)
-        }
-    }
-}
-
-fn write_violated(
-    label: &str,
-    violation: Option<&str>,
-    counterexample: &Counterexample,
-    out: &mut dyn Write,
-) -> io::Result<()> {
+        Outcome::Violated { counterexample, .. } => counterexample,
+    };
     let rows: usize = counterexample.inputs.values().map(|table| table.rows.len()).sum();
     writeln!(out, "FAIL  {label}  [counterexample found: {rows} input {}]", row_word(rows))?;
-    if let Some(violation) = violation {
+    if let Some(violation) = &result.violation {
         writeln!(out, "  Violation: {violation}")?;
     }
     for (table_name, instance) in &counterexample.inputs {

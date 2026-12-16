@@ -62,7 +62,8 @@ pub(crate) fn check(args: CheckArgs) -> Result<Report, CliError> {
     let prepare = |input| prepare_query(input, &spec, args.bound);
     let inputs = args.queries.into_iter().chain(args.query.map(QueryInput::Inline));
     let prepared: Vec<_> = inputs.map(prepare).collect::<Result<_, _>>()?;
-    let files = verify_all(prepared)?;
+    let workers = prepared.len().min(thread::available_parallelism().map_or(1, NonZeroUsize::get));
+    let files = verify_with_workers(prepared, workers)?;
     Ok(Report { schema: schema.display_path, files })
 }
 
@@ -102,12 +103,6 @@ fn prepare_query(
     Ok(PreparedFile { query: query.display_path, prepared })
 }
 
-fn verify_all(prepared: Vec<PreparedFile>) -> Result<Vec<FileReport>, CliError> {
-    let worker_count =
-        prepared.len().min(thread::available_parallelism().map_or(1, NonZeroUsize::get));
-    verify_with_workers(prepared, worker_count)
-}
-
 fn verify_with_workers(
     prepared: Vec<PreparedFile>,
     worker_count: usize,
@@ -118,25 +113,21 @@ fn verify_with_workers(
 
     let queue = Mutex::new(prepared.into_iter().enumerate());
     let results = Mutex::new(BTreeMap::new());
+    let run_worker = || {
+        while let Some((index, file)) = next_job(&queue) {
+            let result = verify_query(file);
+            results.lock().unwrap_or_else(PoisonError::into_inner).insert(index, result);
+        }
+    };
 
     thread::scope(|scope| {
-        for _ in 0..worker_count.saturating_sub(1) {
-            let _ = thread::Builder::new().spawn_scoped(scope, || run_worker(&queue, &results));
+        for _ in 1..worker_count {
+            let _ = thread::Builder::new().spawn_scoped(scope, run_worker);
         }
-        run_worker(&queue, &results);
+        run_worker();
     });
 
     results.into_inner().unwrap_or_else(PoisonError::into_inner).into_values().collect()
-}
-
-fn run_worker(
-    queue: &Mutex<std::iter::Enumerate<std::vec::IntoIter<PreparedFile>>>,
-    results: &Mutex<BTreeMap<usize, Result<FileReport, CliError>>>,
-) {
-    while let Some((index, file)) = next_job(queue) {
-        let result = verify_query(file);
-        results.lock().unwrap_or_else(PoisonError::into_inner).insert(index, result);
-    }
 }
 
 fn next_job<I: Iterator>(queue: &Mutex<I>) -> Option<I::Item> {
