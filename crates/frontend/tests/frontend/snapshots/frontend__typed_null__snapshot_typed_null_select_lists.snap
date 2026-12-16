@@ -11,3 +11,7 @@ SELECT event_day, NULL::date AS no_day, COUNT(*) AS n FROM events GROUP BY event
     Aggregate [group_by: event_day; aggs: COUNT(*) AS n]
       Scan public.events
   columns: event_day date, no_day date, n int not null
+SELECT NULL::int2 AS a, NULL::int4 AS b, NULL::int8 AS c, NULL::int AS d, NULL::bool AS e, NULL::character varying AS f, NULL::character varying(3) AS g, NULL::timestamp without time zone AS h, NULL::timestamp with time zone AS i, NULL::timestamptz(0) AS j, NULL::timestamp(7) AS k, CAST(NULL AS varchar(10485760)) AS l, NULL::numeric AS m, NULL::decimal AS n, NULL::dec(3) AS o, NULL::numeric(5,2) AS p FROM events
+  Project [NULL::INT AS a, NULL::INT AS b, NULL::INT AS c, NULL::INT AS d, NULL::BOOL AS e, NULL::TEXT AS f, NULL::TEXT AS g, NULL::TIMESTAMP AS h, NULL::TIMESTAMPTZ AS i, NULL::TIMESTAMPTZ AS j, NULL::TIMESTAMP AS k, NULL::TEXT AS l, NULL::NUMERIC AS m, NULL::NUMERIC AS n, NULL::NUMERIC AS o, NULL::NUMERIC AS p]
+    Scan public.events
+  columns: a int, b int, c int, d int, e bool, f text, g text, h timestamp, i timestamptz, j timestamptz, k timestamp, l text, m numeric, n numeric, o numeric, p numeric

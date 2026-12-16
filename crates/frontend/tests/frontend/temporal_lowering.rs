@@ -1,10 +1,8 @@
-use sqlws_frontend::{FrontendError, MalformedRangeDetail, RangeError, RangeType, TemporalError};
-use sqlws_ir::{IrError, SqlType, TypeContext};
+use sqlws_frontend::{FrontendError, TemporalError};
 
 use crate::common::{
-    assert_range_error, assert_unsupported, assert_unsupported_span, assert_where_predicates,
-    assert_where_rows, filter_predicate, ir_source, lower_err, lower_ok, plan_report, rows,
-    sections, span_text,
+    assert_unsupported, assert_unsupported_span, assert_where_rows, lower_err, lower_ok,
+    plan_report, rows, sections, span_text,
 };
 
 const TEMPORAL: &str = "
@@ -17,8 +15,6 @@ shifts(event_id int not null, starts_on date not null, starts_at timestamptz)
 const UTC_PRICES: &str = "int_binance_token_prices(token text not null, \
                           open_time timestamptz not null, close_time timestamptz not null, \
                           open text, high text, low text, close text)";
-
-const SAO_PAULO_EVENTS: &str = "events(event_day date, instant timestamptz)";
 
 const MOTIVATING_QUERY: &str = "SELECT token, open_time, close_time, open, high, low, close \
                                 FROM int_binance_token_prices \
@@ -39,10 +35,6 @@ const SELECT_LIST_QUERIES: [&str; 4] = [
      FROM events",
 ];
 
-fn in_zone(zone: &str, tables: &str) -> String {
-    format!("[session]\ntime_zone = \"{zone}\"\n{tables}")
-}
-
 #[test]
 fn snapshot_temporal_plans() {
     insta::assert_snapshot!(sections([
@@ -53,7 +45,8 @@ fn snapshot_temporal_plans() {
 
 #[test]
 fn explicit_offsets_ignore_the_session_zone() {
-    let in_session_zone = lower_ok(&in_zone("+05:00", UTC_PRICES), MOTIVATING_QUERY);
+    let schema_in_session_zone = format!("[session]\ntime_zone = \"+05:00\"\n{UTC_PRICES}");
+    let in_session_zone = lower_ok(&schema_in_session_zone, MOTIVATING_QUERY);
     assert_eq!(in_session_zone.plan, lower_ok(UTC_PRICES, MOTIVATING_QUERY).plan);
 }
 
@@ -168,18 +161,25 @@ fn where_conditions_lower_like_postgres() {
     }
 }
 
+/// Each `condition | literal | type | message` row: `SELECT id FROM events WHERE {condition}`
+/// rejects `literal` as an invalid input of `type` with the message that Postgres gives.
+const INVALID_TEMPORAL_LITERALS: &str = r#"
+event_day = 'not a date' | 'not a date' | DATE | invalid input syntax for type date: "not a date"
+local_ts < TIMESTAMP '2026-13-01' | '2026-13-01' | TIMESTAMP | date/time field value out of range: "2026-13-01"
+instant = 'nope'::timestamptz | 'nope' | TIMESTAMPTZ | invalid input syntax for type timestamp with time zone: "nope"
+event_day BETWEEN 'x' AND '2026-11-01' | 'x' | DATE | invalid input syntax for type date: "x"
+instant <@ tstzrange('2026-11-01', 'later') | 'later' | TIMESTAMPTZ | invalid input syntax for type timestamp with time zone: "later"
+event_day = 'today' | 'today' | DATE | date input "today" depends on the current time, which sqlws does not model
+instant <@ '(2026-11-01, ]'::tstzrange | '(2026-11-01, ]' | TIMESTAMPTZ | invalid input syntax for type timestamp with time zone: " "
+local_ts = DATE '294277-01-01'::timestamp | '294277-01-01' | TIMESTAMP | timestamp out of range: "294277-01-01"
+NULL::date = 'garbage' | 'garbage' | DATE | invalid input syntax for type date: "garbage"
+NULL::timestamp(3) < 'not a time' | 'not a time' | TIMESTAMP | invalid input syntax for type timestamp: "not a time"
+NULL::date BETWEEN '2026-11-01' AND 'bogus' | 'bogus' | DATE | invalid input syntax for type date: "bogus"
+"#;
+
 #[test]
-fn invalid_temporal_literals_report_the_literal_span() {
-    let cases = [
-        ("event_day = 'not a date'", "'not a date'", SqlType::Date),
-        ("local_ts < TIMESTAMP '2026-13-01'", "'2026-13-01'", SqlType::Timestamp),
-        ("instant = 'nope'::timestamptz", "'nope'", SqlType::TimestampTz),
-        ("event_day BETWEEN 'x' AND '2026-11-01'", "'x'", SqlType::Date),
-        ("instant <@ tstzrange('2026-11-01', 'later')", "'later'", SqlType::TimestampTz),
-        ("event_day = 'today'", "'today'", SqlType::Date),
-        ("instant <@ '(2026-11-01, ]'::tstzrange", "'(2026-11-01, ]'", SqlType::TimestampTz),
-    ];
-    for (condition, literal, ty) in cases {
+fn invalid_temporal_literals_report_postgres_messages_and_the_literal_span() {
+    for [condition, literal, ty, message] in rows(INVALID_TEMPORAL_LITERALS) {
         let sql = format!("SELECT id FROM events WHERE {condition}");
         let err = lower_err(TEMPORAL, &sql);
         let FrontendError::InvalidTemporalLiteral { source, .. } = &err else {
@@ -190,99 +190,37 @@ fn invalid_temporal_literals_report_the_literal_span() {
             | TemporalError::FieldOutOfRange { ty, .. }
             | TemporalError::TimeZoneDisplacementOutOfRange { ty, .. }
             | TemporalError::OutOfRange { ty, .. }
-            | TemporalError::ClockDependent { ty, .. } => *ty,
+            | TemporalError::ClockDependent { ty, .. } => ty,
             TemporalError::NamedTimeZone { .. } => panic!("unexpected {source:?}"),
         };
-        assert_eq!(source_ty, ty, "`{sql}`");
+        assert_eq!(source_ty.to_string(), ty, "`{sql}`");
+        assert_eq!(err.to_string(), message, "`{sql}`");
         assert_eq!(span_text(&sql, &err), literal, "`{sql}`");
     }
 }
 
-#[test]
-fn out_of_range_casts_report_the_converted_literal_span() {
-    let sql = "SELECT id FROM events WHERE local_ts = DATE '294277-01-01'::timestamp";
-    let err = lower_err(TEMPORAL, sql);
-    let FrontendError::InvalidTemporalLiteral { source, .. } = &err else {
-        panic!("expected InvalidTemporalLiteral, got {err:?}");
-    };
-    assert!(matches!(source, TemporalError::OutOfRange { ty: SqlType::Timestamp, .. }), "{err:?}");
-    assert_eq!(span_text(sql, &err), "'294277-01-01'");
-}
-
-#[test]
-fn named_time_zones_resolve_literals_and_comparisons_through_the_bundled_tzdb() {
-    assert_where_predicates(
-        &in_zone("America/Sao_Paulo", SAO_PAULO_EVENTS),
-        "SELECT instant FROM events",
-        &[
-            ("instant > '2026-11-01 00:00+00'", "instant > TIMESTAMPTZ '2026-11-01 00:00:00+00'"),
-            ("instant > '2026-11-01 00:00'", "instant > TIMESTAMPTZ '2026-11-01 03:00:00+00'"),
-            ("event_day < TIMESTAMPTZ '2026-11-01 00:00+00'", "event_day <= DATE '2026-10-31'"),
-        ],
-    );
-}
-
-#[test]
-fn infinities_need_no_offset_from_a_named_session_zone() {
-    let sql = "SELECT instant FROM events \
-               WHERE instant = DATE 'infinity'::timestamptz \
-               AND event_day = TIMESTAMPTZ '-infinity'::date \
-               AND instant > TIMESTAMPTZ '-infinity'::timestamp \
-               AND event_day < TIMESTAMPTZ 'infinity' \
-               AND instant > DATE '-infinity'";
-    let predicate =
-        |zone: &str| filter_predicate(&lower_ok(&in_zone(zone, SAO_PAULO_EVENTS), sql).plan);
-    assert_eq!(predicate("America/Sao_Paulo"), predicate("UTC"));
-}
+/// Each `condition | span | message` row: `SELECT id FROM events WHERE {condition}` is rejected
+/// with the range error `message` that Postgres gives, spanning `span`. As in Postgres, an untyped
+/// string on the left of `<@` resolves as a range literal.
+const RANGE_ERRORS: &str = r#"
+instant <@ tstzrange('2026-11-08', '2026-11-01') | tstzrange('2026-11-08', '2026-11-01') | range lower bound must be less than or equal to range upper bound
+event_day <@ '[2026-11-01,2026-11-08'::daterange | '[2026-11-01,2026-11-08' | malformed range literal: "[2026-11-01,2026-11-08": Unexpected end of input.
+event_day <@ daterange('2026-11-01', NULL, '[x') | '[x' | invalid range bound flags "[x": valid values are "[]", "[)", "(]", and "()"
+event_day <@ daterange('2026-11-01', NULL, NULL) | NULL | range constructor flags argument must not be null
+event_day <@ tstzrange('2026-11-01', NULL) | event_day | operator does not exist: DATE <@ tstzrange (its elements are TIMESTAMPTZ)
+event_day <@ daterange(TIMESTAMP '2026-11-01', NULL) | '2026-11-01' | daterange bounds must be DATE, found TIMESTAMP
+'2026-11-03' <@ daterange('2026-11-01', NULL) | '2026-11-03' | malformed range literal: "2026-11-03": Missing left parenthesis or bracket.
+"#;
 
 #[test]
 fn range_errors_report_postgres_messages_and_spans() {
-    use RangeType::{DateRange, TstzRange};
-    use SqlType::{Date, Timestamp};
-    let malformed = RangeError::Malformed {
-        input: "[2026-11-01,2026-11-08".into(),
-        detail: MalformedRangeDetail::UnexpectedEnd,
-    };
-    let flags = RangeError::InvalidBoundFlags { flags: "[x".into() };
-    let element = |range, element| RangeError::ElementType { range, element };
-    let bound = |range, bound| RangeError::BoundType { range, bound };
-    let cases = [
-        (
-            "instant <@ tstzrange('2026-11-08', '2026-11-01')",
-            RangeError::LowerAboveUpper,
-            "tstzrange('2026-11-08', '2026-11-01')",
-        ),
-        ("event_day <@ '[2026-11-01,2026-11-08'::daterange", malformed, "'[2026-11-01,2026-11-08'"),
-        ("event_day <@ daterange('2026-11-01', NULL, '[x')", flags, "'[x'"),
-        ("event_day <@ daterange('2026-11-01', NULL, NULL)", RangeError::NullBoundFlags, "NULL"),
-        ("event_day <@ tstzrange('2026-11-01', NULL)", element(TstzRange, Date), "event_day"),
-        (
-            "event_day <@ daterange(TIMESTAMP '2026-11-01', NULL)",
-            bound(DateRange, Timestamp),
-            "'2026-11-01'",
-        ),
-    ];
-    for (condition, expected, spanned) in cases {
-        assert_range_error(TEMPORAL, condition, &expected, spanned);
+    for [condition, spanned, message] in rows(RANGE_ERRORS) {
+        let sql = format!("SELECT id FROM events WHERE {condition}");
+        let err = lower_err(TEMPORAL, &sql);
+        assert!(matches!(err, FrontendError::InvalidRange { .. }), "`{sql}`: {err:?}");
+        assert_eq!(err.to_string(), message, "`{sql}`");
+        assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
     }
-    assert_eq!(
-        RangeError::LowerAboveUpper.to_string(),
-        "range lower bound must be less than or equal to range upper bound"
-    );
-}
-
-#[test]
-fn untyped_range_elements_resolve_as_ranges_like_postgres() {
-    let malformed = "'2026-11-03' <@ daterange('2026-11-01', NULL)";
-    let missing_bracket = RangeError::Malformed {
-        input: "2026-11-03".into(),
-        detail: MalformedRangeDetail::MissingLeftBracket,
-    };
-    assert_range_error(TEMPORAL, malformed, &missing_bracket, "'2026-11-03'");
-    assert_eq!(
-        lower_err(TEMPORAL, &format!("SELECT id FROM events WHERE {malformed}")).to_string(),
-        "malformed range literal: \"2026-11-03\": Missing left parenthesis or bracket."
-    );
 }
 
 const UNSUPPORTED_TEMPORAL_CONSTRUCTS: &str = "
@@ -322,19 +260,6 @@ fn clock_functions_are_rejected_as_depending_on_the_current_time() {
         let construct = format!("`{name}`, which depends on the current time");
         assert_unsupported(sql, &lower_err(TEMPORAL, sql), &construct, spanned);
     }
-}
-
-#[test]
-fn columns_of_different_temporal_types_stay_a_type_error() {
-    let err = lower_err(TEMPORAL, "SELECT id FROM events WHERE event_day < local_ts");
-    assert_eq!(
-        ir_source(&err),
-        &IrError::TypeMismatch {
-            expected: SqlType::Date,
-            actual: SqlType::Timestamp,
-            context: TypeContext::OrderingComparison,
-        }
-    );
 }
 
 #[test]

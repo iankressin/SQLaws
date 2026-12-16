@@ -1,9 +1,9 @@
-use sqlws_frontend::{CastType, FrontendError, RangeError, RangeType, TemporalError};
-use sqlws_ir::{IrError, SqlType, TypeContext};
+use sqlws_frontend::{CastType, FrontendError, RangeError, RangeType};
+use sqlws_ir::SqlType;
 
 use crate::common::{
-    assert_range_error, assert_unsupported_span, assert_where_rows, columns, ir_source, lower_err,
-    lower_ok, plan_report, rows, span_text,
+    assert_range_error, assert_unsupported, assert_unsupported_span, assert_where_rows, columns,
+    ir_source, lower_err, lower_ok, plan_report, rows, span_text,
 };
 
 const EVENTS: &str = "
@@ -121,36 +121,24 @@ fn typed_null_where_conditions_lower_like_postgres() {
     }
 }
 
-const SELECT_LISTS: [&str; 2] = [
+const SELECT_LISTS: [&str; 3] = [
     "SELECT NULL::date AS d, CAST(NULL AS timestamp(3)) AS ts, NULL::timestamptz AS tz, \
      NULL::int AS i, NULL::bigint AS b, NULL::bool AS f, NULL::text AS t, \
      NULL::varchar(5) AS v, NULL AS u, NULL::date::timestamptz AS nested, \
      NULL::text::date AS from_text, NULL::date = '2026-11-01' AS compared \
      FROM events",
     "SELECT event_day, NULL::date AS no_day, COUNT(*) AS n FROM events GROUP BY event_day",
+    "SELECT NULL::int2 AS a, NULL::int4 AS b, NULL::int8 AS c, NULL::int AS d, \
+     NULL::bool AS e, NULL::character varying AS f, NULL::character varying(3) AS g, \
+     NULL::timestamp without time zone AS h, NULL::timestamp with time zone AS i, \
+     NULL::timestamptz(0) AS j, NULL::timestamp(7) AS k, \
+     CAST(NULL AS varchar(10485760)) AS l, NULL::numeric AS m, NULL::decimal AS n, \
+     NULL::dec(3) AS o, NULL::numeric(5,2) AS p FROM events",
 ];
 
 #[test]
 fn snapshot_typed_null_select_lists() {
     insta::assert_snapshot!(plan_report(EVENTS, &SELECT_LISTS));
-}
-
-#[test]
-fn every_type_spelling_projects_its_sql_type() {
-    let lowered = lower_ok(
-        EVENTS,
-        "SELECT NULL::int2 AS a, NULL::int4 AS b, NULL::int8 AS c, NULL::int AS d, \
-         NULL::bool AS e, NULL::character varying AS f, NULL::character varying(3) AS g, \
-         NULL::timestamp without time zone AS h, NULL::timestamp with time zone AS i, \
-         NULL::timestamptz(0) AS j, NULL::timestamp(7) AS k, \
-         CAST(NULL AS varchar(10485760)) AS l, NULL::numeric AS m, NULL::decimal AS n, \
-         NULL::dec(3) AS o, NULL::numeric(5,2) AS p FROM events",
-    );
-    assert_eq!(
-        columns(&lowered.output_schema.columns),
-        "a int, b int, c int, d int, e bool, f text, g text, h timestamp, i timestamptz, \
-         j timestamptz, k timestamp, l text, m numeric, n numeric, o numeric, p numeric"
-    );
 }
 
 fn assert_null_cast(source: (&str, CastType), target: (&str, CastType), postgres: Postgres16) {
@@ -207,84 +195,55 @@ fn invalid_casts_of_typed_null_report_postgres_errors_and_spans() {
     }
 }
 
+/// Each `cast | construct | span` row: `SELECT {cast} AS v FROM events` is rejected as the
+/// unsupported `construct`, spanning `span`.
+const UNSUPPORTED_CASTS: &str = "
+NULL::int::bool | cast of INT to BOOL (PostgreSQL casts only a 4-byte integer to boolean, and sqlws INT does not keep the width) | NULL
+NULL::bigint::boolean | cast of INT to BOOL (PostgreSQL casts only a 4-byte integer to boolean, and sqlws INT does not keep the width) | NULL
+NULL::integer::boolean | cast of INT to BOOL (PostgreSQL casts only a 4-byte integer to boolean, and sqlws INT does not keep the width) | NULL
+NULL::real | cast to REAL | NULL
+NULL::double precision | cast to DOUBLE PRECISION | NULL
+NULL::char(3) | cast to CHAR(3) | NULL
+NULL::bpchar | cast to bpchar | NULL
+NULL::json | cast to JSON | NULL
+NULL::time | cast to TIME | NULL
+NULL::interval | cast to INTERVAL | NULL
+NULL::varchar(0) | cast to VARCHAR(0) | NULL
+NULL::varchar(10485761) | cast to VARCHAR(10485761) | NULL
+NULL::int4(5) | cast to INT4(5) | NULL
+NULL::text(5) | cast to TEXT(5) | NULL
+'5'::int | cast of a string literal to INT | '5'
+5::bigint | cast of INT literal to BIGINT | 5
+TRUE::bool | cast of BOOL literal to BOOL | TRUE
+id::bigint | cast of column `id` to BIGINT | id
+label::text | cast of column `label` to TEXT | label
+(id + 1)::int | cast of a non-constant expression to INT | id + 1
+";
+
 #[test]
-fn unsupported_null_casts_report_spans() {
-    let cases = [
-        ("SELECT NULL::int::bool AS f FROM events", "NULL"),
-        ("SELECT NULL::bigint::boolean AS f FROM events", "NULL"),
-        ("SELECT NULL::real AS n FROM events", "NULL"),
-        ("SELECT NULL::double precision AS n FROM events", "NULL"),
-        ("SELECT NULL::char(3) AS c FROM events", "NULL"),
-        ("SELECT NULL::bpchar AS c FROM events", "NULL"),
-        ("SELECT NULL::json AS j FROM events", "NULL"),
-        ("SELECT NULL::time AS t FROM events", "NULL"),
-        ("SELECT NULL::interval AS t FROM events", "NULL"),
-        ("SELECT NULL::varchar(0) AS v FROM events", "NULL"),
-        ("SELECT NULL::varchar(10485761) AS v FROM events", "NULL"),
-        ("SELECT NULL::int4(5) AS v FROM events", "NULL"),
-        ("SELECT NULL::text(5) AS v FROM events", "NULL"),
-        ("SELECT '5'::int AS n FROM events", "'5'"),
-        ("SELECT 5::bigint AS n FROM events", "5"),
-        ("SELECT TRUE::bool AS f FROM events", "TRUE"),
-        ("SELECT id::bigint AS n FROM events", "id"),
-        ("SELECT label::text AS t FROM events", "label"),
-        ("SELECT (id + 1)::int AS n FROM events", "id + 1"),
-    ];
-    for (sql, spanned) in cases {
-        assert_unsupported_span(EVENTS, sql, spanned);
+fn unsupported_casts_report_the_construct_and_span() {
+    for [cast, construct, spanned] in rows(UNSUPPORTED_CASTS) {
+        let sql = format!("SELECT {cast} AS v FROM events");
+        assert_unsupported(&sql, &lower_err(EVENTS, &sql), construct, spanned);
     }
 }
 
-#[test]
-fn integer_to_boolean_is_unsupported_because_int_has_no_width() {
-    let err = lower_err(EVENTS, "SELECT NULL::integer::boolean AS f FROM events");
-    assert_eq!(
-        err.to_string(),
-        "unsupported SQL construct: cast of INT to BOOL (PostgreSQL casts only a 4-byte integer \
-         to boolean, and sqlws INT does not keep the width)"
-    );
-    let err = lower_err(EVENTS, "SELECT NULL::real AS n FROM events");
-    assert_eq!(err.to_string(), "unsupported SQL construct: cast to REAL");
-}
+const TYPE_MISMATCHES: &str = "
+SELECT id FROM events WHERE NULL::int = label | type mismatch in equality comparison: expected INT, found TEXT
+SELECT id FROM events WHERE label = NULL::date | type mismatch in equality comparison: expected TEXT, found DATE
+SELECT id FROM events WHERE NULL::text = event_day | type mismatch in equality comparison: expected TEXT, found DATE
+SELECT id FROM events WHERE id = NULL::bool | type mismatch in equality comparison: expected INT, found BOOL
+SELECT id FROM events WHERE id BETWEEN NULL::date AND 5 | type mismatch in ordering comparison: expected INT, found DATE
+SELECT id FROM events WHERE NULL::int | predicate must have type BOOL, found INT
+SELECT NULL::int = label AS same FROM events | type mismatch in equality comparison: expected INT, found TEXT
+SELECT id FROM events WHERE event_day < local_ts | type mismatch in ordering comparison: expected DATE, found TIMESTAMP
+";
 
 #[test]
-fn typed_null_reads_untyped_literals_and_reports_their_errors() {
-    use SqlType::{Date, Timestamp};
-    let cases = [
-        ("NULL::date = 'garbage'", "'garbage'", Date),
-        ("NULL::timestamp(3) < 'not a time'", "'not a time'", Timestamp),
-        ("NULL::date BETWEEN '2026-11-01' AND 'bogus'", "'bogus'", Date),
-    ];
-    for (condition, literal, ty) in cases {
-        let sql = format!("SELECT id FROM events WHERE {condition}");
-        let err = lower_err(EVENTS, &sql);
-        let FrontendError::InvalidTemporalLiteral { source, .. } = &err else {
-            panic!("expected InvalidTemporalLiteral for `{sql}`, got {err:?}");
-        };
-        let input = literal.trim_matches('\'').into();
-        assert_eq!(source, &TemporalError::InvalidSyntax { ty, input });
-        assert_eq!(span_text(&sql, &err), literal, "`{sql}`");
-    }
-}
-
-#[test]
-fn typed_null_type_mismatches_are_ir_errors_spanning_the_select() {
-    use SqlType::{Bool, Date, Int, Text};
-    let mismatch = |expected, actual, context| IrError::TypeMismatch { expected, actual, context };
-    let equal = |expected, actual| mismatch(expected, actual, TypeContext::EqualityComparison);
-    let ordering = |expected, actual| mismatch(expected, actual, TypeContext::OrderingComparison);
-    let cases = [
-        ("SELECT id FROM events WHERE NULL::int = label", equal(Int, Text)),
-        ("SELECT id FROM events WHERE label = NULL::date", equal(Text, Date)),
-        ("SELECT id FROM events WHERE NULL::text = event_day", equal(Text, Date)),
-        ("SELECT id FROM events WHERE id = NULL::bool", equal(Int, Bool)),
-        ("SELECT id FROM events WHERE id BETWEEN NULL::date AND 5", ordering(Int, Date)),
-        ("SELECT id FROM events WHERE NULL::int", IrError::PredicateNotBool { actual: Int }),
-        ("SELECT NULL::int = label AS same FROM events", equal(Int, Text)),
-    ];
-    for (sql, expected) in cases {
+fn type_mismatches_are_ir_errors_spanning_the_select() {
+    for [sql, message] in rows(TYPE_MISMATCHES) {
         let err = lower_err(EVENTS, sql);
-        assert_eq!(ir_source(&err), &expected, "`{sql}`");
+        assert_eq!(ir_source(&err).to_string(), message, "`{sql}`");
         let spanned = span_text(sql, &err);
         assert!(spanned.starts_with("SELECT ") && sql.starts_with(spanned), "`{sql}`: {spanned}");
     }
