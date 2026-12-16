@@ -35,34 +35,34 @@ struct Vocabulary {
 #[derive(Debug)]
 pub(crate) struct TextDecoder<'a> {
     domain: &'a TextDomain,
-    extras: BTreeMap<i128, String>,
-    names: SyntheticNames,
+    synthetic_labels: SyntheticLabels,
 }
 
-/// Mints the labels `{prefix}0`, `{prefix}1`, ... in order, skipping labels already taken.
+/// Labels each new id with the next of `{prefix}0`, `{prefix}1`, ... that is not taken, and
+/// repeats the label of an id seen before.
 #[derive(Debug, Default)]
-pub(crate) struct SyntheticNames {
+pub(crate) struct SyntheticLabels {
+    labels: BTreeMap<i128, String>,
     next_id: u64,
 }
 
-impl SyntheticNames {
-    pub(crate) fn mint(&mut self, prefix: char, taken: impl Fn(&str) -> bool) -> String {
-        loop {
-            let candidate = format!("{prefix}{}", self.next_id);
-            self.next_id = self.next_id.saturating_add(1);
-            if !taken(&candidate) {
-                return candidate;
-            }
+impl SyntheticLabels {
+    pub(crate) fn label(&mut self, id: i128, prefix: char, taken: impl Fn(&str) -> bool) -> String {
+        self.labels.entry(id).or_insert_with(|| mint(&mut self.next_id, prefix, taken)).clone()
+    }
+}
+
+fn mint(next_id: &mut u64, prefix: char, taken: impl Fn(&str) -> bool) -> String {
+    loop {
+        let candidate = format!("{prefix}{next_id}");
+        *next_id = next_id.saturating_add(1);
+        if !taken(&candidate) {
+            return candidate;
         }
     }
 }
 
 impl TextDomain {
-    #[cfg(test)]
-    pub(crate) fn from_plan(plan: &RelationalExpression) -> Self {
-        Self::from_plans([plan])
-    }
-
     #[cfg(test)]
     pub(crate) fn from_plans<'a>(
         plans: impl IntoIterator<Item = &'a RelationalExpression>,
@@ -77,7 +77,10 @@ impl TextDomain {
     ) -> Result<Self> {
         let mut collected = Vocabulary::default();
         for plan in plans {
-            collect_plan_literals(plan, &mut collected);
+            collected.ordered |= plan.nodes().into_iter().any(needs_text_order);
+            for scalar in plan.scalar_nodes() {
+                collect_scalar_literal(scalar, &mut collected);
+            }
         }
         if !collected.patterns.is_empty() {
             let slots = ranks::text_slots(catalog, bound)?;
@@ -121,7 +124,7 @@ impl TextDomain {
     }
 
     pub(crate) fn decoder(&self) -> TextDecoder<'_> {
-        TextDecoder { domain: self, extras: BTreeMap::new(), names: SyntheticNames::default() }
+        TextDecoder { domain: self, synthetic_labels: SyntheticLabels::default() }
     }
 }
 
@@ -137,14 +140,7 @@ impl TextDecoder<'_> {
             return known;
         }
         let literal = |name: &str| self.domain.id_for_literal(name).is_some();
-        self.extras.entry(id).or_insert_with(|| self.names.mint('s', literal)).clone()
-    }
-}
-
-fn collect_plan_literals(plan: &RelationalExpression, out: &mut Vocabulary) {
-    out.ordered |= plan.nodes().into_iter().any(needs_text_order);
-    for scalar in plan.scalar_nodes() {
-        collect_scalar_literal(scalar, out);
+        self.synthetic_labels.label(id, 's', literal)
     }
 }
 

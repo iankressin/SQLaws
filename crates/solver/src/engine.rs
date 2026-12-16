@@ -87,7 +87,9 @@ impl<'a> Engine<'a> {
             let output = encode_rel(self.plan, &inputs, text_domain)?;
             let axiom_terms = self.axiom_terms(&inputs, text_domain)?;
             let probes = encode_probes(&law.probes, &inputs, text_domain)?;
-            let violation = z3_or(&present_flags(&probes));
+            let present =
+                probes.iter().flat_map(|table| &table.rows).map(|row| row.present.clone());
+            let violation = z3_or(&present.collect::<Vec<_>>());
             for constraint in schema_constraints.iter().chain(&axiom_terms) {
                 solver.assert(constraint);
             }
@@ -190,10 +192,6 @@ fn encode_probes<'p>(
     text_domain: &TextDomain,
 ) -> Result<Vec<SymTable>> {
     probes.into_iter().map(|probe| encode_rel(&probe.rows, inputs, text_domain)).collect()
-}
-
-fn present_flags(tables: &[SymTable]) -> Vec<Bool> {
-    tables.iter().flat_map(|table| &table.rows).map(|row| row.present.clone()).collect()
 }
 
 #[cfg(test)]

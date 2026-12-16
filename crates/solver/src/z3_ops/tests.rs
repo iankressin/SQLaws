@@ -21,7 +21,7 @@ fn folds_handle_empty_singleton_and_multiple_terms_and_pow10_is_one_numeral() {
     }
     for (values, sum) in INT_SUMS {
         let terms: Vec<_> = values.iter().map(|&value| Int::from_i64(value)).collect();
-        assert_eq!(eval_z3_int(&z3_sum_ints(&terms)), sum, "SUM {values:?}");
+        assert_eq!(z3_sum_ints(&terms).simplify().as_i64(), Some(sum), "SUM {values:?}");
     }
     let [lhs, mid, rhs] = ["lhs", "mid", "rhs"].map(Bool::new_const);
     assert_eq!(z3_and(std::slice::from_ref(&lhs)).to_string(), lhs.to_string());

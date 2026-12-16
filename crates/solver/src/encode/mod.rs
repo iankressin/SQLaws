@@ -25,7 +25,8 @@ pub(crate) fn alloc_input_tables(
         let rows: Vec<SymRow> = (0..bound)
             .map(|row_idx| alloc_row(&tbl_prefix, schema, row_idx, domain, &mut constraints))
             .collect();
-        constraints.extend(prefix_packed_symmetry_constraints(&rows));
+        let adjacent_rows = rows.iter().zip(rows.iter().skip(1));
+        constraints.extend(adjacent_rows.map(|(prev, next)| next.present.implies(&prev.present)));
         tables
             .insert(name.clone(), SymTable { schema: OutputSchema::of_table(name, schema), rows });
     }
@@ -42,10 +43,6 @@ fn row_prefix(table_prefix: &str, row_idx: usize) -> String {
 
 fn column_prefix(row_prefix: &str, col_idx: usize, column: &ColumnName) -> String {
     format!("{row_prefix}__c{col_idx}_{column}")
-}
-
-fn prefix_packed_symmetry_constraints(rows: &[SymRow]) -> impl Iterator<Item = Bool> + '_ {
-    rows.iter().zip(rows.iter().skip(1)).map(|(prev, next)| next.present.implies(&prev.present))
 }
 
 fn alloc_row(

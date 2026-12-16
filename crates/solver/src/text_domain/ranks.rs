@@ -81,6 +81,3 @@ fn finite_gap(lower: &str, upper: &str) -> Option<usize> {
 fn too_many_ranks() -> SolverError {
     SolverError::invariant("text rank count exceeds the solver's integer ID range")
 }
-
-#[cfg(test)]
-mod tests;

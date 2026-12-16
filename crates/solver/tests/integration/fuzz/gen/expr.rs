@@ -21,7 +21,7 @@ pub(super) enum RefStyle {
 }
 
 pub(super) fn column_ref(schema: &OutputSchema, col: &OutputColumn, style: RefStyle) -> ColumnRef {
-    let unique_name = schema.columns.iter().filter(|other| other.name == col.name).count() == 1;
+    let unique_name = schema.resolve_unqualified(&col.name).is_ok();
     match &col.qualifier {
         Some(table) if style == RefStyle::Qualified || !unique_name => {
             ColumnRef::qualified(table.clone(), col.name.clone())
@@ -97,7 +97,7 @@ pub(super) fn int_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrateg
     let child = int_expr_strategy(schema, depth - 1);
     let neg = child.clone().prop_map(|expr| unary(UnaryOp::Neg, expr));
     let plus = (child.clone(), child.clone()).prop_map(|(left, right)| add(left, right));
-    let minus = (child.clone(), child).prop_map(|(left, right)| bin(BinaryOp::Sub, left, right));
+    let minus = (child.clone(), child).prop_map(|(left, right)| sub(left, right));
     prop_oneof![4 => leaf, 1 => neg, 1 => plus, 1 => minus].boxed()
 }
 
@@ -127,7 +127,11 @@ pub(super) fn predicate_strategy(schema: &OutputSchema, depth: u8) -> ExprStrate
 }
 
 fn bool_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrategy {
-    let atom = bool_atom_strategy(schema);
+    let atom = prop_oneof![
+        3 => ordering_comparison_strategy(schema), 3 => equality_comparison_strategy(schema),
+        2 => null_check_strategy(schema), 2 => typed_leaf_strategy(schema, SqlType::Bool),
+    ]
+    .boxed();
     if depth == 0 {
         return atom;
     }
@@ -136,14 +140,6 @@ fn bool_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrategy {
     let and_expr = (child.clone(), child.clone()).prop_map(|(left, right)| and(left, right));
     let or_expr = (child.clone(), child).prop_map(|(left, right)| or(left, right));
     prop_oneof![4 => atom, 2 => not_expr, 2 => and_expr, 2 => or_expr].boxed()
-}
-
-fn bool_atom_strategy(schema: &OutputSchema) -> ExprStrategy {
-    prop_oneof![
-        3 => ordering_comparison_strategy(schema), 3 => equality_comparison_strategy(schema),
-        2 => null_check_strategy(schema), 2 => typed_leaf_strategy(schema, SqlType::Bool),
-    ]
-    .boxed()
 }
 
 fn swappable_binary(

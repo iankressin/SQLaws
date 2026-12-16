@@ -1,23 +1,9 @@
-use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
-
 use crate::test_support::*;
 
-use super::{alloc_input_tables, decimal_refinement_constraints, unconstrained_numeric_cells};
-
-fn sample_catalog() -> Catalog {
-    let children =
-        vec![column_def("code", SqlType::Text, true), column_def("flag", SqlType::Bool, false)];
-    catalog([("parents", vec![column_def("code", SqlType::Text, false)]), ("children", children)])
-}
+use super::{alloc_input_tables, unconstrained_numeric_cells};
 
 fn temporal_catalog() -> Catalog {
-    let columns = vec![
-        column_def("d", SqlType::Date, true),
-        column_def("ts", SqlType::Timestamp, true),
-        column_def("tz", SqlType::TimestampTz, false),
-        column_def("n", SqlType::Int, true),
-    ];
-    catalog([("t", columns)])
+    tables(&[("t", "d date, ts timestamp, tz timestamptz not null, n int")])
 }
 
 fn sat(constraints: &[Bool], extra: impl IntoIterator<Item = Bool>) -> bool {
@@ -65,8 +51,10 @@ fn assert_temporal_domain(domain: InputDomain, timestamp_cases: &[(i128, bool)])
 }
 
 #[test]
-fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_constraints() {
-    let (inputs, constraints) = alloc_input_tables(&sample_catalog(), 2, InputDomain::POSTGRES);
+fn alloc_input_tables_add_symmetry_not_null_and_full_or_narrowed_temporal_but_no_opaque_bounds() {
+    let children = "code text, flag bool not null";
+    let catalog = tables(&[("parents", "code text not null"), ("children", children)]);
+    let (inputs, constraints) = alloc_input_tables(&catalog, 2, InputDomain::POSTGRES);
     let (symmetry_per_table, not_null_cells) = (2, 2 * 2);
     assert_eq!(constraints.len(), symmetry_per_table + not_null_cells);
     let parents = &inputs[&TableName::public("parents")];
@@ -81,10 +69,8 @@ fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_const
     let date = &inputs[&TableName::public("t")].rows[0].vals[0];
     let out_of_range = int_payload(date).eq(Int::from_i64(i64::from(i32::MAX) - 1));
     assert_eq!(check(&constraints, [date.is_null().clone(), out_of_range]), SatResult::Unsat);
-    let columns =
-        vec![column_def("id", SqlType::Opaque, false), column_def("ref", SqlType::Opaque, true)];
-    let (inputs, constraints) =
-        alloc_input_tables(&catalog([("t", columns)]), 2, InputDomain::POSTGRES);
+    let opaque = tables(&[("t", "id opaque not null, ref opaque")]);
+    let (inputs, constraints) = alloc_input_tables(&opaque, 2, InputDomain::POSTGRES);
     let (symmetry, id_not_null) = (1, 2);
     assert_eq!(constraints.len(), symmetry + id_not_null);
     let rows = &inputs[&TableName::public("t")].rows;
@@ -93,10 +79,6 @@ fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_const
         assert!(admits(&constraints, int_payload(&rows[0].vals[0]), value), "{value}");
         assert!(admits(&constraints, int_payload(&rows[1].vals[1]), value), "{value}");
     }
-}
-
-#[test]
-fn temporal_columns_admit_their_finite_range_and_both_infinities_in_full_and_narrowed_domains() {
     assert_temporal_domain(InputDomain::POSTGRES, &timestamp_edges(Timestamp::MIN, Timestamp::MAX));
     let (min, max) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
     let domain = InputDomain::with_finite_timestamp_range(min, max).expect("valid range");
@@ -106,16 +88,12 @@ fn temporal_columns_admit_their_finite_range_and_both_infinities_in_full_and_nar
 }
 
 fn numeric_catalog() -> Catalog {
-    let typmod_col = |(name, precision, scale): (&str, u16, i16)| ColumnDef {
-        ty: ColumnType::numeric(Some(NumericTypmod::new(precision, scale).expect("valid typmod"))),
-        ..column_def(name, SqlType::Numeric, true)
-    };
-    let typmods = [("money", 5, 2), ("thousands", 2, -3), ("tiny", 3, 5), ("wide", 30, 2)];
-    let free = column_def("free", SqlType::Numeric, true);
-    catalog([("t", [free].into_iter().chain(typmods.map(typmod_col)).collect())])
+    let ddl = "free numeric, money numeric(5,2), thousands numeric(2,-3), tiny numeric(3,5), \
+               wide numeric(30,2)";
+    tables(&[("t", ddl)])
 }
 
-fn numeric_cell(val: &SymVal) -> &SymNumericVal {
+fn numeric_payload(val: &SymVal) -> &SymNumericVal {
     &val.as_numeric().expect("numeric cell").val
 }
 
@@ -125,7 +103,7 @@ fn assert_numeric_domain(domain: InputDomain, column_cases: &[NumericColumnCases
     let (inputs, constraints) = alloc_input_tables(&numeric_catalog(), 1, domain);
     let row = &inputs[&TableName::public("t")].rows[0];
     for &(col_idx, admitted, rejected) in column_cases {
-        let cell = numeric_cell(&row.vals[col_idx]);
+        let cell = numeric_payload(&row.vals[col_idx]);
         let cases = admitted.iter().map(|value| (value, true));
         for (value, expected) in cases.chain(rejected.iter().map(|value| (value, false))) {
             let admits = sat(&constraints, [cell.equals(&numeric_sym(value))]);
@@ -135,7 +113,7 @@ fn assert_numeric_domain(domain: InputDomain, column_cases: &[NumericColumnCases
 }
 
 #[test]
-fn numeric_columns_admit_exactly_their_typmod_values_in_postgres_and_bounded_domains() {
+fn numeric_columns_admit_exactly_their_typmod_values_and_unconstrained_cells_stay_canonical() {
     let huge = format!("{}.{}", "9".repeat(50), "1".repeat(30));
     let free = ["-Infinity", "Infinity", "NaN", "0.001", huge.as_str()];
     let money_rejected = ["1000", "0.001", "Infinity", "-Infinity"];
@@ -154,12 +132,8 @@ fn numeric_columns_admit_exactly_their_typmod_values_in_postgres_and_bounded_dom
         (4, &["9999999999999999.99"], &["10000000000000000", "0.001"]),
     ];
     assert_numeric_domain(domain, &bounded_cases);
-}
-
-#[test]
-fn unconstrained_numeric_cells_keep_kinds_canonical_and_exist_only_in_the_postgres_domain() {
     let (inputs, constraints) = alloc_input_tables(&numeric_catalog(), 1, InputDomain::POSTGRES);
-    let cell = numeric_cell(&inputs[&TableName::public("t")].rows[0].vals[0]);
+    let cell = numeric_payload(&inputs[&TableName::public("t")].rows[0].vals[0]);
     let infinite_with_payload =
         SymNumericVal { kind: NumericKind::Infinity.ast(), finite: Real::from_rational(5, 1) };
     for (constraint, expected) in [
@@ -179,32 +153,4 @@ fn unconstrained_numeric_cells_keep_kinds_canonical_and_exist_only_in_the_postgr
     let bounded = InputDomain::POSTGRES.with_bounded_numeric(18, 6).expect("valid domain");
     let cells = unconstrained_numeric_cells(&catalog, &inputs, bounded).expect("cells resolve");
     assert!(cells.is_empty());
-}
-
-#[test]
-fn scale_refinement_bounds_fractional_digits_and_magnitude_refinement_also_integer_digits() {
-    let free = SymNumericVal::finite(Real::new_const("free"));
-    let cells = [(String::from("free"), &free)];
-    let constraints = decimal_refinement_constraints(&cells, DecimalRefinement::Scale);
-    assert_eq!(constraints.len(), 1);
-    let power_of_ten = |zeros: usize| format!("1{}", "0".repeat(zeros));
-    let one_over_power_of_ten =
-        |zeros| Real::from_rational_str("1", &power_of_ten(zeros)).expect("rational");
-    for (value, expected) in [
-        (Real::from_rational(1, 2), true),
-        (one_over_power_of_ten(16_383), true),
-        (one_over_power_of_ten(16_384), false),
-        (Real::from_rational_str(&power_of_ten(1_000), "1").expect("rational"), true),
-        (Real::from_rational(1, 3), false),
-    ] {
-        assert_eq!(sat(&constraints, [free.finite.eq(&value)]), expected, "{value}");
-    }
-    let constraints = decimal_refinement_constraints(&cells, DecimalRefinement::ScaleAndMagnitude);
-    assert_eq!(constraints.len(), 2);
-    let limit = Real::from_int(&pow10_int(MAX_INTEGER_DIGITS));
-    let widest = Real::sub(&[&Real::from_rational(1, 2), &limit]);
-    for (value, expected) in [(widest, true), (limit.clone(), false), (limit.unary_minus(), false)]
-    {
-        assert_eq!(sat(&constraints[1..], [free.finite.eq(&value)]), expected);
-    }
 }

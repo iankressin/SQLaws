@@ -4,9 +4,8 @@ pub(crate) fn pin_dataset(catalog: &Catalog, dataset: &Dataset) -> Vec<Claim> {
     catalog.tables.keys().map(|table| pin_table(table, dataset.get(table))).collect()
 }
 
-pub(super) fn largest_table(dataset: &Dataset) -> VerificationBound {
-    let largest = dataset.values().map(|instance| instance.rows.len()).max().unwrap_or(1);
-    bound(largest.max(1))
+pub(crate) fn largest_table(dataset: &Dataset) -> usize {
+    dataset.values().map(|instance| instance.rows.len()).fold(1, usize::max)
 }
 
 fn pin_table(table: &TableName, instance: Option<&TableInstance>) -> Claim {
@@ -18,7 +17,7 @@ fn pin_table(table: &TableName, instance: Option<&TableInstance>) -> Claim {
     Claim { label: label("pinned", format!("pinned({table})"), Some(table.clone())), probes }
 }
 
-pub(super) fn label(law: &str, text: String, on: Option<TableName>) -> ClaimLabel {
+pub(crate) fn label(law: &str, text: String, on: Option<TableName>) -> ClaimLabel {
     ClaimLabel { law: LawName::new(law), text, part_of: None, on }
 }
 
@@ -80,14 +79,14 @@ fn literal(cell: &CellValue) -> Option<Literal> {
 }
 
 fn conjunction(parts: impl IntoIterator<Item = ScalarExpression>) -> ScalarExpression {
-    parts.into_iter().reduce(and).unwrap_or(ScalarExpression::Literal(Literal::Bool(true)))
+    parts.into_iter().reduce(and).unwrap_or(bool_lit(true))
 }
 
 fn disjunction(parts: impl IntoIterator<Item = ScalarExpression>) -> ScalarExpression {
-    parts.into_iter().reduce(or).unwrap_or(ScalarExpression::Literal(Literal::Bool(false)))
+    parts.into_iter().reduce(or).unwrap_or(bool_lit(false))
 }
 
-pub(super) fn count_rows(input: RelationalExpression) -> RelationalExpression {
+pub(crate) fn count_rows(input: RelationalExpression) -> RelationalExpression {
     aggregate(input, Vec::new(), vec![agg_count_star("n")])
 }
 

@@ -1,36 +1,29 @@
 use super::TextDomain;
+use super::ranks::Ranks;
 use crate::test_support::*;
 
 fn text_eq(name: &str, value: &str) -> Expr {
-    eq(col(name), lit_text(value))
+    eq(ucol(name), text_lit(value))
 }
 
 fn project_texts(input: Plan, literals: &[&str]) -> Plan {
-    let item = |(idx, literal): (usize, &&str)| (lit_text(literal), format!("c{idx}"));
-    project(input, literals.iter().enumerate().map(item).collect())
+    let aliases: Vec<String> = (0..literals.len()).map(|idx| format!("c{idx}")).collect();
+    let items = literals.iter().zip(&aliases).map(|(text, alias)| (text_lit(text), alias.as_str()));
+    project(input, items.collect())
 }
 
 fn build_composite_plan() -> Plan {
-    let flag_or_note =
-        bin(BinaryOp::Or, eq(col("flag"), lit_bool(true)), eq(col("note"), lit_null()));
-    let non_text_pred = bin(BinaryOp::And, eq(col("count"), lit_int(7)), flag_or_note);
-    let or_text = bin(BinaryOp::Or, text_eq("status", "zebra"), text_eq("kind", "alpha"));
-    let text_pred = un(UnaryOp::Not, or_text);
-    let filtered_left = filter(scan("orders"), bin(BinaryOp::And, non_text_pred, text_pred));
-    let kind_not_alpha = bin(BinaryOp::Neq, col("kind"), lit_text("alpha"));
-    let renamed_right = RelationalExpression::Rename {
-        input: Box::new(filter(scan("customers"), text_eq("tier", "delta"))),
-        alias: RelationName::new("vip"),
-    };
-    let on = bin(BinaryOp::And, text_eq("region", "mango"), kind_not_alpha);
+    let flag_or_note = or(eq(ucol("flag"), bool_lit(true)), eq(ucol("note"), null_lit()));
+    let non_text_pred = and(eq(ucol("count"), int_lit(7)), flag_or_note);
+    let or_text = or(text_eq("status", "zebra"), text_eq("kind", "alpha"));
+    let text_pred = unary(UnaryOp::Not, or_text);
+    let filtered_left = filter(scan("orders"), and(non_text_pred, text_pred));
+    let kind_not_alpha = neq(ucol("kind"), text_lit("alpha"));
+    let renamed_right = rename(filter(scan("customers"), text_eq("tier", "delta")), "vip");
+    let on = and(text_eq("region", "mango"), kind_not_alpha);
     let joined = join(JoinKind::Left, filtered_left, renamed_right, on);
-    let aggregated = RelationalExpression::Aggregate {
-        input: Box::new(joined),
-        group_by: vec![uref("status")],
-        aggregates: vec![count_star("n")],
-    };
-    let projected = project_texts(aggregated, &["beta", "zebra"]);
-    RelationalExpression::Distinct { input: Box::new(projected) }
+    let aggregated = aggregate(joined, vec![uref("status")], vec![agg_count_star("n")]);
+    distinct(project_texts(aggregated, &["beta", "zebra"]))
 }
 
 type LiteralIds<'a> = &'a [(&'a str, Option<i64>)];
@@ -48,15 +41,16 @@ fn assert_decodes(domain: &TextDomain, ids: LiteralIds<'_>, sequence: Decodings<
         if domain.id_for_literal(name).is_none() {
             synthetic.insert(id);
         }
-        assert_eq!(decoder.extras.len(), synthetic.len(), "extras after decode({id})");
+        let labels = decoder.synthetic_labels.labels.len();
+        assert_eq!(labels, synthetic.len(), "synthetic labels after decode({id})");
     }
 }
 
 #[test]
 fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_ids_freshly() {
     let plan = build_composite_plan();
-    let domain = TextDomain::from_plan(&plan);
-    assert_eq!(domain, TextDomain::from_plan(&plan));
+    let domain = TextDomain::from_plans([&plan]);
+    assert_eq!(domain, TextDomain::from_plans([&plan]));
     let literals = ["alpha", "beta", "delta", "mango", "zebra"];
     let mut ids: Vec<_> = (0..).zip(literals).map(|(id, literal)| (literal, Some(id))).collect();
     ids.push(("missing", None));
@@ -83,18 +77,35 @@ fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_i
         (&["s0", "s2"], &[], &[(10, "s1"), (11, "s3")]),
     ];
     for (literals, ids, sequence) in cases {
-        let domain = TextDomain::from_plan(&project_texts(scan("items"), literals));
+        let domain = TextDomain::from_plans([&project_texts(scan("items"), literals)]);
         assert_decodes(&domain, ids, sequence);
     }
-    let scan_only = TextDomain::from_plan(&scan("empty"));
-    let non_text_plan = filter(scan("empty"), eq(col("id"), lit_int(42)));
-    assert_eq!(scan_only, TextDomain::from_plan(&non_text_plan));
+    let scan_only = TextDomain::from_plans([&scan("empty")]);
+    let non_text_plan = filter(scan("empty"), eq(ucol("id"), int_lit(42)));
+    assert_eq!(scan_only, TextDomain::from_plans([&non_text_plan]));
     assert_decodes(&scan_only, &[("s0", None), ("", None)], &[(0, "s0"), (-1, "s1"), (99, "s2")]);
     let named = |value: &str| filter(scan("t"), text_eq("name", value));
     let (b, a) = (named("b"), named("a"));
     let domain = TextDomain::from_plans([&b, &a, &b]);
     assert_eq!(domain.id_for_literal("a"), Some(0));
     assert_eq!(domain.id_for_literal("b"), Some(1));
-    assert_eq!(TextDomain::from_plans([&a]), TextDomain::from_plan(&a));
-    assert_eq!(TextDomain::from_plans([]).id_for_literal("a"), None);
+}
+
+#[test]
+fn text_order_round_trips_anchors_and_distinct_intermediate_values() {
+    let words = ["", "\u{1}", "!", "a", "a\u{1}\u{1}\u{1}", "a\u{1}\u{1}\u{1}!", "a0", "é", "😀"]
+        .map(str::to_owned);
+    let ranks = Ranks::for_slots(&words, 29).unwrap();
+    let ranked_words =
+        (0..=ranks.highest).map(|i| ranks.decode(i.into(), &words).unwrap()).collect::<Vec<_>>();
+    assert!(ranked_words.is_sorted_by(|a, b| a < b));
+    assert!(ranked_words.iter().all(|s| !s.contains('\0')));
+    for (index, word) in words.iter().enumerate() {
+        assert_eq!(ranks.decode(ranks.at(index).unwrap().into(), &words).as_ref(), Some(word));
+    }
+    assert_eq!(ranked_words.iter().filter(|s| s.as_str() > "é" && s.as_str() < "😀").count(), 29);
+    assert_eq!(ranks.at(1), Some(1));
+    assert_eq!(ranks.at(4).unwrap() - ranks.at(3).unwrap(), 3);
+    assert_eq!(ranks.decode(-1, &words), None);
+    assert_eq!(ranks.decode(i128::from(ranks.highest) + 1, &words), None);
 }

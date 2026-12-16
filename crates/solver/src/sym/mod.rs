@@ -124,28 +124,19 @@ impl SymVal {
     }
 
     pub(crate) fn is_null(&self) -> &Bool {
-        match self {
-            Self::Int(sym)
-            | Self::Text(sym)
-            | Self::Date(sym)
-            | Self::Timestamp(sym)
-            | Self::TimestampTz(sym)
-            | Self::Opaque(sym) => &sym.is_null,
-            Self::Bool(sym) => &sym.is_null,
-            Self::Numeric(sym) => &sym.is_null,
-        }
+        self.parts().0
     }
 
-    fn z3_value(&self) -> Z3Value<'_> {
+    fn parts(&self) -> (&Bool, Z3Value<'_>) {
         match self {
             Self::Int(sym)
             | Self::Text(sym)
             | Self::Date(sym)
             | Self::Timestamp(sym)
             | Self::TimestampTz(sym)
-            | Self::Opaque(sym) => Z3Value::Int(&sym.val),
-            Self::Bool(sym) => Z3Value::Bool(&sym.val),
-            Self::Numeric(sym) => Z3Value::Numeric(&sym.val),
+            | Self::Opaque(sym) => (&sym.is_null, Z3Value::Int(&sym.val)),
+            Self::Bool(sym) => (&sym.is_null, Z3Value::Bool(&sym.val)),
+            Self::Numeric(sym) => (&sym.is_null, Z3Value::Numeric(&sym.val)),
         }
     }
 
@@ -222,40 +213,33 @@ impl SymVal {
         ))
     }
 
-    fn eq_parts<'a>(&'a self, other: &'a Self) -> Result<(&'a Bool, &'a Bool, Bool)> {
+    fn vals_eq(&self, other: &Self) -> Result<Bool> {
         self.require_same_type(other)?;
-        let vals_eq = match (self.z3_value(), other.z3_value()) {
-            (Z3Value::Int(l), Z3Value::Int(r)) => l.eq(r),
-            (Z3Value::Bool(l), Z3Value::Bool(r)) => l.eq(r),
-            (Z3Value::Numeric(l), Z3Value::Numeric(r)) => l.equals(r),
+        match (self.parts().1, other.parts().1) {
+            (Z3Value::Int(l), Z3Value::Int(r)) => Ok(l.eq(r)),
+            (Z3Value::Bool(l), Z3Value::Bool(r)) => Ok(l.eq(r)),
+            (Z3Value::Numeric(l), Z3Value::Numeric(r)) => Ok(l.equals(r)),
             (Z3Value::Int(_), Z3Value::Bool(_) | Z3Value::Numeric(_))
             | (Z3Value::Bool(_), Z3Value::Int(_) | Z3Value::Numeric(_))
             | (Z3Value::Numeric(_), Z3Value::Int(_) | Z3Value::Bool(_)) => {
-                return Err(self.type_mismatch(other));
+                Err(self.type_mismatch(other))
             }
-        };
-        Ok((self.is_null(), other.is_null(), vals_eq))
+        }
     }
 
     // SQL 3-valued logic: comparing with NULL using = or != evaluates to UNKNOWN.
     pub(crate) fn sql_eq(&self, other: &Self) -> Result<SymBool> {
         let is_null = Bool::or(&[self.is_null(), other.is_null()]);
-        let (_, _, vals_eq) = self.eq_parts(other)?;
-        Ok(SymBool { is_null, val: vals_eq })
+        Ok(SymBool { is_null, val: self.vals_eq(other)? })
     }
 
     // SQL IS NOT DISTINCT FROM treats NULL as equal to NULL and yields 2-valued TRUE or FALSE.
     pub(crate) fn is_not_distinct_from(&self, other: &Self) -> Result<Bool> {
-        let (l_null, r_null, vals_eq) = self.eq_parts(other)?;
+        let vals_eq = self.vals_eq(other)?;
+        let (l_null, r_null) = (self.is_null(), other.is_null());
         let both_null = Bool::and(&[l_null, r_null]);
         let both_present_and_eq = Bool::and(&[&l_null.not(), &r_null.not(), &vals_eq]);
         Ok(Bool::or(&[&both_null, &both_present_and_eq]))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn eq_non_null(&self, other: &Self) -> Result<Bool> {
-        let (l_null, r_null, vals_eq) = self.eq_parts(other)?;
-        Ok(Bool::and(&[&l_null.not(), &r_null.not(), &vals_eq]))
     }
 }
 

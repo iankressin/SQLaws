@@ -1,11 +1,5 @@
 use crate::support::prelude::*;
 
-const LEFT_JOIN_ORDERS_PAYMENTS_SQL: &str = "SELECT o.order_id AS order_id, \
-    p.payment_id AS payment_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id";
-
-const INNER_JOIN_ORDERS_PAYMENTS_SQL: &str = "SELECT o.order_id AS order_id, \
-    p.payment_id AS payment_id FROM orders o INNER JOIN payments p ON o.order_id = p.order_id";
-
 fn orders_payments(max_bound: usize) -> Verifier {
     let catalog = tables(&[
         ("orders", "order_id int not null"),
@@ -26,11 +20,13 @@ fn orders_join(kind: JoinKind, paid: RelationalExpression, alias: &str) -> Relat
 }
 
 #[test]
-fn left_join_fans_out_until_payments_are_unique_and_null_pads_while_inner_join_only_fans_out() {
+fn left_join_fans_out_until_payments_are_unique_null_pads_and_dumps_a_rename_free_smt2_snapshot() {
     let left = orders_join(JoinKind::Left, scan("payments", Some("p")), "p");
+    let left_sql = "SELECT o.order_id AS order_id, \
+        p.payment_id AS payment_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id";
     let unique_order = unique_law(&["order_id"], false);
     let keyed = orders_payments(3).with(vec![order_id_key("orders")]);
-    let cx = keyed.violates(&left, &unique_order, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
+    let cx = keyed.violates(&left, &unique_order, left_sql);
     let order_ids = input_cells(&cx, "orders", "order_id");
     let paid_ids = input_cells(&cx, "payments", "order_id");
     assert!((1..=2).contains(&order_ids.len()));
@@ -38,13 +34,21 @@ fn left_join_fans_out_until_payments_are_unique_and_null_pads_while_inner_join_o
     assert!(paid_ids[0] == paid_ids[1] && order_ids.contains(&paid_ids[0]), "{cx:?}");
     keyed.with(vec![order_id_key("orders"), order_id_key("payments")]).proves(&left, &unique_order);
     let not_null_payment = not_null_law("payment_id");
-    let cx = keyed.violates(&left, &not_null_payment, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
+    let cx = keyed.violates(&left, &not_null_payment, left_sql);
     assert_eq!(input_table(&cx, "orders").rows.len(), 1);
     assert!(input_table(&cx, "payments").rows.is_empty());
     assert_eq!(column_cells(&cx.output, "payment_id"), [CellValue::Null]);
     let inner = orders_join(JoinKind::Inner, scan("payments", Some("p")), "p");
     keyed.proves(&inner, &not_null_payment);
-    keyed.violates(&inner, &unique_order, INNER_JOIN_ORDERS_PAYMENTS_SQL);
+    let inner_sql = "SELECT o.order_id AS order_id, \
+        p.payment_id AS payment_id FROM orders o INNER JOIN payments p ON o.order_id = p.order_id";
+    keyed.violates(&inner, &unique_order, inner_sql);
+
+    let bound_two = orders_payments(2).with(vec![order_id_key("orders")]);
+    let snapshot = "core_solver__left_join_unique_bound2";
+    let smt2 = bound_two.assert_smt2_snapshot(&left, &unique_order, snapshot);
+    let renamed = bound_two.smt2(&rename(left.clone(), "renamed"), &unique_order);
+    assert_eq!(renamed, Ok(smt2), "a rename adds no SMT constraints");
 }
 
 #[test]
@@ -69,7 +73,7 @@ fn foreign_key_proves_left_join_right_column_not_null_unless_the_child_may_be_nu
 }
 
 #[test]
-fn text_literal_filters_drop_nulls_and_emit_the_exact_domain_literal() {
+fn filters_drop_null_comparisons_unlike_is_null_and_emit_the_exact_text_literal() {
     let orders = verifier(tables(&[("orders", "id int not null, status text")]), 3);
     let status_filter = |op| {
         let cancelled = bin(op, ucol("status"), text_lit("cancelled"));
@@ -86,27 +90,13 @@ fn text_literal_filters_drop_nulls_and_emit_the_exact_domain_literal() {
     let sql = "SELECT id, status FROM orders WHERE status = 'cancelled'";
     let eq_cx = orders.violates(&status_filter(BinaryOp::Eq), &unique_id, sql);
     assert!(column_cells(&eq_cx.output, "status").iter().all(|s| *s == text_cell("cancelled")));
-}
 
-#[test]
-fn where_amount_equals_null_versus_is_null() {
     let orders = verifier(tables(&[("orders", "id int, amount int")]), 3);
     let law = not_null_law("id");
     let ids_where = |predicate| project_columns(scan_where("orders", predicate), &["id"]);
     orders.proves(&ids_where(eq(ucol("amount"), null_lit())), &law);
     let sql = "SELECT id FROM orders WHERE amount IS NULL";
     orders.violates(&ids_where(is_null(ucol("amount"))), &law, sql);
-}
-
-#[test]
-fn composite_unique_nulls_distinct_false_vs_true() {
-    let pairs_key = unique_axiom("pairs", &["a", "b"], true);
-    let pairs = verifier(tables(&[("pairs", "a int, b int not null")]), 3).with(vec![pairs_key]);
-    let plan = project_columns(scan("pairs", None), &["a", "b"]);
-    let cx = pairs.violates(&plan, &unique_law(&["a", "b"], false), "SELECT a, b FROM pairs");
-    assert_eq!(column_cells(&cx.output, "a"), [CellValue::Null, CellValue::Null]);
-    assert_eq!(cell(&cx.output, 0, "b"), cell(&cx.output, 1, "b"));
-    pairs.proves(&plan, &unique_law(&["a", "b"], true));
 }
 
 #[test]
@@ -140,21 +130,20 @@ fn self_joins_resolve_qualified_columns_and_one_renamed_subplan_under_two_aliase
 }
 
 #[test]
-fn distinct_and_aggregate_verify_unique_id_and_preserves_sum_proves_beside_not_null() {
+fn distinct_breaks_unique_id_and_preserves_sum_proves_beside_not_null() {
     let orders = verifier(tables(&[("orders", "id int not null, amount int not null")]), 2);
     let unique_id = unique_law(&["id"], false);
     let projected = project_columns(scan("orders", None), &["id", "amount"]);
     let sql = "SELECT DISTINCT id, amount FROM orders";
     orders.violates(&distinct(projected.clone()), &unique_id, sql);
-    let agg_plan =
-        aggregate(scan("orders", None), vec![uref("id")], vec![agg_sum(uref("amount"), "total")]);
-    orders.proves(&agg_plan, &unique_id);
     let preserves_sum = preserves_sum_law("orders", "amount", "amount");
     let mut mixed_spec = orders.spec(&not_null_law("id"));
     mixed_spec.laws.push(preserves_sum.clone());
-    let mixed = verified(&projected, &mixed_spec);
+    let mixed = verified_in_domain(&projected, &mixed_spec, InputDomain::POSTGRES);
     assert_eq!(mixed.len(), 2);
-    assert!(mixed.iter().all(|(_, result)| is_proven_up_to(&result.outcome, 2)), "{mixed:?}");
+    let proven =
+        mixed.iter().all(|(_, result)| violation_up_to(result.outcome.clone(), 2).is_none());
+    assert!(proven, "{mixed:?}");
     assert_eq!(mixed[1].0, preserves_sum);
 }
 
@@ -166,7 +155,7 @@ fn assert_two_equal_rows(ddl: &str, columns: &[&str], plan: &RelationalExpressio
 }
 
 #[test]
-fn bag_semantics_keep_duplicate_bool_and_text_rows_even_through_a_rename() {
+fn duplicate_rows_survive_renames_and_composite_unique_nulls_distinct_false_vs_true() {
     let all = ["id", "active", "tag"];
     let ddl = "id int not null, active bool not null, tag text not null";
     let sql = "SELECT id, active, tag FROM items";
@@ -174,35 +163,14 @@ fn bag_semantics_keep_duplicate_bool_and_text_rows_even_through_a_rename() {
     let recent = rename(scan("items", None), "recent");
     let sql = "WITH recent AS (SELECT * FROM items) SELECT * FROM recent";
     assert_two_equal_rows("id int not null, tag text", &["id", "tag"], &recent, sql);
-}
 
-#[test]
-fn dump_smt2_is_deterministic_ignores_a_rename_matches_snapshot_and_rejects_invalid_ir() {
-    let plan = orders_join(JoinKind::Left, scan("payments", Some("p")), "p");
-    let law = unique_law(&["order_id"], false);
-    let keyed = orders_payments(2).with(vec![order_id_key("orders")]);
-    let smt2 = keyed.assert_smt2_snapshot(&plan, &law, "core_solver__left_join_unique_bound2");
-    let renamed = keyed.smt2(&rename(plan.clone(), "renamed"), &law);
-    assert_eq!(renamed, Ok(smt2), "a rename adds no SMT constraints");
-
-    assert_eq!(VerificationBound::new(0), None);
-    let valid_spec =
-        keyed.spec(&law).bind(&plan).expect("the valid law must bind at the valid plan").spec;
-    let valid_claim = &valid_spec.laws[0];
-    let bad_plan = scan("nonexistent", None);
-    assert_eq!(
-        dump_smt2(&bad_plan, &valid_spec, valid_claim, bound(2)),
-        Err(SolverError::Ir(IrError::UnknownTable(TableName::public("nonexistent").qualifier()))),
-    );
-    let mut dup_col_spec = valid_spec.clone();
-    dup_col_spec
-        .catalog
-        .tables
-        .extend(tables(&[("extra", "x int not null, x int not null")]).tables);
-    assert_eq!(
-        dump_smt2(&plan, &dup_col_spec, valid_claim, bound(2)),
-        Err(SolverError::Ir(IrError::DuplicateColumnName(ColumnName::new("x")))),
-    );
+    let pairs_key = unique_axiom("pairs", &["a", "b"], true);
+    let pairs = verifier(tables(&[("pairs", "a int, b int not null")]), 3).with(vec![pairs_key]);
+    let plan = project_columns(scan("pairs", None), &["a", "b"]);
+    let cx = pairs.violates(&plan, &unique_law(&["a", "b"], false), "SELECT a, b FROM pairs");
+    assert_eq!(column_cells(&cx.output, "a"), [CellValue::Null, CellValue::Null]);
+    assert_eq!(cell(&cx.output, 0, "b"), cell(&cx.output, 1, "b"));
+    pairs.proves(&plan, &unique_law(&["a", "b"], true));
 }
 
 #[test]

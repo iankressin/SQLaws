@@ -1,5 +1,3 @@
-use std::fmt::Debug;
-
 pub(crate) use std::collections::BTreeSet;
 
 pub(crate) use sqlws_ir::*;
@@ -17,6 +15,9 @@ pub(crate) use crate::sym::{
 pub(crate) use crate::text_domain::TextDomain;
 pub(crate) use crate::z3_ops::{pow10_int, real_zero};
 
+mod builders;
+pub(crate) use builders::*;
+
 fn empty_model() -> Model {
     let solver = Solver::new();
     assert_eq!(solver.check(), SatResult::Sat);
@@ -27,14 +28,6 @@ pub(crate) fn eval_z3_bool(ast: &Bool) -> bool {
     ast.simplify().as_bool().unwrap_or_else(|| {
         let value = empty_model().eval(ast, true).and_then(|value| value.as_bool()).expect("bool");
         assert_unsat([ast.eq(Bool::from_bool(value)).not()]);
-        value
-    })
-}
-
-pub(crate) fn eval_z3_int(ast: &Int) -> i64 {
-    ast.simplify().as_i64().unwrap_or_else(|| {
-        let value = empty_model().eval(ast, true).and_then(|value| value.as_i64()).expect("int");
-        assert_unsat([ast.eq(Int::from_i64(value)).not()]);
         value
     })
 }
@@ -91,10 +84,6 @@ pub(crate) fn timestamptz_val(timestamp: Option<Timestamp>) -> SymVal {
     SymVal::TimestampTz(optional_int(timestamp.map(Timestamp::micros)))
 }
 
-pub(crate) fn numeric(text: &str) -> Numeric {
-    Numeric::parse_output(text).expect("canonical numeric text")
-}
-
 pub(crate) fn numeric_sym(text: &str) -> SymNumericVal {
     numeric_literal_val(&numeric(text)).expect("numeric literal encodes")
 }
@@ -122,24 +111,6 @@ pub(crate) fn assert_vals(actual: &[SymVal], expected: &[SymVal]) {
     actual.iter().zip(expected).for_each(|(actual, expected)| assert_same_val(actual, expected));
 }
 
-pub(crate) fn civil_date(year: i32, month: u8, day: u8) -> Date {
-    Date::from_civil(CivilDate::new(year, month, day)).expect("valid civil date")
-}
-
-pub(crate) fn civil_timestamp(year: i32, month: u8, day: u8, hour: u8) -> Timestamp {
-    let time = CivilTime { hour, ..CivilTime::default() };
-    Timestamp::from_civil(CivilDate::new(year, month, day), time).expect("valid civil timestamp")
-}
-
-pub(crate) fn column_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable }
-}
-
-pub(crate) fn catalog<const N: usize>(tables: [(&str, Vec<ColumnDef>); N]) -> Catalog {
-    let table = |(name, columns)| (TableName::public(name), TableSchema { columns });
-    Catalog { tables: tables.into_iter().map(table).collect() }
-}
-
 pub(crate) fn col_meta(qualifier: Option<&str>, name: &str, ty: SqlType) -> OutputColumn {
     let qualifier = qualifier.map(|table| TableName::public(table).qualifier());
     OutputColumn { qualifier, name: ColumnName::new(name), ty: ty.into(), nullable: true }
@@ -157,10 +128,6 @@ pub(crate) fn sym_table(schema: Vec<OutputColumn>, rows: Vec<SymRow>) -> SymTabl
     SymTable { schema: OutputSchema::from_columns(schema), rows }
 }
 
-pub(crate) fn uref(name: &str) -> ColumnRef {
-    ColumnRef::unqualified(ColumnName::new(name))
-}
-
 pub(crate) fn qref(table: &str, name: &str) -> ColumnRef {
     qref_in(TableName::public(table), name)
 }
@@ -172,78 +139,16 @@ pub(crate) fn qref_in(qualifier: impl Into<TableQualifier>, name: &str) -> Colum
 pub(crate) type Expr = ScalarExpression;
 pub(crate) type Plan = RelationalExpression;
 
-pub(crate) fn lit(literal: Literal) -> Expr {
-    ScalarExpression::Literal(literal)
-}
-
-pub(crate) fn lit_null() -> Expr {
-    lit(Literal::Null)
-}
-
-pub(crate) fn lit_typed_null(ty: SqlType) -> Expr {
-    lit(Literal::TypedNull(ty))
-}
-
-pub(crate) fn lit_int(value: i64) -> Expr {
-    lit(Literal::Int(value))
-}
-
-pub(crate) fn lit_bool(value: bool) -> Expr {
-    lit(Literal::Bool(value))
-}
-
-pub(crate) fn lit_text(value: &str) -> Expr {
-    lit(Literal::Text(value.to_owned()))
-}
-
-pub(crate) fn lit_numeric(text: &str) -> Expr {
-    lit(Literal::Numeric(numeric(text)))
-}
-
 pub(crate) fn column(col_ref: ColumnRef) -> Expr {
     ScalarExpression::Column(col_ref)
 }
 
-pub(crate) fn col(name: &str) -> Expr {
-    column(uref(name))
-}
-
-pub(crate) fn qcol(table: &str, name: &str) -> Expr {
+pub(crate) fn public_qcol(table: &str, name: &str) -> Expr {
     column(qref(table, name))
-}
-
-pub(crate) fn un(op: UnaryOp, expr: Expr) -> Expr {
-    ScalarExpression::Unary { op, expr: Box::new(expr) }
-}
-
-pub(crate) fn bin(op: BinaryOp, left: Expr, right: Expr) -> Expr {
-    ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) }
-}
-
-pub(crate) fn eq(left: Expr, right: Expr) -> Expr {
-    bin(BinaryOp::Eq, left, right)
 }
 
 pub(crate) fn scan(table: &str) -> Plan {
     RelationalExpression::Scan { table: TableName::public(table), alias: None }
-}
-
-pub(crate) fn filter(input: Plan, predicate: Expr) -> Plan {
-    RelationalExpression::Filter { input: Box::new(input), predicate }
-}
-
-pub(crate) fn project(input: Plan, items: Vec<(Expr, impl Into<String>)>) -> Plan {
-    let item = |(expr, alias)| ProjectionItem { expr, alias: ColumnName::new(alias) };
-    let items = items.into_iter().map(item).collect();
-    RelationalExpression::Project { input: Box::new(input), items }
-}
-
-pub(crate) fn join(kind: JoinKind, left: Plan, right: Plan, on: Expr) -> Plan {
-    RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on }
-}
-
-pub(crate) fn count_star(alias: &str) -> AggregateExpression {
-    AggregateExpression { op: AggOp::count_star(), alias: ColumnName::new(alias) }
 }
 
 pub(crate) fn assert_invariant_err<T>(result: &Result<T, SolverError>) {
@@ -279,15 +184,6 @@ impl TriBool {
 impl From<bool> for TriBool {
     fn from(holds: bool) -> Self {
         if holds { Self::True } else { Self::False }
-    }
-}
-
-pub(crate) fn assert_sym_bool(actual: &SymBool, expected: TriBool, row: &dyn Debug) {
-    assert_eq!(eval_z3_bool(&actual.is_null), expected == TriBool::Unknown, "is_null: {row:?}");
-    assert_eq!(eval_z3_bool(&actual.is_true()), expected == TriBool::True, "is_true: {row:?}");
-    assert_eq!(eval_z3_bool(&actual.is_false()), expected == TriBool::False, "is_false: {row:?}");
-    if expected != TriBool::Unknown {
-        assert_eq!(eval_z3_bool(&actual.val), expected == TriBool::True, "val: {row:?}");
     }
 }
 

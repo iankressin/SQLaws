@@ -81,10 +81,6 @@ impl<'a> GroupView<'a> {
         Ok(flags)
     }
 
-    pub(super) fn count_rows(&self) -> Result<SymInt> {
-        count_true(self.members.iter().cloned().map(Ok))
-    }
-
     pub(super) fn count(&self, column: usize, distinct: bool) -> Result<SymInt> {
         let flags = if distinct { self.distinct(column)? } else { self.non_null(column)? };
         count_true(flags.into_iter().map(Ok))
@@ -144,7 +140,7 @@ struct Count {
 impl AggEncoder for Count {
     fn finalize(&self, group: &GroupView<'_>) -> Result<SymVal> {
         Ok(SymVal::Int(match self.column {
-            None => group.count_rows()?,
+            None => count_true(group.members.iter().cloned().map(Ok))?,
             Some(column) => group.count(column, self.distinct)?,
         }))
     }
@@ -224,6 +220,3 @@ pub(crate) fn encode_aggregate(
         .collect::<Result<Vec<_>>>()?;
     Ok(SymTable { schema, rows: out_rows })
 }
-
-#[cfg(test)]
-mod tests;

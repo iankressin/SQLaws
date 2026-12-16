@@ -35,7 +35,7 @@ fn amount_sum() -> Call {
 }
 
 #[test]
-fn left_join_fan_out_breaks_preserves_sum_until_payments_are_unique_even_when_grouped() {
+fn joins_keep_sums_only_onto_unique_rows_and_inner_joins_only_behind_a_not_null_foreign_key() {
     let catalog = tables(&[
         ("orders", "order_id int not null, amount int not null"),
         ("payments", "payment_id int not null, order_id int not null"),
@@ -59,10 +59,7 @@ fn left_join_fan_out_breaks_preserves_sum_until_payments_are_unique_even_when_gr
         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id";
     let cx = keyed.violates(&plan, &amount_sum(), sql);
     assert_eq!(input_table(&cx, "payments").rows.len(), 2);
-}
 
-#[test]
-fn inner_join_preserves_sum_only_with_a_not_null_foreign_key_onto_a_unique_parent() {
     let on = eq(qcol("o", "customer_id"), qcol("c", "customer_id"));
     let joined = join(JoinKind::Inner, scan("orders", Some("o")), scan("customers", Some("c")), on);
     let plan = amounts_by_order(joined);
@@ -111,21 +108,22 @@ fn count_star_versus_count_nullable_column() {
     let ungrouped = count_aggregate(Vec::new());
     orders_with_nullable_note().proves(&ungrouped, &not_null_law("all_rows"));
     orders_with_nullable_note().proves(&ungrouped, &not_null_law("non_null_rows"));
-    let col = |name| (ucol(name), name);
-    let diff = bin(BinaryOp::Sub, ucol("all_rows"), ucol("non_null_rows"));
+    let unchanged = |name| (ucol(name), name);
+    let diff = sub(ucol("all_rows"), ucol("non_null_rows"));
     let diverging = filter(ungrouped, gt(diff, int_lit(0)));
-    let items = vec![(null_lit(), "diff_marker"), col("all_rows"), col("non_null_rows")];
+    let items =
+        vec![(null_lit(), "diff_marker"), unchanged("all_rows"), unchanged("non_null_rows")];
     let sql = "SELECT NULL AS diff_marker, agg.all_rows AS all_rows, \
         agg.non_null_rows AS non_null_rows \
         FROM (SELECT COUNT(*) AS all_rows, COUNT(note) AS non_null_rows FROM orders) AS agg \
         WHERE agg.all_rows - agg.non_null_rows > 0";
     assert_count_divergence(&project(diverging, items), sql);
-    let diverging = gt(ucol("all_rows"), ucol("non_null_rows"));
-    let grouped = filter(count_aggregate(vec![uref("customer_id")]), diverging);
+    let more_rows_than_notes = gt(ucol("all_rows"), ucol("non_null_rows"));
+    let grouped = filter(count_aggregate(vec![uref("customer_id")]), more_rows_than_notes);
     let items = vec![
-        col("customer_id"),
-        col("all_rows"),
-        col("non_null_rows"),
+        unchanged("customer_id"),
+        unchanged("all_rows"),
+        unchanged("non_null_rows"),
         (null_lit(), "diff_marker"),
     ];
     let sql = "SELECT customer_id, COUNT(*) AS all_rows, COUNT(note) AS non_null_rows, \
@@ -134,24 +132,12 @@ fn count_star_versus_count_nullable_column() {
 }
 
 #[test]
-fn group_by_nullable_key_preserves_null_group_and_sum_in_a_deterministic_smt2_snapshot() {
-    let catalog = tables(&[("orders", "order_id int not null, customer_id int, amount int")]);
-    let total = vec![agg_sum(uref("amount"), "total")];
-    let plan = aggregate(scan("orders", None), vec![uref("customer_id")], total);
-    let sum = preserves_sum_law("orders", "amount", "total");
-    let nullable_amounts = verifier(catalog.clone(), 3);
-    nullable_amounts.proves(&plan, &unique_law(&["customer_id"], false));
-    nullable_amounts.proves(&plan, &sum);
-    let sql = "SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id";
-    nullable_amounts.violates(&plan, &not_null_law("total"), sql);
-    let snapshot = "aggregations__grouped_sum_preserves_sum_bound2";
-    verifier(catalog, 2).assert_smt2_snapshot(&plan, &sum, snapshot);
-}
-
-#[test]
-fn group_by_qualified_shared_bare_name_proves_laws_and_collapses_duplicate_and_null_keys() {
+fn group_by_nullable_and_qualified_shared_name_keys_collapse_null_keys_and_preserve_sums() {
     let order_columns = "id int not null, customer_id int, amount int not null";
-    let catalog = tables(&[("orders", order_columns), ("customers", "id int not null")]);
+    let data = db(&[
+        ("orders", order_columns, "1 10 25; 1 10 25; 2 NULL 7; 2 99 3"),
+        ("customers", "id int not null", "10"),
+    ]);
     let on = eq(qcol("o", "customer_id"), qcol("c", "id"));
     let joined = join(JoinKind::Left, scan("orders", Some("o")), scan("customers", Some("c")), on);
     let totals = vec![agg_count_star("row_count"), agg_sum(qref("o", "amount"), "total_amount")];
@@ -163,33 +149,28 @@ fn group_by_qualified_shared_bare_name_proves_laws_and_collapses_duplicate_and_n
         COUNT(*) AS row_count, SUM(o.amount) AS total_amount \
         FROM orders o LEFT JOIN customers c ON o.customer_id = c.id GROUP BY o.id, c.id";
     let customers_key = unique_axiom("customers", &["id"], false);
-    let keyed = verifier(catalog.clone(), 3).with(vec![customers_key]);
+    let keyed = verifier(data.catalog.clone(), 3).with(vec![customers_key]);
     keyed.proves(&plan, &unique_law(&["order_id", "customer_id"], false));
     keyed.proves(&plan, &amount_sum());
     let cx = keyed.violates(&plan, &not_null_law("customer_id"), sql);
     assert!(column_cells(&cx.output, "customer_id").contains(&CellValue::Null));
 
-    let output_cols = &["order_id", "customer_id", "row_count", "total_amount"];
-    let run = |orders: Vec<Row>, customers: Vec<Row>| {
-        let data = inputs([
-            ("orders", table_rows(&["id", "customer_id", "amount"], orders)),
-            ("customers", table_rows(&["id"], customers)),
-        ]);
-        execute_in_duckdb(sql, &catalog, &data)
-            .expect("DuckDB must execute the grouped shared-bare-name query")
-    };
-    assert_bag_eq(&table_rows(output_cols, Vec::new()), &run(Vec::new(), Vec::new()))
-        .expect("empty input must produce empty grouped output");
-    let (int, null) = (CellValue::Int, CellValue::Null);
-    let duplicated = row([int(1), int(10), int(25)]);
-    let orders = vec![
-        duplicated.clone(),
-        duplicated,
-        row([int(2), null.clone(), int(7)]),
-        row([int(2), int(99), int(3)]),
-    ];
-    let groups =
-        vec![row([int(1), int(10), int(2), int(50)]), row([int(2), null, int(2), int(10)])];
-    assert_bag_eq(&table_rows(output_cols, groups), &run(orders, vec![row([int(10)])]))
-        .expect("duplicate matched and unmatched NULL-key rows must collapse into single groups");
+    let output_cols = "order_id customer_id row_count total_amount";
+    for (data, groups) in [(data.emptied(), ""), (data, "1 10 2 50; 2 NULL 2 10")] {
+        let grouped = execute_in_duckdb(sql, &data.catalog, &data.tables)
+            .expect("DuckDB must execute the grouped shared-bare-name query");
+        assert_bag_eq(&rows(output_cols, groups), &grouped).expect("equal keys form one group");
+    }
+
+    let catalog = tables(&[("orders", "order_id int not null, customer_id int, amount int")]);
+    let total = vec![agg_sum(uref("amount"), "total")];
+    let plan = aggregate(scan("orders", None), vec![uref("customer_id")], total);
+    let sum = preserves_sum_law("orders", "amount", "total");
+    let nullable_amounts = verifier(catalog.clone(), 3);
+    nullable_amounts.proves(&plan, &unique_law(&["customer_id"], false));
+    nullable_amounts.proves(&plan, &sum);
+    let sql = "SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id";
+    nullable_amounts.violates(&plan, &not_null_law("total"), sql);
+    let snapshot = "aggregations__grouped_sum_preserves_sum_bound2";
+    verifier(catalog, 2).assert_smt2_snapshot(&plan, &sum, snapshot);
 }

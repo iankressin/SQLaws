@@ -1,50 +1,12 @@
-use crate::law_checks::pin::pin_dataset;
 use crate::support::prelude::*;
-
-const X_VALUES: [Option<&str>; 6] =
-    [None, Some("-Infinity"), Some("-1.5"), Some("0"), Some("Infinity"), Some("NaN")];
-
-fn x_catalog() -> Catalog {
-    tables(&[("t", "x numeric")])
-}
 
 fn x_rows(values: &[Option<&str>]) -> Dataset {
     let rows = values.iter().map(|value| row([value.map_or(CellValue::Null, numeric_cell)]));
     inputs([("t", table_rows(&["x"], rows.collect()))])
 }
 
-fn bags_of_up_to_two_rows() -> Vec<Vec<Option<&'static str>>> {
-    let singles = X_VALUES.iter().map(|value| vec![*value]);
-    let pairs = X_VALUES.iter().enumerate().flat_map(|(index, first)| {
-        X_VALUES.iter().skip(index).map(move |second| vec![*first, *second])
-    });
-    std::iter::once(Vec::new()).chain(singles).chain(pairs).collect()
-}
-
-fn verdict_on(
-    plan: &RelationalExpression,
-    law: &Call,
-    dataset: &Dataset,
-) -> Option<(Counterexample, Witness)> {
-    let checked = spec(x_catalog(), Vec::new(), vec![law.clone()], 2);
-    let mut pinned = checked.bind(plan).expect("the law must bind").spec;
-    pinned.axioms.extend(pin_dataset(&pinned.catalog, dataset));
-    let results = verify(plan, &pinned).expect("verification must succeed");
-    let [result] = <[ClaimResult; 1]>::try_from(results).expect("one law, one result");
-    match result.outcome {
-        Outcome::Violated { counterexample, witness } => Some((counterexample, witness)),
-        Outcome::Proven { bound: proven, uses: _ } => {
-            assert_eq!(proven, bound(2));
-            None
-        }
-    }
-}
-
 fn witness_of(plan: &RelationalExpression, checked: &Verifier, law: &Call) -> Option<Witness> {
-    match checked.outcome_in(plan, law, InputDomain::POSTGRES) {
-        Outcome::Violated { counterexample: _, witness } => Some(witness),
-        Outcome::Proven { bound: _, uses: _ } => None,
-    }
+    checked.violation(plan, law).map(|(_, witness)| witness)
 }
 
 fn sum_of_x(group_by: &[&str]) -> RelationalExpression {
@@ -53,34 +15,34 @@ fn sum_of_x(group_by: &[&str]) -> RelationalExpression {
 }
 
 fn x_minus_x(input: RelationalExpression) -> RelationalExpression {
-    project(input, vec![(bin(BinaryOp::Sub, ucol("x"), ucol("x")), "total")])
+    project(input, vec![(sub(ucol("x"), ucol("x")), "total")])
+}
+
+fn bags_of_up_to_two_rows() -> Vec<Vec<Option<&'static str>>> {
+    let x_values =
+        [None, Some("-Infinity"), Some("-1.5"), Some("0"), Some("Infinity"), Some("NaN")];
+    let singles = x_values.iter().map(|value| vec![*value]);
+    let pairs = x_values.iter().enumerate().flat_map(|(index, first)| {
+        x_values.iter().skip(index).map(move |second| vec![*first, *second])
+    });
+    std::iter::once(Vec::new()).chain(singles).chain(pairs).collect()
 }
 
 #[test]
 fn holds_agrees_with_the_solver_on_every_table_of_up_to_two_rows() {
-    let plan = scan("t", None);
-    let law = finite_law("x");
-    let judge = spec(x_catalog(), Vec::new(), vec![law.clone()], 2);
+    let catalog = tables(&[("t", "x numeric")]);
     let bags = bags_of_up_to_two_rows();
     assert_eq!(bags.len(), 28);
     let mut holding = 0;
     for values in &bags {
-        let dataset = x_rows(values);
-        let rows = &dataset[&TableName::public("t")];
-        let holds = judge.law_holds(&plan, &law, &dataset, rows).expect("holds must judge `t`");
-        let verdict = verdict_on(&plan, &law, &dataset);
-        assert_eq!(verdict.is_none(), holds, "{values:?}: holds is {holds}, solver {verdict:#?}");
-        if let Some((counterexample, _)) = verdict {
-            let found = input_table(&counterexample, "t");
-            assert_bag_eq(rows, found).unwrap_or_else(|err| panic!("{values:?}: {err:?}"));
-        }
-        holding += usize::from(holds);
+        holding += usize::from(holds_on_scan(&catalog, "t", &finite_law("x"), &x_rows(values)));
     }
     assert_eq!(holding, 6);
 }
 
 #[test]
 fn a_sum_is_finite_unless_it_is_null_or_a_special_value_reaches_it() {
+    let catalog = tables(&[("t", "x numeric")]);
     let special = |text| Some(numeric_cell(text));
     let cases: [(&[Option<&str>], Option<CellValue>); 8] = [
         (&[], Some(CellValue::Null)),
@@ -93,8 +55,9 @@ fn a_sum_is_finite_unless_it_is_null_or_a_special_value_reaches_it() {
         (&[Some("NaN"), None], special("NaN")),
     ];
     for (values, total) in cases {
-        let violation = verdict_on(&sum_of_x(&[]), &finite_law("total"), &x_rows(values));
-        let witness = violation.map(|(_, witness)| witness);
+        let outcome =
+            pinned_outcome(&catalog, &sum_of_x(&[]), &finite_law("total"), &x_rows(values), 2);
+        let witness = violation_up_to(outcome, 2).map(|(_, witness)| witness);
         let expected = total.map(|total| Witness { probe: 0, row: Row { cells: vec![total] } });
         assert_eq!(witness, expected, "SUM over {values:?}");
     }

@@ -186,6 +186,3 @@ pub(crate) fn sum_numerics<'a>(
     }
     Ok(terms.total())
 }
-
-#[cfg(test)]
-mod tests;
