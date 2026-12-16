@@ -594,12 +594,10 @@ mod tests {
 
     #[test]
     fn rational_parts_and_negation_are_exact() {
-        let parts =
-            |numerator: &str, denominator: &str| (numerator.to_owned(), denominator.to_owned());
-        assert_eq!(Decimal::zero().to_rational_parts(), parts("0", "1"));
-        assert_eq!(dec("12.5").to_rational_parts(), parts("125", "10"));
-        assert_eq!(dec("-0.0012").to_rational_parts(), parts("-12", "10000"));
-        assert_eq!(dec("1000").to_rational_parts(), parts("1000", "1"));
+        assert_eq!(Decimal::zero().to_rational_parts(), ("0".into(), "1".into()));
+        assert_eq!(dec("12.5").to_rational_parts(), ("125".into(), "10".into()));
+        assert_eq!(dec("-0.0012").to_rational_parts(), ("-12".into(), "10000".into()));
+        assert_eq!(dec("1000").to_rational_parts(), ("1000".into(), "1".into()));
 
         assert_eq!(-Numeric::Infinity, Numeric::NegInfinity);
         assert_eq!(-Numeric::NegInfinity, Numeric::Infinity);

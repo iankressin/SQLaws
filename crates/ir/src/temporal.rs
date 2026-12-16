@@ -566,18 +566,16 @@ mod tests {
 
     #[test]
     fn deserializes_exactly_the_postgres_iso_output_text() {
-        let dates = [Date::MIN, Date::MAX, Date::INFINITY, Date::NEG_INFINITY, date(0, 2, 29)];
-        for sample in dates {
+        for sample in [Date::MIN, Date::MAX, Date::INFINITY, Date::NEG_INFINITY, date(0, 2, 29)] {
             assert_eq!(from_text::<Date>(&sample.to_string()), Ok(sample));
         }
-        let stamps = [
+        for sample in [
             Timestamp::MIN,
             Timestamp::MAX,
             Timestamp::NEG_INFINITY,
             timestamp(0, 1, 1, hms(1, 2, 3, 450_000)),
             timestamp(2026, 11, 1, hms(23, 59, 59, 1)),
-        ];
-        for sample in stamps {
+        ] {
             assert_eq!(from_text::<Timestamp>(&sample.to_string()), Ok(sample));
         }
         for rejected in ["2026-11-1", "2026-02-30", "4714-11-23 BC", "0000-01-01", "+infinity"] {
