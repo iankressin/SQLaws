@@ -478,13 +478,11 @@ mod tests {
     fn every_registry_option_is_a_named_kind() {
         for law in names() {
             for option in params(&law).unwrap().options {
-                assert!(
-                    matches!(
-                        option,
-                        Param::Column(_) | Param::Columns(_) | Param::Flag(_) | Param::KeyMap(_)
-                    ),
-                    "`{law}` has an option that a directive cannot name: {option:?}"
+                let nameable = matches!(
+                    option,
+                    Param::Column(_) | Param::Columns(_) | Param::Flag(_) | Param::KeyMap(_)
                 );
+                assert!(nameable, "`{law}` has an option that a directive cannot name: {option:?}");
             }
         }
     }

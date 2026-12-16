@@ -4,12 +4,13 @@ use sqlws_frontend::{
     FrontendError, PreparedQuery, QueryDirectives, SchemaSpec, TextSpan, directive_laws,
     parse_sql_directives, prepare_query, scan_directives,
 };
-use sqlws_ir::{
-    ColumnName, ColumnRef, IrError, LawName, RelationName, TableQualifier, VerificationBound,
-};
+use sqlws_ir::{ColumnName, ColumnRef, IrError, LawName, VerificationBound};
 use sqlws_laws::{Call, Value};
 
-use crate::common::{cases, ir_source, parse_schema, rows, span_slice, span_text};
+use crate::common::{
+    cases, described_ir_error, ir_source, join_wrapped_cells, parse_schema, rows, span_slice,
+    span_text,
+};
 
 const CATALOG: &str = "
 orders(id int not null, amount int not null)
@@ -25,22 +26,20 @@ fn rendered(call: &Call) -> String {
 }
 
 fn rendered_value(value: &Value) -> String {
-    let names = |names: &[ColumnName]| {
-        names.iter().map(|name| quoted(name.as_str())).collect::<Vec<_>>().join(", ")
-    };
-    let pair = |(from, to): &(ColumnName, ColumnName)| {
-        format!("{} -> {}", quoted(from.as_str()), quoted(to.as_str()))
-    };
+    let name = |name: &ColumnName| quoted(name.as_str());
+    let pair = |(from, to): &(ColumnName, ColumnName)| format!("{} -> {}", name(from), name(to));
     match value {
         Value::Table(table) => format!("Table({})", quoted(table.as_str())),
         Value::Schema(schema) => format!("Schema({})", quoted(schema.as_str())),
-        Value::Column(column) => format!("Column({})", quoted(column.as_str())),
-        Value::Columns(columns) => format!("Columns({})", names(columns)),
+        Value::Column(column) => format!("Column({})", name(column)),
+        Value::Columns(columns) => format!("Columns({})", joined(columns.iter().map(name))),
         Value::Flag(flag) => format!("Flag({flag})"),
-        Value::Pairs(pairs) => {
-            format!("Pairs({})", pairs.iter().map(pair).collect::<Vec<_>>().join(", "))
-        }
+        Value::Pairs(pairs) => format!("Pairs({})", joined(pairs.iter().map(pair))),
     }
+}
+
+fn joined(items: impl Iterator<Item = String>) -> String {
+    items.collect::<Vec<_>>().join(", ")
 }
 
 /// Writes `name` bare when it is a lowercase identifier and in SQL double quotes otherwise.
@@ -419,13 +418,12 @@ fn multiline_laws_span_every_continuation_line() {
 fn prepare_query_rejects_zero_laws_and_applies_bound_precedence() {
     let prepared = prepare_query("SELECT id, amount FROM orders\n", &catalog(), None);
     assert_eq!(prepared, Err(FrontendError::NoLawsDeclared));
-    let default_schema = catalog();
     let schema_five = parse_schema(&format!("max_bound = 5\n{CATALOG}"));
     let without_bound = "-- @law unique(id)\nSELECT id, amount FROM orders\n";
     let with_bound = "-- @bound 7\n-- @law unique(id)\nSELECT id, amount FROM orders\n";
     let cli_bound = VerificationBound::new(9).expect("test bound must be non-zero");
     let cases = [
-        (&default_schema, without_bound, None, 3),
+        (&catalog(), without_bound, None, 3),
         (&schema_five, without_bound, None, 5),
         (&schema_five, with_bound, None, 7),
         (&schema_five, with_bound, Some(cli_bound), 9),
@@ -447,14 +445,9 @@ fn prepare_query_binds_one_claim_per_directive_in_order_and_across_lines() {
     let prepared = prepare(&catalog(), &header(laws, "SELECT id, amount FROM orders"));
     assert_eq!(labels(&prepared), ["unique(id)", laws[1], laws[2], laws[3]]);
 
-    let sql = "\
-        -- @law preserves_sum(\n\
-        --   orders.amount -> total_amount,\n\
-        --   by = id\n\
-        -- )\n\
-        -- @bound 4\n\
-        SELECT id, SUM(amount) AS total_amount FROM orders GROUP BY id\n";
-    let prepared = prepare(&catalog(), sql);
+    let law = "preserves_sum(\n--   orders.amount -> total_amount,\n--   by = id\n-- )";
+    let select = "SELECT id, SUM(amount) AS total_amount FROM orders GROUP BY id";
+    let prepared = prepare(&catalog(), &format!("-- @law {law}\n-- @bound 4\n{select}\n"));
     assert_eq!(prepared.spec.max_bound.get(), 4);
     let label = "preserves_sum(public.orders.amount -> total_amount, by = id)";
     assert_eq!(labels(&prepared), [label]);
@@ -466,35 +459,34 @@ fn directive_tables_resolve_through_the_catalog_and_search_path() {
     let search_path_schema = |search_path: &str| {
         parse_schema(&format!("[session]\nsearch_path = {search_path}\n{tables}"))
     };
-    let qualified = "-- @law preserves_sum(public.orders.amount -> total)\n\
-                     SELECT id, amount AS total FROM orders\n";
-    let unqualified = "-- @law preserves_sum(orders.amount -> total)\n\
-                       SELECT id, amount AS total FROM orders\n";
+    let totals = "SELECT id, amount AS total FROM orders";
+    let qualified = header(["preserves_sum(public.orders.amount -> total)"], totals);
+    let unqualified = header(["preserves_sum(orders.amount -> total)"], totals);
     let on_path =
-        "-- @law preserves_sum(orders.amount -> amount)\nSELECT amount FROM public.orders\n";
+        header(["preserves_sum(orders.amount -> amount)"], "SELECT amount FROM public.orders");
     let default = catalog();
     let billing_first = search_path_schema(r#"["billing", "public"]"#);
     let missing_first = search_path_schema(r#"["nope", "public"]"#);
     let public_total = "preserves_sum(public.orders.amount -> total)";
     let cases = [
-        (&default, qualified, public_total),
-        (&default, unqualified, public_total),
-        (&billing_first, on_path, "preserves_sum(billing.orders.amount -> amount)"),
-        (&missing_first, on_path, "preserves_sum(public.orders.amount -> amount)"),
+        (&default, &qualified, public_total),
+        (&default, &unqualified, public_total),
+        (&billing_first, &on_path, "preserves_sum(billing.orders.amount -> amount)"),
+        (&missing_first, &on_path, "preserves_sum(public.orders.amount -> amount)"),
     ];
     for (schema, sql, label) in cases {
         assert_eq!(labels(&prepare(schema, sql)), [label], "`{sql}`");
     }
 
-    let err = prepare_query(on_path, &search_path_schema(r#"["nope"]"#), None)
+    let err = prepare_query(&on_path, &search_path_schema(r#"["nope"]"#), None)
         .expect_err("no search_path schema holds orders");
-    assert_eq!(span_text(on_path, &err), "@law preserves_sum(orders.amount -> amount)");
-    let orders = TableQualifier::unqualified(RelationName::new("orders"));
-    assert_eq!(ir_source(&err), &IrError::UnknownTable(orders));
+    assert_eq!(span_text(&on_path, &err), "@law preserves_sum(orders.amount -> amount)");
+    assert_eq!(ir_source(&err), &described_ir_error("unknown table orders"));
 }
 
 /// Laws over [`CATALOG`] refused at their directive: the error kind (an unresolvable argument
-/// or the law's own refusal), the law, the query and the message; `\n` stands for a newline.
+/// or the law's own refusal), the law, the query and the message, which may wrap onto a `=> `
+/// line; `\n` stands for a newline.
 const REFUSED_LAWS: &str = r"
 Ir | not_null(ordr_id) | SELECT id FROM orders | unknown column `ordr_id`
 Ir | preserves_sum(\n--   orders.amount -> missing_total,\n--   by = id\n-- ) | SELECT id, SUM(amount) AS total_amount FROM orders GROUP BY id | unknown column `missing_total`
@@ -510,11 +502,19 @@ Law | no_overlap(open_date, close_at) | SELECT * FROM candles | `no_overlap`: ra
 Law | preserves_count(transactions, by = (block_hash -> status)) | SELECT block_hash, status FROM transactions | `preserves_count`: key `block_hash` is TEXT, but `status` is INT
 Law | at_most_once(listed_tokens, by = (symbol -> active)) | SELECT symbol, active FROM listed_tokens | `at_most_once`: key `symbol` is TEXT, but `active` is INT
 Law | at_least_once(listed_tokens, by = (symbol -> active)) | SELECT symbol, active FROM listed_tokens | `at_least_once`: key `symbol` is TEXT, but `active` is INT
+Law | preserves_sum(orders.amount -> amount, filtered = true) | SELECT a.amount FROM orders a JOIN orders b ON a.id = b.id WHERE a.amount > 0
+  => `preserves_sum`: `filtered = true` needs a query that reads `public.orders` once, and this query reads it 2 times
+Law | preserves_count(transactions, filtered = true) | SELECT a.hash FROM transactions a JOIN transactions b ON a.hash = b.hash WHERE a.status = 1
+  => `preserves_count`: `filtered = true` needs a query that reads `public.transactions` once, and this query reads it 2 times
+Law | at_most_once(transactions, filtered = true) | SELECT a.hash FROM transactions a JOIN transactions b ON a.hash = b.hash WHERE a.status = 1
+  => `at_most_once`: `filtered = true` needs a query that reads `public.transactions` once, and this query reads it 2 times
+Law | at_least_once(transactions, filtered = true) | SELECT a.hash FROM transactions a JOIN transactions b ON a.hash = b.hash WHERE a.status = 1
+  => `at_least_once`: `filtered = true` needs a query that reads `public.transactions` once, and this query reads it 2 times
 ";
 
 #[test]
 fn unresolvable_refused_and_self_join_filtered_laws_are_errors_at_the_directive_line() {
-    for cells in rows(REFUSED_LAWS) {
+    for cells in rows(&join_wrapped_cells(REFUSED_LAWS)) {
         let [kind, law, select, message] = cells.map(|cell| cell.replace("\\n", "\n"));
         let err = refused_law(&law, &select, &message);
         let is_kind = match kind.as_str() {
@@ -525,23 +525,6 @@ fn unresolvable_refused_and_self_join_filtered_laws_are_errors_at_the_directive_
         assert!(is_kind, "{err:?}");
     }
     assert_eq!(parsed("-- @law foreign_key(a -> t.b)\nSELECT id FROM orders\n").laws.len(), 1);
-
-    let transactions = "SELECT a.hash FROM transactions a JOIN transactions b ON a.hash = b.hash \
-                        WHERE a.status = 1";
-    let orders = "SELECT a.amount FROM orders a JOIN orders b ON a.id = b.id WHERE a.amount > 0";
-    let cases = [
-        ("preserves_sum", "orders.amount -> amount", "orders", orders),
-        ("preserves_count", "transactions", "transactions", transactions),
-        ("at_most_once", "transactions", "transactions", transactions),
-        ("at_least_once", "transactions", "transactions", transactions),
-    ];
-    for (law, args, table, select) in cases {
-        let message = format!(
-            "`{law}`: `filtered = true` needs a query that reads `public.{table}` once, and this query reads it 2 times"
-        );
-        let err = refused_law(&format!("{law}({args}, filtered = true)"), select, &message);
-        assert!(matches!(err, FrontendError::Law { .. }), "{err:?}");
-    }
 
     let sql = "-- verify orders projection\n\
                -- @law unique(id)\n\
@@ -572,30 +555,27 @@ fn no_overlap_directives_parse_and_bind() {
     assert_eq!(labels(&prepare(&catalog(), &sql)), laws);
 }
 
-/// Arguments of the bounded laws, each followed by its indented label and parsed fields.
+/// Arguments of the bounded laws and their labels, each followed by a `=> ` line with the parsed
+/// fields.
 const BOUNDED_FORMS: &str = "
-listed_tokens
-  public.listed_tokens
-  input_table=Table(listed_tokens)
-listed_tokens -> match_count
-  public.listed_tokens -> match_count
-  input_table=Table(listed_tokens) output_column=Column(match_count)
-listed_tokens -> match_count, by = (symbol -> token), filtered = true
-  public.listed_tokens -> match_count, by = (symbol -> token), filtered = true
-  by=Pairs(symbol -> token) filtered=Flag(true) input_table=Table(listed_tokens) output_column=Column(match_count)
-listed_tokens, filtered = false
-  public.listed_tokens
-  filtered=Flag(false) input_table=Table(listed_tokens)
-listed_tokens -> match_count, by = symbol, filtered = true
-  public.listed_tokens -> match_count, by = symbol, filtered = true
-  by=Pairs(symbol -> symbol) filtered=Flag(true) input_table=Table(listed_tokens) output_column=Column(match_count)
+listed_tokens | public.listed_tokens
+  => input_table=Table(listed_tokens)
+listed_tokens -> match_count | public.listed_tokens -> match_count
+  => input_table=Table(listed_tokens) output_column=Column(match_count)
+listed_tokens -> match_count, by = (symbol -> token), filtered = true | public.listed_tokens -> match_count, by = (symbol -> token), filtered = true
+  => by=Pairs(symbol -> token) filtered=Flag(true) input_table=Table(listed_tokens) output_column=Column(match_count)
+listed_tokens, filtered = false | public.listed_tokens
+  => filtered=Flag(false) input_table=Table(listed_tokens)
+listed_tokens -> match_count, by = symbol, filtered = true | public.listed_tokens -> match_count, by = symbol, filtered = true
+  => by=Pairs(symbol -> symbol) filtered=Flag(true) input_table=Table(listed_tokens) output_column=Column(match_count)
 ";
 
 #[test]
 fn at_most_once_and_at_least_once_directives_parse_and_bind() {
     let select =
         "SELECT symbol, symbol AS token, active AS match_count FROM listed_tokens WHERE active = 1";
-    let forms = cases::<3>(BOUNDED_FORMS);
+    let table = join_wrapped_cells(BOUNDED_FORMS);
+    let forms = rows::<3>(&table);
     for law in ["at_most_once", "at_least_once"] {
         let sql = header(forms.iter().map(|[args, ..]| format!("{law}({args})")), select);
         let calls: Vec<String> =

@@ -66,10 +66,6 @@ mod tests {
 
     use super::{TextSpan, from_byte_range, from_sqlparser_span};
 
-    fn slice_span(sql: &str, span: TextSpan) -> &str {
-        &sql[span.offset..span.offset + span.len]
-    }
-
     #[test]
     fn byte_ranges_and_sqlparser_spans_map_to_text_spans_or_are_rejected() {
         for (range, offset, len) in [(3..8, 3, 5), (4..4, 4, 0), (Range { start: 9, end: 2 }, 9, 0)]
@@ -92,8 +88,8 @@ mod tests {
         ];
         for (sql, start, end, expected) in cases {
             let span = Span::new(Location::from(start), Location::from(end));
-            let found =
-                from_sqlparser_span(sql, span).map(|found| (found.offset, slice_span(sql, found)));
+            let found = from_sqlparser_span(sql, span)
+                .map(|found| (found.offset, &sql[found.offset..][..found.len]));
             assert_eq!(found, expected, "{sql:?} {span:?}");
         }
 
@@ -103,7 +99,7 @@ mod tests {
             let token = tokens.iter().find(|token| token.to_string() == text).expect(text);
             let span = from_sqlparser_span(sql, token.span).expect(text);
             assert_eq!(span.len, len, "{text}");
-            assert_eq!(slice_span(sql, span), text);
+            assert_eq!(&sql[span.offset..][..span.len], text);
         }
     }
 }
