@@ -179,15 +179,15 @@ fn generate_dataset(spec: &CallSpec, plan: &SamplingPlan, rng: &mut SplitMix64) 
         };
         let row_count = rng.gen_range_usize(plan.bound.saturating_add(1));
         let source = |column| resolve_column_source(table_name, column, plan, &generated);
-        let sources =
-            (row_count > 0).then(|| schema.columns.iter().map(source).collect::<Option<Vec<_>>>());
-        let mut sample_row = |sources: &[ColumnSource]| Row {
-            cells: sources.iter().map(|source| sample_cell(source, rng)).collect(),
-        };
-        let rows = match sources.flatten() {
-            Some(sources) => (0..row_count).map(|_| sample_row(&sources)).collect(),
-            None => Vec::new(),
-        };
+        let mut rows = Vec::with_capacity(row_count);
+        if row_count > 0
+            && let Some(sources) = schema.columns.iter().map(source).collect::<Option<Vec<_>>>()
+        {
+            for _ in 0..row_count {
+                let cells = sources.iter().map(|source| sample_cell(source, rng)).collect();
+                rows.push(Row { cells });
+            }
+        }
         generated.insert(table_name.clone(), table_rows_of(schema, rows));
     }
     generated
@@ -243,14 +243,18 @@ fn collect_non_null_column_values(
 fn sample_cell(source: &ColumnSource, rng: &mut SplitMix64) -> CellValue {
     match source {
         ColumnSource::AlwaysNull => CellValue::Null,
-        ColumnSource::ForeignKeyPool { nullable: true, .. }
-        | ColumnSource::Unconstrained { nullable: true, .. }
-            if rng.null_coin() =>
-        {
-            CellValue::Null
+        ColumnSource::ForeignKeyPool { values, nullable } => {
+            if *nullable && rng.null_coin() {
+                return CellValue::Null;
+            }
+            rng.pick(values, CellValue::Null)
         }
-        ColumnSource::ForeignKeyPool { values, .. } => rng.pick(values, CellValue::Null),
-        ColumnSource::Unconstrained { ty, .. } => sample_unconstrained_value(*ty, rng),
+        ColumnSource::Unconstrained { ty, nullable } => {
+            if *nullable && rng.null_coin() {
+                return CellValue::Null;
+            }
+            sample_unconstrained_value(*ty, rng)
+        }
     }
 }
 

@@ -141,15 +141,14 @@ impl Checked<'_> {
                     context()
                 )
             });
-        let runs = datasets.iter().zip(&outputs);
-        for ((dataset, actual), law) in runs.flat_map(|run| laws.iter().map(move |law| (run, law)))
-        {
-            let verdict = spec.law_holds(&self.case.plan, law, dataset, actual);
-            if verdict != Ok(true) {
-                let oracle_actual = execute_in_duckdb(sql, &spec.catalog, dataset);
-                panic!(
-                    "proven law failed on sampled dataset:\n{}\nlaw: {law:#?}\nbound: {bound}\ninputs: {dataset:#?}\nactual: {actual:#?}\noracle_cross_check: {oracle_actual:#?}\nholds: {verdict:?}",
+        for (dataset, actual) in datasets.iter().zip(&outputs) {
+            for law in laws {
+                let verdict = spec.law_holds(&self.case.plan, law, dataset, actual);
+                assert!(
+                    verdict == Ok(true),
+                    "proven law failed on sampled dataset:\n{}\nlaw: {law:#?}\nbound: {bound}\ninputs: {dataset:#?}\nactual: {actual:#?}\noracle_cross_check: {:#?}\nholds: {verdict:?}",
                     self.context(),
+                    execute_in_duckdb(sql, &spec.catalog, dataset),
                 );
             }
         }
@@ -202,13 +201,12 @@ fn committed_regression_case_replays_postgres_domain_witnesses_in_duckdb() {
     let [(law, cx)] = violated.as_slice() else { panic!("one violated law: {violated:#?}") };
     assert_replays_or_exceeds_duckdb(law, cx);
 
-    let at = |micros| {
-        CellValue::TimestampTz(Timestamp::from_micros(micros).expect("PostgreSQL timestamp"))
+    let t0_row = |micros| {
+        let at = Timestamp::from_micros(micros).expect("PostgreSQL timestamp");
+        row([CellValue::Int(0), CellValue::Bool(false), CellValue::TimestampTz(at)])
     };
-    let (zero, no) = (CellValue::Int(0), CellValue::Bool(false));
-    let t0_rows = vec![row([zero.clone(), no.clone(), at(0)]), row([zero.clone(), no, at(1)])];
-    let t0 = table_rows(&["c0", "c1", "c2"], t0_rows);
-    let duplicate_p0 = table_rows(&["p0"], vec![row([zero.clone()]), row([zero])]);
+    let t0 = table_rows(&["c0", "c1", "c2"], vec![t0_row(0), t0_row(1)]);
+    let duplicate_p0 = table_rows(&["p0"], vec![row([CellValue::Int(0)]); 2]);
     let inside_duckdb_range = Counterexample { inputs: inputs([("t0", t0)]), output: duplicate_p0 };
     assert_replays_or_exceeds_duckdb(&unique_law(&["p0"], false), &inside_duckdb_range);
     assert_bidirectional_soundness(&case, 455_010_624_383_219_941, &mut session);
@@ -218,11 +216,8 @@ fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
     let laws = case.spec.laws.iter().map(|call| format!("law {}", law_kind(call)));
     let axioms = case.spec.axioms.iter().map(|call| format!("axiom {}", call.law()));
     let sql = render_sql(&case.plan);
-    let aggregates = ["MIN", "MAX"]
-        .into_iter()
-        .filter(|name| sql.contains(&format!("{name}(")))
-        .map(|name| format!("aggregate {name}"));
-    laws.chain(axioms).chain(aggregates).collect()
+    let aggregates = ["MIN", "MAX"].into_iter().filter(|name| sql.contains(&format!("{name}(")));
+    laws.chain(axioms).chain(aggregates.map(|name| format!("aggregate {name}"))).collect()
 }
 
 fn law_kind(call: &Call) -> String {
@@ -287,7 +282,9 @@ fn fuzz_draws_every_kind() {
             drawn.extend(drawn_kinds(&case));
         }
     }
-    for kind in expected_kinds() {
+    let expected = expected_kinds();
+    assert_eq!(expected.len(), 31, "the expected kinds changed: {expected:#?}");
+    for kind in expected {
         assert!(drawn.contains(&kind), "the fuzzer never draws {kind}: {drawn:#?}");
     }
 }

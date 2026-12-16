@@ -16,7 +16,7 @@ fn sub(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
     bin(BinaryOp::Sub, left, right)
 }
 
-fn cell(token: &str) -> CellValue {
+fn token_cell(token: &str) -> CellValue {
     match token {
         "NULL" => Null,
         "true" => Bool(true),
@@ -34,7 +34,7 @@ fn rows(columns: &str, data: &str) -> TableInstance {
     let rows = data
         .split(';')
         .filter(|line| !line.trim().is_empty())
-        .map(|line| Row { cells: line.split_whitespace().map(cell).collect() })
+        .map(|line| Row { cells: line.split_whitespace().map(token_cell).collect() })
         .collect();
     table_rows(&names, rows)
 }
@@ -391,24 +391,23 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
 
 #[test]
 fn rendered_typed_nulls_follow_three_valued_logic_in_duckdb() {
-    let null_of = typed_null_lit;
     let plan = project(
         scan("t", None),
         vec![
-            (lt(ucol("d"), null_of(SqlType::Date)), "d_lt"),
-            (eq(null_of(SqlType::Int), ucol("x")), "x_eq"),
-            (and(null_of(SqlType::Bool), lit(Literal::Bool(false))), "and_f"),
-            (or(null_of(SqlType::Bool), lit(Literal::Bool(true))), "or_t"),
-            (unary(UnaryOp::Not, null_of(SqlType::Bool)), "not_n"),
-            (is_null(null_of(SqlType::Timestamp)), "is_n"),
-            (add(null_of(SqlType::Int), ucol("x")), "plus"),
-            (null_of(SqlType::Text), "s"),
+            (lt(ucol("d"), typed_null_lit(SqlType::Date)), "d_lt"),
+            (eq(typed_null_lit(SqlType::Int), ucol("x")), "x_eq"),
+            (and(typed_null_lit(SqlType::Bool), lit(Literal::Bool(false))), "and_f"),
+            (or(typed_null_lit(SqlType::Bool), lit(Literal::Bool(true))), "or_t"),
+            (unary(UnaryOp::Not, typed_null_lit(SqlType::Bool)), "not_n"),
+            (is_null(typed_null_lit(SqlType::Timestamp)), "is_n"),
+            (add(typed_null_lit(SqlType::Int), ucol("x")), "plus"),
+            (typed_null_lit(SqlType::Text), "s"),
         ],
     );
     let date = CellValue::Date(Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date"));
     let input_rows = vec![row([Int(1), date.clone()]), row([Int(1), date]), row([Int(2), Null])];
-    let mut db = db(&[("t", "x int not null, d date", "")]);
-    db.tables = inputs([("t", table_rows(&["x", "d"], input_rows))]);
+    let catalog = tables(&[("t", "x int not null, d date")]);
+    let db = Db { catalog, tables: inputs([("t", table_rows(&["x", "d"], input_rows))]) };
     let outputs = "d_lt x_eq and_f or_t not_n is_n plus s";
     let expected_row = "NULL NULL false true NULL true NULL NULL";
     db.assert_replays(&plan, outputs, &[expected_row; 3].join(";"));
