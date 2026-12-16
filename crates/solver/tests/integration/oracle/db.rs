@@ -3,10 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use duckdb::core::LogicalTypeId;
 use duckdb::types::Value;
 use duckdb::{Config, Connection, Row as DuckDbRow, Statement, params_from_iter};
-use sqlws_ir::{
-    Catalog, CellValue, ColumnDef, ColumnName, NumericTypmod, OutputSchema, Row, SchemaName,
-    SqlType, TableInstance, TableName, TableSchema,
-};
 
 use super::error::OracleError;
 use super::eval::{NullabilityPolicy, validate_input_tables};
@@ -15,6 +11,7 @@ use super::numeric::{
     numeric_value,
 };
 use super::temporal::{date_cell, date_value, timestamp_cell, timestamp_value};
+use crate::support::prelude::*;
 
 type TableDdlShape = Vec<(ColumnName, SqlType, Option<NumericTypmod>)>;
 
@@ -38,16 +35,11 @@ impl OutputTypeHints {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct DuckDbSession {
     conn: Connection,
     active_shapes: BTreeMap<TableName, TableDdlShape>,
     loaded_rows: BTreeMap<TableName, Vec<Row>>,
-}
-
-impl std::fmt::Debug for DuckDbSession {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DuckDbSession").finish_non_exhaustive()
-    }
 }
 
 struct PreparedTable<'conn> {
@@ -55,12 +47,6 @@ struct PreparedTable<'conn> {
     columns: Vec<ColumnDef>,
     delete_stmt: Statement<'conn>,
     insert_stmt: Statement<'conn>,
-}
-
-struct StagedTableLoad<'a> {
-    table_idx: usize,
-    desired_rows: &'a [Row],
-    encoded_rows: Vec<Vec<Value>>,
 }
 
 impl DuckDbSession {
@@ -127,7 +113,15 @@ impl DuckDbSession {
         hints: &OutputTypeHints,
     ) -> Result<Vec<TableInstance>, OracleError> {
         self.prepare_catalog(catalog)?;
-        self.run_prepared_batch(sql, catalog, datasets, hints)
+        let mut tables = prepare_tables(&self.conn, catalog)?;
+        let mut query_stmt = self.conn.prepare(sql)?;
+        let mut outputs = Vec::with_capacity(datasets.len());
+        for dataset in datasets {
+            validate_input_tables(catalog, dataset, NullabilityPolicy::AllowNulls)?;
+            load_dataset_into_tables(&mut tables, &mut self.loaded_rows, dataset)?;
+            outputs.push(execute_prepared_query(&mut query_stmt, hints)?);
+        }
+        Ok(outputs)
     }
 
     pub(crate) fn query_current(&mut self, sql: &str) -> Result<TableInstance, OracleError> {
@@ -154,24 +148,6 @@ impl DuckDbSession {
         self.loaded_rows = desired_shapes.keys().map(|table| (table.clone(), Vec::new())).collect();
         self.active_shapes = desired_shapes;
         Ok(())
-    }
-
-    fn run_prepared_batch(
-        &mut self,
-        sql: &str,
-        catalog: &Catalog,
-        datasets: &[BTreeMap<TableName, TableInstance>],
-        hints: &OutputTypeHints,
-    ) -> Result<Vec<TableInstance>, OracleError> {
-        let mut tables = prepare_tables(&self.conn, catalog)?;
-        let mut query_stmt = self.conn.prepare(sql)?;
-        let mut outputs = Vec::with_capacity(datasets.len());
-        for dataset in datasets {
-            validate_input_tables(catalog, dataset, NullabilityPolicy::AllowNulls)?;
-            load_dataset_into_tables(&mut tables, &mut self.loaded_rows, dataset)?;
-            outputs.push(execute_prepared_query(&mut query_stmt, hints)?);
-        }
-        Ok(outputs)
     }
 }
 
@@ -259,49 +235,35 @@ fn load_dataset_into_tables(
     loaded_rows: &mut BTreeMap<TableName, Vec<Row>>,
     inputs: &BTreeMap<TableName, TableInstance>,
 ) -> Result<(), OracleError> {
-    let staged = stage_table_loads(tables, loaded_rows, inputs)?;
-    for load in staged {
-        let Some(table) = tables.get_mut(load.table_idx) else {
+    let mut staged = Vec::new();
+    for (index, table) in tables.iter().enumerate() {
+        let desired: &[Row] = inputs.get(&table.name).map_or(&[], |instance| &instance.rows);
+        if loaded_rows.get(&table.name).is_none_or(|rows| rows.as_slice() != desired) {
+            let encode = |row: &Row| encode_row(row, &table.columns);
+            staged.push((
+                index,
+                desired,
+                desired.iter().map(encode).collect::<Result<Vec<_>, _>>()?,
+            ));
+        }
+    }
+    for (index, desired, encoded) in staged {
+        let Some(table) = tables.get_mut(index) else {
             continue;
         };
-        let needs_delete =
-            loaded_rows.remove(&table.name).is_none_or(|previous| !previous.is_empty());
-        if needs_delete {
+        if loaded_rows.remove(&table.name).is_none_or(|previous| !previous.is_empty()) {
             table.delete_stmt.execute([])?;
         }
-        for params in load.encoded_rows {
+        for params in encoded {
             table.insert_stmt.execute(params_from_iter(params))?;
         }
-        loaded_rows.insert(table.name.clone(), load.desired_rows.to_vec());
+        loaded_rows.insert(table.name.clone(), desired.to_vec());
     }
     Ok(())
 }
 
-fn stage_table_loads<'a>(
-    tables: &[PreparedTable<'_>],
-    loaded_rows: &BTreeMap<TableName, Vec<Row>>,
-    inputs: &'a BTreeMap<TableName, TableInstance>,
-) -> Result<Vec<StagedTableLoad<'a>>, OracleError> {
-    let mut staged = Vec::new();
-    for (table_idx, table) in tables.iter().enumerate() {
-        let desired_rows: &[Row] =
-            inputs.get(&table.name).map_or(&[], |instance| instance.rows.as_slice());
-        if loaded_rows.get(&table.name).is_some_and(|rows| rows.as_slice() == desired_rows) {
-            continue;
-        }
-        let encoded_rows = desired_rows
-            .iter()
-            .map(|row| {
-                row.cells
-                    .iter()
-                    .zip(&table.columns)
-                    .map(|(cell, column)| cell_to_duckdb_value(cell, column))
-                    .collect()
-            })
-            .collect::<Result<_, _>>()?;
-        staged.push(StagedTableLoad { table_idx, desired_rows, encoded_rows });
-    }
-    Ok(staged)
+fn encode_row(row: &Row, columns: &[ColumnDef]) -> Result<Vec<Value>, OracleError> {
+    row.cells.iter().zip(columns).map(|(cell, column)| cell_to_duckdb_value(cell, column)).collect()
 }
 
 fn create_catalog_tables(conn: &Connection, catalog: &Catalog) -> Result<(), OracleError> {

@@ -1,15 +1,9 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{Catalog, CellValue, ColumnName, Counterexample, SqlType, TableName};
-
-use super::{
-    Inputs, LEFT_JOIN_SQL, NULL, SUM_SQL, fan_out_inputs, int, oracle_spec, orders,
-    orders_and_payments, orders_only_catalog, orders_payments_catalog, select, tbl, text,
-};
+use super::*;
 use crate::oracle::{
     DuckDbSession, OracleError, assert_bag_eq, execute_in_duckdb, verify_counterexample,
 };
-use crate::support::dsl::{catalog, inputs, not_null_col, null_col, table_schema, unique_law};
 
 fn assert_batch_matches_oracle(
     session: &mut DuckDbSession,
@@ -70,7 +64,7 @@ fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
     let rows = tbl(
         columns,
         [
-            [int(1), int(50), CellValue::Bool(true), text("paid")],
+            [int(1), int(50), CellValue::Bool(true), text_cell("paid")],
             [int(1), int(75), CellValue::Bool(false), NULL],
         ],
     );
@@ -96,13 +90,13 @@ fn execute_in_duckdb_rejects_type_coercion_duplicate_columns_and_unsupported_val
         execute_in_duckdb(
             "SELECT amount FROM orders",
             &orders_catalog,
-            &orders([[int(1), text("123")]])
+            &orders([[int(1), text_cell("123")]])
         ),
         Err(OracleError::CellTypeMismatch {
             table: TableName::public("orders"),
             column: ColumnName::new("amount"),
             expected: SqlType::Int,
-            actual: text("123"),
+            actual: text_cell("123"),
         }),
     );
     for (sql, unsupported_value) in [
@@ -135,7 +129,7 @@ fn duckdb_session_matches_oracle_across_batches_errors_and_catalog_changes() {
     assert_batch_matches_oracle(&mut session, LEFT_JOIN_SQL, &cat, &batch);
     assert_batch_matches_oracle(&mut session, LEFT_JOIN_SQL, &cat, &[empty.clone(), low_no_pay]);
 
-    let bad = orders([o1.clone(), [int(3), text("bad")]]);
+    let bad = orders([o1.clone(), [int(3), text_cell("bad")]]);
     assert!(matches!(
         session.execute_batch(LEFT_JOIN_SQL, &cat, &[bad]),
         Err(OracleError::CellTypeMismatch { .. })
@@ -160,15 +154,17 @@ fn duckdb_session_failed_second_row_preserves_previously_loaded_rows() {
         inputs([("orders", initial_orders.clone()), ("payments", initial_payments.clone())]);
     assert_eq!(session.execute_one(sql, &cat, &initial), Ok(initial_orders.clone()));
 
-    let invalid_second_table_row =
-        orders_and_payments([[int(9), int(90)]], [[int(200), int(9)], [int(201), text("bad_fk")]]);
+    let invalid_second_table_row = orders_and_payments(
+        [[int(9), int(90)]],
+        [[int(200), int(9)], [int(201), text_cell("bad_fk")]],
+    );
     assert_eq!(
         session.execute_one(sql, &cat, &invalid_second_table_row),
         Err(OracleError::CellTypeMismatch {
             table: TableName::public("payments"),
             column: ColumnName::new("order_id"),
             expected: SqlType::Int,
-            actual: text("bad_fk"),
+            actual: text_cell("bad_fk"),
         }),
     );
     assert_eq!(session.query_current(sql), Ok(initial_orders));

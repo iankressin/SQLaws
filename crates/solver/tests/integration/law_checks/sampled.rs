@@ -1,8 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use sqlws_ir::{BinaryOp, Catalog, LawName, RelationalExpression, TableInstance, TableName};
 use sqlws_laws::{
-    Call, Example, Form, Relation, Site, World, as_axiom, bind, examples, forms, holds, names,
+    Example, Form, Relation, Site, World, as_axiom, bind, examples, forms, holds, names,
 };
 
 use super::duck::{duckdb_judges, probe_row_counts};
@@ -10,8 +9,8 @@ use super::examples::query_example;
 use crate::fuzz::sample::sample_valid_datasets;
 use crate::fuzz::sql_render::render_sql;
 use crate::oracle::{DuckDbSession, OutputTypeHints};
-use crate::support::dsl::{bin, int_lit, spec, ucol};
 use crate::support::host::CatalogHost;
+use crate::support::prelude::*;
 
 const SAMPLES_PER_SITE: usize = 500;
 const SAMPLE_BOUND: usize = 3;
@@ -19,6 +18,7 @@ const SHARDS: usize = 24;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct SampledSite {
+    form: Form,
     catalog: Catalog,
     subject: TableName,
     query: Option<RelationalExpression>,
@@ -33,30 +33,6 @@ impl SampledSite {
         };
         subject.unwrap_or_else(|err| panic!("subject of {self:?} must resolve: {err:?}"))
     }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct Verdicts {
-    saw_true: bool,
-    saw_false: bool,
-}
-
-impl Verdicts {
-    const fn record(&mut self, verdict: bool) {
-        self.saw_true |= verdict;
-        self.saw_false |= !verdict;
-    }
-
-    const fn merge(&mut self, other: Self) {
-        self.saw_true |= other.saw_true;
-        self.saw_false |= other.saw_false;
-    }
-}
-
-struct SeededSite {
-    form: Form,
-    seed: u64,
-    site: SampledSite,
 }
 
 fn site_form(law: &LawName) -> Form {
@@ -83,12 +59,8 @@ fn site_of(law: &LawName, form: Form, example: Example) -> Option<SampledSite> {
             panic!("as_axiom failed for example `{}` of {law}: {err:?}", example.name)
         }),
     };
-    Some(SampledSite {
-        catalog: example.catalog(),
-        subject: example.subject,
-        query: example.query,
-        call,
-    })
+    let catalog = example.catalog();
+    Some(SampledSite { form, catalog, subject: example.subject, query: example.query, call })
 }
 
 fn sample_datasets(catalog: &Catalog, seed: u64) -> Vec<BTreeMap<TableName, TableInstance>> {
@@ -119,8 +91,8 @@ fn table_of(dataset: &BTreeMap<TableName, TableInstance>, table: &TableName) -> 
         .unwrap_or_else(|| panic!("a dataset lacks the subject `{table}`: {dataset:#?}"))
 }
 
-fn check_site(session: &mut DuckDbSession, site: &SampledSite, form: Form, seed: u64) -> Verdicts {
-    let catalog = &site.catalog;
+fn check_site(session: &mut DuckDbSession, site: &SampledSite, seed: u64) -> BTreeSet<bool> {
+    let (catalog, form) = (&site.catalog, site.form);
     let host = CatalogHost { catalog };
     let subject = site.subject();
     let law_site = Site { subject: &subject, host: &host, form };
@@ -134,7 +106,7 @@ fn check_site(session: &mut DuckDbSession, site: &SampledSite, form: Form, seed:
     assert_eq!(counts.len(), datasets.len(), "one count row per dataset for {site:?}");
     let subject_rows = subject_rows_of(session, site, &subject, &datasets);
     assert_eq!(subject_rows.len(), datasets.len(), "one subject per dataset for {site:?}");
-    let mut verdicts = Verdicts::default();
+    let mut verdicts = BTreeSet::new();
     let samples = datasets.iter().zip(&counts).zip(&subject_rows);
     for (index, ((dataset, probe_counts), subject_rows)) in samples.enumerate() {
         let duckdb_holds = probe_counts.iter().all(|count| *count == 0);
@@ -146,54 +118,49 @@ fn check_site(session: &mut DuckDbSession, site: &SampledSite, form: Form, seed:
             site.call,
             site.subject,
         );
-        verdicts.record(duckdb_holds);
+        verdicts.insert(duckdb_holds);
     }
     verdicts
 }
 
-fn seeded_sites(law: &LawName) -> Vec<SeededSite> {
-    let form = site_form(law);
-    let sites = sites_of(law, form);
+fn seeded_sites(law: &LawName) -> Vec<(u64, SampledSite)> {
+    let sites = sites_of(law, site_form(law));
     assert!(!sites.is_empty(), "{law} has no example site");
-    (0_u64..).zip(sites).map(|(seed, site)| SeededSite { form, seed, site }).collect()
+    (0_u64..).zip(sites).collect()
 }
 
 fn check_shard(shard: usize) {
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
-    let sites: Vec<SeededSite> =
+    let sites: Vec<(u64, SampledSite)> =
         names().iter().filter(|law| duckdb_judges(law)).flat_map(seeded_sites).collect();
-    for seeded in sites.iter().skip(shard).step_by(SHARDS) {
-        check_site(&mut session, &seeded.site, seeded.form, seeded.seed);
+    for (seed, site) in sites.iter().skip(shard).step_by(SHARDS) {
+        check_site(&mut session, site, *seed);
     }
 }
 
-fn holds_verdicts(seeded: &SeededSite) -> Verdicts {
-    let site = &seeded.site;
+fn holds_verdicts(seed: u64, site: &SampledSite) -> BTreeSet<bool> {
     let host = CatalogHost { catalog: &site.catalog };
     let subject = site.subject();
-    let law_site = Site { subject: &subject, host: &host, form: seeded.form };
-    let mut verdicts = Verdicts::default();
-    for dataset in sample_datasets(&site.catalog, seeded.seed) {
+    let law_site = Site { subject: &subject, host: &host, form: site.form };
+    let verdict = |dataset: BTreeMap<TableName, TableInstance>| {
         let rows = table_of(&dataset, &site.subject);
-        let verdict =
-            holds(&site.call, &law_site, &World::new(&rows, &dataset)).unwrap_or_else(|err| {
-                panic!("holds failed for {site:?}: {err:?}\ndataset: {dataset:#?}")
-            });
-        verdicts.record(verdict);
-    }
-    verdicts
+        holds(&site.call, &law_site, &World::new(&rows, &dataset)).unwrap_or_else(|err| {
+            panic!("holds failed for {site:?}: {err:?}\ndataset: {dataset:#?}")
+        })
+    };
+    sample_datasets(&site.catalog, seed).into_iter().map(verdict).collect()
 }
 
 #[test]
 fn every_law_both_holds_and_fails_among_its_table_site_samples() {
     for law in names().into_iter().filter(duckdb_judges) {
-        let mut verdicts = Verdicts::default();
-        for seeded in seeded_sites(&law).iter().filter(|seeded| seeded.site.query.is_none()) {
-            verdicts.merge(holds_verdicts(seeded));
-        }
-        assert!(
-            verdicts.saw_true && verdicts.saw_false,
-            "{law} must both hold and fail among the samples of its table sites: {verdicts:?}",
+        let table_sites = seeded_sites(&law).into_iter().filter(|(_, site)| site.query.is_none());
+        let verdicts: BTreeSet<bool> =
+            table_sites.flat_map(|(seed, site)| holds_verdicts(seed, &site)).collect();
+        assert_eq!(
+            verdicts,
+            BTreeSet::from([false, true]),
+            "{law} must both hold and fail among the samples of its table sites",
         );
     }
 }
@@ -221,12 +188,10 @@ shard_tests! {
 
 #[test]
 fn a_query_site_reads_its_subject_rows_from_duckdb() {
-    let b_is_one = bin(BinaryOp::Eq, ucol("b"), int_lit(1));
-    let example = query_example(Vec::new(), b_is_one, Vec::new(), true);
+    let example = query_example(Vec::new(), eq(ucol("b"), int_lit(1)), Vec::new(), true);
     let law = example.call.law().clone();
     assert_eq!(site_of(&law, Form::Axiom, example.clone()), None);
     let site = site_of(&law, Form::Law, example).expect("a query example gives a law site");
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
-    let verdicts = check_site(&mut session, &site, Form::Law, 0);
-    assert!(verdicts.saw_true && verdicts.saw_false, "{verdicts:?}");
+    assert_eq!(check_site(&mut session, &site, 0), BTreeSet::from([false, true]));
 }

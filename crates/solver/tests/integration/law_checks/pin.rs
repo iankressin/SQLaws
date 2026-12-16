@@ -1,12 +1,6 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, Claim, ClaimLabel, ColumnName, ColumnRef, LawName,
-    Literal, Message, Piece, Probe, RelationalExpression, Row, ScalarExpression, TableInstance,
-    TableName, UnaryOp, VerificationBound,
-};
-
-use crate::support::dsl::{agg_item, bin, bound, int_lit, ucol, unary};
+use crate::support::prelude::*;
 
 pub(crate) fn pin_dataset(
     catalog: &Catalog,
@@ -26,10 +20,15 @@ fn pin_table(table: &TableName, instance: Option<&TableInstance>) -> Claim {
         || vec![probe(table, table_scan(table))],
         |instance| pinned_rows(table, instance),
     );
-    claim("pinned", format!("pinned({table})"), Some(table.clone()), probes)
+    law_claim("pinned", format!("pinned({table})"), Some(table.clone()), probes)
 }
 
-pub(super) fn claim(law: &str, text: String, on: Option<TableName>, probes: Vec<Probe>) -> Claim {
+pub(super) fn law_claim(
+    law: &str,
+    text: String,
+    on: Option<TableName>,
+    probes: Vec<Probe>,
+) -> Claim {
     let label = ClaimLabel { law: LawName::new(law), text, part_of: None, on };
     Claim { label, probes }
 }
@@ -58,9 +57,8 @@ fn miscounted(
     matching: ScalarExpression,
     copies: usize,
 ) -> RelationalExpression {
-    let counted = count_rows(filter(table_scan(table), matching));
     let copies = i64::try_from(copies).expect("a row count fits in i64");
-    filter(counted, bin(BinaryOp::Neq, ucol("n"), int_lit(copies)))
+    filter(count_rows(filter(table_scan(table), matching)), neq(ucol("n"), int_lit(copies)))
 }
 
 fn matches(columns: &[ColumnName], row: &Row) -> ScalarExpression {
@@ -72,10 +70,9 @@ fn matches(columns: &[ColumnName], row: &Row) -> ScalarExpression {
 fn cell_matches(column: &ColumnName, cell: &CellValue) -> ScalarExpression {
     let value = ScalarExpression::Column(ColumnRef::unqualified(column.clone()));
     let Some(literal) = literal(cell) else {
-        return unary(UnaryOp::IsNull, value);
+        return is_null(value);
     };
-    let equal = bin(BinaryOp::Eq, value.clone(), ScalarExpression::Literal(literal));
-    bin(BinaryOp::And, unary(UnaryOp::IsNotNull, value), equal)
+    and(is_not_null(value.clone()), eq(value, ScalarExpression::Literal(literal)))
 }
 
 fn literal(cell: &CellValue) -> Option<Literal> {
@@ -95,33 +92,19 @@ fn literal(cell: &CellValue) -> Option<Literal> {
 }
 
 fn conjunction(parts: impl IntoIterator<Item = ScalarExpression>) -> ScalarExpression {
-    parts
-        .into_iter()
-        .reduce(|left, right| bin(BinaryOp::And, left, right))
-        .unwrap_or(ScalarExpression::Literal(Literal::Bool(true)))
+    parts.into_iter().reduce(and).unwrap_or(ScalarExpression::Literal(Literal::Bool(true)))
 }
 
 fn disjunction(parts: impl IntoIterator<Item = ScalarExpression>) -> ScalarExpression {
-    parts
-        .into_iter()
-        .reduce(|left, right| bin(BinaryOp::Or, left, right))
-        .unwrap_or(ScalarExpression::Literal(Literal::Bool(false)))
+    parts.into_iter().reduce(or).unwrap_or(ScalarExpression::Literal(Literal::Bool(false)))
 }
 
 pub(super) fn count_rows(input: RelationalExpression) -> RelationalExpression {
-    RelationalExpression::Aggregate {
-        input: Box::new(input),
-        group_by: Vec::new(),
-        aggregates: vec![agg_item(AggOp::count_star(), "n")],
-    }
+    aggregate(input, Vec::new(), vec![agg_count_star("n")])
 }
 
 pub(super) fn table_scan(table: &TableName) -> RelationalExpression {
     RelationalExpression::Scan { table: table.clone(), alias: None }
-}
-
-fn filter(input: RelationalExpression, predicate: ScalarExpression) -> RelationalExpression {
-    RelationalExpression::Filter { input: Box::new(input), predicate }
 }
 
 fn probe(table: &TableName, rows: RelationalExpression) -> Probe {

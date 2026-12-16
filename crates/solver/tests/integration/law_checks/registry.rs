@@ -2,13 +2,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sqlws_ir::SqlType::{Int, Numeric, Text};
-use sqlws_ir::{LawName, SqlType, TableName, TableSchema};
+use sqlws_ir::{LawName, TableName};
 use sqlws_laws::{Relation, Site, bind, candidates, forms, names, readme_table};
 
 use super::duck::duckdb_judges;
 use super::examples::{call_in, forms_of};
-use crate::support::dsl::{catalog, null_col, table_schema};
+use crate::support::dsl::tables;
 use crate::support::host::CatalogHost;
 
 const LAW_FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../laws/src/laws");
@@ -21,12 +20,9 @@ const MODULE_PATHS: [&str; 2] = ["super::", "laws::"];
 
 #[test]
 fn every_law_offers_candidates_that_bind() {
-    let catalog = catalog(vec![
-        nullable_table("parent", &[("id", Int), ("amount", Numeric), ("label", Text)]),
-        nullable_table(
-            "child",
-            &[("id", Int), ("parent_id", Int), ("amount", Int), ("rate", Numeric)],
-        ),
+    let catalog = tables(&[
+        ("parent", "id int, amount numeric, label text"),
+        ("child", "id int, parent_id int, amount int, rate numeric"),
     ]);
     let child = TableName::public("child");
     let host = CatalogHost { catalog: &catalog };
@@ -38,10 +34,6 @@ fn every_law_offers_candidates_that_bind() {
             assert_candidates_bind(&law, &site, &child);
         }
     }
-}
-
-fn nullable_table(name: &str, columns: &[(&str, SqlType)]) -> (TableName, TableSchema) {
-    table_schema(name, columns.iter().map(|(column, ty)| null_col(column, *ty)).collect())
 }
 
 fn assert_candidates_bind(law: &LawName, site: &Site<'_>, subject: &TableName) {

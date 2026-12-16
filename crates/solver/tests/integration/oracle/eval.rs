@@ -1,11 +1,8 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{Catalog, CellValue, ColumnDef, ColumnName, TableInstance, TableName, TableSchema};
-use sqlws_laws::Call;
-
 use super::error::OracleError;
 use super::normalize_inputs;
-use crate::support::case::{CallSpec, subject_table};
+use crate::support::prelude::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NullabilityPolicy {
@@ -19,10 +16,7 @@ pub(crate) fn check_schema_and_axioms(
 ) -> Result<(), OracleError> {
     validate_input_tables(&spec.catalog, inputs, NullabilityPolicy::EnforceSchemaNotNull)?;
     let tables = normalize_inputs(&spec.catalog, inputs);
-    for axiom in &spec.axioms {
-        check_axiom(spec, axiom, &tables)?;
-    }
-    Ok(())
+    spec.axioms.iter().try_for_each(|axiom| check_axiom(spec, axiom, &tables))
 }
 
 fn check_axiom(
@@ -87,30 +81,15 @@ fn validate_cell(
     cell: &CellValue,
     policy: NullabilityPolicy,
 ) -> Result<(), OracleError> {
-    if !cell.matches_type(col_def.ty.sql) {
-        return Err(OracleError::CellTypeMismatch {
-            table: table.clone(),
-            column: col_def.name.clone(),
-            expected: col_def.ty.sql,
-            actual: cell.clone(),
-        });
+    let (expected, column) = (col_def.ty.sql, || col_def.name.clone());
+    if !cell.matches_type(expected) {
+        let (table, actual) = (table.clone(), cell.clone());
+        return Err(OracleError::CellTypeMismatch { table, column: column(), expected, actual });
     }
     if policy == NullabilityPolicy::EnforceSchemaNotNull && !col_def.nullable && cell.is_null() {
-        return Err(OracleError::SchemaNotNullViolated {
-            table: table.clone(),
-            column: col_def.name.clone(),
-            row_index,
-        });
+        let table = table.clone();
+        return Err(OracleError::SchemaNotNullViolated { table, column: column(), row_index });
     }
-    validate_numeric_typmod(table, col_def, row_index, cell)
-}
-
-fn validate_numeric_typmod(
-    table: &TableName,
-    col_def: &ColumnDef,
-    row_index: usize,
-    cell: &CellValue,
-) -> Result<(), OracleError> {
     let (CellValue::Numeric(numeric), Some(typmod)) = (cell, col_def.ty.typmod) else {
         return Ok(());
     };
@@ -119,11 +98,6 @@ fn validate_numeric_typmod(
     if numeric.apply_typmod(typmod).is_ok_and(|stored| &stored == numeric) {
         return Ok(());
     }
-    Err(OracleError::NumericTypmodViolated {
-        table: table.clone(),
-        column: col_def.name.clone(),
-        typmod,
-        row_index,
-        value: cell.clone(),
-    })
+    let (table, value) = (table.clone(), cell.clone());
+    Err(OracleError::NumericTypmodViolated { table, column: column(), typmod, row_index, value })
 }

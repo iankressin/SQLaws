@@ -1,21 +1,7 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{
-    Catalog, ColumnDef, ColumnName, Counterexample, RelationalExpression, SqlType, TableInstance,
-    TableName,
-};
-use sqlws_laws::Call;
-
-use super::{
-    Inputs, LEFT_JOIN_SQL, NULL, SUM_SQL, fan_out_inputs, int, left_join_plan, oracle_spec, orders,
-    orders_and_payments, orders_left_join_payments, orders_only_catalog, orders_payments_axioms,
-    orders_payments_catalog, select, sum_plan, tbl, text,
-};
+use super::*;
 use crate::oracle::{OracleError, check_schema_and_axioms, verify_counterexample};
-use crate::support::dsl::{
-    catalog, fk_axiom, inputs, not_null_col, not_null_law, null_col, preserves_sum_law, proj_item,
-    qcol, table_schema, unique_axiom, unique_law,
-};
 
 struct Query {
     sql: String,
@@ -145,8 +131,8 @@ fn sum_counterexamples_replay_over_fan_outs_empty_and_omitted_tables() {
             "LEFT JOIN payments p ON p.order_id = o.id",
         )),
         plan: orders_left_join_payments(vec![
-            proj_item(qcol("o", "id"), "order_id"),
-            proj_item(qcol("o", "amount"), "total"),
+            (qcol("o", "id"), "order_id"),
+            (qcol("o", "amount"), "total"),
         ]),
     };
     let summing = || Query { sql: SUM_SQL.to_owned(), plan: sum_plan() };
@@ -282,7 +268,7 @@ fn inputs_outside_the_schema_are_rejected_before_replay() {
         table: orders_table,
         column: amount,
         expected: SqlType::Int,
-        actual: text("abc"),
+        actual: text_cell("abc"),
     };
     let cases = [
         Replay {
@@ -308,8 +294,8 @@ fn inputs_outside_the_schema_are_rejected_before_replay() {
             name: "a cell of the wrong type",
             query: selecting("orders", &["amount"]),
             schema: orders_only(),
-            inputs: orders([[int(1), text("abc")]]),
-            output: tbl(["amount"], [[text("abc")]]),
+            inputs: orders([[int(1), text_cell("abc")]]),
+            output: tbl(["amount"], [[text_cell("abc")]]),
             verdicts: vec![(not_null_law("amount"), Verdict::BadInputs(text_amount))],
         },
     ];

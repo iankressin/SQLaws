@@ -1,12 +1,5 @@
-use sqlws_ir::{Catalog, CellValue, ColumnName, RelationalExpression, Row, SqlType, TableName};
-use sqlws_laws::Call;
-
-use super::{Inputs, NULL, int, oracle_spec, orders, orders_only_catalog, sum_plan, tbl};
+use super::*;
 use crate::oracle::{OracleError, assert_bag_eq, check_schema_and_axioms, execute_in_duckdb};
-use crate::support::dsl::{
-    catalog, inputs, not_null_axiom, not_null_law, null_col, preserves_sum_law, proj_item, row,
-    scan, table_rows, table_schema, ucol, unique_axiom, unique_law,
-};
 
 enum Bags {
     Equal,
@@ -15,9 +8,8 @@ enum Bags {
 }
 
 fn nullable_int_column(table: &str, column: &str, cells: &[CellValue]) -> (Catalog, Inputs) {
-    let schema = table_schema(table, vec![null_col(column, SqlType::Int)]);
     let rows = cells.iter().map(|cell| row([cell.clone()])).collect();
-    (catalog(vec![schema]), inputs([(table, table_rows(&[column], rows))]))
+    (tables(&[(table, &format!("{column} int"))]), inputs([(table, table_rows(&[column], rows))]))
 }
 
 fn columns(names: &[&str]) -> Vec<ColumnName> {

@@ -1,27 +1,13 @@
-use sqlws_ir::{Catalog, CellValue, Counterexample, Decimal, Numeric, Row, SqlType};
-
-use super::{Inputs, NULL, int, oracle_spec, select, tbl, text};
+use super::*;
 use crate::oracle::{
     DuckDbSession, OracleError, OutputTypeHints, check_schema_and_axioms, execute_in_duckdb,
     verify_counterexample,
-};
-use crate::support::dsl::{
-    catalog, inputs, not_null_col, null_col, numeric_cell, numeric_col, numeric_typmod_col, row,
-    table_rows, table_schema, unique_law,
 };
 
 const SCALES_COLUMNS: [&str; 4] = ["one", "two", "whole", "free"];
 
 fn scales_catalog() -> Catalog {
-    catalog(vec![table_schema(
-        "t",
-        vec![
-            numeric_typmod_col("one", true, 5, 1),
-            numeric_typmod_col("two", true, 10, 2),
-            numeric_typmod_col("whole", true, 5, 0),
-            numeric_col("free", true),
-        ],
-    )])
+    tables(&[("t", "one numeric(5,1), two numeric(10,2), whole numeric(5,0), free numeric")])
 }
 
 fn scales_inputs(rows: Vec<Row>) -> Inputs {
@@ -50,7 +36,7 @@ fn duckdb_keeps_mixed_scale_decimal_and_hugeint_arithmetic_in_exact_decimals() {
     ];
     for (expression, expected) in cases {
         let typed = session.query_current(&format!("SELECT typeof({expression}) AS ty"));
-        assert_eq!(typed, Ok(tbl(["ty"], [[text(expected)]])), "typeof({expression})");
+        assert_eq!(typed, Ok(tbl(["ty"], [[text_cell(expected)]])), "typeof({expression})");
     }
     let exact = session.query_current(concat!(
         "SELECT CAST('999999999999.999999' AS DECIMAL(38, 6)) ",
@@ -72,7 +58,7 @@ fn numeric_columns_use_full_width_decimals_and_round_trip_canonically() {
     );
     let dataset = scales_inputs(rows.iter().cloned().map(row).collect());
     let actual = execute_in_duckdb(sql, &scales_catalog(), &dataset);
-    let types = ["DECIMAL(38,1)", "DECIMAL(38,2)", "DECIMAL(38,0)", "DECIMAL(38,6)"].map(text);
+    let types = ["DECIMAL(38,1)", "DECIMAL(38,2)", "DECIMAL(38,0)", "DECIMAL(38,6)"].map(text_cell);
     let expected_rows = rows
         .into_iter()
         .zip([CellValue::Bool(true), CellValue::Bool(false), NULL])
@@ -124,14 +110,7 @@ fn cells_outside_their_numeric_typmod_are_rejected() {
 
 #[test]
 fn duckdb_sum_over_numeric_ignores_nulls_and_is_null_without_values() {
-    let cat = catalog(vec![table_schema(
-        "orders",
-        vec![
-            not_null_col("id", SqlType::Int),
-            null_col("qty", SqlType::Int),
-            numeric_typmod_col("amount", true, 12, 2),
-        ],
-    )]);
+    let cat = tables(&[("orders", "id int not null, qty int, amount numeric(12,2)")]);
     let amounts = |rows: Vec<[CellValue; 3]>| {
         inputs([(
             "orders",

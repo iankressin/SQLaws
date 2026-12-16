@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{CellValue, ColumnName, SqlType, TableInstance, TableName};
 use sqlws_laws::Relation;
 use sqlws_laws::shared::logic::{TwoValued, all, any, eq, is_false, is_null, is_true, not, same};
 
 use crate::fuzz::sql_render::render_sql;
 use crate::oracle::{DuckDbSession, assert_bag_eq};
-use crate::support::dsl::{catalog, null_col, row, table_rows, table_schema};
+use crate::support::prelude::*;
 
 const ROWS: [[Option<i128>; 2]; 5] =
     [[Some(1), Some(1)], [Some(1), Some(2)], [Some(1), None], [None, Some(1)], [None, None]];
@@ -44,10 +43,7 @@ fn cases(relation: &Relation<'_>) -> Vec<(&'static str, TwoValued, &'static [usi
 
 #[test]
 fn predicates_are_two_valued_in_duckdb() {
-    let catalog = catalog(vec![table_schema(
-        "t",
-        vec![null_col("a", SqlType::Int), null_col("b", SqlType::Int)],
-    )]);
+    let catalog = tables(&[("t", "a int, b int")]);
     let t = TableName::public("t");
     let dataset = BTreeMap::from([(t.clone(), rows_at(&[0, 1, 2, 3, 4]))]);
     let relation = Relation::from_table(&catalog, &t).expect("t is in the catalog");

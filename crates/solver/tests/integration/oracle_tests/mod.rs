@@ -6,34 +6,20 @@ mod temporal;
 
 use std::collections::BTreeMap;
 
-use sqlws_ir::{
-    AggFunc, AggOp, BinaryOp, Catalog, CellValue, JoinKind, ProjectionItem, RelationalExpression,
-    SqlType, TableInstance, TableName, TableSchema,
-};
-use sqlws_laws::Call;
-
-use crate::support::case::CallSpec;
-use crate::support::dsl::{
-    agg_item, bin, catalog, fk_axiom, inputs, not_null_col, proj_item, qcol, row, scan, spec,
-    table_rows, table_schema, ucol, unique_axiom, uref,
-};
+use crate::support::prelude::*;
 
 type Inputs = BTreeMap<TableName, TableInstance>;
 
 const NULL: CellValue = CellValue::Null;
+const ORDERS: &str = "id int not null, amount int not null";
 const SUM_SQL: &str = "SELECT SUM(amount) AS total FROM orders";
 const LEFT_JOIN_SQL: &str = concat!(
     "SELECT o.id AS order_id, p.id AS payment_id ",
-    "FROM orders o ",
-    "LEFT JOIN payments p ON p.order_id = o.id",
+    "FROM orders o LEFT JOIN payments p ON p.order_id = o.id",
 );
 
 const fn int(value: i128) -> CellValue {
     CellValue::Int(value)
-}
-
-fn text(value: &str) -> CellValue {
-    CellValue::Text(value.to_owned())
 }
 
 fn tbl<const C: usize, const R: usize>(
@@ -66,56 +52,28 @@ fn oracle_spec(catalog: Catalog, axioms: Vec<Call>, laws: Vec<Call>) -> CallSpec
 }
 
 fn select(table: &str, columns: &[&str]) -> RelationalExpression {
-    RelationalExpression::Project {
-        input: Box::new(scan(table, None)),
-        items: columns.iter().map(|column| proj_item(ucol(column), column)).collect(),
-    }
+    project_columns(scan(table, None), columns)
 }
 
 fn sum_plan() -> RelationalExpression {
-    RelationalExpression::Aggregate {
-        input: Box::new(scan("orders", None)),
-        group_by: vec![],
-        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("amount")), "total")],
-    }
+    aggregate(scan("orders", None), vec![], vec![agg_sum(uref("amount"), "total")])
 }
 
-fn orders_left_join_payments(items: Vec<ProjectionItem>) -> RelationalExpression {
-    let joined = RelationalExpression::Join {
-        kind: JoinKind::Left,
-        left: Box::new(scan("orders", Some("o"))),
-        right: Box::new(scan("payments", Some("p"))),
-        on: bin(BinaryOp::Eq, qcol("p", "order_id"), qcol("o", "id")),
-    };
-    RelationalExpression::Project { input: Box::new(joined), items }
+fn orders_left_join_payments(items: Vec<(ScalarExpression, &str)>) -> RelationalExpression {
+    let on = eq(qcol("p", "order_id"), qcol("o", "id"));
+    project(join(JoinKind::Left, scan("orders", Some("o")), scan("payments", Some("p")), on), items)
 }
 
 fn left_join_plan() -> RelationalExpression {
-    orders_left_join_payments(vec![
-        proj_item(qcol("o", "id"), "order_id"),
-        proj_item(qcol("p", "id"), "payment_id"),
-    ])
-}
-
-fn orders_schema() -> (TableName, TableSchema) {
-    table_schema(
-        "orders",
-        vec![not_null_col("id", SqlType::Int), not_null_col("amount", SqlType::Int)],
-    )
+    orders_left_join_payments(vec![(qcol("o", "id"), "order_id"), (qcol("p", "id"), "payment_id")])
 }
 
 fn orders_only_catalog() -> Catalog {
-    catalog(vec![orders_schema()])
+    tables(&[("orders", ORDERS)])
 }
 
 fn orders_payments_catalog() -> Catalog {
-    catalog(vec![
-        orders_schema(),
-        table_schema(
-            "payments",
-            vec![not_null_col("id", SqlType::Int), not_null_col("order_id", SqlType::Int)],
-        ),
-    ])
+    tables(&[("orders", ORDERS), ("payments", "id int not null, order_id int not null")])
 }
 
 fn orders_payments_axioms() -> Vec<Call> {
