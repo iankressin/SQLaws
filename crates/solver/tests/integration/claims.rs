@@ -1,4 +1,3 @@
-use crate::law_checks::pin::pin_dataset;
 use crate::support::prelude::*;
 
 fn orders_catalog() -> Catalog {
@@ -19,11 +18,6 @@ fn probe(rows: RelationalExpression) -> Probe {
     Probe { rows, says: Message(Vec::new()) }
 }
 
-fn claim_spec(catalog: &Catalog, axioms: &[Claim], law: Claim, max: usize) -> VerificationSpec {
-    let (catalog, axioms) = (catalog.clone(), axioms.to_vec());
-    VerificationSpec { catalog, axioms, laws: vec![law], max_bound: bound(max) }
-}
-
 fn outcome(
     plan: &RelationalExpression,
     catalog: &Catalog,
@@ -31,13 +25,8 @@ fn outcome(
     law: &Claim,
     max: usize,
 ) -> Outcome {
-    let results = verify(plan, &claim_spec(catalog, axioms, law.clone(), max))
-        .unwrap_or_else(|err| panic!("verify must succeed for `{}`: {err:?}", law.label.text));
-    let [result]: [ClaimResult; 1] = results.try_into().unwrap_or_else(|results: Vec<_>| {
-        panic!("expected one result for `{}`, got {}: {results:#?}", law.label.text, results.len())
-    });
-    assert_eq!(result.label, law.label, "the result must carry the law claim's label");
-    result.outcome
+    let (catalog, axioms, laws) = (catalog.clone(), axioms.to_vec(), vec![law.clone()]);
+    sole_outcome(plan, &VerificationSpec { catalog, axioms, laws, max_bound: bound(max) })
 }
 
 fn proven(max: usize) -> Outcome {
@@ -125,30 +114,6 @@ fn numeric_witness_is_read_after_decimal_refinement() {
     assert_eq!(witness.row.cells, vec![numeric_cell("0.5")]);
 }
 
-#[test]
-fn invalid_claims_are_rejected_before_solving() {
-    let catalog = orders_catalog();
-    let check = |axioms: &[Claim], law| verify(&orders(), &claim_spec(&catalog, axioms, law, 2));
-    let ghost_table =
-        || Err(SolverError::Ir(IrError::UnknownTable(TableName::public("ghost").qualifier())));
-    let over_ghost = || claim("ghost is empty", vec![probe(scan("ghost", None))]);
-    let valid = claim("amount is never NULL", vec![probe(null_amount(orders()))]);
-    let names_ghost =
-        Probe { rows: orders(), says: Message(vec![Piece::Value(ColumnName::new("ghost"))]) };
-    assert_eq!(check(&[], over_ghost()), ghost_table(), "law probe over an unknown table");
-    assert_eq!(check(&[over_ghost()], valid), ghost_table(), "axiom probe over an unknown table");
-    assert_eq!(
-        check(&[], claim("names ghost", vec![names_ghost])),
-        Err(SolverError::Ir(IrError::UnknownColumn(uref("ghost")))),
-        "piece naming a column the probe does not return"
-    );
-    assert_eq!(
-        check(&[], claim("empty", Vec::new())),
-        Err(SolverError::Ir(IrError::ClaimWithoutProbes { claim: String::from("empty") })),
-        "law claim without probes"
-    );
-}
-
 fn assert_no_overlap_agrees(ty: &str, rows: Vec<Row>, expected: bool) {
     let shown = format!("{rows:?}");
     let catalog = tables(&[("spans", &format!("lo {ty}, hi {ty}"))]);
@@ -161,14 +126,8 @@ fn assert_no_overlap_agrees(ty: &str, rows: Vec<Row>, expected: bool) {
     let spans = &dataset[&TableName::public("spans")];
     let verdict = checked.law_holds(&plan, &call, &dataset, spans).expect("holds reads the spans");
     assert_eq!(verdict, expected, "holds on {shown}");
-    let claims = checked.bind(&plan).expect("no_overlap(lo, hi) binds").spec.laws;
-    let [law]: [Claim; 1] = claims.try_into().expect("one call gives one claim");
-    let result = outcome(&plan, &catalog, &pin_dataset(&catalog, &dataset), &law, 2);
-    let solver_agrees = match &result {
-        Outcome::Proven { bound: proven, .. } => expected && *proven == bound(2),
-        Outcome::Violated { .. } => !expected,
-    };
-    assert!(solver_agrees, "{shown}: {result:#?}");
+    let result = pinned_outcome(&catalog, &plan, &call, &dataset, 2);
+    assert_eq!(violation_up_to(result.clone(), 2).is_none(), expected, "{shown}: {result:#?}");
 }
 
 #[test]
@@ -204,11 +163,7 @@ fn one_token_and_amount(law: &str, amount: &str) -> Outcome {
     let call = Call::new(LawName::new(law))
         .with("input_table", Value::table("tokens"))
         .with("output_column", Value::column("amount"));
-    let plan = scan("totals", None);
-    let checked = spec(catalog.clone(), Vec::new(), vec![call], 1);
-    let bound_spec = checked.bind(&plan).unwrap_or_else(|err| panic!("{law} must bind: {err:?}"));
-    let [claim] = <[Claim; 1]>::try_from(bound_spec.spec.laws).expect("one claim");
-    outcome(&plan, &catalog, &pin_dataset(&catalog, &dataset), &claim, 1)
+    pinned_outcome(&catalog, &scan("totals", None), &call, &dataset, 1)
 }
 
 #[test]

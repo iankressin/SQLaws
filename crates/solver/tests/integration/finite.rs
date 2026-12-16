@@ -1,4 +1,3 @@
-use crate::law_checks::pin::pin_dataset;
 use crate::support::prelude::*;
 
 const X_VALUES: [Option<&str>; 6] =
@@ -26,25 +25,11 @@ fn verdict_on(
     law: &Call,
     dataset: &Dataset,
 ) -> Option<(Counterexample, Witness)> {
-    let checked = spec(x_catalog(), Vec::new(), vec![law.clone()], 2);
-    let mut pinned = checked.bind(plan).expect("the law must bind").spec;
-    pinned.axioms.extend(pin_dataset(&pinned.catalog, dataset));
-    let results = verify(plan, &pinned).expect("verification must succeed");
-    let [result] = <[ClaimResult; 1]>::try_from(results).expect("one law, one result");
-    match result.outcome {
-        Outcome::Violated { counterexample, witness } => Some((counterexample, witness)),
-        Outcome::Proven { bound: proven, uses: _ } => {
-            assert_eq!(proven, bound(2));
-            None
-        }
-    }
+    violation_up_to(pinned_outcome(&x_catalog(), plan, law, dataset, 2), 2)
 }
 
 fn witness_of(plan: &RelationalExpression, checked: &Verifier, law: &Call) -> Option<Witness> {
-    match checked.outcome_in(plan, law, InputDomain::POSTGRES) {
-        Outcome::Violated { counterexample: _, witness } => Some(witness),
-        Outcome::Proven { bound: _, uses: _ } => None,
-    }
+    checked.violation(plan, law).map(|(_, witness)| witness)
 }
 
 fn sum_of_x(group_by: &[&str]) -> RelationalExpression {

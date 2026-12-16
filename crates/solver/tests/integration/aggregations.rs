@@ -151,7 +151,10 @@ fn group_by_nullable_key_preserves_null_group_and_sum_in_a_deterministic_smt2_sn
 #[test]
 fn group_by_qualified_shared_bare_name_proves_laws_and_collapses_duplicate_and_null_keys() {
     let order_columns = "id int not null, customer_id int, amount int not null";
-    let catalog = tables(&[("orders", order_columns), ("customers", "id int not null")]);
+    let data = db(&[
+        ("orders", order_columns, "1 10 25; 1 10 25; 2 NULL 7; 2 99 3"),
+        ("customers", "id int not null", "10"),
+    ]);
     let on = eq(qcol("o", "customer_id"), qcol("c", "id"));
     let joined = join(JoinKind::Left, scan("orders", Some("o")), scan("customers", Some("c")), on);
     let totals = vec![agg_count_star("row_count"), agg_sum(qref("o", "amount"), "total_amount")];
@@ -163,33 +166,18 @@ fn group_by_qualified_shared_bare_name_proves_laws_and_collapses_duplicate_and_n
         COUNT(*) AS row_count, SUM(o.amount) AS total_amount \
         FROM orders o LEFT JOIN customers c ON o.customer_id = c.id GROUP BY o.id, c.id";
     let customers_key = unique_axiom("customers", &["id"], false);
-    let keyed = verifier(catalog.clone(), 3).with(vec![customers_key]);
+    let keyed = verifier(data.catalog.clone(), 3).with(vec![customers_key]);
     keyed.proves(&plan, &unique_law(&["order_id", "customer_id"], false));
     keyed.proves(&plan, &amount_sum());
     let cx = keyed.violates(&plan, &not_null_law("customer_id"), sql);
     assert!(column_cells(&cx.output, "customer_id").contains(&CellValue::Null));
 
-    let output_cols = &["order_id", "customer_id", "row_count", "total_amount"];
-    let run = |orders: Vec<Row>, customers: Vec<Row>| {
-        let data = inputs([
-            ("orders", table_rows(&["id", "customer_id", "amount"], orders)),
-            ("customers", table_rows(&["id"], customers)),
-        ]);
-        execute_in_duckdb(sql, &catalog, &data)
-            .expect("DuckDB must execute the grouped shared-bare-name query")
-    };
-    assert_bag_eq(&table_rows(output_cols, Vec::new()), &run(Vec::new(), Vec::new()))
-        .expect("empty input must produce empty grouped output");
-    let (int, null) = (CellValue::Int, CellValue::Null);
-    let duplicated = row([int(1), int(10), int(25)]);
-    let orders = vec![
-        duplicated.clone(),
-        duplicated,
-        row([int(2), null.clone(), int(7)]),
-        row([int(2), int(99), int(3)]),
-    ];
-    let groups =
-        vec![row([int(1), int(10), int(2), int(50)]), row([int(2), null, int(2), int(10)])];
-    assert_bag_eq(&table_rows(output_cols, groups), &run(orders, vec![row([int(10)])]))
-        .expect("duplicate matched and unmatched NULL-key rows must collapse into single groups");
+    let output_cols = "order_id customer_id row_count total_amount";
+    for (data, groups) in [(data.emptied(), ""), (data, "1 10 2 50; 2 NULL 2 10")] {
+        let grouped = execute_in_duckdb(sql, &data.catalog, &data.tables)
+            .expect("DuckDB must execute the grouped shared-bare-name query");
+        assert_bag_eq(&rows(output_cols, groups), &grouped).expect(
+            "duplicate matched and unmatched NULL-key rows must collapse into single groups",
+        );
+    }
 }

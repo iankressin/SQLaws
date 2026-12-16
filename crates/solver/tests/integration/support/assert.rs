@@ -1,3 +1,4 @@
+use crate::law_checks::pin::pin_dataset;
 use crate::support::prelude::*;
 
 /// One catalog, axiom set and bound, checked against one law at a time.
@@ -54,20 +55,23 @@ impl Verifier {
         result.outcome
     }
 
-    /// The counterexample over the `PostgreSQL` input domain, or `None` once the law is proven up to
+    /// The violation over the `PostgreSQL` input domain, or `None` once the law is proven up to
     /// this verifier's bound.
+    pub(crate) fn violation(
+        &self,
+        plan: &RelationalExpression,
+        law: &Call,
+    ) -> Option<(Counterexample, Witness)> {
+        violation_up_to(self.outcome_in(plan, law, InputDomain::POSTGRES), self.max_bound)
+    }
+
+    /// The counterexample of [`Self::violation`].
     pub(crate) fn find_violation(
         &self,
         plan: &RelationalExpression,
         law: &Call,
     ) -> Option<Counterexample> {
-        match self.outcome_in(plan, law, InputDomain::POSTGRES) {
-            Outcome::Violated { counterexample, witness: _ } => Some(counterexample),
-            Outcome::Proven { bound: proven, uses: _ } => {
-                assert_eq!(proven, bound(self.max_bound));
-                None
-            }
-        }
+        self.violation(plan, law).map(|(counterexample, _)| counterexample)
     }
 
     /// The SMT-LIB dump of the claim `law` binds at `plan`, up to this verifier's bound.
@@ -76,11 +80,8 @@ impl Verifier {
         plan: &RelationalExpression,
         law: &Call,
     ) -> Result<String, SolverError> {
-        let bound_spec =
-            self.spec(law).bind(plan).unwrap_or_else(|err| panic!("the spec must bind: {err:?}"));
-        let claim =
-            bound_spec.spec.laws.first().unwrap_or_else(|| panic!("{law:?} binds no claim"));
-        dump_smt2(plan, &bound_spec.spec, claim, bound(self.max_bound))
+        let (bound_spec, claim) = self.spec(law).bind_one(plan);
+        dump_smt2(plan, &bound_spec, &claim, bound(self.max_bound))
     }
 
     /// [`Self::smt2`], asserting that a second dump is identical and matches the snapshot `name`.
@@ -115,4 +116,44 @@ pub(crate) fn violated(outcome: Outcome) -> (Counterexample, Witness) {
         panic!("expected Violated, got {outcome:#?}")
     };
     (counterexample, witness)
+}
+
+/// The counterexample and witness of a violation, or `None` for a proof up to `max_bound`.
+pub(crate) fn violation_up_to(
+    outcome: Outcome,
+    max_bound: usize,
+) -> Option<(Counterexample, Witness)> {
+    match outcome {
+        Outcome::Violated { counterexample, witness } => Some((counterexample, witness)),
+        Outcome::Proven { bound: proven, uses: _ } => {
+            assert_eq!(proven, bound(max_bound), "expected Proven {{ bound: {max_bound} }}");
+            None
+        }
+    }
+}
+
+/// The outcome of the one law claim of `spec`, whose result must carry its label.
+pub(crate) fn sole_outcome(plan: &RelationalExpression, spec: &VerificationSpec) -> Outcome {
+    let [law] = spec.laws.as_slice() else { panic!("expected one law claim: {:#?}", spec.laws) };
+    let results = verify(plan, spec)
+        .unwrap_or_else(|err| panic!("verify must succeed for `{}`: {err:?}", law.label.text));
+    let [result]: [ClaimResult; 1] = results.try_into().unwrap_or_else(|results: Vec<_>| {
+        panic!("expected one result for `{}`, got {}: {results:#?}", law.label.text, results.len())
+    });
+    assert_eq!(result.label, law.label, "the result must carry the law claim's label");
+    result.outcome
+}
+
+/// [`sole_outcome`] of the one claim `law` binds at `plan` once `dataset` is pinned as axioms.
+pub(crate) fn pinned_outcome(
+    catalog: &Catalog,
+    plan: &RelationalExpression,
+    law: &Call,
+    dataset: &Dataset,
+    max_bound: usize,
+) -> Outcome {
+    let checked = spec(catalog.clone(), Vec::new(), vec![law.clone()], max_bound);
+    let (pinned, _) = checked.bind_one(plan);
+    let axioms = pin_dataset(catalog, dataset);
+    sole_outcome(plan, &VerificationSpec { axioms, ..pinned })
 }

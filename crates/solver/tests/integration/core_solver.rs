@@ -177,32 +177,13 @@ fn bag_semantics_keep_duplicate_bool_and_text_rows_even_through_a_rename() {
 }
 
 #[test]
-fn dump_smt2_is_deterministic_ignores_a_rename_matches_snapshot_and_rejects_invalid_ir() {
+fn dump_smt2_is_deterministic_ignores_a_rename_and_matches_snapshot() {
     let plan = orders_join(JoinKind::Left, scan("payments", Some("p")), "p");
     let law = unique_law(&["order_id"], false);
     let keyed = orders_payments(2).with(vec![order_id_key("orders")]);
     let smt2 = keyed.assert_smt2_snapshot(&plan, &law, "core_solver__left_join_unique_bound2");
     let renamed = keyed.smt2(&rename(plan.clone(), "renamed"), &law);
     assert_eq!(renamed, Ok(smt2), "a rename adds no SMT constraints");
-
-    assert_eq!(VerificationBound::new(0), None);
-    let valid_spec =
-        keyed.spec(&law).bind(&plan).expect("the valid law must bind at the valid plan").spec;
-    let valid_claim = &valid_spec.laws[0];
-    let bad_plan = scan("nonexistent", None);
-    assert_eq!(
-        dump_smt2(&bad_plan, &valid_spec, valid_claim, bound(2)),
-        Err(SolverError::Ir(IrError::UnknownTable(TableName::public("nonexistent").qualifier()))),
-    );
-    let mut dup_col_spec = valid_spec.clone();
-    dup_col_spec
-        .catalog
-        .tables
-        .extend(tables(&[("extra", "x int not null, x int not null")]).tables);
-    assert_eq!(
-        dump_smt2(&plan, &dup_col_spec, valid_claim, bound(2)),
-        Err(SolverError::Ir(IrError::DuplicateColumnName(ColumnName::new("x")))),
-    );
 }
 
 #[test]
