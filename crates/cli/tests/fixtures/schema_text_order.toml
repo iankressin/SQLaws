@@ -1,5 +1,4 @@
-[session]
-text_collation = "builtin_c_utf8"
+session = { text_collation = "builtin_c_utf8" }
 
 [[tables]]
 name = "letters"

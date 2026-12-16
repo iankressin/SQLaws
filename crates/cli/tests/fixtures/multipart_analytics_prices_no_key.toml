@@ -1,6 +1,4 @@
-[session]
-time_zone = "UTC"
-date_order = "MDY"
+session = { time_zone = "UTC", date_order = "MDY" }
 
 [[tables]]
 schema = "analytics"

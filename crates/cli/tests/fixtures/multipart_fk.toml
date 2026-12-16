@@ -9,9 +9,7 @@ columns = [
 [[tables]]
 schema = "public"
 name = "orders"
-columns = [
-  { name = "order_id", type = "int", nullable = false },
-]
+columns = [{ name = "order_id", type = "int", nullable = false }]
 
 [[axioms]]
 kind = "unique"

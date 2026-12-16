@@ -1,5 +1,5 @@
-[session]
-time_zone = "America/New_York"
+session = { time_zone = "America/New_York" }
+axioms = [{ kind = "unique", table = "events", columns = ["event_id"] }]
 
 [[tables]]
 name = "events"
@@ -9,8 +9,3 @@ columns = [
   { name = "logged_at", type = "timestamp", nullable = false },
   { name = "seen_at", type = "timestamptz" },
 ]
-
-[[axioms]]
-kind = "unique"
-table = "events"
-columns = ["event_id"]

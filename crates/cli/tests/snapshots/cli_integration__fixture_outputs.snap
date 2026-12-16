@@ -5,22 +5,22 @@ expression: batch
 ## axiom_unknown_field_stderr
   × TOML parse error: unknown field `extra_axiom_key`, expected one of `columns`,
   │ `nulls_distinct`, `table`, `schema`
-    ╭─[tests/fixtures/schema_axiom_unknown_field.toml:15:1]
- 14 │ 
- 15 │ [[axioms]]
-    · ──────────
- 16 │ kind = "unique"
-    ╰────
+   ╭─[tests/fixtures/schema_axiom_unknown_field.toml:8:1]
+ 7 │ 
+ 8 │ [[axioms]]
+   · ──────────
+ 9 │ kind = "unique"
+   ╰────
 ## axiom_unknown_kind_stderr
   × TOML parse error: unknown variant `uniq`, expected one of `unique`, `not_null`,
   │ `preserves_sum`, `preserves_count`, `foreign_key`, `no_overlap`, `at_most_once`,
   │ `at_least_once`, `finite`
-    ╭─[tests/fixtures/schema_axiom_unknown_kind.toml:15:1]
- 14 │ 
- 15 │ [[axioms]]
-    · ──────────
- 16 │ kind = "uniq"
-    ╰────
+   ╭─[tests/fixtures/schema_axiom_unknown_kind.toml:8:1]
+ 7 │ 
+ 8 │ [[axioms]]
+   · ──────────
+ 9 │ kind = "uniq"
+   ╰────
 ## bad_law_column_stderr
   × unknown column `ordr_id`
    ╭─[tests/fixtures/bad_law_column.sql:3:4]
