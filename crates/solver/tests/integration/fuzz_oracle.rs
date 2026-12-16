@@ -22,8 +22,9 @@ use crate::oracle::{
 };
 use crate::support::case::verified;
 use crate::support::dsl::{
-    bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_col, proj_item, qcol, row, scan,
-    spec, table_rows, table_schema, timestamptz_lit, unique_axiom, unique_law,
+    bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_col, preserves_sum_law,
+    proj_item, qcol, row, scan, spec, table_rows, table_schema, timestamptz_lit, unique_axiom,
+    unique_law,
 };
 
 const PROVEN_SAMPLE_COUNT: usize = 25;
@@ -370,6 +371,22 @@ fn sets_option(value: &Value) -> bool {
     }
 }
 
+const COUNTING_LAWS: [&str; 3] = ["preserves_count", "at_most_once", "at_least_once"];
+
+const SUMMING_LAW: &str = "preserves_sum";
+
+fn expected_kinds() -> Vec<String> {
+    let aggregates = ["MIN", "MAX"].map(|name| format!("aggregate {name}"));
+    let plain_laws = ["unique", "unique nulls_distinct", "not_null", "no_overlap", "no_overlap by"];
+    let scoped_laws = std::iter::once(SUMMING_LAW).chain(COUNTING_LAWS).flat_map(|law| {
+        ["", " filtered", " by", " by filtered"].map(|scope| format!("law {law}{scope}"))
+    });
+    let axioms = ["unique", "not_null", "foreign_key", "no_overlap", SUMMING_LAW];
+    let axioms = axioms.into_iter().chain(COUNTING_LAWS).map(|law| format!("axiom {law}"));
+    let laws = plain_laws.map(|kind| format!("law {kind}"));
+    aggregates.into_iter().chain(laws).chain(scoped_laws).chain(axioms).collect()
+}
+
 #[test]
 fn fuzz_draws_every_kind() {
     let mut runner = TestRunner::deterministic();
@@ -382,41 +399,8 @@ fn fuzz_draws_every_kind() {
             drawn.extend(drawn_kinds(&case));
         }
     }
-    let expected = [
-        "aggregate MIN",
-        "aggregate MAX",
-        "law unique",
-        "law unique nulls_distinct",
-        "law not_null",
-        "law preserves_sum",
-        "law preserves_count",
-        "law preserves_count filtered",
-        "law preserves_sum by",
-        "law preserves_sum filtered",
-        "law preserves_sum by filtered",
-        "law preserves_count by",
-        "law preserves_count by filtered",
-        "law no_overlap",
-        "law no_overlap by",
-        "law at_most_once",
-        "law at_most_once filtered",
-        "law at_most_once by",
-        "law at_most_once by filtered",
-        "law at_least_once",
-        "law at_least_once filtered",
-        "law at_least_once by",
-        "law at_least_once by filtered",
-        "axiom unique",
-        "axiom not_null",
-        "axiom preserves_sum",
-        "axiom preserves_count",
-        "axiom foreign_key",
-        "axiom no_overlap",
-        "axiom at_most_once",
-        "axiom at_least_once",
-    ];
-    for kind in expected {
-        assert!(drawn.contains(kind), "the fuzzer never draws {kind}: {drawn:#?}");
+    for kind in expected_kinds() {
+        assert!(drawn.contains(&kind), "the fuzzer never draws {kind}: {drawn:#?}");
     }
 }
 
@@ -431,22 +415,10 @@ fn candidates_include_flag_copies() {
     assert!(axioms.contains(&unique_axiom("t", &["a"], true)), "no axiom copy: {axioms:#?}");
 }
 
-const COUNTING_LAWS: [&str; 3] = ["preserves_count", "at_most_once", "at_least_once"];
-
 fn counting_law(law: &str, input_table: &str) -> Call {
     Call::new(LawName::new(law))
         .with("input_table", Value::table(input_table))
         .with("input_schema", Value::Schema(SchemaName::public()))
-}
-
-const SUMMING_LAW: &str = "preserves_sum";
-
-fn summing_law(input_table: &str, input_column: &str, output_column: &str) -> Call {
-    Call::new(LawName::new(SUMMING_LAW))
-        .with("input_table", Value::table(input_table))
-        .with("input_schema", Value::Schema(SchemaName::public()))
-        .with("input_column", Value::column(input_column))
-        .with("output_column", Value::column(output_column))
 }
 
 fn self_join(table: &str) -> RelationalExpression {
@@ -476,7 +448,7 @@ fn candidates_drop_refused_flag_copies() {
     let count_axiom = as_axiom(&counting_law("preserves_count", "t"), &TableName::public("t"))
         .expect("preserves_count has an axiom subject");
     assert!(axioms.contains(&count_axiom), "no preserves_count(t) on t: {axioms:#?}");
-    let sum_axiom = as_axiom(&summing_law("t", "a", "a"), &TableName::public("t"))
+    let sum_axiom = as_axiom(&preserves_sum_law("t", "a", "a"), &TableName::public("t"))
         .expect("preserves_sum has an axiom subject");
     assert!(axioms.contains(&sum_axiom), "no preserves_sum(t.a -> a) on t: {axioms:#?}");
     let flagged: Vec<&Call> = axioms.iter().filter(|call| call.get("filtered").is_some()).collect();
@@ -492,10 +464,10 @@ fn candidates_drop_refused_flag_copies() {
     assert_eq!(filtered_copies(&twice, &COUNTING_LAWS), Vec::<&Call>::new(), "t is scanned twice");
 
     assert!(
-        twice.contains(&summing_law("t", "a", "p0")),
+        twice.contains(&preserves_sum_law("t", "a", "p0")),
         "no preserves_sum(t.a -> p0): {twice:#?}"
     );
-    let filtered_sum = summing_law("t", "a", "a").with("filtered", Value::Flag(true));
+    let filtered_sum = preserves_sum_law("t", "a", "a").with("filtered", Value::Flag(true));
     assert!(
         once.contains(&filtered_sum),
         "no filtered preserves_sum copy over one scan: {once:#?}"
