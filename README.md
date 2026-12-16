@@ -4,7 +4,7 @@
 
 `sqlws` is a static verifier for PostgreSQL queries. Write a rule in a `-- @law` comment and give it your schema. It finds a counterexample or proves the rule up to a row limit. Checks run locally without a database or test fixtures.
 
-[Laws](#laws) · [Getting started](#getting-started) · [Check your own SQL](#check-your-own-sql) · [Editor setup](#check-on-save) · [Reference](#reference)
+[Laws](#laws) · [Industry examples](#industry-examples) · [Getting started](#getting-started) · [Check your own SQL](#check-your-own-sql) · [Editor setup](#check-on-save) · [Reference](#reference)
 
 ## Why does an unpaid order show one payment?
 
@@ -165,9 +165,6 @@ GROUP BY order_id;
 
 ### `finite`
 
-The [healthcare example](examples/healthcare/README.md) uses one schema for six outpatient clinic queries, from the daily schedule to insurance claims with multiple payments.
-
-## Check your own SQL
 A table can use `NOT NULL` and `CHECK` to restrict stored amounts. This law also checks calculated `numeric` results. It rejects `NULL` and PostgreSQL's [special numeric values](https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-NUMERIC-DECIMAL) `NaN`, `Infinity` and `-Infinity`.
 
 - `-- @law finite(amount)` accepts a payment of `12.50` and rejects `NaN`, which would pass `not_null(amount)`.
@@ -198,6 +195,13 @@ SELECT b.room_id, b.starts_at, b.ends_at, g.guest_id
 FROM bookings b
 JOIN guests g ON g.booking_id = b.booking_id;
 ```
+
+## Industry examples
+
+Each project has a `schema.toml`, a `queries/` directory and a walkthrough you can run without a database.
+
+- [Healthcare](examples/healthcare/README.md) follows outpatient visits from scheduling through lab follow-up and insurance payments.
+- [Finance](examples/finance/README.md) follows equity orders through partial fills, account allocations, settlement and cash forecasting.
 
 ## Getting started
 
