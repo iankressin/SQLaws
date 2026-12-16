@@ -439,12 +439,15 @@ kind = "foreign_key"; child_table = "users"; child_column = "id"; parent_table =
 "#;
 
 #[test]
-fn rejects_malformed_axioms_with_exact_messages_spanning_the_axiom_header() {
+fn rejects_malformed_axioms_with_exact_messages_spanning_the_axiom_header_or_value() {
     let users = table("users", "id", "int");
     for [axiom, message] in rows(AXIOM_MESSAGES) {
         let input = with_axioms(&users, &[axiom]);
         assert_eq!(toml_error(&input), (message.to_owned(), "[[axioms]]"), "{axiom}");
     }
+    let sequence = format!("axioms = [[\"unique\", \"t\"]]\n{users}");
+    let message = "invalid type: sequence, expected an axiom table".to_owned();
+    assert_eq!(toml_error(&sequence), (message, "[\"unique\", \"t\"]"));
 }
 
 /// Tables hosting the law axioms.
