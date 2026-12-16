@@ -20,10 +20,6 @@ fn x_rows(values: &[Option<&str>]) -> Dataset {
     inputs([("t", table_rows(&["x"], rows.collect()))])
 }
 
-fn table_t(dataset: &Dataset) -> &TableInstance {
-    dataset.get(&TableName::public("t")).expect("the dataset must hold `t`")
-}
-
 fn bags_of_up_to_two_rows() -> Vec<Vec<Option<&'static str>>> {
     let singles = X_VALUES.iter().map(|value| vec![*value]);
     let pairs = X_VALUES.iter().enumerate().flat_map(|(index, first)| {
@@ -85,13 +81,12 @@ fn holds_agrees_with_the_solver_on_every_table_of_up_to_two_rows() {
     let mut holding = 0;
     for values in &bags {
         let dataset = x_rows(values);
-        let rows = table_t(&dataset);
+        let rows = &dataset[&TableName::public("t")];
         let holds = judge.law_holds(&plan, &law, &dataset, rows).expect("holds must judge `t`");
         let verdict = verdict_on(&plan, &law, &dataset);
         assert_eq!(verdict.is_none(), holds, "{values:?}: holds is {holds}, solver {verdict:#?}");
         if let Some((counterexample, _)) = verdict {
-            let found = counterexample.inputs.get(&TableName::public("t"));
-            let found = found.unwrap_or_else(|| panic!("{values:?}: the counterexample lacks `t`"));
+            let found = input_table(&counterexample, "t");
             assert_bag_eq(rows, found).unwrap_or_else(|err| panic!("{values:?}: {err:?}"));
         }
         holding += usize::from(holds);
@@ -133,12 +128,9 @@ fn a_finite_axiom_on_the_input_proves_the_output() {
             "a non-NULL `x` must still break `finite(total)` over {plan:#?}: {witness:?}"
         );
     }
+    let nan = Some(nan_witness());
     let infinite_x = x_minus_x(t_without_nan());
-    assert_eq!(
-        witness_of(&infinite_x, &x_never_null, &law),
-        Some(nan_witness()),
-        "Infinity - Infinity"
-    );
+    assert_eq!(witness_of(&infinite_x, &x_never_null, &law), nan, "Infinity - Infinity");
 }
 
 #[test]
@@ -148,12 +140,9 @@ fn nan_breaks_finite_past_a_positive_filter_and_in_a_typmod_column() {
     let positive = gt(ucol("x"), numeric_lit("0"));
     let below_infinity = neq(ucol("x"), numeric_lit("Infinity"));
     let plan = scan_where("t", and(positive, below_infinity));
-    assert_eq!(
-        witness_of(&plan, &never_null, &law),
-        Some(nan_witness()),
-        "NaN sorts above every number"
-    );
+    let nan = Some(nan_witness());
+    assert_eq!(witness_of(&plan, &never_null, &law), nan, "NaN sorts above every number");
     let typmod = verifier(tables(&[("t", "x numeric(10,2) not null")]), 2);
-    assert_eq!(witness_of(&scan("t", None), &typmod, &law), Some(nan_witness()));
+    assert_eq!(witness_of(&scan("t", None), &typmod, &law), nan);
     typmod.proves(&t_without_nan(), &law);
 }

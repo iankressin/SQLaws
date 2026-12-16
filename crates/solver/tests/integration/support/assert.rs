@@ -72,9 +72,7 @@ pub(crate) fn assert_proven(
 ) {
     let result = result_for(plan, spec, expected_law, InputDomain::POSTGRES);
     match result.outcome {
-        Outcome::Proven { bound: actual, uses: _ } => {
-            assert_eq!(actual, bound(expected_bound));
-        }
+        Outcome::Proven { bound: actual, uses: _ } => assert_eq!(actual, bound(expected_bound)),
         Outcome::Violated { counterexample, witness } => panic!(
             "expected Proven {{ bound: {expected_bound} }}, got Violated({counterexample:?}, {witness:?})"
         ),

@@ -76,18 +76,15 @@ fn strict_infinity_bounds_drop_exactly_the_infinite_dates() {
     let law = preserves_sum_law("days", "id", "id");
     let sql = "SELECT id, d FROM days WHERE d > DATE '-infinity' AND d < DATE 'infinity'";
     let cx = verifier(days_catalog(), 3).violates(&plan, &law, sql);
-    let dropped = dropped_dates(&cx);
+    let days = input_table(&cx, "days");
+    let all_dates: Vec<Date> = column_cells(days, "d").iter().map(date_of).collect();
+    let dropped_rows =
+        days.rows.iter().zip(all_dates).filter(|(row, _)| !cx.output.rows.contains(row));
+    let dropped: Vec<Date> = dropped_rows.map(|(_, date)| date).collect();
     assert!(!dropped.is_empty(), "a violation must drop a row: {cx:?}");
     assert!(dropped.iter().all(|date| !date.is_finite()), "only infinities are dropped: {cx:?}");
     let kept: Vec<Date> = column_cells(&cx.output, "d").iter().map(date_of).collect();
     assert!(kept.iter().all(|date| date.is_finite() && Date::MIN <= *date && *date <= Date::MAX));
-}
-
-fn dropped_dates(cx: &Counterexample) -> Vec<Date> {
-    let days = input_table(cx, "days");
-    let all_dates: Vec<Date> = column_cells(days, "d").iter().map(date_of).collect();
-    let dropped = days.rows.iter().zip(all_dates).filter(|(row, _)| !cx.output.rows.contains(row));
-    dropped.map(|(_, date)| date).collect()
 }
 
 #[test]
@@ -97,8 +94,7 @@ fn sum_over_an_unsatisfiable_date_filter_is_null_even_for_empty_tables() {
     let plan = aggregate(empty_filter, Vec::new(), totals);
     let sql = "SELECT CAST(SUM(id) AS HUGEINT) AS total, COUNT(*) AS n FROM days WHERE d > DATE 'infinity'";
     let cx = verifier(days_catalog(), 2).violates(&plan, &not_null_law("total"), sql);
-    assert_eq!(cx.output.rows.len(), 1);
-    assert_eq!(cx.output.rows[0].cells, [CellValue::Null, CellValue::Int(0)]);
+    assert_eq!(cx.output.rows, [row([CellValue::Null, CellValue::Int(0)])]);
 }
 
 #[test]

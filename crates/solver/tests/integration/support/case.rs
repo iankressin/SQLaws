@@ -23,24 +23,16 @@ impl CallSpec {
         let host = CatalogHost { catalog: &self.catalog };
         let query = Relation::from_plan(&self.catalog, plan.clone())?;
         let law_site = Site { subject: &query, host: &host, form: Form::Law };
-        let mut laws = Vec::new();
-        let mut law_calls = Vec::new();
+        let mut bound_laws = Vec::new();
         for call in &self.laws {
-            for claim in bind(call, &law_site)? {
-                laws.push(claim);
-                law_calls.push(call.clone());
-            }
+            bound_laws
+                .extend(bind(call, &law_site)?.into_iter().map(|claim| (call.clone(), claim)));
         }
-        let mut axioms = Vec::new();
-        for call in &self.axioms {
-            axioms.extend(bind_axiom(host, call)?);
-        }
-        let spec = VerificationSpec {
-            catalog: self.catalog.clone(),
-            axioms,
-            laws,
-            max_bound: self.max_bound,
-        };
+        let (law_calls, laws) = bound_laws.into_iter().unzip();
+        let axioms: Vec<Vec<Claim>> =
+            self.axioms.iter().map(|call| bind_axiom(host, call)).collect::<Result<_, _>>()?;
+        let (catalog, max_bound) = (self.catalog.clone(), self.max_bound);
+        let spec = VerificationSpec { catalog, axioms: axioms.concat(), laws, max_bound };
         Ok(BoundSpec { spec, law_calls })
     }
 
@@ -107,9 +99,7 @@ fn bind_pairs_each_claim_with_its_call() {
     let laws = vec![unique_law(&["a"], true), not_null_law("a")];
     let axioms = vec![unique_axiom("t", &["a"], false)];
     let spec = spec(catalog, axioms, laws.clone(), 2);
-
     let bound = spec.bind(&scan("t", None)).expect("the spec must bind");
-
     assert_eq!(bound.law_calls, laws);
     let labels: Vec<&str> = bound.spec.laws.iter().map(|claim| claim.label.text.as_str()).collect();
     assert_eq!(labels, ["unique(a, nulls_distinct = true)", "not_null(a)"]);

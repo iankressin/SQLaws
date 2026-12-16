@@ -16,12 +16,10 @@ fn events_catalog(at_type: SqlType) -> Catalog {
 }
 
 fn violated(outcome: Outcome) -> Counterexample {
-    match outcome {
-        Outcome::Violated { counterexample, witness: _ } => counterexample,
-        Outcome::Proven { bound, uses: _ } => {
-            panic!("expected a violation, got a proof up to {bound:?}")
-        }
-    }
+    let Outcome::Violated { counterexample, witness: _ } = outcome else {
+        panic!("expected a violation, got {outcome:?}")
+    };
+    counterexample
 }
 
 fn is_proven_up_to(outcome: &Outcome, expected: usize) -> bool {
