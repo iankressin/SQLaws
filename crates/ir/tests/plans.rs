@@ -7,7 +7,10 @@ use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
 use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
 use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
-use sqlws_ir::TypeContext::{ArithmeticOperand, EqualityComparison, OrderingComparison};
+use sqlws_ir::TypeContext::{
+    ArithmeticOperand, EqualityComparison, LogicalOperand, NotOperand, OrderingComparison,
+    PreservesSumInputColumn, PreservesSumOutputColumn, UnaryNegationOperand,
+};
 use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
     AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
@@ -1024,16 +1027,19 @@ mod display {
 
     #[test]
     fn type_context_display_matches_expected_labels() {
-        assert_eq!(TypeContext::NotOperand.to_string(), "NOT operand");
-        assert_eq!(TypeContext::UnaryNegationOperand.to_string(), "unary negation operand");
+        assert_eq!(NotOperand.to_string(), "NOT operand");
+        assert_eq!(UnaryNegationOperand.to_string(), "unary negation operand");
         assert_eq!(EqualityComparison.to_string(), "equality comparison");
         assert_eq!(OrderingComparison.to_string(), "ordering comparison");
         assert_eq!(ArithmeticOperand.to_string(), "arithmetic operand");
-        assert_eq!(TypeContext::LogicalOperand.to_string(), "logical operand");
-        assert_eq!(TypeContext::PreservesSumInputColumn.to_string(), "PreservesSum input column");
-        assert_eq!(TypeContext::PreservesSumOutputColumn.to_string(), "PreservesSum output column");
+        assert_eq!(LogicalOperand.to_string(), "logical operand");
+        assert_eq!(PreservesSumInputColumn.to_string(), "PreservesSum input column");
+        assert_eq!(PreservesSumOutputColumn.to_string(), "PreservesSum output column");
+
+        let arithmetic_mismatch =
+            IrError::TypeMismatch { expected: Int, actual: Text, context: ArithmeticOperand };
         let message = "type mismatch in arithmetic operand: expected INT, found TEXT";
-        assert_eq!(mismatch(ArithmeticOperand, Int, Text).unwrap_err().to_string(), message);
+        assert_eq!(arithmetic_mismatch.to_string(), message);
     }
 
     #[test]
