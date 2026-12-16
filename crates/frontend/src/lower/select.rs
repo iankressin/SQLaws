@@ -89,8 +89,7 @@ pub fn parse_and_lower_sql(
     session: &SessionSettings,
 ) -> Result<LoweredQuery, FrontendError> {
     let query = parse_query(sql)?;
-    let lowerer = Lowerer { sql, catalog, session, ctes: BTreeMap::new() };
-    lowerer.lower_query(&query)
+    Lowerer { sql, catalog, session, ctes: BTreeMap::new() }.lower_query(&query)
 }
 
 type BoundProjection = (ProjectionItem, Option<NumericTypmod>);

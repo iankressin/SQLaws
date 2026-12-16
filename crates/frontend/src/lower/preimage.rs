@@ -271,8 +271,7 @@ fn date_preimage(
     let last = day_of(instant.micros().saturating_add(radius));
     let mut intervals = outer_intervals(op, TemporalType::Date, first, last);
     for days in first..=last {
-        let date = date_at(days);
-        if op.holds(TemporalValue::Date(date).cmp_as_instant(instant, session)?) {
+        if op.holds(TemporalValue::Date(date_at(days)).cmp_as_instant(instant, session)?) {
             intervals.push(Interval::point(days));
         }
     }
@@ -430,23 +429,14 @@ mod tests {
     }
 
     fn holds(predicate: &ScalarExpression, value: TemporalValue) -> bool {
+        use BinaryOp::{Add, And, Eq, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
         let ScalarExpression::Binary { op, left, right } = predicate else {
             panic!("unexpected predicate {predicate}");
         };
         match op {
-            BinaryOp::And => holds(left, value) && holds(right, value),
-            BinaryOp::Or => holds(left, value) || holds(right, value),
-            BinaryOp::Eq
-            | BinaryOp::Neq
-            | BinaryOp::Lt
-            | BinaryOp::Lte
-            | BinaryOp::Gt
-            | BinaryOp::Gte
-            | BinaryOp::TextBefore
-            | BinaryOp::Like
-            | BinaryOp::ILike
-            | BinaryOp::Add
-            | BinaryOp::Sub => {
+            And => holds(left, value) && holds(right, value),
+            Or => holds(left, value) || holds(right, value),
+            Eq | Neq | Lt | Lte | Gt | Gte | TextBefore | Like | ILike | Add | Sub => {
                 let ScalarExpression::Literal(literal) = right.as_ref() else {
                     panic!("unexpected comparison {predicate}");
                 };

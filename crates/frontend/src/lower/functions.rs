@@ -63,8 +63,7 @@ fn clock_function_name(func: &Function) -> Option<String> {
 impl Lowerer<'_> {
     pub(super) fn reject_clock_function(&self, func: &Function, span: Span) -> Result<()> {
         let Some(name) = clock_function_name(func) else { return Ok(()) };
-        let construct = format!("`{name}`, which depends on the current time");
-        Err(self.unsupported(construct, span))
+        Err(self.unsupported(format!("`{name}`, which depends on the current time"), span))
     }
 
     pub(super) fn reject_call_modifiers(

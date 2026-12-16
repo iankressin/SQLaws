@@ -92,8 +92,7 @@ impl Lowerer<'_> {
         if let Some(column) = self.bind_column(operand, cx.names)? {
             return self.cast_column(column, target, cx);
         }
-        let lowered = self.lower_expr(operand, cx)?;
-        let literal = match lowered {
+        let literal = match self.lower_expr(operand, cx)? {
             ScalarExpression::Literal(literal) => Some(literal),
             ScalarExpression::Unary { op: UnaryOp::Neg, expr } => {
                 negated_integer(&expr).filter(|_| target.ty == CastType::Numeric)

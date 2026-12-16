@@ -26,7 +26,6 @@ mismatch_text(id text not null, note text)
 mismatch_ts(event_day timestamp not null, extra int)
 ";
 
-/// Asserts that the error spans the last occurrence of `spanned` in `sql`.
 fn assert_span_is_last_occurrence(sql: &str, err: &FrontendError, spanned: &str) {
     assert_eq!(span_text(sql, err), spanned, "`{sql}`");
     assert_eq!(err.span().map(|span| span.offset), sql.rfind(spanned), "`{sql}`");

@@ -170,8 +170,7 @@ impl Lowerer<'_> {
             kind == JoinKind::Inner && left.ty.typmod.is_some() && right.ty.typmod.is_none();
         let source = if prefer_right { right } else { left };
         let ty = ColumnType { typmod, ..left.ty };
-        let merged = BoundColumn { name, target: source.target.clone(), ty, merged: true };
-        Ok((merged, eq))
+        Ok((BoundColumn { name, target: source.target.clone(), ty, merged: true }, eq))
     }
 
     fn join_kind_and_constraint<'j>(
