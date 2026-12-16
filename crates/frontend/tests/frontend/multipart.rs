@@ -61,6 +61,7 @@ const PRICES: &str = "analytics.int_binance_token_prices(token text not null, \
                       open int not null, high int not null, low int not null, close int not null)";
 
 const PLANS: &str = r#"
+## schema-qualified, quoted and dotted table names
 SELECT analytics.orders.id, orders.amount FROM analytics.orders
   Project [analytics.orders.id AS id, orders.amount AS amount]
     Scan analytics.orders
@@ -87,7 +88,7 @@ SELECT public."a.b".id FROM "a.b"
   Project [public."a.b".id AS id]
     Scan public."a.b"
   columns: id int not null
-## ADR-0006 motivating query
+## ADR-0006 schema-qualified form of the ADR-0004 motivating query
 SELECT token, open_time, close_time, open, high, low, close
 FROM analytics.int_binance_token_prices
 WHERE token = 'BTC'

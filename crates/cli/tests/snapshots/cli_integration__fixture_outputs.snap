@@ -274,7 +274,7 @@ PASS  not_null(order_id)  [proven up to 3 rows/table]
 PASS  preserves_sum(public.orders.amount -> total_amount)  [proven up to 3 rows/table]
 ## temporal_btc_week_violated_json
 {
-  "schema": "tests/fixtures/schema_temporal_no_key.toml",
+  "schema": "tests/fixtures/schema_temporal.toml with axioms = []",
   "files": [
     {
       "query": "tests/fixtures/temporal_btc_week.sql",

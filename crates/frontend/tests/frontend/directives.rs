@@ -118,6 +118,9 @@ unique(nulls_distinct) | unique columns=Columns(nulls_distinct)
 unique("nulls_distinct", nulls_distinct = true) | unique columns=Columns(nulls_distinct) nulls_distinct=Flag(true)
 unique(nulls_distinct, nulls_distinct = true) | unique columns=Columns(nulls_distinct) nulls_distinct=Flag(true)
 not_null("a.b->c") | not_null column=Column("a.b->c")
+no_overlap(open_time, close_time) | no_overlap end=Column(close_time) start=Column(open_time)
+no_overlap(open_time, close_time, by = token) | no_overlap by=Columns(token) end=Column(close_time) start=Column(open_time)
+no_overlap(open_time, close_time, by = (token, interval)) | no_overlap by=Columns(token, interval) end=Column(close_time) start=Column(open_time)
 "#;
 
 /// Table laws and their parsed calls: each law line is followed by its indented call.
@@ -312,18 +315,6 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law unique(id) extra | unexpected trailing token `extra`
 "#;
 
-/// Multi-line directives refused with a message at a span; `\n` stands for a newline.
-const MULTILINE_DIRECTIVE_ERRORS: &str = r#"
--- @law preserves_sum(\n--   orders.amount -> total\n-- @bound 5\nSELECT 1\n | expected `)` | @law preserves_sum(\n--   orders.amount -> total
--- @law unique(\n--   id\n\n-- unrelated comment\nSELECT 1\n | expected `)` | @law unique(\n--   id
--- @law unique(\n--   "unterminated\n--   "other"\n-- )\nSELECT 1\n | unterminated quoted identifier | @law unique(\n--   "unterminated
--- @law unique(\n--   id\n-- ) extra\n-- more\nSELECT 1\n | unexpected trailing token `extra` | @law unique(\n--   id\n-- ) extra
--- @law unique(id) (\n--   more\n-- )\nSELECT 1\n | unexpected trailing token `(` | @law unique(id) (
--- @law(\n--   id\n-- )\nSELECT 1\n | expected whitespace and law specification after `@law` | @law(
--- @law unique)(\n--   id\n-- )\nSELECT 1\n | expected `(` | @law unique)(
--- @law unique(id\n--\nSELECT 1\n | expected `)` | @law unique(id
-"#;
-
 #[test]
 fn malformed_directives_are_refused_with_their_message_and_full_span() {
     let invalid = |message: &str, span| FrontendError::InvalidDirectiveSyntax {
@@ -339,15 +330,12 @@ fn malformed_directives_are_refused_with_their_message_and_full_span() {
             assert_refused(&sql, directive, |span| invalid(message, span));
         }
     }
-    for cells in rows(MULTILINE_DIRECTIVE_ERRORS) {
-        let [sql, message, spanned] = cells.map(|cell| cell.replace("\\n", "\n"));
-        assert_refused(&sql, &spanned, |span| invalid(&message, span));
-    }
 }
 
-/// Directives refused at a span: the error (`after` SQL, `block` comment, `unknown` name,
-/// `duplicate` or `zero` bound), the query and the spanned text; `\n` and `\r` are line endings.
-const REFUSED_DIRECTIVES: &str = r"
+/// Directives refused at a span: the error (`after` SQL, `block` comment, `unknown` name, the
+/// `syntax` message of a multi-line directive, `duplicate` or `zero` bound), the query and the
+/// spanned text; `\n` and `\r` are line endings.
+const REFUSED_DIRECTIVES: &str = r#"
 after | SELECT id FROM orders\n-- @law unique(id)\n | @law unique(id)
 after | SELECT id FROM orders -- @bound 4  \r\n | @bound 4
 after | SELECT id FROM orders\n-- @law | @law
@@ -378,21 +366,30 @@ unknown not_null | -- @not_null\nSELECT id FROM orders\n | @not_null
 unknown not_null | -- @not_null(id)\nSELECT id FROM orders\n | @not_null(id)
 duplicate | -- @bound 4\n-- @bound 2\n-- @law unique(id)\nSELECT id FROM orders\n | @bound 2
 zero | -- @bound 0\n-- @law unique(id)\nSELECT id FROM orders\n | @bound 0
-";
+syntax expected `)` | -- @law preserves_sum(\n--   orders.amount -> total\n-- @bound 5\nSELECT 1\n | @law preserves_sum(\n--   orders.amount -> total
+syntax expected `)` | -- @law unique(\n--   id\n\n-- unrelated comment\nSELECT 1\n | @law unique(\n--   id
+syntax unterminated quoted identifier | -- @law unique(\n--   "unterminated\n--   "other"\n-- )\nSELECT 1\n | @law unique(\n--   "unterminated
+syntax unexpected trailing token `extra` | -- @law unique(\n--   id\n-- ) extra\n-- more\nSELECT 1\n | @law unique(\n--   id\n-- ) extra
+syntax unexpected trailing token `(` | -- @law unique(id) (\n--   more\n-- )\nSELECT 1\n | @law unique(id) (
+syntax expected whitespace and law specification after `@law` | -- @law(\n--   id\n-- )\nSELECT 1\n | @law(
+syntax expected `(` | -- @law unique)(\n--   id\n-- )\nSELECT 1\n | @law unique)(
+syntax expected `)` | -- @law unique(id\n--\nSELECT 1\n | @law unique(id
+"#;
 
 #[test]
-fn late_block_comment_unknown_and_repeated_or_zero_bound_directives_are_refused_at_their_span() {
+fn late_block_unknown_unclosed_and_bad_bound_directives_are_refused_at_their_span() {
     for cells in rows(REFUSED_DIRECTIVES) {
         let [kind, sql, spanned] = cells.map(|cell| cell.replace("\\n", "\n").replace("\\r", "\r"));
-        let expected = |span| match kind.as_str() {
+        let (kind, detail) = kind.split_once(' ').unwrap_or((&kind, ""));
+        let detail = detail.to_owned();
+        let expected = |span| match kind {
             "after" => FrontendError::DirectiveAfterSql { span },
             "block" => FrontendError::UnsupportedDirectiveStyle { span },
+            "unknown" => FrontendError::UnknownDirective { name: detail, span },
+            "syntax" => FrontendError::InvalidDirectiveSyntax { message: detail, span },
             "duplicate" => FrontendError::DuplicateBoundDirective { span },
             "zero" => FrontendError::InvalidBound { max_bound: 0, span: Some(span) },
-            unknown => {
-                let name = unknown.strip_prefix("unknown ").expect("an error kind").to_owned();
-                FrontendError::UnknownDirective { name, span }
-            }
+            other => panic!("unknown error kind `{other}`"),
         };
         assert_refused(&sql, &spanned, expected);
     }
@@ -465,7 +462,7 @@ fn prepare_query_binds_one_claim_per_directive_in_order_and_across_lines() {
 
 /// Laws over `SELECT amount FROM public.orders` with `billing.orders` and `public.orders` in the
 /// catalog, resolved through a `[session]` search path (`default` without one): the path, the law
-/// and its label, or the IR error reported at its directive.
+/// and its label, or `err: ` and the IR error reported at its directive.
 const RESOLVED_TABLES: &str = r#"
 default | preserves_sum(orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
 default | preserves_sum(public.orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
@@ -473,8 +470,8 @@ default | preserves_sum(public.orders.amount -> amount) | preserves_sum(public.o
 ["nope", "billing", "public"] | preserves_sum(orders.amount -> amount) | preserves_sum(billing.orders.amount -> amount)
 ["nope", "public"] | preserves_sum(orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
 ["public"] | preserves_sum(billing.orders.amount -> amount) | preserves_sum(billing.orders.amount -> amount)
-["nope"] | preserves_sum(orders.amount -> amount) | unknown table orders
-["nope"] | preserves_sum(nope.orders.amount -> amount) | unknown table nope.orders
+["nope"] | preserves_sum(orders.amount -> amount) | err: unknown table orders
+["nope"] | preserves_sum(nope.orders.amount -> amount) | err: unknown table nope.orders
 "#;
 
 #[test]
@@ -487,12 +484,13 @@ fn directive_tables_resolve_through_the_search_path_unless_qualified() {
         let schema =
             parse_schema(&format!("{session}billing.orders(amount int)\norders(amount int)"));
         let sql = header([law], "SELECT amount FROM public.orders");
-        match prepare_query(&sql, &schema, None) {
-            Ok(prepared) => assert_eq!(labels(&prepared), [expected], "`{sql}`"),
-            Err(err) => {
+        match (prepare_query(&sql, &schema, None), expected.strip_prefix("err: ")) {
+            (Ok(prepared), None) => assert_eq!(labels(&prepared), [expected], "`{sql}`"),
+            (Err(err), Some(error)) => {
                 assert_eq!(span_text(&sql, &err), format!("@law {law}"), "`{sql}`");
-                assert_eq!(ir_source(&err), &described_ir_error(expected), "`{sql}`");
+                assert_eq!(ir_source(&err), &described_ir_error(error), "`{sql}`");
             }
+            (prepared, _) => panic!("`{sql}` gave {prepared:?}, expected {expected}"),
         }
     }
 }
@@ -552,20 +550,11 @@ fn unresolvable_refused_and_self_join_filtered_laws_are_errors_at_the_directive_
     assert_eq!(ir_source(&err), &IrError::UnknownColumn(missing));
 }
 
-/// No-overlap laws and their parsed calls; each binds with the law as its label.
-const NO_OVERLAP_FORMS: &str = "
-no_overlap(open_time, close_time) | no_overlap end=Column(close_time) start=Column(open_time)
-no_overlap(open_time, close_time, by = token) | no_overlap by=Columns(token) end=Column(close_time) start=Column(open_time)
-no_overlap(open_time, close_time, by = (token, interval)) | no_overlap by=Columns(token, interval) end=Column(close_time) start=Column(open_time)
-";
-
 #[test]
-fn no_overlap_directives_parse_and_bind() {
-    let forms = rows::<2>(NO_OVERLAP_FORMS);
-    let (laws, calls): (Vec<&str>, Vec<&str>) =
-        forms.into_iter().map(|[law, call]| (law, call)).unzip();
+fn no_overlap_directives_bind_with_the_law_as_their_label() {
+    let column_laws = rows::<2>(COLUMN_LAWS).into_iter().map(|[law, _]| law);
+    let laws: Vec<&str> = column_laws.filter(|law| law.starts_with("no_overlap")).collect();
     let sql = header(&laws, "SELECT token, interval, open_time, close_time FROM candles");
-    assert_eq!(rendered_calls(&sql), calls);
     assert_eq!(labels(&prepare(&catalog(), &sql)), laws);
 }
 

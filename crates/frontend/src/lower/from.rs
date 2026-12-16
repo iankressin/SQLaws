@@ -114,8 +114,9 @@ impl Lowerer<'_> {
     ) -> Result<(ScalarExpression, FromScope)> {
         if let Some(ident) = using.alias {
             let qualifier = TableQualifier::unqualified(relation_name(ident));
-            if left_scope.has_scope(&qualifier) || right_table.scope_name.conflicts_with(&qualifier)
-            {
+            let taken = left_scope.has_scope(&qualifier)
+                || right_table.scope_name.conflicts_with(&qualifier);
+            if taken {
                 return Err(self.ir_error(IrError::DuplicateTableScope(qualifier), ident.span));
             }
         }

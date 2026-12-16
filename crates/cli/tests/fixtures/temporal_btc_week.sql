@@ -1,7 +1,7 @@
 -- check: schema_temporal.toml => Proven, Proven
 --   text: PASS  unique(open_time)  [proven up to 3 rows/table]
 --   text: PASS  not_null(open_time)  [proven up to 3 rows/table]
--- check: schema_temporal_no_key.toml => Violated, Proven
+-- check: schema_temporal.toml with axioms = [] => Violated, Proven
 --   snapshot: temporal_btc_week_violated_text
 --   json snapshot: temporal_btc_week_violated_json
 -- @law unique(open_time)

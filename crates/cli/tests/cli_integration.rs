@@ -14,7 +14,8 @@
 //!
 //! A `-- check:` line runs `sqlws check --schema tests/fixtures/<schema> [args] <fixture>`. In
 //! `<schema> [args] with <key> = <value>`, the schema is a copy of `<schema>` that starts with the
-//! line `<key> = <value>` and drops its own one-line `<key> = ...` entry, if any. `=> A, B` adds
+//! line `<key> = <value>` and drops its own one-line `<key> = ...` entry, if any; a JSON snapshot
+//! shows the declared `<schema> with <key> = <value>` in place of the copy's path. `=> A, B` adds
 //! `--format json` and expects these outcomes in law order, through every file of the run, a
 //! violation sentence on exactly the violated laws, an empty stderr, and exit 1 when a law is
 //! violated, else 0. `=> error: <message>` expects exit 2, an empty stdout, and `<message>` in
@@ -292,7 +293,8 @@ impl Check {
         }
         let mut sections = Sections::new();
         if let Some(name) = &self.json_snapshot {
-            sections.push((name.clone(), reflow_json(&json_run.stdout)));
+            let declared = json_run.stdout.replace(&self.schema_file, &self.schema);
+            sections.push((name.clone(), reflow_json(&declared)));
         }
         if self.text.is_empty() {
             return sections;
@@ -362,8 +364,9 @@ impl Check {
 }
 
 /// Writes the copy of fixture `schema` that starts with `line`, which sets `<key>`, and drops the
-/// one-line `<key> = ...` entry of `schema` if it has one, and returns the path of the copy. The copy
-/// is renamed into place, so a sqlws run in another test process never reads it half-written.
+/// one-line `<key> = ...` entry of `schema` if it has one, and returns the path of the copy with `/`
+/// separators, as sqlws prints it. The copy is renamed into place, so a sqlws run in another test
+/// process never reads it half-written.
 fn overlay_schema(schema: &str, line: &str) -> String {
     let (key, _) = line.split_once(" = ").unwrap_or_else(|| panic!("`{line}` should set a key"));
     assert!(!line.contains(" --"), "`{line}`: arguments go before ` with `");
@@ -382,7 +385,8 @@ fn overlay_schema(schema: &str, line: &str) -> String {
     let partial = path.with_extension(format!("{}.partial", process::id()));
     fs::write(&partial, toml).expect("the overlaid schema should be writable");
     fs::rename(&partial, &path).expect("the overlaid schema should move into place");
-    path.to_str().expect("the overlaid schema path should be UTF-8").to_owned()
+    let path = path.to_str().expect("the overlaid schema path should be UTF-8");
+    path.replace('\\', "/")
 }
 
 fn json_operand(root: &Value, operand: &str) -> Value {
