@@ -14,18 +14,12 @@ pub(crate) fn check_schema_and_axioms(
 ) -> Result<(), OracleError> {
     validate_input_tables(&spec.catalog, inputs, NullabilityPolicy::EnforceSchemaNotNull)?;
     let tables = normalize_inputs(&spec.catalog, inputs);
-    spec.axioms.iter().try_for_each(|axiom| check_axiom(spec, axiom, &tables))
-}
-
-fn check_axiom(spec: &CallSpec, axiom: &Call, tables: &Dataset) -> Result<(), OracleError> {
-    let table = subject_table(axiom)?;
-    if !tables.contains_key(&table) {
-        return Err(OracleError::UnknownInputTable(table));
+    for axiom in &spec.axioms {
+        if !spec.axiom_holds(axiom, &tables)? {
+            return Err(OracleError::AxiomViolated { axiom: Box::new(axiom.clone()) });
+        }
     }
-    if spec.axiom_holds(axiom, tables)? {
-        return Ok(());
-    }
-    Err(OracleError::AxiomViolated { axiom: Box::new(axiom.clone()) })
+    Ok(())
 }
 
 pub(super) fn validate_input_tables(
@@ -80,14 +74,21 @@ fn validate_cell(
         let table = table.clone();
         return Err(OracleError::SchemaNotNullViolated { table, column: column(), row_index });
     }
-    let (CellValue::Numeric(numeric), Some(typmod)) = (cell, col_def.ty.typmod) else {
+    let Some(typmod) = violated_typmod(cell, col_def.ty) else {
         return Ok(());
+    };
+    let (table, value) = (table.clone(), cell.clone());
+    Err(OracleError::NumericTypmodViolated { table, column: column(), typmod, row_index, value })
+}
+
+pub(crate) fn violated_typmod(cell: &CellValue, ty: ColumnType) -> Option<NumericTypmod> {
+    let (CellValue::Numeric(numeric), Some(typmod)) = (cell, ty.typmod) else {
+        return None;
     };
     // PostgreSQL stores a numeric(p,s) value rounded to scale s and rejects magnitudes of
     // 10^(p-s) or more, so a stored cell is a fixed point of that rounding.
     if numeric.apply_typmod(typmod).is_ok_and(|stored| &stored == numeric) {
-        return Ok(());
+        return None;
     }
-    let (table, value) = (table.clone(), cell.clone());
-    Err(OracleError::NumericTypmodViolated { table, column: column(), typmod, row_index, value })
+    Some(typmod)
 }

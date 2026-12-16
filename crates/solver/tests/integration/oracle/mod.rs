@@ -10,7 +10,7 @@ pub(crate) use db::{
     DuckDbSession, OutputTypeHints, execute_in_duckdb, quote_ident, quote_table, sql_type_name,
 };
 pub(crate) use error::OracleError;
-pub(crate) use eval::check_schema_and_axioms;
+pub(crate) use eval::{check_schema_and_axioms, violated_typmod};
 pub(crate) use numeric::duckdb_decimal_type_name;
 pub(crate) use temporal::{duckdb_input_domain, duckdb_max_timestamp};
 

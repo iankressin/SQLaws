@@ -127,7 +127,10 @@ impl SqlRenderer<'_> {
                     let name = quote_ident(col_ref.column.as_str());
                     format!("{} AS {name}", render_column_ref(col_ref, scope))
                 });
-                let aggregates = aggregates.iter().map(|agg| render_aggregate_expr(agg, scope));
+                let aggregates = aggregates.iter().map(|agg| {
+                    let alias = quote_ident(agg.alias.as_str());
+                    format!("{} AS {alias}", InDialect(&agg.op, &DuckDb { scope }))
+                });
                 star_or_list(groups.chain(aggregates))
             }
         };
@@ -227,10 +230,6 @@ fn star_or_list(items: impl Iterator<Item = String>) -> String {
 
 fn comma_separated(items: impl Iterator<Item = String>) -> String {
     items.collect::<Vec<_>>().join(", ")
-}
-
-fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope<'_>) -> String {
-    format!("{} AS {}", InDialect(&agg.op, &DuckDb { scope }), quote_ident(agg.alias.as_str()))
 }
 
 fn render_group_by_clause(group_by: &[ColumnRef], scope: ColumnScope<'_>) -> String {

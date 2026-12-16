@@ -195,7 +195,7 @@ fn resolve_column_source(
     let first = pools.next().unwrap_or_default();
     let shared = pools.fold(first, |pool, next| pool.intersection(&next).cloned().collect());
     let pool: Vec<_> =
-        shared.into_iter().filter(|value| fits_column(value, column.ty.typmod)).collect();
+        shared.into_iter().filter(|value| violated_typmod(value, column.ty).is_none()).collect();
     if pool.is_empty() {
         return nullable.then_some(ColumnSource::AlwaysNull);
     }
@@ -231,13 +231,6 @@ fn sample_cell(source: &ColumnSource, rng: &mut SplitMix64) -> CellValue {
     }
 }
 
-fn fits_column(value: &CellValue, numeric_typmod: Option<NumericTypmod>) -> bool {
-    let (CellValue::Numeric(numeric), Some(typmod)) = (value, numeric_typmod) else {
-        return true;
-    };
-    numeric.apply_typmod(typmod).is_ok_and(|stored| &stored == numeric)
-}
-
 fn sample_unconstrained_value(ty: ColumnType, rng: &mut SplitMix64) -> CellValue {
     match ty.sql {
         SqlType::Int => CellValue::Int(rng.pick(&INT_DOMAIN, 0)),
@@ -253,7 +246,8 @@ fn sample_unconstrained_value(ty: ColumnType, rng: &mut SplitMix64) -> CellValue
         SqlType::Numeric => {
             let domain = NUMERIC_DOMAIN.iter().filter_map(|text| Numeric::parse_output(text).ok());
             let cells = domain.map(CellValue::Numeric);
-            let fitting: Vec<_> = cells.filter(|value| fits_column(value, ty.typmod)).collect();
+            let fitting: Vec<_> =
+                cells.filter(|value| violated_typmod(value, ty).is_none()).collect();
             rng.pick(&fitting, CellValue::Null)
         }
         SqlType::Opaque => CellValue::Opaque(rng.pick(&OPAQUE_DOMAIN, "v0").to_owned()),
