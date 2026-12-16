@@ -226,7 +226,10 @@ impl Decimal {
 
     #[must_use]
     pub fn negate(&self) -> Self {
-        Self { negative: !self.negative && !self.is_zero(), ..self.clone() }
+        if self.is_zero() {
+            return Self::zero();
+        }
+        Self { negative: !self.negative, digits: self.digits.clone(), exponent: self.exponent }
     }
 
     /// Rounds half away from zero to `scale` fractional digits (`PostgreSQL` `numeric` rounding).
@@ -234,6 +237,9 @@ impl Decimal {
     /// # Errors
     /// Returns [`NumericParseError::Overflow`] if rounding carries past [`MAX_INTEGER_DIGITS`].
     pub fn round_to_scale(&self, scale: i16) -> Result<Self, NumericParseError> {
+        if self.is_zero() {
+            return Ok(Self::zero());
+        }
         let keep = i64::from(self.exponent) + i64::from(scale);
         if keep < 0 {
             return Ok(Self::zero());
