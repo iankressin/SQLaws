@@ -3,403 +3,394 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>sqlws: a reviewer that tries every small database</title>
-<meta name="claude:search" content="The home page of sqlws, an open-source tool that checks SQL queries against rules you write. A code review of a query runs in the page: sqlws finds the small database that breaks the query's total, and the visitor applies the fix and sees it hold. Black page, heavy uppercase monospace headlines, violet accent, in the style of the asof sites.">
-<meta name="description" content="sqlws checks your SQL against every small database. When a rule breaks, it shows you the rows that break it. Open source.">
-<link rel="stylesheet" href="assets/site.css">
-<style>
-.hero{position:relative;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);column-gap:clamp(32px,4.5vw,64px);align-items:start;padding-top:clamp(48px,8.5vw,120px)}
-.hero h1{font-size:clamp(38px,4.1vw,60px);margin-top:-.06em}
-.hero .lede{margin-top:28px;max-width:40ch}
-.dots{position:absolute;left:calc(var(--gutter) - 34px);bottom:-48px;width:140px;height:110px;color:rgba(245,245,245,.32);pointer-events:none}
-
-.review{border:1px solid var(--rule);border-radius:16px;overflow:hidden;background:#000}
-.review .file{margin:0;padding:15px 24px;border-bottom:1px solid var(--rule);font:400 13px/1.2 var(--code);color:var(--dim)}
-.diff{margin:0;padding:12px 0;list-style:none;font:400 13px/1.7 var(--code);color:var(--dim);overflow-x:auto}
-.diff li{display:flex;width:max-content;min-width:100%;padding:4px 24px 4px 0;background:var(--pass-wash);transition:background-color .5s var(--ease),color .5s var(--ease)}
-.diff .sign{flex:none;width:56px;padding-left:24px;color:rgba(127,224,161,.7);user-select:none}
-.diff code{font:inherit;white-space:pre}
-.diff .k{color:var(--ink)}
-.diff .law{color:var(--accent)}
-.diff li.hot{background:var(--accent-wash)}
-.diff li.gone{background:var(--fail-wash)}
-.diff li.gone .sign{color:var(--fail)}
-.diff li.gone code{text-decoration:line-through;text-decoration-color:rgba(255,90,103,.7);color:var(--faint)}
-.diff li.gone .k{color:var(--faint)}
-
-.comment{display:flex;flex-direction:column;margin-left:56px;padding:28px 32px 32px 0;border-top:1px solid var(--rule)}
-.who{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px;margin:0;font:400 11px/1.4 var(--label);letter-spacing:.12em;text-transform:uppercase;color:var(--ink)}
-.who b{display:inline-flex;align-items:center;gap:10px;font-weight:400}
-.who b::before{content:"";width:8px;height:8px;background:var(--accent)}
-.who span{color:var(--faint);font-variant-numeric:tabular-nums}
-.say{margin:14px 0 0;max-width:52ch;color:var(--dim);text-wrap:pretty}
-.say strong{font-weight:400;color:var(--ink)}
-.say .yes{color:var(--pass)}
-.tables{display:flex;flex-wrap:wrap;align-items:flex-start;gap:24px 32px;margin-top:24px}
-.tables:empty{display:none}
-.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:28px}
-.honest{margin:16px 0 0;max-width:62ch;font-size:14px;line-height:1.5;color:var(--faint)}
-
-#verdict.enter{animation:rise .6s var(--ease) both}
-#evidence.enter{animation:rise .6s var(--ease) 70ms both}
-.enter .rows tbody tr{animation:rise .5s var(--ease) both;animation-delay:calc(220ms + var(--r,0) * 90ms)}
-.enter .rows tr.bad td{animation:flag .9s var(--ease) both;animation-delay:560ms}
-@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-@keyframes flag{from{color:var(--dim);border-top-color:var(--rule)}to{color:var(--fail);border-top-color:var(--fail)}}
-
-.section{padding-top:clamp(112px,14vw,184px)}
-.section h2{font-size:clamp(34px,5vw,68px)}
-.section .lede{margin-top:24px;max-width:56ch}
-.section .lede code{font-size:.86em;color:var(--ink)}
-
-.join{position:relative;margin:clamp(56px,7vw,88px) 0 0}
-.join .flow{position:relative;display:grid;grid-template-columns:repeat(3,auto);justify-content:space-between;align-items:start;gap:40px}
-.join .rows{font-size:clamp(17px,2vw,28px)}
-.join .rows caption{font-size:11px}
-.join .rows th{font-size:13px;padding-left:clamp(20px,3vw,48px)}
-.join .rows td{padding:14px 0 14px clamp(20px,3vw,48px)}
-.join .rows th:first-child,.join .rows td:first-child{padding-left:0}
-.join svg.wires{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
-.join .wires path{fill:none;stroke:var(--accent);stroke-width:1.25;opacity:.75}
-.join .wires path.bad{stroke:var(--fail)}
-.sums{display:grid;grid-template-columns:auto 1fr auto;align-items:end;gap:24px;margin-top:clamp(56px,7vw,88px)}
-.sums figure{margin:0}
-.sums .n{display:block;font:800 clamp(72px,11vw,156px)/.8 var(--display);letter-spacing:-.04em;font-variant-numeric:tabular-nums}
-.sums .n.bad{color:var(--fail)}
-.sums figcaption{margin-top:18px;font:400 13px/1.3 var(--code);color:var(--faint)}
-.sums .ne{justify-self:center;width:clamp(40px,5vw,64px);height:auto;margin-bottom:clamp(14px,2vw,28px);fill:none;stroke:var(--faint);stroke-width:3}
-
-.lawlist{margin:clamp(48px,6vw,72px) 0 0;border-bottom:1px solid var(--rule)}
-.lawlist div{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:8px 40px;align-items:baseline;padding:20px 0;border-top:1px solid var(--rule)}
-.lawlist dt{font:400 15px/1.5 var(--code);color:var(--ink);overflow-wrap:anywhere}
-.lawlist dt span{color:var(--accent)}
-.lawlist dd{margin:0;color:var(--dim)}
-
-.install .grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);column-gap:clamp(32px,4.5vw,64px);align-items:start}
-.install ol{margin:0;padding:0;list-style:none;display:grid;gap:36px}
-.install li p{margin:0 0 12px;color:var(--dim)}
-.install li p strong{font-weight:400;color:var(--ink)}
-.install .copy .well{padding-right:110px}
-.install .more{display:flex;flex-wrap:wrap;gap:12px;margin-top:36px}
-
-@media (max-width:1080px){
-  .hero,.install .grid{grid-template-columns:minmax(0,1fr)}
-  .hero .lede{max-width:52ch}
-  .review{margin-top:48px}
-  .install ol{margin-top:40px}
-  .dots{display:none}
-}
-@media (max-width:760px){
-  .join .flow,.join svg.wires{display:none}
-  .sums{grid-template-columns:1fr;gap:28px;margin-top:0}
-  .sums .ne{justify-self:start;padding:0}
-  .lawlist div{grid-template-columns:minmax(0,1fr)}
-}
-@media (max-width:600px){
-  .comment{margin-left:0;padding:24px 20px 24px}
-  .review .file{padding-inline:20px}
-  .tables{gap:20px 28px;order:2}
-  .actions{order:1;margin-top:20px}
-  .hero{padding-top:28px}
-  .hero h1{font-size:34px}
-  .hero .lede{margin-top:16px;font-size:16px;line-height:1.5}
-  .review{margin-top:28px}
-  .say{font-size:16px;line-height:1.5}
-  .diff{font-size:11.5px}
-  .diff .sign{width:32px;padding-left:13px}
-  .diff li{width:auto;padding-block:3px}
-  .diff code{white-space:pre-wrap;overflow-wrap:anywhere}
-  .install .well{white-space:pre-wrap;overflow-wrap:anywhere}
-}
-</style>
+<title>sqlws: there is a database that breaks your query</title>
+<meta name="description" content="sqlws searches every small database for one that breaks your SQL query, and hands you its rows.">
+<link rel="preload" href="assets/fonts/dela-gothic-one-400-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/byobu.css">
+<link rel="stylesheet" href="assets/playground.css">
+<link rel="stylesheet" href="assets/sea.css">
+<script src="assets/tune.js"></script>
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
-<header class="top">
-  <div class="bar">
-    <a class="brand" href="index.html" aria-label="sqlws home">sqlws</a>
-    <ul class="links">
-      <li><a href="index.html" aria-current="page">Home</a></li>
-      <li><a href="articles/index.html">Articles</a></li>
-      <li><a href="https://github.com/iankressin/sqlws">GitHub<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 11.5l7-7M6 4.5h5.5V10"/></svg></a></li>
+<a class="skip" href="#playground">Skip to the playground</a>
+
+<svg class="defs" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="sea-wash" x1="0" y1="0" x2="0" y2="1">
+      <stop class="wash-top" offset=".15"/>
+      <stop class="wash-mid" offset=".5"/>
+      <stop class="wash-deep" offset=".78"/>
+      <stop class="wash-foot" offset="1"/>
+    </linearGradient>
+    <linearGradient id="sea-wash-break" x1="0" y1="0" x2="0" y2="1">
+      <stop class="break-top" offset=".3"/>
+      <stop class="break-deep" offset=".78"/>
+      <stop class="break-foot" offset="1"/>
+    </linearGradient>
+    <filter id="paper-fine" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="2" seed="3" stitchTiles="stitch" result="noise"/>
+      <feColorMatrix in="noise" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .5 -.19" result="speck"/>
+      <feFlood class="paper-speck"/>
+      <feComposite in2="speck" operator="in"/>
+    </filter>
+    <filter id="paper-mottle-dark" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".0034 .0052" numOctaves="3" seed="7" stitchTiles="stitch" result="noise"/>
+      <feColorMatrix in="noise" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .62 -.27" result="cloud"/>
+      <feFlood class="paper-shade"/>
+      <feComposite in2="cloud" operator="in"/>
+    </filter>
+    <filter id="paper-mottle-light" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".0038 .0058" numOctaves="3" seed="19" stitchTiles="stitch" result="noise"/>
+      <feColorMatrix in="noise" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .62 -.27" result="cloud"/>
+      <feFlood class="paper-light"/>
+      <feComposite in2="cloud" operator="in"/>
+    </filter>
+    <filter id="leaf-streak" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".011 .045" numOctaves="3" seed="9" result="noise"/>
+      <feColorMatrix in="noise" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1.1 -.42" result="streak"/>
+      <feFlood class="leaf-streak-ink"/>
+      <feComposite in2="streak" operator="in"/>
+    </filter>
+    <filter id="leaf-shine" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".75" numOctaves="2" seed="2" result="noise"/>
+      <feColorMatrix in="noise" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1.4 -.66" result="shine"/>
+      <feFlood class="leaf-shine-ink"/>
+      <feComposite in2="shine" operator="in"/>
+    </filter>
+    <filter id="carve" x="-8%" y="-8%" width="116%" height="116%">
+      <feTurbulence type="fractalNoise" baseFrequency=".7" numOctaves="2" seed="4" result="warp"/>
+      <feDisplacementMap in="SourceGraphic" in2="warp" scale="1.5" xChannelSelector="R" yChannelSelector="G" result="cut"/>
+      <feTurbulence type="fractalNoise" baseFrequency="1.3" numOctaves="1" seed="11" result="speck"/>
+      <feColorMatrix in="speck" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -3.4 2.75" result="holes"/>
+      <feComposite in="cut" in2="holes" operator="in"/>
+    </filter>
+    <pattern id="paper-weave" width="480" height="480" patternUnits="userSpaceOnUse">
+      <rect width="480" height="480" filter="url(#paper-fine)"/>
+    </pattern>
+    <pattern id="paper-cloud" width="1200" height="1200" patternUnits="userSpaceOnUse">
+      <rect width="1200" height="1200" filter="url(#paper-mottle-dark)"/>
+      <rect width="1200" height="1200" filter="url(#paper-mottle-light)"/>
+    </pattern>
+    <symbol id="seal" viewBox="0 0 40 40">
+      <g filter="url(#carve)">
+        <rect class="seal-ground" x="1.2" y="1.2" width="37.6" height="37.6" rx="2.6"/>
+        <rect class="seal-frame" x="3.7" y="3.7" width="32.6" height="32.6" rx="1.2"/>
+        <text class="seal-text" x="20" y="18.4" text-anchor="middle" font-size="12">sql</text>
+        <text class="seal-text" x="20" y="31.6" text-anchor="middle" font-size="12" letter-spacing="1.2">ws</text>
+      </g>
+    </symbol>
+    <symbol id="seal-round" viewBox="0 0 44 44">
+      <g filter="url(#carve)">
+        <circle class="seal-ring" cx="22" cy="22" r="19.6" stroke-width="1.7"/>
+        <circle class="seal-ring" cx="22" cy="22" r="16.4" stroke-width=".7"/>
+        <text class="seal-round-text" x="22" y="25.4" text-anchor="middle" font-size="9.6">sqlws</text>
+      </g>
+    </symbol>
+    <symbol id="mark-ring" viewBox="0 0 64 64">
+      <circle cx="32" cy="32" r="30" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <circle cx="32" cy="32" r="26.6" fill="none" stroke="currentColor" stroke-width=".75"/>
+    </symbol>
+    <symbol id="mark-unique" viewBox="0 0 64 64">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M11.5 41 C17 38.5 21 28.5 31 25.2 C39 22.6 46.2 27 45.8 33.6 C45.4 38.8 39.6 40.8 36.6 37.8 C34.2 35.3 35.6 31.8 38.8 32.2"/>
+        <path d="M17.5 41.5 C22 38.6 25.4 32.4 32.2 30.8 C37.2 29.6 40.8 32.2 40.2 35.4" stroke-width="1"/>
+        <path d="M13 47.5 C17 45.6 20.6 49.2 25 47.4 C29 45.6 32.6 49.2 37 47.4 C41 45.6 44.6 49.2 49 47.4 C50 47 50.6 47.1 51 47.3"/>
+      </g>
+    </symbol>
+    <symbol id="mark-not-null" viewBox="0 0 64 64">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M11 33.5 H53 M11 39 H53"/>
+        <path d="M18 33.5 V39 M25 33.5 V39 M32 33.5 V39 M39 33.5 V39 M46 33.5 V39" stroke-width="1"/>
+        <path d="M13 23.5 H51 M17 23.5 V33.5 M32 23.5 V33.5 M47 23.5 V33.5"/>
+        <path d="M13 46.5 C17 44.8 20.4 48.2 24.6 46.5 C28.6 44.8 32 48.2 36.2 46.5 C40.2 44.8 43.6 48.2 47.8 46.5 C49.2 46 50.2 46.1 51 46.4"/>
+      </g>
+    </symbol>
+    <symbol id="mark-preserves-sum" viewBox="0 0 64 64">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9.5 42.5 C13.6 40.4 16.4 33.4 22.4 31.2 C27.4 29.4 31 32.6 29.8 36 C28.8 38.6 25.4 38.8 24.6 36.6"/>
+        <path d="M54.5 42.5 C50.4 40.4 47.6 33.4 41.6 31.2 C36.6 29.4 33 32.6 34.2 36 C35.2 38.6 38.6 38.8 39.4 36.6"/>
+        <path d="M14 22.5 H50 M32 22.5 V27.5"/>
+        <path d="M12 48.5 C16 46.8 19.4 50.2 23.6 48.5 C27.6 46.8 31 50.2 35.2 48.5 C39.2 46.8 42.6 50.2 46.8 48.5 C48.6 47.8 50.6 47.9 52 48.5"/>
+      </g>
+    </symbol>
+    <symbol id="mark-preserves-count" viewBox="0 0 64 64">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M11 29.5 H53 M11 42.5 H53"/>
+        <path d="M16 25 V42.5 M24 25 V42.5 M32 25 V42.5 M40 25 V42.5 M48 25 V42.5"/>
+        <path d="M12.5 49 C16.5 47.3 19.9 50.7 24.1 49 C28.1 47.3 31.5 50.7 35.7 49 C39.7 47.3 43.1 50.7 47.3 49 C48.9 48.4 50.3 48.5 51.5 49"/>
+      </g>
+      <g fill="currentColor">
+        <circle cx="16" cy="22.6" r="1.9"/>
+        <circle cx="24" cy="22.6" r="1.9"/>
+        <circle cx="32" cy="22.6" r="1.9"/>
+        <circle cx="40" cy="22.6" r="1.9"/>
+        <circle cx="48" cy="22.6" r="1.9"/>
+      </g>
+    </symbol>
+    <symbol id="mark-at-most-once" viewBox="0 0 64 64">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M11 19.5 H53 M11 24.5 H53 M17 24.5 V29 M47 24.5 V29"/>
+        <path d="M14.5 45 C19.6 42 23.6 34.4 31.6 32.4 C37.8 30.8 43 34.2 42.2 38.8 C41.6 42.2 37 42.8 35.2 40.4 C34 38.6 35.4 36.6 37.6 37"/>
+        <path d="M20 45.4 C24 42.6 27 38.6 32.4 37.4" stroke-width="1"/>
+        <path d="M12.5 50.5 C16.5 48.8 19.9 52.2 24.1 50.5 C28.1 48.8 31.5 52.2 35.7 50.5 C39.7 48.8 43.1 52.2 47.3 50.5 C48.9 49.9 50.3 50 51.5 50.5"/>
+      </g>
+    </symbol>
+    <symbol id="mark-at-least-once" viewBox="0 0 64 64">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M27.5 19 H36.5 V44 H27.5 Z M24 19 H40"/>
+        <path d="M30.5 22 V41.5 M33.5 22 V41.5" stroke-width="1"/>
+        <path d="M10 44 C13.6 42.2 16.8 45.8 20.6 44 C22.8 43 24.8 43.2 26.6 44.2"/>
+        <path d="M37.4 44.2 C39.2 43.2 41.2 43 43.4 44 C47.2 45.8 50.4 42.2 54 44"/>
+        <path d="M13 50 C17 48.3 20.4 51.7 24.6 50 C28.6 48.3 32 51.7 36.2 50 C40.2 48.3 43.6 51.7 47.8 50 C49.2 49.5 50.2 49.6 51 49.9"/>
+      </g>
+    </symbol>
+    <symbol id="mark-no-overlap" viewBox="0 0 64 64">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9.5 42 A9.5 9.5 0 0 1 28.5 42 M13.5 42 A5.5 5.5 0 0 1 24.5 42"/>
+        <path d="M35.5 42 A9.5 9.5 0 0 1 54.5 42 M39.5 42 A5.5 5.5 0 0 1 50.5 42"/>
+        <path d="M8.5 28.5 H29.5 M34.5 28.5 H55.5"/>
+        <path d="M12 48 C16 46.3 19.4 49.7 23.6 48 C27.6 46.3 31 49.7 35.2 48 C39.2 46.3 42.6 49.7 46.8 48 C48.6 47.3 50.6 47.4 52 48"/>
+      </g>
+    </symbol>
+    <symbol id="icon-down" viewBox="0 0 14 14">
+      <path d="M7 2.2 V11.4 M3.2 7.6 L7 11.4 L10.8 7.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-out" viewBox="0 0 14 14">
+      <path d="M3.6 10.4 L10.2 3.8 M5 3.6 H10.4 V9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-right" viewBox="0 0 14 14">
+      <path d="M2.4 7 H11.4 M7.8 3.4 L11.4 7 L7.8 10.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-copy" viewBox="0 0 16 16">
+      <path d="M5.5 5.5 H13 V13 H5.5 Z M3 10.5 V3 H10.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-done" viewBox="0 0 16 16">
+      <path d="M3 8.6 L6.4 12 L13 4.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+  </defs>
+</svg>
+
+<svg class="paper" aria-hidden="true" focusable="false"><rect class="paper-cloud" width="100%" height="100%"/><rect class="paper-weave" width="100%" height="100%"/></svg>
+
+<header class="hero" id="top" data-sea-hero>
+  <svg class="hero-layer layer-sea" aria-hidden="true" focusable="false"></svg>
+  <svg class="hero-layer layer-bridge" aria-hidden="true" focusable="false"></svg>
+  <svg class="hero-layer layer-front" aria-hidden="true" focusable="false"></svg>
+  <div class="gold-band" aria-hidden="true"><svg class="gold" focusable="false"></svg></div>
+
+  <nav class="nav" aria-label="Primary">
+    <a class="brand" href="#top"><svg class="brand-seal" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><use href="#seal"/></svg><span class="brand-word">sqlws</span></a>
+    <ul class="nav-links">
+      <li><a href="#playground">Playground</a></li>
+      <li class="nav-wide"><a href="#laws">Laws</a></li>
+      <li class="nav-wide"><a href="#install">Install</a></li>
+      <li><a href="articles/">Articles</a></li>
+      <li class="nav-roomy"><a href="https://github.com/iankressin/sqlws">GitHub<svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-out"/></svg></a></li>
     </ul>
+  </nav>
+
+  <div class="hero-copy">
+    <h1 class="hero-title">There is a database that breaks your query.</h1>
+    <p class="hero-lede">sqlws searches every small one and hands you its rows, before production finds it first.</p>
+    <div class="hero-actions">
+      <a class="button button-solid" href="#playground">Break a query<svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-down"/></svg></a>
+      <a class="button button-line" href="#install">Install</a>
+    </div>
+  </div>
+
+  <div class="sea-room" data-sea-room></div>
+
+  <p class="break-note" data-sea-note><b>Database <span data-sea-tried>134</span> breaks it.</b> <span class="break-why">One order, two payments: its 50 is counted twice.</span></p>
+
+  <div class="signature">
+    <p class="signature-text"><span data-sea-count aria-hidden="true">134</span><span class="vh" data-sea-tried>134</span> databases searched · up to 3 rows per table</p>
+    <div class="signature-seals">
+      <svg class="seal-round" viewBox="0 0 44 44" aria-hidden="true" focusable="false"><use href="#seal-round"/></svg>
+      <svg class="seal-square" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><use href="#seal"/></svg>
+    </div>
   </div>
 </header>
 
-<main id="main">
-  <section class="hero wrap" aria-labelledby="hero-title">
-    <div>
-      <h1 class="display" id="hero-title">A reviewer that tries every small database<span class="stop">.</span></h1>
-      <p class="lede">Write the rule as a comment in your query. <strong>sqlws checks it against every database up to three rows per table, and shows you the rows that break it.</strong></p>
-    </div>
-
-    <div>
-      <section class="review" id="review" aria-label="sqlws reviewing order_revenue.sql">
-        <p class="file">order_revenue.sql</p>
-        <ol class="diff" aria-label="Changes to order_revenue.sql">
-          <li><span class="sign" aria-hidden="true">+</span><code><span class="law">-- @law preserves_sum(orders.amount -&gt; total_amount)</span></code></li>
-          <li><span class="sign" aria-hidden="true">+</span><code><span class="k">SELECT</span> o.order_id, o.amount <span class="k">AS</span> total_amount</code></li>
-          <li><span class="sign" aria-hidden="true">+</span><code><span class="k">FROM</span> orders o</code></li>
-          <li class="hot" id="join-line"><span class="sign" aria-hidden="true">+</span><code><span class="k">LEFT JOIN</span> payments p <span class="k">ON</span> o.order_id = p.order_id</code></li>
-        </ol>
-        <div class="comment">
-          <p class="who"><b>sqlws</b><span id="status">155 databases checked</span></p>
-          <div id="verdict" aria-live="polite">
-            <p class="say"><strong>This join can count an order twice.</strong> In this database, one order has two payments. It comes back as two rows, and the total goes from −1 to −2.</p>
-          </div>
-          <div class="tables" id="evidence">
-              <table class="rows"><caption>orders</caption><thead><tr><th scope="col">order_id</th><th scope="col">amount</th></tr></thead><tbody><tr><td>-1</td><td>-1</td></tr></tbody></table>
-              <table class="rows"><caption>payments</caption><thead><tr><th scope="col">payment_id</th><th scope="col">order_id</th></tr></thead><tbody><tr><td>-1</td><td>-1</td></tr><tr><td>0</td><td>-1</td></tr></tbody></table>
-              <table class="rows"><caption>output</caption><thead><tr><th scope="col">order_id</th><th scope="col">total_amount</th></tr></thead><tbody><tr><td>-1</td><td>-1</td></tr><tr class="bad"><td>-1</td><td>-1</td></tr></tbody></table>
-          </div>
-          <div class="actions">
-            <button class="pill" type="button" id="fix">Apply the fix</button>
-            <a class="pill ghost" id="next" href="#why">See why</a>
-          </div>
-        </div>
-      </section>
-      <p class="honest">This check runs in your browser. It tries small databases one by one, with the values −1, 0 and 1. sqlws itself asks the Z3 solver, which covers every value.</p>
-    </div>
-
-    <svg class="dots" viewBox="0 0 140 110" aria-hidden="true"><g fill="currentColor"><circle cx="2" cy="2" r="1"/><circle cx="16" cy="2" r="1"/><circle cx="2" cy="30" r="1"/><circle cx="30" cy="16" r="1"/><circle cx="58" cy="44" r="1"/><circle cx="16" cy="58" r="1"/><circle cx="86" cy="30" r="1"/><circle cx="44" cy="86" r="1"/><circle cx="2" cy="100" r="1"/><circle cx="100" cy="72" r="1"/><circle cx="128" cy="100" r="1"/></g></svg>
-  </section>
-
-  <section class="section wrap" id="why" aria-labelledby="why-title">
-    <h2 class="display" id="why-title">One order. Two payments. Two rows<span class="stop">.</span></h2>
-    <p class="lede">A <code>LEFT JOIN</code> returns one row for every matching payment. Test data usually has one payment per order, so the bug stays hidden. <strong>sqlws doesn't need your test data.</strong> It tries every small database, and this one breaks the total.</p>
-
-    <div class="join">
-      <div class="flow" id="flow">
-        <table class="rows"><caption>orders</caption><thead><tr><th scope="col">order_id</th><th scope="col">amount</th></tr></thead><tbody><tr data-wire="o"><td>-1</td><td>-1</td></tr></tbody></table>
-        <table class="rows"><caption>payments</caption><thead><tr><th scope="col">payment_id</th><th scope="col">order_id</th></tr></thead><tbody><tr data-wire="p1"><td>-1</td><td>-1</td></tr><tr data-wire="p2"><td>0</td><td>-1</td></tr></tbody></table>
-        <table class="rows"><caption>output</caption><thead><tr><th scope="col">order_id</th><th scope="col">total_amount</th></tr></thead><tbody><tr data-wire="r1"><td>-1</td><td>-1</td></tr><tr class="bad" data-wire="r2"><td>-1</td><td>-1</td></tr></tbody></table>
-        <svg class="wires" id="wires" aria-hidden="true"></svg>
+<main>
+  <section class="section playground" id="playground" aria-labelledby="playground-title">
+    <div class="wrap">
+      <div class="section-head section-head-split">
+        <h2 class="display" id="playground-title">Break a query.</h2>
+        <p class="section-lede">Pick an example. Each one hides two bugs. Add the law, watch it break, then fix the query.</p>
       </div>
-      <div class="sums">
-        <figure><span class="n">−1</span><figcaption>SUM(orders.amount)</figcaption></figure>
-        <svg class="ne" viewBox="0 0 48 48" role="img" aria-label="is not equal to"><path d="M8 18h32M8 30h32M31 8L17 40"/></svg>
-        <figure><span class="n bad">−2</span><figcaption>SUM(total_amount)</figcaption></figure>
+      <div class="pg bench" data-pg data-pg-default="revenue-report">
+        <div class="bench-catalog" data-pg-slot="catalog"></div>
+        <div class="bench-tabs" data-pg-slot="tabs"></div>
+        <div class="bench-summary" data-pg-slot="summary"></div>
+        <div class="bench-strip sea-strip" data-sea-strip aria-hidden="true"><svg class="strip" focusable="false"></svg></div>
+        <div class="bench-bugs" data-pg-slot="bugs"></div>
+        <div class="bench-editor" data-pg-slot="editor"></div>
+        <div class="bench-actions" data-pg-slot="actions"></div>
+        <div class="bench-verdict" data-pg-slot="verdict"></div>
+        <div class="bench-note" data-pg-slot="note"></div>
       </div>
     </div>
   </section>
 
-  <section class="section wrap" id="laws" aria-labelledby="laws-title">
-    <h2 class="display" id="laws-title">Seven laws you can write today<span class="stop">.</span></h2>
-    <p class="lede">Put them on top of any <code>SELECT</code> as <code>-- @law</code> comments. Describe what your database already promises in <code>schema.toml</code>, so sqlws only tries databases that could really exist.</p>
-    <dl class="lawlist">
-      <div><dt><span>unique</span>(order_id)</dt><dd>No two output rows share these columns.</dd></div>
-      <div><dt><span>not_null</span>(total_amount)</dt><dd>This output column is never NULL.</dd></div>
-      <div><dt><span>preserves_sum</span>(orders.amount -&gt; total_amount)</dt><dd>The query keeps the total of a column. Nothing is lost or counted twice.</dd></div>
-      <div><dt><span>preserves_count</span>(orders)</dt><dd>The output has as many rows as the input table.</dd></div>
-      <div><dt><span>at_most_once</span>(orders)</dt><dd>The output has no more rows than the input table.</dd></div>
-      <div><dt><span>at_least_once</span>(orders)</dt><dd>The output has no fewer rows than the input table.</dd></div>
-      <div><dt><span>no_overlap</span>(start, end)</dt><dd>No two time ranges in the output overlap.</dd></div>
-    </dl>
-  </section>
+  <div class="calm-band" aria-hidden="true"><svg class="calm" focusable="false"></svg></div>
 
-  <section class="section install wrap" id="install" aria-labelledby="install-title">
-    <div class="grid">
-      <div>
-        <h2 class="display" id="install-title">Check your own queries<span class="stop">.</span></h2>
-        <p class="lede">No database server and no test data. Just your query and a description of your tables.</p>
-        <div class="more">
-          <a class="pill ghost" href="articles/index.html#your-first-law">Your first law</a>
-          <a class="pill ghost" href="https://github.com/iankressin/sqlws">Source on GitHub<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 11.5l7-7M6 4.5h5.5V10"/></svg></a>
-        </div>
+  <section class="section laws" id="laws" aria-labelledby="laws-title">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 class="display" id="laws-title">Seven laws. <span class="keep">Seven ways a query lies.</span></h2>
+        <p class="section-lede">Write one as a comment above the query. sqlws checks it against every database up to 3 rows per table, and either proves it or hands you the rows that break it.</p>
       </div>
-      <ol>
-        <li>
-          <p><strong>Install it.</strong> You need Rust 1.93 or newer.</p>
-          <div class="copy"><pre class="well"><span class="prompt">$ </span>cargo install sqlws</pre><button class="pill" type="button" data-copy="cargo install sqlws">Copy</button></div>
+      <ul class="roster">
+        <li class="law">
+          <svg class="law-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><use href="#mark-ring"/><use href="#mark-unique"/></svg>
+          <div class="law-says">
+            <h3 class="law-name"><code>unique</code></h3>
+            <p class="law-line"><code>-- @law unique(hotel_id, room_no)</code></p>
+          </div>
+          <p class="law-lie">Two output rows share the key you promised was one of a kind.</p>
+          <a class="law-break" href="#playground" data-pg-open="hotel-bookings/between-checkout-day">Break one<span class="vh"> with unique</span><svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-right"/></svg></a>
         </li>
-        <li>
-          <p><strong>Add a law and run the check.</strong></p>
-          <div class="copy"><pre class="well"><span class="prompt">$ </span>sqlws check --schema schema.toml order_revenue.sql</pre><button class="pill" type="button" data-copy="sqlws check --schema schema.toml order_revenue.sql">Copy</button></div>
+        <li class="law">
+          <svg class="law-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><use href="#mark-ring"/><use href="#mark-not-null"/></svg>
+          <div class="law-says">
+            <h3 class="law-name"><code>not_null</code></h3>
+            <p class="law-line"><code>-- @law not_null(invoice_id)</code></p>
+          </div>
+          <p class="law-lie">A NULL lands in a column the rest of your code trusts.</p>
+          <a class="law-break" href="#playground" data-pg-open="invoice-refunds/group-by-wrong-side">Break one<span class="vh"> with not_null</span><svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-right"/></svg></a>
         </li>
-        <li>
-          <p><strong>Read the exit code.</strong> 0 means every law holds. 1 means one broke, and sqlws prints the rows that break it. That makes it easy to run in CI.</p>
+        <li class="law">
+          <svg class="law-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><use href="#mark-ring"/><use href="#mark-preserves-sum"/></svg>
+          <div class="law-says">
+            <h3 class="law-name"><code>preserves_sum</code></h3>
+            <p class="law-line"><code>-- @law preserves_sum(orders.amount -&gt; revenue)</code></p>
+          </div>
+          <p class="law-lie">The total that comes out is not the total that went in.</p>
+          <a class="law-break" href="#playground" data-pg-open="revenue-report/payments-fan-out">Break one<span class="vh"> with preserves_sum</span><svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-right"/></svg></a>
+        </li>
+        <li class="law">
+          <svg class="law-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><use href="#mark-ring"/><use href="#mark-preserves-count"/></svg>
+          <div class="law-says">
+            <h3 class="law-name"><code>preserves_count</code></h3>
+            <p class="law-line"><code>-- @law preserves_count(customers)</code></p>
+          </div>
+          <p class="law-lie">Rows go in, and a different number of rows comes out.</p>
+          <a class="law-break" href="#playground" data-pg-open="revenue-report/where-drops-customers">Break one<span class="vh"> with preserves_count</span><svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-right"/></svg></a>
+        </li>
+        <li class="law">
+          <svg class="law-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><use href="#mark-ring"/><use href="#mark-at-most-once"/></svg>
+          <div class="law-says">
+            <h3 class="law-name"><code>at_most_once</code></h3>
+            <p class="law-line"><code>-- @law at_most_once(customers)</code></p>
+          </div>
+          <p class="law-lie">A join fans out and one input row turns into two.</p>
+          <a class="law-break" href="#playground" data-pg-open="billing-contacts/distinct-is-not-per-customer">Break one<span class="vh"> with at_most_once</span><svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-right"/></svg></a>
+        </li>
+        <li class="law">
+          <svg class="law-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><use href="#mark-ring"/><use href="#mark-at-least-once"/></svg>
+          <div class="law-says">
+            <h3 class="law-name"><code>at_least_once</code></h3>
+            <p class="law-line"><code>-- @law at_least_once(customers)</code></p>
+          </div>
+          <p class="law-lie">An inner join quietly drops the rows with no match.</p>
+          <a class="law-break" href="#playground" data-pg-open="billing-contacts/inner-join-drops-customers">Break one<span class="vh"> with at_least_once</span><svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-right"/></svg></a>
+        </li>
+        <li class="law">
+          <svg class="law-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><use href="#mark-ring"/><use href="#mark-no-overlap"/></svg>
+          <div class="law-says">
+            <h3 class="law-name"><code>no_overlap</code></h3>
+            <p class="law-line"><code>-- @law no_overlap(check_in, check_out, by = (hotel_id, room_no))</code></p>
+          </div>
+          <p class="law-lie">Two bookings hold the same room on the same night.</p>
+          <a class="law-break" href="#playground" data-pg-open="hotel-bookings/partial-key-join">Break one<span class="vh"> with no_overlap</span><svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-right"/></svg></a>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section install" id="install" aria-labelledby="install-title">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 class="display" id="install-title">Bring your own queries.</h2>
+      </div>
+      <ol class="steps">
+        <li class="step">
+          <div class="step-says">
+            <h3 class="step-title">Install the CLI.</h3>
+            <p class="step-text">Rust 1.93 or newer. Z3 comes prebuilt for macOS and Linux.</p>
+          </div>
+          <div class="step-show">
+            <div class="command">
+              <code class="command-text">cargo install sqlws</code>
+              <button class="copy" type="button" data-copy="cargo install sqlws"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg><span class="copy-label">Copy</span></button>
+            </div>
+          </div>
+        </li>
+        <li class="step">
+          <div class="step-says">
+            <h3 class="step-title">Describe your tables.</h3>
+            <p class="step-text">List columns, types and the keys your database enforces.</p>
+          </div>
+          <div class="step-show">
+            <figure class="file">
+              <figcaption class="file-name">schema.toml</figcaption>
+<pre class="file-body"><code>[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "amount", type = "int", nullable = false },
+]
+
+[[axioms]]
+kind = "unique"
+table = "orders"
+columns = ["order_id"]</code></pre>
+            </figure>
+          </div>
+        </li>
+        <li class="step">
+          <div class="step-says">
+            <h3 class="step-title">Write the law above the query.</h3>
+          </div>
+          <div class="step-show">
+            <figure class="file">
+              <figcaption class="file-name">revenue.sql</figcaption>
+<pre class="file-body"><code><span class="law-comment">-- @law preserves_sum(orders.amount -&gt; revenue)</span>
+SELECT ...</code></pre>
+            </figure>
+            <div class="command">
+              <code class="command-text">sqlws check --schema schema.toml revenue.sql</code>
+              <button class="copy" type="button" data-copy="sqlws check --schema schema.toml revenue.sql"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg><span class="copy-label">Copy</span></button>
+            </div>
+          </div>
         </li>
       </ol>
+      <p class="closing">Exit 0 when every law holds. Exit 1 with the rows that break it, so CI can stop the merge.</p>
+      <p class="closing-links">
+        <a class="button button-line" href="articles/">Read the articles</a>
+        <a class="button button-line" href="https://github.com/iankressin/sqlws">GitHub<svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-out"/></svg></a>
+      </p>
     </div>
   </section>
 </main>
 
 <footer class="foot">
-  <div class="wrap">
-    <span class="mark" aria-hidden="true">sqlws<span class="stop">.</span></span>
-    <div class="meta">
-      <p>Open source under MIT or Apache-2.0.</p>
-      <ul>
-        <li><a href="#install">Install</a></li>
-        <li><a href="articles/index.html">Articles</a></li>
-        <li><a href="https://github.com/iankressin/sqlws">GitHub<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 11.5l7-7M6 4.5h5.5V10"/></svg></a></li>
-      </ul>
-    </div>
+  <div class="foot-gold" aria-hidden="true"><svg class="gold gold-edge" focusable="false"></svg></div>
+  <div class="foot-inner">
+    <a class="brand foot-brand" href="#top"><svg class="brand-seal" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><use href="#seal"/></svg><span class="brand-word">sqlws</span></a>
+    <p class="foot-text">A Rust CLI on the Z3 solver. No database server, no test data.</p>
+    <ul class="foot-links">
+      <li><a href="https://github.com/iankressin/sqlws">GitHub<svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-out"/></svg></a></li>
+      <li><a href="articles/">Articles</a></li>
+    </ul>
   </div>
 </footer>
 
-<script src="assets/check.js"></script>
-<script>
-{
-  const check = window.SQLWS_CHECK;
-  const review = document.getElementById("review");
-  const statusText = document.getElementById("status");
-  const verdict = document.getElementById("verdict");
-  const evidence = document.getElementById("evidence");
-  const joinLine = document.getElementById("join-line");
-  const joinSign = joinLine.querySelector(".sign");
-  const fixButton = document.getElementById("fix");
-  const nextLink = document.getElementById("next");
-  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  const number = new Intl.NumberFormat("en-US");
-  let fixed = false;
-  let round = 0;
+<p class="vh" aria-live="polite" data-copy-status></p>
 
-  const table = (name, columns, rows, badRow) => {
-    const head = columns.map((c) => `<th scope="col">${c}</th>`).join("");
-    const body = rows
-      .map((row, i) => `<tr${i === badRow ? ' class="bad"' : ""} style="--r:${i}">${columns.map((c) => `<td>${row[c]}</td>`).join("")}</tr>`)
-      .join("");
-    return `<table class="rows"><caption>${name}</caption><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
-  };
-
-  const firstRepeat = (rows) =>
-    rows.findIndex((row, i) => rows.slice(0, i).some((prev) => prev.order_id === row.order_id && prev.total_amount === row.total_amount));
-
-  const minus = (n) => String(n).replace("-", "−");
-
-  const failView = (result) => ({
-    say: `<p class="say"><strong>This join can count an order twice.</strong> In this database, one order has two payments. It comes back as two rows, and the total goes from ${minus(result.input)} to ${minus(result.result)}.</p>`,
-    tables: [
-      table("orders", ["order_id", "amount"], result.db.orders, -1),
-      table("payments", ["payment_id", "order_id"], result.db.payments, -1),
-      table("output", ["order_id", "total_amount"], result.output, firstRepeat(result.output)),
-    ].join(""),
-  });
-
-  const passView = () => ({
-    say: `<p class="say"><strong><span class="yes">Holds.</span></strong> Without the join, every order comes back once. No database with up to ${check.BOUND} rows per table changes the total.</p>`,
-    tables: "",
-  });
-
-  const checkingView = () => ({ say: `<p class="say">Trying every database with up to ${check.BOUND} rows per table.</p>`, tables: "" });
-
-  const ease = (t) => (t >= 1 ? 1 : 1 - 2 ** (-10 * t));
-
-  const countTo = (target, duration, mine) =>
-    new Promise((done) => {
-      if (reduceMotion.matches) {
-        done();
-        return;
-      }
-      const start = performance.now();
-      const tick = (now) => {
-        if (mine !== round) {
-          done();
-          return;
-        }
-        const t = Math.min((now - start) / duration, 1);
-        statusText.textContent = `${number.format(Math.round(target * ease(t)))} databases checked`;
-        if (t < 1) requestAnimationFrame(tick);
-        else done();
-      };
-      requestAnimationFrame(tick);
-    });
-
-  const show = (view) => {
-    for (const region of [verdict, evidence]) region.classList.remove("enter");
-    verdict.innerHTML = view.say;
-    evidence.innerHTML = view.tables;
-    if (reduceMotion.matches) return;
-    void verdict.offsetWidth;
-    for (const region of [verdict, evidence]) region.classList.add("enter");
-  };
-
-  const setActions = () => {
-    fixButton.textContent = fixed ? "Undo the fix" : "Apply the fix";
-    fixButton.classList.toggle("ghost", fixed);
-    nextLink.textContent = fixed ? "Install sqlws" : "See why";
-    nextLink.href = fixed ? "#install" : "#why";
-    nextLink.classList.toggle("ghost", !fixed);
-  };
-
-  const run = async () => {
-    round += 1;
-    const mine = round;
-    review.setAttribute("aria-busy", "true");
-    const result = check.search(fixed ? "fixed" : "join");
-    joinLine.classList.toggle("gone", fixed);
-    joinSign.textContent = fixed ? "-" : "+";
-    joinLine.classList.remove("hot");
-    setActions();
-    statusText.textContent = "checking";
-    show(checkingView());
-    await countTo(result.tried, fixed ? 1400 : 1000, mine);
-    if (mine !== round) return;
-    statusText.textContent = `${number.format(result.tried)} databases checked`;
-    show(result.holds ? passView() : failView(result));
-    joinLine.classList.toggle("hot", !result.holds);
-    review.removeAttribute("aria-busy");
-  };
-
-  fixButton.addEventListener("click", () => {
-    fixed = !fixed;
-    run();
-  });
-
-  const reviewObserver = new IntersectionObserver(
-    (entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return;
-      reviewObserver.disconnect();
-      if (!reduceMotion.matches) run();
-    },
-    { threshold: 0.35 }
-  );
-  document.fonts.ready.then(() => reviewObserver.observe(review));
-
-  const flow = document.getElementById("flow");
-  const wires = document.getElementById("wires");
-  const anchor = (name) => flow.querySelector(`[data-wire="${name}"]`);
-  const curve = (from, to, base) => {
-    const a = from.getBoundingClientRect();
-    const b = to.getBoundingClientRect();
-    const x1 = a.right - base.left + 14;
-    const y1 = a.top + a.height / 2 - base.top;
-    const x2 = b.left - base.left - 14;
-    const y2 = b.top + b.height / 2 - base.top;
-    const mid = (x1 + x2) / 2;
-    return `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;
-  };
-  const drawWires = () => {
-    if (getComputedStyle(wires).display === "none") return;
-    const base = flow.getBoundingClientRect();
-    const links = [
-      ["o", "p1", ""],
-      ["o", "p2", "bad"],
-      ["p1", "r1", ""],
-      ["p2", "r2", "bad"],
-    ];
-    wires.innerHTML = links.map(([from, to, cls]) => `<path class="${cls}" d="${curve(anchor(from), anchor(to), base)}"/>`).join("");
-  };
-  const wireObserver = new ResizeObserver(drawWires);
-  wireObserver.observe(flow);
-  document.fonts.ready.then(drawWires);
-
-  document.querySelectorAll("[data-copy]").forEach((button) => {
-    button.addEventListener("click", async () => {
-      const label = button.textContent;
-      try {
-        await navigator.clipboard.writeText(button.dataset.copy);
-        button.textContent = "Copied";
-      } catch {
-        button.textContent = "Select and copy";
-      }
-      setTimeout(() => {
-        button.textContent = label;
-      }, 1600);
-    });
-  });
-}
-</script>
+<script src="assets/playground-engine.js" defer></script>
+<script src="assets/playground-examples.js" defer></script>
+<script src="assets/playground.js" defer></script>
+<script src="assets/sea.js" defer></script>
 </body>
 </html>

@@ -2,28 +2,28 @@
 version: 1
 slug: "site-index-html"
 primary_target: "site/index.html"
-related_targets: []
+related_targets: ["site/screen.html"]
 ---
 
-# Landing page
+# Landing page, version 1: The search as a sea
 
-Scope: site/index.html, the sqlws home page. Mode: Persuade.
+Scope: site/index.html, the sqlws home page, version 1 of two the user is testing side by side (version 2 is site/screen.html). Mode: Persuade.
 Audience: developers who write SQL (backend, data, database people), curious and skeptical.
-Job: understand what sqlws does in seconds, watch it catch a real bug in the page, then install it.
-Proof: the in-page check (a small browser search over values -1, 0, 1, labeled as such) and the README's real CLI behaviour. No testimonials, numbers of users or benchmarks.
-Constraints: asof family sibling (PRODUCT.md). Static HTML, CSS and JS, no build step, self-hosted fonts. User feedback on the last round: too many small labels, too many boxes, too much content.
-Open decisions: final domain.
+Job: feel in one viewport that some small database breaks their query, try it in the playground (add a law, watch it fail, fix it), then install.
+Proof: the in-page playground runs a real bounded search in the browser (engine verified against sqlws 0.6.3 on all 16 example checks) and says plainly that sqlws itself uses Z3 over every value. No testimonials, user counts or benchmarks.
+Constraints: inspired by the user's six-panel byōbu painting (not a copy of it); static HTML, CSS and JS with no build step; self-hosted fonts; runs inside a sandboxed iframe; a temporary Tune panel switches version, headline face (6), body face (4) and theme (4); the articles page stays as it is.
+Open decisions: sea or folding screen; final headline face, body face and theme; whether the Tune panel ships.
 
 ## Direction contract
 
-THESIS: The page is the code review sqlws leaves on your query. It refuses the category default of a slogan over a row of feature cards: the product proves itself in the first viewport.
+THESIS: The page is the search. Every wave crest drawn is a database sqlws tried, and one vermilion wave breaks the bridge. It refuses the dev-tool default of a slogan over feature cards, and the literal reading of the painting.
 
-OWN-WORLD: Sibling of blockjuice. Pure black ground, Martian Mono 800 uppercase headlines ending in a violet (#b9a3ff) full stop, Space Mono 11px uppercase for nav and buttons, Geist body at 62% white with one clause in full white. White pill primary, outlined pill secondary. One 16px-radius hairline container per viewport; everything else separated by space or single hairlines. Data as hairline rows, fail red only on the breaking rows, pass green only on proofs. No eyebrows, tags, chips, section numbers or nested boxes.
+OWN-WORLD: Toasted silk ground with grain; gold leaf laid in squares inside scalloped cloud bands; fine sumi ink-line waves over a verdigris wash; a grey hatched bridge with a snapped plank; vermilion only for what breaks, malachite only for what holds; a carved red sqlws seal; a vertical signature column. Dela Gothic One headlines (switchable), M PLUS 1 body, M PLUS 1 Code data. Rules and space, not cards.
 
-STORY: The visitor sees a query with a law, watches sqlws check it right there and comment with the three rows that break it, applies the fix and sees it hold for every small database. Then they see why (one order, two payments), scan the seven laws, and copy the install command.
+STORY: The visitor reads that a database breaks their query, watches the sea ink crest by crest until database 134 breaks it, opens the playground, adds a law, sees the rows that break it, fixes the query and sees it hold, scans the seven laws as seven lies, and copies the install command.
 
-FIRST VIEWPORT: 1440x900. Nav 64px. Left five columns: headline "A REVIEWER THAT TRIES EVERY SMALL DATABASE." at about 64px, one body line. Right seven columns: the review panel, top-aligned with the headline: file name line, four-line diff with the LEFT JOIN line highlighted, then sqlws's comment with PAYMENTS and OUTPUT tables and two pills, APPLY THE FIX (primary) and SEE WHY. The check runs on load; signature interaction: the review lands (database count ticks, the comment unfolds), and applying the fix strikes the join and re-checks to a pass.
+FIRST VIEWPORT: 1440x900. A gold cloud band across the top carries the nav. The H1 sits at the left on four lines, then the lede and the actions: Break a query (filled ink) and Install (outlined). The sea wraps the headline from the right and the bottom, with the bridge at the lower left, one vermilion crest under the break, a leader to "Database 134 breaks it.", and the signature column at the right edge. Signature motion: the crests ink in search order and the count ticks to the engine's real tried count. The playground's sea strip inks one crest per database during every check.
 
-FORM: Dealt structure, position 3 of the decision page ("sqlws reviews the diff"), seed:0e0ccb3565d3a00e.
+FORM: The search as a sea, position 6 of the grounded list (the assigned direction), seed:fdbfc6d4d4695b22. Raises kept: planes (gold, sea, bridge and text as layers); state as ink density; the sea is data; copy in tiers; the seven laws as a fixed roster.
 
 FINISH: "unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance"
