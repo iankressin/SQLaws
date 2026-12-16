@@ -41,7 +41,6 @@ struct LiteralConversion {
 }
 
 impl Operand {
-    /// The operand's type under [`operator_type`]; a string literal has none yet.
     pub(super) fn operator_type(&self, scope: &OutputSchema) -> Option<SqlType> {
         match self {
             Self::Untyped { .. } => None,
@@ -99,7 +98,6 @@ impl Lowerer<'_> {
         parse_numeric(text).map_err(|source| self.numeric_error(source, span))
     }
 
-    /// Resolves each operand with `resolve`, against the type of the other operand.
     pub(super) fn resolve_operands(
         &self,
         [left, right]: [Operand; 2],
@@ -229,7 +227,6 @@ fn typed_null(ty: TemporalType) -> ScalarExpression {
     ScalarExpression::Literal(Literal::TypedNull(ty.sql_type()))
 }
 
-/// The literal operand to convert between operands of different temporal types, if any.
 fn literal_conversion(left: TemporalOperand, right: TemporalOperand) -> Option<LiteralConversion> {
     let (narrow, wide) =
         if left.ty.is_narrower_than(right.ty) { (left, right) } else { (right, left) };

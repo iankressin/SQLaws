@@ -1,5 +1,3 @@
-//! Name binding and type resolution shared by every lowering stage.
-
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
@@ -47,8 +45,6 @@ impl<'s> Names<'s> {
     }
 }
 
-/// A column reference bound in a FROM scope: as written, as the plan reads it, and whether a
-/// `JOIN USING` merge relabeled it.
 #[derive(Clone, Debug)]
 pub(super) struct ColumnBinding {
     pub(super) reference: ColumnRef,
@@ -71,7 +67,6 @@ impl Lowerer<'_> {
         Ok(Some(ColumnBinding { reference, target, form, span }))
     }
 
-    /// The column `expr` names in `scope`, or `construct` unsupported when `expr` is no column.
     pub(super) fn require_column(
         &self,
         expr: &Expr,
@@ -82,7 +77,6 @@ impl Lowerer<'_> {
         column.ok_or_else(|| self.unsupported(construct, expr.span()))
     }
 
-    /// The declared type of a bound column, or `None` when it binds in an outer scope.
     pub(super) fn declared_type(
         &self,
         column: &ColumnBinding,
@@ -148,8 +142,6 @@ impl Lowerer<'_> {
     }
 }
 
-/// The type of a well-typed `expr`, or `None` for an untyped `NULL`, an unknown column or an
-/// ill-typed expression.
 pub(super) fn sql_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {
     expression_type(scope, expr).ok().flatten().map(|ty| ty.sql)
 }

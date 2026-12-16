@@ -6,7 +6,6 @@ use super::parse::normalize_ident;
 use super::range::RangeType;
 use super::{Lowerer, Result};
 
-/// How an aggregate treats an `ALL` or `DISTINCT` modifier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Duplicates {
     Rejected,
@@ -48,7 +47,6 @@ pub(super) fn supported_aggregates() -> String {
     }
 }
 
-/// The range type whose constructor function, and type, is called `name`.
 pub(super) fn range_type_named(name: &ObjectName) -> Option<RangeType> {
     let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else { return None };
     let name = normalize_ident(ident);

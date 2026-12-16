@@ -137,7 +137,6 @@ impl FromScope {
         self.lookup(column)?.ok_or_else(|| IrError::UnknownColumn(column.clone()))
     }
 
-    /// The FROM item that `name` designates, or `None` when no FROM item matches it.
     fn table(&self, name: &TableQualifier) -> Result<Option<&TableScope>, IrError> {
         let mut matches = self.tables.iter().filter(|table| name.matches_scope(&table.scope_name));
         let first = matches.next();

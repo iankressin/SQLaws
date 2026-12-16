@@ -9,8 +9,6 @@ use super::operators::ComparisonOp;
 use super::temporal::{TemporalType, TemporalValue};
 use super::{Lowerer, Result};
 
-/// The expression inside any parentheses. `sqlparser` gives a parenthesized expression the span
-/// of its contents, so stripping them keeps every reported span.
 pub(super) fn unwrap_nested(mut expr: &Expr) -> &Expr {
     while let Expr::Nested(inner) = expr {
         expr = inner;
@@ -29,7 +27,6 @@ pub(super) fn negated_if(negated: bool, expr: ScalarExpression) -> ScalarExpress
     if negated { ScalarExpression::unary(UnaryOp::Not, expr) } else { expr }
 }
 
-/// The expression under any `NOT`s and parentheses, and whether an odd number of `NOT`s apply.
 pub(super) fn without_negation(expr: &Expr) -> (&Expr, bool) {
     let mut expr = unwrap_nested(expr);
     let mut invert = false;

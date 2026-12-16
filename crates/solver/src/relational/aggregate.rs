@@ -14,20 +14,16 @@ use crate::sym::{SymInt, SymNumeric, SymRow, SymTable, SymVal, sum_ints, sum_num
 use super::average::Average;
 use super::{count_true, first_occurrence, group_keys_match};
 
-/// Encodes one aggregate function over the rows of a group.
 pub(super) trait AggEncoder {
     fn finalize(&self, group: &GroupView<'_>) -> Result<SymVal>;
 }
 
-/// A subset of a group's members that aggregates over one column read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Members {
     NonNull,
     Distinct,
 }
 
-/// The candidate rows of one group, starting with its representative, and whether each row
-/// belongs to the group. Derived member sets are computed once per column.
 pub(super) struct GroupView<'a> {
     schema: &'a [OutputColumn],
     rows: &'a [SymRow],
@@ -71,7 +67,6 @@ impl<'a> GroupView<'a> {
         Ok(flags)
     }
 
-    /// Members whose value in `column` is not NULL.
     pub(super) fn non_null(&self, column: usize) -> Result<Vec<Bool>> {
         self.derived((column, Members::NonNull), || {
             let values = self.values(column)?.into_iter().zip(&self.members);

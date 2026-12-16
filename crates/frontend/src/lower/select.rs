@@ -29,8 +29,6 @@ pub struct LoweredQuery {
     pub output_schema: OutputSchema,
 }
 
-/// A clause `sqlws` does not lower: its name, and where it appears in a statement whose span is
-/// the second argument, or `None` when the statement lacks it.
 pub(super) type Clause<T> = (&'static str, fn(&T, Span) -> Option<Span>);
 
 const QUERY_OUTPUT_CLAUSES: &[Clause<Query>] = &[
@@ -62,11 +60,8 @@ const WINDOW_CLAUSES: &[Clause<Select>] = &[
     ("WINDOW/QUALIFY", |select, at| select.window_before_qualify.then_some(at)),
 ];
 
-/// Unsupported query clauses, by the stage that would lower them, in the order they are reported.
 pub(super) const QUERY_CLAUSES: &[&[Clause<Query>]] = &[order::LIMIT_CLAUSES, QUERY_OUTPUT_CLAUSES];
 
-/// Unsupported `SELECT` clauses, by the stage that would lower them, in the order they are
-/// reported.
 pub(super) const SELECT_CLAUSES: &[&[Clause<Select>]] = &[
     SELECT_LIST_CLAUSES,
     from::FROM_CLAUSES,
@@ -335,7 +330,6 @@ mod tests {
 
     use super::{QUERY_CLAUSES, SELECT_CLAUSES, parse_query};
 
-    /// Fails to compile when `sqlparser` adds a clause that no stage lowers or rejects.
     #[test]
     fn every_clause_is_lowered_or_rejected() {
         let Query {

@@ -11,8 +11,6 @@ use super::rewrite::{negated_if, unwrap_nested};
 use super::scope::FromScope;
 use super::{Lowerer, Result};
 
-/// What an expression can see: the static types of its input, the scope its names bind in, and,
-/// in a SELECT list, the aggregates of the query.
 pub(super) struct ExprCx<'c> {
     pub(super) scope: &'c OutputSchema,
     pub(super) names: Names<'c>,
@@ -20,7 +18,6 @@ pub(super) struct ExprCx<'c> {
 }
 
 impl ExprCx<'_> {
-    /// The plan expression reading `column`; a SELECT list also records it for the GROUP BY check.
     pub(super) fn read_column(&mut self, column: ColumnBinding) -> ScalarExpression {
         if let Some(aggs) = &mut self.aggs {
             aggs.record_column(column.clone());
@@ -30,7 +27,6 @@ impl ExprCx<'_> {
 }
 
 impl Lowerer<'_> {
-    /// Lowers `expr` with names bound in `from_scope`; a SELECT list also passes its aggregates.
     pub(super) fn lower_local_expr(
         &self,
         expr: &Expr,

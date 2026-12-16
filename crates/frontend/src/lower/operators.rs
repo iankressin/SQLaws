@@ -25,7 +25,6 @@ pub(super) enum Side {
     Right,
 }
 
-/// How an operator's operands are typed and lowered.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum OperatorKind {
     Comparison(ComparisonOp),
@@ -108,7 +107,6 @@ impl ComparisonOp {
         negated_if(negate, ScalarExpression::binary(BinaryOp::TextBefore, a, b))
     }
 
-    /// Whether `left OP right` holds for operands ordered as `ordering`.
     pub(super) const fn holds(self, ordering: Ordering) -> bool {
         match self {
             Self::Eq => ordering.is_eq(),

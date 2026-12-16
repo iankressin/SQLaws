@@ -113,7 +113,6 @@ fn schema_qualified(schema: &Ident, table: &Ident) -> TableQualifier {
     TableQualifier::qualified(SchemaName::new(normalize_ident(schema)), relation_name(table))
 }
 
-/// How a rejected qualified name is reported, by what the name denotes.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) struct QualifiedNameRole {
     catalog: &'static str,
