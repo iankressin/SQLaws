@@ -7,8 +7,8 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use sqlws_frontend::{FrontendError, PreparedQuery, SchemaSpec};
-use sqlws_ir::{Catalog, Claim, ClaimResult, Outcome, VerificationBound};
-use sqlws_solver::SolverError;
+use sqlws_ir::{Catalog, Claim, ClaimResult, Outcome, Parameter, VerificationBound};
+use sqlws_solver::{InputDomain, SolverError};
 
 use crate::render::{FileReport, Report, ReportedResult};
 use crate::violation::{ViolationError, violation};
@@ -132,7 +132,7 @@ fn next_job<I: Iterator>(queue: &Mutex<I>) -> Option<I::Item> {
 
 fn verify_query(PreparedFile { query, prepared }: PreparedFile) -> Result<FileReport, CliError> {
     let bound = prepared.spec.max_bound;
-    let results = solve(prepared).map_err(|error| match error {
+    let results = solve(prepared, &[]).map_err(|error| match error {
         SolveError::Solver(source) => CliError::Solver { query: query.clone(), source },
         SolveError::Violation(source) => CliError::Violation { query: query.clone(), source },
     })?;
@@ -147,11 +147,15 @@ pub enum SolveError {
     Violation(#[from] ViolationError),
 }
 
-pub(crate) fn solve(prepared: PreparedQuery) -> Result<Vec<ReportedResult>, SolveError> {
+pub(crate) fn solve(
+    prepared: PreparedQuery,
+    parameters: &[Parameter],
+) -> Result<Vec<ReportedResult>, SolveError> {
     let (plan, specs) = prepared.into_scoped_specs();
     let mut results = Vec::new();
     for spec in specs {
-        let verified = sqlws_solver::verify(&plan, &spec)?;
+        let verified =
+            sqlws_solver::verify_with_parameters(&plan, &spec, InputDomain::POSTGRES, parameters)?;
         for (claim, result) in spec.laws.iter().zip(verified) {
             results.push(report_result(&spec.catalog, claim, result)?);
         }

@@ -156,22 +156,38 @@ You can use only the properties that every query selects.
 
 ## Parameters
 
-> **sqlws cannot check queries with parameters yet.** A check that sends one throws `CheckError`. The functions below describe the request, so your tests will not need to change. Drizzle also sends `limit` and compared values as parameters.
-
-A parameter stands for any value, whatever sample value you built the query with. Use `withParams` to fix one.
+A parameter stands for every value of its type, and for `NULL`. The sample value you built the query with does not count. Use `withParams` to narrow a parameter for one query.
 
 ```ts
 sqlws.withParams(query, { storeId: sqlws.fixed(42) })
-sqlws.withParams(query, [sqlws.symbolic(), sqlws.fixed(42)])
+sqlws.withParams(query, [sqlws.symbolic({ nullable: false }), sqlws.fixed(42)])
 ```
 
-Names come from `sql.placeholder("storeId")` in Drizzle and `:storeId` in TypeORM. In a list, the first entry is `$1`. Plain SQL takes a list.
+Names come from `sql.placeholder("storeId")` in Drizzle and `:storeId` in TypeORM. In a list, the first entry is `$1`. Use `symbolic()` to skip a position. Plain SQL takes only a list. A name or position that the statement lacks raises `CheckError`.
+
+Positions that share a name hold one value. So does a repeated `$1`. If you pass the same JavaScript value twice, Drizzle sends two parameters and sqlws checks them apart. Use one placeholder to link them.
+
+sqlws works out each type from the query. If it cannot, pass `type`: `int`, `bool`, `text`, `numeric`, `date`, `timestamp` or `timestamptz`. Write decimals and dates as text.
+
+```ts
+sqlws.fixed("19.99", { type: "numeric" })
+sqlws.fixed("2026-01-01", { type: "date" })
+```
+
+Some parameters need a fixed value:
+
+- **A `LIMIT` count.** Drizzle sends `.limit(10)` as a parameter, so fix it at `10`.
+- **A `LIKE` or `ILIKE` pattern.** Patterns also need `text_collation` in the [schema file](https://github.com/iankressin/sqlws#text-ordering).
+
+sqlws cannot check a parameter compared with a column type it does not model, such as `uuid` or an enum. You can fix such a parameter only at `NULL`.
 
 ## Read the result
 
-`assert`, `assertEach` and `assertSql` throw a `ViolationError` if a law fails. Its message shows the input and output rows, and `reports` holds them as data. `verify`, `verifyEach` and `verifySql` return the same reports without throwing.
+`assert`, `assertEach` and `assertSql` throw a `ViolationError` if a law fails. Its message shows the parameter values, the input rows and the output rows that break the law. `reports` holds them as data. `verify`, `verifyEach` and `verifySql` return the same reports without throwing.
 
 All of them throw a `CheckError` if sqlws cannot check the query, for example because it uses SQL that sqlws does not support. A query never passes unchecked.
+
+Each report lists every parameter with its position, name, type and fixed value, so you can see what a proof covers.
 
 Integers and decimals in a report are strings, so JavaScript cannot round them.
 

@@ -3,8 +3,8 @@ use std::iter;
 use std::num::NonZeroUsize;
 
 use sqlws_ir::{
-    Catalog, Claim, Outcome, OutputSchema, Parameter, Probe, RelationalExpression,
-    VerificationBound, collect_parameters,
+    Catalog, Claim, IrError, Outcome, OutputSchema, Parameter, Probe, RelationalExpression,
+    SqlType, VerificationBound, collect_parameters,
 };
 use z3::ast::{Bool, Int};
 use z3::{Config, SatResult, Solver};
@@ -52,8 +52,13 @@ impl<'a> Engine<'a> {
         Self { plan, catalog, axioms, output_schema, input_domain }
     }
 
-    pub(crate) fn verify(&self, law: &Claim, max_bound: VerificationBound) -> Result<Outcome> {
-        let domains = self.domains(law, max_bound)?;
+    pub(crate) fn verify(
+        &self,
+        law: &Claim,
+        max_bound: VerificationBound,
+        inputs: &[Parameter],
+    ) -> Result<Outcome> {
+        let domains = self.domains(law, max_bound, inputs)?;
         for bound in 1..=max_bound.get() {
             let violation = self.solve(law, bound, &domains, |solver, encoded| {
                 self.find_violation(solver, encoded, &domains.text)
@@ -66,7 +71,7 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn dump_smt2(&self, law: &Claim, bound: VerificationBound) -> Result<String> {
-        let domains = self.domains(law, bound)?;
+        let domains = self.domains(law, bound, &[])?;
         self.solve(law, bound.get(), &domains, |solver, _| Ok(solver.to_string()))
     }
 
@@ -74,10 +79,23 @@ impl<'a> Engine<'a> {
         self.axioms.iter().flat_map(|axiom| &axiom.probes)
     }
 
-    fn domains(&self, law: &Claim, bound: VerificationBound) -> Result<Domains> {
+    fn domains(
+        &self,
+        law: &Claim,
+        bound: VerificationBound,
+        inputs: &[Parameter],
+    ) -> Result<Domains> {
         let probe_plans = self.axiom_probes().chain(&law.probes).map(|probe| &probe.rows);
         let plans: Vec<_> = iter::once(self.plan).chain(probe_plans).collect();
-        let parameters = collect_parameters(plans.iter().copied())?;
+        let mut parameters = collect_parameters(plans.iter().copied())?;
+        for &input in inputs {
+            if input.ty == SqlType::Opaque {
+                return Err(IrError::OpaqueParameter(input.position).into());
+            }
+            if parameters.insert(input.position, input).is_some_and(|old| old != input) {
+                return Err(IrError::ConflictingParameter(input.position).into());
+            }
+        }
         let text = TextDomain::bounded(plans, self.catalog, bound)?;
         Ok(Domains { text, parameters })
     }

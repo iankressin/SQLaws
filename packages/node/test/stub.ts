@@ -11,6 +11,10 @@ export interface StubReply {
   readonly exitCode?: number
 }
 
+export const realVerifier = {
+  skip: process.env["SQLWS_BIN"] === undefined && "Set SQLWS_BIN to the sqlws binary to run the real verifier.",
+}
+
 export const schemaFile = new URL("./fixtures/schema.toml", import.meta.url)
 
 export async function stubSqlws(t: TestContext, reply?: StubReply): Promise<() => Promise<Request>> {
@@ -44,9 +48,22 @@ function stubScript(recorded: string, reply: StubReply | undefined): string {
 const { readFileSync, writeFileSync } = require("node:fs")
 const input = readFileSync(0, "utf8")
 writeFileSync(${JSON.stringify(recorded)}, input)
-const reports = JSON.parse(input).queries.map(({ name, bound = 3, laws }) => ({
+const report = (sent) => {
+  const input = ({ position, name }) => sent.find((other) => name !== undefined && other.name === name) ?? { position }
+  const fixed = (parameter) =>
+    sent.find((other) => other.fixed !== undefined && input(other).position === input(parameter).position)?.fixed
+  return sent.map((parameter) => ({
+    type: "int",
+    nullable: true,
+    ...parameter,
+    shared_position: input(parameter).position,
+    fixed: fixed(parameter),
+  }))
+}
+const reports = JSON.parse(input).queries.map(({ name, bound = 3, laws, parameters = [] }) => ({
   name,
   bound,
+  parameters: report(parameters),
   results: laws.map(({ kind }) => ({ label: { text: kind }, outcome: { Proven: { bound, uses: [] } }, violation: null })),
   assumptions: [],
 }))

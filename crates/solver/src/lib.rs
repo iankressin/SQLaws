@@ -17,7 +17,9 @@ mod z3_ops;
 #[cfg(test)]
 mod test_support;
 
-use sqlws_ir::{Claim, ClaimResult, RelationalExpression, VerificationBound, VerificationSpec};
+use sqlws_ir::{
+    Claim, ClaimResult, Parameter, RelationalExpression, VerificationBound, VerificationSpec,
+};
 
 use crate::engine::Engine;
 
@@ -52,11 +54,21 @@ pub fn verify_in_domain(
     spec: &VerificationSpec,
     domain: InputDomain,
 ) -> Result<Vec<ClaimResult>, SolverError> {
+    verify_with_parameters(plan, spec, domain, &[])
+}
+
+#[doc = "Checks every law and assigns every symbolic input in counterexamples, including parameters from unused CTEs.\n\n# Errors\nReturns a verification error or rejects conflicting parameter declarations."]
+pub fn verify_with_parameters(
+    plan: &RelationalExpression,
+    spec: &VerificationSpec,
+    domain: InputDomain,
+    parameters: &[Parameter],
+) -> Result<Vec<ClaimResult>, SolverError> {
     let output_schema = sqlws_ir::validate_plan(&spec.catalog, plan)?;
     sqlws_ir::validate_spec(spec)?;
     let engine = Engine::new(plan, &spec.catalog, &spec.axioms, output_schema, domain);
     let verify_law = |law: &Claim| {
-        let outcome = engine.verify(law, spec.max_bound)?;
+        let outcome = engine.verify(law, spec.max_bound, parameters)?;
         Ok(ClaimResult { label: law.label.clone(), outcome })
     };
     spec.laws.iter().map(verify_law).collect()

@@ -63,6 +63,24 @@ fn fixed_named_and_positional_inputs_have_equal_reports_and_replay() -> Result<(
 }
 
 #[test]
+fn an_unused_cte_still_has_a_replayable_parameter_assignment() -> Result<()> {
+    let sql = "WITH u AS (SELECT order_id FROM orders WHERE amount = $1)
+               SELECT payment_id FROM payments";
+    let verifier = Verifier::from_toml(SCHEMA)?;
+    let laws = [unique(column("payment_id"))];
+    let report = verifier.verify(with_params(sql, [Param::symbolic().not_null()]), &laws)?;
+    let Outcome::Violated { counterexample, .. } = &report.results[0].outcome else {
+        panic!("payment ids need not be unique");
+    };
+    let CellValue::Int(value) = counterexample.parameters[&report.parameters[0].position] else {
+        panic!("the unused parameter must still be a valid non-null integer");
+    };
+    let replay = with_params(sql, [Param::fixed(i64::try_from(value).unwrap())]);
+    assert!(!verifier.verify(replay, &laws)?.passed());
+    Ok(())
+}
+
+#[test]
 fn all_rows_share_one_value_even_in_a_copied_probe() -> Result<()> {
     let verifier = Verifier::from_toml(SCHEMA)?;
     let sql = "SELECT payment_id FROM payments WHERE order_id = $1";

@@ -20,18 +20,11 @@ test("a named override follows its parameter to the rendered position", async (t
   const request = await stubSqlws(t)
   const verifier = await open()
   const query = sqlws.withParams(lookup(), { order: sqlws.fixed(42) })
-  const { parameters } = await verifier.verify(query, (law) => [law.unique("orderId")])
+  await verifier.assert(query, (law) => [law.unique("orderId")])
   assert.deepEqual(onlyQuery(await request()).parameters, [
     { position: 1, name: "customer" },
     { position: 2, name: "order", fixed: { Int: "42" } },
   ])
-  assert.deepEqual(
-    parameters.map(({ position, fixed }) => [position, fixed]),
-    [
-      [1, undefined],
-      [2, { Int: "42" }],
-    ],
-  )
 })
 
 test("one name at several positions stays one input", async (t) => {
@@ -62,7 +55,7 @@ test("sample values stay out of the request", async (t) => {
   assert.doesNotMatch(JSON.stringify(sent), /31337/)
 })
 
-test("raw SQL takes overrides by position", async (t) => {
+test("every listed position reaches sqlws, even one without a restriction", async (t) => {
   const request = await stubSqlws(t)
   const verifier = await sqlws.fromFile(schemaFile)
   const query = sqlws.withParams("SELECT order_id FROM orders WHERE a = $1 AND b = $2 AND c = $3 AND d = $4", [
@@ -73,6 +66,7 @@ test("raw SQL takes overrides by position", async (t) => {
   ])
   await verifier.assertSql(query, (law) => [law.unique("order_id")])
   assert.deepEqual(onlyQuery(await request()).parameters, [
+    { position: 1 },
     { position: 2, fixed: { Int: "1180591620717411303424" } },
     { position: 3, fixed: { Text: "it's" } },
     { position: 4, fixed: "Null", type: "date" },
@@ -87,6 +81,14 @@ test("an unknown parameter name stops the check", async (t) => {
     verifier.verify(query, (law) => [law.unique("orderId")]),
     { name: "CheckError", message: /"store".*customer, order.*by position/ },
   )
+})
+
+test("a query takes its overrides in one call", () => {
+  const once = sqlws.withParams(lookup(), { order: sqlws.fixed(42) })
+  assert.throws(() => sqlws.withParams(once, { customer: sqlws.fixed(7) }), {
+    name: "CheckError",
+    message: /already has parameter overrides/,
+  })
 })
 
 test("fixed rejects numbers that JavaScript cannot hold exactly", () => {

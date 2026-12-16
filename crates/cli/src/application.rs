@@ -380,13 +380,19 @@ impl<A, I> Verifier<A, I> {
             &case.statement.parameters,
         )?;
         validate_projection(&case.projection, query.output_schema())?;
+        let symbolic: Vec<_> = query
+            .parameters()
+            .iter()
+            .filter(|input| input.fixed.is_none() && input.position == input.parameter.position)
+            .map(|input| input.parameter)
+            .collect();
         let parameters: Vec<_> = query.parameters().iter().map(ParameterInfo::from).collect();
         let prepared = query.bind(&case.laws, case.bound)?;
         let active: BTreeSet<_> = prepared.spec.axioms.iter().map(|claim| &claim.label).collect();
         let assumptions =
             self.assumptions.iter().filter(|a| active.contains(&a.label)).cloned().collect();
         let bound = prepared.spec.max_bound;
-        let mut results = solve(prepared)?;
+        let mut results = solve(prepared, &symbolic)?;
         for result in &mut results {
             parameters::record_assignments(&mut result.outcome, &parameters);
         }
