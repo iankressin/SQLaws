@@ -49,9 +49,7 @@ pub struct VerificationSpec {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
-
-    use super::VerificationBound;
+    use super::*;
 
     #[test]
     fn verification_bound_rejects_zero_and_preserves_nonzero_values() {

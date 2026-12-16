@@ -488,14 +488,9 @@ fn zeros(count: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde::Deserialize;
-    use serde::de::IntoDeserializer;
     use serde::de::value::{Error, I32Deserializer, StrDeserializer};
 
-    use super::{
-        Decimal, MAX_FRACTIONAL_DIGITS, MAX_INTEGER_DIGITS, Numeric, NumericFieldOverflow,
-        NumericParseError, NumericTypmod, NumericTypmodError,
-    };
+    use super::*;
 
     fn dec(text: &str) -> Decimal {
         Decimal::from_plain_str(text).expect("valid decimal")
@@ -628,6 +623,7 @@ mod tests {
 
     #[test]
     fn serde_round_trips_canonical_and_rejects_non_canonical() {
+        let parse = |text: &str| Numeric::deserialize(StrDeserializer::<Error>::new(text));
         for value in [
             Numeric::NegInfinity,
             finite("-0.0012"),
@@ -637,16 +633,12 @@ mod tests {
             Numeric::Infinity,
             Numeric::NaN,
         ] {
-            let text = value.to_string();
-            let de: StrDeserializer<'_, Error> = text.as_str().into_deserializer();
-            assert_eq!(Numeric::deserialize(de), Ok(value));
+            assert_eq!(parse(&value.to_string()), Ok(value));
         }
 
         for bad in ["1.50", "+1", "-0", "nan", "inf", "infinity", "01", ".5", "1."] {
-            let de: StrDeserializer<'_, Error> = bad.into_deserializer();
-            assert!(Numeric::deserialize(de).is_err(), "expected rejection for {bad}");
+            assert!(parse(bad).is_err(), "expected rejection for {bad}");
         }
-        let int_de: I32Deserializer<Error> = 42.into_deserializer();
-        assert!(Numeric::deserialize(int_de).is_err());
+        assert!(Numeric::deserialize(I32Deserializer::<Error>::new(42)).is_err());
     }
 }

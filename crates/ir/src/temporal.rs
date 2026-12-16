@@ -436,11 +436,9 @@ pub(crate) mod utc_text {
 
 #[cfg(test)]
 mod tests {
-    use serde::Deserialize;
-    use serde::de::IntoDeserializer;
     use serde::de::value::{Error, I32Deserializer, StrDeserializer};
 
-    use super::{CivilDate, CivilTime, Date, MICROS_PER_DAY, Timestamp};
+    use super::*;
 
     fn date(year: i32, month: u8, day: u8) -> Date {
         Date::from_civil(CivilDate::new(year, month, day)).expect("valid date")
@@ -593,13 +591,13 @@ mod tests {
         for rejected in non_canonical {
             assert!(from_text::<Timestamp>(rejected).is_err(), "{rejected}");
         }
-        assert!(Date::deserialize(12_i32.into_deserializer() as I32Deserializer<Error>).is_err());
+        assert!(Date::deserialize(I32Deserializer::<Error>::new(12)).is_err());
     }
 
     #[test]
     fn utc_text_adapter_requires_the_utc_suffix() {
         let noon = timestamp(0, 1, 1, hms(12, 0, 0, 0));
-        let parse = |text| super::utc_text::deserialize(StrDeserializer::<Error>::new(text));
+        let parse = |text| utc_text::deserialize(StrDeserializer::<Error>::new(text));
         assert_eq!(parse("0001-01-01 12:00:00+00 BC"), Ok(noon));
         assert_eq!(parse("infinity"), Ok(Timestamp::INFINITY));
         assert!(parse("0001-01-01 12:00:00 BC").is_err());
