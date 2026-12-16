@@ -548,7 +548,7 @@ fn cross_schema_same_name_tables_resolve_and_conflict_like_postgresql() {
 }
 
 #[test]
-fn ordering_accepts_same_temporal_types_and_rejects_mixed_or_unorderable_types() {
+fn ordering_accepts_same_temporal_types_and_typed_nulls_and_rejects_mixed_or_unorderable_types() {
     let day = CivilDate::new(2026, 11, 1);
     let first = DateValue::from_civil(day).expect("valid date");
     let noon = TimestampValue::from_civil(day, CivilTime { hour: 12, ..CivilTime::default() })
@@ -568,16 +568,6 @@ fn ordering_accepts_same_temporal_types_and_rejects_mixed_or_unorderable_types()
             (bin(Lt, col("label"), col("label")), ordering(Int, Text)),
             (eq(col("day"), col("local_at")), equality(Date, Timestamp)),
             (col("at"), not_bool(TimestampTz)),
-        ],
-    );
-}
-
-#[test]
-fn typed_null_keeps_its_type_in_projections_and_comparisons() {
-    assert_predicates(
-        &temporal_catalog(),
-        "events",
-        vec![
             (bin(Lt, col("day"), typed_null(Date)), Ok(())),
             (typed_null(Bool), Ok(())),
             (bin(Lt, col("day"), typed_null(Timestamp)), ordering(Date, Timestamp)),
@@ -656,20 +646,21 @@ fn numeric_catalog_typmod_validation() {
 }
 
 #[test]
-fn numeric_promotion_in_arithmetic_negation_and_comparisons() {
+fn numeric_promotes_integers_rejects_text_operands_and_non_bool_predicates_and_sums_to_numeric() {
+    let catalog = numeric_catalog();
     let one_and_a_half = Decimal::from_plain_str("1.5").expect("valid decimal");
     let projection = project(
         scan("ledger"),
         [
             (bin(Add, col("id"), col("amount")), "int_plus_num"),
-            (bin(Sub, null(), numeric(one_and_a_half)), "null_minus_num"),
+            (bin(Sub, null(), numeric(one_and_a_half.clone())), "null_minus_num"),
             (Expr::unary(Neg, col("amount")), "neg_amount"),
             (bin(Lt, col("id"), col("amount")), "int_lt_num"),
             (eq(col("amount"), col("id")), "num_eq_int"),
         ],
     );
     assert_eq!(
-        columns(&numeric_catalog(), &projection),
+        columns(&catalog, &projection),
         Ok(vec![
             out("int_plus_num", Numeric, false),
             out("null_minus_num", Numeric, true),
@@ -678,14 +669,8 @@ fn numeric_promotion_in_arithmetic_negation_and_comparisons() {
             out("num_eq_int", Bool, false),
         ])
     );
-}
-
-#[test]
-fn numeric_rejects_mismatched_arithmetic_and_non_bool_predicate_and_sums_to_numeric() {
-    let catalog = numeric_catalog();
     let bad_arith = project(scan("ledger"), [(bin(Add, col("amount"), col("note")), "bad")]);
     assert_outcomes(&catalog, vec![(bad_arith, mismatch(ArithmeticOperand, Numeric, Text))]);
-    let one_and_a_half = Decimal::from_plain_str("1.5").expect("valid decimal");
     assert_predicates(&catalog, "ledger", vec![(numeric(one_and_a_half), not_bool(Numeric))]);
     let sum = aggregate(scan("ledger"), &[], [(agg(Sum, "amount"), "total")]);
     assert_eq!(columns(&catalog, &sum), Ok(vec![out("total", Numeric, true)]));
