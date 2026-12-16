@@ -39,24 +39,12 @@ impl LawDef {
             params: L::PARAMS,
             forms,
             duckdb: L::DUCKDB,
-            probes: probes_of::<L>,
-            holds: holds_of::<L>,
+            probes: |args, site| L::bind(args, site)?.probes(site),
+            holds: |args, site, world| Ok(L::bind(args, site)?.holds(world)?),
             candidates: L::candidates,
             examples: L::examples,
         }
     }
-}
-
-fn probes_of<L: Law>(args: &mut Args<'_>, site: &Site<'_>) -> Result<Vec<Probe>, LawError> {
-    L::bind(args, site)?.probes(site)
-}
-
-fn holds_of<L: Law>(
-    args: &mut Args<'_>,
-    site: &Site<'_>,
-    world: &World<'_>,
-) -> Result<bool, LawError> {
-    Ok(L::bind(args, site)?.holds(world)?)
 }
 
 pub(crate) const REGISTRY: &[LawDef] = &[

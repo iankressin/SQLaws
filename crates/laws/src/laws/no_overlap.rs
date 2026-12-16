@@ -251,8 +251,8 @@ fn keyed_examples() -> Vec<Example> {
         ("close_time", SqlType::Int),
     ];
     let call = ranges_call().with("by", Value::columns(&["token", "interval"]));
-    let example = |name, rows: &[(Option<&str>, i128, i128, i128)], holds| {
-        let rows = rows.iter().map(|&(token, interval, start, end)| {
+    let example = |name, ranges: &[(Option<&str>, i128, i128, i128)], holds| {
+        let rows = ranges.iter().map(|&(token, interval, start, end)| {
             let token = token.map_or(CellValue::Null, text);
             vec![token, CellValue::Int(interval), CellValue::Int(start), CellValue::Int(end)]
         });
