@@ -1,3 +1,2 @@
 -- check: schema_temporal.toml => error: time zone "mars/olympus_mons" not recognized
---   text: tests/fixtures/temporal_unknown_zone_literal.sql
 --   snapshot: temporal_unknown_zone_literal_stderr

@@ -1,3 +1,8 @@
+axioms = [
+  { kind = "unique", table = "orders", columns = ["order_id"] },
+  { kind = "foreign_key", child_table = "payments", child_column = "order_id", parent_table = "orders", parent_column = "order_id" },
+]
+
 [[tables]]
 name = "orders"
 columns = [
@@ -15,15 +20,3 @@ columns = [
   { name = "payment_id", type = "int", nullable = false },
   { name = "order_id", type = "int", nullable = false },
 ]
-
-[[axioms]]
-kind = "unique"
-table = "orders"
-columns = ["order_id"]
-
-[[axioms]]
-kind = "foreign_key"
-child_table = "payments"
-child_column = "order_id"
-parent_table = "orders"
-parent_column = "order_id"

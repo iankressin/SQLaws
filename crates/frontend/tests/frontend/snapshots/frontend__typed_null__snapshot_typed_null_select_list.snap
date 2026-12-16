@@ -1,6 +1,0 @@
----
-source: crates/frontend/tests/frontend/typed_null.rs
-expression: lowered.plan.to_string()
----
-Project [NULL::DATE AS d, NULL::TIMESTAMP AS ts, NULL::TIMESTAMPTZ AS tz, NULL::INT AS i, NULL::INT AS b, NULL::BOOL AS f, NULL::TEXT AS t, NULL::TEXT AS v, NULL AS u, NULL::TIMESTAMPTZ AS nested, NULL::DATE AS from_text, NULL::DATE = DATE '2026-11-01' AS compared]
-  Scan public.events

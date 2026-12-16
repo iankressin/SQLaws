@@ -2,246 +2,170 @@ use sqlws_frontend::{FrontendError, MalformedRangeDetail, RangeError, RangeType,
 use sqlws_ir::{IrError, SqlType, TypeContext};
 
 use crate::common::{
-    assert_where_predicates, filter_predicate, ir_source, lower_err, lower_ok, schema_summary,
-    span_text, where_report,
+    assert_range_error, assert_unsupported, assert_unsupported_span, assert_where_predicates,
+    assert_where_rows, filter_predicate, ir_source, lower_err, lower_ok, plan_report, rows,
+    sections, span_text,
 };
 
-const TEMPORAL: &str = r#"
+const TEMPORAL: &str = "
 [session]
-time_zone = "+05:00"
+time_zone = \"+05:00\"
+events(id int not null, event_day date, local_ts timestamp, instant timestamptz)
+shifts(event_id int not null, starts_on date not null, starts_at timestamptz)
+";
 
-[[tables]]
-name = "int_binance_token_prices"
-columns = [
-  { name = "token", type = "text", nullable = false },
-  { name = "open_time", type = "timestamptz", nullable = false },
-  { name = "close_time", type = "timestamptz", nullable = false },
-  { name = "open", type = "text" },
-  { name = "high", type = "text" },
-  { name = "low", type = "text" },
-  { name = "close", type = "text" },
-]
+const UTC_PRICES: &str = "int_binance_token_prices(token text not null, \
+                          open_time timestamptz not null, close_time timestamptz not null, \
+                          open text, high text, low text, close text)";
 
-[[tables]]
-name = "events"
-columns = [
-  { name = "id", type = "int", nullable = false },
-  { name = "event_day", type = "date" },
-  { name = "local_ts", type = "timestamp" },
-  { name = "instant", type = "timestamptz" },
-]
+const SAO_PAULO_EVENTS: &str = "events(event_day date, instant timestamptz)";
 
-[[tables]]
-name = "shifts"
-columns = [
-  { name = "event_id", type = "int", nullable = false },
-  { name = "starts_on", type = "date", nullable = false },
-  { name = "starts_at", type = "timestamptz" },
-]
+const MOTIVATING_QUERY: &str = "SELECT token, open_time, close_time, open, high, low, close \
+                                FROM int_binance_token_prices \
+                                WHERE token = 'BTC' \
+                                AND open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')";
+
+const SELECT_LIST_QUERIES: [&str; 4] = [
+    "SELECT e.id, s.starts_on >= '2026-11-01' AS upcoming, \
+     e.instant < '2026-11-01 12:00' AS before_noon \
+     FROM events e \
+     INNER JOIN shifts s ON e.id = s.event_id AND s.starts_at > '2026-11-01' \
+     WHERE e.local_ts BETWEEN '2026-11-01' AND '2026-11-02'",
+    "SELECT starts_on, starts_on < '2026-11-01' AS early, COUNT(*) AS shifts \
+     FROM shifts GROUP BY starts_on",
+    "SELECT id, instant <@ tstzrange('2026-11-01', NULL) AS since_november FROM events",
+    "SELECT DATE '2026-11-01' AS d, '2026-11-01 10:00'::timestamp AS ts, \
+     CAST('2026-11-01' AS timestamptz) AS tz, '2026-11-01' AS untyped \
+     FROM events",
+];
+
+fn in_zone(zone: &str, tables: &str) -> String {
+    format!("[session]\ntime_zone = \"{zone}\"\n{tables}")
+}
+
+#[test]
+fn snapshot_temporal_plans() {
+    insta::assert_snapshot!(sections([
+        ("motivating tstzrange query", plan_report(UTC_PRICES, &[MOTIVATING_QUERY])),
+        ("temporal select lists", plan_report(TEMPORAL, &SELECT_LIST_QUERIES)),
+    ]));
+}
+
+#[test]
+fn explicit_offsets_ignore_the_session_zone() {
+    let in_session_zone = lower_ok(&in_zone("+05:00", UTC_PRICES), MOTIVATING_QUERY);
+    assert_eq!(in_session_zone.plan, lower_ok(UTC_PRICES, MOTIVATING_QUERY).plan);
+}
+
+const TYPED_LITERALS_AND_CASTS: &str = "
+event_day = DATE '2026-11-01' | event_day = DATE '2026-11-01'
+local_ts < TIMESTAMP '2026-11-01 10:00:00.5' | local_ts < TIMESTAMP '2026-11-01 10:00:00.5'
+local_ts <> TIMESTAMP WITHOUT TIME ZONE '2026-11-01 10:00' | local_ts != TIMESTAMP '2026-11-01 10:00:00'
+instant >= TIMESTAMPTZ '2026-11-01 10:00+02' | instant >= TIMESTAMPTZ '2026-11-01 08:00:00+00'
+instant <= TIMESTAMP WITH TIME ZONE '2026-11-01 10:00' | instant <= TIMESTAMPTZ '2026-11-01 05:00:00+00'
+local_ts > TIMESTAMP(3) '2026-11-01 00:00:00.12345' | local_ts > TIMESTAMP '2026-11-01 00:00:00.123'
+instant > TIMESTAMPTZ(0) '2026-11-01 00:00:00.5+00' | instant > TIMESTAMPTZ '2026-11-01 00:00:01+00'
+event_day = '2026-11-01'::date | event_day = DATE '2026-11-01'
+local_ts = CAST('2026-11-01 10:00:00.129' AS timestamp(2)) | local_ts = TIMESTAMP '2026-11-01 10:00:00.13'
+instant = CAST('2026-11-01 10:00' AS timestamp(1) with time zone) | instant = TIMESTAMPTZ '2026-11-01 05:00:00+00'
+local_ts = '2026-11-01 00:00:00.1234567'::timestamp(7) | local_ts = TIMESTAMP '2026-11-01 00:00:00.123457'
+event_day = TIMESTAMP '2026-11-01 23:59:59'::date | event_day = DATE '2026-11-01'
+event_day = TIMESTAMPTZ '2026-11-01 22:00+00'::date | event_day = DATE '2026-11-02'
+event_day = TIMESTAMPTZ '294276-12-31 23:00+00'::date | event_day = DATE '294277-01-01'
+event_day = DATE '294277-01-01' | event_day = DATE '294277-01-01'
+local_ts = TIMESTAMPTZ '2026-11-01 22:00+00'::timestamp | local_ts = TIMESTAMP '2026-11-02 03:00:00'
+instant = DATE '2026-11-01'::timestamptz | instant = TIMESTAMPTZ '2026-10-31 19:00:00+00'
+instant = TIMESTAMP '2026-11-01 10:00'::timestamptz | instant = TIMESTAMPTZ '2026-11-01 05:00:00+00'
+local_ts = DATE '2026-11-01'::timestamp(0) | local_ts = TIMESTAMP '2026-11-01 00:00:00'
+instant = '2026-11-01'::date::timestamptz | instant = TIMESTAMPTZ '2026-10-31 19:00:00+00'
+event_day = 'infinity'::date AND local_ts > '-infinity'::timestamp | (event_day = DATE 'infinity') AND (local_ts > TIMESTAMP '-infinity')
+event_day = NULL::date AND instant = CAST(NULL AS timestamptz) | (event_day = NULL::DATE) AND (instant = NULL::TIMESTAMPTZ)
+event_day::date = DATE '2026-11-01' AND (instant)::timestamptz(6) IS NULL | (event_day = DATE '2026-11-01') AND (instant IS NULL)
+";
+
+const UNTYPED_LITERALS_TAKE_THE_TEMPORAL_OPERAND_TYPE: &str = "
+event_day = '2026-11-01' | event_day = DATE '2026-11-01'
+'2026-11-01' <> event_day | DATE '2026-11-01' != event_day
+local_ts < '2026-11-01 10:00' | local_ts < TIMESTAMP '2026-11-01 10:00:00'
+'2026-11-01 10:00' >= instant | TIMESTAMPTZ '2026-11-01 05:00:00+00' >= instant
+(event_day) > ('2026-11-01') | event_day > DATE '2026-11-01'
+events.instant <= '2026-11-01 10:00+00' | events.instant <= TIMESTAMPTZ '2026-11-01 10:00:00+00'
+'2026-11-01' = DATE '2026-11-01' | DATE '2026-11-01' = DATE '2026-11-01'
+";
+
+const CROSS_TYPE_COMPARISONS_FOLLOW_IMPLICIT_CASTS: &str = "
+event_day < TIMESTAMP '2026-11-01 12:00' | event_day <= DATE '2026-11-01'
+event_day <= TIMESTAMP '2026-11-01 12:00' | event_day <= DATE '2026-11-01'
+event_day > TIMESTAMP '2026-11-01 12:00' | event_day >= DATE '2026-11-02'
+event_day >= TIMESTAMP '2026-11-01 12:00' | event_day >= DATE '2026-11-02'
+event_day = TIMESTAMP '2026-11-01 12:00' | event_day < DATE '-infinity'
+event_day <> TIMESTAMP '2026-11-01 12:00' | event_day >= DATE '-infinity'
+event_day = TIMESTAMP '2026-11-01 00:00' | event_day = DATE '2026-11-01'
+event_day >= TIMESTAMP '2026-11-01 00:00' | event_day >= DATE '2026-11-01'
+TIMESTAMP '2026-11-01 12:00' > event_day | DATE '2026-11-01' >= event_day
+TIMESTAMP '2026-11-01 12:00' = event_day | DATE '-infinity' > event_day
+event_day < TIMESTAMPTZ '2026-11-01 19:00+00' | event_day < DATE '2026-11-02'
+event_day < TIMESTAMPTZ '2026-11-01 20:00+00' | event_day <= DATE '2026-11-02'
+event_day >= TIMESTAMPTZ 'infinity' | event_day >= DATE 'infinity'
+local_ts = DATE '2026-11-01' | local_ts = TIMESTAMP '2026-11-01 00:00:00'
+DATE '2026-11-01' < local_ts | TIMESTAMP '2026-11-01 00:00:00' < local_ts
+local_ts < DATE '294277-01-01' | local_ts <= TIMESTAMP '294276-12-31 23:59:59.999999'
+local_ts > DATE '294277-01-01' | local_ts >= TIMESTAMP 'infinity'
+local_ts = DATE '294277-01-01' | local_ts < TIMESTAMP '-infinity'
+instant >= DATE '2026-11-01' | instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00'
+instant < TIMESTAMP '2026-11-01 10:00' | instant < TIMESTAMPTZ '2026-11-01 05:00:00+00'
+local_ts < TIMESTAMPTZ '2026-11-01 00:00+00' | local_ts < TIMESTAMP '2026-11-01 05:00:00'
+TIMESTAMPTZ '2026-11-01 00:00+00' <> local_ts | TIMESTAMP '2026-11-01 05:00:00' != local_ts
+local_ts > TIMESTAMPTZ '294276-12-31 23:00:00+00' | local_ts >= TIMESTAMP 'infinity'
+instant > TIMESTAMP '4714-11-24 00:00:00 BC' | instant >= TIMESTAMPTZ '4714-11-24 00:00:00+00 BC'
+DATE '2026-11-01' < TIMESTAMP '2026-11-01 12:00' | TIMESTAMP '2026-11-01 00:00:00' < TIMESTAMP '2026-11-01 12:00:00'
+TIMESTAMPTZ '2026-11-01 00:00+00' = DATE '2026-11-01' | TIMESTAMPTZ '2026-11-01 00:00:00+00' = TIMESTAMPTZ '2026-10-31 19:00:00+00'
+";
+
+const BETWEEN_AND_NOT_BETWEEN: &str = "
+id BETWEEN 1 AND 10 | (id >= 1) AND (id <= 10)
+id NOT BETWEEN 1 AND 10 | NOT ((id >= 1) AND (id <= 10))
+event_day BETWEEN '2026-11-01' AND TIMESTAMP '2026-11-08 12:00' | (event_day >= DATE '2026-11-01') AND (event_day <= DATE '2026-11-08')
+local_ts NOT BETWEEN DATE '2026-11-01' AND '2026-11-08' | NOT ((local_ts >= TIMESTAMP '2026-11-01 00:00:00') AND (local_ts <= TIMESTAMP '2026-11-08 00:00:00'))
+'2026-11-03' BETWEEN event_day AND event_day | (DATE '2026-11-03' >= event_day) AND (DATE '2026-11-03' <= event_day)
+instant BETWEEN NULL AND '2026-11-08' | (instant >= NULL) AND (instant <= TIMESTAMPTZ '2026-11-07 19:00:00+00')
+";
+
+const RANGE_CONTAINMENT: &str = r#"
+instant <@ tstzrange('2026-11-01', '2026-11-08') | (instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00') AND (instant < TIMESTAMPTZ '2026-11-07 19:00:00+00')
+tstzrange('2026-11-01', '2026-11-08', '(]') @> instant | (instant > TIMESTAMPTZ '2026-10-31 19:00:00+00') AND (instant <= TIMESTAMPTZ '2026-11-07 19:00:00+00')
+instant <@ tstzrange(DATE '2026-11-01', NULL::timestamptz, '[]') | instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00'
+local_ts <@ tsrange(NULL, '2026-11-08 12:00', '()') | local_ts < TIMESTAMP '2026-11-08 12:00:00'
+local_ts <@ tsrange(NULL, NULL) | local_ts >= TIMESTAMP '-infinity'
+local_ts <@ tsrange('2026-11-01 10:00', '2026-11-01 10:00', '[]') | (local_ts >= TIMESTAMP '2026-11-01 10:00:00') AND (local_ts <= TIMESTAMP '2026-11-01 10:00:00')
+local_ts <@ tsrange('2026-11-01 10:00', '2026-11-01 10:00', '(]') | local_ts < TIMESTAMP '-infinity'
+event_day <@ daterange('2026-11-01', '2026-11-08', '[]') | (event_day >= DATE '2026-11-01') AND (event_day < DATE '2026-11-09')
+event_day <@ daterange('2026-11-01', '2026-11-02', '()') | event_day < DATE '-infinity'
+event_day <@ daterange('2026-11-01', '2026-11-01', '(]') | event_day < DATE '-infinity'
+event_day <@ daterange('-infinity', 'infinity', '[]') | (event_day >= DATE '-infinity') AND (event_day <= DATE 'infinity')
+event_day <@ daterange('-infinity', 'infinity', '()') | (event_day > DATE '-infinity') AND (event_day < DATE 'infinity')
+instant <@ '[2026-11-01,2026-11-08)'::tstzrange | (instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00') AND (instant < TIMESTAMPTZ '2026-11-07 19:00:00+00')
+instant <@ CAST('("2026-11-01 10:00",]' AS tstzrange) | instant > TIMESTAMPTZ '2026-11-01 05:00:00+00'
+event_day <@ daterange '[2026-11-01,2026-11-08]' | (event_day >= DATE '2026-11-01') AND (event_day < DATE '2026-11-09')
+event_day <@ ' EMPTY '::daterange | event_day < DATE '-infinity'
+local_ts <@ '(,)'::tsrange | local_ts >= TIMESTAMP '-infinity'
+NOT (event_day <@ daterange('2026-11-01', NULL)) | NOT (event_day >= DATE '2026-11-01')
+NULL <@ daterange('2026-11-01', '2026-11-08') | (NULL >= DATE '2026-11-01') AND (NULL < DATE '2026-11-08')
+(event_day) <@ (daterange('2026-11-01', '2026-11-08')) | (event_day >= DATE '2026-11-01') AND (event_day < DATE '2026-11-08')
 "#;
 
-const UTC_PRICES: &str = r#"
-[[tables]]
-name = "int_binance_token_prices"
-columns = [
-  { name = "token", type = "text", nullable = false },
-  { name = "open_time", type = "timestamptz", nullable = false },
-  { name = "close_time", type = "timestamptz", nullable = false },
-  { name = "open", type = "text" },
-  { name = "high", type = "text" },
-  { name = "low", type = "text" },
-  { name = "close", type = "text" },
-]
-"#;
-
-const SAO_PAULO: &str = r#"
-[session]
-time_zone = "America/Sao_Paulo"
-
-[[tables]]
-name = "events"
-columns = [
-  { name = "event_day", type = "date" },
-  { name = "instant", type = "timestamptz" },
-]
-"#;
-
-fn where_cases(conditions: &[&str]) -> String {
-    where_report(TEMPORAL, "SELECT id FROM events", conditions)
-}
-
 #[test]
-fn snapshot_motivating_tstzrange_query() {
-    let sql = "SELECT token, open_time, close_time, open, high, low, close \
-               FROM int_binance_token_prices \
-               WHERE token = 'BTC' \
-               AND open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')";
-    let lowered = lower_ok(UTC_PRICES, sql);
-    insta::assert_snapshot!(lowered.plan.to_string());
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("token", SqlType::Text, false),
-            ("open_time", SqlType::TimestampTz, false),
-            ("close_time", SqlType::TimestampTz, false),
-            ("open", SqlType::Text, true),
-            ("high", SqlType::Text, true),
-            ("low", SqlType::Text, true),
-            ("close", SqlType::Text, true),
-        ]
-    );
-    let in_session_zone = lower_ok(TEMPORAL, sql);
-    assert_eq!(in_session_zone.plan, lowered.plan, "explicit +00 offsets ignore the session zone");
-}
-
-#[test]
-fn snapshot_typed_literals_and_casts() {
-    insta::assert_snapshot!(where_cases(&[
-        "event_day = DATE '2026-11-01'",
-        "local_ts < TIMESTAMP '2026-11-01 10:00:00.5'",
-        "local_ts <> TIMESTAMP WITHOUT TIME ZONE '2026-11-01 10:00'",
-        "instant >= TIMESTAMPTZ '2026-11-01 10:00+02'",
-        "instant <= TIMESTAMP WITH TIME ZONE '2026-11-01 10:00'",
-        "local_ts > TIMESTAMP(3) '2026-11-01 00:00:00.12345'",
-        "instant > TIMESTAMPTZ(0) '2026-11-01 00:00:00.5+00'",
-        "event_day = '2026-11-01'::date",
-        "local_ts = CAST('2026-11-01 10:00:00.129' AS timestamp(2))",
-        "instant = CAST('2026-11-01 10:00' AS timestamp(1) with time zone)",
-        "local_ts = '2026-11-01 00:00:00.1234567'::timestamp(7)",
-        "event_day = TIMESTAMP '2026-11-01 23:59:59'::date",
-        "event_day = TIMESTAMPTZ '2026-11-01 22:00+00'::date",
-        "local_ts = TIMESTAMPTZ '2026-11-01 22:00+00'::timestamp",
-        "instant = DATE '2026-11-01'::timestamptz",
-        "instant = TIMESTAMP '2026-11-01 10:00'::timestamptz",
-        "local_ts = DATE '2026-11-01'::timestamp(0)",
-        "instant = '2026-11-01'::date::timestamptz",
-        "event_day = 'infinity'::date AND local_ts > '-infinity'::timestamp",
-        "event_day = NULL::date AND instant = CAST(NULL AS timestamptz)",
-        "event_day::date = DATE '2026-11-01' AND (instant)::timestamptz(6) IS NULL",
-    ]));
-}
-
-#[test]
-fn snapshot_untyped_literals_take_the_temporal_operand_type() {
-    insta::assert_snapshot!(where_cases(&[
-        "event_day = '2026-11-01'",
-        "'2026-11-01' <> event_day",
-        "local_ts < '2026-11-01 10:00'",
-        "'2026-11-01 10:00' >= instant",
-        "(event_day) > ('2026-11-01')",
-        "events.instant <= '2026-11-01 10:00+00'",
-        "'2026-11-01' = DATE '2026-11-01'",
-    ]));
-}
-
-#[test]
-fn snapshot_untyped_literals_in_join_on_and_select_list() {
-    let lowered = lower_ok(
-        TEMPORAL,
-        "SELECT e.id, s.starts_on >= '2026-11-01' AS upcoming, \
-         e.instant < '2026-11-01 12:00' AS before_noon \
-         FROM events e \
-         INNER JOIN shifts s ON e.id = s.event_id AND s.starts_at > '2026-11-01' \
-         WHERE e.local_ts BETWEEN '2026-11-01' AND '2026-11-02'",
-    );
-    insta::assert_snapshot!(lowered.plan.to_string());
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("id", SqlType::Int, false),
-            ("upcoming", SqlType::Bool, false),
-            ("before_noon", SqlType::Bool, true),
-        ]
-    );
-}
-
-#[test]
-fn snapshot_untyped_literal_in_aggregate_select_list() {
-    let lowered = lower_ok(
-        TEMPORAL,
-        "SELECT starts_on, starts_on < '2026-11-01' AS early, COUNT(*) AS shifts \
-         FROM shifts GROUP BY starts_on",
-    );
-    insta::assert_snapshot!(lowered.plan.to_string());
-}
-
-#[test]
-fn snapshot_cross_type_comparisons_follow_postgres_implicit_casts() {
-    insta::assert_snapshot!(where_cases(&[
-        "event_day < TIMESTAMP '2026-11-01 12:00'",
-        "event_day <= TIMESTAMP '2026-11-01 12:00'",
-        "event_day > TIMESTAMP '2026-11-01 12:00'",
-        "event_day >= TIMESTAMP '2026-11-01 12:00'",
-        "event_day = TIMESTAMP '2026-11-01 12:00'",
-        "event_day <> TIMESTAMP '2026-11-01 12:00'",
-        "event_day = TIMESTAMP '2026-11-01 00:00'",
-        "event_day >= TIMESTAMP '2026-11-01 00:00'",
-        "TIMESTAMP '2026-11-01 12:00' > event_day",
-        "TIMESTAMP '2026-11-01 12:00' = event_day",
-        "event_day < TIMESTAMPTZ '2026-11-01 19:00+00'",
-        "event_day < TIMESTAMPTZ '2026-11-01 20:00+00'",
-        "event_day >= TIMESTAMPTZ 'infinity'",
-        "local_ts = DATE '2026-11-01'",
-        "DATE '2026-11-01' < local_ts",
-        "local_ts < DATE '294277-01-01'",
-        "local_ts > DATE '294277-01-01'",
-        "local_ts = DATE '294277-01-01'",
-        "instant >= DATE '2026-11-01'",
-        "instant < TIMESTAMP '2026-11-01 10:00'",
-        "local_ts < TIMESTAMPTZ '2026-11-01 00:00+00'",
-        "TIMESTAMPTZ '2026-11-01 00:00+00' <> local_ts",
-        "local_ts > TIMESTAMPTZ '294276-12-31 23:00:00+00'",
-        "instant > TIMESTAMP '4714-11-24 00:00:00 BC'",
-        "DATE '2026-11-01' < TIMESTAMP '2026-11-01 12:00'",
-        "TIMESTAMPTZ '2026-11-01 00:00+00' = DATE '2026-11-01'",
-    ]));
-}
-
-#[test]
-fn snapshot_between_and_not_between() {
-    insta::assert_snapshot!(where_cases(&[
-        "id BETWEEN 1 AND 10",
-        "id NOT BETWEEN 1 AND 10",
-        "event_day BETWEEN '2026-11-01' AND TIMESTAMP '2026-11-08 12:00'",
-        "local_ts NOT BETWEEN DATE '2026-11-01' AND '2026-11-08'",
-        "'2026-11-03' BETWEEN event_day AND event_day",
-        "instant BETWEEN NULL AND '2026-11-08'",
-    ]));
-}
-
-#[test]
-fn snapshot_range_containment() {
-    insta::assert_snapshot!(where_cases(&[
-        "instant <@ tstzrange('2026-11-01', '2026-11-08')",
-        "tstzrange('2026-11-01', '2026-11-08', '(]') @> instant",
-        "instant <@ tstzrange(DATE '2026-11-01', NULL::timestamptz, '[]')",
-        "local_ts <@ tsrange(NULL, '2026-11-08 12:00', '()')",
-        "local_ts <@ tsrange(NULL, NULL)",
-        "local_ts <@ tsrange('2026-11-01 10:00', '2026-11-01 10:00', '[]')",
-        "local_ts <@ tsrange('2026-11-01 10:00', '2026-11-01 10:00', '(]')",
-        "event_day <@ daterange('2026-11-01', '2026-11-08', '[]')",
-        "event_day <@ daterange('2026-11-01', '2026-11-02', '()')",
-        "event_day <@ daterange('2026-11-01', '2026-11-01', '(]')",
-        "event_day <@ daterange('-infinity', 'infinity', '[]')",
-        "event_day <@ daterange('-infinity', 'infinity', '()')",
-        "instant <@ '[2026-11-01,2026-11-08)'::tstzrange",
-        "instant <@ CAST('(\"2026-11-01 10:00\",]' AS tstzrange)",
-        "event_day <@ daterange '[2026-11-01,2026-11-08]'",
-        "event_day <@ ' EMPTY '::daterange",
-        "local_ts <@ '(,)'::tsrange",
-        "NOT (event_day <@ daterange('2026-11-01', NULL))",
-        "NULL <@ daterange('2026-11-01', '2026-11-08')",
-        "(event_day) <@ (daterange('2026-11-01', '2026-11-08'))",
-    ]));
-}
-
-#[test]
-fn snapshot_range_containment_in_select_list() {
-    let lowered = lower_ok(
-        TEMPORAL,
-        "SELECT id, instant <@ tstzrange('2026-11-01', NULL) AS since_november FROM events",
-    );
-    insta::assert_snapshot!(lowered.plan.to_string());
+fn where_conditions_lower_like_postgres() {
+    let tables = [
+        TYPED_LITERALS_AND_CASTS,
+        UNTYPED_LITERALS_TAKE_THE_TEMPORAL_OPERAND_TYPE,
+        CROSS_TYPE_COMPARISONS_FOLLOW_IMPLICIT_CASTS,
+        BETWEEN_AND_NOT_BETWEEN,
+        RANGE_CONTAINMENT,
+    ];
+    for table in tables {
+        assert_where_rows(TEMPORAL, "SELECT id FROM events", table);
+    }
 }
 
 #[test]
@@ -278,34 +202,17 @@ fn invalid_temporal_literals_report_the_literal_span() {
 fn out_of_range_casts_report_the_converted_literal_span() {
     let sql = "SELECT id FROM events WHERE local_ts = DATE '294277-01-01'::timestamp";
     let err = lower_err(TEMPORAL, sql);
-    assert!(
-        matches!(
-            &err,
-            FrontendError::InvalidTemporalLiteral {
-                source: TemporalError::OutOfRange { ty: SqlType::Timestamp, .. },
-                ..
-            }
-        ),
-        "{err:?}"
-    );
+    let FrontendError::InvalidTemporalLiteral { source, .. } = &err else {
+        panic!("expected InvalidTemporalLiteral, got {err:?}");
+    };
+    assert!(matches!(source, TemporalError::OutOfRange { ty: SqlType::Timestamp, .. }), "{err:?}");
     assert_eq!(span_text(sql, &err), "'294277-01-01'");
-}
-
-#[test]
-fn timestamptz_casts_to_a_local_date_past_the_timestamp_range() {
-    let predicate = |sql: &str| filter_predicate(&lower_ok(TEMPORAL, sql).plan);
-    assert_eq!(
-        predicate(
-            "SELECT id FROM events WHERE event_day = TIMESTAMPTZ '294276-12-31 23:00+00'::date"
-        ),
-        predicate("SELECT id FROM events WHERE event_day = DATE '294277-01-01'")
-    );
 }
 
 #[test]
 fn named_time_zones_resolve_literals_and_comparisons_through_the_bundled_tzdb() {
     assert_where_predicates(
-        SAO_PAULO,
+        &in_zone("America/Sao_Paulo", SAO_PAULO_EVENTS),
         "SELECT instant FROM events",
         &[
             ("instant > '2026-11-01 00:00+00'", "instant > TIMESTAMPTZ '2026-11-01 00:00:00+00'"),
@@ -317,61 +224,46 @@ fn named_time_zones_resolve_literals_and_comparisons_through_the_bundled_tzdb() 
 
 #[test]
 fn infinities_need_no_offset_from_a_named_session_zone() {
-    let utc_schema = SAO_PAULO.replace("America/Sao_Paulo", "UTC");
     let sql = "SELECT instant FROM events \
                WHERE instant = DATE 'infinity'::timestamptz \
                AND event_day = TIMESTAMPTZ '-infinity'::date \
                AND instant > TIMESTAMPTZ '-infinity'::timestamp \
                AND event_day < TIMESTAMPTZ 'infinity' \
                AND instant > DATE '-infinity'";
-    let lower_predicate = |schema_toml: &str| filter_predicate(&lower_ok(schema_toml, sql).plan);
-    assert_eq!(lower_predicate(SAO_PAULO), lower_predicate(&utc_schema));
+    let predicate =
+        |zone: &str| filter_predicate(&lower_ok(&in_zone(zone, SAO_PAULO_EVENTS), sql).plan);
+    assert_eq!(predicate("America/Sao_Paulo"), predicate("UTC"));
 }
 
 #[test]
 fn range_errors_report_postgres_messages_and_spans() {
-    let cases: [(&str, RangeError, &str); 6] = [
+    use RangeType::{DateRange, TstzRange};
+    use SqlType::{Date, Timestamp};
+    let malformed = RangeError::Malformed {
+        input: "[2026-11-01,2026-11-08".into(),
+        detail: MalformedRangeDetail::UnexpectedEnd,
+    };
+    let flags = RangeError::InvalidBoundFlags { flags: "[x".into() };
+    let element = |range, element| RangeError::ElementType { range, element };
+    let bound = |range, bound| RangeError::BoundType { range, bound };
+    let cases = [
         (
-            "SELECT id FROM events WHERE instant <@ tstzrange('2026-11-08', '2026-11-01')",
+            "instant <@ tstzrange('2026-11-08', '2026-11-01')",
             RangeError::LowerAboveUpper,
             "tstzrange('2026-11-08', '2026-11-01')",
         ),
+        ("event_day <@ '[2026-11-01,2026-11-08'::daterange", malformed, "'[2026-11-01,2026-11-08'"),
+        ("event_day <@ daterange('2026-11-01', NULL, '[x')", flags, "'[x'"),
+        ("event_day <@ daterange('2026-11-01', NULL, NULL)", RangeError::NullBoundFlags, "NULL"),
+        ("event_day <@ tstzrange('2026-11-01', NULL)", element(TstzRange, Date), "event_day"),
         (
-            "SELECT id FROM events WHERE event_day <@ '[2026-11-01,2026-11-08'::daterange",
-            RangeError::Malformed {
-                input: "[2026-11-01,2026-11-08".into(),
-                detail: MalformedRangeDetail::UnexpectedEnd,
-            },
-            "'[2026-11-01,2026-11-08'",
-        ),
-        (
-            "SELECT id FROM events WHERE event_day <@ daterange('2026-11-01', NULL, '[x')",
-            RangeError::InvalidBoundFlags { flags: "[x".into() },
-            "'[x'",
-        ),
-        (
-            "SELECT id FROM events WHERE event_day <@ daterange('2026-11-01', NULL, NULL)",
-            RangeError::NullBoundFlags,
-            "NULL",
-        ),
-        (
-            "SELECT id FROM events WHERE event_day <@ tstzrange('2026-11-01', NULL)",
-            RangeError::ElementType { range: RangeType::TstzRange, element: SqlType::Date },
-            "event_day",
-        ),
-        (
-            "SELECT id FROM events WHERE event_day <@ daterange(TIMESTAMP '2026-11-01', NULL)",
-            RangeError::BoundType { range: RangeType::DateRange, bound: SqlType::Timestamp },
+            "event_day <@ daterange(TIMESTAMP '2026-11-01', NULL)",
+            bound(DateRange, Timestamp),
             "'2026-11-01'",
         ),
     ];
-    for (sql, expected, spanned) in cases {
-        let err = lower_err(TEMPORAL, sql);
-        let FrontendError::InvalidRange { source, .. } = &err else {
-            panic!("expected InvalidRange for `{sql}`, got {err:?}");
-        };
-        assert_eq!(source, &expected, "`{sql}`");
-        assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
+    for (condition, expected, spanned) in cases {
+        assert_range_error(TEMPORAL, condition, &expected, spanned);
     }
     assert_eq!(
         RangeError::LowerAboveUpper.to_string(),
@@ -381,81 +273,54 @@ fn range_errors_report_postgres_messages_and_spans() {
 
 #[test]
 fn untyped_range_elements_resolve_as_ranges_like_postgres() {
-    let malformed = "SELECT id FROM events WHERE '2026-11-03' <@ daterange('2026-11-01', NULL)";
-    let err = lower_err(TEMPORAL, malformed);
+    let malformed = "'2026-11-03' <@ daterange('2026-11-01', NULL)";
+    let missing_bracket = RangeError::Malformed {
+        input: "2026-11-03".into(),
+        detail: MalformedRangeDetail::MissingLeftBracket,
+    };
+    assert_range_error(TEMPORAL, malformed, &missing_bracket, "'2026-11-03'");
     assert_eq!(
-        err,
-        FrontendError::InvalidRange {
-            source: RangeError::Malformed {
-                input: "2026-11-03".into(),
-                detail: MalformedRangeDetail::MissingLeftBracket,
-            },
-            span: err.span(),
-        }
-    );
-    assert_eq!(span_text(malformed, &err), "'2026-11-03'");
-    assert_eq!(
-        err.to_string(),
+        lower_err(TEMPORAL, &format!("SELECT id FROM events WHERE {malformed}")).to_string(),
         "malformed range literal: \"2026-11-03\": Missing left parenthesis or bracket."
     );
-
-    let range_literal =
-        "SELECT id FROM events WHERE daterange('2026-11-01', NULL) @> '[2026-11-03,)'";
-    let err = lower_err(TEMPORAL, range_literal);
-    assert!(matches!(err, FrontendError::UnsupportedConstruct { .. }), "{err:?}");
-    assert_eq!(span_text(range_literal, &err), "'[2026-11-03,)'");
 }
+
+const UNSUPPORTED_TEMPORAL_CONSTRUCTS: &str = "
+event_day::timestamp > TIMESTAMP '2026-11-01' | event_day
+local_ts::timestamp(3) > TIMESTAMP '2026-11-01' | local_ts
+instant <@ tstzrange(instant, NULL) | instant
+instant <@ tstzrange('2026-11-01') | tstzrange('2026-11-01')
+instant <@ instant | instant
+event_day = 5::date | 5
+(id + 1)::date IS NULL | id + 1
+event_day = TRY_CAST('2026-11-01' AS date) | '2026-11-01'
+'[2026-11-01,)'::daterange IS NULL | '[2026-11-01,)'
+event_day = '10:00'::time | '10:00'
+daterange(NULL, NULL) @> '[2026-11-01,)'::daterange | daterange(NULL, NULL) @> '[2026-11-01,)'
+daterange('2026-11-01', NULL) @> '[2026-11-03,)' | '[2026-11-03,)'
+";
 
 #[test]
 fn unsupported_temporal_constructs_report_spans() {
-    let cases = [
-        ("event_day::timestamp > TIMESTAMP '2026-11-01'", "event_day"),
-        ("local_ts::timestamp(3) > TIMESTAMP '2026-11-01'", "local_ts"),
-        ("instant <@ tstzrange(instant, NULL)", "instant"),
-        ("instant <@ tstzrange('2026-11-01')", "tstzrange('2026-11-01')"),
-        ("instant <@ instant", "instant"),
-        ("event_day = 5::date", "5"),
-        ("(id + 1)::date IS NULL", "id + 1"),
-        ("event_day = TRY_CAST('2026-11-01' AS date)", "'2026-11-01'"),
-        ("'[2026-11-01,)'::daterange IS NULL", "'[2026-11-01,)'"),
-        ("event_day = '10:00'::time", "'10:00'"),
-        (
-            "daterange(NULL, NULL) @> '[2026-11-01,)'::daterange",
-            "daterange(NULL, NULL) @> '[2026-11-01,)'",
-        ),
-    ];
-    for (condition, spanned) in cases {
+    for [condition, spanned] in rows(UNSUPPORTED_TEMPORAL_CONSTRUCTS) {
         let sql = format!("SELECT id FROM events WHERE {condition}");
-        let err = lower_err(TEMPORAL, &sql);
-        assert!(matches!(err, FrontendError::UnsupportedConstruct { .. }), "`{sql}`: {err:?}");
-        assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
+        assert_unsupported_span(TEMPORAL, &sql, spanned);
     }
 }
 
+const CLOCK_FUNCTIONS: &str = "
+SELECT id FROM events WHERE seen_at >= now() | now | now
+SELECT id FROM events WHERE seen_at < CURRENT_TIMESTAMP | CURRENT_TIMESTAMP | current_timestamp
+SELECT id FROM events WHERE event_day = current_date | current_date | current_date
+SELECT id FROM events WHERE seen_at > pg_catalog.now() | pg_catalog.now | now
+SELECT clock_timestamp() AS checked_at FROM events | clock_timestamp | clock_timestamp
+";
+
 #[test]
 fn clock_functions_are_rejected_as_depending_on_the_current_time() {
-    let cases = [
-        ("SELECT id FROM events WHERE seen_at >= now()", "now", "now"),
-        (
-            "SELECT id FROM events WHERE seen_at < CURRENT_TIMESTAMP",
-            "CURRENT_TIMESTAMP",
-            "current_timestamp",
-        ),
-        ("SELECT id FROM events WHERE event_day = current_date", "current_date", "current_date"),
-        ("SELECT id FROM events WHERE seen_at > pg_catalog.now()", "pg_catalog.now", "now"),
-        (
-            "SELECT clock_timestamp() AS checked_at FROM events",
-            "clock_timestamp",
-            "clock_timestamp",
-        ),
-    ];
-    for (sql, spanned, name) in cases {
-        let err = lower_err(TEMPORAL, sql);
-        let FrontendError::UnsupportedConstruct { construct, .. } = &err else {
-            panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
-        };
-        assert_eq!(construct, &format!("`{name}`, which depends on the current time"), "`{sql}`");
-        assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
+    for [sql, spanned, name] in rows(CLOCK_FUNCTIONS) {
+        let construct = format!("`{name}`, which depends on the current time");
+        assert_unsupported(sql, &lower_err(TEMPORAL, sql), &construct, spanned);
     }
 }
 
@@ -476,23 +341,4 @@ fn columns_of_different_temporal_types_stay_a_type_error() {
 fn between_symmetric_is_not_parsed_by_sqlparser() {
     let err = lower_err(TEMPORAL, "SELECT id FROM events WHERE id BETWEEN SYMMETRIC 10 AND 1");
     assert!(matches!(err, FrontendError::SqlParse { .. }), "{err:?}");
-}
-
-#[test]
-fn select_list_temporal_literals_keep_their_types() {
-    let lowered = lower_ok(
-        TEMPORAL,
-        "SELECT DATE '2026-11-01' AS d, '2026-11-01 10:00'::timestamp AS ts, \
-         CAST('2026-11-01' AS timestamptz) AS tz, '2026-11-01' AS untyped \
-         FROM events",
-    );
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("d", SqlType::Date, false),
-            ("ts", SqlType::Timestamp, false),
-            ("tz", SqlType::TimestampTz, false),
-            ("untyped", SqlType::Text, false),
-        ]
-    );
 }

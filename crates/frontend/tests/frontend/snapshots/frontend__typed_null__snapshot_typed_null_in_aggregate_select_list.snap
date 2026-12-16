@@ -1,7 +1,0 @@
----
-source: crates/frontend/tests/frontend/typed_null.rs
-expression: lowered.plan.to_string()
----
-Project [event_day AS event_day, NULL::DATE AS no_day, n AS n]
-  Aggregate [group_by: event_day; aggs: COUNT(*) AS n]
-    Scan public.events

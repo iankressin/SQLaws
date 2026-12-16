@@ -1,7 +1,0 @@
----
-source: crates/frontend/tests/frontend/lower_snapshots.rs
-expression: lowered.plan.to_string()
----
-Project [total AS total, cnt AS cnt]
-  Aggregate [aggs: SUM(amount) AS total, COUNT(*) AS cnt]
-    Scan public.orders

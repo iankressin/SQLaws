@@ -1,17 +1,3 @@
-[[tables]]
-name = "orders"
-columns = [
-  { name = "order_id", type = "int", nullable = false },
-  { name = "amount", type = "int", nullable = false },
-]
-
-[[tables]]
-name = "payments"
-columns = [
-  { name = "payment_id", type = "int", nullable = false },
-  { name = "order_id", type = "int", nullable = false },
-]
-
 [[axioms]]
 kind = "uniq"
 table = "orders"
