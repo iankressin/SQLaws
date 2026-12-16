@@ -8,6 +8,10 @@ fn not_nan(column: &str) -> ScalarExpression {
     neq(ucol(column), numeric_lit("NaN"))
 }
 
+fn x() -> ScalarExpression {
+    ucol("x")
+}
+
 fn marker(input: RelationalExpression) -> RelationalExpression {
     project(input, vec![(typed_null_lit(SqlType::Int), "marker")])
 }
@@ -25,15 +29,13 @@ fn typmods_store_nan_above_every_finite_value_but_only_unconstrained_numerics_st
     for (columns, limit) in
         [("x numeric(5,0) not null", "99999"), ("x numeric(10,2) not null", "99999999.99")]
     {
-        let above_limit = gt(ucol("x"), numeric_lit(limit));
-        let cx = row_satisfying(columns, above_limit).expect("NaN exceeds the limit");
+        let cx =
+            row_satisfying(columns, gt(x(), numeric_lit(limit))).expect("NaN exceeds the limit");
         assert!(t_cells(&cx, "x").contains(&numeric_cell("NaN")), "{cx:?}");
-        let finite_above = and(gt(ucol("x"), numeric_lit(limit)), not_nan("x"));
+        let finite_above = and(gt(x(), numeric_lit(limit)), not_nan("x"));
         assert!(row_satisfying(columns, finite_above).is_none());
     }
-
-    let infinite =
-        or(eq(ucol("x"), numeric_lit("Infinity")), eq(ucol("x"), numeric_lit("-Infinity")));
+    let infinite = or(eq(x(), numeric_lit("Infinity")), eq(x(), numeric_lit("-Infinity")));
     assert!(row_satisfying("x numeric(5,0) not null", infinite.clone()).is_none());
     let cx = row_satisfying("x numeric not null", infinite)
         .expect("unconstrained numeric stores infinities");
@@ -44,20 +46,16 @@ fn typmods_store_nan_above_every_finite_value_but_only_unconstrained_numerics_st
 #[test]
 fn negative_and_oversized_scales_hold_only_rounded_multiples_or_small_fractions() {
     let rounded = "x numeric(2,-3) not null";
-    let x_is = |value: &str| eq(ucol("x"), numeric_lit(value));
-    let not_multiple = and(
-        and(neq(ucol("x"), numeric_lit("0")), gt(ucol("x"), numeric_lit("-1000"))),
-        lt(ucol("x"), numeric_lit("1000")),
-    );
+    let n = numeric_lit;
+    let x_is = |value: &str| eq(x(), n(value));
+    let not_multiple = and(and(neq(x(), n("0")), gt(x(), n("-1000"))), lt(x(), n("1000")));
     assert!(row_satisfying(rounded, not_multiple).is_none());
-    let too_large = and(gte(ucol("x"), numeric_lit("100000")), not_nan("x"));
-    assert!(row_satisfying(rounded, too_large).is_none());
+    assert!(row_satisfying(rounded, and(gte(x(), n("100000")), not_nan("x"))).is_none());
     assert!(row_satisfying(rounded, x_is("12500")).is_none());
     let cx = row_satisfying(rounded, x_is("-99000")).expect("-99000");
     assert!(t_cells(&cx, "x").contains(&numeric_cell("-99000")));
-
     let fractions = "x numeric(3,5) not null";
-    let too_large = and(gte(ucol("x"), numeric_lit("0.01")), not_nan("x"));
+    let too_large = and(gte(x(), n("0.01")), not_nan("x"));
     assert!(row_satisfying(fractions, too_large).is_none());
     assert!(row_satisfying(fractions, x_is("0.000001")).is_none());
     let cx = row_satisfying(fractions, x_is("0.00999")).expect("fits");
@@ -67,24 +65,19 @@ fn negative_and_oversized_scales_hold_only_rounded_multiples_or_small_fractions(
 #[test]
 fn opposite_infinities_add_to_nan_and_nan_needs_a_nan_or_opposite_infinities() {
     let columns = "x numeric not null, y numeric not null";
-    let opposite =
-        and(eq(ucol("x"), numeric_lit("Infinity")), eq(ucol("y"), numeric_lit("-Infinity")));
-    let not_nan_sum = neq(add(ucol("x"), ucol("y")), numeric_lit("NaN"));
+    let (n, y) = (numeric_lit, || ucol("y"));
+    let opposite = and(eq(x(), n("Infinity")), eq(y(), n("-Infinity")));
+    let not_nan_sum = neq(add(x(), y()), n("NaN"));
     assert!(row_satisfying(columns, and(opposite, not_nan_sum)).is_none());
-    let same_infinities_minus = and(
-        and(eq(ucol("x"), numeric_lit("Infinity")), eq(ucol("y"), ucol("x"))),
-        neq(bin(BinaryOp::Sub, ucol("x"), ucol("y")), numeric_lit("NaN")),
-    );
-    assert!(row_satisfying(columns, same_infinities_minus).is_none());
+    let same_infinities = and(eq(x(), n("Infinity")), eq(y(), x()));
+    let not_nan_difference = neq(bin(BinaryOp::Sub, x(), y()), n("NaN"));
+    assert!(row_satisfying(columns, and(same_infinities, not_nan_difference)).is_none());
 
-    let nan_sum =
-        and(eq(add(ucol("x"), ucol("y")), numeric_lit("NaN")), and(not_nan("x"), not_nan("y")));
+    let nan_sum = and(eq(add(x(), y()), n("NaN")), and(not_nan("x"), not_nan("y")));
     let cx = row_satisfying(columns, nan_sum).expect("opposite infinities sum to NaN");
     let pairs: Vec<_> = t_cells(&cx, "x").into_iter().zip(t_cells(&cx, "y")).collect();
-    let opposite_pairs = [
-        (numeric_cell("Infinity"), numeric_cell("-Infinity")),
-        (numeric_cell("-Infinity"), numeric_cell("Infinity")),
-    ];
+    let (inf, neg_inf) = (numeric_cell("Infinity"), numeric_cell("-Infinity"));
+    let opposite_pairs = [(inf.clone(), neg_inf.clone()), (neg_inf, inf)];
     assert!(pairs.iter().any(|pair| opposite_pairs.contains(pair)), "{cx:?}");
 }
 
@@ -97,18 +90,15 @@ fn numeric_sum_is_null_over_no_values_and_nan_only_with_a_nan_or_both_infinities
         .find_violation(&sum_x, &not_null_law("total"))
         .expect("SUM over zero non-NULL rows is NULL");
     assert!(t_cells(&cx, "x").iter().all(CellValue::is_null), "{cx:?}");
-    assert_eq!(cx.output.rows.len(), 1);
-    assert_eq!(cx.output.rows[0].cells, vec![CellValue::Null]);
-
+    assert_eq!(cx.output.rows, [row([CellValue::Null])]);
     let nan_total = marker(filter(sum_x, eq(ucol("total"), numeric_lit("NaN"))));
     let law = not_null_law("marker");
     let cx = t("x numeric", 2).find_violation(&nan_total, &law).expect("a NaN SUM is reachable");
     let xs = t_cells(&cx, "x");
     let has = |text: &str| xs.contains(&numeric_cell(text));
     assert!(has("NaN") || (has("Infinity") && has("-Infinity")), "{cx:?}");
-
-    let typmod = t("x numeric(10,2)", 2);
-    let cx = typmod.find_violation(&nan_total, &law).expect("NaN cell reaches SUM");
+    let cx =
+        t("x numeric(10,2)", 2).find_violation(&nan_total, &law).expect("NaN cell reaches SUM");
     assert!(t_cells(&cx, "x").contains(&numeric_cell("NaN")), "{cx:?}");
 }
 
@@ -124,7 +114,6 @@ fn numeric_arithmetic_propagates_null_and_keeps_the_numeric_type() {
         t("x numeric", 2).find_violation(&plan, &not_null_law("total")).expect("NULL + 1 is NULL");
     assert!(t_cells(&cx, "x").contains(&CellValue::Null), "{cx:?}");
     assert!(column_cells(&cx.output, "total").contains(&CellValue::Null));
-
     t("x numeric not null", 2).proves(&plan, &not_null_law("negated"));
 }
 
@@ -137,7 +126,6 @@ fn bag_semantics_keep_duplicate_numerics_until_distinct() {
     let xs = column_cells(&cx.output, "x");
     assert_eq!(xs.len(), 2, "{cx:?}");
     assert_eq!(xs[0], xs[1]);
-
     t(columns, 3).proves(&distinct(projected), &law);
 }
 
@@ -154,14 +142,12 @@ fn nan_equals_nan_in_unique_axioms_distinct_group_by_and_join_keys() {
         assert_eq!(column_cells(&cx.output, "x"), vec![numeric_cell(value), numeric_cell(value)]);
         t(columns, 3).with(vec![unique_axiom("t", &["x"], true)]).proves(&plan, &law);
     }
-
     let nan_rows = scan_where("t", eq(ucol("x"), numeric_lit("NaN")));
     let grouped = aggregate(nan_rows.clone(), vec![uref("x")], vec![agg_count_star("n")]);
     let collapsed = distinct(project_columns(nan_rows, &["x"]));
     for plan in [grouped, collapsed] {
         t("x numeric", 3).proves(&plan, &unique_law(&["x"], false));
     }
-
     let on = eq(qcol("a", "x"), qcol("b", "x"));
     let self_join = join(JoinKind::Left, scan("t", Some("a")), scan("t", Some("b")), on);
     let matched = filter(self_join, is_not_null(qcol("a", "x")));
@@ -195,9 +181,7 @@ fn non_decimal_models_are_refined_to_postgresql_decimals() {
     numeric.proves(&thirds_and_halves(3), &law);
     let cx = numeric.find_violation(&thirds_and_halves(2), &law).expect("x = 0.5");
     assert!(t_cells(&cx, "x").contains(&numeric_cell("0.5")), "{cx:?}");
-
-    let typmod = t("x numeric(10,2) not null, y int", 2);
-    typmod.proves(&thirds_and_halves(3), &law);
+    t("x numeric(10,2) not null, y int", 2).proves(&thirds_and_halves(3), &law);
 }
 
 #[test]
@@ -231,7 +215,6 @@ fn grouped_numeric_sums_preserve_the_total_even_with_nan_and_infinities() {
         aggregate(scan("t", None), vec![uref("k")], vec![agg_sum(uref("amount"), "total")]);
     let law = preserves_sum_law("t", "amount", "total");
     t(columns, 3).proves(&grouped, &law);
-
     let positive_rows = scan_where("t", gt(ucol("amount"), numeric_lit("0")));
     let positive = project(positive_rows, vec![(ucol("amount"), "total")]);
     let cx = t(columns, 2).find_violation(&positive, &law).expect("dropping rows changes SUM");
