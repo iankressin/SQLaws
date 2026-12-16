@@ -195,7 +195,7 @@ fn aggregate_column(
     let argument_type = argument.map(|column| column.ty);
     let Some(AggResult { ty, nullable }) = agg.op.func.result(argument_type, agg.op.distinct)
     else {
-        let ty = argument_type.map(|argument_type| argument_type.sql);
+        let ty = argument_type.map(|ty| ty.sql);
         return Err(IrError::UnsupportedAggregateArgument { op: agg.op.clone(), ty });
     };
     Ok(OutputColumn { qualifier: None, name: agg.alias.clone(), ty, nullable })
@@ -252,7 +252,12 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
     let (ty, context) = match op {
         UnaryOp::Not => (SqlType::Bool, TypeContext::NotOperand),
         UnaryOp::Neg => {
-            (arithmetic_operand_type(operand, operand), TypeContext::UnaryNegationOperand)
+            let ty = if operand.sql() == Some(SqlType::Numeric) {
+                SqlType::Numeric
+            } else {
+                SqlType::Int
+            };
+            (ty, TypeContext::UnaryNegationOperand)
         }
         // SQL IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
         UnaryOp::IsNull | UnaryOp::IsNotNull => return Ok(Typed::known(SqlType::Bool, false)),
@@ -262,23 +267,43 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
 }
 
 fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, IrError> {
-    use BinaryOp::{Add, And, Eq, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
-    use SqlType::{Bool, Text};
-    use TypeContext::{ArithmeticOperand, EqualityComparison, LogicalOperand, OrderingComparison};
     let nullable = left.nullable || right.nullable;
     let promoted = promotes_to_numeric(left.sql(), right.sql());
     let (operand_ty, result_ty, context) = match op {
-        Eq | Neq | Lt | Lte | Gt | Gte if promoted => return Ok(Typed::known(Bool, nullable)),
-        Add | Sub if promoted => return Ok(Typed::known(SqlType::Numeric, nullable)),
-        Eq | Neq => (left.sql(), Bool, EqualityComparison),
-        Like | ILike => (Some(Text), Bool, TypeContext::TextPattern),
-        TextBefore => (Some(Text), Bool, OrderingComparison),
-        Lt | Lte | Gt | Gte => (Some(ordering_operand_type(left, right)), Bool, OrderingComparison),
-        Add | Sub => {
-            let ty = arithmetic_operand_type(left, right);
-            (Some(ty), ty, ArithmeticOperand)
+        BinaryOp::Eq
+        | BinaryOp::Neq
+        | BinaryOp::Lt
+        | BinaryOp::Lte
+        | BinaryOp::Gt
+        | BinaryOp::Gte
+            if promoted =>
+        {
+            return Ok(Typed::known(SqlType::Bool, nullable));
         }
-        And | Or => (Some(Bool), Bool, LogicalOperand),
+        BinaryOp::Add | BinaryOp::Sub if promoted => {
+            return Ok(Typed::known(SqlType::Numeric, nullable));
+        }
+        BinaryOp::Eq | BinaryOp::Neq => {
+            (left.sql(), SqlType::Bool, TypeContext::EqualityComparison)
+        }
+        BinaryOp::Like | BinaryOp::ILike => {
+            (Some(SqlType::Text), SqlType::Bool, TypeContext::TextPattern)
+        }
+        BinaryOp::TextBefore => {
+            (Some(SqlType::Text), SqlType::Bool, TypeContext::OrderingComparison)
+        }
+        BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => (
+            Some(ordering_operand_type(left, right)),
+            SqlType::Bool,
+            TypeContext::OrderingComparison,
+        ),
+        BinaryOp::Add | BinaryOp::Sub => {
+            let ty = arithmetic_operand_type(left, right);
+            (Some(ty), ty, TypeContext::ArithmeticOperand)
+        }
+        BinaryOp::And | BinaryOp::Or => {
+            (Some(SqlType::Bool), SqlType::Bool, TypeContext::LogicalOperand)
+        }
     };
     require_operand_type(left, operand_ty, context)?;
     require_operand_type(right, operand_ty, context)?;

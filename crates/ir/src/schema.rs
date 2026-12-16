@@ -30,10 +30,14 @@ impl SqlType {
     /// Whether values of the type are numbers, which arithmetic, SUM and AVG accept.
     #[must_use]
     pub const fn is_numeric(self) -> bool {
-        use SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
         match self {
-            Int | Numeric => true,
-            Bool | Text | Date | Timestamp | TimestampTz | Opaque => false,
+            Self::Int | Self::Numeric => true,
+            Self::Bool
+            | Self::Text
+            | Self::Date
+            | Self::Timestamp
+            | Self::TimestampTz
+            | Self::Opaque => false,
         }
     }
 }

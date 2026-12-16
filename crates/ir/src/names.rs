@@ -100,10 +100,12 @@ impl Serialize for TableName {
 
 impl<'de> Deserialize<'de> for TableName {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let expecting = "a canonical schema-qualified table name such as `public.orders`";
-        let invalid = "table name";
-        let parse = parse_canonical_table_name;
-        deserializer.deserialize_str(CanonicalTextVisitor { expecting, invalid, parse })
+        let visitor = CanonicalTextVisitor {
+            expecting: "a canonical schema-qualified table name such as `public.orders`",
+            invalid: "table name",
+            parse: parse_canonical_table_name,
+        };
+        deserializer.deserialize_str(visitor)
     }
 }
 
@@ -182,10 +184,12 @@ impl Serialize for TableQualifier {
 
 impl<'de> Deserialize<'de> for TableQualifier {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let expecting = "a canonical table qualifier such as `orders` or `public.orders`";
-        let invalid = "table qualifier";
-        let parse = parse_canonical_table_qualifier;
-        deserializer.deserialize_str(CanonicalTextVisitor { expecting, invalid, parse })
+        let visitor = CanonicalTextVisitor {
+            expecting: "a canonical table qualifier such as `orders` or `public.orders`",
+            invalid: "table qualifier",
+            parse: parse_canonical_table_qualifier,
+        };
+        deserializer.deserialize_str(visitor)
     }
 }
 
@@ -267,8 +271,10 @@ pub(crate) fn write_quoted(text: &str, quote: char, f: &mut fmt::Formatter<'_>) 
 }
 
 fn is_unquoted_sql_ident(name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
-    name.bytes().next().is_some_and(|first| !first.is_ascii_digit()) && name.bytes().all(is_ident)
+    let mut bytes = name.bytes();
+    let valid_start = bytes.next().is_some_and(|byte| byte.is_ascii_lowercase() || byte == b'_');
+    valid_start
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 fn parse_sql_ident(input: &str) -> Option<(String, &str)> {

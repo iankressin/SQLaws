@@ -90,9 +90,11 @@ mod tests {
         assert_eq!(TypeContext::PreservesSumInputColumn.to_string(), "PreservesSum input column");
         assert_eq!(TypeContext::PreservesSumOutputColumn.to_string(), "PreservesSum output column");
 
-        let (expected, actual, context) =
-            (SqlType::Int, SqlType::Text, TypeContext::ArithmeticOperand);
-        let mismatch = IrError::TypeMismatch { expected, actual, context };
+        let mismatch = IrError::TypeMismatch {
+            expected: SqlType::Int,
+            actual: SqlType::Text,
+            context: TypeContext::ArithmeticOperand,
+        };
         let message = "type mismatch in arithmetic operand: expected INT, found TEXT";
         assert_eq!(mismatch.to_string(), message);
     }

@@ -344,15 +344,16 @@ impl fmt::Display for Decimal {
             return f.write_str("0");
         }
         let sign = if self.negative { "-" } else { "" };
-        let digits = &self.digits;
         if self.exponent <= 0 {
-            return write!(f, "{sign}0.{}{digits}", zeros(-i64::from(self.exponent)));
+            return write!(f, "{sign}0.{}{}", zeros(-i64::from(self.exponent)), self.digits);
         }
         let integer_len = usize::try_from(self.exponent).unwrap_or(usize::MAX);
-        match digits.split_at_checked(integer_len) {
+        match self.digits.split_at_checked(integer_len) {
             Some((integer, "")) => write!(f, "{sign}{integer}"),
             Some((integer, fraction)) => write!(f, "{sign}{integer}.{fraction}"),
-            None => write!(f, "{sign}{digits}{}", "0".repeat(integer_len - digits.len())),
+            None => {
+                write!(f, "{sign}{}{}", self.digits, "0".repeat(integer_len - self.digits.len()))
+            }
         }
     }
 }
