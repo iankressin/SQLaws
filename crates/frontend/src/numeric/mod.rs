@@ -6,9 +6,7 @@ mod tests;
 
 use std::fmt;
 
-use sqlws_ir::{
-    Numeric, NumericFieldOverflow, NumericParseError, NumericTypmod, NumericTypmodError,
-};
+use sqlws_ir::{Numeric, NumericFieldOverflow, NumericParseError, NumericTypmodError};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum IntegerTarget {
@@ -59,17 +57,6 @@ pub(crate) fn parse_numeric(input: &str) -> Result<Numeric, NumericError> {
         NumericParseError::InvalidSyntax => NumericError::InvalidSyntax { input: input.to_owned() },
         NumericParseError::Overflow => NumericError::Overflow,
     })
-}
-
-/// Rounds finite values to `typmod.scale()` and enforces `typmod`'s range.
-///
-/// # Errors
-/// Returns [`NumericError::FieldOverflow`] if `value` is infinite or overflows `typmod`.
-pub(crate) fn apply_typmod(
-    value: &Numeric,
-    typmod: NumericTypmod,
-) -> Result<Numeric, NumericError> {
-    value.apply_typmod(typmod).map_err(NumericError::FieldOverflow)
 }
 
 /// Casts a `numeric` literal to a fixed-width integer, rounding half away from zero.

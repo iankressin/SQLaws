@@ -2,7 +2,7 @@ use std::fmt::Display;
 
 use sqlws_ir::NumericTypmod;
 
-use super::{IntegerTarget, NumericError, apply_typmod, cast_numeric_to_integer, parse_numeric};
+use super::{IntegerTarget, NumericError, cast_numeric_to_integer, parse_numeric};
 use crate::tsv;
 
 /// An input and the outcome `PostgreSQL` 16 recorded for it: the canonical value text (as
@@ -119,7 +119,8 @@ fn typmods_round_and_overflow_like_postgres_16() {
         let (input, precision, scale) =
             (tsv::unescape(input), tsv::number(precision), tsv::number(scale));
         let typmod = NumericTypmod::new(precision, scale).expect("a valid typmod");
-        let result = parse_numeric(&input).and_then(|value| apply_typmod(&value, typmod));
+        let result = parse_numeric(&input)
+            .and_then(|value| value.apply_typmod(typmod).map_err(NumericError::from));
         mismatch(&format!("as numeric({precision},{scale})"), &input, result, expected)
     });
 }

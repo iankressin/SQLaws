@@ -12,7 +12,7 @@ use super::rewrite::unwrap_nested;
 use super::temporal::{TemporalType, TemporalValue};
 use super::{Lowerer, Result};
 use crate::error::FrontendError;
-use crate::numeric::{IntegerTarget, apply_typmod, cast_numeric_to_integer};
+use crate::numeric::{IntegerTarget, cast_numeric_to_integer};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TypedConstant<'e> {
@@ -220,7 +220,7 @@ impl Lowerer<'_> {
     // then rejects it unless its absolute value is below 10^(p - s).
     fn fit_to_typmod(&self, value: Numeric, target: CastTarget, span: Span) -> Result<Numeric> {
         let Some(typmod) = target.typmod else { return Ok(value) };
-        apply_typmod(&value, typmod).map_err(|source| self.numeric_error(source, span))
+        value.apply_typmod(typmod).map_err(|source| self.numeric_error(source.into(), span))
     }
 
     fn text_constant(
