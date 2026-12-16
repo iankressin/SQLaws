@@ -6,11 +6,6 @@ use crate::oracle::{
 
 const SELECT_ALL: &str = "SELECT * FROM t";
 
-enum Rejection {
-    OutsidePostgres(SqlType),
-    ByDuckDb,
-}
-
 fn temporal_row(date: Date, timestamp: Timestamp) -> Row {
     row([CellValue::Date(date), CellValue::Timestamp(timestamp), CellValue::TimestampTz(timestamp)])
 }
@@ -28,13 +23,9 @@ fn pool_rows() -> Vec<Row> {
     rows
 }
 
-fn load(
-    session: &mut DuckDbSession,
-    sql: &str,
-    rows: Vec<Row>,
-) -> Result<TableInstance, OracleError> {
+fn load(db: &mut DuckDbSession, sql: &str, rows: Vec<Row>) -> Result<TableInstance, OracleError> {
     let catalog = tables(&[("t", "d date, ts timestamp, tz timestamptz")]);
-    session.execute_one(sql, &catalog, &inputs([("t", temporal_table(rows))]))
+    db.execute_one(sql, &catalog, &inputs([("t", temporal_table(rows))]))
 }
 
 fn open_session() -> DuckDbSession {
@@ -119,29 +110,22 @@ fn duckdb_reads_utc_timestamptz_text_and_postgresql_extremes_and_its_own_max() {
 #[test]
 fn duckdb_rejects_temporal_text_outside_postgresql_or_its_own_range() {
     let mut session = open_session();
-    for (sql, expected) in [
-        ("SELECT DATE '4714-11-23 (BC)' AS v", Rejection::OutsidePostgres(SqlType::Date)),
-        ("SELECT DATE '5874898-01-01' AS v", Rejection::OutsidePostgres(SqlType::Date)),
-        (
-            "SELECT TIMESTAMP '4714-11-23 (BC) 23:59:59.999999' AS v",
-            Rejection::OutsidePostgres(SqlType::Timestamp),
-        ),
-        (
-            "SELECT TIMESTAMPTZ '5000-01-01 (BC) 00:00:00+00' AS v",
-            Rejection::OutsidePostgres(SqlType::TimestampTz),
-        ),
-        ("SELECT TIMESTAMP '294247-01-10 04:00:54.775807' AS v", Rejection::ByDuckDb),
-        ("SELECT TIMESTAMPTZ '294247-01-10 04:00:54.775807+00' AS v", Rejection::ByDuckDb),
+    for (sql, expected_ty) in [
+        ("SELECT DATE '4714-11-23 (BC)' AS v", SqlType::Date),
+        ("SELECT DATE '5874898-01-01' AS v", SqlType::Date),
+        ("SELECT TIMESTAMP '4714-11-23 (BC) 23:59:59.999999' AS v", SqlType::Timestamp),
+        ("SELECT TIMESTAMPTZ '5000-01-01 (BC) 00:00:00+00' AS v", SqlType::TimestampTz),
     ] {
         let result = session.query_current(sql);
-        let rejected = match expected {
-            Rejection::OutsidePostgres(expected_ty) => matches!(
-                result,
-                Err(OracleError::OutsidePostgresDomain { ty, .. }) if ty == expected_ty
-            ),
-            Rejection::ByDuckDb => matches!(result, Err(OracleError::DuckDb(_))),
-        };
-        assert!(rejected, "{sql}: {result:?}");
+        let outside = matches!(result, Err(OracleError::OutsidePostgresDomain { ty, .. }) if ty == expected_ty);
+        assert!(outside, "{sql}: {result:?}");
+    }
+    for sql in [
+        "SELECT TIMESTAMP '294247-01-10 04:00:54.775807' AS v",
+        "SELECT TIMESTAMPTZ '294247-01-10 04:00:54.775807+00' AS v",
+    ] {
+        let rejected = session.query_current(sql);
+        assert!(matches!(rejected, Err(OracleError::DuckDb(_))), "{sql}: {rejected:?}");
     }
 }
 

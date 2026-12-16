@@ -35,13 +35,15 @@ fn tbl<const C: usize, const R: usize>(
     table_rows(&columns, rows.into_iter().map(row).collect())
 }
 
-fn orders<const R: usize>(rows: [[CellValue; 2]; R]) -> Inputs {
+type Pairs<const N: usize> = [[CellValue; 2]; N];
+
+fn orders<const R: usize>(rows: Pairs<R>) -> Inputs {
     inputs([("orders", tbl(["id", "amount"], rows))])
 }
 
 fn orders_and_payments<const O: usize, const P: usize>(
-    orders: [[CellValue; 2]; O],
-    payments: [[CellValue; 2]; P],
+    orders: Pairs<O>,
+    payments: Pairs<P>,
 ) -> Inputs {
     inputs([
         ("orders", tbl(["id", "amount"], orders)),

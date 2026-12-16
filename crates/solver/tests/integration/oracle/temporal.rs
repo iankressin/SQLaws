@@ -40,7 +40,9 @@ pub(super) fn date_value(date: Date) -> Option<Value> {
     let days = match date {
         Date::NEG_INFINITY => DUCKDB_DATE_NEG_INFINITY,
         Date::INFINITY => DUCKDB_DATE_INFINITY,
-        finite => finite_duckdb_days(finite)?,
+        finite => i32::try_from(i64::from(finite.days()) + UNIX_EPOCH_DAYS_BEFORE_2000)
+            .ok()
+            .filter(|days| DUCKDB_DATE_NEG_INFINITY < *days && *days < DUCKDB_DATE_INFINITY)?,
     };
     Some(Value::Date32(days))
 }
@@ -49,20 +51,11 @@ pub(super) fn timestamp_value(timestamp: Timestamp) -> Option<Value> {
     let micros = match timestamp {
         Timestamp::NEG_INFINITY => DUCKDB_TIMESTAMP_NEG_INFINITY,
         Timestamp::INFINITY => DUCKDB_TIMESTAMP_INFINITY,
-        finite => finite_duckdb_micros(finite)?,
+        finite => finite.micros().checked_add(UNIX_EPOCH_MICROS_BEFORE_2000).filter(|micros| {
+            DUCKDB_TIMESTAMP_NEG_INFINITY < *micros && *micros < DUCKDB_TIMESTAMP_INFINITY
+        })?,
     };
     Some(Value::Timestamp(TimeUnit::Microsecond, micros))
-}
-
-fn finite_duckdb_days(date: Date) -> Option<i32> {
-    let shifted = i32::try_from(i64::from(date.days()) + UNIX_EPOCH_DAYS_BEFORE_2000).ok()?;
-    (DUCKDB_DATE_NEG_INFINITY < shifted && shifted < DUCKDB_DATE_INFINITY).then_some(shifted)
-}
-
-fn finite_duckdb_micros(timestamp: Timestamp) -> Option<i64> {
-    let shifted = timestamp.micros().checked_add(UNIX_EPOCH_MICROS_BEFORE_2000)?;
-    (DUCKDB_TIMESTAMP_NEG_INFINITY < shifted && shifted < DUCKDB_TIMESTAMP_INFINITY)
-        .then_some(shifted)
 }
 
 pub(super) fn date_cell(days: i32) -> Result<CellValue, OracleError> {
@@ -83,7 +76,15 @@ pub(super) fn timestamp_cell(
     micros: i64,
     column_type: LogicalTypeId,
 ) -> Result<CellValue, OracleError> {
-    let (ty, wrap) = timestamp_column_kind(column_type)?;
+    let (ty, wrap): (SqlType, fn(Timestamp) -> CellValue) =
+        if column_type == LogicalTypeId::Timestamp {
+            (SqlType::Timestamp, CellValue::Timestamp)
+        } else if column_type == LogicalTypeId::TimestampTZ {
+            (SqlType::TimestampTz, CellValue::TimestampTz)
+        } else {
+            let column = format!("timestamp value in a {column_type:?} column");
+            return Err(OracleError::UnsupportedDuckDbValue(column));
+        };
     if !matches!(unit, TimeUnit::Microsecond) {
         return Err(OracleError::UnsupportedDuckDbValue(format!("{ty} in {unit:?}")));
     }
@@ -96,18 +97,4 @@ pub(super) fn timestamp_cell(
             .filter(|timestamp| timestamp.is_finite()),
     };
     timestamp.map(wrap).ok_or(OracleError::OutsidePostgresDomain { ty, raw: micros })
-}
-
-type TimestampCell = fn(Timestamp) -> CellValue;
-
-fn timestamp_column_kind(
-    column_type: LogicalTypeId,
-) -> Result<(SqlType, TimestampCell), OracleError> {
-    if column_type == LogicalTypeId::Timestamp {
-        return Ok((SqlType::Timestamp, CellValue::Timestamp));
-    }
-    if column_type == LogicalTypeId::TimestampTZ {
-        return Ok((SqlType::TimestampTz, CellValue::TimestampTz));
-    }
-    Err(OracleError::UnsupportedDuckDbValue(format!("timestamp value in a {column_type:?} column")))
 }

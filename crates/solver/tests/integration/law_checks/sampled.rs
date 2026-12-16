@@ -35,11 +35,6 @@ impl SampledSite {
     }
 }
 
-fn site_form(law: &LawName) -> Form {
-    let forms = forms(law).unwrap_or_else(|err| panic!("forms({law}) failed: {err:?}"));
-    if forms.has(Form::Law) { Form::Law } else { Form::Axiom }
-}
-
 fn sites_of(law: &LawName, form: Form) -> Vec<SampledSite> {
     let examples = examples(law).unwrap_or_else(|err| panic!("examples({law}) failed: {err:?}"));
     let mut sites: Vec<SampledSite> = Vec::new();
@@ -85,10 +80,7 @@ fn subject_rows_of(
 }
 
 fn table_of(dataset: &BTreeMap<TableName, TableInstance>, table: &TableName) -> TableInstance {
-    dataset
-        .get(table)
-        .cloned()
-        .unwrap_or_else(|| panic!("a dataset lacks the subject `{table}`: {dataset:#?}"))
+    dataset.get(table).cloned().unwrap_or_else(|| panic!("no subject `{table}` in {dataset:#?}"))
 }
 
 fn check_site(session: &mut DuckDbSession, site: &SampledSite, seed: u64) -> BTreeSet<bool> {
@@ -124,7 +116,8 @@ fn check_site(session: &mut DuckDbSession, site: &SampledSite, seed: u64) -> BTr
 }
 
 fn seeded_sites(law: &LawName) -> Vec<(u64, SampledSite)> {
-    let sites = sites_of(law, site_form(law));
+    let forms = forms(law).unwrap_or_else(|err| panic!("forms({law}) failed: {err:?}"));
+    let sites = sites_of(law, if forms.has(Form::Law) { Form::Law } else { Form::Axiom });
     assert!(!sites.is_empty(), "{law} has no example site");
     (0_u64..).zip(sites).collect()
 }
@@ -157,11 +150,8 @@ fn every_law_both_holds_and_fails_among_its_table_site_samples() {
         let table_sites = seeded_sites(&law).into_iter().filter(|(_, site)| site.query.is_none());
         let verdicts: BTreeSet<bool> =
             table_sites.flat_map(|(seed, site)| holds_verdicts(seed, &site)).collect();
-        assert_eq!(
-            verdicts,
-            BTreeSet::from([false, true]),
-            "{law} must both hold and fail among the samples of its table sites",
-        );
+        let both = BTreeSet::from([false, true]);
+        assert_eq!(verdicts, both, "{law} must hold and fail on its table-site samples");
     }
 }
 

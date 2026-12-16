@@ -243,14 +243,11 @@ fn encode_row(row: &Row, columns: &[ColumnDef]) -> Result<Vec<Value>, OracleErro
 }
 
 fn create_table_ddl(table_name: &TableName, schema: &TableSchema) -> Result<String, OracleError> {
-    let columns = schema
-        .columns
-        .iter()
-        .map(|col| Ok(format!("{} {}", quote_ident(col.name.as_str()), column_type_sql(col)?)))
-        .collect::<Result<Vec<_>, OracleError>>()?
-        .join(", ");
-    let quoted_table = quote_table(table_name);
-    Ok(format!("CREATE TABLE {quoted_table} ({columns});"))
+    let column = |col: &ColumnDef| {
+        Ok(format!("{} {}", quote_ident(col.name.as_str()), column_type_sql(col)?))
+    };
+    let columns = schema.columns.iter().map(column).collect::<Result<Vec<_>, OracleError>>()?;
+    Ok(format!("CREATE TABLE {} ({});", quote_table(table_name), columns.join(", ")))
 }
 
 fn column_type_sql(column: &ColumnDef) -> Result<String, OracleError> {
@@ -262,15 +259,10 @@ fn column_type_sql(column: &ColumnDef) -> Result<String, OracleError> {
 }
 
 fn build_insert_sql(table_name: &TableName, schema: &TableSchema) -> String {
-    let column_list = schema
-        .columns
-        .iter()
-        .map(|col| quote_ident(col.name.as_str()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let placeholders = vec!["?"; schema.columns.len()].join(", ");
-    let quoted_table = quote_table(table_name);
-    format!("INSERT INTO {quoted_table} ({column_list}) VALUES ({placeholders})")
+    let columns: Vec<String> =
+        schema.columns.iter().map(|col| quote_ident(col.name.as_str())).collect();
+    let (table, placeholders) = (quote_table(table_name), vec!["?"; columns.len()].join(", "));
+    format!("INSERT INTO {table} ({}) VALUES ({placeholders})", columns.join(", "))
 }
 
 fn execute_prepared_query(

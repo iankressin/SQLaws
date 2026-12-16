@@ -61,38 +61,27 @@ fn check_example(session: &mut DuckDbSession, entry_forms: Forms, example: &Exam
     let catalog = example.catalog();
     let dataset = example.dataset();
     let claim = claim_in_every_form(&catalog, &dataset, entry_forms, example);
-    if duckdb_judges(example.call.law()) {
+    let (name, law) = (example.name, example.call.law());
+    if duckdb_judges(law) {
         check_duckdb(session, &catalog, &claim, example);
     } else {
-        assert!(
-            example.query.is_none(),
-            "{}: DuckDB cannot judge `{}`, so nothing would check the query's rows",
-            example.name,
-            example.call.law(),
-        );
+        assert!(example.query.is_none(), "{name}: nothing checks the query rows of `{law}`");
     }
     check_solver(&catalog, &dataset, &claim, example);
 }
 
 fn check_duckdb(session: &mut DuckDbSession, catalog: &Catalog, claim: &Claim, example: &Example) {
     let dataset = example.dataset();
+    let name = example.name;
     subject_is_the_query_output(session, catalog, &dataset, example).unwrap_or_else(|err| {
-        panic!(
-            "{}: the subject must hold the rows DuckDB returns for the query: {err}",
-            example.name
-        )
+        panic!("{name}: the subject must hold the query's DuckDB rows: {err}")
     });
     let counts = probe_row_counts(session, catalog, claim, slice::from_ref(&dataset));
     let [counts] = counts.as_slice() else {
-        panic!("{}: one dataset gives one list of counts, got {counts:?}", example.name);
+        panic!("{name}: one dataset gives one list of counts, got {counts:?}");
     };
-    assert_eq!(
-        counts.iter().all(|count| *count == 0),
-        example.holds,
-        "{}: DuckDB counts {counts:?} for `{}`",
-        example.name,
-        claim.label.text,
-    );
+    let (duckdb_holds, law) = (counts.iter().all(|count| *count == 0), &claim.label.text);
+    assert_eq!(duckdb_holds, example.holds, "{name}: DuckDB counts {counts:?} for {law}");
 }
 
 fn subject_is_the_query_output(
@@ -183,11 +172,8 @@ fn check_solver(catalog: &Catalog, dataset: &Dataset, claim: &Claim, example: &E
         return;
     }
     let proven_at_max = matches!(&outcome, Outcome::Proven { bound, .. } if *bound == max_bound);
-    assert!(
-        proven_at_max,
-        "{}: the solver must prove `{}`: {outcome:#?}",
-        example.name, claim.label.text
-    );
+    let (name, law) = (example.name, &claim.label.text);
+    assert!(proven_at_max, "{name}: the solver must prove {law}: {outcome:#?}");
     let rows = count_rows(table_scan(&example.subject));
     let label = label("count", format!("count({})", example.subject), None);
     let pins_admit_the_dataset =
@@ -199,13 +185,12 @@ fn assert_inputs_are_the_dataset(outcome: Outcome, dataset: &Dataset, example: &
     let Outcome::Violated { counterexample, .. } = outcome else {
         panic!("{}: the solver must find the dataset, got {outcome:#?}", example.name);
     };
+    let name = example.name;
     for (table, expected) in dataset {
-        let actual = counterexample.inputs.get(table).unwrap_or_else(|| {
-            panic!("{}: the counterexample lacks {table}: {counterexample:#?}", example.name)
-        });
-        assert_bag_eq(expected, actual).unwrap_or_else(|err| {
-            panic!("{}: {table} is not the dataset's: {err:?}", example.name)
-        });
+        let actual = counterexample.inputs.get(table);
+        let actual = actual.unwrap_or_else(|| panic!("{name}: no {table} in {counterexample:#?}"));
+        assert_bag_eq(expected, actual)
+            .unwrap_or_else(|err| panic!("{name}: {table} differs: {err:?}"));
     }
 }
 
@@ -220,10 +205,8 @@ fn every_law_has_the_three_kinds_of_example_and_sets_every_option() {
         }
         assert!(examples.iter().any(has_an_empty_table), "`{law}` needs an empty table");
         assert!(examples.iter().any(has_duplicate_rows), "`{law}` needs duplicate rows");
-        assert!(
-            examples.iter().any(|example| reads_a_null_cell(&law_params, example)),
-            "`{law}` needs a NULL in a column it reads",
-        );
+        let reads_null = examples.iter().any(|example| reads_a_null_cell(&law_params, example));
+        assert!(reads_null, "`{law}` needs a NULL in a column it reads");
     }
 }
 

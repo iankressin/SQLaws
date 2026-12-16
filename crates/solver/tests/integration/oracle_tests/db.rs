@@ -5,14 +5,8 @@ use crate::oracle::{
     DuckDbSession, OracleError, assert_bag_eq, execute_in_duckdb, verify_counterexample,
 };
 
-fn assert_batch_matches_oracle(
-    session: &mut DuckDbSession,
-    sql: &str,
-    catalog: &Catalog,
-    datasets: &[Inputs],
-) {
-    let actuals =
-        session.execute_batch(sql, catalog, datasets).expect("session batch must succeed");
+fn assert_batch(db: &mut DuckDbSession, sql: &str, catalog: &Catalog, datasets: &[Inputs]) {
+    let actuals = db.execute_batch(sql, catalog, datasets).expect("session batch must succeed");
     assert_eq!(actuals.len(), datasets.len());
     for (dataset, actual) in datasets.iter().zip(actuals.iter()) {
         let expected = execute_in_duckdb(sql, catalog, dataset).expect("oracle must succeed");
@@ -108,19 +102,17 @@ fn duckdb_session_matches_oracle_across_batches_errors_and_catalog_changes() {
     let low_with_pay = orders_and_payments([o1.clone()], [p1]);
 
     let batch = [empty.clone(), high, low_no_pay.clone(), low_with_pay];
-    assert_batch_matches_oracle(&mut session, LEFT_JOIN_SQL, &cat, &batch);
-    assert_batch_matches_oracle(&mut session, LEFT_JOIN_SQL, &cat, &[empty.clone(), low_no_pay]);
+    assert_batch(&mut session, LEFT_JOIN_SQL, &cat, &batch);
+    assert_batch(&mut session, LEFT_JOIN_SQL, &cat, &[empty.clone(), low_no_pay]);
 
     let bad = orders([o1.clone(), [int(3), text_cell("bad")]]);
-    assert!(matches!(
-        session.execute_batch(LEFT_JOIN_SQL, &cat, &[bad]),
-        Err(OracleError::CellTypeMismatch { .. })
-    ));
-    assert_batch_matches_oracle(&mut session, LEFT_JOIN_SQL, &cat, &[empty]);
+    let rejected = session.execute_batch(LEFT_JOIN_SQL, &cat, &[bad]);
+    assert_eq!(rejected, Err(text_in_int_column("orders", "amount", "bad")));
+    assert_batch(&mut session, LEFT_JOIN_SQL, &cat, &[empty]);
 
     let smaller = orders_only_catalog();
     let orders_sql = "SELECT id, amount FROM orders";
-    assert_batch_matches_oracle(&mut session, orders_sql, &smaller, &[orders([o1]), orders([])]);
+    assert_batch(&mut session, orders_sql, &smaller, &[orders([o1]), orders([])]);
 }
 
 #[test]
@@ -140,10 +132,8 @@ fn duckdb_session_failed_second_row_preserves_previously_loaded_rows() {
         [[int(9), int(90)]],
         [[int(200), int(9)], [int(201), text_cell("bad_fk")]],
     );
-    assert_eq!(
-        session.execute_one(sql, &cat, &invalid_second_table_row),
-        Err(text_in_int_column("payments", "order_id", "bad_fk")),
-    );
+    let rejected = session.execute_one(sql, &cat, &invalid_second_table_row);
+    assert_eq!(rejected, Err(text_in_int_column("payments", "order_id", "bad_fk")));
     assert_eq!(session.query_current(sql), Ok(initial_orders));
     assert_eq!(session.query_current(payments_sql), Ok(initial_payments));
 

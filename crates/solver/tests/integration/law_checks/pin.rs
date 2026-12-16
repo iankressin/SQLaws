@@ -38,11 +38,10 @@ fn pinned_rows(table: &TableName, instance: &TableInstance) -> Vec<Probe> {
 }
 
 fn multiplicities(rows: &[Row]) -> BTreeMap<&Row, usize> {
-    let mut copies = BTreeMap::new();
-    for row in rows {
+    rows.iter().fold(BTreeMap::new(), |mut copies, row| {
         *copies.entry(row).or_insert(0) += 1;
-    }
-    copies
+        copies
+    })
 }
 
 // SQL COUNT(*) over zero rows returns one row holding 0, so a missing row also breaks the count.

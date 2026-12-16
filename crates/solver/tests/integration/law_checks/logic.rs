@@ -10,19 +10,10 @@ use crate::support::prelude::*;
 const ROWS: [[Option<i128>; 2]; 5] =
     [[Some(1), Some(1)], [Some(1), Some(2)], [Some(1), None], [None, Some(1)], [None, None]];
 
-fn cell(value: Option<i128>) -> CellValue {
-    value.map_or(CellValue::Null, CellValue::Int)
-}
-
 fn rows_at(indices: &[usize]) -> TableInstance {
-    let rows = indices
-        .iter()
-        .map(|&index| {
-            let [a, b] = ROWS[index];
-            row([cell(a), cell(b)])
-        })
-        .collect();
-    table_rows(&["a", "b"], rows)
+    let cells =
+        |index: usize| ROWS[index].map(|value| value.map_or(CellValue::Null, CellValue::Int));
+    table_rows(&["a", "b"], indices.iter().map(|&index| row(cells(index))).collect())
 }
 
 fn cases(relation: &Relation<'_>) -> Vec<(&'static str, TwoValued, &'static [usize])> {
