@@ -7,7 +7,7 @@ use ls_types::{InitializeParams, Uri};
 use serde::Deserialize;
 use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
 
-pub(crate) const READ_LIMIT: usize = 64 * 1024 * 1024;
+const SCHEMA_LIMIT: usize = 64 * 1024 * 1024;
 
 pub(crate) fn read_limited(reader: impl Read, limit: usize) -> Result<Vec<u8>, ErrorKind> {
     let mut bytes = Vec::new();
@@ -145,7 +145,7 @@ struct Snapshot {
 pub(crate) type SchemaFiles = BTreeMap<PathBuf, Result<Vec<u8>, ErrorKind>>;
 
 pub(crate) fn read_schemas(paths: BTreeSet<&Path>) -> SchemaFiles {
-    paths.into_iter().map(|path| (path.to_owned(), read_file(path, READ_LIMIT))).collect()
+    paths.into_iter().map(|path| (path.to_owned(), read_file(path, SCHEMA_LIMIT))).collect()
 }
 
 #[derive(Debug, Default)]

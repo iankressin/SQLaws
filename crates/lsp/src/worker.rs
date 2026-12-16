@@ -10,7 +10,9 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, TryRecvError};
 
 use crate::check::{CheckError, CheckJob};
 use crate::report::{FileReport, decode};
-use crate::schema::{READ_LIMIT, read_limited};
+use crate::schema::read_limited;
+
+const REPORT_LIMIT: usize = 64 * 1024 * 1024;
 
 pub(crate) fn run(job: &CheckJob, cancel: &Receiver<()>) -> Result<FileReport, CheckError> {
     let mut command = command(job, env::var_os("PATH").as_deref())?;
@@ -58,7 +60,7 @@ fn collect(child: &mut Child, cancel: &Receiver<()>) -> Result<Output, CheckErro
     let stdout = child.stdout.take().ok_or(CheckError::Io)?;
     let mut stderr = child.stderr.take().ok_or(CheckError::Io)?;
     let report = thread::Builder::new()
-        .spawn(move || read_limited(stdout, READ_LIMIT))
+        .spawn(move || read_limited(stdout, REPORT_LIMIT))
         .map_err(|_| CheckError::Io)?;
     let drain = thread::Builder::new()
         .spawn(move || io::copy(&mut stderr, &mut io::sink()))

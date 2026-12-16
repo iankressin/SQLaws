@@ -255,7 +255,7 @@ fn positions_round_trip() {
         (text, 9, Position::new(1, 1)),
         ("x\n", 2, Position::new(1, 0)),
         ("x\ry", 2, Position::new(1, 0)),
-        ("-- header\r\nSELECT 'é🦀', ) FROM orders", 28, Position::new(1, 14)),
+        ("-- @law unique(order_id)\r\nSELECT 'é🦀', ) FROM orders", 43, Position::new(1, 14)),
     ] {
         let span = TextSpan { offset: byte, len: 0 };
         assert_eq!(range(input, span), Some(Range::new(position, position)));
@@ -727,8 +727,9 @@ fn check_status_and_shape() {
     assert!(matches!(decode(&malformed, &job), Err(CheckError::Incompatible)));
     let mut missing = good.clone();
     missing["files"][0]["results"][0].as_object_mut().unwrap().remove("violation");
-    let file = &good["files"][0];
-    let (first, second, third) = (&file["results"][0], &file["results"][1], &file["results"][2]);
+    let file_json = &good["files"][0];
+    let (first, second, third) =
+        (&file_json["results"][0], &file_json["results"][1], &file_json["results"][2]);
     for (code, report) in [
         (1, good.clone()),
         (0, bad.clone()),
@@ -745,7 +746,7 @@ fn check_status_and_shape() {
         (0, replaced(&good, "/files/0/results", json!([second, first, third]))),
         (0, replaced(&good, "/files/0/results", json!([first, second, third, first]))),
         (0, replaced(&good, "/files/0/results", json!([]))),
-        (0, replaced(&good, "/files", json!([file, file]))),
+        (0, replaced(&good, "/files", json!([file_json, file_json]))),
         (0, replaced(&good, "/files", json!([]))),
     ] {
         assert!(matches!(decode(&output(code, &report), &job), Err(CheckError::Incompatible)));

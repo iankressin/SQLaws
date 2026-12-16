@@ -432,7 +432,7 @@ impl Session {
             Ok(report) => doc.report = Some(report),
             Err(error) => {
                 doc.report = None;
-                doc.analysis.warn(&doc.text, error.warning(job));
+                doc.analysis.check_unavailable(&doc.text, error.warning(job));
             }
         }
         Ok(Some(doc.diagnostics(&job.uri)))
@@ -479,7 +479,7 @@ fn saved_query(
         } else {
             error.to_string()
         };
-        doc.analysis.warn(&doc.text, message);
+        doc.analysis.check_unavailable(&doc.text, message);
     }
     Err(error)
 }
