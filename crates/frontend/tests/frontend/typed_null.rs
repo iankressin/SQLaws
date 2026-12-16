@@ -364,37 +364,20 @@ fn typed_null_reads_untyped_literals_and_reports_their_errors() {
 
 #[test]
 fn typed_null_type_mismatches_are_ir_errors_spanning_the_select() {
+    use SqlType::{Bool, Date, Int, Text};
     let mismatch = |expected, actual, context| IrError::TypeMismatch { expected, actual, context };
-    let equality = TypeContext::EqualityComparison;
+    let equal = |expected, actual| mismatch(expected, actual, TypeContext::EqualityComparison);
     let cases = [
-        (
-            "SELECT id FROM events WHERE NULL::int = label",
-            mismatch(SqlType::Int, SqlType::Text, equality),
-        ),
-        (
-            "SELECT id FROM events WHERE label = NULL::date",
-            mismatch(SqlType::Text, SqlType::Date, equality),
-        ),
-        (
-            "SELECT id FROM events WHERE NULL::text = event_day",
-            mismatch(SqlType::Text, SqlType::Date, equality),
-        ),
-        (
-            "SELECT id FROM events WHERE id = NULL::bool",
-            mismatch(SqlType::Int, SqlType::Bool, equality),
-        ),
+        ("SELECT id FROM events WHERE NULL::int = label", equal(Int, Text)),
+        ("SELECT id FROM events WHERE label = NULL::date", equal(Text, Date)),
+        ("SELECT id FROM events WHERE NULL::text = event_day", equal(Text, Date)),
+        ("SELECT id FROM events WHERE id = NULL::bool", equal(Int, Bool)),
         (
             "SELECT id FROM events WHERE id BETWEEN NULL::date AND 5",
-            mismatch(SqlType::Int, SqlType::Date, TypeContext::OrderingComparison),
+            mismatch(Int, Date, TypeContext::OrderingComparison),
         ),
-        (
-            "SELECT id FROM events WHERE NULL::int",
-            IrError::PredicateNotBool { actual: SqlType::Int },
-        ),
-        (
-            "SELECT NULL::int = label AS same FROM events",
-            mismatch(SqlType::Int, SqlType::Text, equality),
-        ),
+        ("SELECT id FROM events WHERE NULL::int", IrError::PredicateNotBool { actual: Int }),
+        ("SELECT NULL::int = label AS same FROM events", equal(Int, Text)),
     ];
     for (sql, expected) in cases {
         let err = lower_err(EVENTS, sql);

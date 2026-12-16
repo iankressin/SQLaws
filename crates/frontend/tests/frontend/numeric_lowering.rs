@@ -216,12 +216,15 @@ fn literal_casts_from_numeric_to_integers_round_half_away_from_zero() {
 
 #[test]
 fn numeric_conversion_errors_repeat_postgres_messages() {
+    use IntegerTarget::{BigInt, Int, SmallInt};
     let overflow = |precision, scale| {
         NumericError::FieldOverflow(NumericFieldOverflow::Magnitude(typmod(precision, scale)))
     };
     let infinite = |precision, scale| {
         NumericError::FieldOverflow(NumericFieldOverflow::Infinite(typmod(precision, scale)))
     };
+    let nan_to = |target| NumericError::NaNToInteger { target };
+    let infinity_to = |target| NumericError::InfinityToInteger { target };
     let out_of_range = |target| NumericError::IntegerOutOfRange { target };
     let cases = [
         ("fee = 'abc'::numeric", invalid_syntax("abc"), "'abc'"),
@@ -238,29 +241,13 @@ fn numeric_conversion_errors_repeat_postgres_messages() {
         ("fee = 1000::numeric(3)", overflow(3, 0), "1000"),
         ("fee = 'Infinity'::numeric(5,2)", infinite(5, 2), "'Infinity'"),
         ("fee = '-Infinity'::numeric(1000)", infinite(1000, 0), "'-Infinity'"),
-        (
-            "id = 'NaN'::numeric::int",
-            NumericError::NaNToInteger { target: IntegerTarget::Int },
-            "'NaN'",
-        ),
-        (
-            "id = 'Infinity'::numeric::bigint",
-            NumericError::InfinityToInteger { target: IntegerTarget::BigInt },
-            "'Infinity'",
-        ),
-        ("id = 32767.5::smallint", out_of_range(IntegerTarget::SmallInt), "32767.5"),
-        ("id = 2147483647.5::int", out_of_range(IntegerTarget::Int), "2147483647.5"),
-        ("id = (-2147483648.5)::int4", out_of_range(IntegerTarget::Int), "2147483648.5"),
-        (
-            "id = 9223372036854775807.5::bigint",
-            out_of_range(IntegerTarget::BigInt),
-            "9223372036854775807.5",
-        ),
-        (
-            "id = 9223372036854775808::int8",
-            out_of_range(IntegerTarget::BigInt),
-            "9223372036854775808",
-        ),
+        ("id = 'NaN'::numeric::int", nan_to(Int), "'NaN'"),
+        ("id = 'Infinity'::numeric::bigint", infinity_to(BigInt), "'Infinity'"),
+        ("id = 32767.5::smallint", out_of_range(SmallInt), "32767.5"),
+        ("id = 2147483647.5::int", out_of_range(Int), "2147483647.5"),
+        ("id = (-2147483648.5)::int4", out_of_range(Int), "2147483648.5"),
+        ("id = 9223372036854775807.5::bigint", out_of_range(BigInt), "9223372036854775807.5"),
+        ("id = 9223372036854775808::int8", out_of_range(BigInt), "9223372036854775808"),
     ];
     for (condition, expected, spanned) in cases {
         assert_numeric_error(condition, &expected, spanned);
@@ -367,17 +354,12 @@ fn sum_of_a_numeric_column_is_a_nullable_numeric() {
 
 #[test]
 fn numeric_operands_still_type_check_against_other_types() {
+    use SqlType::{Bool, Date, Numeric, Text};
     let mismatch = |expected, actual, context| IrError::TypeMismatch { expected, actual, context };
     let cases = [
-        ("label = 1.5", mismatch(SqlType::Text, SqlType::Numeric, TypeContext::EqualityComparison)),
-        (
-            "posted_on < fee",
-            mismatch(SqlType::Date, SqlType::Numeric, TypeContext::OrderingComparison),
-        ),
-        (
-            "fee + flag = 1",
-            mismatch(SqlType::Numeric, SqlType::Bool, TypeContext::ArithmeticOperand),
-        ),
+        ("label = 1.5", mismatch(Text, Numeric, TypeContext::EqualityComparison)),
+        ("posted_on < fee", mismatch(Date, Numeric, TypeContext::OrderingComparison)),
+        ("fee + flag = 1", mismatch(Numeric, Bool, TypeContext::ArithmeticOperand)),
     ];
     for (condition, expected) in cases {
         let sql = format!("SELECT id FROM ledger WHERE {condition}");

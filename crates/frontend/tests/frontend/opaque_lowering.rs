@@ -125,43 +125,27 @@ fn opaque_columns_join_group_deduplicate_and_count() {
 
 #[test]
 fn opaque_operands_reject_ordering_arithmetic_sum_and_other_types() {
+    use SqlType::{Bool, Int, Numeric, Opaque, Text};
+    use TypeContext::{ArithmeticOperand, EqualityComparison, OrderingComparison};
     let mismatch = |expected, actual, context| IrError::TypeMismatch { expected, actual, context };
-    let opaque_as_int = |context| mismatch(SqlType::Int, SqlType::Opaque, context);
+    let opaque_as_int = |context| mismatch(Int, Opaque, context);
     let cases = [
-        (
-            "SELECT v FROM accounts WHERE id < other_id",
-            opaque_as_int(TypeContext::OrderingComparison),
-        ),
-        ("SELECT v FROM accounts WHERE id >= v", opaque_as_int(TypeContext::OrderingComparison)),
-        ("SELECT id + 1 AS next FROM accounts", opaque_as_int(TypeContext::ArithmeticOperand)),
-        ("SELECT id + 'a' AS next FROM accounts", opaque_as_int(TypeContext::ArithmeticOperand)),
+        ("SELECT v FROM accounts WHERE id < other_id", opaque_as_int(OrderingComparison)),
+        ("SELECT v FROM accounts WHERE id >= v", opaque_as_int(OrderingComparison)),
+        ("SELECT id + 1 AS next FROM accounts", opaque_as_int(ArithmeticOperand)),
+        ("SELECT id + 'a' AS next FROM accounts", opaque_as_int(ArithmeticOperand)),
         ("SELECT -id AS neg FROM accounts", opaque_as_int(TypeContext::UnaryNegationOperand)),
         ("SELECT SUM(other_id) AS total FROM accounts", opaque_as_int(TypeContext::SumArgument)),
-        (
-            "SELECT v FROM accounts WHERE id = label",
-            mismatch(SqlType::Opaque, SqlType::Text, TypeContext::EqualityComparison),
-        ),
-        (
-            "SELECT v FROM accounts WHERE label <> id",
-            mismatch(SqlType::Text, SqlType::Opaque, TypeContext::EqualityComparison),
-        ),
+        ("SELECT v FROM accounts WHERE id = label", mismatch(Opaque, Text, EqualityComparison)),
+        ("SELECT v FROM accounts WHERE label <> id", mismatch(Text, Opaque, EqualityComparison)),
         (
             "SELECT v FROM accounts WHERE id = NULL::text",
-            mismatch(SqlType::Opaque, SqlType::Text, TypeContext::EqualityComparison),
+            mismatch(Opaque, Text, EqualityComparison),
         ),
-        (
-            "SELECT v FROM accounts WHERE id = 1",
-            mismatch(SqlType::Opaque, SqlType::Int, TypeContext::EqualityComparison),
-        ),
-        (
-            "SELECT v FROM accounts WHERE id = 1.5",
-            mismatch(SqlType::Opaque, SqlType::Numeric, TypeContext::EqualityComparison),
-        ),
-        (
-            "SELECT v FROM accounts WHERE NOT id",
-            mismatch(SqlType::Bool, SqlType::Opaque, TypeContext::NotOperand),
-        ),
-        ("SELECT v FROM accounts WHERE id", IrError::PredicateNotBool { actual: SqlType::Opaque }),
+        ("SELECT v FROM accounts WHERE id = 1", mismatch(Opaque, Int, EqualityComparison)),
+        ("SELECT v FROM accounts WHERE id = 1.5", mismatch(Opaque, Numeric, EqualityComparison)),
+        ("SELECT v FROM accounts WHERE NOT id", mismatch(Bool, Opaque, TypeContext::NotOperand)),
+        ("SELECT v FROM accounts WHERE id", IrError::PredicateNotBool { actual: Opaque }),
     ];
     for (sql, expected) in cases {
         assert_eq!(ir_source(&lower_err(ACCOUNTS, sql)), &expected, "`{sql}`");

@@ -247,36 +247,17 @@ fn snapshot_range_containment_in_select_list() {
 #[test]
 fn invalid_temporal_literals_report_the_literal_span() {
     let cases = [
-        ("SELECT id FROM events WHERE event_day = 'not a date'", "'not a date'", SqlType::Date),
-        (
-            "SELECT id FROM events WHERE local_ts < TIMESTAMP '2026-13-01'",
-            "'2026-13-01'",
-            SqlType::Timestamp,
-        ),
-        (
-            "SELECT id FROM events WHERE instant = 'nope'::timestamptz",
-            "'nope'",
-            SqlType::TimestampTz,
-        ),
-        (
-            "SELECT id FROM events WHERE event_day BETWEEN 'x' AND '2026-11-01'",
-            "'x'",
-            SqlType::Date,
-        ),
-        (
-            "SELECT id FROM events WHERE instant <@ tstzrange('2026-11-01', 'later')",
-            "'later'",
-            SqlType::TimestampTz,
-        ),
-        ("SELECT id FROM events WHERE event_day = 'today'", "'today'", SqlType::Date),
-        (
-            "SELECT id FROM events WHERE instant <@ '(2026-11-01, ]'::tstzrange",
-            "'(2026-11-01, ]'",
-            SqlType::TimestampTz,
-        ),
+        ("event_day = 'not a date'", "'not a date'", SqlType::Date),
+        ("local_ts < TIMESTAMP '2026-13-01'", "'2026-13-01'", SqlType::Timestamp),
+        ("instant = 'nope'::timestamptz", "'nope'", SqlType::TimestampTz),
+        ("event_day BETWEEN 'x' AND '2026-11-01'", "'x'", SqlType::Date),
+        ("instant <@ tstzrange('2026-11-01', 'later')", "'later'", SqlType::TimestampTz),
+        ("event_day = 'today'", "'today'", SqlType::Date),
+        ("instant <@ '(2026-11-01, ]'::tstzrange", "'(2026-11-01, ]'", SqlType::TimestampTz),
     ];
-    for (sql, literal, ty) in cases {
-        let err = lower_err(TEMPORAL, sql);
+    for (condition, literal, ty) in cases {
+        let sql = format!("SELECT id FROM events WHERE {condition}");
+        let err = lower_err(TEMPORAL, &sql);
         let FrontendError::InvalidTemporalLiteral { source, .. } = &err else {
             panic!("expected InvalidTemporalLiteral for `{sql}`, got {err:?}");
         };
@@ -289,7 +270,7 @@ fn invalid_temporal_literals_report_the_literal_span() {
             TemporalError::NamedTimeZone { .. } => panic!("unexpected {source:?}"),
         };
         assert_eq!(source_ty, ty, "`{sql}`");
-        assert_eq!(span_text(sql, &err), literal, "`{sql}`");
+        assert_eq!(span_text(&sql, &err), literal, "`{sql}`");
     }
 }
 
@@ -428,30 +409,26 @@ fn untyped_range_elements_resolve_as_ranges_like_postgres() {
 #[test]
 fn unsupported_temporal_constructs_report_spans() {
     let cases = [
-        ("SELECT id FROM events WHERE event_day::timestamp > TIMESTAMP '2026-11-01'", "event_day"),
-        ("SELECT id FROM events WHERE local_ts::timestamp(3) > TIMESTAMP '2026-11-01'", "local_ts"),
-        ("SELECT id FROM events WHERE instant <@ tstzrange(instant, NULL)", "instant"),
+        ("event_day::timestamp > TIMESTAMP '2026-11-01'", "event_day"),
+        ("local_ts::timestamp(3) > TIMESTAMP '2026-11-01'", "local_ts"),
+        ("instant <@ tstzrange(instant, NULL)", "instant"),
+        ("instant <@ tstzrange('2026-11-01')", "tstzrange('2026-11-01')"),
+        ("instant <@ instant", "instant"),
+        ("event_day = 5::date", "5"),
+        ("(id + 1)::date IS NULL", "id + 1"),
+        ("event_day = TRY_CAST('2026-11-01' AS date)", "'2026-11-01'"),
+        ("'[2026-11-01,)'::daterange IS NULL", "'[2026-11-01,)'"),
+        ("event_day = '10:00'::time", "'10:00'"),
         (
-            "SELECT id FROM events WHERE instant <@ tstzrange('2026-11-01')",
-            "tstzrange('2026-11-01')",
-        ),
-        ("SELECT id FROM events WHERE instant <@ instant", "instant"),
-        ("SELECT id FROM events WHERE event_day = 5::date", "5"),
-        ("SELECT id FROM events WHERE (id + 1)::date IS NULL", "id + 1"),
-        ("SELECT id FROM events WHERE event_day = TRY_CAST('2026-11-01' AS date)", "'2026-11-01'"),
-        ("SELECT id FROM events WHERE '[2026-11-01,)'::daterange IS NULL", "'[2026-11-01,)'"),
-        ("SELECT id FROM events WHERE event_day = '10:00'::time", "'10:00'"),
-        (
-            "SELECT id FROM events WHERE daterange(NULL, NULL) @> '[2026-11-01,)'::daterange",
+            "daterange(NULL, NULL) @> '[2026-11-01,)'::daterange",
             "daterange(NULL, NULL) @> '[2026-11-01,)'",
         ),
     ];
-    for (sql, spanned) in cases {
-        let err = lower_err(TEMPORAL, sql);
-        let FrontendError::UnsupportedConstruct { .. } = &err else {
-            panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
-        };
-        assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
+    for (condition, spanned) in cases {
+        let sql = format!("SELECT id FROM events WHERE {condition}");
+        let err = lower_err(TEMPORAL, &sql);
+        assert!(matches!(err, FrontendError::UnsupportedConstruct { .. }), "`{sql}`: {err:?}");
+        assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
     }
 }
 
