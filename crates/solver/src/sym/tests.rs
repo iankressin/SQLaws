@@ -83,7 +83,7 @@ fn equality_samples() -> [[SymVal; 4]; 7] {
 
 /// Pairs of values of different types, most of them sharing their raw integer encoding.
 fn mismatched_pairs() -> [(SymVal, SymVal); 10] {
-    let epoch = midnight(2000, 1, 1);
+    let epoch = civil_timestamp(2000, 1, 1, 0);
     let epoch_date = || date_val(Some(civil_date(2000, 1, 1)));
     let (wall_clock, instant) = (timestamp_val(Some(epoch)), timestamptz_val(Some(epoch)));
     [

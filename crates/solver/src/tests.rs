@@ -12,7 +12,7 @@ fn claim(text: &str, table: &str, predicate: ScalarExpression) -> Claim {
 }
 
 fn spec(axioms: Vec<Claim>, laws: Vec<Claim>) -> VerificationSpec {
-    let catalog = catalog([("t", columns("a int"))]);
+    let catalog = tables(&[("t", "a int")]);
     VerificationSpec { catalog, axioms, laws, max_bound: bound(2) }
 }
 
@@ -48,8 +48,7 @@ fn verify_returns_one_result_per_law_in_order_after_axioms_and_dump_smt2_validat
     let missing = IrError::UnknownTable(TableName::public("nonexistent").qualifier());
     assert_eq!(missing_plan, Err(SolverError::Ir(missing)));
     let mut duplicated = empty;
-    let x_twice = columns("x int not null, x int not null");
-    duplicated.catalog.tables.insert(TableName::public("extra"), TableSchema { columns: x_twice });
+    duplicated.catalog = tables(&[("t", "a int"), ("extra", "x int not null, x int not null")]);
     let duplicate_columns = dump_smt2(&scan("t"), &duplicated, &law, VerificationBound::MIN);
     assert_eq!(
         duplicate_columns,

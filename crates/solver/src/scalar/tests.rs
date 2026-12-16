@@ -243,8 +243,8 @@ fn literal_of_another_type(ty: SqlType) -> Expr {
 
 fn uninterned_text_and_ill_typed_operands() -> Vec<Expr> {
     let date = date_lit(civil_date(2026, 11, 1));
-    let timestamp = timestamp_lit(midnight(2026, 11, 1));
-    let timestamptz = timestamptz_lit(midnight(2026, 11, 1));
+    let timestamp = timestamp_lit(civil_timestamp(2026, 11, 1, 0));
+    let timestamptz = timestamptz_lit(civil_timestamp(2026, 11, 1, 0));
     let token = || ucol("token");
     vec![
         text_lit("gamma"),

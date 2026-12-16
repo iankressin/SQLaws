@@ -7,7 +7,7 @@ use crate::support::prelude::*;
 #[test]
 fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
     let col = |name| qcol("t\"1", name);
-    let bc_date = Date::from_civil(CivilDate::new(0, 12, 31)).expect("valid date");
+    let bc_date = civil_date(0, 12, 31);
     let half_second = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 500_000 };
     let instant = Timestamp::from_civil(CivilDate::new(2026, 11, 1), half_second).expect("valid");
     let plan = project(
@@ -265,7 +265,7 @@ fn rendered_typed_nulls_follow_three_valued_logic_in_duckdb() {
             (typed_null_lit(SqlType::Text), "s"),
         ],
     );
-    let date = CellValue::Date(Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date"));
+    let date = CellValue::Date(civil_date(2026, 11, 1));
     let input_rows = vec![row([Int(1), date.clone()]), row([Int(1), date]), row([Int(2), Null])];
     let catalog = tables(&[("t", "x int not null, d date")]);
     let db = Db { catalog, tables: inputs([("t", table_rows(&["x", "d"], input_rows))]) };

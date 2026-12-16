@@ -66,7 +66,7 @@ fn duckdb_round_trips_temporal_cells_up_to_its_max_timestamp_and_orders_infiniti
 fn duckdb_reads_utc_timestamptz_and_temporal_extremes_and_rejects_text_beyond_either_range() {
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
     let max = duckdb_max_timestamp();
-    let utc_midnight = CellValue::TimestampTz(midnight(2026, 11, 1));
+    let utc_midnight = CellValue::TimestampTz(civil_timestamp(2026, 11, 1, 0));
     for (literal, expected) in [
         ("TIMESTAMPTZ '2026-11-01 00:00:00'", utc_midnight.clone()),
         ("CAST(TIMESTAMP '2026-11-01 00:00:00' AS TIMESTAMPTZ)", utc_midnight.clone()),

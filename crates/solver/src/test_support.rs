@@ -112,20 +112,6 @@ pub(crate) fn assert_vals(actual: &[SymVal], expected: &[SymVal]) {
     actual.iter().zip(expected).for_each(|(actual, expected)| assert_same_val(actual, expected));
 }
 
-pub(crate) fn civil_date(year: i32, month: u8, day: u8) -> Date {
-    Date::from_civil(CivilDate::new(year, month, day)).expect("valid civil date")
-}
-
-pub(crate) fn civil_timestamp(year: i32, month: u8, day: u8, hour: u8) -> Timestamp {
-    let time = CivilTime { hour, ..CivilTime::default() };
-    Timestamp::from_civil(CivilDate::new(year, month, day), time).expect("valid civil timestamp")
-}
-
-pub(crate) fn catalog<const N: usize>(tables: [(&str, Vec<ColumnDef>); N]) -> Catalog {
-    let table = |(name, columns)| (TableName::public(name), TableSchema { columns });
-    Catalog { tables: tables.into_iter().map(table).collect() }
-}
-
 pub(crate) fn col_meta(qualifier: Option<&str>, name: &str, ty: SqlType) -> OutputColumn {
     let qualifier = qualifier.map(|table| TableName::public(table).qualifier());
     OutputColumn { qualifier, name: ColumnName::new(name), ty: ty.into(), nullable: true }

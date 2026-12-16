@@ -1,8 +1,8 @@
 use sqlws_ir::{
-    AggFunc, AggOp, AggregateExpression, BinaryOp, CellValue, CivilDate, CivilTime, ColumnDef,
-    ColumnName, ColumnRef, ColumnType, Date, JoinKind, Literal, Numeric, NumericTypmod,
+    AggFunc, AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, CivilDate, CivilTime,
+    ColumnDef, ColumnName, ColumnRef, ColumnType, Date, JoinKind, Literal, Numeric, NumericTypmod,
     ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
-    Timestamp, UnaryOp, VerificationBound,
+    TableSchema, Timestamp, UnaryOp, VerificationBound,
 };
 
 pub(crate) fn numeric(text: &str) -> Numeric {
@@ -29,9 +29,13 @@ pub(crate) fn bound(value: usize) -> VerificationBound {
     VerificationBound::new(value).expect("test bound must be non-zero")
 }
 
-pub(crate) fn midnight(year: i32, month: u8, day: u8) -> Timestamp {
-    Timestamp::from_civil(CivilDate::new(year, month, day), CivilTime::default())
-        .expect("valid timestamp")
+pub(crate) fn civil_date(year: i32, month: u8, day: u8) -> Date {
+    Date::from_civil(CivilDate::new(year, month, day)).expect("valid civil date")
+}
+
+pub(crate) fn civil_timestamp(year: i32, month: u8, day: u8, hour: u8) -> Timestamp {
+    let time = CivilTime { hour, ..CivilTime::default() };
+    Timestamp::from_civil(CivilDate::new(year, month, day), time).expect("valid civil timestamp")
 }
 
 pub(crate) fn uref(column: &str) -> ColumnRef {
@@ -196,4 +200,18 @@ fn sql_type(name: &str) -> SqlType {
         "opaque" => SqlType::Opaque,
         _ => panic!("unknown column type `{name}`"),
     }
+}
+
+/// A table named `table` in `public`, or `schema.table` outside it.
+pub(crate) fn table_name(name: &str) -> TableName {
+    name.split_once('.').map_or_else(
+        || TableName::public(name),
+        |(schema, table)| TableName::qualified(schema, table),
+    )
+}
+
+/// Tables named as in [`table_name`], each with DDL-like columns as in [`columns`].
+pub(crate) fn tables(specs: &[(&str, &str)]) -> Catalog {
+    let table = |&(name, ddl)| (table_name(name), TableSchema { columns: columns(ddl) });
+    Catalog { tables: specs.iter().map(table).collect() }
 }

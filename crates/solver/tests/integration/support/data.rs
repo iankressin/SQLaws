@@ -23,14 +23,6 @@ pub(crate) fn rows(columns: &str, data: &str) -> TableInstance {
     table_rows(&names, rows.collect())
 }
 
-/// A table named `table` in `public`, or `schema.table` outside it.
-pub(crate) fn table_name(name: &str) -> TableName {
-    name.split_once('.').map_or_else(
-        || TableName::public(name),
-        |(schema, table)| TableName::qualified(schema, table),
-    )
-}
-
 pub(crate) struct Db {
     pub(crate) catalog: Catalog,
     pub(crate) tables: Dataset,
@@ -39,16 +31,15 @@ pub(crate) struct Db {
 /// Tables as `(name, columns as in [`columns`], rows as in [`rows`])`, where `schema.table` names
 /// a table outside `public`.
 pub(crate) fn db(specs: &[(&str, &str, &str)]) -> Db {
-    let mut catalog = Catalog { tables: BTreeMap::new() };
-    let mut tables = BTreeMap::new();
-    for &(name, ddl, data) in specs {
+    let catalog = tables(&specs.iter().map(|&(name, ddl, _)| (name, ddl)).collect::<Vec<_>>());
+    let mut instances = BTreeMap::new();
+    for &(name, _, data) in specs {
         let table = table_name(name);
-        let columns = columns(ddl);
+        let columns = &catalog.tables[&table].columns;
         let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
-        tables.insert(table.clone(), rows(&names.join(" "), data));
-        catalog.tables.insert(table, TableSchema { columns });
+        instances.insert(table, rows(&names.join(" "), data));
     }
-    Db { catalog, tables }
+    Db { catalog, tables: instances }
 }
 
 impl Db {

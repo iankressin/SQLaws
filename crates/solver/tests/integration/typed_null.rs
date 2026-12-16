@@ -78,7 +78,7 @@ fn typed_null_filters_drop_every_row_unless_a_null_check_keeps_rows_duckdb_repro
     let events = verifier(tables(&[("events", "id int not null, day date, note int")]), 3);
     let law = not_null_law("note");
     let null_bool = || typed_null_lit(SqlType::Bool);
-    let day = date_lit(Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date"));
+    let day = date_lit(civil_date(2026, 11, 1));
     for predicate in [
         lt(ucol("day"), typed_null_lit(SqlType::Date)),
         eq(typed_null_lit(SqlType::Date), ucol("day")),

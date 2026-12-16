@@ -6,8 +6,8 @@ const TIMESTAMP_TYPES: [(&str, TimestampLiteral); 2] =
     [("timestamp", timestamp_lit), ("timestamptz", timestamptz_lit)];
 
 fn twentieth_and_twenty_first_centuries() -> InputDomain {
-    InputDomain::with_finite_timestamp_range(midnight(1900, 1, 1), midnight(2100, 1, 1))
-        .expect("valid range")
+    let (min, max) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
+    InputDomain::with_finite_timestamp_range(min, max).expect("valid range")
 }
 
 fn events(at_type: &str, max_bound: usize) -> Verifier {
@@ -69,7 +69,7 @@ fn narrowed_timestamps_prove_laws_broken_outside_them_keep_infinities_and_leave_
         }
     }
 
-    let after_2100 = Date::from_civil(CivilDate::new(2100, 1, 2)).expect("valid date");
+    let after_2100 = civil_date(2100, 1, 2);
     let finite_after =
         and(gt(ucol("day"), date_lit(after_2100)), lt(ucol("day"), date_lit(Date::INFINITY)));
     let days = verifier(tables(&[("events", "note int, day date not null")]), 2);

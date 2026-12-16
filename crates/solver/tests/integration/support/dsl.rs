@@ -127,12 +127,6 @@ pub(crate) fn input_cells(cx: &Counterexample, table: &str, column: &str) -> Vec
     column_cells(input_table(cx, table), column)
 }
 
-/// Tables named as in [`table_name`], each with DDL-like columns as in [`columns`].
-pub(crate) fn tables(tables: &[(&str, &str)]) -> Catalog {
-    let schema = |ddl| TableSchema { columns: columns(ddl) };
-    catalog(tables.iter().map(|&(table, ddl)| (table_name(table), schema(ddl))).collect())
-}
-
 pub(crate) fn scan_where(table: &str, predicate: ScalarExpression) -> RelationalExpression {
     filter(scan(table, None), predicate)
 }
