@@ -454,6 +454,9 @@ SELECT o.*, SUM(p.amount) AS total FROM orders o LEFT JOIN payments p ON o.order
 SELECT ghost.*, COUNT(*) AS cnt FROM orders | wildcard in aggregate query | ghost.*
 SELECT a.b.c.d FROM orders | multi-part identifier with more than three parts | a.b.c.d
 SELECT order_id FROM db.public.orders | catalog-qualified table name | db.public.orders
+SELECT note FROM orders WHERE note > 'é' AND note < 'é\0' | NUL byte in SQL input | \0
+SELECT note FROM orders WHERE note <= 'z' | text ordering without a confirmed [session].text_collation | note <= 'z'
+SELECT note FROM orders ORDER BY note LIMIT 1 | text ordering without a confirmed [session].text_collation | note
 WITH r AS (SELECT order_id FROM orders ORDER BY random()) SELECT order_id FROM r | function `random` (only COUNT, SUM, AVG, MIN and MAX are supported) | random
 WITH r AS (SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1) SELECT customer_id FROM r | HAVING | COUNT(*) > 1
 WITH r AS (SELECT order_id FROM orders UNION SELECT order_id FROM payments) SELECT order_id FROM r | set operation (UNION/INTERSECT/EXCEPT) | SELECT order_id FROM orders UNION SELECT order_id FROM payments
@@ -816,21 +819,6 @@ fn text_order_and_patterns_require_a_known_collation_when_row_membership_depends
     for [sql, outcome, collated_outcome] in rows(TEXT_COLLATION_OUTCOMES) {
         assert_outcome(SAMPLE_SCHEMA_TOML, sql, outcome);
         assert_outcome(&collated_schema, sql, collated_outcome);
-    }
-}
-
-#[test]
-fn text_order_rejects_nul_input_and_identifies_a_missing_collation() {
-    let sql = "SELECT note FROM orders WHERE note > 'é' AND note < 'é\0'";
-    let err = lower_err(sql);
-    assert!(err.to_string().contains("NUL"), "{err}");
-    assert_eq!(span_text(sql, &err), "\0");
-    for sql in [
-        "SELECT note FROM orders WHERE note <= 'z'",
-        "SELECT note FROM orders ORDER BY note LIMIT 1",
-    ] {
-        let err = lower_err(sql);
-        assert!(err.to_string().contains("text_collation"), "{err}");
     }
 }
 

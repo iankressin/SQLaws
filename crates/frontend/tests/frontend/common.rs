@@ -138,11 +138,8 @@ pub(crate) fn lower_err(schema_toml: &str, sql: &str) -> FrontendError {
 pub(crate) fn where_predicate(schema_toml: &str, select_from: &str, condition: &str) -> String {
     let plan = lower_ok(schema_toml, &format!("{select_from} WHERE {condition}")).plan;
     let predicate = plan.nodes().into_iter().find_map(|node| {
-        if let RelationalExpression::Filter { predicate, .. } = node {
-            Some(predicate)
-        } else {
-            None
-        }
+        let RelationalExpression::Filter { predicate, .. } = node else { return None };
+        Some(predicate)
     });
     predicate.unwrap_or_else(|| panic!("expected a Filter in {plan}")).to_string()
 }

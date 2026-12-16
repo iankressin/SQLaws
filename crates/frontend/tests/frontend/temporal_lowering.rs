@@ -5,7 +5,7 @@ use sqlws_ir::SqlType;
 
 use crate::common::{
     assert_error_rows, assert_outcome, assert_plan_report, assert_unsupported,
-    assert_unsupported_rows, assert_where_rows, ir_source, lower_err, lower_ok, rows, span_text,
+    assert_unsupported_rows, assert_where_rows, ir_source, lower_err, rows, span_text,
 };
 
 const TEMPORAL: &str = "
@@ -76,19 +76,17 @@ NULL::timestamp(7) AS k, CAST(NULL AS varchar(10485760)) AS l, NULL::numeric AS 
 
 #[test]
 fn temporal_and_typed_null_select_lists_lower_to_their_plans() {
-    assert_plan_report(UTC_PRICES, &format!("{MOTIVATING_QUERY}{MOTIVATING_PLAN}"));
     assert_plan_report(TEMPORAL, TEMPORAL_PLANS);
 }
 
 #[test]
 fn explicit_offsets_ignore_the_session_zone() {
     let schema_in_session_zone = format!("[session]\ntime_zone = \"+05:00\"\n{UTC_PRICES}");
-    let in_session_zone = lower_ok(&schema_in_session_zone, MOTIVATING_QUERY);
-    assert_eq!(in_session_zone.plan, lower_ok(UTC_PRICES, MOTIVATING_QUERY).plan);
+    for schema in [UTC_PRICES, &schema_in_session_zone] {
+        assert_plan_report(schema, &format!("{MOTIVATING_QUERY}{MOTIVATING_PLAN}"));
+    }
 }
 
-/// Every `## heading` section holds `condition | predicate` rows: the WHERE `condition` of
-/// `SELECT id FROM events` lowers to the filter `predicate`.
 const WHERE_CONDITIONS: &str = r#"
 ## typed_literals_and_casts
 event_day = DATE '2026-11-01' | event_day = DATE '2026-11-01'
@@ -284,8 +282,6 @@ fn invalid_temporal_literals_report_postgres_messages_and_the_literal_span() {
     }
 }
 
-/// Every `## heading` section holds `condition | span | message` rows: `SELECT id FROM events WHERE
-/// {condition}` fails with the Postgres range error `message`, spanning `span`.
 const RANGE_ERRORS: &str = r#"
 ## range_literals_and_constructors
 instant <@ tstzrange('2026-11-08', '2026-11-01') | tstzrange('2026-11-08', '2026-11-01') | range lower bound must be less than or equal to range upper bound
@@ -315,8 +311,6 @@ fn range_errors_report_postgres_messages_and_spans() {
     assert_error_rows(TEMPORAL, "SELECT id FROM events WHERE ", RANGE_ERRORS, is_range_error);
 }
 
-/// Each `sql | construct | span` row: lowering `sql` fails on the unsupported `construct`, spanning
-/// `span`.
 const UNSUPPORTED_CONSTRUCTS: &str = "
 SELECT id FROM events WHERE event_day::timestamp > TIMESTAMP '2026-11-01' | cast of column `event_day` to TIMESTAMP | event_day
 SELECT id FROM events WHERE local_ts::timestamp(3) > TIMESTAMP '2026-11-01' | cast of column `local_ts` to TIMESTAMP | local_ts
@@ -419,7 +413,6 @@ fn every_cast_pair_of_typed_null_follows_postgres_16() {
     }
 }
 
-/// Each `sql | span | message` row is rejected with the cast error `message` Postgres gives.
 const INVALID_NULL_CASTS: &str = "
 SELECT id FROM events WHERE event_day = NULL::int::date | NULL | cannot cast type INT to DATE
 SELECT id FROM events WHERE id = CAST(CAST(NULL AS boolean) AS bigint) | NULL | cannot cast type BOOL to BIGINT

@@ -9,8 +9,6 @@ const LEDGER: &str = "
 ledger(id int not null, amount numeric(10,2), fee numeric, label text, flag bool, posted_on date)
 ";
 
-/// Every `## heading` section holds `condition | predicate` rows: the WHERE `condition` of
-/// `SELECT id FROM ledger` lowers to the filter `predicate`.
 const WHERE_CONDITIONS: &str = "
 ## untyped_strings_read_as_numeric_only_beside_numeric_operands
 amount = '1.5' | amount = NUMERIC '1.5'
@@ -158,8 +156,6 @@ fn arithmetic_and_sum_results_take_numeric_types() {
     assert_plan_report(LEDGER, NUMERIC_PLANS);
 }
 
-/// Every `## heading` section holds `condition | span | message` rows: lowering `SELECT id FROM
-/// ledger WHERE {condition}` fails with the Postgres numeric error `message`, spanning `span`.
 const NUMERIC_ERRORS: &str = r#"
 ## conversion_errors
 fee = 'abc'::numeric | 'abc' | invalid input syntax for type numeric: "abc"

@@ -1,4 +1,6 @@
-use crate::common::{join_wrapped_cells, lower_ok, rows, split_sections, where_predicate};
+use crate::common::{
+    assert_where_rows, join_wrapped_cells, lower_ok, rows, split_sections, where_predicate,
+};
 
 fn zone_schema(zone: &str) -> String {
     let events = "events(id int not null, event_day date, local_ts timestamp, instant timestamptz)";
@@ -175,10 +177,7 @@ instant = TIMESTAMP '2026-03-29 01:30' | instant = TIMESTAMPTZ '2026-03-29 01:30
 fn where_predicates_follow_each_named_zone() {
     for (header, table) in split_sections(ZONE_CASES) {
         let (_, zone) = header.split_once(" | ").expect("a `## name | zone` header");
-        for [condition, expected] in rows(&join_wrapped_cells(table)) {
-            let predicate = where_predicate(&zone_schema(zone), "SELECT id FROM events", condition);
-            assert_eq!(predicate, expected, "{header}: `{condition}`");
-        }
+        assert_where_rows(&zone_schema(zone), "SELECT id FROM events", &join_wrapped_cells(table));
     }
 }
 
