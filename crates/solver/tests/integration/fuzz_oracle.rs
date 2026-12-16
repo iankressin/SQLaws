@@ -8,7 +8,6 @@ use crate::fuzz::r#gen::{
     FuzzCase, axiom_candidates, join_aggregate_case_strategy, join_case_strategy, law_candidates,
     single_table_case_strategy,
 };
-use crate::law_checks::examples::sets_option;
 use crate::support::prelude::*;
 
 const PROVEN_SAMPLE_COUNT: usize = 25;
@@ -215,6 +214,16 @@ const fn option_field(param: &Param) -> Option<&'static str> {
         | Param::TableColumn { .. }
         | Param::Arrow(..)
         | Param::OptionalArrow(..) => None,
+    }
+}
+
+fn sets_option(value: &Value) -> bool {
+    match value {
+        Value::Flag(set) => *set,
+        Value::Pairs(pairs) => !pairs.is_empty(),
+        Value::Column(_) => true,
+        Value::Columns(columns) => !columns.is_empty(),
+        Value::Table(_) | Value::Schema(_) => false,
     }
 }
 

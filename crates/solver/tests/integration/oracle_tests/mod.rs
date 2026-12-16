@@ -60,6 +60,10 @@ fn fan_out_inputs() -> Dataset {
     orders_and_payments([[int(1), int(100)]], [[int(10), int(1)], [int(20), int(1)]])
 }
 
+fn oracle_spec(catalog: Catalog, axioms: Vec<Call>, laws: Vec<Call>) -> CallSpec {
+    spec(catalog, axioms, laws, 4)
+}
+
 fn sum_plan() -> RelationalExpression {
     aggregate(scan("orders", None), vec![], vec![agg_sum(uref("amount"), "total")])
 }

@@ -10,6 +10,10 @@ fn scales_inputs(rows: Vec<Row>) -> Dataset {
     inputs([("t", table_rows(&SCALES_COLUMNS, rows))])
 }
 
+fn scales_row(index: usize, cell: CellValue) -> Row {
+    row_with(SCALES_COLUMNS.len(), index, cell)
+}
+
 #[test]
 fn duckdb_keeps_mixed_scale_decimal_and_hugeint_arithmetic_in_exact_decimals() {
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
@@ -62,7 +66,7 @@ fn numeric_columns_use_full_width_decimals_and_round_trip_canonically() {
 #[test]
 fn scale_zero_decimals_decode_as_int_only_where_int_is_expected_and_replay() {
     let cat = scales_catalog();
-    let one_row = scales_inputs(vec![row_with(SCALES_COLUMNS.len(), 2, numeric_cell("42"))]);
+    let one_row = scales_inputs(vec![scales_row(2, numeric_cell("42"))]);
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
     let sql = "SELECT whole FROM t";
     let numeric = session.execute_one(sql, &cat, &one_row);
@@ -71,8 +75,8 @@ fn scale_zero_decimals_decode_as_int_only_where_int_is_expected_and_replay() {
     let hinted = session.execute_one_with_hints(sql, &cat, &one_row, &int_hint);
     assert_eq!(hinted, Ok(tbl(["whole"], [[int(42)]])));
     let law = unique_law(&["whole"], false);
-    let spec = spec(cat, Vec::new(), vec![law.clone()], 4);
-    let duplicate = row_with(SCALES_COLUMNS.len(), 2, numeric_cell("3"));
+    let spec = oracle_spec(cat, Vec::new(), vec![law.clone()]);
+    let duplicate = scales_row(2, numeric_cell("3"));
     let output = tbl(["whole"], [[numeric_cell("3")], [numeric_cell("3")]]);
     let cx = Counterexample { inputs: scales_inputs(vec![duplicate.clone(), duplicate]), output };
     let plan = project_columns(scan("t", None), &["whole"]);
@@ -84,14 +88,13 @@ fn numerics_outside_duckdb_or_their_typmod_are_rejected() {
     let over_scaled = Numeric::Finite(Decimal::from_plain_str("0.0000001").expect("decimal"));
     for value in [Numeric::NaN, Numeric::Infinity, Numeric::NegInfinity, over_scaled] {
         let cell = CellValue::Numeric(value);
-        let dataset = scales_inputs(vec![row_with(SCALES_COLUMNS.len(), 3, cell.clone())]);
+        let dataset = scales_inputs(vec![scales_row(3, cell.clone())]);
         let result = execute_in_duckdb("SELECT * FROM t", &scales_catalog(), &dataset);
         assert_eq!(result, Err(OracleError::UnrepresentableInDuckDb { value: cell }));
     }
-    let spec = spec(scales_catalog(), Vec::new(), Vec::new(), 4);
+    let spec = oracle_spec(scales_catalog(), Vec::new(), Vec::new());
     for (column, text) in [(1, "1.234"), (1, "100000000"), (0, "0.05"), (2, "100000")] {
-        let dataset =
-            scales_inputs(vec![row_with(SCALES_COLUMNS.len(), column, numeric_cell(text))]);
+        let dataset = scales_inputs(vec![scales_row(column, numeric_cell(text))]);
         let result = check_schema_and_axioms(&spec, &dataset);
         let violated =
             matches!(result, Err(OracleError::NumericTypmodViolated { row_index: 0, .. }));

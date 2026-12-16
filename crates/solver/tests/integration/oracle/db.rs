@@ -27,6 +27,10 @@ impl OutputTypeHints {
         };
         Self((0..instance.columns.len()).map(first_non_null_type).collect())
     }
+
+    fn get(&self, index: usize) -> Option<SqlType> {
+        self.0.get(index).copied().flatten()
+    }
 }
 
 #[derive(Debug)]
@@ -280,7 +284,7 @@ fn execute_prepared_query(
     let mut output_rows = Vec::new();
     while let Some(db_row) = rows.next()? {
         let cell = |(index, column_type): (usize, &LogicalTypeId)| {
-            value_to_cell(db_row.get(index)?, *column_type, hints.0.get(index).copied().flatten())
+            value_to_cell(db_row.get(index)?, *column_type, hints.get(index))
         };
         output_rows.push(Row {
             cells: column_types.iter().enumerate().map(cell).collect::<Result<_, _>>()?,

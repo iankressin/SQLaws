@@ -39,7 +39,7 @@ impl Replay {
 
     fn check(&self, law: &Call, verdict: Verdict) -> &Self {
         let (catalog, axioms) = self.schema.clone();
-        let spec = spec(catalog, axioms, vec![law.clone()], 4);
+        let spec = oracle_spec(catalog, axioms, vec![law.clone()]);
         let (input_check, replayed) = match verdict {
             Replays => (Ok(()), Ok(())),
             LawHolds => (Ok(()), Err(OracleError::LawNotViolated { law: Box::new(law.clone()) })),

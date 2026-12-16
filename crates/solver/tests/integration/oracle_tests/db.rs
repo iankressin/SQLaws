@@ -24,6 +24,8 @@ fn execute_in_duckdb_returns_query_rows_or_rejects_coercions_duplicates_and_unsu
     let cases = [
         (ordered_left_join.as_str(), &both, fan_out_inputs(), Ok(fan_out)),
         ("SELECT amount AS total FROM orders", &only, orders([]), Ok(tbl(["total"], []))),
+        // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
+        (SUM_SQL, &only, orders([]), Ok(tbl(["total"], [[NULL]]))),
         (SUM_SQL, &only, huge, Ok(tbl(["total"], [[int(first + second)]]))),
         ("SELECT amount FROM orders", &only, text_amount, Err(coerced)),
         ("SELECT 1 AS a, 2 AS a", &only, BTreeMap::new(), Err(duplicate)),
@@ -63,7 +65,7 @@ fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
     assert_eq!(execute_in_duckdb(sql, &quoted_catalog, &input_tables), Ok(rows.clone()));
 
     let law = unique_law(&[columns[0]], false);
-    let verification_spec = spec(quoted_catalog, vec![], vec![law.clone()], 4);
+    let verification_spec = oracle_spec(quoted_catalog, vec![], vec![law.clone()]);
     let cx = Counterexample { inputs: input_tables, output: rows };
     let plan = project_columns(scan(table_name, None), &columns);
     assert_eq!(verify_counterexample(sql, &plan, &verification_spec, &law, &cx), Ok(()));
