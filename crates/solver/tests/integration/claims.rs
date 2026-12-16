@@ -96,19 +96,12 @@ fn numeric_witness_is_read_after_decimal_refinement() {
 }
 
 fn assert_no_overlap_agrees(ty: &str, rows: Vec<Row>, expected: bool) {
-    let shown = format!("{rows:?}");
     let catalog = tables(&[("spans", &format!("lo {ty}, hi {ty}"))]);
     let dataset = inputs([("spans", table_rows(&["lo", "hi"], rows))]);
     let call = Call::new(LawName::new("no_overlap"))
         .with("start", Value::column("lo"))
         .with("end", Value::column("hi"));
-    let plan = scan("spans", None);
-    let checked = spec(catalog.clone(), Vec::new(), vec![call.clone()], 2);
-    let spans = &dataset[&TableName::public("spans")];
-    let verdict = checked.law_holds(&plan, &call, &dataset, spans).expect("holds reads the spans");
-    assert_eq!(verdict, expected, "holds on {shown}");
-    let result = pinned_outcome(&catalog, &plan, &call, &dataset, 2);
-    assert_eq!(violation_up_to(result.clone(), 2).is_none(), expected, "{shown}: {result:#?}");
+    assert_eq!(holds_on_scan(&catalog, "spans", &call, &dataset), expected, "{dataset:?}");
 }
 
 #[test]

@@ -155,3 +155,19 @@ pub(crate) fn pinned_outcome(
     let (_, claim) = spec(catalog.clone(), Vec::new(), vec![law.clone()], max_bound).bind_one(plan);
     claim_outcome(plan, catalog, &pin_dataset(catalog, dataset), &claim, max_bound)
 }
+
+/// Whether `law` holds on `dataset` as the output of scanning `table`, asserting that the solver
+/// agrees once `dataset` is pinned and that its counterexample is then exactly `dataset`.
+pub(crate) fn holds_on_scan(catalog: &Catalog, table: &str, law: &Call, dataset: &Dataset) -> bool {
+    let plan = scan(table, None);
+    let rows = &dataset[&TableName::public(table)];
+    let checked = spec(catalog.clone(), Vec::new(), vec![law.clone()], 2);
+    let holds = checked.law_holds(&plan, law, dataset, rows).expect("holds must judge the scan");
+    let violation = violation_up_to(pinned_outcome(catalog, &plan, law, dataset, 2), 2);
+    assert_eq!(violation.is_none(), holds, "{dataset:?}: holds is {holds}, solver {violation:#?}");
+    if let Some((counterexample, _)) = violation {
+        let found = input_table(&counterexample, table);
+        assert_bag_eq(rows, found).unwrap_or_else(|err| panic!("{dataset:?}: {err:?}"));
+    }
+    holds
+}

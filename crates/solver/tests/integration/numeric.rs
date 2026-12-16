@@ -29,7 +29,7 @@ fn t_cells(cx: &Counterexample, column: &str) -> Vec<CellValue> {
 }
 
 #[test]
-fn typmods_store_nan_above_every_finite_value_but_only_unconstrained_numerics_store_infinities() {
+fn typmods_store_rounded_fitting_values_and_nan_above_them_and_only_unconstrained_infinities() {
     for (columns, limit) in
         [("x numeric(5,0) not null", "99999"), ("x numeric(10,2) not null", "99999999.99")]
     {
@@ -45,10 +45,7 @@ fn typmods_store_nan_above_every_finite_value_but_only_unconstrained_numerics_st
         .expect("unconstrained numeric stores infinities");
     let infinities = [numeric_cell("Infinity"), numeric_cell("-Infinity")];
     assert!(t_cells(&cx, "x").iter().any(|cell| infinities.contains(cell)), "{cx:?}");
-}
 
-#[test]
-fn negative_and_oversized_scales_hold_only_rounded_multiples_or_small_fractions() {
     let rounded = "x numeric(2,-3) not null";
     let x_is = |value: &str| eq(x(), numeric_lit(value));
     let nonzero_above_minus_1000 = and(neq(x(), numeric_lit("0")), gt(x(), numeric_lit("-1000")));
@@ -67,7 +64,7 @@ fn negative_and_oversized_scales_hold_only_rounded_multiples_or_small_fractions(
 }
 
 #[test]
-fn opposite_infinities_add_to_nan_and_nan_needs_a_nan_or_opposite_infinities() {
+fn numeric_arithmetic_and_sums_propagate_null_and_reach_nan_only_by_nan_or_opposite_infinities() {
     let columns = "x numeric not null, y numeric not null";
     let opposite = and(eq(x(), numeric_lit("Infinity")), eq(y(), numeric_lit("-Infinity")));
     let not_nan_sum = neq(add(x(), y()), numeric_lit("NaN"));
@@ -81,10 +78,7 @@ fn opposite_infinities_add_to_nan_and_nan_needs_a_nan_or_opposite_infinities() {
     let (inf, neg_inf) = (numeric_cell("Infinity"), numeric_cell("-Infinity"));
     let opposite_pairs = [(inf.clone(), neg_inf.clone()), (neg_inf, inf)];
     assert!(pairs.iter().any(|pair| opposite_pairs.contains(pair)), "{cx:?}");
-}
 
-#[test]
-fn numeric_sum_and_arithmetic_keep_the_numeric_type_propagate_null_and_sum_to_nan() {
     let nullable = t("x numeric", 2);
     let sum_x = aggregate(scan("t", None), Vec::new(), vec![agg_sum(uref("x"), "total")]);
     let cx = nullable
@@ -112,7 +106,7 @@ fn numeric_sum_and_arithmetic_keep_the_numeric_type_propagate_null_and_sum_to_na
 }
 
 #[test]
-fn numerics_stay_duplicates_until_distinct_and_nan_equals_nan_in_unique_group_by_and_join_keys() {
+fn numerics_stay_duplicates_until_distinct_and_nan_equals_nan_in_unique_group_join_and_fk_keys() {
     let law = unique_law(&["x"], true);
     let columns = "x numeric(5,2) not null";
     let projected = project_columns(scan("t", None), &["x"]);
@@ -143,10 +137,7 @@ fn numerics_stay_duplicates_until_distinct_and_nan_equals_nan_in_unique_group_by
     let matched = filter(self_join, is_not_null(qcol("a", "x")));
     let plan = project(matched, vec![(qcol("a", "x"), "ax"), (qcol("b", "x"), "bx")]);
     t("x numeric", 2).proves(&plan, &not_null_law("bx"));
-}
 
-#[test]
-fn foreign_keys_between_numeric_columns_match_nan_and_equal_decimals() {
     let children_left_join_parents =
         join(JoinKind::Left, scan("c", None), scan("p", None), eq(qcol("c", "y"), qcol("p", "x")));
     let matched = filter(children_left_join_parents, is_not_null(qcol("c", "y")));
@@ -160,7 +151,7 @@ fn foreign_keys_between_numeric_columns_match_nan_and_equal_decimals() {
 }
 
 #[test]
-fn non_decimal_models_are_refined_to_postgresql_decimals() {
+fn int_and_numeric_mixes_compare_after_promotion_and_models_refine_to_exact_postgresql_decimals() {
     let copies_of_x_sum_to_one = |copies: usize| {
         let sum = (1..copies).fold(ucol("x"), |acc, _| add(acc, ucol("x")));
         project_columns(scan_where("t", eq(sum, int_lit(1))), &["y"])
@@ -171,10 +162,7 @@ fn non_decimal_models_are_refined_to_postgresql_decimals() {
     let cx = numeric.find_violation(&copies_of_x_sum_to_one(2), &law).expect("x = 0.5");
     assert!(t_cells(&cx, "x").contains(&numeric_cell("0.5")), "{cx:?}");
     t("x numeric(10,2) not null, y int", 2).proves(&copies_of_x_sum_to_one(3), &law);
-}
 
-#[test]
-fn int_and_numeric_mixes_compare_after_promotion_and_sum_exactly() {
     let columns = "qty int not null, price numeric(5,2) not null";
     let between = |upper: i64| {
         let price_above =
@@ -195,7 +183,7 @@ fn int_and_numeric_mixes_compare_after_promotion_and_sum_exactly() {
 }
 
 #[test]
-fn grouped_numeric_sums_preserve_the_total_even_with_nan_and_infinities() {
+fn grouped_numeric_sums_preserve_the_total_with_nan_and_infinities_and_match_the_smt2_snapshot() {
     let columns = "k int, amount numeric";
     let grouped =
         aggregate(scan("t", None), vec![uref("k")], vec![agg_sum(uref("amount"), "total")]);
@@ -205,10 +193,6 @@ fn grouped_numeric_sums_preserve_the_total_even_with_nan_and_infinities() {
     let positive = project(positive_rows, vec![(ucol("amount"), "total")]);
     let cx = t(columns, 2).find_violation(&positive, &law).expect("dropping rows changes SUM");
     assert!(!input_table(&cx, "t").rows.is_empty());
-}
-
-#[test]
-fn dump_smt2_numeric_grouped_sum_preserves_sum_matches_snapshot() {
     let orders = tables(&[("orders", "customer_id int, amount numeric(10,2), fee numeric")]);
     let total = vec![agg_sum(uref("amount"), "total")];
     let grouped = aggregate(rename(scan("orders", None), "o"), vec![uref("customer_id")], total);
