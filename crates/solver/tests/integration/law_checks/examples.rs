@@ -308,18 +308,14 @@ fn table_column(
 }
 
 fn has_a_null(example: &Example, table: &TableName, column: &ColumnName) -> bool {
-    let Some(rows) = example.tables.iter().find(|candidate| candidate.name == *table) else {
+    let dataset = example.dataset();
+    let Some(instance) = dataset.get(table) else {
         return false;
     };
-    column_cells(rows, column).any(CellValue::is_null)
-}
-
-fn column_cells<'a>(
-    table: &'a ExampleTable,
-    column: &ColumnName,
-) -> impl Iterator<Item = &'a CellValue> {
-    let index = table.columns.iter().position(|candidate| candidate.name == *column);
-    table.rows.iter().filter_map(move |row| index.and_then(|index| row.cells.get(index)))
+    let Some(index) = instance.column_index(column) else {
+        return false;
+    };
+    instance.rows.iter().any(|row| row.cells.get(index).is_some_and(CellValue::is_null))
 }
 
 #[test]
