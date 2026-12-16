@@ -5,8 +5,6 @@ fn zone_schema(zone: &str) -> String {
     format!("[session]\ntime_zone = \"{zone}\"\n{events}")
 }
 
-/// Every `## name | zone` section holds `condition | predicate` rows for that session time zone;
-/// a long predicate wraps onto an indented `=> ` line.
 const ZONE_CASES: &str = "
 ## new_york_spring_forward_gap_doubles_converted_timestamps | America/New_York
 local_ts < TIMESTAMPTZ '2026-03-08 07:30+00'
@@ -193,8 +191,6 @@ fn infinities_need_no_offset_from_a_named_session_zone() {
     assert_eq!(predicate("America/Sao_Paulo"), predicate("UTC"));
 }
 
-/// Each `zone | condition` row wraps onto an indented `=> ` line holding the same condition with
-/// its list expanded into comparisons.
 const IN_LISTS: &str = "
 America/New_York | event_day NOT IN ('2026-11-01 12:00', TIMESTAMP '2026-11-05')
   => NOT (event_day = TIMESTAMP '2026-11-01 12:00' OR event_day = TIMESTAMP '2026-11-05')

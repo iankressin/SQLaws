@@ -53,7 +53,6 @@ pub struct Example {
 }
 
 impl Example {
-    /// An example over `inputs` and then `subject`, the table the law speaks about.
     pub(crate) fn new(
         name: &'static str,
         inputs: Vec<ExampleTable>,

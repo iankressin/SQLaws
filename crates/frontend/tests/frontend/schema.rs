@@ -17,7 +17,6 @@ fn table(name: &str, column: &str, ty: &str) -> String {
     )
 }
 
-/// Appends an `[[axioms]]` entry per axiom, whose fields are separated by `; ` for newlines.
 fn with_axioms(tables: &str, axioms: &[&str]) -> String {
     let entry = |axiom: &&str| format!("\n[[axioms]]\n{}\n", axiom.replace("; ", "\n"));
     tables.to_owned() + &axioms.iter().map(entry).collect::<String>()
@@ -36,8 +35,6 @@ fn table_names(spec: &SchemaSpec) -> Vec<TableName> {
     spec.catalog().tables.keys().cloned().collect()
 }
 
-/// Parses `tables` with the `[fields, label]` axioms and checks each axiom's label with its table,
-/// after checking that each label names its law.
 fn assert_axiom_labels(tables: &str, axioms: &[[&str; 2]]) -> SchemaSpec {
     let fields: Vec<&str> = axioms.iter().map(|[fields, _]| *fields).collect();
     let spec = parse_schema(&with_axioms(tables, &fields));
@@ -71,7 +68,6 @@ fn assert_toml_error(input: &str, fragment: &str, spanned: &str) {
     assert_eq!(actual_spanned, spanned, "span of `{message}`");
 }
 
-/// A schema whose `users` table spells out every column key, followed by [`MULTI_TABLE_ORDERS`].
 const MULTI_TABLE_SCHEMA_TOML: &str = r#"
 max_bound = 5
 
@@ -87,8 +83,6 @@ columns = [
 const MULTI_TABLE_ORDERS: &str = "orders(id int not null, user_id int not null, note text, \
     placed_on date not null, placed_at timestamp, settled_at timestamptz)";
 
-/// Axioms over [`MULTI_TABLE_SCHEMA_TOML`] and [`MULTI_TABLE_ORDERS`]: each line of fields (`; `
-/// stands for a newline) is followed by the indented label of the axiom.
 const MULTI_TABLE_AXIOMS: &str = r#"
 kind = "unique"; table = "users"; columns = ["email"]; nulls_distinct = true
   unique(public.users.email, nulls_distinct = true) on public.users
@@ -213,8 +207,6 @@ fn applies_schema_column_and_axiom_defaults() {
     assert_axiom_labels(&items, &[[unique, "unique(public.items.id) on public.items"]]);
 }
 
-/// Schemas with an unknown key or a bad name, a fragment of the message, and the spanned text;
-/// `; ` stands for a newline in a schema.
 const KEY_AND_NAME_ERRORS: &str = r#"
 unexpected_key = true; [[tables]]; name = "users"; columns = [{ name = "id", type = "int" }] | unexpected_key | unexpected_key
 [[tables]]; name = "users"; columns = [{ name = "id", type = "int" }]; [[laws]]; kind = "not_null"; column = "id" | laws | laws
@@ -283,7 +275,6 @@ fn rejects_zero_bounds_empty_catalogs_duplicate_names_and_unresolvable_axioms_wi
     }
 }
 
-/// Session settings refused with a fragment of the message at the spanned text.
 const SESSION_ERRORS: &str = r#"
 date_order = "MYD" | invalid date_order "MYD" | "MYD"
 time_zone = "  " | invalid time_zone | "  "
@@ -350,8 +341,6 @@ public.orders(order_id int not null)
 billing.invoices(id int not null, order_id int not null)
 ";
 
-/// Cross-schema axioms over [`CROSS_SCHEMA_TABLES`]: each line of fields (`; ` stands for a
-/// newline) is followed by the indented label of the axiom.
 const CROSS_SCHEMA_AXIOMS: &str = r#"
 kind = "unique"; schema = "analytics"; table = "int_binance_token_prices"; columns = ["token", "open_time"]
   unique(analytics.int_binance_token_prices.token, analytics.int_binance_token_prices.open_time) on analytics.int_binance_token_prices
@@ -398,8 +387,6 @@ fn same_bare_table_names_coexist_across_schemas_and_keep_dotted_and_mixed_case_r
     assert_eq!(table_names(&parse_schema(&input)), expected);
 }
 
-/// Malformed axioms on `users(id int)` and the exact message, spanning the `[[axioms]]` header;
-/// `; ` stands for a newline between the fields of an axiom.
 const AXIOM_MESSAGES: &str = r#"
 table = "users"; columns = ["id"] | missing field `kind`
 kind = 1; table = "users" | invalid type for `kind`: expected a string
@@ -441,7 +428,6 @@ fn rejects_malformed_axioms_with_exact_messages_spanning_the_axiom_header_or_val
     assert_eq!(toml_error(&sequence), (message, "[\"unique\", \"t\"]"));
 }
 
-/// Tables hosting the law axioms.
 const LAW_TABLES: &str = "
 orders(block_hash text, amount int)
 out(total int)
@@ -452,8 +438,6 @@ analytics.candles(token text, interval int, open_time int, close_time numeric)
 readings(price numeric(10,2), total numeric, units int)
 ";
 
-/// Law axioms over [`LAW_TABLES`]: each line of fields (`; ` stands for a newline) is followed by
-/// the indented label of the axiom.
 const LAW_AXIOMS: &str = r#"
 kind = "preserves_sum"; input_table = "orders"; input_column = "amount"; output_table = "out"; output_column = "total"
   preserves_sum(public.orders.amount -> public.out.total) on public.out
@@ -498,8 +482,6 @@ fn law_axioms_bind_with_their_labels() {
     assert_axiom_labels(&schema_toml(LAW_TABLES), &cases(LAW_AXIOMS));
 }
 
-/// Law axioms over [`LAW_TABLES`] that their law refuses: each line of fields (`; ` stands for a
-/// newline) is followed by the indented message.
 const REFUSED_LAW_AXIOMS: &str = r#"
 kind = "preserves_count"; input_table = "transactions"; output_table = "blocks"; by = [["block_hash", "interval"]]
   `preserves_count`: key `block_hash` is TEXT, but `interval` is INT

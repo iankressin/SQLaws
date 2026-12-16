@@ -207,7 +207,6 @@ mod tests {
 
     type Case = (&'static str, Result<Call, &'static str>);
 
-    /// Reads `base` plus each case's extra lines as an axiom table with `read`.
     fn assert_reads(read: impl Fn(toml::Table) -> Result<Call, Error>, base: &str, cases: &[Case]) {
         for (extra, expected) in cases {
             let text = format!("{base}\n{extra}");

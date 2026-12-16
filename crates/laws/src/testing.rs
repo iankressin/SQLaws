@@ -40,7 +40,6 @@ pub(crate) struct Fixture {
     pub(crate) law_subject: LawSubject,
 }
 
-/// Builds a fixture whose tables are written as in [`schema_catalog`].
 pub(crate) fn fixture(tables: &[&str], subject: &str) -> Fixture {
     let catalog = schema_catalog(tables);
     Fixture { catalog, subject: TableName::public(subject), law_subject: LawSubject::Table }
@@ -71,7 +70,6 @@ impl Fixture {
     }
 }
 
-/// Builds a probe message from a template where `{name}` is a value and `{#name}` a count.
 pub(crate) fn says(template: &str) -> Message {
     let mut pieces = Vec::new();
     let mut rest = template;
@@ -93,7 +91,6 @@ pub(crate) fn says(template: &str) -> Message {
     Message(pieces)
 }
 
-/// Builds a catalog of nullable `public` tables, each written `"table: column type, ..."`.
 pub(crate) fn schema_catalog(tables: &[&str]) -> Catalog {
     let tables = tables.iter().map(|table| {
         let (name, columns) = table.split_once(':').unwrap();
@@ -120,8 +117,6 @@ fn sql_type(name: &str) -> SqlType {
     }
 }
 
-/// Builds rows from `"cell cell, cell cell"`, where a cell is `NULL`, an integer, a decimal
-/// with a `.` or `NaN`, or else text; an empty string is no rows.
 pub(crate) fn table_instance(columns: &str, rows: &str) -> TableInstance {
     let columns = columns.split_whitespace().map(ColumnName::new).collect();
     let row_texts = rows.split(',').filter(|row| !row.trim().is_empty());

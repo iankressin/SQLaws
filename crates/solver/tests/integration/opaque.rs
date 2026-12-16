@@ -168,7 +168,6 @@ fn aggregates_and_distinct_collapse_opaque_tokens_and_nulls_and_sum_no_matching_
 
 const SAMPLE_ACCOUNTS: &str = "'v0' 'v1' 1; 'v0' 'v1' 1; 'v1' NULL 2; 'v2' NULL 2; 'v3' 'v0' 3";
 
-/// A table as in [`rows`], whose `'token'` cells are opaque tokens instead of text.
 fn opaque_rows(columns: &str, data: &str) -> TableInstance {
     let mut table = rows(columns, data);
     for cell in table.rows.iter_mut().flat_map(|row| row.cells.iter_mut()) {

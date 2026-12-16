@@ -8,15 +8,11 @@ use sqlws_ir::{
     SqlType, TableName, TableQualifier,
 };
 
-/// Parses a test schema: TOML in which a line `[schema.]table(column type [not null], ...)`
-/// stands for one `[[tables]]` entry. Names are verbatim, types have no spaces, and a column is
-/// nullable unless it says `not null`.
 pub(crate) fn parse_schema(schema: &str) -> SchemaSpec {
     let toml = schema_toml(schema);
     parse_schema_toml(&toml).unwrap_or_else(|err| panic!("schema should parse, got {err:?}"))
 }
 
-/// Expands the table lines of a [`parse_schema`] test schema into TOML.
 pub(crate) fn schema_toml(schema: &str) -> String {
     schema.lines().map(|line| table_entry(line.trim()) + "\n").collect()
 }
@@ -45,7 +41,6 @@ fn column_entry(column: &str) -> String {
     }
 }
 
-/// Renders output columns in the column syntax of [`parse_schema`].
 pub(crate) fn columns(columns: &[OutputColumn]) -> String {
     let column = |column: &OutputColumn| {
         let ty = column.ty.sql.to_string().to_lowercase();
@@ -55,8 +50,6 @@ pub(crate) fn columns(columns: &[OutputColumn]) -> String {
     columns.iter().map(column).collect::<Vec<_>>().join(", ")
 }
 
-/// The non-blank lines of `table`, untrimmed, other than `## heading` lines. A table with headings
-/// must start with one and have lines under each.
 fn checked_lines(table: &str) -> Vec<&str> {
     let lines: Vec<&str> = table.lines().filter(|line| !line.trim().is_empty()).collect();
     let is_heading = |line: &&str| line.trim_start().starts_with("## ");
@@ -71,8 +64,6 @@ fn checked_lines(table: &str) -> Vec<&str> {
     lines.into_iter().filter(|line| !is_heading(line)).collect()
 }
 
-/// Splits every [`checked_lines`] line of a text table, trimmed, into its `N` cells, separated by
-/// ` | `.
 pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
     checked_lines(table)
         .into_iter()
@@ -83,7 +74,6 @@ pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
         .collect()
 }
 
-/// Groups every `N` consecutive non-blank lines of `text`, trimmed, into one case.
 pub(crate) fn cases<const N: usize>(text: &str) -> Vec<[&str; N]> {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
     let complete = !lines.is_empty() && lines.len().is_multiple_of(N);
@@ -91,8 +81,6 @@ pub(crate) fn cases<const N: usize>(text: &str) -> Vec<[&str; N]> {
     lines.chunks(N).map(|case| case.try_into().expect("a case of N lines")).collect()
 }
 
-/// Splits `table`, which must start with a `## heading` line, into the heading and the rows of
-/// each of its sections.
 pub(crate) fn split_sections(table: &str) -> Vec<(&str, &str)> {
     let mut sections = table.split("\n## ");
     let preamble = sections.next().unwrap_or_default();
@@ -103,15 +91,10 @@ pub(crate) fn split_sections(table: &str) -> Vec<(&str, &str)> {
     sections
 }
 
-/// Joins every `=> ` line indented by two spaces onto the line above it as one more ` | ` cell,
-/// so that a long [`rows`] row can wrap.
 pub(crate) fn join_wrapped_cells(table: &str) -> String {
     table.replace("\n  => ", " | ")
 }
 
-/// Asserts an inline plan report: every query, on one or more unindented lines, is followed by
-/// its indented plan and the `columns:` line of its output columns, under optional `## headings`
-/// as in [`checked_lines`].
 pub(crate) fn assert_plan_report(schema: &str, report: &str) {
     let mut entries: Vec<String> = Vec::new();
     let mut previous_indented = true;
@@ -156,7 +139,6 @@ pub(crate) fn where_predicate(schema_toml: &str, select_from: &str, condition: &
     predicate.unwrap_or_else(|| panic!("expected a Filter in {plan}")).to_string()
 }
 
-/// Asserts every `condition | predicate` row of `table` on `{select_from} WHERE {condition}`.
 pub(crate) fn assert_where_rows(schema_toml: &str, select_from: &str, table: &str) {
     for [condition, expected] in rows(table) {
         let predicate = where_predicate(schema_toml, select_from, condition);
@@ -164,9 +146,6 @@ pub(crate) fn assert_where_rows(schema_toml: &str, select_from: &str, table: &st
     }
 }
 
-/// Asserts that lowering `sql` gives `outcome`: `unsupported` (a spanned unsupported construct),
-/// `unknown column` or `ambiguous column` (a spanned IR error), `rejected` (any error), or else the
-/// output columns of the lowered query.
 pub(crate) fn assert_outcome(schema_toml: &str, sql: &str, outcome: &str) {
     let err = match (lower(schema_toml, sql), outcome) {
         (Ok(_), "rejected" | "unsupported" | "unknown column" | "ambiguous column") => {
@@ -189,15 +168,12 @@ pub(crate) fn assert_outcome(schema_toml: &str, sql: &str, outcome: &str) {
     span_text(sql, &err);
 }
 
-/// Asserts every `sql | outcome` row of `table` with [`assert_outcome`].
 pub(crate) fn assert_outcomes(schema_toml: &str, table: &str) {
     for [sql, outcome] in rows(table) {
         assert_outcome(schema_toml, sql, outcome);
     }
 }
 
-/// Asserts that lowering `{select}{sql}` for every `sql | spanned | message` row of `table` fails
-/// with an error that `is_kind` accepts, displayed as `message` and spanning `spanned`.
 pub(crate) fn assert_error_rows(
     schema_toml: &str,
     select: &str,
@@ -246,7 +222,6 @@ pub(crate) fn assert_unsupported(sql: &str, err: &FrontendError, construct: &str
     assert_eq!(span_text(sql, err), spanned, "`{sql}`");
 }
 
-/// Asserts every `sql | construct | spanned` row of `table` with [`assert_unsupported`].
 pub(crate) fn assert_unsupported_rows(schema_toml: &str, table: &str) {
     for [sql, construct, spanned] in rows(table) {
         assert_unsupported(sql, &lower_err(schema_toml, sql), construct, spanned);
@@ -260,8 +235,6 @@ fn table_qualifier(qualifier: &str) -> TableQualifier {
     }
 }
 
-/// Builds the IR error that `description` names: `unknown table`, `unknown column`, `ambiguous
-/// table`, `ambiguous column`, `duplicate column` or `duplicate scope`, then a dotted name.
 pub(crate) fn described_ir_error(description: &str) -> IrError {
     let (kind, name) = description.rsplit_once(' ').expect("an IR error kind and a name");
     match kind {
@@ -279,8 +252,6 @@ pub(crate) fn described_ir_error(description: &str) -> IrError {
     }
 }
 
-/// Asserts that lowering the `sql` of every `sql | error | spanned` row fails with the
-/// [`described_ir_error`] `error`, spanning `spanned`.
 pub(crate) fn assert_ir_error_rows(schema_toml: &str, table: &str) {
     for [sql, error, spanned] in rows(table) {
         let err = lower_err(schema_toml, sql);

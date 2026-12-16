@@ -1,5 +1,3 @@
-//! IR builders shared by the unit and the integration tests: every builder must be used by both.
-
 use sqlws_ir::{
     AggFunc, AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, CivilDate, CivilTime,
     ColumnDef, ColumnName, ColumnRef, ColumnType, Date, JoinKind, Literal, Numeric, NumericTypmod,
@@ -165,8 +163,6 @@ pub(crate) fn agg_count_star(alias: &str) -> AggregateExpression {
     agg_item(AggOp::count_star(), alias)
 }
 
-/// Columns written like SQL DDL and separated by `", "`, as in `"id int not null, amount
-/// numeric(10,2)"`: a column is nullable unless it says `not null`, as in SQL.
 pub(crate) fn columns(ddl: &str) -> Vec<ColumnDef> {
     let definition = |text: &str| {
         let words: Vec<&str> = text.split_whitespace().collect();
@@ -204,7 +200,6 @@ fn sql_type(name: &str) -> SqlType {
     }
 }
 
-/// A table named `table` in `public`, or `schema.table` outside it.
 pub(crate) fn table_name(name: &str) -> TableName {
     name.split_once('.').map_or_else(
         || TableName::public(name),
@@ -212,7 +207,6 @@ pub(crate) fn table_name(name: &str) -> TableName {
     )
 }
 
-/// Tables named as in [`table_name`], each with DDL-like columns as in [`columns`].
 pub(crate) fn tables(specs: &[(&str, &str)]) -> Catalog {
     let table = |&(name, ddl)| (table_name(name), TableSchema { columns: columns(ddl) });
     Catalog { tables: specs.iter().map(table).collect() }

@@ -47,7 +47,7 @@ Lower new syntax into existing IR unless its Z3 encoding has to differ ([ADR 001
 | A clause that is currently rejected | Remove its row from the stage's `*_CLAUSES` list and add the stage in `lower/select.rs` |
 | A new column modifier | A `ColumnType` field and its propagation rule in `crates/ir/src/validate.rs` |
 
-Then add a fixture `crates/cli/tests/fixtures/<feature>.sql` whose `-- check: <schema> => Outcome, ...` header lines declare each CLI run, and a row in `SQL_FEATURES` (`crates/frontend/src/reference.rs`) copied into the README between `<!-- sql:begin -->` and `<!-- sql:end -->`.
+Then add a fixture `crates/cli/tests/fixtures/<feature>.sql` using the [fixture header and case table guide](docs/sql-test-cases.md). Add a row in `SQL_FEATURES` (`crates/frontend/src/reference.rs`) and copy it into the README between `<!-- sql:begin -->` and `<!-- sql:end -->`.
 
 Number a new ADR when its PR merges, not when it opens, so that reordering a PR stack never renumbers ADRs.
 

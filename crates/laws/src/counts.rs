@@ -1,6 +1,3 @@
-//! One law behind `preserves_count`, `at_most_once` and `at_least_once`, and the tables their
-//! examples read.
-
 use std::iter;
 use std::marker::PhantomData;
 
@@ -17,8 +14,6 @@ use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable_column
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
 
-/// What sets one count law apart: its doc, how the output total must compare with the input row
-/// count, and its examples.
 pub(crate) trait CountKind {
     const DOC: LawDoc;
     const COMPARE: Compare;
@@ -121,28 +116,21 @@ impl<K: CountKind> Count<K> {
     }
 }
 
-/// An example's name, the input table's flags, the output's `int` counts, and whether it holds.
 pub(crate) type TableCase = (&'static str, &'static [i128], &'static [Option<i128>], bool);
 
-/// An example's name, the input's `(key, flag)` rows, the keys the query returns, and whether it
-/// holds.
 pub(crate) type QueryCase =
     (&'static str, &'static [[Option<i128>; 2]], &'static [Option<i128>], bool);
 
-/// An example's name, the input table's flags, and whether it holds.
 pub(crate) type NumericCase = (&'static str, &'static [i128], bool);
 
-/// The `(text key, int)` rows of one keyed example table.
 pub(crate) type KeyedRows = &'static [(Option<&'static str>, i128)];
 
-/// An example's name, the input's and the output's `(text key, int)` rows, and whether it holds.
 pub(crate) type KeyedCase = (&'static str, KeyedRows, KeyedRows, bool);
 
 pub(crate) const BTC: Option<&str> = Some("btc");
 pub(crate) const ETH: Option<&str> = Some("eth");
 pub(crate) const SOL: Option<&str> = Some("sol");
 
-/// The example of `filtered = true` with `by` that every count law gives.
 pub(crate) const BY_FILTERED: QueryCase = (
     "by_filtered_skips_null_and_false",
     &[[Some(1), Some(1)], [Some(1), None], [Some(2), Some(0)], [None, Some(1)]],
@@ -150,8 +138,6 @@ pub(crate) const BY_FILTERED: QueryCase = (
     true,
 );
 
-/// The tables of a count law's examples: `input`, with an `int` column `flag`, and `out`, whose
-/// `int` column `output` holds counts to sum.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Tables {
     pub(crate) law: &'static str,
@@ -181,7 +167,6 @@ impl Tables {
         examples.collect()
     }
 
-    /// Examples whose output holds two copies of the `numeric` `count`.
     pub(crate) fn numeric_examples(
         self,
         count: &str,
@@ -195,7 +180,6 @@ impl Tables {
         Some(examples.collect())
     }
 
-    /// Examples over `SELECT key FROM input t WHERE flag = 1`, where `input` holds `(key, flag)`.
     pub(crate) fn query_examples(
         self,
         key: &'static str,
@@ -212,7 +196,6 @@ impl Tables {
         examples.collect()
     }
 
-    /// Query examples whose filtered row count holds per `key`.
     pub(crate) fn by_filtered_examples(
         self,
         key: &'static str,
@@ -222,7 +205,6 @@ impl Tables {
         self.query_examples(key, &call, cases)
     }
 
-    /// Examples summing `out(output_key, output)` per `input(input_key, flag)` key.
     pub(crate) fn by_sum_examples(
         self,
         (input_key, output_key): (&'static str, &'static str),
@@ -232,7 +214,6 @@ impl Tables {
         self.keyed_examples([input_key, self.flag], [output_key, self.output], &call, cases)
     }
 
-    /// Examples whose `input` and `out` hold `(text, int)` rows in the named columns.
     pub(crate) fn keyed_examples(
         self,
         input_columns: [&'static str; 2],

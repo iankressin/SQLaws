@@ -27,7 +27,6 @@ type Plan = RelationalExpression;
 type Expr = ScalarExpression;
 type Outcome = Result<(), IrError>;
 
-/// A table written as SQL: `orders` in schema `public`, or `s1.orders`.
 fn table_name(path: &str) -> TableName {
     match path.split_once('.') {
         Some((schema, name)) => TableName::qualified(schema, name),
@@ -35,7 +34,6 @@ fn table_name(path: &str) -> TableName {
     }
 }
 
-/// A qualifier written as SQL: `o` for an alias or bare name, `public.orders` for a base table.
 fn qualifier(path: &str) -> TableQualifier {
     match path.split_once('.') {
         Some(_) => table_name(path).qualifier(),
@@ -43,7 +41,6 @@ fn qualifier(path: &str) -> TableQualifier {
     }
 }
 
-/// A column written as SQL: `amount`, `o.amount` or `s1.orders.amount`.
 fn cref(path: &str) -> ColumnRef {
     match path.rsplit_once('.') {
         Some((table, column)) => ColumnRef::qualified(qualifier(table), ColumnName::new(column)),
@@ -83,7 +80,6 @@ fn eq(left: Expr, right: Expr) -> Expr {
     bin(BinaryOp::Eq, left, right)
 }
 
-/// A FROM item written as SQL: `orders`, `orders o` or `s1.orders`.
 fn scan(from: &str) -> Plan {
     let (table, alias) = from.split_once(' ').map_or((from, None), |(t, a)| (t, Some(a)));
     Plan::Scan { table: table_name(table), alias: alias.map(RelationName::new) }
@@ -136,7 +132,6 @@ fn catalog<const N: usize>(tables: [(&str, Vec<ColumnDef>); N]) -> Catalog {
     Catalog { tables: tables.collect() }
 }
 
-/// An output column written as `name`, `o.name` or `public.orders.name`.
 fn out(path: &str, ty: impl Into<ColumnType>, nullable: bool) -> OutputColumn {
     let ColumnRef { table, column } = cref(path);
     OutputColumn { qualifier: table, name: column, ty: ty.into(), nullable }
@@ -156,10 +151,8 @@ fn assert_outcomes(catalog: &Catalog, cases: Vec<(Plan, Outcome)>) {
     }
 }
 
-/// A projected expression, its alias, and the type and nullability of the column it outputs.
 type ProjectionRow<'a> = (Expr, &'a str, SqlType, bool);
 
-/// Projects every row over `input` and expects one output column per row.
 fn assert_projection<const N: usize>(catalog: &Catalog, input: Plan, rows: [ProjectionRow; N]) {
     let expected = rows.iter().map(|(_, alias, ty, nullable)| out(alias, *ty, *nullable)).collect();
     let plan = project(input, rows.map(|(expr, alias, _, _)| (expr, alias)));
@@ -362,7 +355,6 @@ fn null_tests_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
     assert_projection(&sample_catalog(), scan("orders"), rows);
 }
 
-/// A claim labelled `law(args)` for law `law`, checked by `probes`.
 fn claim(text: &str, probes: Vec<Probe>) -> Claim {
     let law = LawName::new(text.split('(').next().unwrap_or(text));
     Claim { label: ClaimLabel { law, text: text.to_owned(), part_of: None, on: None }, probes }

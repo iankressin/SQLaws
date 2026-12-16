@@ -221,7 +221,6 @@ fn has_a_null(example: &Example, table: &TableName, column: &ColumnName) -> bool
     cells.is_some_and(|cells| cells.contains(&CellValue::Null))
 }
 
-/// An example whose `t` and `out` rows are written as in [`rows`].
 pub(super) fn query_example(
     t_rows: &str,
     condition: ScalarExpression,

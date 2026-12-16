@@ -14,8 +14,6 @@ fn token_cell(token: &str) -> CellValue {
     }
 }
 
-/// Builds a table from space-separated column names and `;`-separated rows of space-separated
-/// cells: `NULL`, `true`, `false`, `'text'`, an INT, or a NUMERIC like `1.0`, `NaN`, `-Infinity`.
 pub(crate) fn rows(columns: &str, data: &str) -> TableInstance {
     let names: Vec<&str> = columns.split_whitespace().collect();
     let lines = data.split(';').filter(|line| !line.trim().is_empty());
@@ -28,8 +26,6 @@ pub(crate) struct Db {
     pub(crate) tables: Dataset,
 }
 
-/// Tables as `(name, columns as in [`columns`], rows as in [`rows`])`, where `schema.table` names
-/// a table outside `public`.
 pub(crate) fn db(specs: &[(&str, &str, &str)]) -> Db {
     let catalog = tables(&specs.iter().map(|&(name, ddl, _)| (name, ddl)).collect::<Vec<_>>());
     let mut instances = BTreeMap::new();

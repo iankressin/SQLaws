@@ -8,11 +8,8 @@ use super::{
 };
 use crate::tsv;
 
-/// A session of the recorded cases: its name in the `sessions` column and its settings.
 type Session = (&'static str, SessionSettings);
 
-/// Normalizes a recorded outcome: a value (days or microseconds since 2000-01-01, digits
-/// grouped with `_`), `+inf`, `-inf`, or an error kind such as `syntax` or `field_range`.
 fn outcome(token: &str) -> String {
     let ungrouped = token.replace('_', "");
     ungrouped.parse::<i64>().map_or_else(|_| token.to_owned(), |value| value.to_string())
@@ -26,7 +23,6 @@ fn named_session(zone: &str) -> SessionSettings {
     session(SessionTimeZone::Named(zone.to_owned()), DateOrder::Mdy)
 }
 
-/// Fixed-offset sessions of `pg16_cases.tsv`.
 fn fixed_sessions() -> Vec<Session> {
     let sessions = [
         ("UtcMdy", 0, DateOrder::Mdy),
@@ -37,7 +33,6 @@ fn fixed_sessions() -> Vec<Session> {
     sessions.map(|(name, seconds_east, order)| (name, session(fixed(seconds_east), order))).into()
 }
 
-/// Named `TimeZone` sessions (`DateStyle` ISO, MDY) of `pg16_zone_cases.tsv`.
 fn zone_sessions() -> Vec<Session> {
     let zones = [
         ("Utc", "UTC"),
@@ -65,8 +60,6 @@ fn parse_sessions<'s>(field: &str, sessions: &'s [Session]) -> Vec<&'s Session> 
         .collect()
 }
 
-/// Checks every row of a recorded table, that the table makes more than `min_checks`
-/// comparisons, and that every session has at least one row.
 fn assert_matches_postgres(table: &str, sessions: &[Session], min_checks: usize) {
     let mut cases = Vec::new();
     for [input, names, date, timestamp, timestamptz] in
@@ -89,7 +82,6 @@ fn assert_matches_postgres(table: &str, sessions: &[Session], min_checks: usize)
     });
 }
 
-/// Classifies an error after checking its message against `PostgreSQL`'s and its reported type.
 fn error_kind(error: &TemporalError, ty: SqlType, input: &str) -> &'static str {
     let type_name = match ty {
         SqlType::Date => "date",

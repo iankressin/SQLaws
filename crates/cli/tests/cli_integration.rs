@@ -1,51 +1,3 @@
-//! End-to-end tests of `sqlws check`.
-//!
-//! Every `.sql` file under `tests/fixtures/` declares its own checks in plain comment lines, which
-//! the `every_*_fixture_*` tests run through the compiled binary:
-//!
-//! ```text
-//! -- check: schema_numeric.toml => Violated, Proven
-//! --   text: Input table: public.orders
-//! --   counterexample 0: len(/inputs/public.orders/rows) = 2
-//! -- check: schema_numeric_stock.toml --bound 2 => Proven
-//! -- check: schema_events_unknown_zone.toml => error: invalid time_zone
-//! --   snapshot: session_unknown_time_zone_stderr
-//! ```
-//!
-//! A `-- check:` line runs `sqlws check --schema tests/fixtures/<schema> [args] <fixture>`. In
-//! `<schema> [args] with <key> = <value>`, the schema is a copy of `<schema>` that starts with the
-//! line `<key> = <value>` and drops its own one-line `<key> = ...` entry, if any; a JSON snapshot
-//! shows the declared `<schema> with <key> = <value>` in place of the copy's path. `=> A, B` adds
-//! `--format json` and expects these outcomes in law order, through every file of the run, a
-//! violation sentence on exactly the violated laws, an empty stderr, and exit 1 when a law is
-//! violated, else 0. `=> error: <message>` expects exit 2, an empty stdout, and `<message>` in
-//! stderr.
-//!
-//! The indented lines below a check assert on its output. For an error that is its stderr, which
-//! must not quote the check lines. Otherwise the JSON assertions read the JSON report, and the
-//! text assertions read the stdout of an extra `--format text` run, which must exit like the JSON
-//! run and print `FAIL` exactly when a law is violated.
-//!
-//! - `text: <s>` and `no text: <s>`: the output contains, or lacks, `<s>`.
-//! - `line: <s>`: some output line equals `<s>`, ignoring trailing whitespace.
-//! - `snapshot: <name>`: the output is section `## <name>` of the batched insta snapshot
-//!   `fixture_outputs`, whose sections follow in name order.
-//! - `json snapshot: <name>`: so is the JSON report, which must use two-space indentation; the
-//!   section puts every block whose one-line form fits in 100 characters on one line.
-//! - `json: <a> = <b>` and `json: <a> != <b>`: compares two values, each a JSON literal, a JSON
-//!   pointer into the report (`/files/0/bound`), `len(<pointer>)` (an array length),
-//!   `keys(<pointer>)` (the sorted keys of an object) or `column(<pointer>, <name>)` (the cells of
-//!   column `<name>` of the table at `<pointer>`, which must have rows, as an array).
-//! - `counterexample <n>: <a> = <b>`: the same, with pointers into the counterexample of the law at
-//!   index `<n>` (from 0).
-//!
-//! A fixture whose error output quotes its own lines keeps its checks in a sibling `<name>.checks`
-//! file, so the quoted lines and their numbers stay put; its errors must name the fixture. A query
-//! in `laws/<law>/pass/` or `laws/<law>/fail/` needs no checks: it runs against its folder's
-//! `schema.toml`, and every result must be labelled `<law>` and be `Proven` or `Violated`
-//! respectively.
-//!
-//! The Rust tests cover the rest: stdin, `--query`, and a text report read failure by failure.
 #![cfg(test)]
 
 use std::collections::BTreeMap;
@@ -135,7 +87,6 @@ fn assert_violation_sentences<'a>(results: impl IntoIterator<Item = &'a Value>) 
     }
 }
 
-/// Named outputs that become sections of the batched `fixture_outputs` snapshot.
 type Sections = Vec<(String, String)>;
 
 #[derive(Debug)]
@@ -366,10 +317,6 @@ impl Check {
     }
 }
 
-/// Writes the copy of fixture `schema` that starts with `line`, which sets `<key>`, and drops the
-/// one-line `<key> = ...` entry of `schema` if it has one, and returns the path of the copy with `/`
-/// separators, as sqlws prints it. The copy is renamed into place, so a sqlws run in another test
-/// process never reads it half-written.
 fn overlay_schema(schema: &str, line: &str) -> String {
     let (key, _) = line.split_once(" = ").unwrap_or_else(|| panic!("`{line}` should set a key"));
     assert!(!line.contains(" --"), "`{line}`: arguments go before ` with `");
@@ -427,8 +374,6 @@ fn json_operand(root: &Value, operand: &str) -> Value {
     serde_json::from_str(operand).unwrap_or_else(|err| panic!("`{operand}` is no JSON: {err}"))
 }
 
-/// Joins every block of serde's pretty JSON whose one-line form fits in 100 characters onto one
-/// line, asserting the two-space indentation of the original.
 fn reflow_json(pretty: &str) -> String {
     let mut lines: Vec<(usize, String)> = Vec::new();
     let mut open_blocks: Vec<usize> = Vec::new();

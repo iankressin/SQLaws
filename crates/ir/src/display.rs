@@ -224,7 +224,6 @@ impl fmt::Display for RelationalExpression {
     }
 }
 
-/// Deserializes a value from its canonical text, rejecting any spelling its `Display` does not write.
 pub(crate) fn deserialize_canonical<'de, D: Deserializer<'de>, T: fmt::Display>(
     deserializer: D,
     expected: &'static str,

@@ -171,7 +171,6 @@ impl<'de> Deserialize<'de> for TableQualifier {
     }
 }
 
-/// Deserializes the canonical text of a name, as its `Display` writes it.
 struct CanonicalTextVisitor<T> {
     expecting: &'static str,
     invalid: &'static str,

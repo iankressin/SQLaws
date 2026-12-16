@@ -38,8 +38,6 @@ pub(crate) struct TextDecoder<'a> {
     synthetic_labels: SyntheticLabels,
 }
 
-/// Labels each new id with the next of `{prefix}0`, `{prefix}1`, ... that is not taken, and
-/// repeats the label of an id seen before.
 #[derive(Debug, Default)]
 pub(crate) struct SyntheticLabels {
     labels: BTreeMap<i128, String>,

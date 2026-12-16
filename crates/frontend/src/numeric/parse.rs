@@ -6,7 +6,6 @@ use sqlws_ir::{Decimal, Numeric, NumericParseError};
 
 use super::radix::{self, Radix};
 
-/// The input bytes not read yet.
 pub(super) type Bytes<'a> = Peekable<Copied<Iter<'a, u8>>>;
 
 // PostgreSQL stops scanning an exponent with "value overflows numeric format" once it exceeds
@@ -145,7 +144,6 @@ fn scan_exponent(bytes: &mut Bytes<'_>) -> Result<i64, NumericParseError> {
     Ok(if negative { -exponent } else { exponent })
 }
 
-/// Consumes the underscore that `bytes` starts with.
 pub(super) fn skip_underscore(
     bytes: &mut Bytes<'_>,
     is_digit: impl Fn(&u8) -> bool,

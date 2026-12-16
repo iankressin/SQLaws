@@ -23,7 +23,6 @@ pub(crate) fn repeated<'c>(
     Ok(Repeated { rows, copies })
 }
 
-/// Message pieces `{lead}{key} = {slot}, {key} = {slot}, ...` that name each key and its value.
 pub(crate) fn key_values(
     lead: &str,
     keys: impl IntoIterator<Item = (ColumnName, ColumnName)>,

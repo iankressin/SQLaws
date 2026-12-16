@@ -5,15 +5,11 @@ use sqlws_ir::NumericTypmod;
 use super::{IntegerTarget, NumericError, cast_numeric_to_integer, parse_numeric};
 use crate::tsv;
 
-/// An input and the outcome `PostgreSQL` 16 recorded for it: the canonical value text (as
-/// `trim_scale(...)::text` prints it), `syntax`, `overflow`, `error <message>: <detail>`, or
-/// `digest <len> <hash>`, the length and FNV-1a hash of a value text too long to spell out.
 type Case = (String, &'static str);
 
 const INTEGER_TARGETS: [IntegerTarget; 3] =
     [IntegerTarget::SmallInt, IntegerTarget::Int, IntegerTarget::BigInt];
 
-/// Cases whose input is `prefix + fill.repeat(count) + suffix`.
 fn long_cases(table: &'static str) -> Vec<Case> {
     tsv::rows(table, ["prefix", "fill", "count", "suffix", "expected"])
         .into_iter()

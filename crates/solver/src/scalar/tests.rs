@@ -125,8 +125,6 @@ const COMPARISONS: [(BinaryOp, OrderingTest); 6] = [
     (BinaryOp::Gte, Ordering::is_ge),
 ];
 
-/// Classes of equal non-NULL operands of `ty` in ascending order, each led by an operand of that
-/// type, and the NULL columns of that type.
 fn comparable_operands(ty: SqlType) -> (Vec<Vec<Expr>>, Vec<Expr>) {
     let dates = [Date::NEG_INFINITY, Date::MIN, civil_date(2026, 11, 1), Date::MAX, Date::INFINITY];
     let instants = [

@@ -37,7 +37,6 @@ impl SymInt {
         Self { is_null: Bool::from_bool(true), val: Int::from_i64(0) }
     }
 
-    /// `new` where `take` holds and `old` elsewhere.
     pub(crate) fn ite(take: &Bool, new: &Self, old: &Self) -> Self {
         Self { is_null: take.ite(&new.is_null, &old.is_null), val: take.ite(&new.val, &old.val) }
     }

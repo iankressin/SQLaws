@@ -32,7 +32,6 @@ impl CallSpec {
         Ok(BoundSpec { spec, law_calls })
     }
 
-    /// The bound spec and its one law claim, which `plan` must bind.
     pub(crate) fn bind_one(&self, plan: &RelationalExpression) -> (VerificationSpec, Claim) {
         let bound =
             self.bind(plan).unwrap_or_else(|err| panic!("{:?} must bind: {err:?}", self.laws));
@@ -94,7 +93,6 @@ pub(crate) fn verified_in_domain(
     bound.law_calls.into_iter().zip(results).collect()
 }
 
-/// Whether `call` sets the law parameter `param`.
 pub(crate) fn sets(call: &Call, param: &Param) -> bool {
     match param {
         Param::Flag(field) => call.get(field) == Some(&Value::Flag(true)),
@@ -115,7 +113,6 @@ pub(crate) fn sets(call: &Call, param: &Param) -> bool {
     }
 }
 
-/// The field an option `param` sets, or `None` for a parameter that is not an option.
 pub(crate) const fn option_field(param: &Param) -> Option<&'static str> {
     match *param {
         Param::Column(field)

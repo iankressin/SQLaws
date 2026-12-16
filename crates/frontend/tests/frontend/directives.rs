@@ -19,7 +19,6 @@ listed_tokens(symbol text not null, active int)
 candles(token text, interval int, open_time int, close_time numeric, open_date date, close_at timestamp)
 ";
 
-/// Renders a parsed call as its law and `field=Kind(value)` items, quoting names as SQL does.
 fn rendered(call: &Call) -> String {
     let fields = call.fields().map(|(field, value)| format!(" {field}={}", rendered_value(value)));
     call.law().to_string() + &fields.collect::<String>()
@@ -64,7 +63,6 @@ fn rendered_calls(sql: &str) -> Vec<String> {
     parsed(sql).laws.iter().map(|law| rendered(&law.call)).collect()
 }
 
-/// Checks the bound and, per law, the text its span covers after `@law ` and its rendered call.
 fn assert_header(sql: &str, bound: Option<(usize, &str)>, laws: &[[impl AsRef<str>; 2]]) {
     let directives = parsed(sql);
     let actual =
@@ -96,7 +94,6 @@ fn prepare(schema: &SchemaSpec, sql: &str) -> PreparedQuery {
         .unwrap_or_else(|err| panic!("`{sql}` should prepare, got {err:?}"))
 }
 
-/// The label texts of the prepared laws, after checking that each names its law and no table.
 fn labels(prepared: &PreparedQuery) -> Vec<&str> {
     let laws = &prepared.spec.laws;
     for claim in laws {
@@ -106,7 +103,6 @@ fn labels(prepared: &PreparedQuery) -> Vec<&str> {
     laws.iter().map(|claim| claim.label.text.as_str()).collect()
 }
 
-/// Column laws and their parsed calls.
 const COLUMN_LAWS: &str = r#"
 unique(id) | unique columns=Columns(id)
 unique(id, amount, nulls_distinct = true) | unique columns=Columns(id, amount) nulls_distinct=Flag(true)
@@ -123,7 +119,6 @@ no_overlap(open_time, close_time, by = token) | no_overlap by=Columns(token) end
 no_overlap(open_time, close_time, by = (token, interval)) | no_overlap by=Columns(token, interval) end=Column(close_time) start=Column(open_time)
 "#;
 
-/// Table laws and their parsed calls: each law line is followed by its indented call.
 const TABLE_LAWS: &str = r#"
 preserves_count(transactions)
   preserves_count input_table=Table(transactions)
@@ -159,8 +154,6 @@ preserves_sum(billing.orders.amount -> total, by = customer_id, filtered = true)
   preserves_sum by=Pairs(customer_id -> customer_id) filtered=Flag(true) input_column=Column(amount) input_schema=Schema(billing) input_table=Table(orders) output_column=Column(total)
 "#;
 
-/// The directive laws in registry order, each with its help example and the identifiers that the
-/// example marks for editing.
 const LAW_HELP: &str = "
 unique | unique(order_id) | order_id
 not_null | not_null(amount) | amount
@@ -271,7 +264,6 @@ fn header_and_editor_scan_skip_comments_and_literals_and_keep_utf8_byte_spans() 
     }
 }
 
-/// Malformed directives, each refused with its message.
 const MALFORMED_DIRECTIVES: &str = r#"
 @law uniq(a) | unknown law `uniq`; expected `unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`
 @law (a) | expected law kind (`unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`)
@@ -332,9 +324,6 @@ fn malformed_directives_are_refused_with_their_message_and_full_span() {
     }
 }
 
-/// Directives refused at a span: the error (`after` SQL, `block` comment, `unknown` name, the
-/// `syntax` message of a multi-line directive, `duplicate` or `zero` bound), the query and the
-/// spanned text; `\n` and `\r` are line endings.
 const REFUSED_DIRECTIVES: &str = r#"
 after | SELECT id FROM orders\n-- @law unique(id)\n | @law unique(id)
 after | SELECT id FROM orders -- @bound 4  \r\n | @bound 4
@@ -396,8 +385,6 @@ fn late_block_unknown_syntax_and_bad_bound_directives_are_refused_at_their_span(
     }
 }
 
-/// Multi-line laws and their parsed calls: each law line is followed by its indented call; `\n`
-/// stands for a newline.
 const MULTILINE_LAWS: &str = r"
 preserves_sum(\n--    orders.amount -> total_amount,\n--    by = token,\n--    filtered = true\n-- )
   preserves_sum by=Pairs(token -> token) filtered=Flag(true) input_column=Column(amount) input_table=Table(orders) output_column=Column(total_amount)
@@ -461,9 +448,6 @@ fn prepare_query_binds_one_claim_per_directive_in_order_and_across_lines() {
     assert_eq!(labels(&prepared), [label]);
 }
 
-/// Laws over `SELECT amount FROM public.orders` with `billing.orders` and `public.orders` in the
-/// catalog, resolved through a `[session]` search path (`default` without one): the path, the law
-/// and its label, or `err: ` and the IR error reported at its directive.
 const RESOLVED_TABLES: &str = r#"
 default | preserves_sum(orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
 default | preserves_sum(public.orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
@@ -496,9 +480,6 @@ fn directive_tables_resolve_through_the_search_path_unless_qualified() {
     }
 }
 
-/// Laws over [`CATALOG`] refused at their directive: the error kind (an unresolvable argument
-/// or the law's own refusal), the law, the query and the message, which may wrap onto a `=> `
-/// line; `\n` stands for a newline.
 const REFUSED_LAWS: &str = r"
 Ir | not_null(ordr_id) | SELECT id FROM orders | unknown column `ordr_id`
 Ir | preserves_sum(\n--   orders.amount -> missing_total,\n--   by = id\n-- ) | SELECT id, SUM(amount) AS total_amount FROM orders GROUP BY id | unknown column `missing_total`
@@ -560,8 +541,6 @@ fn no_overlap_directives_bind_with_the_law_as_their_label() {
     assert_eq!(labels(&prepare(&catalog(), &sql)), laws);
 }
 
-/// Arguments of the bounded laws and their labels, each followed by a `=> ` line with the parsed
-/// fields.
 const BOUNDED_FORMS: &str = "
 listed_tokens | public.listed_tokens
   => input_table=Table(listed_tokens)

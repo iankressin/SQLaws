@@ -16,7 +16,6 @@ impl<'a> Site<'a> {
         self.subject.catalog().tables.keys().cloned().collect()
     }
 
-    /// Every catalog table the host resolves, with its rows.
     pub(crate) fn relations(&self) -> Vec<(TableName, Relation<'a>)> {
         let resolve = |table: TableName| {
             let rows = self.host.relation(&TableRef::of(&table)).ok()?;

@@ -50,7 +50,6 @@ impl SymNumeric {
         Self { is_null: Bool::from_bool(true), val: SymNumericVal::finite(real_zero()) }
     }
 
-    /// `new` where `take` holds and `old` elsewhere.
     pub(crate) fn ite(take: &Bool, new: &Self, old: &Self) -> Self {
         let is_null = take.ite(&new.is_null, &old.is_null);
         let kind = take.ite(&new.val.kind, &old.val.kind);
@@ -176,7 +175,6 @@ impl NumericSumTerms {
     }
 }
 
-/// Sums the values whose flag holds, like [`super::sum_ints`].
 pub(crate) fn sum_numerics<'a>(
     counted: impl IntoIterator<Item = (&'a SymVal, &'a Bool)>,
 ) -> Result<SymNumeric> {

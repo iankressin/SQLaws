@@ -63,7 +63,6 @@ fn kleene_truth_tables_and_symbolic_identities_hold() {
     assert_unsat([reflexive.not()]);
 }
 
-/// Per type: a value, a different value, a NULL and a second NULL.
 fn equality_samples() -> [[SymVal; 4]; 7] {
     let int = |is_null, val| SymVal::Int(mk_int(is_null, val));
     let text = |is_null, val| SymVal::Text(mk_int(is_null, val));
@@ -81,7 +80,6 @@ fn equality_samples() -> [[SymVal; 4]; 7] {
     ]
 }
 
-/// Pairs of values of different types, most of them sharing their raw integer encoding.
 fn mismatched_pairs() -> [(SymVal, SymVal); 10] {
     let epoch = civil_timestamp(2000, 1, 1, 0);
     let epoch_date = || date_val(Some(civil_date(2000, 1, 1)));

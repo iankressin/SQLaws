@@ -5,7 +5,6 @@ use sqlws_frontend::{
 
 use crate::common::span_slice;
 
-/// Renders the tokens of a scanned line as `Kind text` items separated by `, `.
 fn tokens(sql: &str, line: &DirectiveLine) -> String {
     let token =
         |token: &DirectiveToken| format!("{:?} {}", token.kind, span_slice(sql, token.span));

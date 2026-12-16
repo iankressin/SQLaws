@@ -1,5 +1,3 @@
-//! Law shapes and `Call` builders shared by the directive grammar and axiom reader tests.
-
 use sqlws_ir::LawName;
 use sqlws_laws::{Call, Param, Params, SubjectFields, Value};
 
@@ -25,7 +23,6 @@ pub(crate) fn law() -> LawName {
     LawName::new("law")
 }
 
-/// A call of [`law`] with `fields`.
 pub(crate) fn call(fields: &[&(&str, Value)]) -> Call {
     fields.iter().fold(Call::new(law()), |call, (field, value)| call.with(field, value.clone()))
 }

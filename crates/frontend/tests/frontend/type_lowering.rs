@@ -1,6 +1,3 @@
-//! Lowering of typed values: temporal and numeric literals, casts and ranges, typed NULL casts to
-//! every type, and opaque columns.
-
 use sqlws_frontend::{CastType, FrontendError, TemporalError};
 use sqlws_ir::SqlType;
 
@@ -407,8 +404,6 @@ fn between_symmetric_is_not_parsed_by_sqlparser() {
     assert!(matches!(err, FrontendError::SqlParse { .. }), "{err:?}");
 }
 
-/// Each `condition | literal | type | message` row: `SELECT id FROM events WHERE {condition}`
-/// rejects `literal` as an invalid input of `type` with the message that Postgres gives.
 const INVALID_TEMPORAL_LITERALS: &str = r#"
 event_day = 'not a date' | 'not a date' | DATE | invalid input syntax for type date: "not a date"
 local_ts < TIMESTAMP '2026-13-01' | '2026-13-01' | TIMESTAMP | date/time field value out of range: "2026-13-01"
@@ -582,8 +577,6 @@ enum Postgres16 {
 
 use Postgres16::{CannotCast as NO, Casts as OK};
 
-/// Each cast type spelling and, for every target in the same order, the [`Postgres16`] verdict
-/// on casting a typed NULL of that type to the target.
 const POSTGRES_16_NULL_CASTS: [(&str, CastType, [Postgres16; 10]); 10] = [
     ("smallint", CastType::SmallInt, [OK, OK, OK, NO, OK, OK, NO, NO, NO, OK]),
     ("integer", CastType::Int, [OK, OK, OK, OK, OK, OK, NO, NO, NO, OK]),
@@ -657,8 +650,6 @@ fn casts_postgres_lacks_report_its_errors_and_spans() {
     assert_error_rows(SCHEMA, "", INVALID_CASTS, is_cast_error);
 }
 
-/// Each `sql | message` row fails with the IR error `message`, spanning its SELECT. An untyped
-/// string beside a non-numeric operand keeps its text reading, so `id + '1.5'` is a type mismatch.
 const TYPE_MISMATCHES: &str = "
 ## typed_null_and_temporal_operands_keep_their_types
 SELECT id FROM events WHERE NULL::int = label | type mismatch in equality comparison: expected INT, found TEXT

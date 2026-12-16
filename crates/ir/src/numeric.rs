@@ -425,7 +425,6 @@ fn increment_digits(digits: &str) -> (String, bool) {
     (format!("{head}{incremented}{carried}"), false)
 }
 
-/// `count` zeros, or none when `count` is not positive.
 fn zeros(count: i64) -> String {
     "0".repeat(usize::try_from(count).unwrap_or(0))
 }

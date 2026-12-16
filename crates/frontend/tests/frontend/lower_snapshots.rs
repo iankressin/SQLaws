@@ -592,7 +592,6 @@ SELECT DISTINCT customer_id, COUNT(amount) AS n FROM orders GROUP BY customer_id
 SELECT DISTINCT COUNT(DISTINCT customer_id) AS n FROM orders | COUNT(DISTINCT orders.customer_id)
 ";
 
-/// Each `sql | equivalent` row, where a long row wraps onto an indented `=> ` line, lowers alike.
 const EQUIVALENT_QUERIES: &str = "
 SELECT COUNT(((amount))) AS v FROM orders | SELECT COUNT(amount) AS v FROM orders
 SELECT SUM(((amount))) AS v FROM orders | SELECT SUM(amount) AS v FROM orders
@@ -788,7 +787,6 @@ fn in_list_has_bounded_depth_for_long_lists() {
     lower_ok(&format!("SELECT order_id FROM orders WHERE order_id IN ({items})"));
 }
 
-/// Each `sql | outcome | outcome under the builtin_c_utf8 collation` row, as in [`assert_outcome`].
 const TEXT_COLLATION_OUTCOMES: &str = r#"
 SELECT note FROM orders WHERE note BETWEEN 'A' AND 'z' | unsupported | note text
 SELECT note FROM orders WHERE NULL <= note OR note > 'a' | unsupported | note text

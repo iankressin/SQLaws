@@ -382,9 +382,6 @@ America/Sao_Paulo | timestamptz infinity | timestamp infinity
 
     const UTC: &str = "+00";
 
-    /// The rows of `table`: a session zone (hours east of UTC, or a zone name), a typed value and
-    /// the expected result: a typed value in `CASTS`, a placement in `PLACEMENTS`, and the target
-    /// type and the rejected input in `OUT_OF_RANGE_CASTS`.
     fn rows(table: &str) -> impl Iterator<Item = (SessionSettings, TemporalValue, &str)> {
         table.lines().filter(|line| !line.is_empty()).map(|line| {
             let cells: Vec<&str> = line.split(" | ").collect();
@@ -412,13 +409,11 @@ America/Sao_Paulo | timestamptz infinity | timestamp infinity
         }
     }
 
-    /// A value written as its type and its text, read in UTC.
     fn value(typed: &str) -> TemporalValue {
         let (ty, text) = typed.split_once(' ').expect("a type and a value");
         TemporalValue::parse(temporal_type(ty), text, &session(UTC)).expect("valid value")
     }
 
-    /// One value, or two values with ` .. ` between them for a placement strictly between them.
     fn placement(text: &str) -> Placement {
         match text.split_once(" .. ") {
             Some((below, above)) => Placement::Between { below: value(below), above: value(above) },

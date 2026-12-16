@@ -256,7 +256,6 @@ fn by_customer_examples() -> Vec<Example> {
     ]
 }
 
-/// An example over `(customer, amount)` orders and `(customer, total)` output rows.
 fn customer_example(
     name: &'static str,
     orders: &[(Option<&str>, Option<i128>)],

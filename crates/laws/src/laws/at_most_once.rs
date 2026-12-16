@@ -53,8 +53,6 @@ const NUMERIC: &[NumericCase] = &[
     ("numeric_sum_above_count_fails", &[1, 1], false),
 ];
 
-/// An example's name, the input's `(active, weight)` rows, the weights the query returns, and
-/// whether it holds.
 type WeightCase = (&'static str, &'static [(Option<i128>, i128)], &'static [i128], bool);
 
 const FILTERED: &[WeightCase] = &[
