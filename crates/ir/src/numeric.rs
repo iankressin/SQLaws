@@ -151,22 +151,8 @@ impl Decimal {
     }
 
     #[must_use]
-    pub fn from_i64(value: i64) -> Self {
-        Self::from_i128(i128::from(value))
-    }
-
-    #[must_use]
     pub fn from_i128(value: i128) -> Self {
-        if value == 0 {
-            return Self::zero();
-        }
-        let negative = value.is_negative();
-        let raw = value.unsigned_abs().to_string();
-        let trimmed = raw.trim_end_matches('0');
-        let Ok(exponent) = i32::try_from(raw.len()) else {
-            return Self::zero();
-        };
-        Self { negative, digits: trimmed.to_owned(), exponent }
+        Self::from_plain_str(&value.to_string()).unwrap_or_else(|_| Self::zero())
     }
 
     /// Constructs a canonical decimal from unnormalized digits representing
@@ -232,30 +218,7 @@ impl Decimal {
     }
 
     #[must_use]
-    pub const fn is_negative(&self) -> bool {
-        self.negative
-    }
-
-    #[must_use]
-    pub fn digits(&self) -> &str {
-        &self.digits
-    }
-
-    #[must_use]
-    pub const fn exponent(&self) -> i32 {
-        self.exponent
-    }
-
-    #[must_use]
-    pub fn integer_digits(&self) -> u32 {
-        u32::try_from(self.exponent.max(0)).unwrap_or(u32::MAX)
-    }
-
-    #[must_use]
     pub fn fractional_digits(&self) -> u32 {
-        if self.is_zero() {
-            return 0;
-        }
         let len = i64::try_from(self.digits.len()).unwrap_or(i64::MAX);
         let frac = len.saturating_sub(i64::from(self.exponent)).max(0);
         u32::try_from(frac).unwrap_or(u32::MAX)
@@ -280,13 +243,6 @@ impl Decimal {
         let keep = i64::from(self.exponent) + i64::from(scale);
         if keep < 0 {
             return Ok(Self::zero());
-        }
-        if keep == 0 {
-            return if self.digits.bytes().next().is_some_and(|b| b >= b'5') {
-                Self::from_parts(self.negative, "1", 1 - i64::from(scale))
-            } else {
-                Ok(Self::zero())
-            };
         }
         let Ok(keep_len) = usize::try_from(keep) else {
             return Ok(self.clone());
@@ -334,9 +290,6 @@ impl Decimal {
 
     #[must_use]
     pub fn to_i128_if_integer(&self) -> Option<i128> {
-        if self.is_zero() {
-            return Some(0);
-        }
         if self.fractional_digits() > 0 || self.exponent > 39 {
             return None;
         }
@@ -380,25 +333,18 @@ impl fmt::Display for Decimal {
         if self.is_zero() {
             return f.write_str("0");
         }
-        if self.negative {
-            f.write_str("-")?;
-        }
+        let sign = if self.negative { "-" } else { "" };
         if self.exponent <= 0 {
-            f.write_str("0.")?;
-            f.write_str(&zeros(i64::from(self.exponent).saturating_neg()))?;
-            return f.write_str(&self.digits);
+            return write!(f, "{sign}0.{}{}", zeros(-i64::from(self.exponent)), self.digits);
         }
-        let exp_len = usize::try_from(self.exponent).unwrap_or(usize::MAX);
-        if let Some((int_part, frac_part)) = self.digits.split_at_checked(exp_len) {
-            f.write_str(int_part)?;
-            if !frac_part.is_empty() {
-                f.write_str(".")?;
-                f.write_str(frac_part)?;
+        let integer_len = usize::try_from(self.exponent).unwrap_or(usize::MAX);
+        match self.digits.split_at_checked(integer_len) {
+            Some((integer, "")) => write!(f, "{sign}{integer}"),
+            Some((integer, fraction)) => write!(f, "{sign}{integer}.{fraction}"),
+            None => {
+                write!(f, "{sign}{}{}", self.digits, "0".repeat(integer_len - self.digits.len()))
             }
-            return Ok(());
         }
-        f.write_str(&self.digits)?;
-        f.write_str(&"0".repeat(exp_len - self.digits.len()))
     }
 }
 
@@ -432,7 +378,7 @@ impl Numeric {
 
     #[must_use]
     pub fn from_i64(value: i64) -> Self {
-        Self::Finite(Decimal::from_i64(value))
+        Self::from_i128(i128::from(value))
     }
 
     #[must_use]
@@ -532,17 +478,16 @@ fn zeros(count: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde::Deserialize;
-    use serde::de::IntoDeserializer;
     use serde::de::value::{Error, I32Deserializer, StrDeserializer};
 
-    use super::{
-        Decimal, MAX_FRACTIONAL_DIGITS, MAX_INTEGER_DIGITS, Numeric, NumericFieldOverflow,
-        NumericParseError, NumericTypmod, NumericTypmodError,
-    };
+    use super::*;
 
     fn dec(text: &str) -> Decimal {
         Decimal::from_plain_str(text).expect("valid decimal")
+    }
+
+    fn finite(text: &str) -> Numeric {
+        Numeric::Finite(dec(text))
     }
 
     fn typmod(p: u16, s: i16) -> NumericTypmod {
@@ -576,7 +521,7 @@ mod tests {
         assert_eq!(dec("1000.00").to_string(), "1000");
         assert_eq!(dec("12.50").to_string(), "12.5");
         assert_eq!(dec("-12.50").to_string(), "-12.5");
-        assert_eq!(Decimal::from_i64(i64::MIN).to_string(), "-9223372036854775808");
+        assert_eq!(Decimal::from_i128(i64::MIN.into()).to_string(), "-9223372036854775808");
         assert_eq!(Decimal::from_i128(i128::MIN).to_i128_if_integer(), Some(i128::MIN));
         assert_eq!(Decimal::from_i128(i128::MAX).to_i128_if_integer(), Some(i128::MAX));
         assert_eq!(dec("1.5").to_i128_if_integer(), None);
@@ -584,34 +529,23 @@ mod tests {
 
     #[test]
     fn numeric_ordering_matches_postgres() {
-        let ordered = [
-            Numeric::NegInfinity,
-            Numeric::Finite(dec("-100")),
-            Numeric::Finite(dec("-12.51")),
-            Numeric::Finite(dec("-12.5")),
-            Numeric::Finite(dec("-1")),
-            Numeric::Finite(dec("-0.01")),
-            Numeric::Finite(dec("-0.009")),
-            Numeric::zero(),
-            Numeric::Finite(dec("0.009")),
-            Numeric::Finite(dec("0.01")),
-            Numeric::Finite(dec("1")),
-            Numeric::Finite(dec("12.5")),
-            Numeric::Finite(dec("12.51")),
-            Numeric::Finite(dec("100")),
-            Numeric::Infinity,
-            Numeric::NaN,
+        let finite_values = [
+            "-100", "-12.51", "-12.5", "-1", "-0.01", "-0.009", "0", "0.009", "0.01", "1", "12.5",
+            "12.51", "100",
         ];
+        let mut ordered = vec![Numeric::NegInfinity];
+        ordered.extend(finite_values.map(finite));
+        ordered.extend([Numeric::Infinity, Numeric::NaN]);
         for pair in ordered.windows(2) {
             assert!(pair[0] < pair[1], "expected {} < {}", pair[0], pair[1]);
         }
         assert_eq!(Numeric::NaN, Numeric::NaN);
-        assert_eq!(Numeric::Finite(dec("1.0")), Numeric::Finite(dec("1.00")));
+        assert_eq!(finite("1.0"), finite("1.00"));
     }
 
     #[test]
     fn rounding_matches_postgres_16() {
-        let cases = [
+        for (input, scale, expected) in [
             ("1.005", 2, "1.01"),
             ("-1.005", 2, "-1.01"),
             ("9.995", 2, "10"),
@@ -623,8 +557,7 @@ mod tests {
             ("12345", -3, "12000"),
             ("12500", -3, "13000"),
             ("500", -3, "1000"),
-        ];
-        for (input, scale, expected) in cases {
+        ] {
             assert_eq!(dec(input).round_to_scale(scale), Ok(dec(expected)), "{input} at {scale}");
         }
     }
@@ -632,8 +565,7 @@ mod tests {
     #[test]
     fn typmod_enforcement_matches_postgres_16() {
         use NumericFieldOverflow::{Infinite, Magnitude};
-        let finite = |text| Numeric::Finite(dec(text));
-        let cases = [
+        for (value, typmod, expected) in [
             (finite("99.99"), typmod(4, 2), Ok(finite("99.99"))),
             (finite("100"), typmod(4, 2), Err(Magnitude(typmod(4, 2)))),
             (finite("99.995"), typmod(4, 2), Err(Magnitude(typmod(4, 2)))),
@@ -643,8 +575,7 @@ mod tests {
             (Numeric::NaN, typmod(5, 0), Ok(Numeric::NaN)),
             (Numeric::Infinity, typmod(5, 0), Err(Infinite(typmod(5, 0)))),
             (Numeric::NegInfinity, typmod(5, 2), Err(Infinite(typmod(5, 2)))),
-        ];
-        for (value, typmod, expected) in cases {
+        ] {
             assert_eq!(value.apply_typmod(typmod), expected, "{value} as {typmod}");
         }
     }
@@ -664,42 +595,36 @@ mod tests {
 
     #[test]
     fn rational_parts_and_negation_are_exact() {
-        assert_eq!(Decimal::zero().to_rational_parts(), (String::from("0"), String::from("1")));
-        assert_eq!(dec("12.5").to_rational_parts(), (String::from("125"), String::from("10")));
-        assert_eq!(
-            dec("-0.0012").to_rational_parts(),
-            (String::from("-12"), String::from("10000"))
-        );
-        assert_eq!(dec("1000").to_rational_parts(), (String::from("1000"), String::from("1")));
+        assert_eq!(Decimal::zero().to_rational_parts(), ("0".into(), "1".into()));
+        assert_eq!(dec("12.5").to_rational_parts(), ("125".into(), "10".into()));
+        assert_eq!(dec("-0.0012").to_rational_parts(), ("-12".into(), "10000".into()));
+        assert_eq!(dec("1000").to_rational_parts(), ("1000".into(), "1".into()));
 
         assert_eq!(-Numeric::Infinity, Numeric::NegInfinity);
         assert_eq!(-Numeric::NegInfinity, Numeric::Infinity);
         assert_eq!(-Numeric::NaN, Numeric::NaN);
         assert_eq!(-Numeric::zero(), Numeric::zero());
-        assert_eq!(-Numeric::Finite(dec("12.5")), Numeric::Finite(dec("-12.5")));
+        assert_eq!(-finite("12.5"), finite("-12.5"));
     }
 
     #[test]
     fn serde_round_trips_canonical_and_rejects_non_canonical() {
+        let parse = |text: &str| Numeric::deserialize(StrDeserializer::<Error>::new(text));
         for value in [
             Numeric::NegInfinity,
-            Numeric::Finite(dec("-0.0012")),
+            finite("-0.0012"),
             Numeric::zero(),
-            Numeric::Finite(dec("12.5")),
-            Numeric::Finite(dec("1000")),
+            finite("12.5"),
+            finite("1000"),
             Numeric::Infinity,
             Numeric::NaN,
         ] {
-            let text = value.to_string();
-            let de: StrDeserializer<'_, Error> = text.as_str().into_deserializer();
-            assert_eq!(Numeric::deserialize(de), Ok(value));
+            assert_eq!(parse(&value.to_string()), Ok(value));
         }
 
         for bad in ["1.50", "+1", "-0", "nan", "inf", "infinity", "01", ".5", "1."] {
-            let de: StrDeserializer<'_, Error> = bad.into_deserializer();
-            assert!(Numeric::deserialize(de).is_err(), "expected rejection for {bad}");
+            assert!(parse(bad).is_err(), "expected rejection for {bad}");
         }
-        let int_de: I32Deserializer<Error> = 42.into_deserializer();
-        assert!(Numeric::deserialize(int_de).is_err());
+        assert!(Numeric::deserialize(I32Deserializer::<Error>::new(42)).is_err());
     }
 }

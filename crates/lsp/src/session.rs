@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ls_types::{
-    DiagnosticSeverity, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
+    Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
     DidSaveTextDocumentParams, MarkupKind, PublishDiagnosticsParams, Uri,
 };
 use lsp_server::{ErrorCode, RequestId, Response};
@@ -125,14 +125,12 @@ pub(crate) enum Trigger {
 
 impl Trigger {
     fn respond(self, responses: &mut Vec<Response>, error: Option<&CheckError>) {
-        if let Self::Command(id) = self {
-            responses.push(match error {
-                None => Response::new_ok(id, ()),
-                Some(error) => {
-                    Response::new_err(id, ErrorCode::RequestFailed as i32, error.to_string())
-                }
-            });
-        }
+        let Self::Command(id) = self else { return };
+        let code = ErrorCode::RequestFailed as i32;
+        responses.push(match error {
+            None => Response::new_ok(id, ()),
+            Some(error) => Response::new_err(id, code, error.to_string()),
+        });
     }
 }
 
@@ -204,21 +202,13 @@ impl Session {
     pub(crate) fn initialize(init: Initialization) -> Self {
         let capabilities = &init.params.capabilities;
         let text = capabilities.text_document.as_ref();
-        let snippets = text
-            .and_then(|text| text.completion.as_ref())
-            .and_then(|completion| completion.completion_item.as_ref())
-            .and_then(|item| item.snippet_support)
-            == Some(true);
-        let markdown = text
-            .and_then(|text| text.hover.as_ref())
-            .and_then(|hover| hover.content_format.as_ref()?.first())
-            == Some(&MarkupKind::Markdown);
-        let refresh = capabilities
-            .workspace
-            .as_ref()
-            .and_then(|workspace| workspace.inlay_hint.as_ref())
-            .and_then(|hints| hints.refresh_support)
-            == Some(true);
+        let item = text.and_then(|text| text.completion.as_ref()?.completion_item.as_ref());
+        let snippets = item.and_then(|item| item.snippet_support) == Some(true);
+        let format = text.and_then(|text| text.hover.as_ref()?.content_format.as_ref()?.first());
+        let markdown = format == Some(&MarkupKind::Markdown);
+        let workspace = capabilities.workspace.as_ref();
+        let hints = workspace.and_then(|workspace| workspace.inlay_hint.as_ref());
+        let refresh = hints.and_then(|hints| hints.refresh_support) == Some(true);
         Self {
             workspace: Workspace::new(init),
             snippets,
@@ -280,13 +270,9 @@ impl Session {
         let analysis = Analysis::scan(&text);
         let query = analysis.first_marker().and_then(|_| file_path(&uri));
         let previous = self.close(&uri);
+        let is_warning = |issue: &Diagnostic| issue.severity == Some(DiagnosticSeverity::WARNING);
         let had_results = previous.as_ref().is_some_and(|old| {
-            old.report.is_some()
-                || old
-                    .analysis
-                    .diagnostics
-                    .iter()
-                    .any(|issue| issue.severity == Some(DiagnosticSeverity::WARNING))
+            old.report.is_some() || old.analysis.diagnostics.iter().any(is_warning)
         });
         let clear =
             previous.as_ref().is_some_and(|old| old.query.is_some() || old.deadline.is_some());

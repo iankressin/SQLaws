@@ -5,11 +5,12 @@ use sqlws_ir::{
 };
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
+use crate::example::{Example, ExampleTable, column, int_table, select_where, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::relation::Relation;
 use crate::shared::eval::strictly_less;
+use crate::shared::keys::key_values;
 use crate::shared::logic::{TwoValued, all, eq, int, is_true, lt};
 use crate::shared::options::by::{
     KeyCell, bind_columns, keys_comparable, row_keys, same_columns, unique_columns,
@@ -130,12 +131,8 @@ impl NoOverlap {
     }
 
     fn sentence(&self, pairs: &PairProbes<'_>) -> Result<Message, IrError> {
-        let mut pieces = Vec::new();
-        for (position, key) in self.by.iter().enumerate() {
-            let lead = if position == 0 { "key " } else { ", " };
-            pieces.push(Piece::Text(format!("{lead}{key} = ")));
-            pieces.push(Piece::Value(pairs.left(key)?));
-        }
+        let keys = self.by.iter().map(|key| Ok((key.clone(), pairs.left(key)?)));
+        let mut pieces = key_values("key ", keys.collect::<Result<Vec<_>, IrError>>()?);
         let lead = if pieces.is_empty() { "" } else { ": " };
         pieces.extend([
             Piece::Text(format!("{lead}[{}, {}): [", self.start, self.end)),
@@ -224,28 +221,24 @@ fn table_example(name: &'static str, table: ExampleTable, call: Call, holds: boo
 }
 
 fn unkeyed_examples() -> Vec<Example> {
-    let ranges = |rows: &[(Option<i128>, Option<i128>)]| {
-        let rows = rows.iter().map(|(start, end)| vec![int_cell(*start), int_cell(*end)]).collect();
-        let columns = [("open_time", SqlType::Int), ("close_time", SqlType::Int)];
-        ExampleTable::public("ranges", &columns, rows)
-    };
-    let example = |name, rows: &[(Option<i128>, Option<i128>)], holds| {
-        table_example(name, ranges(rows), ranges_call(), holds)
+    let example = |name, rows: &[[Option<i128>; 2]], holds| {
+        let ranges = int_table("ranges", ["open_time", "close_time"], rows);
+        table_example(name, ranges, ranges_call(), holds)
     };
     let (one, two, three, five) = (Some(1), Some(2), Some(3), Some(5));
     vec![
         example("empty_table", &[], true),
-        example("adjacent_half_open", &[(one, three), (three, five)], true),
-        example("empty_range_inside", &[(one, five), (two, two)], true),
-        example("inverted_range_inside", &[(Some(0), Some(10)), (five, one)], true),
+        example("adjacent_half_open", &[[one, three], [three, five]], true),
+        example("empty_range_inside", &[[one, five], [two, two]], true),
+        example("inverted_range_inside", &[[Some(0), Some(10)], [five, one]], true),
         example(
             "null_bounds_ignored",
-            &[(one, five), (None, five), (one, None), (None, None)],
+            &[[one, five], [None, five], [one, None], [None, None]],
             true,
         ),
-        example("duplicate_empty_ranges", &[(two, two), (two, two)], true),
-        example("duplicate_non_empty_ranges", &[(one, five), (one, five)], false),
-        example("overlapping_distinct_ranges", &[(one, five), (three, Some(7))], false),
+        example("duplicate_empty_ranges", &[[two, two], [two, two]], true),
+        example("duplicate_non_empty_ranges", &[[one, five], [one, five]], false),
+        example("overlapping_distinct_ranges", &[[one, five], [three, Some(7)]], false),
     ]
 }
 
@@ -257,36 +250,25 @@ fn keyed_examples() -> Vec<Example> {
         ("close_time", SqlType::Int),
     ];
     let call = ranges_call().with("by", Value::columns(&["token", "interval"]));
-    let row = |token: Option<&str>, interval: i128, start: i128, end: i128| {
-        let token = token.map_or(CellValue::Null, text);
-        vec![token, CellValue::Int(interval), CellValue::Int(start), CellValue::Int(end)]
-    };
-    let example = |name, rows, holds| {
-        table_example(name, ExampleTable::public("candles", &columns, rows), call.clone(), holds)
+    let example = |name, ranges: &[(Option<&str>, i128, i128, i128)], holds| {
+        let rows = ranges.iter().map(|&(token, interval, start, end)| {
+            let token = token.map_or(CellValue::Null, text);
+            vec![token, CellValue::Int(interval), CellValue::Int(start), CellValue::Int(end)]
+        });
+        let candles = ExampleTable::public("candles", &columns, rows.collect());
+        table_example(name, candles, call.clone(), holds)
     };
     let (btc, eth) = (Some("BTC"), Some("ETH"));
     vec![
         example(
             "same_ranges_different_keys",
-            vec![row(btc, 60, 1, 5), row(btc, 300, 3, 7), row(eth, 60, 1, 5)],
+            &[(btc, 60, 1, 5), (btc, 300, 3, 7), (eth, 60, 1, 5)],
             true,
         ),
-        example(
-            "null_key_separate_from_present_key",
-            vec![row(btc, 60, 1, 5), row(None, 60, 1, 5)],
-            true,
-        ),
-        example(
-            "null_keys_form_one_group_and_fail",
-            vec![row(None, 60, 1, 5), row(None, 60, 3, 7)],
-            false,
-        ),
-        example("overlapping_same_key_fails", vec![row(btc, 60, 1, 5), row(btc, 60, 3, 7)], false),
-        example(
-            "duplicate_keyed_non_empty_fails",
-            vec![row(btc, 60, 1, 5), row(btc, 60, 1, 5)],
-            false,
-        ),
+        example("null_key_separate_from_present_key", &[(btc, 60, 1, 5), (None, 60, 1, 5)], true),
+        example("null_keys_form_one_group_and_fail", &[(None, 60, 1, 5), (None, 60, 3, 7)], false),
+        example("overlapping_same_key_fails", &[(btc, 60, 1, 5), (btc, 60, 3, 7)], false),
+        example("duplicate_keyed_non_empty_fails", &[(btc, 60, 1, 5), (btc, 60, 1, 5)], false),
     ]
 }
 
@@ -323,16 +305,10 @@ fn query_example() -> Example {
     let int_row = |values: &[i128]| values.iter().copied().map(CellValue::Int).collect();
     let columns =
         [("interval", SqlType::Int), ("open_time", SqlType::Int), ("close_time", SqlType::Int)];
-    let candles = ExampleTable::public(
-        "candles",
-        &columns,
-        vec![int_row(&[60, 1, 3]), int_row(&[300, 1, 5]), int_row(&[60, 3, 5])],
-    );
-    let out = ExampleTable::public(
-        "out",
-        &[("open_time", SqlType::Int), ("close_time", SqlType::Int)],
-        vec![int_row(&[1, 3]), int_row(&[3, 5])],
-    );
+    let candle_rows = vec![int_row(&[60, 1, 3]), int_row(&[300, 1, 5]), int_row(&[60, 3, 5])];
+    let candles = ExampleTable::public("candles", &columns, candle_rows);
+    let out_columns = [("open_time", SqlType::Int), ("close_time", SqlType::Int)];
+    let out = ExampleTable::public("out", &out_columns, vec![int_row(&[1, 3]), int_row(&[3, 5])]);
     let query =
         select_where("candles", "c", &["open_time", "close_time"], eq(column("interval"), int(60)));
     let name = "query_where_isolates_non_overlapping_interval";

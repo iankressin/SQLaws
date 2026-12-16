@@ -4,15 +4,14 @@ use sqlws_ir::{
 };
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
-use crate::host::TableRef;
+use crate::counts::filtered;
+use crate::example::{Example, ExampleTable, column, int_cell, int_table, select_where, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
-use crate::relation::Relation;
-use crate::shared::logic::{eq, gt, int as literal};
+use crate::shared::logic::{eq, gt, int};
 use crate::shared::options::by::{By, candidate_keys};
 use crate::shared::options::filtered::Filtered;
-use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable};
+use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable_columns};
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
 
@@ -70,15 +69,9 @@ impl Law for PreservesSum {
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
         let inputs = input_columns(site);
-        let ungrouped = site
-            .subject
-            .columns()
-            .columns
-            .iter()
-            .filter(|output| summable(output.ty.sql))
-            .flat_map(|output| {
-                inputs.iter().map(|(table, input)| candidate(table, input, &output.name))
-            });
+        let ungrouped = summable_columns(site.subject).into_iter().flat_map(|output| {
+            inputs.iter().map(move |(table, input)| candidate(table, input, &output))
+        });
         ungrouped.chain(keyed_candidates(site)).collect()
     }
 
@@ -107,19 +100,10 @@ fn not_summable(context: TypeContext) -> impl FnOnce(SqlType) -> LawError {
 }
 
 fn input_columns(site: &Site<'_>) -> Vec<(TableName, ColumnName)> {
-    site.tables()
-        .into_iter()
-        .filter_map(|table| {
-            let columns = site.host.relation(&TableRef::of(&table)).ok()?.columns().columns.clone();
-            Some(
-                columns
-                    .into_iter()
-                    .filter(|column| summable(column.ty.sql))
-                    .map(move |column| (table.clone(), column.name)),
-            )
-        })
-        .flatten()
-        .collect()
+    let columns = site.relations().into_iter().flat_map(|(table, rows)| {
+        summable_columns(&rows).into_iter().map(move |column| (table.clone(), column))
+    });
+    columns.collect()
 }
 
 fn candidate(table: &TableName, input: &ColumnName, output: &ColumnName) -> Call {
@@ -131,16 +115,13 @@ fn candidate(table: &TableName, input: &ColumnName, output: &ColumnName) -> Call
 }
 
 fn keyed_candidates(site: &Site<'_>) -> Vec<Call> {
-    let Some(output) = first_summable(site.subject) else {
+    let Some(output) = summable_columns(site.subject).into_iter().next() else {
         return Vec::new();
     };
-    site.tables()
+    site.relations()
         .into_iter()
-        .flat_map(|table| {
-            let Ok(rows) = site.host.relation(&TableRef::of(&table)) else {
-                return Vec::new();
-            };
-            let Some(input) = first_summable(&rows) else {
+        .flat_map(|(table, rows)| {
+            let Some(input) = summable_columns(&rows).into_iter().next() else {
                 return Vec::new();
             };
             candidate_keys(&rows, site.subject)
@@ -151,11 +132,6 @@ fn keyed_candidates(site: &Site<'_>) -> Vec<Call> {
         .collect()
 }
 
-fn first_summable(rows: &Relation<'_>) -> Option<ColumnName> {
-    let first = rows.columns().columns.iter().find(|column| summable(column.ty.sql))?;
-    Some(first.name.clone())
-}
-
 fn int_against_numeric() -> Option<Example> {
     let half = CellValue::Numeric(Numeric::parse_output("1.5").ok()?);
     Some(example("int_against_numeric", &[Some(3)], vec![half.clone(), half], true))
@@ -163,44 +139,27 @@ fn int_against_numeric() -> Option<Example> {
 
 fn filtered_examples() -> Vec<Example> {
     let filtered_sum = filtered(amount_call());
+    let status_example = |name, orders: &[[Option<i128>; 2]], out: &[[Option<i128>; 1]]| {
+        let tables = unkeyed_tables(orders, out);
+        query_example(name, tables, status_is_one(), filtered_sum.clone(), true)
+    };
     vec![
-        query_example(
+        status_example(
             "filtered_skips_null_and_false",
-            unkeyed_tables(
-                &[[Some(1), Some(5)], [None, Some(7)], [Some(0), Some(9)]],
-                &[[Some(5)]],
-            ),
-            status_is_one(),
-            filtered_sum.clone(),
-            true,
+            &[[Some(1), Some(5)], [None, Some(7)], [Some(0), Some(9)]],
+            &[[Some(5)]],
         ),
-        query_example(
+        status_example(
             "filtered_keeps_duplicates",
-            unkeyed_tables(
-                &[[Some(1), Some(2)], [Some(1), Some(2)], [Some(0), Some(3)]],
-                &[[Some(2)], [Some(2)]],
-            ),
-            status_is_one(),
-            filtered_sum.clone(),
-            true,
+            &[[Some(1), Some(2)], [Some(1), Some(2)], [Some(0), Some(3)]],
+            &[[Some(2)], [Some(2)]],
         ),
-        query_example(
+        status_example(
             "filtered_skips_null_amounts",
-            unkeyed_tables(
-                &[[Some(1), None], [Some(1), Some(4)], [Some(0), Some(3)]],
-                &[[None], [Some(4)]],
-            ),
-            status_is_one(),
-            filtered_sum.clone(),
-            true,
+            &[[Some(1), None], [Some(1), Some(4)], [Some(0), Some(3)]],
+            &[[None], [Some(4)]],
         ),
-        query_example(
-            "filtered_empty_table",
-            unkeyed_tables(&[], &[]),
-            status_is_one(),
-            filtered_sum.clone(),
-            true,
-        ),
+        status_example("filtered_empty_table", &[], &[]),
         query_example(
             "where_without_filtered",
             unkeyed_tables(&[[Some(1), Some(2)], [Some(0), Some(3)]], &[[Some(2)]]),
@@ -214,20 +173,19 @@ fn filtered_examples() -> Vec<Example> {
                 &[[Some(1), Some(5)], [Some(1), Some(-2)], [Some(1), None]],
                 &[[Some(5)]],
             ),
-            gt(column("amount"), literal(0)),
-            filtered_sum,
+            gt(column("amount"), int(0)),
+            filtered(amount_call()),
             true,
         ),
     ]
 }
 
 fn whole(totals: &[Option<i64>]) -> Vec<CellValue> {
-    totals
-        .iter()
-        .map(|total| {
-            total.map_or(CellValue::Null, |units| CellValue::Numeric(Numeric::from_i64(units)))
-        })
-        .collect()
+    totals.iter().copied().map(whole_cell).collect()
+}
+
+fn whole_cell(total: Option<i64>) -> CellValue {
+    total.map_or(CellValue::Null, |units| CellValue::Numeric(Numeric::from_i64(units)))
 }
 
 fn example(
@@ -275,63 +233,50 @@ const BY_NUMERIC_KEY: KeyedSite = KeyedSite {
 };
 
 fn by_customer_examples() -> Vec<Example> {
-    let site = &BY_CUSTOMER;
-    let (a, b, null) = (text("a"), text("b"), CellValue::Null);
+    let (a, b) = (Some("a"), Some("b"));
     vec![
-        keyed_example("by_both_empty", site, vec![], vec![], true),
-        keyed_example(
+        customer_example("by_both_empty", &[], &[], true),
+        customer_example(
             "by_matching_keys",
-            site,
-            vec![vec![a.clone(), int(2)], vec![a.clone(), int(3)], vec![b.clone(), null.clone()]],
-            vec![vec![a.clone(), numeric(5)], vec![b.clone(), numeric(0)]],
+            &[(a, Some(2)), (a, Some(3)), (b, None)],
+            &[(a, Some(5)), (b, Some(0))],
             true,
         ),
-        keyed_example(
+        customer_example(
             "by_null_key_matches",
-            site,
-            vec![vec![null.clone(), int(4)], vec![null.clone(), int(1)]],
-            vec![vec![null.clone(), numeric(5)]],
+            &[(None, Some(4)), (None, Some(1))],
+            &[(None, Some(5))],
             true,
         ),
-        keyed_example(
-            "by_null_key_only_in_input",
-            site,
-            vec![vec![null.clone(), int(4)]],
-            vec![],
-            false,
-        ),
-        keyed_example(
-            "by_null_key_only_in_output",
-            site,
-            vec![],
-            vec![vec![null.clone(), numeric(4)]],
-            false,
-        ),
-        keyed_example("by_lost_key", site, vec![vec![a.clone(), int(5)]], vec![], false),
-        keyed_example("by_extra_key", site, vec![], vec![vec![a.clone(), numeric(5)]], false),
-        keyed_example(
-            "by_extra_zero_key",
-            site,
-            vec![],
-            vec![vec![a, numeric(0)], vec![b, null]],
-            true,
-        ),
+        customer_example("by_null_key_only_in_input", &[(None, Some(4))], &[], false),
+        customer_example("by_null_key_only_in_output", &[], &[(None, Some(4))], false),
+        customer_example("by_lost_key", &[(a, Some(5))], &[], false),
+        customer_example("by_extra_key", &[], &[(a, Some(5))], false),
+        customer_example("by_extra_zero_key", &[], &[(a, Some(0)), (b, None)], true),
     ]
+}
+
+/// An example over `(customer, amount)` orders and `(customer, total)` output rows.
+fn customer_example(
+    name: &'static str,
+    orders: &[(Option<&str>, Option<i128>)],
+    out: &[(Option<&str>, Option<i64>)],
+    holds: bool,
+) -> Example {
+    let customer = |key: Option<&str>| key.map_or(CellValue::Null, text);
+    let orders = orders.iter().map(|&(key, amount)| vec![customer(key), int_cell(amount)]);
+    let out = out.iter().map(|&(key, total)| vec![customer(key), whole_cell(total)]);
+    keyed_example(name, &BY_CUSTOMER, orders.collect(), out.collect(), holds)
 }
 
 fn by_two_keys_examples() -> Vec<Example> {
     let site = &BY_TWO_KEYS;
     let row = |key: Option<i128>, label: &str, amount: i128| {
-        vec![int_cell(key), text(label), int(amount)]
+        vec![int_cell(key), text(label), CellValue::Int(amount)]
     };
+    let matching = || vec![row(Some(1), "u", 3), row(Some(1), "v", 4), row(None, "u", 2)];
     vec![
-        keyed_example(
-            "by_two_keys_match",
-            site,
-            vec![row(Some(1), "u", 3), row(Some(1), "v", 4), row(None, "u", 2)],
-            vec![row(Some(1), "u", 3), row(Some(1), "v", 4), row(None, "u", 2)],
-            true,
-        ),
+        keyed_example("by_two_keys_match", site, matching(), matching(), true),
         keyed_example(
             "by_two_keys_mismatch",
             site,
@@ -343,53 +288,37 @@ fn by_two_keys_examples() -> Vec<Example> {
 }
 
 fn by_numeric_key_examples() -> Option<Vec<Example>> {
-    let site = &BY_NUMERIC_KEY;
     let two_and_a_half = CellValue::Numeric(Numeric::parse_output("2.5").ok()?);
-    let orders = vec![vec![int(2), int(5)]];
+    let example = |name, out_key, holds| {
+        let orders = vec![vec![CellValue::Int(2), CellValue::Int(5)]];
+        let out = vec![vec![out_key, CellValue::Int(5)]];
+        keyed_example(name, &BY_NUMERIC_KEY, orders, out, holds)
+    };
     Some(vec![
-        keyed_example(
-            "by_int_and_numeric_keys_match",
-            site,
-            orders.clone(),
-            vec![vec![numeric(2), int(5)]],
-            true,
-        ),
-        keyed_example(
-            "by_int_and_numeric_keys_differ",
-            site,
-            orders,
-            vec![vec![two_and_a_half, int(5)]],
-            false,
-        ),
+        example("by_int_and_numeric_keys_match", CellValue::Numeric(Numeric::from_i64(2)), true),
+        example("by_int_and_numeric_keys_differ", two_and_a_half, false),
     ])
 }
 
 fn by_filtered_examples() -> Vec<Example> {
     let per_customer =
         filtered(amount_call()).with("by", Value::pairs(&[("customer_id", "customer_id")]));
+    let status_example = |name, orders: &[[Option<i128>; 3]], out: &[[Option<i128>; 2]]| {
+        query_example(name, keyed_tables(orders, out), status_is_one(), per_customer.clone(), true)
+    };
+    let orders = [
+        [Some(1), Some(1), Some(5)],
+        [Some(1), None, Some(7)],
+        [Some(2), Some(0), Some(9)],
+        [None, Some(1), Some(3)],
+    ];
     vec![
-        query_example(
+        status_example(
             "by_filtered_skips_null_and_false",
-            keyed_tables(
-                &[
-                    [Some(1), Some(1), Some(5)],
-                    [Some(1), None, Some(7)],
-                    [Some(2), Some(0), Some(9)],
-                    [None, Some(1), Some(3)],
-                ],
-                &[[Some(1), Some(5)], [None, Some(3)]],
-            ),
-            status_is_one(),
-            per_customer.clone(),
-            true,
+            &orders,
+            &[[Some(1), Some(5)], [None, Some(3)]],
         ),
-        query_example(
-            "by_filtered_empty",
-            keyed_tables(&[], &[]),
-            status_is_one(),
-            per_customer,
-            true,
-        ),
+        status_example("by_filtered_empty", &[], &[]),
     ]
 }
 
@@ -407,40 +336,22 @@ fn keyed_example(
 }
 
 fn amount_call() -> Call {
-    PreservesSum::call()
-        .with("input_table", Value::table("orders"))
-        .with("input_column", Value::column("amount"))
-        .with("output_column", Value::column("amount"))
-}
-
-fn filtered(call: Call) -> Call {
-    call.with("filtered", Value::Flag(true))
+    amount_to_total().with("output_column", Value::column("amount"))
 }
 
 fn status_is_one() -> ScalarExpression {
-    eq(column("status"), literal(1))
+    eq(column("status"), int(1))
 }
 
 fn unkeyed_tables(orders: &[[Option<i128>; 2]], out: &[[Option<i128>; 1]]) -> [ExampleTable; 2] {
-    let orders_columns = [("status", SqlType::Int), ("amount", SqlType::Int)];
-    [
-        ExampleTable::public("orders", &orders_columns, int_rows(orders)),
-        ExampleTable::public("out", &[("amount", SqlType::Int)], int_rows(out)),
-    ]
+    [int_table("orders", ["status", "amount"], orders), int_table("out", ["amount"], out)]
 }
 
 fn keyed_tables(orders: &[[Option<i128>; 3]], out: &[[Option<i128>; 2]]) -> [ExampleTable; 2] {
-    let orders_columns =
-        [("customer_id", SqlType::Int), ("status", SqlType::Int), ("amount", SqlType::Int)];
-    let out_columns = [("customer_id", SqlType::Int), ("amount", SqlType::Int)];
     [
-        ExampleTable::public("orders", &orders_columns, int_rows(orders)),
-        ExampleTable::public("out", &out_columns, int_rows(out)),
+        int_table("orders", ["customer_id", "status", "amount"], orders),
+        int_table("out", ["customer_id", "amount"], out),
     ]
-}
-
-fn int_rows<const WIDTH: usize>(rows: &[[Option<i128>; WIDTH]]) -> Vec<Vec<CellValue>> {
-    rows.iter().map(|row| row.iter().copied().map(int_cell).collect()).collect()
 }
 
 fn query_example(
@@ -453,12 +364,4 @@ fn query_example(
     let selected: Vec<&str> = out.columns.iter().map(|column| column.name.as_str()).collect();
     let query = select_where("orders", "o", &selected, condition);
     Example::new(name, vec![orders], out, call, holds).with_query(query)
-}
-
-const fn int(value: i128) -> CellValue {
-    CellValue::Int(value)
-}
-
-fn numeric(units: i64) -> CellValue {
-    CellValue::Numeric(Numeric::from_i64(units))
 }

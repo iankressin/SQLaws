@@ -98,11 +98,8 @@ impl ScalarExpression {
     /// This node and every node below it, in pre-order.
     #[must_use]
     pub fn nodes(&self) -> Vec<&Self> {
-        let mut nodes = vec![self];
-        for child in self.children() {
-            nodes.extend(child.nodes());
-        }
-        nodes
+        let descendants = self.children().into_iter().flat_map(Self::nodes);
+        std::iter::once(self).chain(descendants).collect()
     }
 
     #[must_use]
@@ -126,9 +123,7 @@ impl ScalarExpression {
     pub fn conjuncts(&self) -> Vec<&Self> {
         match self {
             Self::Binary { op: BinaryOp::And, left, right } => {
-                let mut parts = left.conjuncts();
-                parts.extend(right.conjuncts());
-                parts
+                [left.conjuncts(), right.conjuncts()].concat()
             }
             Self::Binary { .. } | Self::Column(_) | Self::Literal(_) | Self::Unary { .. } => {
                 vec![self]

@@ -126,8 +126,7 @@ impl RelationalExpression {
             Self::Filter { input, predicate } => Self::Filter { input: map(input), predicate },
             Self::Project { input, items } => Self::Project { input: map(input), items },
             Self::Join { kind, left, right, on } => {
-                let left = map(left);
-                Self::Join { kind, left, right: map(right), on }
+                Self::Join { kind, left: map(left), right: map(right), on }
             }
             Self::Aggregate { input, group_by, aggregates } => {
                 Self::Aggregate { input: map(input), group_by, aggregates }
@@ -141,11 +140,8 @@ impl RelationalExpression {
     /// This node and every node below it, in pre-order.
     #[must_use]
     pub fn nodes(&self) -> Vec<&Self> {
-        let mut nodes = vec![self];
-        for input in self.inputs() {
-            nodes.extend(input.nodes());
-        }
-        nodes
+        let descendants = self.inputs().into_iter().flat_map(Self::nodes);
+        std::iter::once(self).chain(descendants).collect()
     }
 
     /// Every scalar expression node evaluated anywhere in the plan.
@@ -161,14 +157,10 @@ impl RelationalExpression {
     /// The base table of every `Scan` in the plan, with repeats.
     #[must_use]
     pub fn scanned_tables(&self) -> Vec<&TableName> {
-        self.nodes().into_iter().filter_map(Self::scanned_table).collect()
-    }
-
-    const fn scanned_table(&self) -> Option<&TableName> {
-        let Self::Scan { table, .. } = self else {
-            return None;
-        };
-        Some(table)
+        self.nodes()
+            .into_iter()
+            .filter_map(|node| if let Self::Scan { table, .. } = node { Some(table) } else { None })
+            .collect()
     }
 
     /// An upper bound on the rows this plan can emit, or `None` when it depends on input size.

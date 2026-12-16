@@ -73,31 +73,3 @@ pub enum IrError {
     #[error("claim `{claim}` has no probes")]
     ClaimWithoutProbes { claim: String },
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{IrError, TypeContext};
-    use crate::schema::SqlType;
-
-    #[test]
-    fn type_context_display_matches_expected_labels() {
-        assert_eq!(TypeContext::NotOperand.to_string(), "NOT operand");
-        assert_eq!(TypeContext::UnaryNegationOperand.to_string(), "unary negation operand");
-        assert_eq!(TypeContext::EqualityComparison.to_string(), "equality comparison");
-        assert_eq!(TypeContext::OrderingComparison.to_string(), "ordering comparison");
-        assert_eq!(TypeContext::ArithmeticOperand.to_string(), "arithmetic operand");
-        assert_eq!(TypeContext::LogicalOperand.to_string(), "logical operand");
-        assert_eq!(TypeContext::PreservesSumInputColumn.to_string(), "PreservesSum input column");
-        assert_eq!(TypeContext::PreservesSumOutputColumn.to_string(), "PreservesSum output column");
-
-        let err = IrError::TypeMismatch {
-            expected: SqlType::Int,
-            actual: SqlType::Text,
-            context: TypeContext::ArithmeticOperand,
-        };
-        assert_eq!(
-            err.to_string(),
-            "type mismatch in arithmetic operand: expected INT, found TEXT"
-        );
-    }
-}

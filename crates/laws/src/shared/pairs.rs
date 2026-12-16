@@ -108,16 +108,12 @@ fn right_slot(index: usize) -> ColumnName {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{Catalog, Claim, ClaimLabel, LawName, Piece, RelationalExpression};
+    use sqlws_ir::{Catalog, Claim, ClaimLabel, Piece, RelationalExpression};
     use sqlws_ir::{validate_claim, validate_plan};
 
     use super::*;
     use crate::shared::logic::lt;
-    use crate::testing::fixtures::{schema_catalog, table_relation};
-
-    fn name(text: &str) -> ColumnName {
-        ColumnName::new(text)
-    }
+    use crate::testing::{law, name, schema_catalog, table_relation};
 
     fn below(column: &str) -> impl Fn(&Relation<'_>, &Relation<'_>) -> Result<TwoValued, IrError> {
         let column = name(column);
@@ -128,12 +124,8 @@ mod tests {
         let pairs = two_rows(table_relation(catalog, "t"), below("lo")).unwrap();
         let pieces = says.iter().map(|column| Piece::Value(pairs.left(&name(column)).unwrap()));
         let message = Message(pieces.collect());
-        let label = ClaimLabel {
-            law: LawName::new("pairs"),
-            text: "pairs".to_owned(),
-            part_of: None,
-            on: None,
-        };
+        let label =
+            ClaimLabel { law: law("pairs"), text: "pairs".to_owned(), part_of: None, on: None };
         let claim = Claim { label, probes: pairs.into_probes(message) };
         assert_eq!(validate_claim(catalog, &claim), Ok(()));
         claim

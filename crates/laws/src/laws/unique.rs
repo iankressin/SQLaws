@@ -6,7 +6,7 @@ use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
-use crate::shared::keys::repeated;
+use crate::shared::keys::{key_values, repeated};
 use crate::shared::logic::{all, is_not_null};
 use crate::shared::options::by::reject_duplicates;
 use crate::shared::world::{World, WorldError, key_rows};
@@ -83,12 +83,7 @@ impl Law for Unique {
         vec![
             example("empty_table", vec![], on_a.clone(), true),
             example("duplicate_key", vec![row(one(), "x"), row(one(), "y")], on_a.clone(), false),
-            example(
-                "duplicate_rows",
-                vec![row(one(), "x"), row(one(), "x")],
-                on_a_b.clone(),
-                false,
-            ),
+            example("duplicate_rows", vec![row(one(), "x"); 2], on_a_b.clone(), false),
             example("two_columns_differ", vec![row(one(), "x"), row(one(), "y")], on_a_b, true),
             example("null_keys_collide", null_keys(), on_a, false),
             example("null_keys_distinct", null_keys(), on_a_nulls_distinct, true),
@@ -97,13 +92,7 @@ impl Law for Unique {
 }
 
 fn sentence(columns: &[ColumnName], copies: ColumnName) -> Message {
-    let mut pieces = Vec::new();
-    let mut lead = String::new();
-    for column in columns {
-        pieces.push(Piece::Text(format!("{lead}{column} = ")));
-        pieces.push(Piece::Value(column.clone()));
-        lead = String::from(", ");
-    }
+    let mut pieces = key_values("", columns.iter().map(|column| (column.clone(), column.clone())));
     pieces.extend([
         Piece::Text(String::from(": ")),
         Piece::Count(copies),

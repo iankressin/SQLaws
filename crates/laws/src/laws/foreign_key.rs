@@ -70,29 +70,21 @@ impl Law for ForeignKey {
 
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError> {
         let parent_rows = world.table(&self.parent_table)?;
-        let parent_keys: BTreeSet<&CellValue> = cells(parent_rows, &self.parent_column)?
-            .into_iter()
-            .filter(|cell| !cell.is_null())
-            .collect();
-        Ok(cells(world.subject(), &self.child_column)?
-            .into_iter()
-            .filter(|cell| !cell.is_null())
-            .all(|cell| parent_keys.contains(cell)))
+        let parent_cells = cells(parent_rows, &self.parent_column)?.into_iter();
+        let parent_keys: BTreeSet<&CellValue> =
+            parent_cells.filter(|cell| !cell.is_null()).collect();
+        let child_cells = cells(world.subject(), &self.child_column)?.into_iter();
+        Ok(child_cells.filter(|cell| !cell.is_null()).all(|cell| parent_keys.contains(cell)))
     }
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
         let parents = parent_columns(site);
-        site.subject
-            .columns()
-            .columns
-            .iter()
-            .flat_map(|child| {
-                parents
-                    .iter()
-                    .filter(|(_, parent)| parent.ty.sql == child.ty.sql)
-                    .map(|(table, parent)| candidate(&child.name, table, &parent.name))
-            })
-            .collect()
+        let children = site.subject.columns().columns.iter();
+        let pairs = children.flat_map(|child| {
+            let same_type = parents.iter().filter(|(_, parent)| parent.ty.sql == child.ty.sql);
+            same_type.map(|(table, parent)| candidate(&child.name, table, &parent.name))
+        });
+        pairs.collect()
     }
 
     fn examples() -> Vec<Example> {
@@ -109,15 +101,12 @@ impl Law for ForeignKey {
 }
 
 fn parent_columns(site: &Site<'_>) -> Vec<(TableName, OutputColumn)> {
-    site.tables()
-        .into_iter()
-        .filter(|table| site.subject.table() != Some(table))
-        .filter_map(|table| {
-            let columns = site.host.relation(&TableRef::of(&table)).ok()?.columns().columns.clone();
-            Some(columns.into_iter().map(move |column| (table.clone(), column)))
-        })
-        .flatten()
-        .collect()
+    let parents =
+        site.relations().into_iter().filter(|(table, _)| site.subject.table() != Some(table));
+    let columns = parents.flat_map(|(table, rows)| {
+        rows.columns().columns.clone().into_iter().map(move |column| (table.clone(), column))
+    });
+    columns.collect()
 }
 
 fn candidate(child: &ColumnName, parent: &TableName, column: &ColumnName) -> Call {

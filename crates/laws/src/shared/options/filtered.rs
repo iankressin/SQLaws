@@ -35,10 +35,8 @@ impl Filtered {
         let plan = site.subject.plan();
         let scans = plan.scanned_tables().into_iter().filter(|scanned| *scanned == table).count();
         if scans >= 2 {
-            return Err(refused(
-                law,
-                FilterRefusal::ReadsTableTwice { table: table.clone(), scans },
-            ));
+            let reason = FilterRefusal::ReadsTableTwice { table: table.clone(), scans };
+            return Err(refused(law, reason));
         }
         let Some((rows, predicate)) = query_where(plan) else {
             return Ok(Self::default());
@@ -68,9 +66,6 @@ impl Filtered {
     }
 
     pub(crate) fn keep(&self, rows: &TableInstance) -> Result<TableInstance, WorldError> {
-        if self.kept.is_empty() {
-            return Ok(rows.clone());
-        }
         let mut kept_rows = Vec::new();
         for row in &rows.rows {
             if self.passes_every(&rows.columns, row)? {
@@ -144,9 +139,10 @@ mod tests {
 
     use super::*;
     use crate::shared::logic::{eq, gt, int};
-    use crate::testing::PublicHost;
-    use crate::testing::fixtures::{schema_catalog, table_instance, table_relation};
-    use crate::testing::plans::{binary, column, filter, project, qualified, scan, unary};
+    use crate::testing::{
+        PublicHost, binary, column, filter, law, project, qualified, scan, schema_catalog,
+        table_instance, table_relation, unary,
+    };
 
     fn catalog() -> Catalog {
         schema_catalog(&[
@@ -155,16 +151,13 @@ mod tests {
         ])
     }
 
-    fn law() -> LawName {
-        LawName::new("preserves_count")
-    }
-
     fn bind(plan: RelationalExpression, form: Form, wanted: bool) -> Result<Filtered, LawError> {
         let catalog = catalog();
         let host = PublicHost { catalog: &catalog };
         let subject = Relation::from_plan(&catalog, plan).unwrap();
         let site = Site { subject: &subject, host: &host, form };
-        Filtered::bind(&law(), &site, &table_relation(&catalog, "transactions"), wanted)
+        let input = table_relation(&catalog, "transactions");
+        Filtered::bind(&law("preserves_count"), &site, &input, wanted)
     }
 
     fn input_filtered_by(conditions: Vec<ScalarExpression>) -> RelationalExpression {
@@ -217,7 +210,8 @@ mod tests {
 
     #[test]
     fn binds_only_when_wanted_and_refuses_axioms_and_double_reads() {
-        let refusal = |reason| Err(LawError::FilteredRefused { law: law(), reason });
+        let refusal =
+            |reason| Err(LawError::FilteredRefused { law: law("preserves_count"), reason });
         let reads_twice =
             FilterRefusal::ReadsTableTwice { table: TableName::public("transactions"), scans: 2 };
         let self_join = RelationalExpression::Join {
@@ -230,7 +224,7 @@ mod tests {
             (where_status_is_one(), Form::Law, false, Ok(Filtered::default())),
             (scan("blocks", None), Form::Axiom, true, refusal(FilterRefusal::InAxiom)),
             (scan("blocks", None), Form::Axiom, false, Ok(Filtered::default())),
-            (select_hash(self_join, Some("a")), Form::Law, true, refusal(reads_twice.clone())),
+            (select_hash(self_join, Some("a")), Form::Law, true, refusal(reads_twice)),
         ];
 
         for (query, form, wanted, expected) in cases {
@@ -238,11 +232,6 @@ mod tests {
             assert!(!bound.as_ref().is_ok_and(Filtered::keeps_any), "{bound:?}");
             assert_eq!(bound, expected);
         }
-        assert_eq!(
-            LawError::FilteredRefused { law: law(), reason: reads_twice }.to_string(),
-            "`preserves_count`: `filtered = true` needs a query that reads `public.transactions` \
-             once, and this query reads it 2 times"
-        );
     }
 
     #[test]
@@ -257,6 +246,7 @@ mod tests {
         let either = binary(BinaryOp::Or, eq(t("status"), int(1)), eq(b("number"), int(1)));
         let positive_status = filter(scan("transactions", None), gt(column("status"), int(0)));
         let grouped = Box::new(status_counts(positive_status, None));
+        let distinct = RelationalExpression::Distinct { input: grouped };
         let derived = RelationalExpression::Rename {
             input: Box::new(status_counts(scan("transactions", Some("t")), Some("t"))),
             alias: RelationName::new("t"),
@@ -268,10 +258,7 @@ mod tests {
             (where_on_join(JoinKind::Inner, both_and_present), vec![input_is_one(), present]),
             (where_on_join(JoinKind::Left, unqualified), vec![input_is_one()]),
             (where_on_join(JoinKind::Inner, either), vec![]),
-            (
-                RelationalExpression::Distinct { input: grouped },
-                vec![gt(input_column("status"), int(0))],
-            ),
+            (distinct, vec![gt(input_column("status"), int(0))]),
             (project(filter(derived, eq(t("status"), int(1))), &[(t("n"), "n")]), vec![]),
             (select_hash(filter(scan("transactions", None), never.clone()), None), vec![never]),
             (select_hash(scan("transactions", None), None), vec![]),

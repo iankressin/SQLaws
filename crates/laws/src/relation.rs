@@ -102,10 +102,8 @@ impl<'c> Relation<'c> {
     /// # Errors
     /// Returns [`IrError`] when a column is unknown or the plan fails validation.
     pub fn keep(self, columns: &[ColumnName]) -> Result<Self, IrError> {
-        let items = columns
-            .iter()
-            .map(|name| Ok((self.col(name)?, name.clone())))
-            .collect::<Result<Vec<_>, IrError>>()?;
+        let resolved = columns.iter().map(|name| Ok((self.col(name)?, name.clone())));
+        let items = resolved.collect::<Result<Vec<_>, IrError>>()?;
         self.project(items)
     }
 
@@ -168,28 +166,15 @@ impl<'c> Relation<'c> {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{
-        AggOp, Catalog, ColumnName, ColumnRef, IrError, JoinKind, OutputColumn, RelationName,
-        RelationalExpression, SqlType, TableName,
-    };
-
-    use super::Relation;
+    use super::*;
     use crate::shared::logic::{always, is_null};
-    use crate::testing::fixtures::schema_catalog;
+    use crate::testing::{name, names, schema_catalog, table_relation};
 
     fn catalog() -> Catalog {
         schema_catalog(&["t: a int, b int", "u: a int"])
     }
 
-    fn name(text: &str) -> ColumnName {
-        ColumnName::new(text)
-    }
-
-    fn scan<'c>(catalog: &'c Catalog, table: &str) -> Relation<'c> {
-        Relation::from_table(catalog, &TableName::public(table)).unwrap()
-    }
-
-    fn names(relation: &Relation<'_>) -> Vec<ColumnName> {
+    fn output_names(relation: &Relation<'_>) -> Vec<ColumnName> {
         relation.columns().columns.iter().map(|column| column.name.clone()).collect()
     }
 
@@ -197,24 +182,22 @@ mod tests {
     fn relation_constructors() {
         let catalog = catalog();
         let scan_of_t = RelationalExpression::Scan { table: TableName::public("t"), alias: None };
-        let t = scan(&catalog, "t");
+        let t = table_relation(&catalog, "t");
         let from_plan = Relation::from_plan(&catalog, scan_of_t.clone()).unwrap();
-        let unknown = Relation::from_table(&catalog, &TableName::public("nope"));
+        let unknown = Relation::from_table(&catalog, &TableName::public("nope")).err();
+        let unknown_table = IrError::UnknownTable(TableName::public("nope").qualifier());
         assert_eq!(t.plan(), &scan_of_t);
-        assert_eq!(names(&t), [name("a"), name("b")]);
+        assert_eq!(output_names(&t), names(&["a", "b"]));
         assert_eq!(t.table(), Some(&TableName::public("t")));
         assert_eq!(from_plan.table(), None);
         assert_eq!(from_plan.columns(), t.columns());
-        assert_eq!(
-            unknown.err(),
-            Some(IrError::UnknownTable(TableName::public("nope").qualifier()))
-        );
+        assert_eq!(unknown, Some(unknown_table));
     }
 
     #[test]
     fn builders_carry_the_output_columns() {
         let catalog = catalog();
-        let r = scan(&catalog, "t");
+        let r = table_relation(&catalog, "t");
         let a = r.col(&name("a")).unwrap();
         let filtered = r.clone().filter(is_null(a.clone())).unwrap();
         let projected = r.clone().project(vec![(a, name("k"))]).unwrap();
@@ -222,17 +205,11 @@ mod tests {
         let grouped = r.clone().group(&[name("a")], copies).unwrap();
         assert_eq!(filtered.columns(), r.columns());
         assert_eq!(filtered.table(), None);
-        assert_eq!(
-            projected.columns().columns,
-            [OutputColumn {
-                qualifier: None,
-                name: name("k"),
-                ty: SqlType::Int.into(),
-                nullable: true,
-            }]
-        );
+        let ty = SqlType::Int.into();
+        let k = OutputColumn { qualifier: None, name: name("k"), ty, nullable: true };
+        assert_eq!(projected.columns().columns, [k]);
         assert_eq!(projected.table(), None);
-        assert_eq!(names(&grouped), [name("a"), name("copies")]);
+        assert_eq!(output_names(&grouped), names(&["a", "copies"]));
         assert_eq!(grouped.column_type(&name("copies")), Ok(SqlType::Int));
         assert!(!grouped.columns().columns[1].nullable);
         assert_eq!(grouped.table(), None);
@@ -241,12 +218,12 @@ mod tests {
     #[test]
     fn keep_rejects_an_unknown_column() {
         let catalog = catalog();
-        let t = scan(&catalog, "t");
+        let t = table_relation(&catalog, "t");
         let derived = Relation::from_plan(&catalog, t.plan().clone()).unwrap();
         let kept = t.clone().keep(&[name("b"), name("a")]).unwrap();
         let unknown = t.keep(&[name("a"), name("zz")]).unwrap_err();
         let unknown_in_a_plan = derived.keep(&[name("zz")]).unwrap_err();
-        assert_eq!(names(&kept), [name("b"), name("a")]);
+        assert_eq!(output_names(&kept), names(&["b", "a"]));
         assert!(matches!(unknown, IrError::UnknownColumn(_)));
         assert_eq!(unknown.to_string(), "unknown column `public.t.zz`");
         assert_eq!(unknown_in_a_plan.to_string(), "unknown column `zz`");
@@ -255,7 +232,7 @@ mod tests {
     #[test]
     fn join_needs_renamed_sides() {
         let catalog = catalog();
-        let t = scan(&catalog, "t");
+        let t = table_relation(&catalog, "t");
         let same_scope = t.clone().join(JoinKind::Inner, t.clone(), always());
         let left = t.clone().rename(&RelationName::new("l")).unwrap();
         let right = t.rename(&RelationName::new("r")).unwrap();
@@ -263,14 +240,14 @@ mod tests {
         let joined = left.join(JoinKind::Inner, right, always());
         assert!(matches!(same_scope, Err(IrError::DuplicateTableScope(_))));
         assert_eq!(left_b, ColumnRef::qualified(RelationName::new("l"), name("b")));
-        assert_eq!(names(&joined.unwrap()), [name("a"), name("b"), name("a"), name("b")]);
+        assert_eq!(output_names(&joined.unwrap()), names(&["a", "b", "a", "b"]));
     }
 
     #[test]
     fn col_reports_an_ambiguous_column() {
         let catalog = catalog();
-        let u = scan(&catalog, "u");
-        let joined = scan(&catalog, "t").join(JoinKind::Inner, u, always()).unwrap();
+        let u = table_relation(&catalog, "u");
+        let joined = table_relation(&catalog, "t").join(JoinKind::Inner, u, always()).unwrap();
         let ambiguous = IrError::AmbiguousColumn(name("a"));
         assert_eq!(joined.col(&name("a")), Err(ambiguous.clone()));
         assert_eq!(joined.col_ref(&name("a")), Err(ambiguous.clone()));
@@ -284,7 +261,7 @@ mod tests {
     #[test]
     fn fresh_name_avoids_a_taken_name() {
         let catalog = catalog();
-        let r = scan(&catalog, "t");
+        let r = table_relation(&catalog, "t");
         let (a, b) = (r.col(&name("a")).unwrap(), r.col(&name("b")).unwrap());
         let crowded = r.clone().project(vec![(a, name("a")), (b, name("a_1"))]).unwrap();
         assert_eq!(r.fresh_name("a"), name("a_1"));

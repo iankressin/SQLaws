@@ -1,0 +1,1100 @@
+use std::collections::BTreeSet;
+use std::fmt::{self, Debug, Display};
+
+use serde::de::DeserializeOwned;
+use serde::de::value::{Error, StrDeserializer};
+use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
+use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
+use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
+use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
+use sqlws_ir::TypeContext::{
+    ArithmeticOperand, EqualityComparison, LogicalOperand, NotOperand, OrderingComparison,
+    PreservesSumInputColumn, PreservesSumOutputColumn, UnaryNegationOperand,
+};
+use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
+use sqlws_ir::{
+    AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
+    ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal,
+    InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message, NullPlacement,
+    Numeric as NumericValue, NumericTypmod, OrderKey, OrderedLimit, OutputColumn, OutputSchema,
+    Piece, Probe, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SchemaName,
+    SortDirection, SqlDialect, SqlType, TableName, TableQualifier, TableSchema,
+    Timestamp as TimestampValue, TypeContext, VerificationBound, VerificationSpec,
+    validate_catalog, validate_claim, validate_plan, validate_spec,
+};
+
+type Plan = RelationalExpression;
+type Expr = ScalarExpression;
+type Outcome = Result<(), IrError>;
+
+/// A table written as SQL: `orders` in schema `public`, or `s1.orders`.
+fn table_name(path: &str) -> TableName {
+    match path.split_once('.') {
+        Some((schema, name)) => TableName::qualified(schema, name),
+        None => TableName::public(path),
+    }
+}
+
+/// A qualifier written as SQL: `o` for an alias or bare name, `public.orders` for a base table.
+fn qualifier(path: &str) -> TableQualifier {
+    match path.split_once('.') {
+        Some(_) => table_name(path).qualifier(),
+        None => TableQualifier::unqualified(RelationName::new(path)),
+    }
+}
+
+/// A column written as SQL: `amount`, `o.amount` or `s1.orders.amount`.
+fn cref(path: &str) -> ColumnRef {
+    match path.rsplit_once('.') {
+        Some((table, column)) => ColumnRef::qualified(qualifier(table), ColumnName::new(column)),
+        None => ColumnRef::unqualified(ColumnName::new(path)),
+    }
+}
+
+fn col(path: &str) -> Expr {
+    Expr::Column(cref(path))
+}
+
+fn lit(literal: Literal) -> Expr {
+    Expr::Literal(literal)
+}
+
+fn int(value: i64) -> Expr {
+    lit(Literal::Int(value))
+}
+
+fn null() -> Expr {
+    lit(Literal::Null)
+}
+
+fn typed_null(ty: SqlType) -> Expr {
+    lit(Literal::TypedNull(ty))
+}
+
+fn text(value: &str) -> Expr {
+    lit(Literal::Text(value.to_owned()))
+}
+
+fn bin(op: BinaryOp, left: Expr, right: Expr) -> Expr {
+    Expr::binary(op, left, right)
+}
+
+fn eq(left: Expr, right: Expr) -> Expr {
+    bin(BinaryOp::Eq, left, right)
+}
+
+/// A FROM item written as SQL: `orders`, `orders o` or `s1.orders`.
+fn scan(from: &str) -> Plan {
+    let (table, alias) = from.split_once(' ').map_or((from, None), |(t, a)| (t, Some(a)));
+    Plan::Scan { table: table_name(table), alias: alias.map(RelationName::new) }
+}
+
+fn join(kind: JoinKind, left: Plan, right: Plan, on: Expr) -> Plan {
+    Plan::Join { kind, left: Box::new(left), right: Box::new(right), on }
+}
+
+fn join_on_true(left: Plan, right: Plan) -> Plan {
+    join(Inner, left, right, lit(Literal::Bool(true)))
+}
+
+fn filter(input: Plan, predicate: Expr) -> Plan {
+    Plan::Filter { input: Box::new(input), predicate }
+}
+
+fn project<const N: usize>(input: Plan, items: [(Expr, &str); N]) -> Plan {
+    let items =
+        items.map(|(expr, alias)| ProjectionItem { expr, alias: ColumnName::new(alias) }).into();
+    Plan::Project { input: Box::new(input), items }
+}
+
+fn aggregate<const N: usize>(input: Plan, group_by: &[&str], aggs: [(AggOp, &str); N]) -> Plan {
+    let group_by = group_by.iter().map(|path| cref(path)).collect();
+    let aggregates =
+        aggs.map(|(op, alias)| AggregateExpression { op, alias: ColumnName::new(alias) }).into();
+    Plan::Aggregate { input: Box::new(input), group_by, aggregates }
+}
+
+fn agg(func: AggFunc, column: &str) -> AggOp {
+    AggOp::of(func, cref(column))
+}
+
+fn rename(input: Plan, alias: &str) -> Plan {
+    Plan::Rename { input: Box::new(input), alias: RelationName::new(alias) }
+}
+
+fn fixed(precision: u16, scale: i16) -> ColumnType {
+    ColumnType::numeric(NumericTypmod::new(precision, scale).ok())
+}
+
+fn def(name: &str, ty: impl Into<ColumnType>, nullable: bool) -> ColumnDef {
+    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable }
+}
+
+fn catalog<const N: usize>(tables: [(&str, Vec<ColumnDef>); N]) -> Catalog {
+    let tables =
+        tables.into_iter().map(|(name, columns)| (table_name(name), TableSchema { columns }));
+    Catalog { tables: tables.collect() }
+}
+
+/// An output column written as `name`, `o.name` or `public.orders.name`.
+fn out(path: &str, ty: impl Into<ColumnType>, nullable: bool) -> OutputColumn {
+    let ColumnRef { table, column } = cref(path);
+    OutputColumn { qualifier: table, name: column, ty: ty.into(), nullable }
+}
+
+fn schema(columns: Vec<OutputColumn>) -> OutputSchema {
+    OutputSchema::from_columns(columns)
+}
+
+fn columns(catalog: &Catalog, plan: &Plan) -> Result<Vec<OutputColumn>, IrError> {
+    validate_plan(catalog, plan).map(|schema| schema.columns)
+}
+
+fn assert_outcomes(catalog: &Catalog, cases: Vec<(Plan, Outcome)>) {
+    for (plan, expected) in cases {
+        assert_eq!(validate_plan(catalog, &plan).map(|_| ()), expected, "{plan}");
+    }
+}
+
+/// A projected expression, its alias, and the type and nullability of the column it outputs.
+type ProjectionRow<'a> = (Expr, &'a str, SqlType, bool);
+
+/// Projects every row over `input` and expects one output column per row.
+fn assert_projection<const N: usize>(catalog: &Catalog, input: Plan, rows: [ProjectionRow; N]) {
+    let expected = rows.iter().map(|(_, alias, ty, nullable)| out(alias, *ty, *nullable)).collect();
+    let plan = project(input, rows.map(|(expr, alias, _, _)| (expr, alias)));
+    assert_eq!(validate_plan(catalog, &plan), Ok(schema(expected)));
+}
+
+fn assert_predicates(catalog: &Catalog, table: &str, cases: Vec<(Expr, Outcome)>) {
+    for (predicate, expected) in cases {
+        let plan = filter(scan(table), predicate.clone());
+        assert_eq!(validate_plan(catalog, &plan).map(|_| ()), expected, "{predicate}");
+    }
+}
+
+fn assert_rejected(catalog: &Catalog, plan: &Plan, message: &str) {
+    let result = validate_plan(catalog, plan);
+    assert!(matches!(result, Err(IrError::UnsupportedAggregateArgument { .. })), "{result:?}");
+    assert_eq!(result.map_err(|error| error.to_string()), Err(message.to_owned()));
+}
+
+fn mismatch(context: TypeContext, expected: SqlType, actual: SqlType) -> Outcome {
+    Err(IrError::TypeMismatch { expected, actual, context })
+}
+
+fn ordering(expected: SqlType, actual: SqlType) -> Outcome {
+    mismatch(OrderingComparison, expected, actual)
+}
+
+fn equality(expected: SqlType, actual: SqlType) -> Outcome {
+    mismatch(EqualityComparison, expected, actual)
+}
+
+fn not_bool(actual: SqlType) -> Outcome {
+    Err(IrError::PredicateNotBool { actual })
+}
+
+fn duplicate_column(name: &str) -> Outcome {
+    Err(IrError::DuplicateColumnName(ColumnName::new(name)))
+}
+
+fn duplicate_scope(path: &str) -> Outcome {
+    Err(IrError::DuplicateTableScope(qualifier(path)))
+}
+
+fn ambiguous_table(name: &str) -> Outcome {
+    Err(IrError::AmbiguousTable(RelationName::new(name)))
+}
+
+fn sample_catalog() -> Catalog {
+    let orders = vec![
+        def("id", Int, false),
+        def("customer_id", Int, false),
+        def("amount", Int, false),
+        def("discount", Int, true),
+        def("active", Bool, true),
+        def("note", Text, true),
+    ];
+    let customers = vec![def("id", Int, false), def("name", Text, false), def("tier", Text, true)];
+    catalog([("orders", orders), ("customers", customers)])
+}
+
+fn temporal_catalog() -> Catalog {
+    let events = vec![
+        def("day", Date, false),
+        def("local_at", Timestamp, true),
+        def("at", TimestampTz, false),
+        def("label", Text, true),
+    ];
+    catalog([("events", events)])
+}
+
+fn numeric_catalog() -> Catalog {
+    let ledger = vec![
+        def("id", Int, false),
+        def("amount", fixed(10, 2), false),
+        def("fee", Numeric, true),
+        def("note", Text, true),
+    ];
+    catalog([("ledger", ledger), ("ref_ledger", vec![def("amount", fixed(12, 4), false)])])
+}
+
+#[test]
+fn valid_full_plan_computes_exact_output_schema_and_nullability() {
+    let joined =
+        join(Left, scan("orders o"), scan("customers c"), eq(col("o.customer_id"), col("c.id")));
+    let positive = filter(joined, bin(Gt, col("o.amount"), int(0)));
+    let totals = [(agg(Sum, "o.amount"), "total_amount"), (AggOp::count_star(), "order_count")];
+    let grouped = aggregate(positive, &["o.customer_id", "c.name"], totals);
+    let items = [
+        (col("o.customer_id"), "customer_id"),
+        (col("c.name"), "customer_name"),
+        (col("total_amount"), "total_amount"),
+        (col("order_count"), "order_count"),
+    ];
+    let plan = Plan::Distinct { input: Box::new(project(grouped, items)) };
+    let expected = vec![
+        out("customer_id", Int, false),
+        out("customer_name", Text, true),
+        out("total_amount", Int, true),
+        out("order_count", Int, false),
+    ];
+    assert_eq!(validate_plan(&sample_catalog(), &plan), Ok(schema(expected)));
+}
+
+#[test]
+fn join_kinds_decide_the_returned_columns_and_their_nullability() {
+    let catalog = sample_catalog();
+    let joined = |kind, right_key: &str| {
+        let on = eq(col("orders.customer_id"), col(&format!("customers.{right_key}")));
+        validate_plan(&catalog, &join(kind, scan("orders"), scan("customers"), on))
+    };
+    for (kind, nullable) in [(Left, true), (Inner, false)] {
+        let right_columns = joined(kind, "id").map(|schema| schema.columns[6..].to_vec());
+        let expected = vec![
+            out("public.customers.id", Int, nullable),
+            out("public.customers.name", Text, nullable),
+            out("public.customers.tier", Text, true),
+        ];
+        assert_eq!(right_columns, Ok(expected));
+    }
+    for kind in [Semi, Anti] {
+        assert_eq!(joined(kind, "id"), validate_plan(&catalog, &scan("orders")));
+        assert!(matches!(joined(kind, "missing"), Err(IrError::UnknownColumn(_))));
+    }
+}
+
+#[test]
+fn self_join_requires_distinct_aliases() {
+    let aliased = join(Inner, scan("orders o1"), scan("orders o2"), eq(col("o1.id"), col("o2.id")));
+    let qualifiers = columns(&sample_catalog(), &aliased)
+        .map(|columns| (columns[0].qualifier.clone(), columns[6].qualifier.clone()));
+    assert_eq!(qualifiers, Ok((Some(qualifier("o1")), Some(qualifier("o2")))));
+    let unaliased = join_on_true(scan("orders"), scan("orders"));
+    assert_outcomes(&sample_catalog(), vec![(unaliased, duplicate_scope("public.orders"))]);
+}
+
+#[test]
+fn rename_requalifies_columns_and_rejects_duplicate_names_and_scopes() {
+    let catalog = sample_catalog();
+    let recent = || project(scan("orders o"), [(col("o.id"), "id"), (col("discount"), "d")]);
+    let expected = vec![out("recent.id", Int, false), out("recent.d", Int, true)];
+    assert_eq!(validate_plan(&catalog, &rename(recent(), "recent")), Ok(schema(expected)));
+    let self_join_on = eq(col("a.id"), col("b.id"));
+    let cases = vec![
+        (join(Inner, rename(recent(), "a"), rename(recent(), "b"), self_join_on), Ok(())),
+        (join_on_true(rename(recent(), "c"), scan("customers c")), duplicate_scope("c")),
+        (rename(join_on_true(scan("orders"), scan("customers")), "j"), duplicate_column("id")),
+    ];
+    assert_outcomes(&catalog, cases);
+}
+
+#[test]
+fn column_resolution_and_predicate_typing_on_joins() {
+    let on = || eq(col("orders.customer_id"), col("customers.id"));
+    let joined = || join(Inner, scan("orders"), scan("customers"), on());
+    let ambiguous = Err(IrError::AmbiguousColumn(ColumnName::new("id")));
+    let plans = vec![
+        (filter(joined(), eq(col("id"), int(1))), ambiguous),
+        (filter(joined(), eq(col("orders.id"), int(1))), Ok(())),
+        (join(Inner, scan("orders"), scan("customers"), col("customers.name")), not_bool(Text)),
+        (join(Left, scan("orders"), scan("customers"), null()), Ok(())),
+    ];
+    assert_outcomes(&sample_catalog(), plans);
+    let predicates = vec![
+        (int(1), not_bool(Int)),
+        (null(), Ok(())),
+        (eq(col("amount"), col("note")), equality(Int, Text)),
+    ];
+    assert_predicates(&sample_catalog(), "orders", predicates);
+}
+
+#[test]
+fn aggregate_typing_and_nullability_for_sum_and_count() {
+    let catalog = sample_catalog();
+    let sum_text = aggregate(scan("orders"), &[], [(agg(Sum, "note"), "bad_sum")]);
+    assert_rejected(&catalog, &sum_text, "type mismatch in SUM argument: expected INT, found TEXT");
+
+    let aggs = [
+        (agg(Sum, "amount"), "total"),
+        (AggOp::count_star(), "rows"),
+        (agg(Count, "note"), "notes"),
+    ];
+    let outputs = vec![out("total", Int, true), out("rows", Int, false), out("notes", Int, false)];
+    let expected = OutputSchema::with_scopes(outputs, BTreeSet::from([qualifier("public.orders")]));
+    assert_eq!(validate_plan(&catalog, &aggregate(scan("orders"), &[], aggs)), Ok(expected));
+}
+
+#[test]
+fn null_tests_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
+    let rows = [
+        (Expr::unary(IsNull, col("note")), "note_is_null", Bool, false),
+        (Expr::unary(IsNotNull, col("discount")), "discount_present", Bool, false),
+        (Expr::unary(IsNull, null()), "null_is_null", Bool, false),
+        (eq(col("amount"), null()), "eq_null", Bool, true),
+        (bin(Add, col("amount"), null()), "add_null", Int, true),
+        (bin(Sub, col("amount"), col("discount")), "sub_nullable", Int, true),
+        (bin(Add, col("amount"), int(1)), "add_non_null", Int, false),
+        (Expr::unary(Neg, col("discount")), "neg_nullable", Int, true),
+        (Expr::unary(Not, col("active")), "not_nullable", Bool, true),
+    ];
+    assert_projection(&sample_catalog(), scan("orders"), rows);
+}
+
+/// A claim labelled `law(args)` for law `law`, checked by `probes`.
+fn claim(text: &str, probes: Vec<Probe>) -> Claim {
+    let law = LawName::new(text.split('(').next().unwrap_or(text));
+    Claim { label: ClaimLabel { law, text: text.to_owned(), part_of: None, on: None }, probes }
+}
+
+#[test]
+fn validates_every_probe_and_every_piece_against_the_columns_it_returns() {
+    let catalog = catalog([("orders", vec![def("id", Int, false), def("amount", Int, true)])]);
+    let probe = |rows, says| Probe { rows, says: Message(says) };
+    let null_amount =
+        |says| probe(filter(scan("orders"), Expr::unary(IsNull, col("amount"))), says);
+    let value = |name| Piece::Value(ColumnName::new(name));
+    let count = |name| Piece::Count(ColumnName::new(name));
+    let returned = vec![Piece::Text("amount is NULL, id = ".into()), value("id"), count("amount")];
+    let unknown_ghost = Err(IrError::UnknownColumn(cref("ghost")));
+    let ambiguous_id = Err(IrError::AmbiguousColumn(ColumnName::new("id")));
+    let self_join = join_on_true(scan("orders a"), scan("orders b"));
+    for (probes, expected) in [
+        (vec![null_amount(returned)], Ok(())),
+        (vec![], Err(IrError::ClaimWithoutProbes { claim: String::from("not_null(amount)") })),
+        (vec![probe(scan("ghost"), vec![])], Err(IrError::UnknownTable(qualifier("public.ghost")))),
+        (vec![null_amount(vec![value("ghost")])], unknown_ghost.clone()),
+        (vec![null_amount(vec![count("ghost")])], unknown_ghost.clone()),
+        (vec![probe(self_join, vec![value("id")])], ambiguous_id),
+        (vec![null_amount(vec![]), null_amount(vec![value("ghost")])], unknown_ghost),
+    ] {
+        assert_eq!(validate_claim(&catalog, &claim("not_null(amount)", probes)), expected);
+    }
+}
+
+#[test]
+fn validate_spec_reports_the_first_bad_claim() {
+    let spec = VerificationSpec {
+        catalog: sample_catalog(),
+        axioms: vec![claim("unique(public.orders.id)", vec![])],
+        laws: vec![claim("not_null(total)", vec![])],
+        max_bound: VerificationBound::new(2).unwrap(),
+    };
+    let without_probes = |claim: &str| Err(IrError::ClaimWithoutProbes { claim: claim.to_owned() });
+    assert_eq!(validate_spec(&spec), without_probes("unique(public.orders.id)"));
+    let laws_only = VerificationSpec { axioms: vec![], ..spec };
+    assert_eq!(validate_spec(&laws_only), without_probes("not_null(total)"));
+}
+
+#[test]
+fn project_and_aggregate_reject_empty_and_duplicate_output_names() {
+    let catalog = sample_catalog();
+    let bare_null = project(scan("orders"), [(null(), "nothing")]);
+    assert_eq!(validate_plan(&catalog, &bare_null), Ok(schema(vec![out("nothing", Text, true)])));
+    let duplicate_alias = project(scan("orders"), [(col("id"), "x"), (col("amount"), "x")]);
+    let count_named_like_group =
+        aggregate(scan("orders"), &["customer_id"], [(AggOp::count_star(), "customer_id")]);
+    let cases = vec![
+        (project(scan("orders"), []), Err(IrError::EmptyProjection)),
+        (duplicate_alias, duplicate_column("x")),
+        (aggregate(scan("orders"), &[], []), Err(IrError::EmptyAggregate)),
+        (count_named_like_group, duplicate_column("customer_id")),
+    ];
+    assert_outcomes(&catalog, cases);
+}
+
+#[test]
+fn aggregate_allows_distinct_qualified_group_by_columns_and_rejects_collisions() {
+    let catalog = sample_catalog();
+    let on = eq(col("o.customer_id"), col("c.id"));
+    let joined = || join(Inner, scan("orders o"), scan("customers c"), on.clone());
+    let valid = aggregate(joined(), &["o.id", "c.id"], [(agg(Sum, "o.amount"), "total")]);
+    let expected = vec![out("o.id", Int, false), out("c.id", Int, false), out("total", Int, true)];
+    assert_eq!(validate_plan(&catalog, &valid), Ok(schema(expected)));
+    let collides_with_group = aggregate(joined(), &["o.id", "c.id"], [(AggOp::count_star(), "id")]);
+    let cases = vec![
+        (aggregate(joined(), &["o.id", "o.id"], []), duplicate_column("id")),
+        (collides_with_group, duplicate_column("id")),
+    ];
+    assert_outcomes(&catalog, cases);
+}
+
+#[test]
+fn catalog_validation_rejects_duplicate_columns_and_plans_reject_unknown_tables() {
+    assert_eq!(validate_catalog(&sample_catalog()), Ok(()));
+    let bad = catalog([("t", vec![def("x", Int, false), def("x", Bool, true)])]);
+    assert_eq!(validate_catalog(&bad), duplicate_column("x"));
+
+    let dup = catalog([("dup_tbl", vec![def("id", Int, false), def("id", Text, true)])]);
+    let unknown = Err(IrError::UnknownTable(qualifier("public.missing")));
+    let cases = vec![(scan("dup_tbl"), duplicate_column("id")), (scan("missing"), unknown)];
+    assert_outcomes(&dup, cases);
+    let max_bound = VerificationBound::new(2).unwrap();
+    let spec = VerificationSpec { catalog: dup, axioms: vec![], laws: vec![], max_bound };
+    assert_eq!(validate_spec(&spec), duplicate_column("id"));
+}
+
+#[test]
+fn table_schema_and_catalog_lookups_return_expected_entries() {
+    let (id, note) = (def("id", Int, false), def("note", Text, true));
+    let users = TableSchema { columns: vec![id.clone(), note.clone()] };
+    let column = |name| users.column(&ColumnName::new(name));
+    assert_eq!([column("id"), column("note"), column("missing")], [Some(&id), Some(&note), None]);
+
+    let catalog = catalog([("users", users.columns.clone())]);
+    assert_eq!(catalog.table(&table_name("users")), Some(&users));
+    assert_eq!(catalog.table(&table_name("orders")), None);
+    assert!(Catalog::default().tables.is_empty());
+}
+
+#[test]
+fn output_schema_resolves_unique_columns_and_detects_ambiguous_tables_before_columns() {
+    let order_id = out("public.orders.id", Int, false);
+    let only_public = out("public.orders.only_public", Int, false);
+    let billing_order_id = out("billing.orders.id", Int, true);
+    let customer_id = out("public.customers.id", Int, true);
+    let total = out("total", Int, true);
+    let columns = vec![order_id.clone(), only_public.clone(), billing_order_id.clone()];
+    let both = schema(columns.clone());
+    let with_total = schema([columns, vec![customer_id, total.clone()]].concat());
+    let single = schema(vec![order_id.clone()]);
+    let unknown = |path| Err(IrError::UnknownColumn(cref(path)));
+    let ambiguous_id = Err(IrError::AmbiguousColumn(ColumnName::new("id")));
+    let ambiguous_orders = Err(IrError::AmbiguousTable(RelationName::new("orders")));
+    for (schema, path, expected) in [
+        (&with_total, "public.orders.id", Ok(&order_id)),
+        (&with_total, "billing.orders.id", Ok(&billing_order_id)),
+        (&with_total, "only_public", Ok(&only_public)),
+        (&with_total, "total", Ok(&total)),
+        (&with_total, "id", ambiguous_id.clone()),
+        (&with_total, "public.orders.missing", unknown("public.orders.missing")),
+        (&both, "orders.id", ambiguous_orders.clone()),
+        (&both, "orders.only_public", ambiguous_orders),
+        (&both, "ghost.id", unknown("ghost.id")),
+        (&single, "orders.id", Ok(&order_id)),
+        (&single, "billing.orders.id", unknown("billing.orders.id")),
+    ] {
+        assert_eq!(schema.resolve(&cref(path)), expected, "{path}");
+    }
+    let unqualified = |name| with_total.resolve_unqualified(&ColumnName::new(name));
+    assert_eq!(unqualified("total"), Ok(&total));
+    assert_eq!(unqualified("id"), ambiguous_id);
+    assert_eq!(unqualified("missing"), unknown("missing"));
+}
+
+#[test]
+fn cross_schema_same_name_tables_resolve_and_conflict_like_postgresql() {
+    let id = || def("id", Int, false);
+    let wide =
+        catalog([("s1.orders", vec![id(), def("only_s1", Int, false)]), ("s2.orders", vec![id()])]);
+    let on = eq(col("s1.orders.id"), col("s2.orders.id"));
+    let joined = || join(Inner, scan("s1.orders"), scan("s2.orders"), on.clone());
+    let wide_plans = vec![
+        (joined(), Ok(())),
+        (project(joined(), [(col("orders.only_s1"), "only_s1")]), ambiguous_table("orders")),
+        (project(joined(), [(col("only_s1"), "only_s1")]), Ok(())),
+    ];
+    assert_outcomes(&wide, wide_plans);
+
+    let both = catalog([("s1.orders", vec![id()]), ("s2.orders", vec![id()])]);
+    let alias_conflict = join_on_true(scan("s1.orders orders"), scan("s2.orders"));
+    let grouped =
+        aggregate(join_on_true(scan("s1.orders"), scan("s2.orders")), &["s1.orders.id"], []);
+    let both_plans = vec![
+        (alias_conflict, duplicate_scope("s2.orders")),
+        (project(grouped, [(col("orders.id"), "id")]), ambiguous_table("orders")),
+    ];
+    assert_outcomes(&both, both_plans);
+
+    let empty_s2 = catalog([("s1.orders", vec![id()]), ("s2.orders", vec![])]);
+    let with_empty = join_on_true(scan("s1.orders"), scan("s2.orders"));
+    let empty_s2_plans = vec![
+        (project(with_empty, [(col("orders.id"), "id")]), ambiguous_table("orders")),
+        (join_on_true(scan("s2.orders"), scan("s2.orders")), duplicate_scope("s2.orders")),
+    ];
+    assert_outcomes(&empty_s2, empty_s2_plans);
+}
+
+#[test]
+fn ordering_accepts_same_temporal_types_and_typed_nulls_and_rejects_mixed_or_unorderable_types() {
+    let day = CivilDate::new(2026, 11, 1);
+    let first = DateValue::from_civil(day).expect("valid date");
+    let noon = TimestampValue::from_civil(day, CivilTime { hour: 12, ..CivilTime::default() })
+        .expect("valid timestamp");
+    let cases = vec![
+        (bin(Lt, col("day"), lit(Literal::Date(first))), Ok(())),
+        (bin(Gte, col("local_at"), lit(Literal::Timestamp(noon))), Ok(())),
+        (bin(Gt, lit(Literal::TimestampTz(noon)), col("at")), Ok(())),
+        (bin(Lte, col("at"), col("at")), Ok(())),
+        (bin(Lt, null(), col("day")), Ok(())),
+        (bin(Lt, col("local_at"), col("at")), ordering(Timestamp, TimestampTz)),
+        (bin(Gt, int(1), col("day")), ordering(Int, Date)),
+        (bin(Lt, col("label"), col("day")), ordering(Date, Text)),
+        (bin(Lt, col("label"), col("label")), ordering(Int, Text)),
+        (eq(col("day"), col("local_at")), equality(Date, Timestamp)),
+        (col("at"), not_bool(TimestampTz)),
+        (bin(Lt, col("day"), typed_null(Date)), Ok(())),
+        (typed_null(Bool), Ok(())),
+        (bin(Lt, col("day"), typed_null(Timestamp)), ordering(Date, Timestamp)),
+        (eq(col("label"), typed_null(Int)), equality(Text, Int)),
+        (typed_null(TimestampTz), not_bool(TimestampTz)),
+    ];
+    assert_predicates(&temporal_catalog(), "events", cases);
+}
+
+#[test]
+fn temporal_and_typed_null_projections_keep_their_types() {
+    let rows = [
+        (lit(Literal::Date(DateValue::INFINITY)), "forever", Date, false),
+        (bin(Lt, col("local_at"), col("local_at")), "earlier", Bool, true),
+        (typed_null(Date), "no_day", Date, true),
+        (typed_null(Bool), "no_flag", Bool, true),
+        (null(), "untyped", Text, true),
+    ];
+    assert_projection(&temporal_catalog(), scan("events"), rows);
+}
+
+#[test]
+fn literal_sql_type_and_nullness_cover_every_variant() {
+    for (literal, ty, is_null) in [
+        (Literal::Null, None, true),
+        (Literal::TypedNull(Text), Some(Text), true),
+        (Literal::Int(1), Some(Int), false),
+        (Literal::Bool(false), Some(Bool), false),
+        (Literal::Text(String::from("x")), Some(Text), false),
+        (Literal::Date(DateValue::INFINITY), Some(Date), false),
+        (Literal::Timestamp(TimestampValue::MIN), Some(Timestamp), false),
+        (Literal::TimestampTz(TimestampValue::MAX), Some(TimestampTz), false),
+        (Literal::Numeric(NumericValue::NaN), Some(Numeric), false),
+    ] {
+        assert_eq!(literal.sql_type(), ty, "{literal}");
+        assert_eq!(literal.is_null(), is_null, "{literal}");
+    }
+}
+
+#[test]
+fn text_order_and_patterns_validate_their_operands() {
+    let label = || col("label");
+    let mut cases = vec![
+        (bin(TextBefore, label(), label()), Ok(())),
+        (bin(TextBefore, null(), label()), Ok(())),
+        (bin(TextBefore, label(), col("day")), ordering(Text, Date)),
+        (bin(TextBefore, int(0), label()), ordering(Text, Int)),
+        (bin(ILike, label(), text("é")), Err(IrError::InvalidTextPattern)),
+    ];
+    for op in [Like, ILike] {
+        cases.extend([
+            (bin(op, label(), text("%")), Ok(())),
+            (bin(op, label(), label()), Err(IrError::InvalidTextPattern)),
+            (bin(op, label(), text("\\")), Err(IrError::InvalidTextPattern)),
+            (bin(op, col("day"), text("a")), mismatch(TypeContext::TextPattern, Text, Date)),
+        ]);
+    }
+    assert_predicates(&temporal_catalog(), "events", cases);
+}
+
+#[test]
+fn numeric_catalog_typmod_validation() {
+    assert_eq!(validate_catalog(&numeric_catalog()), Ok(()));
+    let int_with_typmod = ColumnType { typmod: fixed(10, 2).typmod, ..Int.into() };
+    let bad = catalog([("bad", vec![def("id", int_with_typmod, false)])]);
+    let typmod_on_int =
+        IrError::TypmodOnNonNumericColumn { column: ColumnName::new("id"), ty: Int };
+    assert_eq!(validate_catalog(&bad), Err(typmod_on_int));
+}
+
+#[test]
+fn numeric_promotes_integers_rejects_text_operands_and_non_bool_predicates_and_sums_to_numeric() {
+    let catalog = numeric_catalog();
+    let decimal = Decimal::from_plain_str("1.5").expect("valid decimal");
+    let one_and_a_half = lit(Literal::Numeric(NumericValue::Finite(decimal)));
+    let rows = [
+        (bin(Add, col("id"), col("amount")), "int_plus_num", Numeric, false),
+        (bin(Sub, null(), one_and_a_half.clone()), "null_minus_num", Numeric, true),
+        (Expr::unary(Neg, col("amount")), "neg_amount", Numeric, false),
+        (bin(Lt, col("id"), col("amount")), "int_lt_num", Bool, false),
+        (eq(col("amount"), col("id")), "num_eq_int", Bool, false),
+    ];
+    assert_projection(&catalog, scan("ledger"), rows);
+    let bad_arith = project(scan("ledger"), [(bin(Add, col("amount"), col("note")), "bad")]);
+    assert_outcomes(&catalog, vec![(bad_arith, mismatch(ArithmeticOperand, Numeric, Text))]);
+    assert_predicates(&catalog, "ledger", vec![(one_and_a_half, not_bool(Numeric))]);
+    let sum = aggregate(scan("ledger"), &[], [(agg(Sum, "amount"), "total")]);
+    assert_eq!(columns(&catalog, &sum), Ok(vec![out("total", Numeric, true)]));
+}
+
+#[test]
+fn opaque_allows_equality_and_rejects_ordering_arithmetic_text_and_typmod() {
+    let items =
+        vec![def("id", Opaque, false), def("other_id", Opaque, true), def("label", Text, true)];
+    let catalog = catalog([("items", items)]);
+    assert_eq!(validate_catalog(&catalog), Ok(()));
+    let cases = vec![
+        (eq(col("id"), col("other_id")), Ok(())),
+        (eq(col("id"), col("label")), equality(Opaque, Text)),
+        (bin(Lt, col("id"), col("other_id")), ordering(Int, Opaque)),
+    ];
+    assert_predicates(&catalog, "items", cases);
+    let sum = aggregate(scan("items"), &[], [(agg(Sum, "id"), "total")]);
+    assert_rejected(&catalog, &sum, "type mismatch in SUM argument: expected INT, found OPAQUE");
+}
+
+#[test]
+fn average_requires_integer_or_known_numeric_scale_and_returns_nullable_numeric() {
+    let catalog = numeric_catalog();
+    let average = |column| aggregate(scan("ledger"), &[], [(agg(Avg, column), "mean")]);
+    for column in ["id", "amount"] {
+        assert_eq!(columns(&catalog, &average(column)), Ok(vec![out("mean", Numeric, true)]));
+    }
+    let unknown_scale = "AVG requires a known numeric scale for column `fee`";
+    assert_rejected(&catalog, &average("fee"), unknown_scale);
+    let text_average = "type mismatch in AVG argument: expected INT, found TEXT";
+    assert_rejected(&catalog, &average("note"), text_average);
+}
+
+#[test]
+fn extrema_preserve_the_column_type_and_known_scale_but_allow_null() {
+    for func in [Min, Max] {
+        let select = |table, column| aggregate(scan(table), &[], [(agg(func, column), "extreme")]);
+        for (column, ty) in [("id", Int.into()), ("amount", fixed(10, 2)), ("note", Text.into())] {
+            let output = columns(&numeric_catalog(), &select("ledger", column));
+            assert_eq!(output, Ok(vec![out("extreme", ty, true)]));
+        }
+        let bool_extreme = "MIN and MAX do not support BOOL arguments";
+        assert_rejected(&sample_catalog(), &select("orders", "active"), bool_extreme);
+    }
+}
+
+#[test]
+fn result_types_follow_postgresql_aggregate_signatures() {
+    let of = |ty: SqlType| Some(ColumnType::from(ty));
+    let (integer, fixed_scale) = (of(Int), Some(fixed(10, 2)));
+    let count = Some(AggResult { ty: Int.into(), nullable: false });
+    let nullable = |ty: Option<ColumnType>| ty.map(|ty| AggResult { ty, nullable: true });
+    for (func, argument, distinct, expected) in [
+        (Count, None, false, count),
+        (Count, None, true, None),
+        (Count, of(Opaque), false, count),
+        (Count, of(Opaque), true, None),
+        (Sum, None, false, None),
+        (Sum, integer, false, nullable(integer)),
+        (Sum, of(Date), false, None),
+        (Avg, integer, false, nullable(of(Numeric))),
+        (Avg, fixed_scale, false, nullable(of(Numeric))),
+        (Avg, of(Numeric), false, None),
+        (Max, fixed_scale, false, nullable(fixed_scale)),
+        (Min, of(Text), false, nullable(of(Text))),
+        (Min, of(Bool), false, None),
+    ] {
+        assert_eq!(func.result(argument, distinct), expected, "{func:?} {argument:?}");
+    }
+}
+
+#[test]
+fn rejections_name_the_function_and_argument() {
+    let opaque_equality = "COUNT(DISTINCT ...) requires known equality for opaque column `v`";
+    for (op, ty, message) in [
+        (AggOp::count_star(), None, "COUNT does not accept this argument form"),
+        (AggOp::distinct(Count, cref("v")), Some(Opaque), opaque_equality),
+        (agg(Avg, "v"), Some(Numeric), "AVG requires a known numeric scale for column `v`"),
+        (agg(Sum, "v"), Some(Text), "type mismatch in SUM argument: expected INT, found TEXT"),
+        (agg(Max, "v"), Some(Bool), "MIN and MAX do not support BOOL arguments"),
+    ] {
+        assert_eq!(op.rejection(ty), message);
+    }
+}
+
+mod names {
+    use super::*;
+
+    fn assert_round_trips<T>(cases: Vec<(T, &str)>, invalid: &[&str])
+    where
+        T: DeserializeOwned + Display + Debug + PartialEq,
+    {
+        let parse = |text: &str| T::deserialize(StrDeserializer::<Error>::new(text));
+        for (value, expected) in cases {
+            let rendered = value.to_string();
+            assert_eq!(rendered, expected);
+            assert_eq!(parse(&rendered), Ok(value));
+        }
+        for text in invalid {
+            assert!(parse(text).is_err(), "expected `{text}` to fail deserialization");
+        }
+    }
+
+    #[test]
+    fn string_names_expose_inner_text() {
+        let schema = SchemaName::public();
+        assert_eq!([schema.as_str(), schema.as_ref(), &format!("{schema}")], ["public"; 3]);
+        let relation = RelationName::new("orders");
+        assert_eq!([relation.as_str(), relation.as_ref(), &format!("{relation}")], ["orders"; 3]);
+        let column = ColumnName::new("customer_id");
+        assert_eq!([column.as_str(), column.as_ref(), &format!("{column}")], ["customer_id"; 3]);
+        let law = LawName::new("preserves_sum");
+        assert_eq!([law.as_str(), law.as_ref(), &format!("{law}")], ["preserves_sum"; 3]);
+    }
+
+    #[test]
+    fn table_name_formats_and_round_trips_canonically() {
+        let table = |schema, name| TableName::qualified(schema, name);
+        let cases = vec![
+            (TableName::public("orders"), "public.orders"),
+            (table("analytics", "int_binance_token_prices"), "analytics.int_binance_token_prices"),
+            (TableName::public("Orders"), r#"public."Orders""#),
+            (table("MySchema", "Orders"), r#""MySchema"."Orders""#),
+            (table("a.b", "c"), r#""a.b".c"#),
+            (table("a", "b.c"), r#"a."b.c""#),
+            (table(r#"a"b"#, r#"c""d"#), r#""a""b"."c""""d""#),
+            (table("123", "with space"), r#""123"."with space""#),
+            (table("", ""), r#"""."""#),
+        ];
+        let invalid = ["orders", "a.b.c", r#""unterminated.orders"#, "public.", ".orders"];
+        assert_round_trips(cases, &invalid);
+        assert_ne!(table("a.b", "c").to_string(), table("a", "b.c").to_string());
+    }
+
+    #[test]
+    fn table_qualifier_formats_and_round_trips_canonically() {
+        let table = |schema, name| TableQualifier::from_table(&TableName::qualified(schema, name));
+        let cases = vec![
+            (TableQualifier::unqualified(RelationName::new("orders")), "orders"),
+            (TableQualifier::unqualified(RelationName::new("a.b")), r#""a.b""#),
+            (table("a", "b"), "a.b"),
+            (table("a.b", "c"), r#""a.b".c"#),
+            (table("a", "b.c"), r#"a."b.c""#),
+        ];
+        assert_round_trips(cases, &["", "a.b.c", r#""unterminated"#, "public.", ".orders"]);
+    }
+
+    #[test]
+    fn table_qualifier_matches_scope_and_conflicts_like_postgresql() {
+        for (reference, scope, matches, conflicts) in [
+            ("orders", "s1.orders", true, true),
+            ("orders", "s2.orders", true, true),
+            ("orders", "orders", true, true),
+            ("s1.orders", "s1.orders", true, true),
+            ("s1.orders", "s2.orders", false, false),
+            ("s1.orders", "orders", false, true),
+            ("s1", "s1.orders", false, false),
+        ] {
+            let (reference, scope) = (qualifier(reference), qualifier(scope));
+            assert_eq!(reference.matches_scope(&scope), matches, "{reference} in {scope}");
+            assert_eq!(reference.conflicts_with(&scope), conflicts, "{reference} vs {scope}");
+        }
+    }
+
+    #[test]
+    fn column_ref_matches_respects_qualifier_and_name() {
+        for (reference, scope, column, expected) in [
+            ("id", None, "id", true),
+            ("id", Some("s1.orders"), "id", true),
+            ("id", Some("s1.orders"), "amount", false),
+            ("orders.id", Some("s1.orders"), "id", true),
+            ("orders.id", Some("s2.orders"), "id", true),
+            ("orders.id", Some("orders"), "id", true),
+            ("orders.id", None, "id", false),
+            ("s1.orders.id", Some("s1.orders"), "id", true),
+            ("s1.orders.id", Some("s2.orders"), "id", false),
+            ("s1.orders.id", Some("orders"), "id", false),
+            ("s1.orders.id", None, "id", false),
+            ("public.orders.id", Some("public.orders"), "id", true),
+            ("public.orders.id", Some("public.customers"), "id", false),
+            ("id", Some("public.customers"), "id", true),
+        ] {
+            let column_ref = cref(reference);
+            let scope = scope.map(qualifier);
+            let matches = column_ref.matches(scope.as_ref(), &ColumnName::new(column));
+            assert_eq!(matches, expected, "{reference} against {scope:?}.{column}");
+        }
+    }
+}
+
+mod traversal {
+    use super::*;
+
+    fn join_on_a_eq_b(kind: JoinKind, left: Plan, right: Plan) -> Plan {
+        join(kind, left, right, eq(col("a"), col("b")))
+    }
+
+    fn limit(input: Plan, count: u64) -> Plan {
+        let key =
+            OrderKey { expr: col("k"), direction: SortDirection::Asc, nulls: NullPlacement::Last };
+        let limit = OrderedLimit { id: LimitId(0), count, keys: vec![key] };
+        Plan::Limit { input: Box::new(input), limit }
+    }
+
+    fn count_rows(input: Plan, group_by: &[&str]) -> Plan {
+        aggregate(input, group_by, [(AggOp::count_star(), "n")])
+    }
+
+    #[test]
+    fn plan_nodes_visit_every_input_in_pre_order() {
+        let joined = join_on_a_eq_b(Left, scan("a"), scan("b"));
+        let plan = rename(limit(project(filter(joined, int(1)), [(col("x"), "c0")]), 2), "r");
+        let names: Vec<_> =
+            plan.scanned_tables().into_iter().map(|table| table.name().as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(plan.nodes().len(), 7);
+        assert_eq!(plan.inputs().len(), 1);
+        assert!(matches!(plan.nodes()[5], Plan::Scan { .. }));
+        let scalars: Vec<_> = plan.scalar_nodes().into_iter().map(ToString::to_string).collect();
+        assert_eq!(scalars, ["k", "x", "1", "a = b", "a", "b"]);
+    }
+
+    #[test]
+    fn map_inputs_rebuilds_only_the_children() {
+        let plan = join_on_a_eq_b(Inner, scan("a"), scan("b"));
+        let renamed = plan.clone().map_inputs(|input| rename(input, "r"));
+        assert_eq!(renamed.inputs(), [&rename(scan("a"), "r"), &rename(scan("b"), "r")]);
+        assert_eq!(renamed.expressions(), plan.expressions());
+        assert_eq!(scan("a").map_inputs(|input| rename(input, "r")), scan("a"));
+    }
+
+    #[test]
+    fn max_rows_follows_sql_cardinality() {
+        let one = count_rows(scan("a"), &[]);
+        for (plan, rows) in [
+            (scan("a"), None),
+            (one.clone(), Some(1)),
+            (count_rows(scan("a"), &["g"]), None),
+            (count_rows(limit(scan("a"), 3), &["g"]), Some(3)),
+            (limit(scan("a"), 2), Some(2)),
+            (limit(one.clone(), 5), Some(1)),
+            (filter(rename(one.clone(), "r"), int(1)), Some(1)),
+            (join_on_a_eq_b(Inner, one.clone(), limit(scan("b"), 0)), Some(0)),
+            (join_on_a_eq_b(Left, one.clone(), limit(scan("b"), 0)), Some(1)),
+            (join_on_a_eq_b(Inner, one.clone(), scan("b")), None),
+            (join_on_a_eq_b(Semi, one.clone(), scan("b")), Some(1)),
+            (join_on_a_eq_b(Anti, scan("a"), one), None),
+        ] {
+            assert_eq!(plan.max_rows(), rows, "{plan}");
+        }
+    }
+
+    #[test]
+    fn scalar_helpers_split_conjuncts_and_map_columns() {
+        let rest = bin(And, Expr::unary(Not, col("b")), bin(Or, col("c"), col("a")));
+        let predicate = bin(And, eq(col("a"), int(1)), rest);
+        let parts: Vec<_> = predicate.conjuncts().into_iter().map(ToString::to_string).collect();
+        assert_eq!(parts, ["a = 1", "NOT b", "c OR a"]);
+        let columns: Vec<_> = predicate.columns().into_iter().map(|c| c.column.as_str()).collect();
+        assert_eq!(columns, ["a", "b", "c", "a"]);
+        let renamed = predicate.try_map_columns::<()>(&mut |c| Ok(col(&format!("t_{}", c.column))));
+        let expected = "(t_a = 1) AND ((NOT t_b) AND (t_c OR t_a))";
+        assert_eq!(renamed.map(|e| e.to_string()), Ok(expected.to_owned()));
+        assert_eq!(predicate.try_map_columns(&mut |_| Err("stop")), Err("stop"));
+        assert_eq!(int(1).children(), Vec::<&ScalarExpression>::new());
+    }
+}
+
+mod display {
+    use super::*;
+
+    fn orders_join_payments(kind: JoinKind, on: Expr) -> Plan {
+        join(kind, scan("orders o"), scan("payments p"), on)
+    }
+
+    fn joined<T: Display>(items: &[T]) -> String {
+        items.iter().map(ToString::to_string).collect::<Vec<_>>().join(" | ")
+    }
+
+    struct Bracketed;
+
+    impl SqlDialect for Bracketed {
+        fn column(&self, column: &ColumnRef, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "[{column}]")
+        }
+
+        fn literal(&self, literal: &Literal, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "<{literal}>")
+        }
+
+        fn pattern_escape(&self) -> &'static str {
+            " ESCAPE '!'"
+        }
+    }
+
+    #[test]
+    fn dialects_spell_columns_literals_and_pattern_escapes() {
+        let like = Expr::binary(Like, col("o.note"), lit(Literal::Text("a%".into())));
+        let neg = |value| Expr::unary(Neg, int(value));
+        let conjunction = Expr::binary(And, like, eq(col("a"), neg(-5)));
+        for (expr, text) in [
+            (conjunction, "([o.note] LIKE <'a%'> ESCAPE '!') AND ([a] = (-(<-5>)))"),
+            (neg(5), "-<5>"),
+        ] {
+            assert_eq!(InDialect(&expr, &Bracketed).to_string(), text);
+        }
+        let count = AggOp::distinct(Count, cref("o.id"));
+        assert_eq!(InDialect(&count, &Bracketed).to_string(), "COUNT(DISTINCT [o.id])");
+        assert_eq!(neg(-5).to_string(), "-(-5)");
+    }
+
+    #[test]
+    fn formats_canonical_plan_tree() {
+        let joined = orders_join_payments(Left, eq(col("o.order_id"), col("p.order_id")));
+        let grouped = aggregate(joined, &["o.order_id"], [(agg(Sum, "p.amount"), "total")]);
+        let plan = project(grouped, [(col("o.order_id"), "order_id"), (col("total"), "total")]);
+        let expected = [
+            "Project [o.order_id AS order_id, total AS total]",
+            "  Aggregate [group_by: o.order_id; aggs: SUM(p.amount) AS total]",
+            "    Join [LEFT ON o.order_id = p.order_id]",
+            "      Scan public.orders AS o",
+            "      Scan public.payments AS p",
+        ];
+        assert_eq!(plan.to_string(), expected.join("\n"));
+    }
+
+    #[test]
+    fn formats_each_plan_node_above_its_indented_input() {
+        let orders = || scan("orders");
+        let positive = Expr::binary(Gt, col("amount"), int(0));
+        let counts = [(AggOp::count_star(), "n"), (agg(Count, "id"), "non_null_n")];
+        let counts_text = "Aggregate [aggs: COUNT(*) AS n, COUNT(id) AS non_null_n]";
+        for (plan, header) in [
+            (rename(orders(), "recent"), "Rename AS recent"),
+            (filter(orders(), positive), "Filter [amount > 0]"),
+            (Plan::Distinct { input: Box::new(orders()) }, "Distinct"),
+            (aggregate(orders(), &[], counts), counts_text),
+            (aggregate(orders(), &[], []), "Aggregate []"),
+        ] {
+            assert_eq!(plan.to_string(), format!("{header}\n  Scan public.orders"));
+        }
+        assert_eq!(orders().to_string(), "Scan public.orders");
+        let grouped = aggregate(scan("orders o"), &["o.customer_id", "o.status"], []);
+        let grouped_text =
+            "Aggregate [group_by: o.customer_id, o.status]\n  Scan public.orders AS o";
+        assert_eq!(grouped.to_string(), grouped_text);
+        let inner = orders_join_payments(Inner, eq(col("o.id"), col("p.order_id")));
+        let inner_text = [
+            "Join [INNER ON o.id = p.order_id]",
+            "  Scan public.orders AS o",
+            "  Scan public.payments AS p",
+        ];
+        assert_eq!(inner.to_string(), inner_text.join("\n"));
+    }
+
+    #[test]
+    fn formats_types_join_kinds_operators_column_refs_and_aggregates() {
+        let types = [Int, Bool, Text, Date, Timestamp, TimestampTz, Numeric, Opaque];
+        let type_names = "INT | BOOL | TEXT | DATE | TIMESTAMP | TIMESTAMPTZ | NUMERIC | OPAQUE";
+        assert_eq!(joined(&types), type_names);
+        assert_eq!(joined(&[Inner, Left]), "INNER | LEFT");
+        let unary = [Not, Neg, IsNull, IsNotNull];
+        assert_eq!(joined(&unary), "NOT | - | IS NULL | IS NOT NULL");
+        let binary = [BinaryOp::Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub];
+        assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | -");
+        assert_eq!(joined(&[cref("o.order_id"), cref("total")]), "o.order_id | total");
+
+        let sum = agg(Sum, "p.amount");
+        let ops = [
+            AggOp::count_star(),
+            agg(Count, "o.id"),
+            sum.clone(),
+            AggOp::distinct(Count, cref("v")),
+            agg(Avg, "v"),
+            agg(Max, "v"),
+        ];
+        let op_texts =
+            "COUNT(*) | COUNT(o.id) | SUM(p.amount) | COUNT(DISTINCT v) | AVG(v) | MAX(v)";
+        assert_eq!(joined(&ops), op_texts);
+        let total = AggregateExpression { op: sum, alias: ColumnName::new("total") };
+        assert_eq!(total.to_string(), "SUM(p.amount) AS total");
+        let order_id = ProjectionItem { expr: col("o.id"), alias: ColumnName::new("order_id") };
+        assert_eq!(order_id.to_string(), "o.id AS order_id");
+    }
+
+    #[test]
+    fn type_context_display_matches_expected_labels() {
+        assert_eq!(NotOperand.to_string(), "NOT operand");
+        assert_eq!(UnaryNegationOperand.to_string(), "unary negation operand");
+        assert_eq!(EqualityComparison.to_string(), "equality comparison");
+        assert_eq!(OrderingComparison.to_string(), "ordering comparison");
+        assert_eq!(ArithmeticOperand.to_string(), "arithmetic operand");
+        assert_eq!(LogicalOperand.to_string(), "logical operand");
+        assert_eq!(PreservesSumInputColumn.to_string(), "PreservesSum input column");
+        assert_eq!(PreservesSumOutputColumn.to_string(), "PreservesSum output column");
+
+        let arithmetic_mismatch =
+            IrError::TypeMismatch { expected: Int, actual: Text, context: ArithmeticOperand };
+        let message = "type mismatch in arithmetic operand: expected INT, found TEXT";
+        assert_eq!(arithmetic_mismatch.to_string(), message);
+    }
+
+    #[test]
+    fn formats_literals_as_typed_postgres_literals_and_escapes_sql_strings() {
+        let day = CivilDate::new(2026, 11, 1);
+        let date = DateValue::from_civil(day).expect("valid date");
+        let noon = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 250_000 };
+        let timestamp = TimestampValue::from_civil(day, noon).expect("valid");
+        let decimal = Decimal::from_plain_str("12.5").expect("valid");
+        let text = |value: &str| Literal::Text(value.to_owned());
+        for (literal, expected) in [
+            (Literal::Null, "NULL"),
+            (Literal::TypedNull(Date), "NULL::DATE"),
+            (Literal::TypedNull(Int), "NULL::INT"),
+            (Literal::TypedNull(Numeric), "NULL::NUMERIC"),
+            (Literal::TypedNull(Opaque), "NULL::OPAQUE"),
+            (Literal::Int(0), "0"),
+            (Literal::Int(-42), "-42"),
+            (Literal::Bool(true), "TRUE"),
+            (Literal::Bool(false), "FALSE"),
+            (text(""), "''"),
+            (text("hello"), "'hello'"),
+            (text("it's"), "'it''s'"),
+            (text("'a''b'"), "'''a''''b'''"),
+            (Literal::Date(date), "DATE '2026-11-01'"),
+            (Literal::Date(DateValue::NEG_INFINITY), "DATE '-infinity'"),
+            (Literal::Timestamp(timestamp), "TIMESTAMP '2026-11-01 12:00:00.25'"),
+            (Literal::TimestampTz(timestamp), "TIMESTAMPTZ '2026-11-01 12:00:00.25+00'"),
+            (Literal::TimestampTz(TimestampValue::INFINITY), "TIMESTAMPTZ 'infinity'"),
+            (Literal::Numeric(NumericValue::Finite(decimal)), "NUMERIC '12.5'"),
+            (Literal::Numeric(NumericValue::NaN), "NUMERIC 'NaN'"),
+            (Literal::Numeric(NumericValue::Infinity), "NUMERIC 'Infinity'"),
+            (Literal::Numeric(NumericValue::NegInfinity), "NUMERIC '-Infinity'"),
+        ] {
+            assert_eq!(literal.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn formats_scalar_expressions_with_explicit_compound_parens() {
+        let (un, bin) = (Expr::unary, Expr::binary);
+        for (expr, expected) in [
+            (eq(col("o.order_id"), col("p.order_id")), "o.order_id = p.order_id"),
+            (un(Not, col("flag")), "NOT flag"),
+            (un(Neg, col("x")), "-x"),
+            (un(IsNull, col("x")), "x IS NULL"),
+            (un(IsNotNull, col("x")), "x IS NOT NULL"),
+            (un(Not, bin(And, col("a"), col("b"))), "NOT (a AND b)"),
+            (bin(And, bin(Or, col("a"), col("b")), col("c")), "(a OR b) AND c"),
+            (bin(Sub, col("a"), bin(Sub, col("b"), col("c"))), "a - (b - c)"),
+            (un(Neg, bin(Add, col("a"), col("b"))), "-(a + b)"),
+            (un(Neg, un(Neg, col("x"))), "-(-x)"),
+            (un(IsNull, eq(col("a"), col("b"))), "(a = b) IS NULL"),
+        ] {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+}

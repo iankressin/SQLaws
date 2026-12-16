@@ -50,14 +50,7 @@ enum Phase {
 }
 
 pub(crate) fn serve(connection: &Connection) -> Result<(), ServerError> {
-    serve_with_clock(connection, Instant::now)
-}
-
-pub(crate) fn serve_with_clock(
-    connection: &Connection,
-    clock: impl FnMut() -> Instant,
-) -> Result<(), ServerError> {
-    serve_with_worker(connection, clock, worker::run)
+    serve_with_worker(connection, Instant::now, worker::run)
 }
 
 type Job = (CheckJob, Receiver<()>);
@@ -342,15 +335,11 @@ fn editor_request(
         CodeActionRequest::METHOD => {
             let params: CodeActionParams = serde_json::from_value(params).ok()?;
             let uri = params.text_document.uri;
-            let mut actions = Vec::new();
-            if documents.get(&uri)?.annotated() {
-                actions.push(Command::new(
-                    "SQLWS — Check saved query".to_owned(),
-                    CHECK.to_owned(),
-                    Some(vec![Value::String(uri.as_str().to_owned())]),
-                ));
-            }
-            Response::new_ok(id, actions)
+            let annotated = documents.get(&uri)?.annotated();
+            let arguments = Some(vec![Value::String(uri.as_str().to_owned())]);
+            let check =
+                Command::new("SQLWS — Check saved query".to_owned(), CHECK.to_owned(), arguments);
+            Response::new_ok(id, if annotated { vec![check] } else { Vec::new() })
         }
         _ => Response::new_err(id, ErrorCode::MethodNotFound as i32, "Method not found".to_owned()),
     })
@@ -365,11 +354,8 @@ fn execute(session: &mut Session, request: Request, now: Instant) -> Result<(), 
     {
         return session.request_check(&uri, Trigger::Command(request.id), now);
     }
-    session.responses.push(Response::new_err(
-        request.id,
-        ErrorCode::InvalidParams as i32,
-        "Invalid parameters or document".to_owned(),
-    ));
+    let message = "Invalid parameters or document".to_owned();
+    session.responses.push(Response::new_err(request.id, ErrorCode::InvalidParams as i32, message));
     Ok(())
 }
 
@@ -427,12 +413,10 @@ fn handle_notification(
             }
         }
         DidCloseTextDocument::METHOD => {
-            let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(note.params)
-            else {
-                return Ok(());
-            };
-            let uri = params.text_document.uri;
-            if let Some(document) = session.close(&uri) {
+            if let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(note.params)
+                && let Some(document) = session.close(&params.text_document.uri)
+            {
+                let uri = params.text_document.uri;
                 let clear = PublishDiagnosticsParams::new(uri, Vec::new(), Some(document.version));
                 publish(connection, session, clear)?;
             }
