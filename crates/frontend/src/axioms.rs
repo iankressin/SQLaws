@@ -200,7 +200,7 @@ mod tests {
 
     use serde::de::value::Error;
     use sqlws_ir::LawName;
-    use sqlws_laws::{Call, Form, Params, Value, forms, names, params};
+    use sqlws_laws::{Call, Form, Value, forms, names, params};
 
     use super::{axiom_call, axiom_fields, read_call};
     use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
@@ -260,10 +260,11 @@ mod tests {
             ("input_table = 'transactions'\noutput_column = 1", Err(number)),
             ("output_column = 'n'", Err("missing field `input_table`")),
         ];
-        let read = |params: &'static Params| move |entry| read_call(law(), params, entry);
-        assert_reads(read(&KEYED), "table = 't'", &keyed);
-        assert_reads(read(&INTERVAL), "table = 't'\nstart = 'a'\nend = 'b'", &interval);
-        assert_reads(read(&COUNTED), "output_table = 'blocks'", &counted);
+        let interval_base = "table = 't'\nstart = 'a'\nend = 'b'";
+        let counted_base = "output_table = 'blocks'";
+        assert_reads(|entry| read_call(law(), &KEYED, entry), "table = 't'", &keyed);
+        assert_reads(|entry| read_call(law(), &INTERVAL, entry), interval_base, &interval);
+        assert_reads(|entry| read_call(law(), &COUNTED, entry), counted_base, &counted);
     }
 
     #[test]

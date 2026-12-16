@@ -9,6 +9,9 @@ fn readme_sql_table_equals_the_generated_reference() {
     let readme = std::fs::read_to_string(README).unwrap();
     let start = readme.find(BEGIN).expect("README has a sql:begin marker") + BEGIN.len();
     let end = readme.find(END).expect("README has a sql:end marker");
+    for row in sql_reference_table().lines() {
+        assert_eq!(row.matches(" | ").count(), 1, "every row has two cells: {row}");
+    }
     assert_eq!(
         &readme[start..end],
         sql_reference_table(),

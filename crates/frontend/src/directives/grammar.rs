@@ -397,14 +397,17 @@ mod tests {
         let billing = ("input_schema", Value::schema("billing"));
         let (n, filtered) = (("output_column", column("n")), ("filtered", Value::Flag(true)));
         let spread = call(&[&("a", column("x")), &("rest", columns(&["y", "z"]))]);
+        let mapped = ("by", Value::pairs(&[("a", "x"), ("b", "b")]));
         let quoted_by = call(&[&start, &end, &("by", columns(&["Token", "interval"]))]);
         let catalog =
             "catalog-qualified table name is not supported; expected table or schema.table";
         let cases = [
             (&SPREAD, "(x, y, z)", Ok(spread)),
             (&SPREAD, "(x)", Err("`law` needs `rest`")),
+            (&KEYED, "(by = (a -> x, b))", Ok(call(&[&mapped]))),
             (&KEYED, "()", Ok(call(&[]))),
             (&INTERVAL, "(a, b, by = (\"Token\", interval))", Ok(quoted_by)),
+            (&INTERVAL, "(\n  \"a\n  b\", c\n)", Err("unterminated quoted identifier")),
             (&TABLED, "(orders)", Ok(call(&[&orders]))),
             (&TABLED, "(Billing.\"Orders\")", Ok(call(&[&quoted, &billing]))),
             (&TABLED, "(a.b.c)", Err(catalog)),
@@ -430,7 +433,8 @@ mod tests {
                     option,
                     Param::Column(_) | Param::Columns(_) | Param::Flag(_) | Param::KeyMap(_)
                 );
-                assert!(nameable, "`{law}` has an option that a directive cannot name: {option:?}");
+                let message = "directive options are matched by their single field name";
+                assert!(nameable, "{message}: `{law}` has {option:?}");
             }
         }
     }
