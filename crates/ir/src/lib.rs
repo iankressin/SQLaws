@@ -20,6 +20,7 @@ pub mod validate;
 
 pub use aggregate::{AggArg, AggFunc, AggOp, AggResult, AggregateExpression};
 pub use claim::{Claim, ClaimLabel, Message, Piece, Probe};
+pub use display::{InDialect, Postgres, SqlDialect};
 pub use error::{IrError, TypeContext};
 pub use expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
 pub use law::{VerificationBound, VerificationSpec};
