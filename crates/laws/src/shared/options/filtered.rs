@@ -140,7 +140,7 @@ mod tests {
     use super::*;
     use crate::shared::logic::{eq, gt, int};
     use crate::testing::{
-        PublicHost, binary, column, filter, project, qualified, scan, schema_catalog,
+        PublicHost, binary, column, filter, law, project, qualified, scan, schema_catalog,
         table_instance, table_relation, unary,
     };
 
@@ -151,16 +151,13 @@ mod tests {
         ])
     }
 
-    fn law() -> LawName {
-        LawName::new("preserves_count")
-    }
-
     fn bind(plan: RelationalExpression, form: Form, wanted: bool) -> Result<Filtered, LawError> {
         let catalog = catalog();
         let host = PublicHost { catalog: &catalog };
         let subject = Relation::from_plan(&catalog, plan).unwrap();
         let site = Site { subject: &subject, host: &host, form };
-        Filtered::bind(&law(), &site, &table_relation(&catalog, "transactions"), wanted)
+        let input = table_relation(&catalog, "transactions");
+        Filtered::bind(&law("preserves_count"), &site, &input, wanted)
     }
 
     fn input_filtered_by(conditions: Vec<ScalarExpression>) -> RelationalExpression {
@@ -213,7 +210,8 @@ mod tests {
 
     #[test]
     fn binds_only_when_wanted_and_refuses_axioms_and_double_reads() {
-        let refusal = |reason| Err(LawError::FilteredRefused { law: law(), reason });
+        let refusal =
+            |reason| Err(LawError::FilteredRefused { law: law("preserves_count"), reason });
         let reads_twice =
             FilterRefusal::ReadsTableTwice { table: TableName::public("transactions"), scans: 2 };
         let self_join = RelationalExpression::Join {

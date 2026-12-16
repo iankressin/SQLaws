@@ -214,11 +214,8 @@ fn key_items(
     rows: &Relation<'_>,
     keys: &Keys,
 ) -> Result<Vec<(ScalarExpression, ColumnName)>, IrError> {
-    keys.columns
-        .iter()
-        .zip(&keys.slots)
-        .map(|(column, slot)| Ok((rows.col(column)?, slot.clone())))
-        .collect()
+    let named_slots = keys.columns.iter().zip(&keys.slots);
+    named_slots.map(|(column, slot)| Ok((rows.col(column)?, slot.clone()))).collect()
 }
 
 // An ungrouped aggregate returns one row even over no rows, so the join ON TRUE yields one row.

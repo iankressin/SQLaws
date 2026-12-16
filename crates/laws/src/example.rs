@@ -147,8 +147,7 @@ mod tests {
     use crate::testing::{binary, filter, project, scan, table_instance};
 
     fn null_cell() -> Example {
-        let cells = vec![vec![CellValue::Int(1)], vec![CellValue::Null]];
-        let table = ExampleTable::public("t", &[("a", SqlType::Int)], cells);
+        let table = int_table("t", ["a"], &[[Some(1)], [None]]);
         let call = Call::new(LawName::new("not_null")).with("column", Value::column("a"));
         Example::new("null_cell", Vec::new(), table, call, false)
     }
@@ -169,10 +168,7 @@ mod tests {
 
     #[test]
     fn example_keeps_an_empty_table_and_duplicate_rows() {
-        let int_a = [("a", SqlType::Int)];
-        let duplicates = vec![vec![CellValue::Int(1)]; 2];
-        let empty = ExampleTable::public("empty", &int_a, Vec::new());
-        let tables = vec![empty, ExampleTable::public("t", &int_a, duplicates)];
+        let tables = vec![int_table("empty", ["a"], &[]), int_table("t", ["a"], &[[Some(1)]; 2])];
         let example = Example { tables, ..null_cell() };
         let dataset = example.dataset();
         let rows = |name: &str| dataset.get(&TableName::public(name)).map(|table| table.rows.len());
@@ -189,15 +185,13 @@ mod tests {
         let row = |a, b| vec![int_cell(a), text(b)];
         let t_rows = vec![row(Some(1), "x"), row(Some(1), "x"), row(None, "y")];
         let t = ExampleTable::public("t", &[("a", SqlType::Int), ("b", SqlType::Text)], t_rows);
-        let out_rows = vec![vec![CellValue::Int(1)], vec![CellValue::Int(1)]];
-        let out = ExampleTable::public("out", &[("a", SqlType::Int)], out_rows);
+        let out = int_table("out", ["a"], &[[Some(1)]; 2]);
         let query = select_where("t", "t", &["a"], a_is_one());
         Example::new("ones_of_t", vec![t], out, null_cell().call, false).with_query(query)
     }
 
     #[test]
     fn select_where_builds_a_filtered_scan() {
-        let a = ColumnName::new("a");
         let expected = project(filter(scan("t", Some("t")), a_is_one()), &[(column("a"), "a")]);
         let example = ones_of_t();
         assert_eq!(example.query.as_ref(), Some(&expected));
@@ -210,7 +204,7 @@ mod tests {
         assert_eq!(subject.table(), None);
         let names: Vec<&ColumnName> =
             subject.columns().columns.iter().map(|column| &column.name).collect();
-        assert_eq!(names, [&a]);
+        assert_eq!(names, [&ColumnName::new("a")]);
     }
 
     #[test]

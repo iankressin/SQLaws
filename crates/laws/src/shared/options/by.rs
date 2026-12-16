@@ -178,11 +178,8 @@ pub(crate) fn unique_columns(relation: &Relation<'_>) -> Vec<(ColumnName, SqlTyp
     for column in columns {
         uses.entry(&column.name).and_modify(|count| *count = count.saturating_add(1)).or_insert(1);
     }
-    columns
-        .iter()
-        .filter(|column| uses.get(&column.name) == Some(&1))
-        .map(|column| (column.name.clone(), column.ty.sql))
-        .collect()
+    let unique = columns.iter().filter(|column| uses.get(&column.name) == Some(&1));
+    unique.map(|column| (column.name.clone(), column.ty.sql)).collect()
 }
 
 #[cfg(test)]

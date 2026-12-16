@@ -79,13 +79,10 @@ const BY_SUM: &[KeyedCase] = &[
     ("by_sum_null_key_only_in_output_fails", &[], &[(None, 1)], false),
 ];
 
-fn weight_example(&(name, listed_tokens, weights, holds): &WeightCase) -> Example {
-    let rows = listed_tokens
-        .iter()
-        .map(|&(active, weight)| vec![int_cell(active), CellValue::Int(weight)])
-        .collect();
+fn weight_example(&(name, rows, weights, holds): &WeightCase) -> Example {
+    let rows = rows.iter().map(|&(active, weight)| vec![int_cell(active), CellValue::Int(weight)]);
     let columns = [("active", SqlType::Int), ("weight", SqlType::Int)];
-    let listed_tokens = ExampleTable::public("listed_tokens", &columns, rows);
+    let listed_tokens = ExampleTable::public("listed_tokens", &columns, rows.collect());
     let out_rows = weights.iter().map(|weight| vec![CellValue::Int(*weight)]).collect();
     let out = ExampleTable::public("out", &[("weight", SqlType::Int)], out_rows);
     let query = select_where("listed_tokens", "t", &["weight"], eq(column("active"), int(1)));

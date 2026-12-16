@@ -62,10 +62,8 @@ pub(crate) fn key_rows<'a>(
     rows: &'a TableInstance,
     columns: &[ColumnName],
 ) -> Result<Vec<Vec<&'a CellValue>>, WorldError> {
-    let indexes = columns
-        .iter()
-        .map(|column| Ok((column_index(rows, column)?, column)))
-        .collect::<Result<Vec<_>, WorldError>>()?;
+    let indexes = columns.iter().map(|column| Ok((column_index(rows, column)?, column)));
+    let indexes = indexes.collect::<Result<Vec<_>, WorldError>>()?;
     rows.rows
         .iter()
         .map(|row| indexes.iter().map(|&(index, column)| cell(row, index, column)).collect())
