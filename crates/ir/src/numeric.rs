@@ -151,11 +151,6 @@ impl Decimal {
     }
 
     #[must_use]
-    pub fn from_i64(value: i64) -> Self {
-        Self::from_i128(i128::from(value))
-    }
-
-    #[must_use]
     pub fn from_i128(value: i128) -> Self {
         let digits = value.unsigned_abs().to_string();
         let Ok(exponent) = i64::try_from(digits.len()) else {
@@ -407,7 +402,7 @@ impl Numeric {
 
     #[must_use]
     pub fn from_i64(value: i64) -> Self {
-        Self::Finite(Decimal::from_i64(value))
+        Self::from_i128(i128::from(value))
     }
 
     #[must_use]
@@ -555,7 +550,7 @@ mod tests {
         assert_eq!(dec("1000.00").to_string(), "1000");
         assert_eq!(dec("12.50").to_string(), "12.5");
         assert_eq!(dec("-12.50").to_string(), "-12.5");
-        assert_eq!(Decimal::from_i64(i64::MIN).to_string(), "-9223372036854775808");
+        assert_eq!(Decimal::from_i128(i64::MIN.into()).to_string(), "-9223372036854775808");
         assert_eq!(Decimal::from_i128(i128::MIN).to_i128_if_integer(), Some(i128::MIN));
         assert_eq!(Decimal::from_i128(i128::MAX).to_i128_if_integer(), Some(i128::MAX));
         assert_eq!(dec("1.5").to_i128_if_integer(), None);

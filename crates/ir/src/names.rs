@@ -3,31 +3,6 @@ use std::fmt;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-macro_rules! canonical_text_serde {
-    ($name:ident {
-        expecting: $expecting:literal,
-        invalid: $invalid:literal,
-        parse: $parse:path $(,)?
-    }) => {
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.collect_str(self)
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let visitor = CanonicalTextVisitor {
-                    expecting: $expecting,
-                    invalid: $invalid,
-                    parse: $parse,
-                };
-                deserializer.deserialize_str(visitor)
-            }
-        }
-    };
-}
-
 macro_rules! string_name {
     ($name:ident) => {
         #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -117,11 +92,20 @@ impl fmt::Display for TableName {
     }
 }
 
-canonical_text_serde!(TableName {
-    expecting: "a canonical schema-qualified table name such as `public.orders`",
-    invalid: "table name",
-    parse: parse_canonical_table_name,
-});
+impl Serialize for TableName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for TableName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let expecting = "a canonical schema-qualified table name such as `public.orders`";
+        let invalid = "table name";
+        let parse = parse_canonical_table_name;
+        deserializer.deserialize_str(CanonicalTextVisitor { expecting, invalid, parse })
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct TableQualifier {
@@ -190,11 +174,20 @@ impl fmt::Display for TableQualifier {
     }
 }
 
-canonical_text_serde!(TableQualifier {
-    expecting: "a canonical table qualifier such as `orders` or `public.orders`",
-    invalid: "table qualifier",
-    parse: parse_canonical_table_qualifier,
-});
+impl Serialize for TableQualifier {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for TableQualifier {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let expecting = "a canonical table qualifier such as `orders` or `public.orders`";
+        let invalid = "table qualifier";
+        let parse = parse_canonical_table_qualifier;
+        deserializer.deserialize_str(CanonicalTextVisitor { expecting, invalid, parse })
+    }
+}
 
 /// Deserializes the canonical text of a name, as its `Display` writes it.
 struct CanonicalTextVisitor<T> {
