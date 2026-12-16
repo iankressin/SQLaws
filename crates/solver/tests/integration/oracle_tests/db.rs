@@ -26,25 +26,17 @@ fn execute_in_duckdb_returns_the_rows_of_the_query() {
     assert!(first + second > i128::from(i64::MAX));
     let ordered_left_join = format!("{LEFT_JOIN_SQL} ORDER BY p.id ASC");
     let fan_out = tbl(["order_id", "payment_id"], [[int(1), int(10)], [int(1), int(20)]]);
+    let (both, only) = (orders_payments_catalog(), orders_only_catalog());
+    let huge = orders([[int(1), int(first)], [int(2), int(second)]]);
     let cases = [
-        (ordered_left_join.as_str(), orders_payments_catalog(), fan_out_inputs(), fan_out),
-        (
-            "SELECT amount AS total FROM orders",
-            orders_only_catalog(),
-            orders([]),
-            tbl(["total"], []),
-        ),
+        (ordered_left_join.as_str(), &both, fan_out_inputs(), fan_out),
+        ("SELECT amount AS total FROM orders", &only, orders([]), tbl(["total"], [])),
         // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
-        (SUM_SQL, orders_only_catalog(), orders([]), tbl(["total"], [[NULL]])),
-        (
-            SUM_SQL,
-            orders_only_catalog(),
-            orders([[int(1), int(first)], [int(2), int(second)]]),
-            tbl(["total"], [[int(first + second)]]),
-        ),
+        (SUM_SQL, &only, orders([]), tbl(["total"], [[NULL]])),
+        (SUM_SQL, &only, huge, tbl(["total"], [[int(first + second)]])),
     ];
     for (sql, catalog, dataset, expected) in cases {
-        assert_eq!(execute_in_duckdb(sql, &catalog, &dataset), Ok(expected), "{sql}");
+        assert_eq!(execute_in_duckdb(sql, catalog, &dataset), Ok(expected), "{sql}");
     }
 }
 
@@ -86,19 +78,9 @@ fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
 #[test]
 fn execute_in_duckdb_rejects_type_coercion_duplicate_columns_and_unsupported_values() {
     let orders_catalog = orders_only_catalog();
-    assert_eq!(
-        execute_in_duckdb(
-            "SELECT amount FROM orders",
-            &orders_catalog,
-            &orders([[int(1), text_cell("123")]])
-        ),
-        Err(OracleError::CellTypeMismatch {
-            table: TableName::public("orders"),
-            column: ColumnName::new("amount"),
-            expected: SqlType::Int,
-            actual: text_cell("123"),
-        }),
-    );
+    let text_amount = orders([[int(1), text_cell("123")]]);
+    let coerced = execute_in_duckdb("SELECT amount FROM orders", &orders_catalog, &text_amount);
+    assert_eq!(coerced, Err(text_in_int_column("orders", "amount", "123")));
     for (sql, unsupported_value) in [
         ("SELECT 1 AS a, 2 AS a", false),
         ("SELECT FROM", false),
@@ -160,12 +142,7 @@ fn duckdb_session_failed_second_row_preserves_previously_loaded_rows() {
     );
     assert_eq!(
         session.execute_one(sql, &cat, &invalid_second_table_row),
-        Err(OracleError::CellTypeMismatch {
-            table: TableName::public("payments"),
-            column: ColumnName::new("order_id"),
-            expected: SqlType::Int,
-            actual: text_cell("bad_fk"),
-        }),
+        Err(text_in_int_column("payments", "order_id", "bad_fk")),
     );
     assert_eq!(session.query_current(sql), Ok(initial_orders));
     assert_eq!(session.query_current(payments_sql), Ok(initial_payments));

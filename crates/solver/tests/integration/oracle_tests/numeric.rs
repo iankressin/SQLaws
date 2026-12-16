@@ -108,17 +108,15 @@ fn cells_outside_their_numeric_typmod_are_rejected() {
     assert_eq!(check_schema_and_axioms(&spec, &scales_inputs(vec![row(stored)])), Ok(()));
 }
 
+fn amounts<const R: usize>(rows: [[CellValue; 3]; R]) -> Inputs {
+    inputs([("orders", tbl(["id", "qty", "amount"], rows))])
+}
+
 #[test]
 fn duckdb_sum_over_numeric_ignores_nulls_and_is_null_without_values() {
     let cat = tables(&[("orders", "id int not null, qty int, amount numeric(12,2)")]);
-    let amounts = |rows: Vec<[CellValue; 3]>| {
-        inputs([(
-            "orders",
-            table_rows(&["id", "qty", "amount"], rows.into_iter().map(row).collect()),
-        )])
-    };
     let sql = "SELECT SUM(amount) AS total, SUM(qty) AS qty_total FROM orders";
-    let with_nulls = amounts(vec![
+    let with_nulls = amounts([
         [int(1), int(2), numeric_cell("10.25")],
         [int(2), NULL, numeric_cell("10.25")],
         [int(3), int(-5), NULL],
@@ -129,7 +127,7 @@ fn duckdb_sum_over_numeric_ignores_nulls_and_is_null_without_values() {
 
     // SQL SUM over zero non-NULL rows returns NULL, for an empty table and an all-NULL column.
     let null_totals = tbl(["total", "qty_total"], [[NULL, NULL]]);
-    for dataset in [amounts(Vec::new()), amounts(vec![[int(1), NULL, NULL]])] {
+    for dataset in [amounts([]), amounts([[int(1), NULL, NULL]])] {
         assert_eq!(execute_in_duckdb(sql, &cat, &dataset), Ok(null_totals.clone()));
     }
 }

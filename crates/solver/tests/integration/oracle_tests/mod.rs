@@ -6,6 +6,7 @@ mod temporal;
 
 use std::collections::BTreeMap;
 
+use crate::oracle::OracleError;
 use crate::support::prelude::*;
 
 type Inputs = BTreeMap<TableName, TableInstance>;
@@ -20,6 +21,11 @@ const LEFT_JOIN_SQL: &str = concat!(
 
 const fn int(value: i128) -> CellValue {
     CellValue::Int(value)
+}
+
+fn text_in_int_column(table: &str, column: &str, text: &str) -> OracleError {
+    let (table, column) = (TableName::public(table), ColumnName::new(column));
+    OracleError::CellTypeMismatch { table, column, expected: SqlType::Int, actual: text_cell(text) }
 }
 
 fn tbl<const C: usize, const R: usize>(

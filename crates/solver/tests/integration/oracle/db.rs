@@ -134,17 +134,23 @@ impl DuckDbSession {
         if self.active_shapes == desired_shapes {
             return Ok(());
         }
-        let to_drop: BTreeSet<&TableName> =
+        let create_tables =
+            catalog.tables.iter().map(|(name, schema)| create_table_ddl(name, schema));
+        let create_tables = create_tables.collect::<Result<Vec<_>, _>>()?;
+        let stale: BTreeSet<&TableName> =
             self.active_shapes.keys().chain(desired_shapes.keys()).collect();
-        let drop_ddl: Vec<String> = to_drop
+        let schemas: BTreeSet<&SchemaName> = catalog.tables.keys().map(TableName::schema).collect();
+        let ddl: Vec<String> = stale
             .into_iter()
-            .map(|table_name| format!("DROP TABLE IF EXISTS {};", quote_table(table_name)))
+            .map(|table| format!("DROP TABLE IF EXISTS {};", quote_table(table)))
+            .chain(schemas.into_iter().map(|schema| {
+                format!("CREATE SCHEMA IF NOT EXISTS {};", quote_ident(schema.as_str()))
+            }))
+            .chain(create_tables)
             .collect();
         self.active_shapes.clear();
         self.loaded_rows.clear();
-        execute_ddl(&self.conn, &drop_ddl)?;
-        create_catalog_schemas(&self.conn, catalog)?;
-        create_catalog_tables(&self.conn, catalog)?;
+        self.conn.execute_batch(&ddl.join("\n"))?;
         self.loaded_rows = desired_shapes.keys().map(|table| (table.clone(), Vec::new())).collect();
         self.active_shapes = desired_shapes;
         Ok(())
@@ -179,22 +185,6 @@ pub(crate) fn quote_ident(ident: &str) -> String {
 
 pub(crate) fn quote_table(table: &TableName) -> String {
     format!("{}.{}", quote_ident(table.schema().as_str()), quote_ident(table.name().as_str()))
-}
-
-fn execute_ddl(conn: &Connection, statements: &[String]) -> Result<(), OracleError> {
-    if !statements.is_empty() {
-        conn.execute_batch(&statements.join("\n"))?;
-    }
-    Ok(())
-}
-
-fn create_catalog_schemas(conn: &Connection, catalog: &Catalog) -> Result<(), OracleError> {
-    let schemas: BTreeSet<&SchemaName> = catalog.tables.keys().map(TableName::schema).collect();
-    let ddl: Vec<String> = schemas
-        .into_iter()
-        .map(|schema| format!("CREATE SCHEMA IF NOT EXISTS {};", quote_ident(schema.as_str())))
-        .collect();
-    execute_ddl(conn, &ddl)
 }
 
 fn catalog_ddl_shapes(catalog: &Catalog) -> BTreeMap<TableName, TableDdlShape> {
@@ -266,19 +256,7 @@ fn encode_row(row: &Row, columns: &[ColumnDef]) -> Result<Vec<Value>, OracleErro
     row.cells.iter().zip(columns).map(|(cell, column)| cell_to_duckdb_value(cell, column)).collect()
 }
 
-fn create_catalog_tables(conn: &Connection, catalog: &Catalog) -> Result<(), OracleError> {
-    let ddl: Vec<String> = catalog
-        .tables
-        .iter()
-        .map(|(table_name, schema)| build_unconstrained_create_table_ddl(table_name, schema))
-        .collect::<Result<_, _>>()?;
-    execute_ddl(conn, &ddl)
-}
-
-fn build_unconstrained_create_table_ddl(
-    table_name: &TableName,
-    schema: &TableSchema,
-) -> Result<String, OracleError> {
+fn create_table_ddl(table_name: &TableName, schema: &TableSchema) -> Result<String, OracleError> {
     let columns = schema
         .columns
         .iter()

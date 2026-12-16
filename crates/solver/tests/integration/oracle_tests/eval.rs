@@ -1,19 +1,9 @@
 use super::*;
 use crate::oracle::{OracleError, assert_bag_eq, check_schema_and_axioms, execute_in_duckdb};
 
-enum Bags {
-    Equal,
-    RowsDiffer,
-    ColumnsDiffer,
-}
-
 fn nullable_int_column(table: &str, column: &str, cells: &[CellValue]) -> (Catalog, Inputs) {
     let rows = cells.iter().map(|cell| row([cell.clone()])).collect();
     (tables(&[(table, &format!("{column} int"))]), inputs([(table, table_rows(&[column], rows))]))
-}
-
-fn columns(names: &[&str]) -> Vec<ColumnName> {
-    names.iter().copied().map(ColumnName::new).collect()
 }
 
 #[test]
@@ -44,11 +34,9 @@ fn input_checks_and_duckdb_reject_misshapen_tables() {
     let orders_catalog = orders_only_catalog();
     let spec = oracle_spec(orders_catalog.clone(), vec![], vec![]);
     let orders_table = TableName::public("orders");
-    let reordered = OracleError::ColumnMismatch {
-        table: orders_table.clone(),
-        expected: columns(&["id", "amount"]),
-        actual: columns(&["amount", "id"]),
-    };
+    let names = |names: [&str; 2]| names.map(ColumnName::new).to_vec();
+    let (expected, actual) = (names(["id", "amount"]), names(["amount", "id"]));
+    let reordered = OracleError::ColumnMismatch { table: orders_table.clone(), expected, actual };
     let row_shape = OracleError::RowShapeMismatch { table: orders_table, row_index: 0 };
     let orders_rows = |rows: Vec<Row>| inputs([("orders", table_rows(&["id", "amount"], rows))]);
     let cases = [
@@ -69,25 +57,24 @@ fn bag_equality_ignores_row_order_but_not_multiplicities_or_columns() {
     let forward = tbl(["order_id", "payment_id"], [[int(1), int(10)], [int(1), int(20)]]);
     let reversed = tbl(["order_id", "payment_id"], [[int(1), int(20)], [int(1), int(10)]]);
     let keys = |values: [i128; 3]| tbl(["k"], values.map(|value| [int(value)]));
+    let rows_differ = |expected: TableInstance, actual: TableInstance| {
+        let differ =
+            OracleError::OutputBagMismatch { expected: expected.clone(), actual: actual.clone() };
+        (expected, actual, Err(differ))
+    };
+    let renamed = vec![ColumnName::new("order_id")];
+    let columns_differ = OracleError::OutputColumnsMismatch {
+        expected: renamed,
+        actual: vec![ColumnName::new("id")],
+    };
     let cases = [
         // SQL tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
-        (tbl(["amount"], [[int(50)]]), tbl(["amount"], [[int(50)], [int(50)]]), Bags::RowsDiffer),
-        (keys([1, 1, 2]), keys([1, 2, 2]), Bags::RowsDiffer),
-        (reversed, forward, Bags::Equal),
-        (tbl(["order_id"], [[int(1)]]), tbl(["id"], [[int(1)]]), Bags::ColumnsDiffer),
+        rows_differ(tbl(["amount"], [[int(50)]]), tbl(["amount"], [[int(50)], [int(50)]])),
+        rows_differ(keys([1, 1, 2]), keys([1, 2, 2])),
+        (reversed, forward, Ok(())),
+        (tbl(["order_id"], [[int(1)]]), tbl(["id"], [[int(1)]]), Err(columns_differ)),
     ];
-    for (expected, actual, bags) in cases {
-        let result = match bags {
-            Bags::Equal => Ok(()),
-            Bags::RowsDiffer => Err(OracleError::OutputBagMismatch {
-                expected: expected.clone(),
-                actual: actual.clone(),
-            }),
-            Bags::ColumnsDiffer => Err(OracleError::OutputColumnsMismatch {
-                expected: expected.columns.clone(),
-                actual: actual.columns.clone(),
-            }),
-        };
+    for (expected, actual, result) in cases {
         assert_eq!(assert_bag_eq(&expected, &actual), result, "{expected:?} against {actual:?}");
     }
 }
@@ -95,10 +82,7 @@ fn bag_equality_ignores_row_order_but_not_multiplicities_or_columns() {
 #[test]
 fn laws_hold_over_empty_and_all_null_orders() {
     let spec = oracle_spec(orders_only_catalog(), vec![], vec![]);
-    let renaming = RelationalExpression::Project {
-        input: Box::new(scan("orders", None)),
-        items: vec![proj_item(ucol("amount"), "total")],
-    };
+    let renaming = project(scan("orders", None), vec![(ucol("amount"), "total")]);
     let sum_law = || preserves_sum_law("orders", "amount", "total");
     let null_amount = || orders([[int(1), NULL]]);
     let no_total = || tbl(["total"], []);
