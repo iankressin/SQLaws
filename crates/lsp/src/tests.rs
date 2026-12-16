@@ -1,4 +1,11 @@
 use std::fs;
+use std::io::ErrorKind;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use std::os::windows::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output};
 use std::thread::{self, JoinHandle};
@@ -17,7 +24,7 @@ use crate::check::{CheckError, CheckJob};
 use crate::diagnostics::{Analysis, analyze};
 use crate::position::{offset, range};
 use crate::report::{FileReport, decode};
-use crate::schema::{SchemaState, resolve};
+use crate::schema::{SchemaState, read_limited, read_query, read_schemas, resolve};
 use crate::server::{Worker, serve, serve_with_worker};
 use crate::session::{Session, Trigger};
 use crate::worker;
@@ -177,6 +184,9 @@ fn session_lifecycle() {
     assert_eq!(request(&client, 5, "shutdown", Value::Null).result, Some(Value::Null));
     notify(&client, "exit", Value::Null);
     handle.join().unwrap().unwrap();
+    let (server, client) = Connection::memory();
+    notify(&client, "exit", Value::Null);
+    assert!(serve(&server).is_err());
 }
 
 #[test]
@@ -208,13 +218,6 @@ fn versioned_buffers() {
     let reopened = &session.documents[&uri];
     assert!(![first, current].contains(&reopened.revision));
     assert_eq!(reopened.saved_revision, None);
-}
-
-#[test]
-fn exit_without_shutdown_fails() {
-    let (server, client) = Connection::memory();
-    notify(&client, "exit", Value::Null);
-    assert!(serve(&server).is_err());
 }
 
 #[test]
@@ -280,10 +283,6 @@ fn positions_round_trip() {
     for (start, len) in [(1, 1), (2, 1), (7, 0), (8, 2), (10, 0), (1, usize::MAX)] {
         assert_eq!(range(text, TextSpan { offset: start, len }), None);
     }
-}
-
-#[test]
-fn parser_error_after_same_line_unicode() {
     let sql = "-- header\r\nSELECT 'é🦀', ) FROM orders";
     let error = check_sql_syntax(sql).unwrap_err();
     let span = diagnostic_span(sql, &error).unwrap();
@@ -294,8 +293,9 @@ fn parser_error_after_same_line_unicode() {
 }
 
 #[test]
-fn quiet_buffers_and_invalid_placement() {
-    let schema = SchemaState::Ready(parse_schema_toml(SCHEMA).unwrap());
+fn quiet_buffers_invalid_placement_and_duplicate_law_sites() {
+    let schema = parse_schema_toml(SCHEMA).unwrap();
+    let ready = SchemaState::Ready(schema.clone());
     for (text, count) in [
         ("SELECT )", 0),
         ("SELECT $$-- @law unique(id)$$", 0),
@@ -307,23 +307,18 @@ fn quiet_buffers_and_invalid_placement() {
         ("/* @bound 2 */ SELECT 1", 1),
         ("-- @bound 4\nSELECT 1", 1),
     ] {
-        let analysis = analyze(text, &schema);
+        let analysis = analyze(text, &ready);
         assert_eq!(analysis.diagnostics.len(), count, "{text}");
         assert!(analysis.check_input.is_none());
     }
-    let unsupported = analyze("-- @law unique(order_id)\nDELETE FROM orders", &schema);
+    let unsupported = analyze("-- @law unique(order_id)\nDELETE FROM orders", &ready);
     assert!(unsupported.diagnostics[0].message.contains("unsupported SQL construct"));
-    let unlocated = analyze("-- @law unique(order_id)", &schema);
+    let unlocated = analyze("-- @law unique(order_id)", &ready);
     assert_eq!(unlocated.diagnostics[0].range, Range::default());
-}
-
-#[test]
-fn law_sites_preserve_duplicates() {
     let sql = "-- @bound 4\n-- @law unique(order_id)\n-- comment\n-- @law unique(order_id)\nSELECT order_id FROM orders";
-    let schema = parse_schema_toml(SCHEMA).unwrap();
     let directives = parse_sql_directives(sql).unwrap();
     let spec = prepare_query(sql, &schema, None).unwrap().spec;
-    let input = analyze(sql, &SchemaState::Ready(schema)).check_input.unwrap();
+    let input = analyze(sql, &ready).check_input.unwrap();
     assert_eq!(input.bound.get(), 4);
     let labels = input.sites.iter().map(|site| &site.label).collect::<Vec<_>>();
     assert_eq!(labels, [&spec.laws[0].label, &spec.laws[0].label]);
@@ -440,7 +435,7 @@ fn save_refreshes_schema_and_flushes_pending_edit() {
 }
 
 #[test]
-fn schema_selection() {
+fn schema_selection_and_bounded_reads() {
     let project = Project::new("selection");
     let root = project.0.join("root");
     let query = root.join("child").join("query.sql");
@@ -452,6 +447,14 @@ fn schema_selection() {
     assert_eq!(resolve(&query, &root, None), Some(child_schema));
     assert_eq!(resolve(&query, &root, Some(&override_path)), Some(override_path));
     assert_eq!(resolve(&query, &root, Some(Path::new("absent"))), Some(root.join("absent")));
+    assert_eq!(read_limited(b"abcd".as_slice(), 4).unwrap(), b"abcd");
+    assert_eq!(read_limited(b"abcde".as_slice(), 4), Err(ErrorKind::FileTooLarge));
+    let path = project.0.join("limits.toml");
+    fs::File::create(&path).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
+    assert_eq!(read_schemas([path.as_path()].into())[&path], Err(ErrorKind::FileTooLarge));
+    assert_eq!(read_query(&path, VALID.len()), Err(ErrorKind::FileTooLarge));
+    fs::write(&path, "\r\n\r\n").unwrap();
+    assert_eq!(read_query(&path, 2).unwrap(), "\r\n\r\n");
 }
 
 #[test]
@@ -535,32 +538,33 @@ fn saving_a_peer_never_applies_a_superseded_schema() {
 }
 
 #[test]
-fn relative_schema_uses_deepest_workspace_folder() {
-    let project = Project::new("roots");
-    let root = project.0.join("child");
-    project.write("child/schema.toml", SCHEMA);
-    project.write("custom.toml", SCHEMA);
+fn schema_path_uses_the_deepest_folder_or_the_external_query_directory() {
+    let at = clock();
+    let assert_missing = |session: &mut Session, uri: &Uri, expected: &Path| {
+        open_buffer(session, uri, VALID, at(0));
+        let updates = session.tick(at(150));
+        assert_eq!(session.documents[uri].schema_path.as_deref(), Some(expected));
+        assert!(updates[0].diagnostics[0].message.contains(expected.to_str().unwrap()));
+        assert!(session.documents[uri].analysis.check_input.is_none());
+    };
+    let roots = Project::new("roots");
+    roots.write("child/schema.toml", SCHEMA);
+    roots.write("custom.toml", SCHEMA);
     let mut session = workspace(json!({
-        "capabilities": {}, "rootUri": project.uri(""),
+        "capabilities": {}, "rootUri": roots.uri(""),
         "workspaceFolders": [
-            {"uri": project.uri("child"), "name": "child"},
-            {"uri": project.uri(""), "name": "parent"}
+            {"uri": roots.uri("child"), "name": "child"},
+            {"uri": roots.uri(""), "name": "parent"}
         ],
         "initializationOptions": {"schemaPath": "custom.toml"}
     }));
-    let uri = project.uri("child/queries/query.sql");
-    let at = clock();
-    open_buffer(&mut session, &uri, VALID, at(0));
-    let expected = root.join("custom.toml");
-    assert!(session.tick(at(150))[0].diagnostics[0].message.contains(expected.to_str().unwrap()));
+    let uri = roots.uri("child/queries/query.sql");
+    let expected = roots.0.join("child").join("custom.toml");
+    assert_missing(&mut session, &uri, &expected);
     fs::create_dir(&expected).unwrap();
     save(&mut session, &uri, at(151));
     assert!(session.tick(at(151))[0].diagnostics[0].message.contains("read"));
     assert!(session.documents[&uri].analysis.check_input.is_none());
-}
-
-#[test]
-fn external_query_uses_its_own_directory_unless_configured() {
     let project = Project::new("external");
     let (root, outside) = (project.0.join("root"), project.0.join("outside"));
     fs::create_dir_all(root.join("folder")).unwrap();
@@ -571,21 +575,12 @@ fn external_query_uses_its_own_directory_unless_configured() {
         "workspaceFolders": [{"uri": project.uri("root/folder"), "name": "folder"}]
     });
     let uri = project.uri("outside/query.sql");
-    let at = clock();
-    let assert_missing = |session: &mut Session, expected: &Path| {
-        open_buffer(session, &uri, VALID, at(0));
-        let updates = session.tick(at(150));
-        assert_eq!(session.documents[&uri].schema_path.as_deref(), Some(expected));
-        assert!(updates[0].diagnostics[0].message.contains(expected.to_str().unwrap()));
-        assert!(session.documents[&uri].analysis.check_input.is_none());
-    };
     let mut session = workspace(params.clone());
-    let local = outside.join("schema.toml");
-    assert_missing(&mut session, &local);
+    assert_missing(&mut session, &uri, &outside.join("schema.toml"));
     project.write("outside/schema.toml", SCHEMA);
     assert!(session.tick(at(1000))[0].diagnostics.is_empty());
     params["initializationOptions"] = json!({"schemaPath": "configured.toml"});
-    assert_missing(&mut workspace(params), &root.join("configured.toml"));
+    assert_missing(&mut workspace(params), &uri, &root.join("configured.toml"));
 }
 
 #[test]
@@ -642,15 +637,9 @@ fn start_check(session: &mut Session, uri: &Uri) -> (CheckJob, Receiver<()>) {
 
 fn output(code: u8, report: &Value) -> Output {
     #[cfg(unix)]
-    let status = {
-        use std::os::unix::process::ExitStatusExt;
-        ExitStatus::from_raw(i32::from(code) << 8)
-    };
+    let status = ExitStatus::from_raw(i32::from(code) << 8);
     #[cfg(windows)]
-    let status = {
-        use std::os::windows::process::ExitStatusExt;
-        ExitStatus::from_raw(u32::from(code))
-    };
+    let status = ExitStatus::from_raw(u32::from(code));
     Output { status, stdout: serde_json::to_vec(report).unwrap(), stderr: Vec::new() }
 }
 
@@ -697,7 +686,6 @@ fn check_status_and_shape() {
     assert!(matches!(decode(&output(2, &good), &job), Err(CheckError::Failed(_))));
     #[cfg(unix)]
     {
-        use std::os::unix::process::ExitStatusExt;
         let signal = Output { status: ExitStatus::from_raw(9), ..output(0, &good) };
         assert!(matches!(decode(&signal, &job), Err(CheckError::Failed(_))));
     }
@@ -769,10 +757,7 @@ fn checker_resolution() {
     for file in [&default, &explicit] {
         fs::write(file, "").unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let resolve_command = |options: Value| {
         let mut session = workspace(json!({"capabilities": {}, "initializationOptions": options}));
@@ -959,33 +944,6 @@ fn assert_unavailable(diagnostics: &[Diagnostic], expected: &str) {
 }
 
 #[test]
-fn non_file_saves_keep_only_local_help() {
-    let (client, handle) = editor_client(&json!({}), |_| panic!("non-file query ran"));
-    let uri = "untitled:///query.sql".parse().unwrap();
-    editor_open(&client, &uri, VALID);
-    notify(&client, "textDocument/didSave", document(&uri));
-    assert_eq!(actions(&client, &uri), json!([]));
-    assert!(law_hover(&client, &uri, 0).contains("unique"));
-    shutdown(&client, handle);
-}
-
-#[test]
-fn bounded_reads_detect_growth_and_oversized_files() {
-    use crate::schema::{read_limited, read_query, read_schemas};
-    use std::io::ErrorKind;
-
-    assert_eq!(read_limited(b"abcd".as_slice(), 4).unwrap(), b"abcd");
-    assert_eq!(read_limited(b"abcde".as_slice(), 4), Err(ErrorKind::FileTooLarge));
-    let project = Project::new("limits");
-    let path = project.0.join("schema.toml");
-    fs::File::create(&path).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
-    assert_eq!(read_schemas([path.as_path()].into())[&path], Err(ErrorKind::FileTooLarge));
-    assert_eq!(read_query(&path, VALID.len()), Err(ErrorKind::FileTooLarge));
-    fs::write(&path, "\r\n\r\n").unwrap();
-    assert_eq!(read_query(&path, 2).unwrap(), "\r\n\r\n");
-}
-
-#[test]
 fn skipped_saves_warn_once_clear_proofs_and_recover() {
     let (project, _, uri) = checking_project("skipped", VALID);
     let query = project.0.join("query.sql");
@@ -1070,7 +1028,6 @@ fn unavailable_checker_warns_once_and_retries() {
 
 #[cfg(unix)]
 fn stub_checker(project: &Project, script: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let stub = project.write("test checker", script);
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
     stub
@@ -1078,22 +1035,7 @@ fn stub_checker(project: &Project, script: &str) -> PathBuf {
 
 #[cfg(unix)]
 #[test]
-fn oversized_checker_output_stops_the_child() {
-    let (project, mut session, uri) = checking_project("oversize", VALID);
-    let script = "#!/bin/sh\nhead -c 67108865 /dev/zero\nexec /bin/sleep 5\n";
-    let (mut job, cancel) = start_check(&mut session, &uri);
-    job.sqlws_path = Some(stub_checker(&project, script));
-    let (sent, received) = bounded(1);
-    let handle = thread::spawn(move || sent.send(worker::run(&job, &cancel)));
-    let result = received.recv_timeout(Duration::from_secs(3));
-    session.shutdown();
-    handle.join().unwrap().unwrap();
-    assert!(result.unwrap().unwrap_err().to_string().contains("64 MiB"));
-}
-
-#[cfg(unix)]
-#[test]
-fn checker_drains_both_pipes_and_reaps_on_cancellation() {
+fn checker_drains_both_pipes_stops_oversized_output_and_reaps_on_cancellation() {
     use std::process::Command;
 
     let (project, mut session, uri) = checking_project("subprocess", VALID);
@@ -1129,6 +1071,17 @@ exec /bin/sleep 5
     assert!(matches!(handle.join().unwrap(), Err(CheckError::Cancelled)));
     let probe = Command::new("/bin/kill").arg("-0").arg(pid.to_string()).output().unwrap();
     assert!(!probe.status.success());
+    let mut session = workspace(json!({"capabilities": {}, "rootUri": project.uri("")}));
+    open_buffer(&mut session, &uri, VALID, Instant::now());
+    let script = "#!/bin/sh\nhead -c 67108865 /dev/zero\nexec /bin/sleep 5\n";
+    let (mut job, cancel) = start_check(&mut session, &uri);
+    job.sqlws_path = Some(stub_checker(&project, script));
+    let (sent, received) = bounded(1);
+    let handle = thread::spawn(move || sent.send(worker::run(&job, &cancel)));
+    let result = received.recv_timeout(Duration::from_secs(3));
+    session.shutdown();
+    handle.join().unwrap().unwrap();
+    assert!(result.unwrap().unwrap_err().to_string().contains("64 MiB"));
 }
 
 #[test]
@@ -1157,7 +1110,7 @@ fn a_read_before_a_new_save_or_reopen_cannot_validate_it() {
 }
 
 #[test]
-fn ready_reply_makes_progress_under_continuous_client_traffic() {
+fn ready_reply_progresses_under_client_traffic_but_follows_a_queued_save() {
     let (_project, mut session, uri) = checking_project("fairness", VALID);
     let (server, client) = Connection::memory();
     let (jobs, _pending) = bounded(1);
@@ -1177,12 +1130,6 @@ fn ready_reply_makes_progress_under_continuous_client_traffic() {
         thread::yield_now();
     }
     assert!(published(&client, &uri, 1).is_empty());
-}
-
-#[test]
-fn queued_save_precedes_ready_check_reply() {
-    let (_project, mut session, uri) = checking_project("priority", VALID);
-    let (server, client) = Connection::memory();
     for success in [false, true] {
         let (jobs, _pending) = bounded(1);
         let (completed, replies) = bounded(1);
@@ -1222,20 +1169,15 @@ fn queued_checks_revalidate_inputs_before_dispatch() {
     let now = Instant::now();
     let timeout = Duration::from_secs(3);
     let init = json!({"capabilities": {}, "rootUri": project.uri("")});
-    let (client, handle) = connect(init, move |server| {
-        serve_with_worker(
-            server,
-            || now,
-            |job, _| {
-                started.send(job.uri.clone()).unwrap();
-                if job.uri == first {
-                    blocked.recv_timeout(timeout).unwrap();
-                }
-                Err(CheckError::Cancelled)
-            },
-        )
-        .unwrap();
-    });
+    let run = move |job: &CheckJob, _: &Receiver<()>| -> CheckResult {
+        started.send(job.uri.clone()).unwrap();
+        if job.uri == first {
+            blocked.recv_timeout(timeout).unwrap();
+        }
+        Err(CheckError::Cancelled)
+    };
+    let (client, handle) =
+        connect(init, move |server| serve_with_worker(server, || now, run).unwrap());
     for uri in files.map(|file| project.uri(file)) {
         editor_open(&client, &uri, VALID);
         notify(&client, "textDocument/didSave", document(&uri));
@@ -1255,10 +1197,10 @@ fn queued_checks_revalidate_inputs_before_dispatch() {
     assert!(ready.is_empty());
 }
 
-fn tokens(client: &Connection, uri: &Uri) -> Vec<Vec<u32>> {
+fn tokens(client: &Connection, uri: &Uri) -> String {
     let result = editor_result(client, "textDocument/semanticTokens/full", document(uri));
     let data: Vec<u32> = serde_json::from_value(result["data"].clone()).unwrap();
-    data.chunks(5).map(<[u32]>::to_vec).collect()
+    data.chunks(5).map(|token| format!("{token:?}")).collect::<Vec<_>>().join(" ")
 }
 
 fn assert_plain_completions(items: &Value) {
@@ -1279,7 +1221,7 @@ fn assistance_while_typing() {
     let (client, handle) = editor_client(&json!({}), |_| panic!("typing started a check"));
     let uri = test_uri();
     editor_open(&client, &uri, VALID);
-    assert_eq!(tokens(&client, &uri)[..2], [[0, 3, 4, 0, 0], [0, 5, 6, 1, 0]]);
+    assert!(tokens(&client, &uri).starts_with("[0, 3, 4, 0, 0] [0, 5, 6, 1, 0] "));
     let edit = |version, text| {
         notify(&client, "textDocument/didChange", change_params(&uri, version, text));
     };
@@ -1309,23 +1251,7 @@ fn assistance_while_typing() {
 }
 
 #[test]
-fn ordered_tokens_across_long_unicode_headers() {
-    let text = "-- 🦀\r\n-- @law unique(\"🦀\")\r\n".repeat(1_000);
-    let mut session = Session::default();
-    let uri = test_uri();
-    open_buffer(&mut session, &uri, &text, Instant::now());
-    let tokens = crate::tokens::tokens(&session.documents[&uri]);
-    assert_eq!(tokens.data.len(), 3_000);
-    assert_eq!(tokens.data[0].delta_line, 1);
-    for line in tokens.data.chunks_exact(3).skip(1) {
-        assert_eq!((line[0].delta_line, line[0].delta_start), (2, 3));
-        assert_eq!((line[1].delta_line, line[1].delta_start), (0, 5));
-        assert_eq!((line[2].delta_start, line[2].length), (7, 4));
-    }
-}
-
-#[test]
-fn snippets_and_utf16_tokens() {
+fn snippets_and_ordered_utf16_tokens() {
     let caps =
         json!({"textDocument": {"completion": {"completionItem": {"snippetSupport": true}}}});
     let (client, handle) = editor_client(&caps, |_| panic!("typing started a check"));
@@ -1339,26 +1265,25 @@ fn snippets_and_utf16_tokens() {
     let snippet = "preserves_sum(${1:orders}.${2:amount} -> ${3:total_amount})";
     assert_eq!(sum["textEdit"]["newText"], snippet);
     assert_eq!(sum["textEdit"]["range"], json!(range_of((1, 8), (1, 12))));
-    assert_eq!(
-        tokens(&client, &uri),
-        [
-            [1, 3, 4, 0, 0],
-            [0, 5, 4, 1, 0],
-            [1, 3, 4, 0, 0],
-            [0, 5, 6, 1, 0],
-            [0, 7, 4, 2, 0],
-            [0, 6, 14, 3, 0],
-            [0, 15, 1, 4, 0],
-            [0, 2, 4, 0, 0],
-            [1, 3, 6, 0, 0],
-            [0, 7, 2, 5, 0],
-        ]
-    );
+    let expected = "[1, 3, 4, 0, 0] [0, 5, 4, 1, 0] [1, 3, 4, 0, 0] [0, 5, 6, 1, 0] [0, 7, 4, 2, 0] \
+        [0, 6, 14, 3, 0] [0, 15, 1, 4, 0] [0, 2, 4, 0, 0] [1, 3, 6, 0, 0] [0, 7, 2, 5, 0]";
+    assert_eq!(tokens(&client, &uri), expected);
     notify(&client, "textDocument/didChange", change_params(&uri, 2, "-- @law pre (orders)"));
     let items = at(&client, &uri, "textDocument/completion", 0, 11);
     assert_eq!(items.as_array().unwrap().len(), 2);
     assert_eq!(items[0]["textEdit"]["newText"], items[0]["label"]);
     shutdown(&client, handle);
+    let text = "-- 🦀\r\n-- @law unique(\"🦀\")\r\n".repeat(1_000);
+    let mut session = Session::default();
+    open_buffer(&mut session, &uri, &text, Instant::now());
+    let ordered = crate::tokens::tokens(&session.documents[&uri]);
+    assert_eq!(ordered.data.len(), 3_000);
+    assert_eq!(ordered.data[0].delta_line, 1);
+    for line in ordered.data.chunks_exact(3).skip(1) {
+        assert_eq!((line[0].delta_line, line[0].delta_start), (2, 3));
+        assert_eq!((line[1].delta_line, line[1].delta_start), (0, 5));
+        assert_eq!((line[2].delta_start, line[2].length), (7, 4));
+    }
 }
 
 const WORKED: &str = "-- @law unique(order_id)
@@ -1517,8 +1442,13 @@ fn proof_refresh_on_recheck_and_close() {
 }
 
 #[test]
-fn check_command_requires_one_open_saved_query() {
+fn check_command_requires_one_open_saved_file_query() {
     let (client, handle) = editor_client(&json!({}), |_| panic!("invalid check ran"));
+    let untitled = "untitled:///query.sql".parse().unwrap();
+    editor_open(&client, &untitled, VALID);
+    notify(&client, "textDocument/didSave", document(&untitled));
+    assert_eq!(actions(&client, &untitled), json!([]));
+    assert!(law_hover(&client, &untitled, 0).contains("unique"));
     let uri: Uri = test_uri();
     editor_open(&client, &uri, "SELECT 1");
     assert_eq!(actions(&client, &uri), json!([]));
