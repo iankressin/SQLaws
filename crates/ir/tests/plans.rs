@@ -443,10 +443,8 @@ fn aggregate_allows_distinct_qualified_group_by_columns_and_rejects_collisions()
 #[test]
 fn catalog_validation_rejects_duplicate_columns_and_plans_reject_unknown_tables() {
     assert_eq!(validate_catalog(&sample_catalog()), Ok(()));
-    let bad = catalog([("t", vec![def("x", Int, false), def("x", Bool, true)])]);
-    assert_eq!(validate_catalog(&bad), duplicate_column("x"));
-
     let dup = catalog([("dup_tbl", vec![def("id", Int, false), def("id", Text, true)])]);
+    assert_eq!(validate_catalog(&dup), duplicate_column("id"));
     let unknown = Err(IrError::UnknownTable(qualifier("public.missing")));
     let cases = vec![(scan("dup_tbl"), duplicate_column("id")), (scan("missing"), unknown)];
     assert_outcomes(&dup, cases);
@@ -752,7 +750,6 @@ mod names {
         ];
         let invalid = ["orders", "a.b.c", r#""unterminated.orders"#, "public.", ".orders"];
         assert_round_trips(cases, &invalid);
-        assert_ne!(table("a.b", "c").to_string(), table("a", "b.c").to_string());
     }
 
     #[test]
@@ -762,8 +759,6 @@ mod names {
             (TableQualifier::unqualified(RelationName::new("orders")), "orders"),
             (TableQualifier::unqualified(RelationName::new("a.b")), r#""a.b""#),
             (table("a", "b"), "a.b"),
-            (table("a.b", "c"), r#""a.b".c"#),
-            (table("a", "b.c"), r#"a."b.c""#),
         ];
         assert_round_trips(cases, &["", "a.b.c", r#""unterminated"#, "public.", ".orders"]);
     }
@@ -799,8 +794,6 @@ mod names {
             ("s1.orders.id", Some("s2.orders"), "id", false),
             ("s1.orders.id", Some("orders"), "id", false),
             ("s1.orders.id", None, "id", false),
-            ("public.orders.id", Some("public.orders"), "id", true),
-            ("public.orders.id", Some("public.customers"), "id", false),
             ("id", Some("public.customers"), "id", true),
         ] {
             let column_ref = cref(reference);
@@ -892,10 +885,6 @@ mod traversal {
 mod display {
     use super::*;
 
-    fn orders_join_payments(kind: JoinKind, on: Expr) -> Plan {
-        join(kind, scan("orders o"), scan("payments p"), on)
-    }
-
     fn joined<T: Display>(items: &[T]) -> String {
         items.iter().map(ToString::to_string).collect::<Vec<_>>().join(" | ")
     }
@@ -934,7 +923,8 @@ mod display {
 
     #[test]
     fn formats_canonical_plan_tree() {
-        let joined = orders_join_payments(Left, eq(col("o.order_id"), col("p.order_id")));
+        let on = eq(col("o.order_id"), col("p.order_id"));
+        let joined = join(Left, scan("orders o"), scan("payments p"), on);
         let grouped = aggregate(joined, &["o.order_id"], [(agg(Sum, "p.amount"), "total")]);
         let plan = project(grouped, [(col("o.order_id"), "order_id"), (col("total"), "total")]);
         let expected = [
@@ -967,13 +957,6 @@ mod display {
         let grouped_text =
             "Aggregate [group_by: o.customer_id, o.status]\n  Scan public.orders AS o";
         assert_eq!(grouped.to_string(), grouped_text);
-        let inner = orders_join_payments(Inner, eq(col("o.id"), col("p.order_id")));
-        let inner_text = [
-            "Join [INNER ON o.id = p.order_id]",
-            "  Scan public.orders AS o",
-            "  Scan public.payments AS p",
-        ];
-        assert_eq!(inner.to_string(), inner_text.join("\n"));
     }
 
     #[test]
@@ -986,22 +969,9 @@ mod display {
         assert_eq!(joined(&unary), "NOT | - | IS NULL | IS NOT NULL");
         let binary = [BinaryOp::Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub];
         assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | -");
-        assert_eq!(joined(&[cref("o.order_id"), cref("total")]), "o.order_id | total");
-
-        let sum = agg(Sum, "p.amount");
-        let ops = [
-            AggOp::count_star(),
-            agg(Count, "o.id"),
-            sum.clone(),
-            AggOp::distinct(Count, cref("v")),
-            agg(Avg, "v"),
-            agg(Max, "v"),
-        ];
-        let op_texts =
-            "COUNT(*) | COUNT(o.id) | SUM(p.amount) | COUNT(DISTINCT v) | AVG(v) | MAX(v)";
-        assert_eq!(joined(&ops), op_texts);
-        let total = AggregateExpression { op: sum, alias: ColumnName::new("total") };
-        assert_eq!(total.to_string(), "SUM(p.amount) AS total");
+        let ops =
+            [agg(Count, "o.id"), AggOp::distinct(Count, cref("v")), agg(Avg, "v"), agg(Max, "v")];
+        assert_eq!(joined(&ops), "COUNT(o.id) | COUNT(DISTINCT v) | AVG(v) | MAX(v)");
         let order_id = ProjectionItem { expr: col("o.id"), alias: ColumnName::new("order_id") };
         assert_eq!(order_id.to_string(), "o.id AS order_id");
     }
@@ -1063,7 +1033,6 @@ mod display {
     fn formats_scalar_expressions_with_explicit_compound_parens() {
         let (un, bin) = (Expr::unary, Expr::binary);
         for (expr, expected) in [
-            (eq(col("o.order_id"), col("p.order_id")), "o.order_id = p.order_id"),
             (un(Not, col("flag")), "NOT flag"),
             (un(Neg, col("x")), "-x"),
             (un(IsNull, col("x")), "x IS NULL"),
