@@ -131,14 +131,10 @@ pub(crate) fn int_cell(value: Option<i128>) -> CellValue {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{
-        BinaryOp, CellValue, ColumnDef, ColumnName, LawName, Literal, ScalarExpression, SqlType,
-        TableName,
-    };
+    use sqlws_ir::{BinaryOp, LawName, Literal};
 
-    use super::{Example, ExampleTable, column, int_cell, select_where, text};
-    use crate::call::{Call, Value};
-    use crate::params::{Form, Forms};
+    use super::*;
+    use crate::call::Value;
     use crate::testing::{binary, filter, project, scan, table_instance};
 
     fn null_cell() -> Example {

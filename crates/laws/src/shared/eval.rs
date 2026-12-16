@@ -312,14 +312,10 @@ fn numeric_sum(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
 mod tests {
     use sqlws_ir::BinaryOp::{Add, And, Gte, Lte, Or, Sub, TextBefore};
     use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
-    use sqlws_ir::{
-        CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, Row, ScalarExpression,
-        TableName, Timestamp,
-    };
+    use sqlws_ir::{CivilDate, Date, TableName, Timestamp};
 
-    use super::{passes, strictly_less};
+    use super::*;
     use crate::shared::logic::{eq, gt, int, lt, neq};
-    use crate::shared::world::WorldError;
     use crate::testing::{binary, column, unary};
 
     type Case = (ScalarExpression, Result<bool, WorldError>);

@@ -143,9 +143,8 @@ impl Params {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::LawName;
-
     use super::{Form, Forms, Param, Params, SubjectFields};
+    use crate::testing::law_params;
 
     const PRESERVES_SUM: Params = Params {
         positional: &[Param::Arrow(
@@ -176,10 +175,6 @@ mod tests {
         options: &[Param::Flag("filtered")],
         subject: SubjectFields::TABLE,
     };
-
-    fn law_params(law: &str) -> Params {
-        crate::laws::params(&LawName::new(law)).unwrap()
-    }
 
     fn syntax(law: &str) -> String {
         law_params(law).syntax(law)

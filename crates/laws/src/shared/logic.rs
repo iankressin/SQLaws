@@ -140,10 +140,8 @@ const fn boolean(value: bool) -> ScalarExpression {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::ColumnName;
-
     use super::*;
-    use crate::testing::{column, schema_catalog, table_relation};
+    use crate::testing::{column, name, schema_catalog, table_relation};
 
     #[test]
     fn predicates_have_the_shapes_the_rules_name_and_still_validate() {
@@ -165,8 +163,7 @@ mod tests {
         ];
         let catalog = schema_catalog(&["t: a int, b int"]);
         let r = table_relation(&catalog, "t");
-        let (ra, rb) =
-            (r.col(&ColumnName::new("a")).unwrap(), r.col(&ColumnName::new("b")).unwrap());
+        let (ra, rb) = (r.col(&name("a")).unwrap(), r.col(&name("b")).unwrap());
 
         for (predicate, shape) in cases {
             assert_eq!(predicate.into_expression().to_string(), shape);

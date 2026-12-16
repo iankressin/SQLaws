@@ -1,13 +1,13 @@
 use sqlws_ir::{
-    BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, Message, Numeric, Piece, ProjectionItem,
-    RelationName, RelationalExpression, Row, ScalarExpression, SchemaName, SqlType, TableInstance,
-    TableName, TableSchema, UnaryOp,
+    BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, LawName, Message, Numeric, Piece,
+    ProjectionItem, RelationName, RelationalExpression, Row, ScalarExpression, SchemaName, SqlType,
+    TableInstance, TableName, TableSchema, UnaryOp,
 };
 
 pub(crate) use crate::example::column;
 use crate::example::nullable_column;
 use crate::host::{Host, HostError, TableRef};
-use crate::params::Form;
+use crate::params::{Form, Params};
 use crate::relation::Relation;
 use crate::site::Site;
 
@@ -143,6 +143,14 @@ fn cell(token: &str) -> CellValue {
         return CellValue::Numeric(Numeric::parse_output(token).unwrap());
     }
     CellValue::Text(token.to_owned())
+}
+
+pub(crate) fn law(name: &str) -> LawName {
+    LawName::new(name)
+}
+
+pub(crate) fn law_params(name: &str) -> Params {
+    crate::laws::params(&law(name)).unwrap()
 }
 
 pub(crate) fn name(text: &str) -> ColumnName {

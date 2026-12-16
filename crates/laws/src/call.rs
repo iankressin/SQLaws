@@ -182,10 +182,7 @@ impl<'a> Args<'a> {
 mod tests {
     use std::fmt::Debug;
 
-    use sqlws_ir::{LawName, RelationName, SchemaName};
-
-    use super::{Args, Call, Value};
-    use crate::law::LawError;
+    use super::*;
     use crate::testing::name;
 
     #[test]

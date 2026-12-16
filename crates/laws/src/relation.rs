@@ -168,12 +168,7 @@ impl<'c> Relation<'c> {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{
-        AggOp, Catalog, ColumnName, ColumnRef, IrError, JoinKind, OutputColumn, RelationName,
-        RelationalExpression, SqlType, TableName,
-    };
-
-    use super::Relation;
+    use super::*;
     use crate::shared::logic::{always, is_null};
     use crate::testing::{name, names, schema_catalog, table_relation};
 

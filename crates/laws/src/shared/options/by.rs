@@ -191,7 +191,7 @@ mod tests {
 
     use super::*;
     use crate::shared::logic::always;
-    use crate::testing::{name, names, scan, schema_catalog, table_instance, table_relation};
+    use crate::testing::{law, name, names, scan, schema_catalog, table_instance, table_relation};
 
     fn catalog() -> Catalog {
         schema_catalog(&[
@@ -205,10 +205,6 @@ mod tests {
         ])
     }
 
-    fn law() -> LawName {
-        LawName::new("preserves_count")
-    }
-
     fn pairs(list: &[(&str, &str)]) -> Vec<(ColumnName, ColumnName)> {
         list.iter().map(|(input, output)| (name(input), name(output))).collect()
     }
@@ -216,7 +212,7 @@ mod tests {
     fn bind(list: &[(&str, &str)]) -> Result<By, LawError> {
         let catalog = catalog();
         let subject = Relation::from_plan(&catalog, scan("u", None)).unwrap();
-        By::bind(&law(), &table_relation(&catalog, "t"), &subject, pairs(list))
+        By::bind(&law("preserves_count"), &table_relation(&catalog, "t"), &subject, pairs(list))
     }
 
     #[test]
@@ -239,7 +235,7 @@ mod tests {
     fn bind_rejects_duplicates_missing_columns_and_type_mismatches() {
         let duplicate = |column| LawError::Ir(IrError::DuplicateColumnName(name(column)));
         let mismatch = |input, input_type, output, output_type| LawError::KeyTypeMismatch {
-            law: law(),
+            law: law("preserves_count"),
             input: name(input),
             input_type,
             output: name(output),
@@ -270,7 +266,7 @@ mod tests {
     fn same_keys_joins_null_groups() {
         let catalog = catalog();
         let t = table_relation(&catalog, "t");
-        let by = By::bind(&law(), &t, &t, pairs(&[("a", "a")])).unwrap();
+        let by = By::bind(&law("preserves_count"), &t, &t, pairs(&[("a", "a")])).unwrap();
         let side = |alias| {
             let key = t.col(&name("a")).unwrap();
             t.clone().project(vec![(key, name("k0"))]).unwrap().rename(&RelationName::new(alias))

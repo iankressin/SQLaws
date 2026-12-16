@@ -182,7 +182,7 @@ mod tests {
     use crate::shared::logic::always;
     use crate::shared::world::WorldError;
     use crate::testing::{
-        Fixture, LawSubject, PublicHost, fixture, says, table_instance, table_relation,
+        Fixture, LawSubject, PublicHost, fixture, law, says, table_instance, table_relation,
     };
 
     const LAW: Form = Form::Law;
@@ -244,10 +244,6 @@ mod tests {
         fn candidates(&self, law_name: &str) -> Vec<Call> {
             self.site(LAW, |site| candidates(&law(law_name), site)).unwrap()
         }
-    }
-
-    fn law(name: &str) -> LawName {
-        LawName::new(name)
     }
 
     fn column(name: &str) -> ColumnName {

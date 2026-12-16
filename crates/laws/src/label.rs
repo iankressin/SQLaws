@@ -140,7 +140,7 @@ mod tests {
     use super::label;
     use crate::call::{Call, Value};
     use crate::params::{Form, Param, Params, SubjectFields};
-    use crate::testing::fixture;
+    use crate::testing::{fixture, law_params};
 
     const LAW: Form = Form::Law;
     const AXIOM: Form = Form::Axiom;
@@ -150,10 +150,6 @@ mod tests {
         options: &[Param::Flag("flag"), Param::KeyMap("by")],
         subject: SubjectFields::TABLE,
     };
-
-    fn law_params(law: &str) -> Params {
-        crate::laws::params(&LawName::new(law)).unwrap()
-    }
 
     fn two_columns(law: &str, first: &str, second: &str) -> Call {
         let call = Call::new(LawName::new(law)).with(first, Value::column("a"));
