@@ -318,6 +318,22 @@ columns = [
         parse_and_lower_sql(sql, s.catalog(), s.session()).expect_err("query should fail")
     }
 
+    fn ir_error(sql: &str) -> IrError {
+        let error = lower_err(sql);
+        let FrontendError::Ir { source, .. } = error else {
+            panic!("{sql}: expected an IR error, got {error:?}");
+        };
+        source
+    }
+
+    fn join_using_error(sql: &str) -> JoinUsingError {
+        let error = lower_err(sql);
+        let FrontendError::InvalidJoinUsing { source, .. } = error else {
+            panic!("{sql}: expected InvalidJoinUsing, got {error:?}");
+        };
+        source
+    }
+
     fn output_names(lowered: &LoweredQuery) -> Vec<&str> {
         lowered.output_schema.columns.iter().map(|col| col.name.as_str()).collect()
     }
@@ -326,20 +342,18 @@ columns = [
     fn join_side_and_error_display_messages_match_contract() {
         assert_eq!(JoinSide::Left.to_string(), "left");
         assert_eq!(JoinSide::Right.to_string(), "right");
-        assert_eq!(
-            JoinUsingError::DuplicateColumn(ColumnName::new("x")).to_string(),
-            "column name `x` appears more than once in USING clause"
-        );
-        assert_eq!(
-            JoinUsingError::MissingColumn { column: ColumnName::new("x"), side: JoinSide::Left }
-                .to_string(),
-            "column `x` specified in USING clause does not exist in left table"
-        );
-        assert_eq!(
-            JoinUsingError::AmbiguousColumn { column: ColumnName::new("x"), side: JoinSide::Right }
-                .to_string(),
-            "common column name `x` appears more than once in right table"
-        );
+        let x = ColumnName::new("x");
+        let duplicate = JoinUsingError::DuplicateColumn(x.clone());
+        let missing = JoinUsingError::MissingColumn { column: x.clone(), side: JoinSide::Left };
+        let ambiguous = JoinUsingError::AmbiguousColumn { column: x, side: JoinSide::Right };
+        let messages = [
+            (duplicate, "column name `x` appears more than once in USING clause"),
+            (missing, "column `x` specified in USING clause does not exist in left table"),
+            (ambiguous, "common column name `x` appears more than once in right table"),
+        ];
+        for (error, expected) in messages {
+            assert_eq!(error.to_string(), expected);
+        }
     }
 
     #[test]
@@ -352,40 +366,28 @@ columns = [
             ty: SqlType::Int.into(),
             merged: false,
         };
-        let left = TableScope {
+        let table = |name: &str, columns: Vec<BoundColumn>| TableScope {
             origin: ScopeOrigin::Table,
-            scope_name: TableName::public("a").qualifier(),
-            columns: vec![col("a", "x"), col("a", "a_only")],
+            scope_name: TableName::public(name).qualifier(),
+            columns,
         };
-        let right = TableScope {
-            origin: ScopeOrigin::Table,
-            scope_name: TableName::public("b").qualifier(),
-            columns: vec![col("b", "x"), col("b", "b_only")],
-        };
-        let merged = vec![BoundColumn {
-            name: ColumnName::new("x"),
-            target: q("a", "x"),
-            ty: SqlType::Int.into(),
-            merged: true,
-        }];
+        let left = table("a", vec![col("a", "x"), col("a", "a_only")]);
+        let right = table("b", vec![col("b", "x"), col("b", "b_only")]);
+        let merged = vec![BoundColumn { merged: true, ..col("a", "x") }];
         let scope =
             FromScope::from_table(left).extend_using(right, merged, Some(RelationName::new("j")));
+        let resolved = [
+            (u("x"), Ok(q("a", "x"))),
+            (u("a_only"), Ok(u("a_only"))),
+            (q("b", "x"), Ok(q("b", "x"))),
+            (q("j", "x"), Ok(q("a", "x"))),
+            (q("j", "a_only"), Err(IrError::UnknownColumn(q("j", "a_only")))),
+        ];
+        for (column, expected) in resolved {
+            assert_eq!(scope.resolve_ref(column.clone()), expected, "{column:?}");
+        }
 
-        assert_eq!(scope.resolve_ref(u("x")), Ok(q("a", "x")));
-        assert_eq!(scope.resolve_ref(u("a_only")), Ok(u("a_only")));
-        assert_eq!(scope.resolve_ref(q("b", "x")), Ok(q("b", "x")));
-        assert_eq!(scope.resolve_ref(q("j", "x")), Ok(q("a", "x")));
-        assert_eq!(
-            scope.resolve_ref(q("j", "a_only")),
-            Err(IrError::UnknownColumn(q("j", "a_only")))
-        );
-
-        let extra = TableScope {
-            origin: ScopeOrigin::Table,
-            scope_name: TableName::public("c").qualifier(),
-            columns: vec![col("c", "x")],
-        };
-        let after_on = scope.extend_on(extra);
+        let after_on = scope.extend_on(table("c", vec![col("c", "x")]));
         assert_eq!(after_on.resolve_ref(u("x")), Ok(u("x")));
         assert_eq!(after_on.resolve_ref(q("j", "x")), Ok(q("a", "x")));
         assert_eq!(
@@ -452,20 +454,14 @@ columns = [
         assert!(matches!(ungrouped_right, FrontendError::UnsupportedConstruct { .. }));
 
         let dup_group =
-            lower_err("SELECT x, COUNT(*) AS cnt FROM a JOIN b USING (x) GROUP BY x, a.x");
-        assert!(matches!(
-            dup_group,
-            FrontendError::Ir { source: IrError::DuplicateColumnName(_), .. }
-        ));
+            ir_error("SELECT x, COUNT(*) AS cnt FROM a JOIN b USING (x) GROUP BY x, a.x");
+        assert!(matches!(dup_group, IrError::DuplicateColumnName(_)));
 
         let on_unambiguous = lower_ok("SELECT x, d.k FROM a JOIN b USING (x) JOIN d ON x = d.k");
         assert!(format!("{}", on_unambiguous.plan).contains("Join [INNER ON public.a.x = d.k]"));
 
-        let on_ambiguous = lower_err("SELECT a.x FROM a JOIN b USING (x) JOIN c ON x = c.x");
-        assert!(matches!(
-            on_ambiguous,
-            FrontendError::Ir { source: IrError::AmbiguousColumn(_), .. }
-        ));
+        let on_ambiguous = ir_error("SELECT a.x FROM a JOIN b USING (x) JOIN c ON x = c.x");
+        assert!(matches!(on_ambiguous, IrError::AmbiguousColumn(_)));
 
         let on_alias = lower_ok("SELECT j.x FROM a JOIN b USING (x) AS j JOIN c ON j.x = c.x");
         assert!(format!("{}", on_alias.plan).contains("Join [INNER ON public.a.x = c.x]"));
@@ -473,68 +469,38 @@ columns = [
 
     #[test]
     fn rejects_invalid_join_using_clauses() {
-        let dup = lower_err("SELECT a.x FROM a JOIN b USING (x, x)");
-        assert!(matches!(
-            dup,
-            FrontendError::InvalidJoinUsing { source: JoinUsingError::DuplicateColumn(_), .. }
-        ));
+        let error = join_using_error("SELECT a.x FROM a JOIN b USING (x, x)");
+        assert!(matches!(error, JoinUsingError::DuplicateColumn(_)));
 
-        let missing_left = lower_err("SELECT a.x FROM a JOIN b USING (z)");
-        assert!(matches!(
-            missing_left,
-            FrontendError::InvalidJoinUsing {
-                source: JoinUsingError::MissingColumn { side: JoinSide::Left, .. },
-                ..
-            }
-        ));
+        let error = join_using_error("SELECT a.x FROM a JOIN b USING (z)");
+        assert!(matches!(error, JoinUsingError::MissingColumn { side: JoinSide::Left, .. }));
 
-        let missing_right = lower_err("SELECT a.x FROM a JOIN b USING (y)");
-        assert!(matches!(
-            missing_right,
-            FrontendError::InvalidJoinUsing {
-                source: JoinUsingError::MissingColumn { side: JoinSide::Right, .. },
-                ..
-            }
-        ));
+        let error = join_using_error("SELECT a.x FROM a JOIN b USING (y)");
+        assert!(matches!(error, JoinUsingError::MissingColumn { side: JoinSide::Right, .. }));
 
-        let ambiguous_left = lower_err("SELECT a.x FROM a JOIN b ON a.x = b.x JOIN c USING (x)");
-        assert!(matches!(
-            ambiguous_left,
-            FrontendError::InvalidJoinUsing {
-                source: JoinUsingError::AmbiguousColumn { side: JoinSide::Left, .. },
-                ..
-            }
-        ));
+        let error = join_using_error("SELECT a.x FROM a JOIN b ON a.x = b.x JOIN c USING (x)");
+        assert!(matches!(error, JoinUsingError::AmbiguousColumn { side: JoinSide::Left, .. }));
     }
 
     #[test]
     fn rejects_using_type_mismatch_qualified_column_and_scope_errors() {
-        let type_mismatch = lower_err("SELECT a.x FROM a JOIN b USING (day)");
+        let type_mismatch = ir_error("SELECT a.x FROM a JOIN b USING (day)");
         assert!(matches!(
             type_mismatch,
-            FrontendError::Ir {
-                source: IrError::TypeMismatch {
-                    expected: SqlType::Date,
-                    actual: SqlType::Timestamp,
-                    context: TypeContext::EqualityComparison,
-                },
-                ..
+            IrError::TypeMismatch {
+                expected: SqlType::Date,
+                actual: SqlType::Timestamp,
+                context: TypeContext::EqualityComparison,
             }
         ));
 
         let qualified_col = lower_err("SELECT a.x FROM a JOIN b USING (a.x)");
         assert!(matches!(qualified_col, FrontendError::UnsupportedConstruct { .. }));
 
-        let dup_alias = lower_err("SELECT a.x FROM a JOIN b USING (x) AS b");
-        assert!(matches!(
-            dup_alias,
-            FrontendError::Ir { source: IrError::DuplicateTableScope(_), .. }
-        ));
+        let dup_alias = ir_error("SELECT a.x FROM a JOIN b USING (x) AS b");
+        assert!(matches!(dup_alias, IrError::DuplicateTableScope(_)));
 
-        let unknown_right = lower_err("SELECT a.x FROM a JOIN ghost USING (x)");
-        assert!(matches!(
-            unknown_right,
-            FrontendError::Ir { source: IrError::UnknownTable(_), .. }
-        ));
+        let unknown_right = ir_error("SELECT a.x FROM a JOIN ghost USING (x)");
+        assert!(matches!(unknown_right, IrError::UnknownTable(_)));
     }
 }

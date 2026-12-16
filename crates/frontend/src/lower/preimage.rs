@@ -594,12 +594,8 @@ mod tests {
     }
 
     fn timestamp_of(value: TemporalValue) -> Timestamp {
-        match value {
-            TemporalValue::Timestamp(timestamp) | TemporalValue::TimestampTz(timestamp) => {
-                timestamp
-            }
-            TemporalValue::Date(_) => panic!("not a timestamp"),
-        }
+        let TemporalValue::Timestamp(timestamp) = value else { panic!("not a timestamp") };
+        timestamp
     }
 
     fn assert_date_preimages(zone: &str, from: Timestamp, to: Timestamp) {
