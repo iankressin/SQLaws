@@ -73,19 +73,16 @@ fn alloc_row(
 
 fn alloc_value(col: &ColumnDef, is_null: Bool, col_prefix: &str) -> SymVal {
     let val_name = format!("{col_prefix}__val");
+    let int = |is_null| Nullable { is_null, val: Int::new_const(val_name.as_str()) };
     match col.ty.sql {
-        SqlType::Int => SymVal::Int(Nullable { is_null, val: Int::new_const(val_name) }),
+        SqlType::Int => SymVal::Int(int(is_null)),
         SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
-        SqlType::Text => SymVal::Text(Nullable { is_null, val: Int::new_const(val_name) }),
-        SqlType::Date => SymVal::Date(Nullable { is_null, val: Int::new_const(val_name) }),
-        SqlType::Timestamp => {
-            SymVal::Timestamp(Nullable { is_null, val: Int::new_const(val_name) })
-        }
-        SqlType::TimestampTz => {
-            SymVal::TimestampTz(Nullable { is_null, val: Int::new_const(val_name) })
-        }
+        SqlType::Text => SymVal::Text(int(is_null)),
+        SqlType::Date => SymVal::Date(int(is_null)),
+        SqlType::Timestamp => SymVal::Timestamp(int(is_null)),
+        SqlType::TimestampTz => SymVal::TimestampTz(int(is_null)),
         SqlType::Numeric => SymVal::Numeric(Nullable { is_null, val: alloc_numeric(col_prefix) }),
-        SqlType::Opaque => SymVal::Opaque(Nullable { is_null, val: Int::new_const(val_name) }),
+        SqlType::Opaque => SymVal::Opaque(int(is_null)),
     }
 }
 

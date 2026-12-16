@@ -1,8 +1,12 @@
 use std::fmt;
 
+use serde::de::{self, Unexpected};
+use serde::{Deserialize, Deserializer};
+
 use crate::aggregate::{AggArg, AggOp, AggregateExpression};
+use crate::error::TypeContext;
 use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
-use crate::names::{ColumnRef, write_sql_ident};
+use crate::names::{ColumnRef, write_quoted, write_sql_ident};
 use crate::relational::{
     JoinKind, NullPlacement, OrderKey, ProjectionItem, RelationalExpression, SortDirection,
 };
@@ -34,6 +38,15 @@ display_keywords!(BinaryOp {
     TextBefore => "<", Like => "LIKE", ILike => "ILIKE",
     And => "AND", Or => "OR", Add => "+", Sub => "-",
 });
+display_keywords!(SortDirection { Asc => "ASC", Desc => "DESC" });
+display_keywords!(NullPlacement { First => "NULLS FIRST", Last => "NULLS LAST" });
+display_keywords!(TypeContext {
+    NotOperand => "NOT operand", UnaryNegationOperand => "unary negation operand",
+    EqualityComparison => "equality comparison", OrderingComparison => "ordering comparison",
+    TextPattern => "text pattern comparison", ArithmeticOperand => "arithmetic operand",
+    LogicalOperand => "logical operand", PreservesSumInputColumn => "PreservesSum input column",
+    PreservesSumOutputColumn => "PreservesSum output column",
+});
 
 impl fmt::Display for ColumnRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -52,7 +65,7 @@ impl fmt::Display for Literal {
             Self::Int(value) => write!(f, "{value}"),
             Self::Bool(true) => f.write_str("TRUE"),
             Self::Bool(false) => f.write_str("FALSE"),
-            Self::Text(text) => write_escaped_text(text, f),
+            Self::Text(text) => write_quoted(text, '\'', f),
             Self::Date(date) => write!(f, "DATE '{date}'"),
             Self::Timestamp(timestamp) => write!(f, "TIMESTAMP '{timestamp}'"),
             Self::TimestampTz(timestamp) => write!(f, "TIMESTAMPTZ '{}'", timestamp.display_utc()),
@@ -189,24 +202,6 @@ impl fmt::Display for ProjectionItem {
     }
 }
 
-impl fmt::Display for SortDirection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Asc => "ASC",
-            Self::Desc => "DESC",
-        })
-    }
-}
-
-impl fmt::Display for NullPlacement {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::First => "NULLS FIRST",
-            Self::Last => "NULLS LAST",
-        })
-    }
-}
-
 impl fmt::Display for OrderKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {} {}", self.expr, self.direction, self.nulls)
@@ -219,15 +214,17 @@ impl fmt::Display for RelationalExpression {
     }
 }
 
-fn write_escaped_text(text: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.write_str("'")?;
-    for (index, segment) in text.split('\'').enumerate() {
-        if index > 0 {
-            f.write_str("''")?;
-        }
-        f.write_str(segment)?;
-    }
-    f.write_str("'")
+/// Deserializes a value from its canonical text, rejecting any spelling `render` does not produce.
+pub(crate) fn deserialize_canonical<'de, D: Deserializer<'de>, T>(
+    deserializer: D,
+    expected: &'static str,
+    parse: fn(&str) -> Option<T>,
+    render: fn(&T) -> String,
+) -> Result<T, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    parse(&text)
+        .filter(|value| render(value) == text)
+        .ok_or_else(|| de::Error::invalid_value(Unexpected::Str(&text), &expected))
 }
 
 fn write_joined<T: fmt::Display>(

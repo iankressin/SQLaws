@@ -60,6 +60,12 @@ impl Document {
         self.deadline.is_some_and(|deadline| deadline <= now)
     }
 
+    fn cancel_pending(&mut self, responses: &mut Vec<Response>) {
+        if let Some((_, trigger)) = self.pending.take() {
+            trigger.respond(responses, Some(&CheckError::Cancelled));
+        }
+    }
+
     fn diagnostics(&self, uri: &Uri) -> PublishDiagnosticsParams {
         let mut diagnostics = self.analysis.diagnostics.clone();
         diagnostics.extend(results::violations(self));
@@ -341,9 +347,8 @@ impl Session {
         }
         if doc.annotated() {
             self.last_revision.advance()?;
-            if let Some((_, old)) = doc.pending.replace((self.last_revision, trigger)) {
-                old.respond(&mut self.responses, Some(&CheckError::Cancelled));
-            }
+            doc.cancel_pending(&mut self.responses);
+            doc.pending = Some((self.last_revision, trigger));
         }
         Ok(())
     }
@@ -351,18 +356,14 @@ impl Session {
     pub(crate) fn close(&mut self, uri: &Uri) -> Option<Document> {
         self.checks.cancel(uri);
         let mut doc = self.documents.remove(uri)?;
-        if let Some((_, old)) = doc.pending.take() {
-            old.respond(&mut self.responses, Some(&CheckError::Cancelled));
-        }
+        doc.cancel_pending(&mut self.responses);
         Some(doc)
     }
 
     pub(crate) fn shutdown(&mut self) {
         self.checks.shutdown();
         for doc in self.documents.values_mut() {
-            if let Some((_, trigger)) = doc.pending.take() {
-                trigger.respond(&mut self.responses, Some(&CheckError::Cancelled));
-            }
+            doc.cancel_pending(&mut self.responses);
         }
         self.documents.clear();
         self.next_poll = None;
@@ -464,12 +465,7 @@ impl Session {
             Ok(report) => doc.report = Some(report),
             Err(error) => {
                 doc.report = None;
-                doc.analysis.issue(
-                    &doc.text,
-                    doc.analysis.first_marker(),
-                    DiagnosticSeverity::WARNING,
-                    error.warning(job),
-                );
+                doc.analysis.warn(&doc.text, error.warning(job));
             }
         }
         Ok(Some(doc.diagnostics(&job.uri)))
@@ -517,12 +513,7 @@ fn saved_query(
         } else {
             error.to_string()
         };
-        doc.analysis.issue(
-            &doc.text,
-            doc.analysis.first_marker(),
-            DiagnosticSeverity::WARNING,
-            format!("Check unavailable: {message}"),
-        );
+        doc.analysis.warn(&doc.text, format!("Check unavailable: {message}"));
     }
     Err(error)
 }

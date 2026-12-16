@@ -37,16 +37,7 @@ impl Literal {
 
     #[must_use]
     pub const fn is_null(&self) -> bool {
-        match self {
-            Self::Null | Self::TypedNull(_) => true,
-            Self::Int(_)
-            | Self::Bool(_)
-            | Self::Text(_)
-            | Self::Date(_)
-            | Self::Timestamp(_)
-            | Self::TimestampTz(_)
-            | Self::Numeric(_) => false,
-        }
+        matches!(self, Self::Null | Self::TypedNull(_))
     }
 }
 

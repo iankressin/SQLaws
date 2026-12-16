@@ -2,6 +2,7 @@ use ls_types::{Diagnostic, DiagnosticSeverity, InlayHint, Range};
 use sqlws_frontend::TextSpan;
 use sqlws_ir::{CellValue, Counterexample, Outcome, TableInstance, VerificationBound};
 
+use crate::diagnostics::diagnostic;
 use crate::position;
 use crate::report::LawResult;
 use crate::session::Document;
@@ -15,14 +16,8 @@ fn located(doc: &Document) -> impl Iterator<Item = (TextSpan, &LawResult)> {
 pub(crate) fn violations(doc: &Document) -> Vec<Diagnostic> {
     located(doc)
         .filter_map(|(span, result)| {
-            let message = result.violation.as_deref()?;
-            Some(Diagnostic {
-                range: position::range(&doc.text, span)?,
-                severity: Some(DiagnosticSeverity::ERROR),
-                source: Some("sqlws".to_owned()),
-                message: escape_controls(message),
-                ..Diagnostic::default()
-            })
+            let message = escape_controls(result.violation.as_deref()?);
+            Some(diagnostic(position::range(&doc.text, span)?, DiagnosticSeverity::ERROR, message))
         })
         .collect()
 }
@@ -91,15 +86,9 @@ fn table_text(heading: &str, table: &TableInstance) -> String {
 }
 
 fn escape_controls(text: &str) -> String {
-    let mut escaped = String::new();
-    for ch in text.chars() {
-        if ch.is_control() {
-            escaped.extend(ch.escape_debug());
-        } else {
-            escaped.push(ch);
-        }
-    }
-    escaped
+    text.chars()
+        .map(|ch| if ch.is_control() { ch.escape_debug().collect() } else { String::from(ch) })
+        .collect()
 }
 
 fn cell_text(cell: &CellValue) -> String {

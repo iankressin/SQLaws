@@ -25,17 +25,7 @@ pub enum CellValue {
 impl CellValue {
     #[must_use]
     pub const fn is_null(&self) -> bool {
-        match self {
-            Self::Null => true,
-            Self::Int(_)
-            | Self::Bool(_)
-            | Self::Text(_)
-            | Self::Date(_)
-            | Self::Timestamp(_)
-            | Self::TimestampTz(_)
-            | Self::Numeric(_)
-            | Self::Opaque(_) => false,
-        }
+        self.sql_type().is_none()
     }
 
     #[must_use]

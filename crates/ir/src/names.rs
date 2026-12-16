@@ -3,6 +3,31 @@ use std::fmt;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+macro_rules! canonical_text_serde {
+    ($name:ident {
+        expecting: $expecting:literal,
+        invalid: $invalid:literal,
+        parse: $parse:path $(,)?
+    }) => {
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let visitor = CanonicalTextVisitor {
+                    expecting: $expecting,
+                    invalid: $invalid,
+                    parse: $parse,
+                };
+                deserializer.deserialize_str(visitor)
+            }
+        }
+    };
+}
+
 macro_rules! string_name {
     ($name:ident) => {
         #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -88,38 +113,15 @@ impl TableName {
 
 impl fmt::Display for TableName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_sql_ident(self.schema.as_str(), f)?;
-        f.write_str(".")?;
-        write_sql_ident(self.name.as_str(), f)
+        write_qualified_name(Some(&self.schema), &self.name, f)
     }
 }
 
-impl Serialize for TableName {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-struct TableNameVisitor;
-
-impl Visitor<'_> for TableNameVisitor {
-    type Value = TableName;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a canonical schema-qualified table name such as `public.orders`")
-    }
-
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        parse_canonical_table_name(value)
-            .ok_or_else(|| E::custom(format!("invalid canonical table name `{value}`")))
-    }
-}
-
-impl<'de> Deserialize<'de> for TableName {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_str(TableNameVisitor)
-    }
-}
+canonical_text_serde!(TableName {
+    expecting: "a canonical schema-qualified table name such as `public.orders`",
+    invalid: "table name",
+    parse: parse_canonical_table_name,
+});
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct TableQualifier {
@@ -184,38 +186,33 @@ impl From<RelationName> for TableQualifier {
 
 impl fmt::Display for TableQualifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(schema) = &self.schema {
-            write_sql_ident(schema.as_str(), f)?;
-            f.write_str(".")?;
-        }
-        write_sql_ident(self.name.as_str(), f)
+        write_qualified_name(self.schema.as_ref(), &self.name, f)
     }
 }
 
-impl Serialize for TableQualifier {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
+canonical_text_serde!(TableQualifier {
+    expecting: "a canonical table qualifier such as `orders` or `public.orders`",
+    invalid: "table qualifier",
+    parse: parse_canonical_table_qualifier,
+});
+
+/// Deserializes the canonical text of a name, as its `Display` writes it.
+struct CanonicalTextVisitor<T> {
+    expecting: &'static str,
+    invalid: &'static str,
+    parse: fn(&str) -> Option<T>,
 }
 
-struct TableQualifierVisitor;
-
-impl Visitor<'_> for TableQualifierVisitor {
-    type Value = TableQualifier;
+impl<T> Visitor<'_> for CanonicalTextVisitor<T> {
+    type Value = T;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a canonical table qualifier such as `orders` or `public.orders`")
+        f.write_str(self.expecting)
     }
 
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        parse_canonical_table_qualifier(value)
-            .ok_or_else(|| E::custom(format!("invalid canonical table qualifier `{value}`")))
-    }
-}
-
-impl<'de> Deserialize<'de> for TableQualifier {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_str(TableQualifierVisitor)
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<T, E> {
+        (self.parse)(value)
+            .ok_or_else(|| E::custom(format!("invalid canonical {} `{value}`", self.invalid)))
     }
 }
 
@@ -246,18 +243,30 @@ impl ColumnRef {
     }
 }
 
+fn write_qualified_name(
+    schema: Option<&SchemaName>,
+    name: &RelationName,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    if let Some(schema) = schema {
+        write_sql_ident(schema.as_str(), f)?;
+        f.write_str(".")?;
+    }
+    write_sql_ident(name.as_str(), f)
+}
+
 pub(crate) fn write_sql_ident(name: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     if is_unquoted_sql_ident(name) {
         return f.write_str(name);
     }
-    f.write_str("\"")?;
-    for (index, segment) in name.split('"').enumerate() {
-        if index > 0 {
-            f.write_str("\"\"")?;
-        }
-        f.write_str(segment)?;
-    }
-    f.write_str("\"")
+    write_quoted(name, '"', f)
+}
+
+// SQL quotes identifiers in double quotes and string literals in single quotes, and doubles the
+// quote character to write it inside the quoted text.
+pub(crate) fn write_quoted(text: &str, quote: char, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let doubled = text.replace(quote, &format!("{quote}{quote}"));
+    write!(f, "{quote}{doubled}{quote}")
 }
 
 fn is_unquoted_sql_ident(name: &str) -> bool {
@@ -300,13 +309,8 @@ fn parse_quoted_sql_ident(rest: &str) -> Option<(String, &str)> {
 }
 
 fn parse_canonical_table_name(input: &str) -> Option<TableName> {
-    let (schema, rest) = parse_sql_ident(input)?;
-    let rest = rest.strip_prefix('.')?;
-    let (name, tail) = parse_sql_ident(rest)?;
-    if !tail.is_empty() {
-        return None;
-    }
-    Some(TableName::qualified(schema, name))
+    let qualifier = parse_canonical_table_qualifier(input)?;
+    Some(TableName::new(qualifier.schema?, qualifier.name))
 }
 
 fn parse_canonical_table_qualifier(input: &str) -> Option<TableQualifier> {

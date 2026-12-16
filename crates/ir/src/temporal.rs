@@ -1,7 +1,8 @@
 use std::fmt;
 
-use serde::de::{self, Unexpected};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::display::deserialize_canonical;
 
 pub const MICROS_PER_SECOND: i64 = 1_000_000;
 pub const MICROS_PER_DAY: i64 = 86_400 * MICROS_PER_SECOND;
@@ -300,10 +301,7 @@ fn write_civil_date(f: &mut fmt::Formatter<'_>, date: CivilDate) -> fmt::Result 
 }
 
 fn write_era(f: &mut fmt::Formatter<'_>, date: CivilDate) -> fmt::Result {
-    if date.year > 0 {
-        return Ok(());
-    }
-    f.write_str(" BC")
+    f.write_str(if date.year > 0 { "" } else { " BC" })
 }
 
 // PostgreSQL prints fractional seconds only when non-zero, without trailing zeros.
@@ -316,22 +314,10 @@ fn write_civil_time(f: &mut fmt::Formatter<'_>, time: CivilTime) -> fmt::Result 
     write!(f, ".{}", fraction.trim_end_matches('0'))
 }
 
-impl Date {
-    const fn infinity_keyword(self) -> &'static str {
-        if self.0 == i32::MIN { "-infinity" } else { "infinity" }
-    }
-}
-
-impl Timestamp {
-    const fn infinity_keyword(self) -> &'static str {
-        if self.0 == i64::MIN { "-infinity" } else { "infinity" }
-    }
-}
-
 impl fmt::Display for Date {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Some(date) = self.civil() else {
-            return f.write_str(self.infinity_keyword());
+            return f.write_str(if self.0 == i32::MIN { "-infinity" } else { "infinity" });
         };
         write_civil_date(f, date)?;
         write_era(f, date)
@@ -340,27 +326,25 @@ impl fmt::Display for Date {
 
 impl fmt::Display for Timestamp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Some((date, time)) = self.civil() else {
-            return f.write_str(self.infinity_keyword());
-        };
-        write_civil_date(f, date)?;
-        f.write_str(" ")?;
-        write_civil_time(f, time)?;
-        write_era(f, date)
+        write_timestamp(f, *self, "")
     }
 }
 
 impl fmt::Display for TimestampTzDisplay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Some((date, time)) = self.0.civil() else {
-            return f.write_str(self.0.infinity_keyword());
-        };
-        write_civil_date(f, date)?;
-        f.write_str(" ")?;
-        write_civil_time(f, time)?;
-        f.write_str("+00")?;
-        write_era(f, date)
+        write_timestamp(f, self.0, "+00")
     }
+}
+
+fn write_timestamp(f: &mut fmt::Formatter<'_>, timestamp: Timestamp, zone: &str) -> fmt::Result {
+    let Some((date, time)) = timestamp.civil() else {
+        return f.write_str(if timestamp.0 == i64::MIN { "-infinity" } else { "infinity" });
+    };
+    write_civil_date(f, date)?;
+    f.write_str(" ")?;
+    write_civil_time(f, time)?;
+    f.write_str(zone)?;
+    write_era(f, date)
 }
 
 fn parse_civil_date(text: &str) -> Option<CivilDate> {
@@ -422,22 +406,6 @@ fn utc_output_to_naive(text: &str) -> Option<String> {
     Some(if era_sign < 0 { format!("{naive} BC") } else { naive.to_owned() })
 }
 
-fn deserialize_canonical<'de, D, T>(
-    deserializer: D,
-    expected: &'static str,
-    parse: fn(&str) -> Option<T>,
-    render: fn(T) -> String,
-) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Copy,
-{
-    let text = String::deserialize(deserializer)?;
-    parse(&text)
-        .filter(|value| render(*value) == text)
-        .ok_or_else(|| de::Error::invalid_value(Unexpected::Str(&text), &expected))
-}
-
 impl Serialize for Date {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
@@ -447,7 +415,7 @@ impl Serialize for Date {
 impl<'de> Deserialize<'de> for Date {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let expected = "a date in PostgreSQL ISO output format";
-        deserialize_canonical(deserializer, expected, parse_date_output, |date| date.to_string())
+        deserialize_canonical(deserializer, expected, parse_date_output, Self::to_string)
     }
 }
 
@@ -460,9 +428,7 @@ impl Serialize for Timestamp {
 impl<'de> Deserialize<'de> for Timestamp {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let expected = "a timestamp in PostgreSQL ISO output format";
-        deserialize_canonical(deserializer, expected, parse_timestamp_output, |stamp| {
-            stamp.to_string()
-        })
+        deserialize_canonical(deserializer, expected, parse_timestamp_output, Self::to_string)
     }
 }
 
@@ -487,7 +453,8 @@ pub(crate) mod utc_text {
         deserializer: D,
     ) -> Result<Timestamp, D::Error> {
         let expected = "a timestamptz in PostgreSQL ISO output format at UTC";
-        deserialize_canonical(deserializer, expected, parse_utc_output, render_utc_output)
+        let render = |timestamp: &Timestamp| timestamp.display_utc().to_string();
+        deserialize_canonical(deserializer, expected, parse_utc_output, render)
     }
 
     fn parse_utc_output(text: &str) -> Option<Timestamp> {
@@ -495,10 +462,6 @@ pub(crate) mod utc_text {
             "-infinity" | "infinity" => parse_timestamp_output(text),
             _ => parse_timestamp_output(&utc_output_to_naive(text)?),
         }
-    }
-
-    fn render_utc_output(timestamp: Timestamp) -> String {
-        timestamp.display_utc().to_string()
     }
 }
 

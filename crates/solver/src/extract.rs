@@ -12,7 +12,7 @@ use crate::domain::DecimalRefinement;
 use crate::engine::Encoded;
 use crate::error::{Result, SolverError};
 use crate::sym::{NumericKind, SymInputs, SymNumericVal, SymRow, SymTable, SymVal, lookup_table};
-use crate::text_domain::{TextDecoder, TextDomain};
+use crate::text_domain::{SyntheticNames, TextDecoder, TextDomain};
 
 #[derive(Debug)]
 pub(crate) enum ViolationReading {
@@ -30,18 +30,12 @@ pub(crate) struct Extractor<'a> {
 #[derive(Debug, Default)]
 struct OpaqueDecoder {
     labels: BTreeMap<i128, String>,
-    next_id: u64,
+    names: SyntheticNames,
 }
 
 impl OpaqueDecoder {
     fn decode(&mut self, id: i128) -> String {
-        if let Some(existing) = self.labels.get(&id) {
-            return existing.clone();
-        }
-        let fresh = format!("v{}", self.next_id);
-        self.next_id = self.next_id.saturating_add(1);
-        self.labels.insert(id, fresh.clone());
-        fresh
+        self.labels.entry(id).or_insert_with(|| self.names.mint('v', |_| false)).clone()
     }
 }
 

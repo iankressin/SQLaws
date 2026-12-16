@@ -1,5 +1,3 @@
-use std::fmt;
-
 use crate::aggregate::AggOp;
 use crate::names::{ColumnName, ColumnRef, RelationName, TableQualifier};
 use crate::schema::SqlType;
@@ -15,22 +13,6 @@ pub enum TypeContext {
     LogicalOperand,
     PreservesSumInputColumn,
     PreservesSumOutputColumn,
-}
-
-impl fmt::Display for TypeContext {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::NotOperand => "NOT operand",
-            Self::UnaryNegationOperand => "unary negation operand",
-            Self::EqualityComparison => "equality comparison",
-            Self::OrderingComparison => "ordering comparison",
-            Self::TextPattern => "text pattern comparison",
-            Self::ArithmeticOperand => "arithmetic operand",
-            Self::LogicalOperand => "logical operand",
-            Self::PreservesSumInputColumn => "PreservesSum input column",
-            Self::PreservesSumOutputColumn => "PreservesSum output column",
-        })
-    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]

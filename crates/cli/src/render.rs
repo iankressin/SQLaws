@@ -1,4 +1,3 @@
-use std::fmt;
 use std::io::{self, Write};
 
 use comfy_table::{Table, presets};
@@ -58,66 +57,44 @@ impl Report {
 }
 
 pub(crate) fn write_error(err: &CliError, err_out: &mut dyn Write) {
-    match err {
-        CliError::RepeatedStdin => {
-            let _ = writeln!(err_out, "use '-' for stdin only once per check");
-        }
+    let message = match err {
+        CliError::RepeatedStdin => String::from("use '-' for stdin only once per check"),
         CliError::ReadSource { kind, path, source } => {
-            let _ = writeln!(err_out, "failed to read {} `{path}`: {source}", kind.label());
+            format!("failed to read {} `{path}`: {source}", kind.label())
         }
-        CliError::Frontend { error, source } => write_frontend_error(error, source, err_out),
-        CliError::Solver { query, source } => {
-            let _ = writeln!(err_out, "solver error for `{query}`: {source}");
+        CliError::Frontend { error, source } => {
+            return write_frontend_error(error, source, err_out);
         }
+        CliError::Solver { query, source } => format!("solver error for `{query}`: {source}"),
         CliError::Violation { query, source } => {
-            let _ = writeln!(err_out, "{query}: cannot describe the violation: {source}");
+            format!("{query}: cannot describe the violation: {source}")
         }
-        CliError::WriteOutput(source) => {
-            let _ = writeln!(err_out, "failed to write output: {source}");
-        }
-    }
+        CliError::WriteOutput(source) => format!("failed to write output: {source}"),
+    };
+    let _ = writeln!(err_out, "{message}");
 }
 
-#[derive(Debug, Diagnostic)]
+#[derive(Debug, Diagnostic, thiserror::Error)]
+#[error("{0}")]
 struct FrontendDiagnostic(
     FrontendError,
     #[source_code] NamedSource<String>,
     #[label] Option<SourceSpan>,
 );
 
-impl fmt::Display for FrontendDiagnostic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for FrontendDiagnostic {}
-
-fn frontend_diagnostic(error: &FrontendError, source: &SourceFile) -> FrontendDiagnostic {
-    let span = error.span().map(|span| SourceSpan::from((span.offset, span.len)));
-    FrontendDiagnostic(
-        error.clone(),
-        NamedSource::new(source.display_path.clone(), source.text.clone()),
-        span,
-    )
-}
-
 fn write_frontend_error(error: &FrontendError, source: &SourceFile, err_out: &mut dyn Write) {
-    if error.span().is_none() {
-        let _ = writeln!(err_out, "source: {}", source.display_path);
-    }
-    let diagnostic = frontend_diagnostic(error, source);
+    let span = error.span().map(|span| SourceSpan::from((span.offset, span.len)));
+    let named = NamedSource::new(source.display_path.clone(), source.text.clone());
+    let diagnostic = FrontendDiagnostic(error.clone(), named, span);
     let handler =
         GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor()).with_width(100);
     let mut rendered = String::new();
-    match handler.render_report(&mut rendered, &diagnostic) {
-        Ok(()) => {
-            let _ = write!(err_out, "{rendered}");
-        }
-        Err(_) => {
-            let _ = writeln!(err_out, "{diagnostic}");
-        }
+    if handler.render_report(&mut rendered, &diagnostic).is_err() {
+        rendered = format!("{diagnostic}\n");
     }
+    let location =
+        span.map_or_else(|| format!("source: {}\n", source.display_path), |_| String::new());
+    let _ = write!(err_out, "{location}{rendered}");
 }
 
 fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()> {

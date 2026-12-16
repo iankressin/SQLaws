@@ -26,11 +26,20 @@ impl<T> Nullable<T> {
     pub(crate) fn non_null(val: T) -> Self {
         Self { is_null: Bool::from_bool(false), val }
     }
+
+    pub(crate) fn map<U>(&self, f: impl FnOnce(&T) -> U) -> Nullable<U> {
+        Nullable { is_null: self.is_null.clone(), val: f(&self.val) }
+    }
 }
 
 impl SymInt {
     pub(crate) fn null() -> Self {
         Self { is_null: Bool::from_bool(true), val: Int::from_i64(0) }
+    }
+
+    /// `new` where `take` holds and `old` elsewhere.
+    pub(crate) fn ite(take: &Bool, new: &Self, old: &Self) -> Self {
+        Self { is_null: take.ite(&new.is_null, &old.is_null), val: take.ite(&new.val, &old.val) }
     }
 }
 
@@ -49,7 +58,7 @@ impl SymBool {
 
     // SQL 3-valued logic: NOT UNKNOWN evaluates to UNKNOWN.
     pub(crate) fn kleene_not(&self) -> Self {
-        Self { is_null: self.is_null.clone(), val: self.val.not() }
+        self.map(Bool::not)
     }
 
     // SQL 3-valued logic: FALSE AND UNKNOWN is FALSE; TRUE AND UNKNOWN is UNKNOWN.
@@ -141,16 +150,10 @@ impl SymVal {
     }
 
     pub(crate) fn as_int(&self) -> Result<&SymInt> {
-        match self {
-            Self::Int(sym) => Ok(sym),
-            Self::Bool(_)
-            | Self::Text(_)
-            | Self::Date(_)
-            | Self::Timestamp(_)
-            | Self::TimestampTz(_)
-            | Self::Numeric(_)
-            | Self::Opaque(_) => Err(self.unexpected_type("INT")),
-        }
+        let Self::Int(sym) = self else {
+            return Err(self.unexpected_type("INT"));
+        };
+        Ok(sym)
     }
 
     pub(crate) fn as_text(&self) -> Result<&SymInt> {
@@ -172,56 +175,32 @@ impl SymVal {
     }
 
     pub(crate) fn as_numeric(&self) -> Result<&SymNumeric> {
-        match self {
-            Self::Numeric(sym) => Ok(sym),
-            Self::Int(_)
-            | Self::Bool(_)
-            | Self::Text(_)
-            | Self::Date(_)
-            | Self::Timestamp(_)
-            | Self::TimestampTz(_)
-            | Self::Opaque(_) => Err(self.unexpected_type("NUMERIC")),
-        }
+        let Self::Numeric(sym) = self else {
+            return Err(self.unexpected_type("NUMERIC"));
+        };
+        Ok(sym)
     }
 
     pub(crate) const fn is_numeric(&self) -> bool {
-        match self {
-            Self::Numeric(_) => true,
-            Self::Int(_)
-            | Self::Bool(_)
-            | Self::Text(_)
-            | Self::Date(_)
-            | Self::Timestamp(_)
-            | Self::TimestampTz(_)
-            | Self::Opaque(_) => false,
-        }
+        matches!(self, Self::Numeric(_))
     }
 
     // PostgreSQL implicitly casts an int operand to numeric when the other operand is numeric.
     pub(crate) fn to_numeric(&self) -> Result<SymNumeric> {
-        match self {
-            Self::Numeric(sym) => Ok(sym.clone()),
-            Self::Int(sym) => Ok(promote_int_to_numeric(sym)),
-            Self::Bool(_)
-            | Self::Text(_)
-            | Self::Date(_)
-            | Self::Timestamp(_)
-            | Self::TimestampTz(_)
-            | Self::Opaque(_) => Err(self.unexpected_type("INT or NUMERIC")),
+        if let Self::Int(sym) = self {
+            return Ok(promote_int_to_numeric(sym));
         }
+        let Self::Numeric(sym) = self else {
+            return Err(self.unexpected_type("INT or NUMERIC"));
+        };
+        Ok(sym.clone())
     }
 
     pub(crate) fn as_bool(&self) -> Result<&SymBool> {
-        match self {
-            Self::Bool(sym) => Ok(sym),
-            Self::Int(_)
-            | Self::Text(_)
-            | Self::Date(_)
-            | Self::Timestamp(_)
-            | Self::TimestampTz(_)
-            | Self::Numeric(_)
-            | Self::Opaque(_) => Err(self.unexpected_type("BOOL")),
-        }
+        let Self::Bool(sym) = self else {
+            return Err(self.unexpected_type("BOOL"));
+        };
+        Ok(sym)
     }
 
     fn unexpected_type(&self, expected: &str) -> SolverError {
@@ -288,13 +267,17 @@ pub(crate) struct SymRow {
 
 impl SymRow {
     pub(crate) fn val(&self, idx: usize) -> Result<&SymVal> {
-        self.vals.get(idx).ok_or_else(|| {
-            SolverError::invariant(format!(
-                "column index {idx} out of bounds for row with {} columns",
-                self.vals.len()
-            ))
-        })
+        val_at(&self.vals, idx)
     }
+}
+
+pub(crate) fn val_at(vals: &[SymVal], idx: usize) -> Result<&SymVal> {
+    vals.get(idx).ok_or_else(|| {
+        SolverError::invariant(format!(
+            "column index {idx} out of bounds for row with {} columns",
+            vals.len()
+        ))
+    })
 }
 
 #[derive(Clone, Debug)]

@@ -78,17 +78,11 @@ impl AggFunc {
         match self {
             Self::Count => (!distinct || ty != SqlType::Opaque).then_some(COUNT),
             // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
-            Self::Sum => is_summable(ty).then_some(nullable(ty.into())),
-            Self::Avg => match ty {
-                SqlType::Numeric => argument.typmod.map(|_| nullable(SqlType::Numeric.into())),
-                SqlType::Int => Some(nullable(SqlType::Numeric.into())),
-                SqlType::Bool
-                | SqlType::Text
-                | SqlType::Date
-                | SqlType::Timestamp
-                | SqlType::TimestampTz
-                | SqlType::Opaque => None,
-            },
+            Self::Sum => ty.is_numeric().then_some(nullable(ty.into())),
+            Self::Avg => {
+                let known_scale = ty == SqlType::Int || argument.typmod.is_some();
+                (ty.is_numeric() && known_scale).then_some(nullable(SqlType::Numeric.into()))
+            }
             Self::Min | Self::Max => {
                 (ty.is_orderable() || ty == SqlType::Text).then_some(nullable(argument))
             }
@@ -103,18 +97,6 @@ const COUNT: AggResult = AggResult {
 
 const fn nullable(ty: ColumnType) -> AggResult {
     AggResult { ty, nullable: true }
-}
-
-const fn is_summable(ty: SqlType) -> bool {
-    match ty {
-        SqlType::Int | SqlType::Numeric => true,
-        SqlType::Bool
-        | SqlType::Text
-        | SqlType::Date
-        | SqlType::Timestamp
-        | SqlType::TimestampTz
-        | SqlType::Opaque => false,
-    }
 }
 
 impl AggOp {

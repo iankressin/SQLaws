@@ -165,16 +165,10 @@ impl RelationalExpression {
     }
 
     const fn scanned_table(&self) -> Option<&TableName> {
-        match self {
-            Self::Scan { table, .. } => Some(table),
-            Self::Filter { .. }
-            | Self::Project { .. }
-            | Self::Join { .. }
-            | Self::Aggregate { .. }
-            | Self::Distinct { .. }
-            | Self::Limit { .. }
-            | Self::Rename { .. } => None,
-        }
+        let Self::Scan { table, .. } = self else {
+            return None;
+        };
+        Some(table)
     }
 
     /// An upper bound on the rows this plan can emit, or `None` when it depends on input size.

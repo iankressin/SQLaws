@@ -2,8 +2,9 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::ops::Neg;
 
-use serde::de::{Error as _, Unexpected};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::display::deserialize_canonical;
 
 /// Maximum number of digits before the decimal point `PostgreSQL` stores in a `numeric`.
 pub const MAX_INTEGER_DIGITS: u32 = 131_072;
@@ -85,19 +86,15 @@ impl NumericTypmod {
     /// Returns [`NumericTypmodError`] if `precision` is outside `1..=1000` or `scale` is outside
     /// `-1000..=1000`.
     pub fn from_raw(precision: u64, scale: i64) -> Result<Self, NumericTypmodError> {
-        if !(u64::from(MIN_PRECISION)..=u64::from(MAX_PRECISION)).contains(&precision) {
-            return Err(NumericTypmodError::PrecisionOutOfRange(precision));
-        }
-        if !(i64::from(MIN_SCALE)..=i64::from(MAX_SCALE)).contains(&scale) {
-            return Err(NumericTypmodError::ScaleOutOfRange(scale));
-        }
-        let Ok(precision) = u16::try_from(precision) else {
-            return Err(NumericTypmodError::PrecisionOutOfRange(precision));
-        };
-        let Ok(scale) = i16::try_from(scale) else {
-            return Err(NumericTypmodError::ScaleOutOfRange(scale));
-        };
-        Ok(Self { precision, scale })
+        let valid_precision = u16::try_from(precision)
+            .ok()
+            .filter(|precision| (MIN_PRECISION..=MAX_PRECISION).contains(precision));
+        let valid_scale =
+            i16::try_from(scale).ok().filter(|scale| (MIN_SCALE..=MAX_SCALE).contains(scale));
+        Ok(Self {
+            precision: valid_precision.ok_or(NumericTypmodError::PrecisionOutOfRange(precision))?,
+            scale: valid_scale.ok_or(NumericTypmodError::ScaleOutOfRange(scale))?,
+        })
     }
 
     #[must_use]
@@ -215,10 +212,7 @@ impl Decimal {
     /// # Errors
     /// Returns [`NumericParseError`] on invalid syntax or overflow.
     pub fn from_plain_str(text: &str) -> Result<Self, NumericParseError> {
-        let (negative, rest) = match text.strip_prefix('-') {
-            Some(tail) => (true, tail),
-            None => (false, text),
-        };
+        let (negative, rest) = text.strip_prefix('-').map_or((false, text), |tail| (true, tail));
         let (int_part, frac_part) = match rest.split_once('.') {
             Some((i, f)) if !f.contains('.') => (i, f),
             Some(_) => return Err(NumericParseError::InvalidSyntax),
@@ -227,9 +221,7 @@ impl Decimal {
         if int_part.is_empty() && frac_part.is_empty() {
             return Err(NumericParseError::InvalidSyntax);
         }
-        let mut combined = String::with_capacity(int_part.len() + frac_part.len());
-        combined.push_str(int_part);
-        combined.push_str(frac_part);
+        let combined = format!("{int_part}{frac_part}");
         let exponent = i64::try_from(int_part.len()).map_err(|_| NumericParseError::Overflow)?;
         Self::from_parts(negative, &combined, exponent)
     }
@@ -321,14 +313,10 @@ impl Decimal {
     /// # Errors
     /// Returns [`NumericFieldOverflow::Magnitude`] if the rounded value overflows `typmod`.
     pub fn apply_typmod(&self, typmod: NumericTypmod) -> Result<Self, NumericFieldOverflow> {
-        let rounded = self
-            .round_to_scale(typmod.scale())
-            .map_err(|_| NumericFieldOverflow::Magnitude(typmod))?;
-        if rounded.fits_typmod(typmod) {
-            Ok(rounded)
-        } else {
-            Err(NumericFieldOverflow::Magnitude(typmod))
-        }
+        let rounded = self.round_to_scale(typmod.scale()).ok();
+        rounded
+            .filter(|rounded| rounded.fits_typmod(typmod))
+            .ok_or(NumericFieldOverflow::Magnitude(typmod))
     }
 
     /// Exact `(signed_numerator, power_of_10_denominator)` strings suitable for rational solvers.
@@ -340,22 +328,8 @@ impl Decimal {
         let len = i64::try_from(self.digits.len()).unwrap_or(i64::MAX);
         let exp = i64::from(self.exponent);
         let sign = if self.negative { "-" } else { "" };
-        if exp >= len {
-            let zeros = usize::try_from(exp - len).unwrap_or(0);
-            let mut num = String::with_capacity(sign.len() + self.digits.len() + zeros);
-            num.push_str(sign);
-            num.push_str(&self.digits);
-            push_zeros(&mut num, zeros);
-            return (num, String::from("1"));
-        }
-        let scale = usize::try_from(len - exp).unwrap_or(0);
-        let mut num = String::with_capacity(sign.len() + self.digits.len());
-        num.push_str(sign);
-        num.push_str(&self.digits);
-        let mut den = String::with_capacity(1 + scale);
-        den.push('1');
-        push_zeros(&mut den, scale);
-        (num, den)
+        let num = format!("{sign}{}{}", self.digits, zeros(exp - len));
+        (num, format!("1{}", zeros(len - exp)))
     }
 
     #[must_use]
@@ -370,21 +344,19 @@ impl Decimal {
     }
 }
 
-impl Neg for Decimal {
-    type Output = Self;
+macro_rules! neg_via_negate {
+    ($($operand:ty => $output:ty),+ $(,)?) => {
+        $(impl Neg for $operand {
+            type Output = $output;
 
-    fn neg(self) -> Self::Output {
-        self.negate()
-    }
+            fn neg(self) -> $output {
+                self.negate()
+            }
+        })+
+    };
 }
 
-impl Neg for &Decimal {
-    type Output = Decimal;
-
-    fn neg(self) -> Self::Output {
-        self.negate()
-    }
-}
+neg_via_negate!(Decimal => Decimal, &Decimal => Decimal, Numeric => Numeric, &Numeric => Numeric);
 
 impl Ord for Decimal {
     fn cmp(&self, other: &Self) -> Ordering {
@@ -413,9 +385,7 @@ impl fmt::Display for Decimal {
         }
         if self.exponent <= 0 {
             f.write_str("0.")?;
-            let leading_zeros =
-                usize::try_from(i64::from(self.exponent).unsigned_abs()).unwrap_or(usize::MAX);
-            write_zeros(f, leading_zeros)?;
+            f.write_str(&zeros(i64::from(self.exponent).saturating_neg()))?;
             return f.write_str(&self.digits);
         }
         let exp_len = usize::try_from(self.exponent).unwrap_or(usize::MAX);
@@ -428,7 +398,7 @@ impl fmt::Display for Decimal {
             return Ok(());
         }
         f.write_str(&self.digits)?;
-        write_zeros(f, exp_len - self.digits.len())
+        f.write_str(&"0".repeat(exp_len - self.digits.len()))
     }
 }
 
@@ -440,12 +410,8 @@ impl Serialize for Decimal {
 
 impl<'de> Deserialize<'de> for Decimal {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        let expected = "a canonical decimal string";
-        match Self::from_plain_str(&text) {
-            Ok(parsed) if parsed.to_string() == text => Ok(parsed),
-            _ => Err(D::Error::invalid_value(Unexpected::Str(&text), &expected)),
-        }
+        let parse = |text: &str| Self::from_plain_str(text).ok();
+        deserialize_canonical(deserializer, "a canonical decimal string", parse, Self::to_string)
     }
 }
 
@@ -512,22 +478,6 @@ impl Numeric {
     }
 }
 
-impl Neg for Numeric {
-    type Output = Self;
-
-    fn neg(self) -> Self::Output {
-        self.negate()
-    }
-}
-
-impl Neg for &Numeric {
-    type Output = Numeric;
-
-    fn neg(self) -> Self::Output {
-        self.negate()
-    }
-}
-
 impl fmt::Display for Numeric {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -547,12 +497,9 @@ impl Serialize for Numeric {
 
 impl<'de> Deserialize<'de> for Numeric {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
         let expected = "a numeric value in canonical PostgreSQL output format";
-        match Self::parse_output(&text) {
-            Ok(parsed) if parsed.to_string() == text => Ok(parsed),
-            _ => Err(D::Error::invalid_value(Unexpected::Str(&text), &expected)),
-        }
+        let parse = |text: &str| Self::parse_output(text).ok();
+        deserialize_canonical(deserializer, expected, parse, Self::to_string)
     }
 }
 
@@ -568,37 +515,19 @@ fn cmp_magnitude(left: &Decimal, right: &Decimal) -> Ordering {
 }
 
 fn increment_digits(digits: &str) -> (String, bool) {
-    let mut reversed = Vec::with_capacity(digits.len());
-    let mut carry = true;
-    for byte in digits.bytes().rev() {
-        if carry {
-            if byte == b'9' {
-                reversed.push(b'0');
-            } else {
-                reversed.push(byte + 1);
-                carry = false;
-            }
-        } else {
-            reversed.push(byte);
-        }
-    }
-    if carry {
+    let kept = digits.trim_end_matches('9');
+    let carried = "0".repeat(digits.len() - kept.len());
+    let Some((head, last)) = kept.len().checked_sub(1).and_then(|at| kept.split_at_checked(at))
+    else {
         return (String::from("1"), true);
-    }
-    reversed.reverse();
-    let out = String::from_utf8(reversed).unwrap_or_default();
-    (out, false)
+    };
+    let incremented: String = last.bytes().map(|digit| char::from(digit + 1)).collect();
+    (format!("{head}{incremented}{carried}"), false)
 }
 
-fn push_zeros(out: &mut String, count: usize) {
-    out.extend(std::iter::repeat_n('0', count));
-}
-
-fn write_zeros(f: &mut fmt::Formatter<'_>, count: usize) -> fmt::Result {
-    for _ in 0..count {
-        f.write_str("0")?;
-    }
-    Ok(())
+/// `count` zeros, or none when `count` is not positive.
+fn zeros(count: i64) -> String {
+    "0".repeat(usize::try_from(count).unwrap_or(0))
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use z3::ast::Bool;
 
 use crate::error::{Result, SolverError};
 use crate::scalar::sorts_before;
-use crate::sym::{SymInt, SymRow, SymTable, SymVal, sum_ints, sum_numerics};
+use crate::sym::{SymInt, SymNumeric, SymRow, SymTable, SymVal, sum_ints, sum_numerics};
 
 use super::average::Average;
 use super::{count_true, first_occurrence, group_keys_match};
@@ -122,24 +122,14 @@ impl<'a> GroupView<'a> {
 }
 
 fn choose(take: &Bool, value: &SymVal, current: &SymVal) -> Result<SymVal> {
-    let int = |new: &SymInt, old: &SymInt| SymInt {
-        is_null: take.ite(&new.is_null, &old.is_null),
-        val: take.ite(&new.val, &old.val),
-    };
+    let int = |new: &SymInt, old: &SymInt| SymInt::ite(take, new, old);
     Ok(match current {
         SymVal::Int(old) => SymVal::Int(int(value.as_int_orderable()?, old)),
         SymVal::Date(old) => SymVal::Date(int(value.as_int_orderable()?, old)),
         SymVal::Timestamp(old) => SymVal::Timestamp(int(value.as_int_orderable()?, old)),
         SymVal::TimestampTz(old) => SymVal::TimestampTz(int(value.as_int_orderable()?, old)),
         SymVal::Text(old) => SymVal::Text(int(value.as_text()?, old)),
-        SymVal::Numeric(old) => {
-            let new = value.as_numeric()?;
-            let mut chosen = old.clone();
-            chosen.is_null = take.ite(&new.is_null, &old.is_null);
-            chosen.val.kind = take.ite(&new.val.kind, &old.val.kind);
-            chosen.val.finite = take.ite(&new.val.finite, &old.val.finite);
-            SymVal::Numeric(chosen)
-        }
+        SymVal::Numeric(old) => SymVal::Numeric(SymNumeric::ite(take, value.as_numeric()?, old)),
         SymVal::Bool(_) | SymVal::Opaque(_) => {
             return Err(SolverError::invariant("invalid MIN or MAX type"));
         }
