@@ -1,5 +1,7 @@
 use std::ops::BitOr;
 
+use super::DecodeError;
+
 /// The set of date/time components a literal has supplied so far; supplying one twice is a
 /// syntax error.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -22,6 +24,14 @@ impl FieldMask {
     pub(super) const YEAR_MONTH: Self = Self(Self::YEAR.0 | Self::MONTH.0);
     pub(super) const MONTH_DAY: Self = Self(Self::MONTH.0 | Self::DAY.0);
     pub(super) const DATE: Self = Self(Self::YEAR.0 | Self::MONTH.0 | Self::DAY.0);
+
+    pub(super) fn claim(&mut self, other: Self) -> Result<(), DecodeError> {
+        if self.intersects(other) {
+            return Err(DecodeError::Malformed);
+        }
+        *self = *self | other;
+        Ok(())
+    }
 
     pub(super) const fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0

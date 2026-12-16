@@ -27,12 +27,8 @@ impl Mantissa {
 }
 
 /// Mirrors `numeric_in` of `PostgreSQL` 16 without a type modifier.
-///
-/// # Errors
-/// Returns [`NumericParseError::InvalidSyntax`] for text `numeric_in` rejects and
-/// [`NumericParseError::Overflow`] for values outside the unconstrained `numeric` range.
 pub(super) fn numeric_in(input: &str) -> Result<Numeric, NumericParseError> {
-    let text = trim_postgres_space(input.as_bytes());
+    let text = input.trim_matches(is_postgres_space).as_bytes();
     let (negative, unsigned) = split_sign(text);
     match unsigned.first() {
         Some(b'0'..=b'9' | b'.') => parse_finite(negative, unsigned).map(Numeric::Finite),
@@ -41,22 +37,8 @@ pub(super) fn numeric_in(input: &str) -> Result<Numeric, NumericParseError> {
 }
 
 // PostgreSQL skips the bytes C isspace() accepts around numeric input: space, \t, \n, \v, \f, \r.
-const fn is_postgres_space(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
-}
-
-fn trim_postgres_space(mut text: &[u8]) -> &[u8] {
-    while let [first, tail @ ..] = text
-        && is_postgres_space(*first)
-    {
-        text = tail;
-    }
-    while let [head @ .., last] = text
-        && is_postgres_space(*last)
-    {
-        text = head;
-    }
-    text
+const fn is_postgres_space(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
 }
 
 fn split_sign(text: &[u8]) -> (bool, &[u8]) {
@@ -90,9 +72,7 @@ fn parse_finite(negative: bool, unsigned: &[u8]) -> Result<Decimal, NumericParse
 }
 
 fn radix_prefix(unsigned: &[u8]) -> Option<(Radix, &[u8])> {
-    let [b'0', marker, digits @ ..] = unsigned else {
-        return None;
-    };
+    let [b'0', marker, digits @ ..] = unsigned else { return None };
     let radix = match marker.to_ascii_lowercase() {
         b'x' => Radix::Hexadecimal,
         b'o' => Radix::Octal,
@@ -105,7 +85,8 @@ fn radix_prefix(unsigned: &[u8]) -> Option<(Radix, &[u8])> {
 fn parse_decimal(negative: bool, unsigned: &[u8]) -> Result<Decimal, NumericParseError> {
     let mut cursor = Cursor::new(unsigned);
     let mantissa = scan_mantissa(&mut cursor)?;
-    let exponent = if cursor.eat_ignore_case(b'e') { scan_exponent(&mut cursor)? } else { 0 };
+    let exponent =
+        if cursor.eat(b'e') || cursor.eat(b'E') { scan_exponent(&mut cursor)? } else { 0 };
     if !cursor.is_empty() {
         return Err(NumericParseError::InvalidSyntax);
     }
@@ -118,13 +99,9 @@ fn parse_decimal(negative: bool, unsigned: &[u8]) -> Result<Decimal, NumericPars
     Decimal::from_parts(negative, &mantissa.digits, mantissa.integer_len + exponent)
 }
 
-const fn is_decimal_digit(byte: u8) -> bool {
-    byte.is_ascii_digit()
-}
-
 fn scan_mantissa(cursor: &mut Cursor<'_>) -> Result<Mantissa, NumericParseError> {
     let mut after_point = cursor.eat(b'.');
-    if !cursor.peek_is(is_decimal_digit) {
+    if !cursor.peek_is(u8::is_ascii_digit) {
         return Err(NumericParseError::InvalidSyntax);
     }
     let mut mantissa = Mantissa::default();
@@ -142,7 +119,7 @@ fn scan_mantissa(cursor: &mut Cursor<'_>) -> Result<Mantissa, NumericParseError>
                     return Err(NumericParseError::InvalidSyntax);
                 }
             }
-            b'_' => cursor.skip_underscore(is_decimal_digit)?,
+            b'_' => cursor.skip_underscore(u8::is_ascii_digit)?,
             _ => break,
         }
     }
@@ -151,21 +128,21 @@ fn scan_mantissa(cursor: &mut Cursor<'_>) -> Result<Mantissa, NumericParseError>
 
 fn scan_exponent(cursor: &mut Cursor<'_>) -> Result<i64, NumericParseError> {
     let negative = !cursor.eat(b'+') && cursor.eat(b'-');
-    if !cursor.peek_is(is_decimal_digit) {
+    if !cursor.peek_is(u8::is_ascii_digit) {
         return Err(NumericParseError::InvalidSyntax);
     }
     let mut exponent: i64 = 0;
     while let Some(byte) = cursor.peek() {
-        if byte.is_ascii_digit() {
-            exponent = exponent * 10 + i64::from(byte - b'0');
-            if exponent > MAX_EXPONENT {
-                return Err(NumericParseError::Overflow);
+        match byte {
+            b'0'..=b'9' => {
+                exponent = exponent * 10 + i64::from(byte - b'0');
+                if exponent > MAX_EXPONENT {
+                    return Err(NumericParseError::Overflow);
+                }
+                cursor.bump();
             }
-            cursor.bump();
-        } else if byte == b'_' {
-            cursor.skip_underscore(is_decimal_digit)?;
-        } else {
-            break;
+            b'_' => cursor.skip_underscore(u8::is_ascii_digit)?,
+            _ => break,
         }
     }
     Ok(if negative { -exponent } else { exponent })

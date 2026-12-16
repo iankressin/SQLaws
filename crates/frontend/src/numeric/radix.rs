@@ -37,10 +37,6 @@ impl Radix {
         let value = u64::from(char::from(byte).to_digit(16)?);
         (value >> self.bits_per_digit() == 0).then_some(value)
     }
-
-    fn is_digit(self, byte: u8) -> bool {
-        self.digit_value(byte).is_some()
-    }
 }
 
 #[derive(Debug, Default)]
@@ -77,9 +73,7 @@ impl DecimalLimbs {
     }
 
     fn digit_count(&self) -> usize {
-        let Some((top, lower)) = self.limbs.split_last() else {
-            return 0;
-        };
+        let Some((top, lower)) = self.limbs.split_last() else { return 0 };
         lower.len() * LIMB_DIGITS + top.to_string().len()
     }
 
@@ -150,7 +144,7 @@ pub(super) fn parse_integer(
             scan.push_digit(digit)?;
             cursor.bump();
         } else if byte == b'_' {
-            cursor.skip_underscore(|next| radix.is_digit(next))?;
+            cursor.skip_underscore(|next| radix.digit_value(*next).is_some())?;
         } else {
             break;
         }

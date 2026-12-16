@@ -29,8 +29,9 @@ pub(super) enum Meridiem {
     Pm,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub(super) enum Era {
+    #[default]
     Ad,
     Bc,
 }

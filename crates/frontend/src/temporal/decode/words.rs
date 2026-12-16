@@ -8,18 +8,18 @@ use crate::temporal::zones::{self, ZoneAbbreviation};
 const DST_SHIFT_SECONDS: i32 = 3_600;
 
 impl Decoder {
-    /// Reads a word; zone abbreviations take precedence over the built-in keywords. Returns
-    /// `None` for filler words that claim nothing.
-    pub(super) fn word_field(&mut self, word: &str) -> Result<Option<FieldMask>, DecodeError> {
+    /// Reads a word; zone abbreviations take precedence over the built-in keywords. Filler
+    /// words claim nothing.
+    pub(super) fn word_field(&mut self, word: &str) -> Result<FieldMask, DecodeError> {
         if let Some(abbreviation) = zones::abbreviation(word) {
-            return self.zone_abbreviation(word, abbreviation).map(Some);
+            return self.zone_abbreviation(word, abbreviation);
         }
         if let Some(keyword) = keywords::lookup(word) {
             return self.keyword(keyword);
         }
         let zone = ZoneRules::named(word).ok_or(DecodeError::Malformed)?;
         self.zone_name = Some(ZoneName::Named(zone));
-        Ok(Some(FieldMask::ZONE))
+        Ok(FieldMask::ZONE)
     }
 
     fn zone_abbreviation(
@@ -46,9 +46,9 @@ impl Decoder {
         }
     }
 
-    fn keyword(&mut self, keyword: Keyword) -> Result<Option<FieldMask>, DecodeError> {
-        let claimed = match keyword {
-            Keyword::Filler => return Ok(None),
+    fn keyword(&mut self, keyword: Keyword) -> Result<FieldMask, DecodeError> {
+        Ok(match keyword {
+            Keyword::Filler => FieldMask::NONE,
             Keyword::Reserved(reserved) => self.reserved(reserved),
             Keyword::Month(month) => self.month_name(month),
             Keyword::DaylightSaving => {
@@ -70,8 +70,7 @@ impl Decoder {
                 self.start_prefix(Prefix::Time)?
             }
             Keyword::TimeMarker => return Err(DecodeError::Malformed),
-        };
-        Ok(Some(claimed))
+        })
     }
 
     fn start_prefix(&mut self, prefix: Prefix) -> Result<FieldMask, DecodeError> {

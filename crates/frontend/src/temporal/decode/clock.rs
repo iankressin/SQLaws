@@ -43,42 +43,23 @@ impl TimeOfDay {
     }
 }
 
-/// Reads `h:m`, `h:m:s[.f]` or `m:s.f` (two fields with a fraction are minutes and seconds).
+/// Reads `h:m`, `h:m:s[.f]` or `m:s.f` (two fields with a fraction are minutes and seconds)
+/// without checking field ranges, which [`TimeOfDay::exceeds_one_day`] does.
 pub(super) fn parse_clock_time(text: &str) -> Result<TimeOfDay, DecodeError> {
     let (hour, rest) = long_prefix(text).map_err(|_| DecodeError::FieldOutOfRange)?;
     let rest = rest.strip_prefix(':').ok_or(DecodeError::Malformed)?;
     let (minute, rest) = int_prefix(rest).map_err(|_| DecodeError::FieldOutOfRange)?;
-    let time = clock_tail(hour, i64::from(minute), rest)?;
-    let sane = time.hour >= 0
-        && (0..60).contains(&time.minute)
-        && (0..=60).contains(&time.second)
-        && (0..=MICROS_PER_SECOND).contains(&time.micros)
-        && i32::try_from(time.hour).is_ok();
-    if !sane {
-        return Err(DecodeError::FieldOutOfRange);
-    }
-    Ok(time)
-}
-
-fn clock_tail(hour: i64, minute: i64, rest: &str) -> Result<TimeOfDay, DecodeError> {
+    let minute = i64::from(minute);
     if rest.is_empty() {
         return Ok(TimeOfDay { hour, minute, second: 0, micros: 0 });
     }
     if rest.starts_with('.') {
         let micros = fraction_micros(rest).ok_or(DecodeError::Malformed)?;
-        if i32::try_from(hour).is_err() {
-            return Err(DecodeError::FieldOutOfRange);
-        }
         return Ok(TimeOfDay { hour: 0, minute: hour, second: minute, micros });
     }
     let rest = rest.strip_prefix(':').ok_or(DecodeError::Malformed)?;
     let (second, rest) = int_prefix(rest).map_err(|_| DecodeError::FieldOutOfRange)?;
-    let micros = match rest {
-        "" => 0,
-        fraction if fraction.starts_with('.') => {
-            fraction_micros(fraction).ok_or(DecodeError::Malformed)?
-        }
-        _ => return Err(DecodeError::Malformed),
-    };
+    let micros =
+        if rest.is_empty() { 0 } else { fraction_micros(rest).ok_or(DecodeError::Malformed)? };
     Ok(TimeOfDay { hour, minute, second: i64::from(second), micros })
 }

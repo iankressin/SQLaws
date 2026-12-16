@@ -101,14 +101,11 @@ impl SessionSettings {
         catalog: &Catalog,
         qualifier: &TableQualifier,
     ) -> Result<TableName, IrError> {
-        if let Some(schema) = qualifier.schema() {
-            let table = TableName::new(schema.clone(), qualifier.name().clone());
-            return catalog
-                .table(&table)
-                .map(|_| table)
-                .ok_or_else(|| IrError::UnknownTable(qualifier.clone()));
-        }
-        for schema in &self.search_path {
+        let schemas = match qualifier.schema() {
+            Some(schema) => std::slice::from_ref(schema),
+            None => self.search_path.as_slice(),
+        };
+        for schema in schemas {
             let candidate = TableName::new(schema.clone(), qualifier.name().clone());
             if catalog.table(&candidate).is_some() {
                 return Ok(candidate);
