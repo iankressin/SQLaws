@@ -132,14 +132,14 @@ pub(crate) fn int_cell(value: Option<i128>) -> CellValue {
 #[cfg(test)]
 mod tests {
     use sqlws_ir::{
-        BinaryOp, CellValue, ColumnDef, ColumnName, LawName, Literal, Row, ScalarExpression,
-        SqlType, TableInstance, TableName,
+        BinaryOp, CellValue, ColumnDef, ColumnName, LawName, Literal, ScalarExpression, SqlType,
+        TableName,
     };
 
     use super::{Example, ExampleTable, column, int_cell, select_where, text};
     use crate::call::{Call, Value};
     use crate::params::{Form, Forms};
-    use crate::testing::{binary, filter, project, scan};
+    use crate::testing::{binary, filter, project, scan, table_instance};
 
     fn null_cell() -> Example {
         let cells = vec![vec![CellValue::Int(1)], vec![CellValue::Null]];
@@ -158,9 +158,7 @@ mod tests {
         assert_eq!(schema.and_then(|schema| schema.column(&a)), Some(&expected));
         assert_eq!(catalog.tables.len(), 1);
         let dataset = example.dataset();
-        let rows = [CellValue::Int(1), CellValue::Null].map(|cell| Row { cells: vec![cell] });
-        let expected = TableInstance { columns: vec![a], rows: rows.to_vec() };
-        assert_eq!(dataset.get(&TableName::public("t")), Some(&expected));
+        assert_eq!(dataset.get(&TableName::public("t")), Some(&table_instance("a", "1, NULL")));
         assert_eq!(dataset.len(), 1);
     }
 
