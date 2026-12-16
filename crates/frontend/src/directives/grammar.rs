@@ -199,11 +199,8 @@ impl Reader<'_> {
         if let Some((field, columns)) = self.remaining_columns.take() {
             self.values.insert(field, Value::Columns(columns));
         }
-        if let Some(missing) = self.params.positional.get(self.filled) {
-            return Err(GrammarError::MissingArgument {
-                law: self.law.clone(),
-                field: first_field(missing),
-            });
+        if let Some(field) = self.params.positional.get(self.filled).map(first_field) {
+            return Err(GrammarError::MissingArgument { law: self.law.clone(), field });
         }
         self.cursor.skip_whitespace();
         if !self.cursor.rest.is_empty() {

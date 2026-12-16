@@ -37,23 +37,20 @@ pub(super) fn inputs(
         let Some(dependent) = dependencies.get(table) else { continue };
         for &(index, claim) in dependent {
             if axioms.insert(index, claim).is_none() {
-                collect_claim_tables(claim, &mut pending);
+                pending.extend(claim_tables(claim));
             }
         }
     }
 
     let tables = tables
         .into_iter()
-        .filter_map(|name| catalog.tables.get_key_value(name))
-        .map(|(name, table)| (name.clone(), table.clone()))
+        .filter_map(|name| Some((name.clone(), catalog.tables.get(name)?.clone())))
         .collect();
     (Catalog { tables }, axioms.into_values().cloned().collect())
 }
 
 fn scope_tables<'a>(plan: &'a RelationalExpression, laws: &'a [Claim]) -> BTreeSet<&'a TableName> {
-    let law_probes = laws.iter().flat_map(|law| &law.probes);
-    let law_tables = law_probes.flat_map(|probe| probe.rows.scanned_tables());
-    plan.scanned_tables().into_iter().chain(law_tables).collect()
+    plan.scanned_tables().into_iter().chain(laws.iter().flat_map(claim_tables)).collect()
 }
 
 fn axioms_by_table(axioms: &[Claim]) -> BTreeMap<&TableName, Vec<(usize, &Claim)>> {
@@ -61,10 +58,9 @@ fn axioms_by_table(axioms: &[Claim]) -> BTreeMap<&TableName, Vec<(usize, &Claim)
     for (index, claim) in axioms.iter().enumerate() {
         let mut inputs = BTreeSet::new();
         for probe in &claim.probes {
-            if let Some(table) = required_row_source(&probe.rows) {
-                inputs.insert(table);
-            } else {
-                inputs.extend(probe.rows.scanned_tables());
+            match required_row_source(&probe.rows) {
+                Some(table) => inputs.extend([table]),
+                None => inputs.extend(probe.rows.scanned_tables()),
             }
         }
         for table in inputs {
@@ -93,8 +89,6 @@ fn required_row_source(plan: &RelationalExpression) -> Option<&TableName> {
     }
 }
 
-fn collect_claim_tables<'a>(claim: &'a Claim, tables: &mut BTreeSet<&'a TableName>) {
-    for probe in &claim.probes {
-        tables.extend(probe.rows.scanned_tables());
-    }
+fn claim_tables(claim: &Claim) -> impl Iterator<Item = &TableName> {
+    claim.probes.iter().flat_map(|probe| probe.rows.scanned_tables())
 }
