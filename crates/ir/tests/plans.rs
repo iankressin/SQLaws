@@ -13,7 +13,7 @@ use sqlws_ir::TypeContext::{
 };
 use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
-    AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
+    AggArg, AggFunc, AggOp, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
     ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal,
     InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message, NullPlacement,
     Numeric as NumericValue, NumericTypmod, OrderKey, OrderedLimit, OutputColumn, OutputSchema,
@@ -688,41 +688,22 @@ fn extrema_preserve_the_column_type_and_known_scale_but_allow_null() {
 
 #[test]
 fn result_types_follow_postgresql_aggregate_signatures() {
-    let of = |ty: SqlType| Some(ColumnType::from(ty));
-    let (integer, fixed_scale) = (of(Int), Some(fixed(10, 2)));
-    let count = Some(AggResult { ty: Int.into(), nullable: false });
-    let nullable = |ty: Option<ColumnType>| ty.map(|ty| AggResult { ty, nullable: true });
-    for (func, argument, distinct, expected) in [
-        (Count, None, false, count),
-        (Count, None, true, None),
-        (Count, of(Opaque), false, count),
-        (Count, of(Opaque), true, None),
-        (Sum, None, false, None),
-        (Sum, integer, false, nullable(integer)),
-        (Sum, of(Date), false, None),
-        (Avg, integer, false, nullable(of(Numeric))),
-        (Avg, fixed_scale, false, nullable(of(Numeric))),
-        (Avg, of(Numeric), false, None),
-        (Max, fixed_scale, false, nullable(fixed_scale)),
-        (Min, of(Text), false, nullable(of(Text))),
-        (Min, of(Bool), false, None),
-    ] {
-        assert_eq!(func.result(argument, distinct), expected, "{func:?} {argument:?}");
-    }
-}
-
-#[test]
-fn rejections_name_the_function_and_argument() {
+    let items = vec![def("v", Opaque, true), def("day", Date, false)];
+    let catalog = catalog([("items", items), ("amounts", vec![def("v", Numeric, true)])]);
+    let select = |table, op| aggregate(scan(table), &[], [(op, "result")]);
+    let star = |func, distinct| AggOp { func, arg: AggArg::Star, distinct };
     let opaque_equality = "COUNT(DISTINCT ...) requires known equality for opaque column `v`";
-    for (op, ty, message) in [
-        (AggOp::count_star(), None, "COUNT does not accept this argument form"),
-        (AggOp::distinct(Count, cref("v")), Some(Opaque), opaque_equality),
-        (agg(Avg, "v"), Some(Numeric), "AVG requires a known numeric scale for column `v`"),
-        (agg(Sum, "v"), Some(Text), "type mismatch in SUM argument: expected INT, found TEXT"),
-        (agg(Max, "v"), Some(Bool), "MIN and MAX do not support BOOL arguments"),
+    for (table, op, message) in [
+        ("items", star(Count, true), "COUNT does not accept this argument form"),
+        ("items", AggOp::distinct(Count, cref("v")), opaque_equality),
+        ("items", star(Sum, false), "SUM does not accept this argument form"),
+        ("items", agg(Sum, "day"), "type mismatch in SUM argument: expected INT, found DATE"),
+        ("amounts", agg(Avg, "v"), "AVG requires a known numeric scale for column `v`"),
     ] {
-        assert_eq!(op.rejection(ty), message);
+        assert_rejected(&catalog, &select(table, op), message);
     }
+    let count_opaque = columns(&catalog, &select("items", agg(Count, "v")));
+    assert_eq!(count_opaque, Ok(vec![out("result", Int, false)]));
 }
 
 mod names {
