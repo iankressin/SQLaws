@@ -360,7 +360,7 @@ mod tests {
     use crate::host::Host;
     use crate::params::Form;
     use crate::testing::{
-        PublicHost, binary, column, filter, project, qualified, scan, schema_catalog,
+        PublicHost, binary, column, filter, project, qualified, says, scan, schema_catalog,
         table_instance, table_relation,
     };
 
@@ -368,10 +368,9 @@ mod tests {
     type Holds<'a> = &'a [(&'a str, &'a str, bool)];
 
     const HASH: KeyPairs<'static> = &[("block_hash", "hash")];
-    const HASH_SAYS: KeyPairs<'static> = &[("key hash = ", "k0")];
     const HASH_ROWS: (&str, &str) = ("block_hash", "hash tx_count");
-    const FROM_T: &str = ", COUNT(*) FROM public.t = ";
-    const FROM_T_FILTERED: &str = ", COUNT(*) FROM public.t (filtered) = ";
+    const FROM_T: &str = "{#output}, COUNT(*) FROM public.t = {#input}";
+    const FROM_T_FILTERED: &str = "{#output}, COUNT(*) FROM public.t (filtered) = {#input}";
 
     fn catalog() -> Catalog {
         schema_catalog(&[
@@ -447,20 +446,6 @@ mod tests {
         }
     }
 
-    fn says(keys: KeyPairs<'_>, output_text: &str, input_text: &str) -> Message {
-        let mut pieces = Vec::new();
-        for (text, slot) in keys {
-            pieces.extend([Piece::Text((*text).to_owned()), Piece::Value(ColumnName::new(*slot))]);
-        }
-        pieces.extend([
-            Piece::Text(output_text.to_owned()),
-            Piece::Count(ColumnName::new("output")),
-            Piece::Text(input_text.to_owned()),
-            Piece::Count(ColumnName::new("input")),
-        ]);
-        Message(pieces)
-    }
-
     fn output_names(probe: &Probe) -> Vec<String> {
         let schema = validate_plan(&catalog(), &probe.rows).unwrap();
         schema.columns.into_iter().map(|column| column.name.as_str().to_owned()).collect()
@@ -514,7 +499,7 @@ mod tests {
         for (output, compare, output_text, input_rows, output_rows, expected) in cases {
             let case = format!("{output:?} {compare:?}: {input_rows:?} -> {output_rows:?}");
             let (totals, probes) = bind(ungrouped(output, compare));
-            assert_eq!(probes[0].says, says(&[], output_text, FROM_T), "{case}");
+            assert_eq!(probes[0].says, says(&format!("{output_text}{FROM_T}")), "{case}");
             assert_eq!(holds(&totals, ("a", "a"), input_rows, output_rows), expected, "{case}");
         }
     }
@@ -522,16 +507,15 @@ mod tests {
     #[test]
     fn keyed_totals_produce_two_valid_probes_and_keyed_sentence() {
         let pair = &[("a", "x"), ("b", "y")];
-        let pair_says = &[("key x = ", "k0"), (", y = ", "k1")];
-        let cases: [(KeyPairs<'_>, &[&str], KeyPairs<'_>); 2] = [
-            (HASH, &["k0", "input", "output"], HASH_SAYS),
-            (pair, &["k0", "k1", "input", "output"], pair_says),
+        let cases: [(KeyPairs<'_>, &[&str], &str); 2] = [
+            (HASH, &["k0", "input", "output"], "key hash = {k0}"),
+            (pair, &["k0", "k1", "input", "output"], "key x = {k0}, y = {k1}"),
         ];
 
         for (keys, columns, key_says) in cases {
             for probe in bind(Spec { keys, ..by_hash(Compare::Equal) }).1 {
                 assert_eq!(output_names(&probe), columns);
-                assert_eq!(probe.says, says(key_says, ": SUM(tx_count) = ", FROM_T));
+                assert_eq!(probe.says, says(&format!("{key_says}: SUM(tx_count) = {FROM_T}")));
             }
         }
     }
@@ -644,7 +628,7 @@ mod tests {
         let (totals, probes) = bind(Spec { subject, ..ungrouped(Measure::Rows, Compare::Equal) });
 
         assert!(totals.input.filter.keeps_any());
-        assert_eq!(probes[0].says, says(&[], "COUNT(*) = ", FROM_T_FILTERED));
+        assert_eq!(probes[0].says, says(&format!("COUNT(*) = {FROM_T_FILTERED}")));
         let cases = [("1, NULL, 0, 1", "1, 1", true), ("1, NULL, 0", "1, 0", false)];
         assert_holds(&totals, ("a", "a"), &cases);
 
@@ -656,7 +640,8 @@ mod tests {
 
         for probe in &probes {
             let filtered_inputs = probe.rows.nodes().into_iter().filter(|node| **node == input);
-            assert_eq!(probe.says, says(HASH_SAYS, ": COUNT(*) = ", FROM_T_FILTERED));
+            let keyed = format!("key hash = {{k0}}: COUNT(*) = {FROM_T_FILTERED}");
+            assert_eq!(probe.says, says(&keyed));
             assert_eq!(filtered_inputs.count(), 1);
         }
         let input = "s0 1, s0 0, s1 NULL";

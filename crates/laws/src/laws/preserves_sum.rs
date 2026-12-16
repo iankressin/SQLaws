@@ -197,12 +197,11 @@ fn filtered_examples() -> Vec<Example> {
 }
 
 fn whole(totals: &[Option<i64>]) -> Vec<CellValue> {
-    totals
-        .iter()
-        .map(|total| {
-            total.map_or(CellValue::Null, |units| CellValue::Numeric(Numeric::from_i64(units)))
-        })
-        .collect()
+    totals.iter().copied().map(whole_cell).collect()
+}
+
+fn whole_cell(total: Option<i64>) -> CellValue {
+    total.map_or(CellValue::Null, |units| CellValue::Numeric(Numeric::from_i64(units)))
 }
 
 fn example(
@@ -250,48 +249,40 @@ const BY_NUMERIC_KEY: KeyedSite = KeyedSite {
 };
 
 fn by_customer_examples() -> Vec<Example> {
-    let site = &BY_CUSTOMER;
-    let (a, b, null) = (text("a"), text("b"), CellValue::Null);
+    let (a, b) = (Some("a"), Some("b"));
     vec![
-        keyed_example("by_both_empty", site, vec![], vec![], true),
-        keyed_example(
+        customer_example("by_both_empty", &[], &[], true),
+        customer_example(
             "by_matching_keys",
-            site,
-            vec![vec![a.clone(), int(2)], vec![a.clone(), int(3)], vec![b.clone(), null.clone()]],
-            vec![vec![a.clone(), numeric(5)], vec![b.clone(), numeric(0)]],
+            &[(a, Some(2)), (a, Some(3)), (b, None)],
+            &[(a, Some(5)), (b, Some(0))],
             true,
         ),
-        keyed_example(
+        customer_example(
             "by_null_key_matches",
-            site,
-            vec![vec![null.clone(), int(4)], vec![null.clone(), int(1)]],
-            vec![vec![null.clone(), numeric(5)]],
+            &[(None, Some(4)), (None, Some(1))],
+            &[(None, Some(5))],
             true,
         ),
-        keyed_example(
-            "by_null_key_only_in_input",
-            site,
-            vec![vec![null.clone(), int(4)]],
-            vec![],
-            false,
-        ),
-        keyed_example(
-            "by_null_key_only_in_output",
-            site,
-            vec![],
-            vec![vec![null.clone(), numeric(4)]],
-            false,
-        ),
-        keyed_example("by_lost_key", site, vec![vec![a.clone(), int(5)]], vec![], false),
-        keyed_example("by_extra_key", site, vec![], vec![vec![a.clone(), numeric(5)]], false),
-        keyed_example(
-            "by_extra_zero_key",
-            site,
-            vec![],
-            vec![vec![a, numeric(0)], vec![b, null]],
-            true,
-        ),
+        customer_example("by_null_key_only_in_input", &[(None, Some(4))], &[], false),
+        customer_example("by_null_key_only_in_output", &[], &[(None, Some(4))], false),
+        customer_example("by_lost_key", &[(a, Some(5))], &[], false),
+        customer_example("by_extra_key", &[], &[(a, Some(5))], false),
+        customer_example("by_extra_zero_key", &[], &[(a, Some(0)), (b, None)], true),
     ]
+}
+
+/// An example over `(customer, amount)` orders and `(customer, total)` output rows.
+fn customer_example(
+    name: &'static str,
+    orders: &[(Option<&str>, Option<i128>)],
+    out: &[(Option<&str>, Option<i64>)],
+    holds: bool,
+) -> Example {
+    let customer = |key: Option<&str>| key.map_or(CellValue::Null, text);
+    let orders = orders.iter().map(|&(key, amount)| vec![customer(key), int_cell(amount)]);
+    let out = out.iter().map(|&(key, total)| vec![customer(key), whole_cell(total)]);
+    keyed_example(name, &BY_CUSTOMER, orders.collect(), out.collect(), holds)
 }
 
 fn by_two_keys_examples() -> Vec<Example> {
@@ -299,14 +290,9 @@ fn by_two_keys_examples() -> Vec<Example> {
     let row = |key: Option<i128>, label: &str, amount: i128| {
         vec![int_cell(key), text(label), int(amount)]
     };
+    let matching = || vec![row(Some(1), "u", 3), row(Some(1), "v", 4), row(None, "u", 2)];
     vec![
-        keyed_example(
-            "by_two_keys_match",
-            site,
-            vec![row(Some(1), "u", 3), row(Some(1), "v", 4), row(None, "u", 2)],
-            vec![row(Some(1), "u", 3), row(Some(1), "v", 4), row(None, "u", 2)],
-            true,
-        ),
+        keyed_example("by_two_keys_match", site, matching(), matching(), true),
         keyed_example(
             "by_two_keys_mismatch",
             site,
@@ -318,24 +304,14 @@ fn by_two_keys_examples() -> Vec<Example> {
 }
 
 fn by_numeric_key_examples() -> Option<Vec<Example>> {
-    let site = &BY_NUMERIC_KEY;
     let two_and_a_half = CellValue::Numeric(Numeric::parse_output("2.5").ok()?);
-    let orders = vec![vec![int(2), int(5)]];
+    let example = |name, out_key, holds| {
+        let (orders, out) = (vec![vec![int(2), int(5)]], vec![vec![out_key, int(5)]]);
+        keyed_example(name, &BY_NUMERIC_KEY, orders, out, holds)
+    };
     Some(vec![
-        keyed_example(
-            "by_int_and_numeric_keys_match",
-            site,
-            orders.clone(),
-            vec![vec![numeric(2), int(5)]],
-            true,
-        ),
-        keyed_example(
-            "by_int_and_numeric_keys_differ",
-            site,
-            orders,
-            vec![vec![two_and_a_half, int(5)]],
-            false,
-        ),
+        example("by_int_and_numeric_keys_match", whole_cell(Some(2)), true),
+        example("by_int_and_numeric_keys_differ", two_and_a_half, false),
     ])
 }
 
@@ -432,8 +408,4 @@ fn query_example(
 
 const fn int(value: i128) -> CellValue {
     CellValue::Int(value)
-}
-
-fn numeric(units: i64) -> CellValue {
-    CellValue::Numeric(Numeric::from_i64(units))
 }
