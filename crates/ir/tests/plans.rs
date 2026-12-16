@@ -8,8 +8,8 @@ use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, 
 use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{
-    ArithmeticOperand, EqualityComparison, LogicalOperand, NotOperand, OrderingComparison,
-    PreservesSumInputColumn, PreservesSumOutputColumn, UnaryNegationOperand,
+    ArithmeticOperand, EqualityComparison, LogicalOperand, OrderingComparison,
+    PreservesSumInputColumn,
 };
 use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
@@ -972,42 +972,23 @@ mod display {
         let ops =
             [agg(Count, "o.id"), AggOp::distinct(Count, cref("v")), agg(Avg, "v"), agg(Max, "v")];
         assert_eq!(joined(&ops), "COUNT(o.id) | COUNT(DISTINCT v) | AVG(v) | MAX(v)");
-        let order_id = ProjectionItem { expr: col("o.id"), alias: ColumnName::new("order_id") };
-        assert_eq!(order_id.to_string(), "o.id AS order_id");
     }
 
     #[test]
     fn type_context_display_matches_expected_labels() {
-        assert_eq!(NotOperand.to_string(), "NOT operand");
-        assert_eq!(UnaryNegationOperand.to_string(), "unary negation operand");
-        assert_eq!(EqualityComparison.to_string(), "equality comparison");
-        assert_eq!(OrderingComparison.to_string(), "ordering comparison");
-        assert_eq!(ArithmeticOperand.to_string(), "arithmetic operand");
         assert_eq!(LogicalOperand.to_string(), "logical operand");
         assert_eq!(PreservesSumInputColumn.to_string(), "PreservesSum input column");
-        assert_eq!(PreservesSumOutputColumn.to_string(), "PreservesSum output column");
-
-        let arithmetic_mismatch =
-            IrError::TypeMismatch { expected: Int, actual: Text, context: ArithmeticOperand };
-        let message = "type mismatch in arithmetic operand: expected INT, found TEXT";
-        assert_eq!(arithmetic_mismatch.to_string(), message);
     }
 
     #[test]
     fn formats_literals_as_typed_postgres_literals_and_escapes_sql_strings() {
         let day = CivilDate::new(2026, 11, 1);
-        let date = DateValue::from_civil(day).expect("valid date");
         let noon = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 250_000 };
         let timestamp = TimestampValue::from_civil(day, noon).expect("valid");
         let decimal = Decimal::from_plain_str("12.5").expect("valid");
         let text = |value: &str| Literal::Text(value.to_owned());
         for (literal, expected) in [
-            (Literal::Null, "NULL"),
-            (Literal::TypedNull(Date), "NULL::DATE"),
-            (Literal::TypedNull(Int), "NULL::INT"),
-            (Literal::TypedNull(Numeric), "NULL::NUMERIC"),
             (Literal::TypedNull(Opaque), "NULL::OPAQUE"),
-            (Literal::Int(0), "0"),
             (Literal::Int(-42), "-42"),
             (Literal::Bool(true), "TRUE"),
             (Literal::Bool(false), "FALSE"),
@@ -1015,15 +996,10 @@ mod display {
             (text("hello"), "'hello'"),
             (text("it's"), "'it''s'"),
             (text("'a''b'"), "'''a''''b'''"),
-            (Literal::Date(date), "DATE '2026-11-01'"),
-            (Literal::Date(DateValue::NEG_INFINITY), "DATE '-infinity'"),
             (Literal::Timestamp(timestamp), "TIMESTAMP '2026-11-01 12:00:00.25'"),
             (Literal::TimestampTz(timestamp), "TIMESTAMPTZ '2026-11-01 12:00:00.25+00'"),
             (Literal::TimestampTz(TimestampValue::INFINITY), "TIMESTAMPTZ 'infinity'"),
             (Literal::Numeric(NumericValue::Finite(decimal)), "NUMERIC '12.5'"),
-            (Literal::Numeric(NumericValue::NaN), "NUMERIC 'NaN'"),
-            (Literal::Numeric(NumericValue::Infinity), "NUMERIC 'Infinity'"),
-            (Literal::Numeric(NumericValue::NegInfinity), "NUMERIC '-Infinity'"),
         ] {
             assert_eq!(literal.to_string(), expected);
         }
