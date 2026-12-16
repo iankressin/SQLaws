@@ -86,10 +86,7 @@ fn subject_is_query_output(
     });
     let hints = OutputTypeHints::from_schema(subject.columns());
     let output = session.execute_one_with_hints(&render_sql(plan), &catalog, &dataset, &hints)?;
-    let Some(subject_rows) = dataset.get(&example.subject) else {
-        panic!("{}: the dataset lacks the subject {}", example.name, example.subject);
-    };
-    assert_bag_eq(subject_rows, &output)
+    assert_bag_eq(&dataset[&example.subject], &output)
 }
 
 fn claim_in_every_form(entry_forms: Forms, example: &Example) -> Claim {

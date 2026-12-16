@@ -56,7 +56,7 @@ impl Replay {
 
 fn selecting(table: &str, columns: &[&str]) -> Query {
     let sql = format!("SELECT {} FROM {table}", columns.join(", "));
-    Query { sql, plan: select(table, columns) }
+    Query { sql, plan: project_columns(scan(table, None), columns) }
 }
 
 fn selecting_all(name: &'static str, table: &str, ddl: &str, rows: TableInstance) -> Replay {

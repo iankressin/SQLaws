@@ -79,12 +79,10 @@ fn scale_zero_decimals_decode_as_int_only_where_int_is_expected_and_replay() {
     let law = unique_law(&["whole"], false);
     let spec = spec(cat, Vec::new(), vec![law.clone()], 4);
     let duplicate = scales_row_with(2, numeric_cell("3"));
-    let cx = Counterexample {
-        inputs: scales_inputs(vec![duplicate.clone(), duplicate]),
-        output: tbl(["whole"], [[numeric_cell("3")], [numeric_cell("3")]]),
-    };
-    let plan = select("t", &["whole"]);
-    assert_eq!(verify_counterexample("SELECT whole FROM t", &plan, &spec, &law, &cx), Ok(()));
+    let output = tbl(["whole"], [[numeric_cell("3")], [numeric_cell("3")]]);
+    let cx = Counterexample { inputs: scales_inputs(vec![duplicate.clone(), duplicate]), output };
+    let plan = project_columns(scan("t", None), &["whole"]);
+    assert_eq!(verify_counterexample(sql, &plan, &spec, &law, &cx), Ok(()));
 }
 
 #[test]

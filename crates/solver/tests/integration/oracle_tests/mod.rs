@@ -59,10 +59,6 @@ fn fan_out_inputs() -> Dataset {
     orders_and_payments([[int(1), int(100)]], [[int(10), int(1)], [int(20), int(1)]])
 }
 
-fn select(table: &str, columns: &[&str]) -> RelationalExpression {
-    project_columns(scan(table, None), columns)
-}
-
 fn sum_plan() -> RelationalExpression {
     aggregate(scan("orders", None), vec![], vec![agg_sum(uref("amount"), "total")])
 }

@@ -1,5 +1,5 @@
 use super::duck::{duckdb_judges, probe_row_counts};
-use super::examples::query_example;
+use super::examples::{call_in, query_example};
 use crate::support::prelude::*;
 
 const SAMPLES_PER_SITE: usize = 500;
@@ -24,26 +24,11 @@ impl SampledSite {
     }
 }
 
-fn sites_of(law: &LawName, form: Form) -> Vec<SampledSite> {
-    let examples = examples(law).unwrap_or_else(|err| panic!("examples({law}) failed: {err:?}"));
-    let mut sites: Vec<SampledSite> = Vec::new();
-    for site in examples.into_iter().filter_map(|example| site_of(law, form, example)) {
-        if !sites.contains(&site) {
-            sites.push(site);
-        }
+fn site_of(form: Form, example: Example) -> Option<SampledSite> {
+    if !example.forms(Forms::Both).contains(&form) {
+        return None;
     }
-    sites
-}
-
-fn site_of(law: &LawName, form: Form, example: Example) -> Option<SampledSite> {
-    let call = match (form, &example.query) {
-        (Form::Law, _) => example.call.clone(),
-        (Form::Axiom, Some(_)) => return None,
-        (Form::Axiom, None) => as_axiom(&example.call, &example.subject).unwrap_or_else(|err| {
-            panic!("as_axiom failed for example `{}` of {law}: {err:?}", example.name)
-        }),
-    };
-    let catalog = example.catalog();
+    let (call, catalog) = (call_in(form, &example.call, &example.subject), example.catalog());
     Some(SampledSite { form, catalog, subject: example.subject, query: example.query, call })
 }
 
@@ -104,7 +89,14 @@ fn check_site(session: &mut DuckDbSession, site: &SampledSite, seed: u64) -> BTr
 
 fn seeded_sites(law: &LawName) -> Vec<(u64, SampledSite)> {
     let forms = forms(law).unwrap_or_else(|err| panic!("forms({law}) failed: {err:?}"));
-    let sites = sites_of(law, if forms.has(Form::Law) { Form::Law } else { Form::Axiom });
+    let form = if forms.has(Form::Law) { Form::Law } else { Form::Axiom };
+    let examples = examples(law).unwrap_or_else(|err| panic!("examples({law}) failed: {err:?}"));
+    let mut sites: Vec<SampledSite> = Vec::new();
+    for site in examples.into_iter().filter_map(|example| site_of(form, example)) {
+        if !sites.contains(&site) {
+            sites.push(site);
+        }
+    }
     assert!(!sites.is_empty(), "{law} has no example site");
     (0_u64..).zip(sites).collect()
 }
@@ -170,9 +162,8 @@ shard_tests! {
 #[test]
 fn a_query_site_reads_its_subject_rows_from_duckdb() {
     let example = query_example(Vec::new(), eq(ucol("b"), int_lit(1)), Vec::new(), true);
-    let law = example.call.law().clone();
-    assert_eq!(site_of(&law, Form::Axiom, example.clone()), None);
-    let site = site_of(&law, Form::Law, example).expect("a query example gives a law site");
+    assert_eq!(site_of(Form::Axiom, example.clone()), None);
+    let site = site_of(Form::Law, example).expect("a query example gives a law site");
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
     assert_eq!(check_site(&mut session, &site, 0), BTreeSet::from([false, true]));
 }

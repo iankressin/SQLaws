@@ -67,7 +67,7 @@ fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
     let law = unique_law(&[columns[0]], false);
     let verification_spec = spec(quoted_catalog, vec![], vec![law.clone()], 4);
     let cx = Counterexample { inputs: input_tables, output: rows };
-    let plan = select(table_name, &columns);
+    let plan = project_columns(scan(table_name, None), &columns);
     assert_eq!(verify_counterexample(sql, &plan, &verification_spec, &law, &cx), Ok(()));
 }
 
