@@ -45,7 +45,7 @@ Lower new syntax into existing IR unless its Z3 encoding has to differ ([ADR 001
 | A function the frontend recognises by name | A row in `lower/functions.rs` |
 | A new aggregate function | An `AggFunc` variant and its `result` rule in `crates/ir/src/aggregate.rs`, an `AggEncoder` in `crates/solver/src/relational/aggregate.rs`, and a `functions.rs` row |
 | A clause that is currently rejected | Remove its row from the stage's `*_CLAUSES` list and add the stage in `lower/select.rs` |
-| A new column modifier | A `ColumnType` field and its rule in `crates/ir/src/validate/plan.rs` |
+| A new column modifier | A `ColumnType` field and its propagation rule in `crates/ir/src/validate.rs` |
 
 Then add a fixture `crates/cli/tests/fixtures/<feature>.sql` whose `-- check: <schema> => Outcome, ...` header lines declare each CLI run, and a row in `SQL_FEATURES` (`crates/frontend/src/reference.rs`) copied into the README between `<!-- sql:begin -->` and `<!-- sql:end -->`.
 

@@ -9,10 +9,9 @@ with `sqlws/scalar-comparisons` at `a9a64ce`. Each PR was measured with
 `git diff BASE...HEAD` against its parent branch. PR #68 is not part of the
 stack and is left out. Line numbers refer to the stack tip.
 
-The analysis below describes the code before the refactor. "Status in the
-repository" at the end records what the refactor stack (#81 to #85, #87,
-`refactor/7-printer` and `refactor/8-consolidate`) implemented. Line numbers
-in the analysis refer to the code before that stack.
+The analysis below describes the code before the refactor. The
+[status table](#status-in-the-repository) records what PRs #81 to #85
+and #87 to #89 implemented.
 
 ## The stack
 
@@ -410,17 +409,17 @@ above, not a measurement.
 
 ## Status in the repository
 
-All seven proposals are in place after the refactor stack. Two parts of P3 deviate on purpose; the reasons are recorded in ADR 0017.
+The refactor stack implements all seven proposals. [ADR 0017](adr/0017-column-types.md) explains the two departures from P3.
 
 | Proposal | Status | Evidence |
 |---|---|---|
-| P1 traversal | Done (#82) | `RelationalExpression::{inputs, expressions, map_inputs, nodes, scanned_tables, max_rows}` and `ScalarExpression::{children, nodes, columns, conjuncts, try_map_columns}` in `crates/ir`. `collect_tables`, `scans_of`, `collect_plan_literals`, `at_most_one_row`, `contains_limit`, `collect_exposed_aliases`, `collect_filters` and the shared `filter_predicate` use them. `query_where`, `input_scope` and `required_row_source` keep their per-variant SQL decisions. |
-| P2 aggregate shape | Done (#83) | `AggOp { func, arg, distinct }` and `AggFunc::result` in `crates/ir/src/aggregate.rs`. One `UnsupportedAggregateArgument` error keeps the old messages. The solver has `AggEncoder` and `GroupView` (cached non-NULL members, distinct members per group); `ResolvedAgg`, `extremum.rs` and `start` are gone, and AVG reads SUM, COUNT, MIN and MAX through the view. The frontend has the aggregate rows in `lower/functions.rs`. |
-| P3 type descriptor | Done, with two deviations (#84, ADR 0017) | `ColumnType { sql, typmod, collation }` on `ColumnDef` and `OutputColumn`. The solver's `SymColMeta` is gone: relations carry the IR `OutputSchema` from `project_schema`, `join_schema`, `aggregate_schema` and `rename_schema`, and the `encode_project` typmod lookup is gone. Text columns carry the session collation. First deviation: the frontend still tracks the declared modifier (ADR 0015) for JOIN USING, DISTINCT sort keys and grouped relabels. Second deviation: `TextBefore` stays, so ADR 0013 is unchanged. |
-| P4 frontend stages | Done (#85) | `lower/parse.rs`, `lower/select.rs` (per-stage `*_CLAUSES` rows), `lower/analyze.rs` (`bind_column`, `reject_opaque`, `require_collation`, `wider_type`), `lower/operators.rs`, `lower/functions.rs` and `lower/rewrite.rs`. `lower/mod.rs` is 111 lines with no parser fixes. A differential corpus of 126,910 query and schema pairs is byte-identical before and after. |
-| P5 rule for existing IR | Done (ADR 0016) | `docs/adr/0016-lower-to-existing-ir.md`. A probe branch added `IS [NOT] DISTINCT FROM` by touching 5 files: an `expr.rs` arm, a `rewrite.rs` rule, a `reference.rs` row, the README row and one fixture. |
-| P6 shared printer | Done (`refactor/7-printer`) | `SqlDialect` and `InDialect` in `crates/ir/src/display.rs`. The fuzz renderer's `DuckDb` dialect supplies quoted columns, DuckDB literals and the `ESCAPE` clause. The renderer has no operator or aggregate mapping of its own. |
-| P7 data-driven tests and docs | Done (#81, #87, `refactor/8-consolidate`) | CLI checks are `-- check:` fixture headers run by one runner. The frontend tests share `tests/frontend/common.rs`. The PostgreSQL 16 case tables are TSV data. `SQL_FEATURES` in `crates/frontend/src/reference.rs` generates the README table between `<!-- sql:begin -->` and `<!-- sql:end -->`, and a test checks it. Solver, IR, laws, LSP and CLI unit tests are table-driven. |
+| P1 traversal | Done (#82) | `RelationalExpression::{inputs, expressions, map_inputs, nodes, scalar_nodes, scanned_tables, max_rows}` and `ScalarExpression::{children, nodes, columns, conjuncts, try_map_columns}` in `crates/ir` support table, literal, filter and alias collection, row bounds and the shared `where_predicate` test helper. `query_where`, `input_scope` and `required_row_source` keep their per-variant SQL decisions. |
+| P2 aggregate shape | Done (#83, #89) | `AggOp { func, arg, distinct }` and `AggFunc::result` in `crates/ir/src/aggregate.rs`. One `UnsupportedAggregateArgument` error keeps the old messages. Each `AggEncoder` reads a `GroupView` that caches non-NULL and distinct members per column within the group. AVG reuses SUM, COUNT, MIN and MAX through the view. The frontend lists aggregates in `lower/functions.rs`. |
+| P3 type descriptor | Done (#84, ADR 0017) | `ColumnDef` and `OutputColumn` carry `ColumnType { sql, typmod, collation }`. Solver relations use the IR `OutputSchema` from `project_schema`, `join_schema`, `aggregate_schema` and `rename_schema`, eliminating `SymColMeta` and the typmod lookup in `encode_project`. Text columns carry the session collation. The frontend keeps the declared modifier for JOIN USING, DISTINCT sort keys and grouped relabels (ADR 0015), and text comparisons keep `TextBefore` (ADR 0013). |
+| P4 frontend stages | Done (#85) | `lower/parse.rs` owns parser fixes, `lower/select.rs` runs the clause stages and `lower/analyze.rs` defines `bind_column`, `reject_opaque`, `require_collation` and `wider_type`. The tables and rewrites live in `lower/operators.rs`, `lower/functions.rs` and `lower/rewrite.rs`. Across 3,890 SQL inputs and 59 valid schemas, preparation and lowering produced byte-identical results for all 229,510 pairs compared with #84. |
+| P5 rule for existing IR | Done (#88, [ADR 0016](adr/0016-lower-to-existing-ir.md)) | A probe branch added `IS [NOT] DISTINCT FROM` in five files with an `expr.rs` arm, a `rewrite.rs` rule, a `reference.rs` row, the README row and one fixture. |
+| P6 shared printer | Done (#88) | `SqlDialect` and `InDialect` in `crates/ir/src/display.rs`. The fuzz renderer's `DuckDb` dialect supplies quoted columns, DuckDB literals and the `ESCAPE` clause. The renderer has no operator or aggregate mapping of its own. |
+| P7 data-driven tests and docs | Done (#81, #87, #89) | One CLI runner reads `-- check:` fixture headers. The frontend tests share `tests/frontend/common.rs`. The PostgreSQL 16 case tables are TSV data. `SQL_FEATURES` in `crates/frontend/src/reference.rs` generates the README table between `<!-- sql:begin -->` and `<!-- sql:end -->`, and a test checks it. Solver, IR, laws, LSP and CLI unit tests use case tables. `AGENTS.md` specifies when to assign ADR numbers. |
 
 ## Method and limits
 
