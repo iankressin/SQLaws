@@ -1,17 +1,11 @@
 use crate::law_checks::pin::pin_dataset;
 use crate::support::prelude::*;
 
-type Dataset = BTreeMap<TableName, TableInstance>;
-
 const X_VALUES: [Option<&str>; 6] =
     [None, Some("-Infinity"), Some("-1.5"), Some("0"), Some("Infinity"), Some("NaN")];
 
 fn x_catalog() -> Catalog {
     tables(&[("t", "x numeric")])
-}
-
-fn kx_catalog() -> Catalog {
-    tables(&[("t", "k int, x numeric")])
 }
 
 fn x_rows(values: &[Option<&str>]) -> Dataset {
@@ -117,9 +111,10 @@ fn a_sum_is_finite_unless_it_is_null_or_a_special_value_reaches_it() {
 #[test]
 fn a_finite_axiom_on_the_input_proves_the_output() {
     let law = finite_law("total");
-    let x_never_null = verifier(kx_catalog(), 3).with(vec![not_null_axiom("t", "x")]);
+    let kx = verifier(tables(&[("t", "k int, x numeric")]), 3);
+    let x_never_null = kx.with(vec![not_null_axiom("t", "x")]);
     for plan in [sum_of_x(&["k"]), x_minus_x(scan("t", None))] {
-        verifier(kx_catalog(), 3).with(vec![finite_axiom("t", "x")]).proves(&plan, &law);
+        kx.with(vec![finite_axiom("t", "x")]).proves(&plan, &law);
         let witness = witness_of(&plan, &x_never_null, &law);
         let total = witness.as_ref().and_then(|witness| witness.row.cells.last());
         assert!(

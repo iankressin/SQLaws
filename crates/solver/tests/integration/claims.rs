@@ -44,13 +44,6 @@ fn proven(max: usize) -> Outcome {
     Outcome::Proven { bound: bound(max), uses: Vec::new() }
 }
 
-fn violated(outcome: Outcome) -> (Counterexample, Witness) {
-    let Outcome::Violated { counterexample, witness } = outcome else {
-        panic!("expected Violated, got {outcome:#?}")
-    };
-    (counterexample, witness)
-}
-
 fn null_amount(input: RelationalExpression) -> RelationalExpression {
     filter(input, is_null(ucol("amount")))
 }
@@ -93,7 +86,6 @@ fn counting_probes_find_empty_inputs_and_duplicate_rows() {
     }
     assert_eq!(witness.row.cells, vec![CellValue::Int(0)]);
 
-    let catalog = orders_catalog();
     let law = claim("id is unique", vec![probe(counted(orders()))]);
     let (counterexample, witness) = violated(outcome(&orders(), &catalog, &[], &law, 3));
     assert_eq!(witness.row.cells[1], CellValue::Int(2));
@@ -170,8 +162,9 @@ fn invalid_claims_are_rejected_before_solving() {
     );
 }
 
-fn no_overlap_verdicts(ty: SqlType, rows: Vec<Row>) -> (bool, Outcome) {
-    let catalog = table_catalog("spans", vec![null_col("lo", ty), null_col("hi", ty)]);
+fn assert_no_overlap_agrees(ty: &str, rows: Vec<Row>, expected: bool) {
+    let shown = format!("{rows:?}");
+    let catalog = tables(&[("spans", &format!("lo {ty}, hi {ty}"))]);
     let spans = TableName::public("spans");
     let dataset = BTreeMap::from([(spans.clone(), table_rows(&["lo", "hi"], rows))]);
     let host = CatalogHost { catalog: &catalog };
@@ -182,16 +175,11 @@ fn no_overlap_verdicts(ty: SqlType, rows: Vec<Row>) -> (bool, Outcome) {
         .with("end", Value::column("hi"));
     let world = World::new(&dataset[&spans], &dataset);
     let verdict = holds(&call, &site, &world).expect("holds reads the spans");
+    assert_eq!(verdict, expected, "holds on {shown}");
     let claims = bind(&call, &site).expect("no_overlap(lo, hi) binds");
     let [law]: [Claim; 1] = claims.try_into().expect("one call gives one claim");
     let axioms = pin_dataset(&catalog, &dataset);
-    (verdict, outcome(&scan("spans", None), &catalog, &axioms, &law, 2))
-}
-
-fn assert_no_overlap_agrees(ty: SqlType, rows: Vec<Row>, expected: bool) {
-    let shown = format!("{rows:?}");
-    let (verdict, result) = no_overlap_verdicts(ty, rows);
-    assert_eq!(verdict, expected, "holds on {shown}");
+    let result = outcome(&scan("spans", None), &catalog, &axioms, &law, 2);
     let solver_agrees = match &result {
         Outcome::Proven { bound: proven, .. } => expected && *proven == bound(2),
         Outcome::Violated { .. } => !expected,
@@ -201,43 +189,26 @@ fn assert_no_overlap_agrees(ty: SqlType, rows: Vec<Row>, expected: bool) {
 
 #[test]
 fn no_overlap_follows_postgres_numeric_nan_and_infinity_order() {
-    let number = numeric_cell;
-    let cases = [
-        (vec![row([number("0"), number("NaN")]), row([number("5"), number("10")])], false),
-        (vec![row([number("NaN"), number("NaN")]), row([number("0"), number("10")])], true),
-        (
-            vec![row([number("-Infinity"), number("0")]), row([number("0"), number("Infinity")])],
-            true,
-        ),
-    ];
-    for (rows, expected) in cases {
-        assert_no_overlap_agrees(SqlType::Numeric, rows, expected);
+    let numeric_spans = |spans: [(&str, &str); 2]| {
+        spans.map(|(lo, hi)| row([numeric_cell(lo), numeric_cell(hi)])).to_vec()
+    };
+    for (spans, expected) in [
+        ([("0", "NaN"), ("5", "10")], false),
+        ([("NaN", "NaN"), ("0", "10")], true),
+        ([("-Infinity", "0"), ("0", "Infinity")], true),
+    ] {
+        assert_no_overlap_agrees("numeric", numeric_spans(spans), expected);
     }
     let at = |micros| CellValue::TimestampTz(Timestamp::from_micros(micros).expect("a timestamp"));
-    let (past, future) = (
-        CellValue::TimestampTz(Timestamp::NEG_INFINITY),
-        CellValue::TimestampTz(Timestamp::INFINITY),
-    );
+    let past = CellValue::TimestampTz(Timestamp::NEG_INFINITY);
+    let future = CellValue::TimestampTz(Timestamp::INFINITY);
     let cases = [
         (vec![row([past.clone(), at(0)]), row([at(0), future.clone()])], true),
         (vec![row([past, future]), row([at(0), at(1)])], false),
     ];
     for (rows, expected) in cases {
-        assert_no_overlap_agrees(SqlType::TimestampTz, rows, expected);
+        assert_no_overlap_agrees("timestamptz", rows, expected);
     }
-}
-
-fn amount_bound_claim(catalog: &Catalog, law: &str) -> Claim {
-    let subject = Relation::from_table(catalog, &TableName::public("totals"))
-        .expect("totals is in the catalog");
-    let host = CatalogHost { catalog };
-    let site = Site { subject: &subject, host: &host, form: Form::Law };
-    let call = Call::new(LawName::new(law))
-        .with("input_table", Value::table("tokens"))
-        .with("output_column", Value::column("amount"));
-    let claims = bind(&call, &site).unwrap_or_else(|err| panic!("{law} must bind: {err:?}"));
-    let [claim] = <[Claim; 1]>::try_from(claims).expect("one claim");
-    claim
 }
 
 fn one_token_and_amount(law: &str, amount: &str) -> Outcome {
@@ -246,9 +217,16 @@ fn one_token_and_amount(law: &str, amount: &str) -> Outcome {
         ("tokens", table_rows(&["id"], vec![row([CellValue::Int(1)])])),
         ("totals", table_rows(&["amount"], vec![row([numeric_cell(amount)])])),
     ]);
-    let axioms = pin_dataset(&catalog, &dataset);
-    let claim = amount_bound_claim(&catalog, law);
-    outcome(&scan("totals", None), &catalog, &axioms, &claim, 1)
+    let subject = Relation::from_table(&catalog, &TableName::public("totals"))
+        .expect("totals is in the catalog");
+    let host = CatalogHost { catalog: &catalog };
+    let site = Site { subject: &subject, host: &host, form: Form::Law };
+    let call = Call::new(LawName::new(law))
+        .with("input_table", Value::table("tokens"))
+        .with("output_column", Value::column("amount"));
+    let claims = bind(&call, &site).unwrap_or_else(|err| panic!("{law} must bind: {err:?}"));
+    let [claim] = <[Claim; 1]>::try_from(claims).expect("one claim");
+    outcome(&scan("totals", None), &catalog, &pin_dataset(&catalog, &dataset), &claim, 1)
 }
 
 #[test]
