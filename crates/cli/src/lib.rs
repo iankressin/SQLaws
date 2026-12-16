@@ -7,6 +7,8 @@ mod render;
 mod runner;
 mod violation;
 
+#[cfg(any(feature = "sqlx", feature = "diesel", feature = "sea-orm"))]
+pub use application::adapters;
 pub use application::{
     Assumption, CheckError, Error, Field, InputColumn, Law, Override, Param, ParameterInfo,
     ParameterKey, Projection, Query, QuerySpec, RawSql, Report, Result, RowType, Schema, Source,

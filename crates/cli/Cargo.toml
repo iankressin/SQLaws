@@ -10,17 +10,23 @@ readme.workspace = true
 
 [features]
 schema = ["dep:sqlws-macros"]
+sqlx = ["dep:sqlx"]
+sea-orm = ["dep:sea-orm"]
+diesel = ["dep:diesel"]
 
 [dependencies]
 clap = { workspace = true }
 comfy-table = { workspace = true }
+diesel = { workspace = true, optional = true }
 miette = { workspace = true, features = ["fancy-no-syscall"] }
+sea-orm = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlws-frontend = { workspace = true }
 sqlws-ir = { workspace = true }
 sqlws-macros = { workspace = true, optional = true }
 sqlws-solver = { workspace = true }
+sqlx = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
