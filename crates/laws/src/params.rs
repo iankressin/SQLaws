@@ -117,14 +117,9 @@ impl Params {
     #[must_use]
     pub fn syntax(&self, law: &str) -> String {
         let positional: Vec<String> = self.positional.iter().map(Param::syntax).collect();
-        let mut text = format!("{law}({}", positional.join(", "));
-        for option in self.options {
-            text.push_str("[, ");
-            text.push_str(&option.option_syntax());
-            text.push(']');
-        }
-        text.push(')');
-        text
+        let options: Vec<String> =
+            self.options.iter().map(|option| format!("[, {}]", option.option_syntax())).collect();
+        format!("{law}({}{})", positional.join(", "), options.concat())
     }
 
     #[must_use]

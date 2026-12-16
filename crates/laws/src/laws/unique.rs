@@ -83,12 +83,7 @@ impl Law for Unique {
         vec![
             example("empty_table", vec![], on_a.clone(), true),
             example("duplicate_key", vec![row(one(), "x"), row(one(), "y")], on_a.clone(), false),
-            example(
-                "duplicate_rows",
-                vec![row(one(), "x"), row(one(), "x")],
-                on_a_b.clone(),
-                false,
-            ),
+            example("duplicate_rows", vec![row(one(), "x"); 2], on_a_b.clone(), false),
             example("two_columns_differ", vec![row(one(), "x"), row(one(), "y")], on_a_b, true),
             example("null_keys_collide", null_keys(), on_a, false),
             example("null_keys_distinct", null_keys(), on_a_nulls_distinct, true),

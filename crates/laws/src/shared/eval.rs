@@ -80,17 +80,13 @@ fn binary(op: BinaryOp, left: CellValue, right: CellValue) -> Result<CellValue, 
         BinaryOp::Gt => Ok(truth_cell(order(&left, &right)?.map(Ordering::is_gt))),
         BinaryOp::Gte => Ok(truth_cell(order(&left, &right)?.map(Ordering::is_ge))),
         BinaryOp::TextBefore => text_before(&left, &right),
-        BinaryOp::Like | BinaryOp::ILike => match_pattern(op, &left, &right),
+        BinaryOp::Like | BinaryOp::ILike => like(op, &left, &right),
         BinaryOp::Add => arithmetic(&left, &right, i128::checked_add, numeric_sum),
         BinaryOp::Sub => arithmetic(&left, &right, i128::checked_sub, numeric_difference),
     }
 }
 
-fn match_pattern(
-    op: BinaryOp,
-    left: &CellValue,
-    right: &CellValue,
-) -> Result<CellValue, WorldError> {
+fn like(op: BinaryOp, left: &CellValue, right: &CellValue) -> Result<CellValue, WorldError> {
     let Some((value, source)) = text_operands(left, right)? else {
         return Ok(CellValue::Null);
     };

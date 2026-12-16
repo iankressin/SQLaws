@@ -127,10 +127,7 @@ fn key_list(pairs: &[(ColumnName, ColumnName)]) -> Option<String> {
 }
 
 fn key(input: &ColumnName, output: &ColumnName) -> String {
-    if input == output {
-        return input.to_string();
-    }
-    format!("{input} -> {output}")
+    if input == output { input.to_string() } else { format!("{input} -> {output}") }
 }
 
 #[cfg(test)]

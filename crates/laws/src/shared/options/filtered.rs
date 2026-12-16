@@ -35,10 +35,8 @@ impl Filtered {
         let plan = site.subject.plan();
         let scans = plan.scanned_tables().into_iter().filter(|scanned| *scanned == table).count();
         if scans >= 2 {
-            return Err(refused(
-                law,
-                FilterRefusal::ReadsTableTwice { table: table.clone(), scans },
-            ));
+            let reason = FilterRefusal::ReadsTableTwice { table: table.clone(), scans };
+            return Err(refused(law, reason));
         }
         let Some((rows, predicate)) = query_where(plan) else {
             return Ok(Self::default());

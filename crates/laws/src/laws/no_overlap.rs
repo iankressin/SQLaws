@@ -306,16 +306,10 @@ fn query_example() -> Example {
     let int_row = |values: &[i128]| values.iter().copied().map(CellValue::Int).collect();
     let columns =
         [("interval", SqlType::Int), ("open_time", SqlType::Int), ("close_time", SqlType::Int)];
-    let candles = ExampleTable::public(
-        "candles",
-        &columns,
-        vec![int_row(&[60, 1, 3]), int_row(&[300, 1, 5]), int_row(&[60, 3, 5])],
-    );
-    let out = ExampleTable::public(
-        "out",
-        &[("open_time", SqlType::Int), ("close_time", SqlType::Int)],
-        vec![int_row(&[1, 3]), int_row(&[3, 5])],
-    );
+    let candle_rows = vec![int_row(&[60, 1, 3]), int_row(&[300, 1, 5]), int_row(&[60, 3, 5])];
+    let candles = ExampleTable::public("candles", &columns, candle_rows);
+    let out_columns = [("open_time", SqlType::Int), ("close_time", SqlType::Int)];
+    let out = ExampleTable::public("out", &out_columns, vec![int_row(&[1, 3]), int_row(&[3, 5])]);
     let query =
         select_where("candles", "c", &["open_time", "close_time"], eq(column("interval"), int(60)));
     let name = "query_where_isolates_non_overlapping_interval";

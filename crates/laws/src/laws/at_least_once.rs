@@ -61,12 +61,7 @@ const FILTERED: &[QueryCase] = &[
         &[Some(1)],
         true,
     ),
-    (
-        "filtered_keeps_duplicates",
-        &[(Some(1), Some(1)), (Some(1), Some(1))],
-        &[Some(1), Some(1)],
-        true,
-    ),
+    ("filtered_keeps_duplicates", &[(Some(1), Some(1)); 2], &[Some(1); 2], true),
 ];
 
 const WHERE_WITHOUT_FILTERED: &[QueryCase] = &[(
