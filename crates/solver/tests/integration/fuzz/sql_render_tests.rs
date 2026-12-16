@@ -33,13 +33,14 @@ fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
         ],
     );
     let expected = concat!(
-        r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", DATE "#,
-        r#"'0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", TIMESTAMPTZ '2026-11-01 "#,
-        r#"12:00:00.500000+00' AS "tz", CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS "#,
-        r#"DECIMAL(38, 3)) AS "b", CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, "#,
-        r#"6)) AS "tn", NOT "t""1"."f" AS "un", -"t""1"."x" AS "ug", "t""1"."x" IS NULL AS "in", "#,
-        r#""t""1"."x" IS NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy" FROM "#,
-        r#""public"."a""b" AS "t""1""#,
+        r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", "#,
+        r#"DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
+        r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz", "#,
+        r#"CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
+        r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "tn", "#,
+        r#"NOT "t""1"."f" AS "un", -"t""1"."x" AS "ug", "t""1"."x" IS NULL AS "in", "#,
+        r#""t""1"."x" IS NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy" "#,
+        r#"FROM "public"."a""b" AS "t""1""#,
     );
     db(&[("a\"b", "f bool, x int, y int", "")]).assert_renders(&plan, expected);
 }
