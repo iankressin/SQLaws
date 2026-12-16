@@ -88,3 +88,6 @@ lsp-isolation:
     check_tree sqlws normal,build 'sqlws-lsp|lsp-server|ls-types'
 
 check: fmt-check lint docs test policy
+
+site port="8000":
+    python3 -m http.server {{port}} --directory site

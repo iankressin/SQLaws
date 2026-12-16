@@ -1,0 +1,208 @@
+@font-face{font-family:"Dela Gothic One";font-weight:400;font-display:swap;src:url("fonts/dela-gothic-one-400-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Dela Gothic One";font-weight:400;font-display:swap;src:url("fonts/dela-gothic-one-400-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Gasoek One";font-weight:400;font-display:swap;src:url("fonts/gasoek-one-400-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Gasoek One";font-weight:400;font-display:swap;src:url("fonts/gasoek-one-400-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Potta One";font-weight:400;font-display:swap;src:url("fonts/potta-one-400-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Potta One";font-weight:400;font-display:swap;src:url("fonts/potta-one-400-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Reggae One";font-weight:400;font-display:swap;src:url("fonts/reggae-one-400-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Reggae One";font-weight:400;font-display:swap;src:url("fonts/reggae-one-400-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Shippori Antique B1";font-weight:400;font-display:swap;src:url("fonts/shippori-antique-b1-400-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Shippori Antique B1";font-weight:400;font-display:swap;src:url("fonts/shippori-antique-b1-400-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Yuji Mai";font-weight:400;font-display:swap;src:url("fonts/yuji-mai-400-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Yuji Mai";font-weight:400;font-display:swap;src:url("fonts/yuji-mai-400-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"M PLUS 1";font-weight:100 900;font-display:swap;src:url("fonts/m-plus-1-100-900-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"M PLUS 1";font-weight:100 900;font-display:swap;src:url("fonts/m-plus-1-100-900-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Murecho";font-weight:100 900;font-display:swap;src:url("fonts/murecho-100-900-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Murecho";font-weight:100 900;font-display:swap;src:url("fonts/murecho-100-900-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Zen Kaku Gothic New";font-weight:400;font-display:swap;src:url("fonts/zen-kaku-gothic-new-400-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Zen Kaku Gothic New";font-weight:400;font-display:swap;src:url("fonts/zen-kaku-gothic-new-400-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Zen Kaku Gothic New";font-weight:700;font-display:swap;src:url("fonts/zen-kaku-gothic-new-700-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Zen Kaku Gothic New";font-weight:700;font-display:swap;src:url("fonts/zen-kaku-gothic-new-700-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"BIZ UDPGothic";font-weight:400;font-display:swap;src:url("fonts/biz-udpgothic-400-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"BIZ UDPGothic";font-weight:400;font-display:swap;src:url("fonts/biz-udpgothic-400-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"BIZ UDPGothic";font-weight:700;font-display:swap;src:url("fonts/biz-udpgothic-700-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"BIZ UDPGothic";font-weight:700;font-display:swap;src:url("fonts/biz-udpgothic-700-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"M PLUS 1 Code";font-weight:100 700;font-display:swap;src:url("fonts/m-plus-1-code-100-700-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"M PLUS 1 Code";font-weight:100 700;font-display:swap;src:url("fonts/m-plus-1-code-100-700-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+
+:root,[data-theme="silk"]{
+  color-scheme:light;
+  --ground:#c9ae86;
+  --ground-2:#bd9d72;
+  --ground-3:#d4bc95;
+  --sheet:#dcc8a2;
+  --sheet-2:#d1bb93;
+  --ink:#211c16;
+  --ink-2:#4a3f31;
+  --ink-3:#7a6950;
+  --rule:rgba(33,28,22,.22);
+  --rule-strong:rgba(33,28,22,.5);
+  --line:#3a3128;
+  --line-2:rgba(58,49,40,.42);
+  --gold-1:#e2c589;
+  --gold-2:#d9ba76;
+  --gold-3:#ead293;
+  --gold-4:#d3b16a;
+  --gold-edge:#b8954f;
+  --gold-seam:rgba(120,90,40,.2);
+  --water:#a9bba9;
+  --water-2:#c4cdb9;
+  --water-3:#6d8a8c;
+  --vermilion:#b8442b;
+  --vermilion-ink:#7b2617;
+  --vermilion-wash:rgba(184,68,43,.14);
+  --malachite:#4f7d55;
+  --malachite-ink:#234629;
+  --malachite-wash:rgba(79,125,85,.16);
+  --button-bg:#211c16;
+  --button-fg:#f3e9d4;
+  --seal-fg:#f3e3cf;
+  --lacquer:#1d1712;
+  --ink-on-gold:#211c16;
+  --font-display:"Dela Gothic One";
+  --display-weight:400;
+  --display-scale:.835;
+  --display-leading:1.08;
+  --display-tracking:-.005em;
+  --font-body:"M PLUS 1";
+  --font-code:"M PLUS 1 Code";
+}
+
+[data-theme="washi"]{
+  --ground:#ece2cc;
+  --ground-2:#e2d4b8;
+  --ground-3:#f4ecdb;
+  --sheet:#f7f0e1;
+  --sheet-2:#ede3cd;
+  --ink:#1d1914;
+  --ink-2:#51473a;
+  --ink-3:#86775f;
+  --rule:rgba(29,25,20,.18);
+  --rule-strong:rgba(29,25,20,.45);
+  --line:#3a3128;
+  --line-2:rgba(58,49,40,.38);
+  --water:#a3bcb1;
+  --water-2:#cbd8cb;
+  --water-3:#5f8082;
+  --vermilion-ink:#9a3420;
+  --malachite-ink:#2f5d38;
+  --button-bg:#1d1914;
+  --button-fg:#f7f0e1;
+}
+
+[data-theme="indigo"]{
+  color-scheme:dark;
+  --ground:#1b2838;
+  --ground-2:#16212f;
+  --ground-3:#223246;
+  --sheet:#22344a;
+  --sheet-2:#1e2f43;
+  --ink:#efe6d3;
+  --ink-2:#bdb5a4;
+  --ink-3:#8b8778;
+  --rule:rgba(239,230,211,.18);
+  --rule-strong:rgba(239,230,211,.45);
+  --line:#d8cfbb;
+  --line-2:rgba(216,207,187,.38);
+  --gold-1:#d9b86f;
+  --gold-2:#cfab5f;
+  --gold-3:#e3c47d;
+  --gold-4:#c49f53;
+  --gold-edge:#a8863f;
+  --gold-seam:rgba(70,50,20,.28);
+  --water:#3b566a;
+  --water-2:#4a687b;
+  --water-3:#93b5b9;
+  --vermilion:#d65a3c;
+  --vermilion-ink:#f28d70;
+  --vermilion-wash:rgba(214,90,60,.2);
+  --malachite:#6fae7b;
+  --malachite-ink:#95d2a0;
+  --malachite-wash:rgba(111,174,123,.18);
+  --button-bg:#efe6d3;
+  --button-fg:#1b2838;
+  --seal-fg:#fbeee0;
+  --lacquer:#0f1722;
+  --ink-on-gold:#1a140e;
+}
+
+[data-theme="lacquer"]{
+  color-scheme:dark;
+  --ground:#17130f;
+  --ground-2:#120f0b;
+  --ground-3:#201a14;
+  --sheet:#241d16;
+  --sheet-2:#1e1812;
+  --ink:#eee3cd;
+  --ink-2:#b6aa92;
+  --ink-3:#857a66;
+  --rule:rgba(238,227,205,.16);
+  --rule-strong:rgba(238,227,205,.42);
+  --line:#cdbf9f;
+  --line-2:rgba(205,191,159,.36);
+  --gold-1:#c9a45c;
+  --gold-2:#bd974f;
+  --gold-3:#d6b36b;
+  --gold-4:#b18a44;
+  --gold-edge:#8e6d33;
+  --gold-seam:rgba(40,28,10,.35);
+  --water:#2d413c;
+  --water-2:#3a524c;
+  --water-3:#86aa9f;
+  --vermilion:#cf5233;
+  --vermilion-ink:#f08263;
+  --vermilion-wash:rgba(207,82,51,.2);
+  --malachite:#5f9c6a;
+  --malachite-ink:#8fcb99;
+  --malachite-wash:rgba(95,156,106,.18);
+  --button-bg:#eee3cd;
+  --button-fg:#17130f;
+  --seal-fg:#fbeee0;
+  --lacquer:#0b0907;
+  --ink-on-gold:#1a140e;
+}
+
+[data-font="gasoek"]{--font-display:"Gasoek One";--display-weight:400;--display-scale:.88;--display-leading:1.02;--display-tracking:0}
+[data-font="potta"]{--font-display:"Potta One";--display-weight:400;--display-scale:.89;--display-leading:1.1;--display-tracking:0}
+[data-font="reggae"]{--font-display:"Reggae One";--display-weight:400;--display-scale:.91;--display-leading:1.08;--display-tracking:0}
+[data-font="antique"]{--font-display:"Shippori Antique B1";--display-weight:400;--display-scale:1;--display-leading:1.08;--display-tracking:-.01em}
+[data-font="mai"]{--font-display:"Yuji Mai";--display-weight:400;--display-scale:.93;--display-leading:1.14;--display-tracking:0}
+
+[data-body="zen"]{--font-body:"Zen Kaku Gothic New"}
+[data-body="biz"]{--font-body:"BIZ UDPGothic"}
+[data-body="murecho"]{--font-body:"Murecho"}
+
+.tune{position:fixed;right:16px;bottom:16px;z-index:60;font:500 13px/1.3 var(--font-body),system-ui,sans-serif;color:var(--ink)}
+.tune-toggle{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border:1px solid var(--rule-strong);border-radius:999px;background:var(--sheet);color:var(--ink);font:inherit;cursor:pointer;box-shadow:0 6px 24px rgba(0,0,0,.18)}
+.tune-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+.tune-panel{position:absolute;right:0;bottom:52px;width:min(340px,calc(100vw - 32px));max-height:min(640px,calc(100vh - 96px));max-height:min(640px,calc(100dvh - 96px));overflow:auto;padding:16px 16px 18px;border:1px solid var(--rule-strong);border-radius:12px;background:var(--sheet);box-shadow:0 16px 48px rgba(0,0,0,.28)}
+.tune-panel[hidden]{display:none}
+.tune-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin:0 0 6px}
+.tune-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;padding-top:6px}
+.tune-head h2{margin:0;font:inherit;font-weight:700;font-size:14px}
+.tune-head p{margin:0;color:var(--ink-2);font-size:12px}
+.tune-close{flex:none;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;margin:-4px -6px 0 0;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink-2);cursor:pointer}
+.tune-close:hover{background:var(--sheet-2);color:var(--ink)}
+.tune-close:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.tune-close svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+.tune fieldset{margin:12px 0 0;padding:0;border:0}
+.tune legend{padding:0;margin:0 0 6px;font-weight:700;font-size:12px;color:var(--ink-2)}
+.tune-options{display:grid;gap:4px}
+.tune-options.two{grid-template-columns:1fr 1fr}
+.tune-option{position:relative;display:flex;align-items:center;gap:10px;min-height:40px;padding:6px 10px;border:1px solid transparent;border-radius:8px;cursor:pointer;color:var(--ink);text-decoration:none}
+.tune-option:hover{background:var(--sheet-2)}
+.tune-option input{position:absolute;opacity:0;pointer-events:none}
+.tune-option:has(input:checked),.tune-option[aria-current="page"]{border-color:var(--ink);background:var(--sheet-2)}
+.tune-option:has(input:focus-visible),.tune-option:focus-visible,.tune-toggle:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.tune-option.stack{flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;min-height:50px}
+.tune-option.stack .tune-name{margin-left:0}
+.tune-sample{font-size:20px;line-height:1.1}
+.tune-sample.body{font-size:14px}
+.tune-name{margin-left:auto;font-size:11px;color:var(--ink-2);white-space:nowrap}
+.tune-swatch{flex:none;width:24px;height:24px;border-radius:50%;border:1px solid var(--rule-strong)}
+.tune-panel{color-scheme:inherit}
+.tune-toggle{justify-content:center;width:44px;min-height:44px;padding:0}
+.tune-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.tune-panel{bottom:56px}
+@media (pointer:coarse){.tune-toggle{min-height:44px}.tune-option{min-height:44px}.tune-close{width:44px;height:44px;margin:-10px -12px 0 0}}
+@media (max-width:480px){.tune{right:12px;bottom:12px}}

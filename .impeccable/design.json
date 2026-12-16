@@ -1,0 +1,455 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-12T01:07:12+00:00",
+  "title": "Design System: sqlws",
+  "extensions": {
+    "colorMeta": {
+      "ground": {
+        "role": "neutral",
+        "displayName": "Ground",
+        "canonical": "#000000",
+        "cssVar": "--bg",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#5e5e5e",
+          "#7d7d7d",
+          "#9e9e9e",
+          "#bdbdbd",
+          "#d9d9d9",
+          "#f2f2f2"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#f5f5f5",
+        "cssVar": "--ink",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#5e5e5e",
+          "#7d7d7d",
+          "#9e9e9e",
+          "#bdbdbd",
+          "#d9d9d9",
+          "#f2f2f2"
+        ]
+      },
+      "read": {
+        "role": "neutral",
+        "displayName": "Read",
+        "canonical": "#d9d9d9",
+        "cssVar": "--read",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#5e5e5e",
+          "#7d7d7d",
+          "#9e9e9e",
+          "#bdbdbd",
+          "#d9d9d9",
+          "#f2f2f2"
+        ]
+      },
+      "dim": {
+        "role": "neutral",
+        "displayName": "Dim",
+        "canonical": "rgba(245,245,245,.64)",
+        "cssVar": "--dim",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#5e5e5e",
+          "#7d7d7d",
+          "#9e9e9e",
+          "#bdbdbd",
+          "#d9d9d9",
+          "#f2f2f2"
+        ]
+      },
+      "faint": {
+        "role": "neutral",
+        "displayName": "Faint",
+        "canonical": "rgba(245,245,245,.52)",
+        "cssVar": "--faint",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#5e5e5e",
+          "#7d7d7d",
+          "#9e9e9e",
+          "#bdbdbd",
+          "#d9d9d9",
+          "#f2f2f2"
+        ]
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Rule",
+        "canonical": "rgba(245,245,245,.13)",
+        "cssVar": "--rule",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#5e5e5e",
+          "#7d7d7d",
+          "#9e9e9e",
+          "#bdbdbd",
+          "#d9d9d9",
+          "#f2f2f2"
+        ]
+      },
+      "rule-strong": {
+        "role": "neutral",
+        "displayName": "Rule Strong",
+        "canonical": "rgba(245,245,245,.5)",
+        "cssVar": "--rule-strong",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#5e5e5e",
+          "#7d7d7d",
+          "#9e9e9e",
+          "#bdbdbd",
+          "#d9d9d9",
+          "#f2f2f2"
+        ]
+      },
+      "well": {
+        "role": "neutral",
+        "displayName": "Well",
+        "canonical": "rgba(245,245,245,.05)",
+        "cssVar": "--well",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#5e5e5e",
+          "#7d7d7d",
+          "#9e9e9e",
+          "#bdbdbd",
+          "#d9d9d9",
+          "#f2f2f2"
+        ]
+      },
+      "violet-stop": {
+        "role": "primary",
+        "displayName": "Violet Stop",
+        "canonical": "#b9a3ff",
+        "cssVar": "--accent",
+        "tonalRamp": [
+          "#1b113b",
+          "#250d73",
+          "#2d00bd",
+          "#3d00ff",
+          "#6c3dff",
+          "#9a7aff",
+          "#c9baf7",
+          "#efebf9"
+        ]
+      },
+      "violet-wash": {
+        "role": "primary",
+        "displayName": "Violet Wash",
+        "canonical": "rgba(185,163,255,.13)",
+        "cssVar": "--accent-wash",
+        "tonalRamp": [
+          "#1b113b",
+          "#250d73",
+          "#2d00bd",
+          "#3d00ff",
+          "#6c3dff",
+          "#9a7aff",
+          "#c9baf7",
+          "#efebf9"
+        ]
+      },
+      "fail-red": {
+        "role": "verdict",
+        "displayName": "Fail Red",
+        "canonical": "#ff5a67",
+        "cssVar": "--fail",
+        "tonalRamp": [
+          "#3b1115",
+          "#730d15",
+          "#bd000f",
+          "#ff0014",
+          "#ff3d4c",
+          "#ff7a85",
+          "#f7babf",
+          "#f9ebec"
+        ]
+      },
+      "fail-wash": {
+        "role": "verdict",
+        "displayName": "Fail Wash",
+        "canonical": "rgba(255,90,103,.1)",
+        "cssVar": "--fail-wash",
+        "tonalRamp": [
+          "#3b1115",
+          "#730d15",
+          "#bd000f",
+          "#ff0014",
+          "#ff3d4c",
+          "#ff7a85",
+          "#f7babf",
+          "#f9ebec"
+        ]
+      },
+      "pass-green": {
+        "role": "verdict",
+        "displayName": "Pass Green",
+        "canonical": "#7fe0a1",
+        "cssVar": "--pass",
+        "tonalRamp": [
+          "#193322",
+          "#215f36",
+          "#25984d",
+          "#32cd68",
+          "#63d98c",
+          "#94e5b1",
+          "#c6ebd3",
+          "#eef7f1"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Section, hero and article headlines; uppercase, ending in a violet full stop."
+      },
+      "wordmark": {
+        "displayName": "Wordmark",
+        "purpose": "The footer's giant sqlws. mark, and the landing page's big sums."
+      },
+      "brand": {
+        "displayName": "Brand",
+        "purpose": "The nav wordmark beside its violet square."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Article titles in the index and the next-article link."
+      },
+      "heading": {
+        "displayName": "Heading",
+        "purpose": "Section headings inside an article column."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Ledes and landing copy."
+      },
+      "reading": {
+        "displayName": "Reading",
+        "purpose": "The 540px article column, in Read."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Captions, group names, meta, nav and footer links."
+      },
+      "button": {
+        "displayName": "Button",
+        "purpose": "Pills and the skip link."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Wells, diffs, hairline tables and law names."
+      }
+    },
+    "shadows": [
+      {
+        "name": "ghost-ring",
+        "value": "inset 0 0 0 1px rgba(245,245,245,.5)",
+        "purpose": "Ghost pill outline; hover uses inset 0 0 0 1px #f5f5f5. The system has no drop shadows."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(.16,1,.3,1)",
+        "purpose": "The one easing curve, for every transition and entrance."
+      },
+      {
+        "name": "hover",
+        "value": ".2s",
+        "purpose": "Colour, ring and opacity changes on links, pills and titles."
+      },
+      {
+        "name": "rise",
+        "value": ".6s, from opacity 0 and translateY(8px); rows .5s staggered 90ms from 220ms",
+        "purpose": "The review verdict and evidence tables entering."
+      },
+      {
+        "name": "flag",
+        "value": ".9s at 560ms delay, Dim to Fail Red",
+        "purpose": "The breaking row turning red after its table lands."
+      },
+      {
+        "name": "diff-line",
+        "value": ".5s",
+        "purpose": "Diff line background and colour when the fix strikes the join."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "durations .01ms",
+        "purpose": "prefers-reduced-motion removes all animation; the check shows its result directly."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "mobile",
+        "value": "600px"
+      },
+      {
+        "name": "join-diagram",
+        "value": "760px"
+      },
+      {
+        "name": "landing-columns",
+        "value": "1080px"
+      },
+      {
+        "name": "reader-margin",
+        "value": "1120px"
+      },
+      {
+        "name": "reader-rail",
+        "value": "1280px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Pill",
+      "kind": "button",
+      "refersTo": "pill-primary",
+      "description": "The one main action in a group: Ink fill, black uppercase Space Mono.",
+      "html": "<button class=\"ds-pill\" type=\"button\">Apply the fix</button>",
+      "css": ":root{--bg:#000;--ink:#f5f5f5;--read:#d9d9d9;--dim:rgba(245,245,245,.64);--faint:rgba(245,245,245,.52);--rule:rgba(245,245,245,.13);--rule-strong:rgba(245,245,245,.5);--well:rgba(245,245,245,.05);--accent:#b9a3ff;--accent-wash:rgba(185,163,255,.13);--fail:#ff5a67;--pass:#7fe0a1;--label:'Space Mono',ui-monospace,monospace;--code:'Space Mono',ui-monospace,monospace;--display:'Martian Mono',ui-monospace,monospace;--body:'Geist',system-ui,sans-serif;--ease:cubic-bezier(.16,1,.3,1)}.ds-pill{display:inline-flex;align-items:center;justify-content:center;gap:10px;height:46px;padding:0 22px;border:0;border-radius:999px;background:var(--ink);color:#000;font:700 11px/1 var(--label);letter-spacing:.12em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .2s var(--ease),color .2s var(--ease),box-shadow .2s var(--ease),opacity .2s var(--ease)}.ds-pill:hover{background:#fff}.ds-pill:active{opacity:.85}.ds-pill:focus-visible{outline:2px solid var(--accent);outline-offset:3px}.ds-pill[disabled]{opacity:.45;cursor:default}"
+    },
+    {
+      "name": "Ghost Pill",
+      "kind": "button",
+      "refersTo": "pill-ghost",
+      "description": "Secondary actions, drawn by a 1px inset ring.",
+      "html": "<a class=\"ds-pill ds-ghost\" href=\"#\">Source on GitHub<svg class=\"ds-ico ds-ico-pill\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M4.5 11.5l7-7M6 4.5h5.5V10\"/></svg></a>",
+      "css": ":root{--bg:#000;--ink:#f5f5f5;--read:#d9d9d9;--dim:rgba(245,245,245,.64);--faint:rgba(245,245,245,.52);--rule:rgba(245,245,245,.13);--rule-strong:rgba(245,245,245,.5);--well:rgba(245,245,245,.05);--accent:#b9a3ff;--accent-wash:rgba(185,163,255,.13);--fail:#ff5a67;--pass:#7fe0a1;--label:'Space Mono',ui-monospace,monospace;--code:'Space Mono',ui-monospace,monospace;--display:'Martian Mono',ui-monospace,monospace;--body:'Geist',system-ui,sans-serif;--ease:cubic-bezier(.16,1,.3,1)}.ds-pill{display:inline-flex;align-items:center;justify-content:center;gap:10px;height:46px;padding:0 22px;border:0;border-radius:999px;background:var(--ink);color:#000;font:700 11px/1 var(--label);letter-spacing:.12em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .2s var(--ease),color .2s var(--ease),box-shadow .2s var(--ease),opacity .2s var(--ease)}.ds-pill:hover{background:#fff}.ds-pill:active{opacity:.85}.ds-pill:focus-visible{outline:2px solid var(--accent);outline-offset:3px}.ds-pill[disabled]{opacity:.45;cursor:default}.ds-ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 1px var(--rule-strong)}.ds-ghost:hover{background:transparent;box-shadow:inset 0 0 0 1px var(--ink)}.ds-ico{flex:none;width:1.15em;height:1.15em;margin-left:.35em;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}.ds-ico-pill{margin-left:0}"
+    },
+    {
+      "name": "Navigation Bar",
+      "kind": "nav",
+      "refersTo": "nav-bar",
+      "description": "Sticky 64px black bar: brand with violet square, Space Mono links.",
+      "html": "<header class=\"ds-top\"><a class=\"ds-brand\" href=\"#\">sqlws</a><ul class=\"ds-links\"><li><a href=\"#\" aria-current=\"page\">Home</a></li><li><a href=\"#\">Articles</a></li><li><a href=\"#\">GitHub<svg class=\"ds-ico\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M4.5 11.5l7-7M6 4.5h5.5V10\"/></svg></a></li></ul></header>",
+      "css": ":root{--bg:#000;--ink:#f5f5f5;--read:#d9d9d9;--dim:rgba(245,245,245,.64);--faint:rgba(245,245,245,.52);--rule:rgba(245,245,245,.13);--rule-strong:rgba(245,245,245,.5);--well:rgba(245,245,245,.05);--accent:#b9a3ff;--accent-wash:rgba(185,163,255,.13);--fail:#ff5a67;--pass:#7fe0a1;--label:'Space Mono',ui-monospace,monospace;--code:'Space Mono',ui-monospace,monospace;--display:'Martian Mono',ui-monospace,monospace;--body:'Geist',system-ui,sans-serif;--ease:cubic-bezier(.16,1,.3,1)}.ds-ico{flex:none;width:1.15em;height:1.15em;margin-left:.35em;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}.ds-top{display:flex;align-items:center;justify-content:space-between;gap:24px;height:64px;padding-inline:24px;background:#000;border-bottom:1px solid var(--rule)}.ds-brand{display:inline-flex;align-items:center;gap:10px;min-height:44px;font:800 19px/1 var(--display);letter-spacing:.04em;text-transform:uppercase;text-decoration:none;color:var(--ink)}.ds-brand::before{content:'';width:10px;height:10px;background:var(--accent)}.ds-links{display:flex;align-items:center;gap:28px;margin:0;padding:0;list-style:none}.ds-links a{display:inline-flex;align-items:center;min-height:44px;font:400 11px/1 var(--label);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);text-decoration:none;transition:color .2s var(--ease)}.ds-links a:hover,.ds-links a[aria-current=page]{color:var(--ink)}.ds-links a:focus-visible,.ds-brand:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}"
+    },
+    {
+      "name": "Code Well",
+      "kind": "card",
+      "refersTo": "well",
+      "description": "Quiet code on a 5% white well, law comment in violet.",
+      "html": "<pre class=\"ds-well\"><span class=\"ds-law\">-- @law preserves_sum(orders.amount -&gt; total_amount)</span>\n<span class=\"ds-k\">SELECT</span> o.order_id, o.amount <span class=\"ds-k\">AS</span> total_amount\n<span class=\"ds-k\">FROM</span> orders o</pre>",
+      "css": ":root{--bg:#000;--ink:#f5f5f5;--read:#d9d9d9;--dim:rgba(245,245,245,.64);--faint:rgba(245,245,245,.52);--rule:rgba(245,245,245,.13);--rule-strong:rgba(245,245,245,.5);--well:rgba(245,245,245,.05);--accent:#b9a3ff;--accent-wash:rgba(185,163,255,.13);--fail:#ff5a67;--pass:#7fe0a1;--label:'Space Mono',ui-monospace,monospace;--code:'Space Mono',ui-monospace,monospace;--display:'Martian Mono',ui-monospace,monospace;--body:'Geist',system-ui,sans-serif;--ease:cubic-bezier(.16,1,.3,1)}.ds-well{margin:0;padding:18px 20px;border-radius:10px;background:var(--well);font:400 13px/1.7 var(--code);color:var(--dim);overflow-x:auto;white-space:pre;tab-size:2}.ds-well .ds-k{color:var(--ink)}.ds-well .ds-law{color:var(--accent)}"
+    },
+    {
+      "name": "Hairline Rows Table",
+      "kind": "custom",
+      "refersTo": "rows-table",
+      "description": "All data as hairline rows; only the breaking row turns red.",
+      "html": "<table class=\"ds-rows\"><caption>output</caption><thead><tr><th scope=\"col\">order_id</th><th scope=\"col\">total_amount</th></tr></thead><tbody><tr><td>-1</td><td>-1</td></tr><tr class=\"ds-bad\"><td>-1</td><td>-1</td></tr></tbody></table>",
+      "css": ":root{--bg:#000;--ink:#f5f5f5;--read:#d9d9d9;--dim:rgba(245,245,245,.64);--faint:rgba(245,245,245,.52);--rule:rgba(245,245,245,.13);--rule-strong:rgba(245,245,245,.5);--well:rgba(245,245,245,.05);--accent:#b9a3ff;--accent-wash:rgba(185,163,255,.13);--fail:#ff5a67;--pass:#7fe0a1;--label:'Space Mono',ui-monospace,monospace;--code:'Space Mono',ui-monospace,monospace;--display:'Martian Mono',ui-monospace,monospace;--body:'Geist',system-ui,sans-serif;--ease:cubic-bezier(.16,1,.3,1)}.ds-rows{border-collapse:collapse;font:400 13px/1.2 var(--code);color:var(--dim);font-variant-numeric:tabular-nums;background:var(--bg)}.ds-rows caption{padding:0 0 12px;text-align:left;font:400 11px/1.4 var(--label);letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}.ds-rows th{padding:0 0 9px 24px;font-weight:400;text-align:right;color:var(--faint);white-space:nowrap}.ds-rows td{padding:8px 0 8px 24px;text-align:right;border-top:1px solid var(--rule);white-space:nowrap}.ds-rows th:first-child,.ds-rows td:first-child{padding-left:0}.ds-rows tr.ds-bad td{color:var(--fail);border-top-color:var(--fail)}"
+    },
+    {
+      "name": "Review Panel",
+      "kind": "custom",
+      "refersTo": "review-panel",
+      "description": "The landing page's one container: file line, diff, and sqlws's comment with evidence.",
+      "html": "<section class=\"ds-review\"><p class=\"ds-file\">order_revenue.sql</p><ol class=\"ds-diff\"><li><span class=\"ds-sign\">+</span><code><span class=\"ds-k\">FROM</span> orders o</code></li><li class=\"ds-hot\"><span class=\"ds-sign\">+</span><code><span class=\"ds-k\">LEFT JOIN</span> payments p <span class=\"ds-k\">ON</span> o.order_id = p.order_id</code></li></ol><div class=\"ds-comment\"><p class=\"ds-who\"><b>sqlws</b><span>155 databases checked</span></p><p class=\"ds-say\"><strong>This join can count an order twice.</strong> One order has two payments.</p><table class=\"ds-rows\"><caption>output</caption><thead><tr><th scope=\"col\">order_id</th><th scope=\"col\">total_amount</th></tr></thead><tbody><tr><td>-1</td><td>-1</td></tr><tr class=\"ds-bad\"><td>-1</td><td>-1</td></tr></tbody></table></div></section>",
+      "css": ":root{--bg:#000;--ink:#f5f5f5;--read:#d9d9d9;--dim:rgba(245,245,245,.64);--faint:rgba(245,245,245,.52);--rule:rgba(245,245,245,.13);--rule-strong:rgba(245,245,245,.5);--well:rgba(245,245,245,.05);--accent:#b9a3ff;--accent-wash:rgba(185,163,255,.13);--fail:#ff5a67;--pass:#7fe0a1;--label:'Space Mono',ui-monospace,monospace;--code:'Space Mono',ui-monospace,monospace;--display:'Martian Mono',ui-monospace,monospace;--body:'Geist',system-ui,sans-serif;--ease:cubic-bezier(.16,1,.3,1)}.ds-rows{border-collapse:collapse;font:400 13px/1.2 var(--code);color:var(--dim);font-variant-numeric:tabular-nums;background:var(--bg)}.ds-rows caption{padding:0 0 12px;text-align:left;font:400 11px/1.4 var(--label);letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}.ds-rows th{padding:0 0 9px 24px;font-weight:400;text-align:right;color:var(--faint);white-space:nowrap}.ds-rows td{padding:8px 0 8px 24px;text-align:right;border-top:1px solid var(--rule);white-space:nowrap}.ds-rows th:first-child,.ds-rows td:first-child{padding-left:0}.ds-rows tr.ds-bad td{color:var(--fail);border-top-color:var(--fail)}.ds-review{border:1px solid var(--rule);border-radius:16px;overflow:hidden;background:#000;font:400 17px/1.55 var(--body);color:var(--ink)}.ds-file{margin:0;padding:15px 24px;border-bottom:1px solid var(--rule);font:400 13px/1.2 var(--code);color:var(--dim)}.ds-diff{margin:0;padding:12px 0;list-style:none;font:400 13px/1.7 var(--code);color:var(--dim)}.ds-diff li{display:flex;padding:4px 24px 4px 0}.ds-sign{flex:none;width:56px;padding-left:24px;color:var(--faint)}.ds-diff code{font:inherit;white-space:pre}.ds-k{color:var(--ink)}.ds-hot{background:var(--accent-wash)}.ds-comment{margin-left:56px;padding:28px 32px 32px 0;border-top:1px solid var(--rule)}.ds-who{display:flex;gap:14px;margin:0;font:400 11px/1.4 var(--label);letter-spacing:.12em;text-transform:uppercase;color:var(--ink)}.ds-who b{display:inline-flex;align-items:center;gap:10px;font-weight:400}.ds-who b::before{content:'';width:8px;height:8px;background:var(--accent)}.ds-who span{color:var(--faint)}.ds-say{margin:14px 0 24px;max-width:52ch;color:var(--dim)}.ds-say strong{font-weight:400;color:var(--ink)}"
+    },
+    {
+      "name": "Index Row",
+      "kind": "custom",
+      "refersTo": "entry-row",
+      "description": "An article in the index: Martian Mono title over a Dim summary, between hairlines.",
+      "html": "<p class=\"ds-label\">SQL gotchas</p><a class=\"ds-entry\" href=\"#\"><span class=\"ds-entry-title\">LEFT JOIN fan-out</span><span class=\"ds-entry-sum\">One order, two payments, two rows.</span></a>",
+      "css": ":root{--bg:#000;--ink:#f5f5f5;--read:#d9d9d9;--dim:rgba(245,245,245,.64);--faint:rgba(245,245,245,.52);--rule:rgba(245,245,245,.13);--rule-strong:rgba(245,245,245,.5);--well:rgba(245,245,245,.05);--accent:#b9a3ff;--accent-wash:rgba(185,163,255,.13);--fail:#ff5a67;--pass:#7fe0a1;--label:'Space Mono',ui-monospace,monospace;--code:'Space Mono',ui-monospace,monospace;--display:'Martian Mono',ui-monospace,monospace;--body:'Geist',system-ui,sans-serif;--ease:cubic-bezier(.16,1,.3,1)}.ds-label{margin:0 0 14px;font:400 11px/1.4 var(--label);letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}.ds-entry{display:grid;row-gap:8px;min-height:44px;padding:22px 0 24px;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);text-decoration:none;background:#000}.ds-entry-title{font:700 22px/1.3 var(--display);letter-spacing:-.01em;color:var(--read);transition:color .2s var(--ease)}.ds-entry-sum{font:400 16px/1.5 var(--body);color:var(--dim)}.ds-entry:hover .ds-entry-title{color:var(--ink)}.ds-entry:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}"
+    },
+    {
+      "name": "Display Headline",
+      "kind": "custom",
+      "refersTo": "display",
+      "description": "Martian Mono 800 uppercase, closed by the violet full stop.",
+      "html": "<h2 class=\"ds-display\">Seven laws you can write today<span class=\"ds-stop\">.</span></h2>",
+      "css": ":root{--bg:#000;--ink:#f5f5f5;--read:#d9d9d9;--dim:rgba(245,245,245,.64);--faint:rgba(245,245,245,.52);--rule:rgba(245,245,245,.13);--rule-strong:rgba(245,245,245,.5);--well:rgba(245,245,245,.05);--accent:#b9a3ff;--accent-wash:rgba(185,163,255,.13);--fail:#ff5a67;--pass:#7fe0a1;--label:'Space Mono',ui-monospace,monospace;--code:'Space Mono',ui-monospace,monospace;--display:'Martian Mono',ui-monospace,monospace;--body:'Geist',system-ui,sans-serif;--ease:cubic-bezier(.16,1,.3,1)}.ds-display{margin:0;font:800 56px/.92 var(--display);letter-spacing:-.01em;text-transform:uppercase;color:var(--ink);text-wrap:balance;background:#000}.ds-stop{color:var(--accent)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Review Left on Your Query",
+    "overview": "The site is the code review sqlws leaves on a query: a file name, a diff, a comment, and the few rows that break the rule. Everything is set on pure black, the way a terminal or a dark editor sits, and the product proves itself in the first viewport instead of describing itself. It is a sibling of asof.sh and blockjuice.asof.sh, sharing their ground, faces and parts, and owning one colour of its own: a soft violet used as a full stop, a law, and a focus ring.\n\nHeadlines are heavy uppercase monospace that end in a violet full stop, like a statement closed by the tool. Body text is quiet grey Geist with one clause lifted to full white. Data is never boxed: it is set as hairline rows in a monospace with tabular figures, and the one row that breaks the law turns red. The articles keep the same frame and slow down: a calm reading column with each query and its counterexample in a working margin beside the sentence that explains it.\n\nThe system refuses the category default of a slogan over a row of feature cards, the docs template where code blocks break the reading column every few lines, and decoration standing in for proof: no eyebrows, tags, chips, section numbers, nested boxes, testimonials or invented numbers.",
+    "keyCharacteristics": [
+      "Pure black ground, dark only, with greys made from one white at fixed opacities.",
+      "Martian Mono 800 uppercase headlines closed by a violet full stop.",
+      "Space Mono 11px uppercase for every navigation, label and button.",
+      "Geist for reading, grey by default, full white for the one clause that matters.",
+      "Data as hairline rows, red only where a law breaks, green only where a check holds.",
+      "One rounded hairline container per viewport; everything else is separated by space or a single rule."
+    ],
+    "rules": [
+      {
+        "name": "The One White Rule",
+        "body": "Every grey on the page is the same white (#f5f5f5) at a fixed opacity (.64, .52, .13, .5, .05); never introduce a separate grey hex for text or rules.",
+        "section": "colors"
+      },
+      {
+        "name": "The Verdict Colour Rule",
+        "body": "Red appears only on the rows, numbers and lines that break a law, and green only where a check holds; neither is ever decoration, emphasis or a category colour.",
+        "section": "colors"
+      },
+      {
+        "name": "The Violet Stop Rule",
+        "body": "Violet is the one colour the site owns. It closes headlines and marks laws and focus; it never fills a button, a background panel or a block of text.",
+        "section": "colors"
+      },
+      {
+        "name": "The Full Stop Rule",
+        "body": "Every display headline and the footer wordmark end in a violet full stop set as its own span; no other punctuation is coloured.",
+        "section": "typography"
+      },
+      {
+        "name": "The One Clause Rule",
+        "body": "A lede is grey (Dim) with at most one clause lifted to Ink by `strong` or `em` at weight 400; emphasis is a colour change, never bold or italic.",
+        "section": "typography"
+      },
+      {
+        "name": "The No Lift Rule",
+        "body": "Nothing floats above the page: no shadows, no glows, no blurred overlays. If a thing needs separating, give it space or one hairline.",
+        "section": "elevation"
+      },
+      {
+        "name": "The One Container Rule",
+        "body": "At most one rounded hairline container (16px radius, 1px Rule border) per viewport, and nothing nested inside it gets a box of its own; tables inside it are hairline rows.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "Do end every display headline with a violet full stop in its own span (#b9a3ff).",
+      "Do set every grey as #f5f5f5 at an opacity from the palette (.64 text, .52 labels, .13 rules, .05 wells).",
+      "Do show data as hairline rows in Space Mono 13px with tabular figures, and colour only the breaking row Fail Red (#ff5a67).",
+      "Do keep Pass Green (#7fe0a1) for the verdict that a check holds.",
+      "Do use the primary pill (Ink fill, 46px, 999px radius) for one action per group and ghost pills for the rest.",
+      "Do keep every link and button at least 44px tall, and keep the 2px violet focus outline.",
+      "Do put code, output and notes in the article margin beside the paragraph that refers to them, not inline in the column, from 1120px up.",
+      "Do honour reduced motion: the landing check shows its result without the count or the rise."
+    ],
+    "donts": [
+      "Don't use eyebrows, kickers, tags, chips, section numbers or nested boxes.",
+      "Don't add a second rounded container to a viewport, or box anything inside the review panel.",
+      "Don't add shadows, glows or a light theme; the site is dark only and flat.",
+      "Don't use violet as a fill for buttons, panels or text blocks.",
+      "Don't use red or green to decorate, to categorise or to emphasise.",
+      "Don't bold or italicise emphasis in a lede; lift the clause to Ink at weight 400.",
+      "Don't set code in a system monospace; code is Space Mono.",
+      "Don't use glyph or emoji icons; icons are inline 1.5-stroke line SVGs."
+    ]
+  }
+}
