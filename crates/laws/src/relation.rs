@@ -1,7 +1,8 @@
 use sqlws_ir::{
     AggOp, AggregateExpression, Catalog, ColumnName, ColumnRef, IrError, JoinKind, OutputColumn,
     OutputSchema, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType,
-    TableName, validate_plan,
+    TableName, aggregate_schema, join_schema, project_schema, rename_schema, validate_plan,
+    validate_predicate,
 };
 
 use crate::shared::logic::TwoValued;
@@ -94,14 +95,17 @@ impl<'c> Relation<'c> {
     /// Returns [`IrError`] when the filtered plan fails validation.
     pub fn filter(self, keep: TwoValued) -> Result<Self, IrError> {
         let predicate = keep.into_expression();
-        self.wrap(|input| RelationalExpression::Filter { input, predicate })
+        validate_predicate(&self.columns, &predicate)?;
+        Ok(self.wrap(|input| RelationalExpression::Filter { input, predicate }))
     }
 
     /// # Errors
     /// Returns [`IrError`] when the projected plan fails validation.
-    pub fn project(self, items: Vec<(ScalarExpression, ColumnName)>) -> Result<Self, IrError> {
-        let items = items.into_iter().map(|(expr, alias)| ProjectionItem { expr, alias }).collect();
-        self.wrap(|input| RelationalExpression::Project { input, items })
+    pub fn project(mut self, items: Vec<(ScalarExpression, ColumnName)>) -> Result<Self, IrError> {
+        let items: Vec<_> =
+            items.into_iter().map(|(expr, alias)| ProjectionItem { expr, alias }).collect();
+        self.columns = project_schema(&self.columns, &items)?;
+        Ok(self.wrap(|input| RelationalExpression::Project { input, items }))
     }
 
     /// # Errors
@@ -115,35 +119,45 @@ impl<'c> Relation<'c> {
     /// # Errors
     /// Returns [`IrError`] when the grouped plan fails validation.
     pub fn group(
-        self,
+        mut self,
         keys: &[ColumnName],
         aggregates: Vec<(AggOp, ColumnName)>,
     ) -> Result<Self, IrError> {
         let group_by =
             keys.iter().map(|key| self.col_ref(key)).collect::<Result<Vec<_>, IrError>>()?;
-        let aggregates =
+        let aggregates: Vec<_> =
             aggregates.into_iter().map(|(op, alias)| AggregateExpression { op, alias }).collect();
-        self.wrap(|input| RelationalExpression::Aggregate { input, group_by, aggregates })
+        self.columns = aggregate_schema(&self.columns, &group_by, &aggregates)?;
+        Ok(self.wrap(|input| RelationalExpression::Aggregate { input, group_by, aggregates }))
     }
 
     /// # Errors
     /// Returns [`IrError`] when the joined plan fails validation.
-    pub fn join(self, kind: JoinKind, right: Relation<'c>, on: TwoValued) -> Result<Self, IrError> {
+    pub fn join(
+        mut self,
+        kind: JoinKind,
+        right: Relation<'c>,
+        on: TwoValued,
+    ) -> Result<Self, IrError> {
+        let right_columns = if std::ptr::eq(self.catalog, right.catalog) {
+            right.columns
+        } else {
+            validate_plan(self.catalog, &right.plan)?
+        };
         let (right, on) = (Box::new(right.plan), on.into_expression());
-        self.wrap(|left| RelationalExpression::Join { kind, left, right, on })
+        self.columns = join_schema(kind, self.columns, right_columns, &on)?;
+        Ok(self.wrap(|left| RelationalExpression::Join { kind, left, right, on }))
     }
 
     /// # Errors
     /// Returns [`IrError`] when the renamed plan fails validation.
-    pub fn rename(self, alias: &RelationName) -> Result<Self, IrError> {
-        self.wrap(|input| RelationalExpression::Rename { input, alias: alias.clone() })
+    pub fn rename(mut self, alias: &RelationName) -> Result<Self, IrError> {
+        self.columns = rename_schema(self.columns, alias)?;
+        Ok(self.wrap(|input| RelationalExpression::Rename { input, alias: alias.clone() }))
     }
 
-    fn wrap(
-        self,
-        plan: impl FnOnce(Box<RelationalExpression>) -> RelationalExpression,
-    ) -> Result<Self, IrError> {
-        Self::from_plan(self.catalog, plan(Box::new(self.plan)))
+    fn wrap(self, plan: impl FnOnce(Box<RelationalExpression>) -> RelationalExpression) -> Self {
+        Self { plan: plan(Box::new(self.plan)), table: None, ..self }
     }
 
     fn output_column(&self, name: &ColumnName) -> Result<&OutputColumn, IrError> {
@@ -204,6 +218,31 @@ mod tests {
         assert_eq!(grouped.column_type(&name("copies")), Ok(SqlType::Int));
         assert!(!grouped.columns().columns[1].nullable);
         assert_eq!(grouped.table(), None);
+        for derived in [filtered, projected, grouped] {
+            assert_eq!(validate_plan(&catalog, derived.plan()).as_ref(), Ok(derived.columns()));
+        }
+    }
+
+    #[test]
+    fn filters_reject_columns_outside_their_input_scope() {
+        let catalog = catalog();
+        let other = table_relation(&catalog, "u").col_ref(&name("a")).unwrap();
+        let predicate = is_null(ScalarExpression::Column(other.clone()));
+        let result = table_relation(&catalog, "t").filter(predicate);
+        assert_eq!(result.err(), Some(IrError::UnknownColumn(other)));
+    }
+
+    #[test]
+    fn joins_resolve_both_plans_in_the_left_catalog() {
+        let catalog = catalog();
+        let other = schema_catalog(&["u: external text", "v: external int"]);
+        let left = table_relation(&catalog, "t");
+        let right = table_relation(&other, "u");
+        let joined = left.clone().join(JoinKind::Left, right, always()).unwrap();
+        assert_eq!(joined.column_names(), names(&["a", "b", "a"]));
+        assert_eq!(validate_plan(&catalog, joined.plan()).as_ref(), Ok(joined.columns()));
+        let missing = left.join(JoinKind::Inner, table_relation(&other, "v"), always());
+        assert_eq!(missing.err(), Some(IrError::UnknownTable(TableName::public("v").qualifier())));
     }
 
     #[test]

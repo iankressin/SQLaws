@@ -258,7 +258,9 @@ fn aggregate_column(
     Ok(OutputColumn { qualifier: None, name: agg.alias.clone(), ty, nullable })
 }
 
-fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<(), IrError> {
+/// # Errors
+/// Returns [`IrError`] unless the WHERE or ON expression resolves to a Boolean or untyped NULL.
+pub fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<(), IrError> {
     let not_bool = typecheck_expression(schema, expr)?.sql().filter(|ty| *ty != SqlType::Bool);
     not_bool.map_or(Ok(()), |actual| Err(IrError::PredicateNotBool { actual }))
 }
