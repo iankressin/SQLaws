@@ -33,15 +33,13 @@ fn execute_in_duckdb_returns_the_rows_of_the_query() {
 fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
     let table_name = r#"order "items" table"#;
     let columns = [r#"item "id""#, "unit price", r#"is "active""#, "note text"];
-    let quoted_catalog = catalog(vec![table_schema(
-        table_name,
-        vec![
-            not_null_col(columns[0], SqlType::Int),
-            not_null_col(columns[1], SqlType::Int),
-            not_null_col(columns[2], SqlType::Bool),
-            null_col(columns[3], SqlType::Text),
-        ],
-    )]);
+    let column_defs = vec![
+        not_null_col(columns[0], SqlType::Int),
+        not_null_col(columns[1], SqlType::Int),
+        not_null_col(columns[2], SqlType::Bool),
+        null_col(columns[3], SqlType::Text),
+    ];
+    let quoted_catalog = catalog(vec![table_schema(table_name, column_defs)]);
     let rows = tbl(
         columns,
         [
@@ -58,7 +56,7 @@ fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
     assert_eq!(execute_in_duckdb(sql, &quoted_catalog, &input_tables), Ok(rows.clone()));
 
     let law = unique_law(&[columns[0]], false);
-    let verification_spec = oracle_spec(quoted_catalog, vec![], vec![law.clone()]);
+    let verification_spec = spec(quoted_catalog, vec![], vec![law.clone()], 4);
     let cx = Counterexample { inputs: input_tables, output: rows };
     let plan = select(table_name, &columns);
     assert_eq!(verify_counterexample(sql, &plan, &verification_spec, &law, &cx), Ok(()));
@@ -67,19 +65,17 @@ fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
 #[test]
 fn execute_in_duckdb_rejects_type_coercion_duplicate_columns_and_unsupported_values() {
     let orders_catalog = orders_only_catalog();
-    let text_amount = orders([[int(1), text_cell("123")]]);
-    let coerced = execute_in_duckdb("SELECT amount FROM orders", &orders_catalog, &text_amount);
-    assert_eq!(coerced, Err(text_in_int_column("orders", "amount", "123")));
+    let (text_amount, coerced) =
+        (orders([[int(1), text_cell("123")]]), text_in_int_column("orders", "amount", "123"));
     let duplicate = OracleError::DuckDb("query returned duplicate output column `a`".into());
     let double = OracleError::UnsupportedDuckDbValue("Double(1.5)".into());
-    for (sql, expected) in
-        [("SELECT 1 AS a, 2 AS a", duplicate), ("SELECT CAST(1.5 AS DOUBLE) AS price", double)]
-    {
-        assert_eq!(
-            execute_in_duckdb(sql, &orders_catalog, &BTreeMap::new()),
-            Err(expected),
-            "{sql}"
-        );
+    let cases = [
+        ("SELECT amount FROM orders", text_amount, coerced),
+        ("SELECT 1 AS a, 2 AS a", BTreeMap::new(), duplicate),
+        ("SELECT CAST(1.5 AS DOUBLE) AS price", BTreeMap::new(), double),
+    ];
+    for (sql, dataset, expected) in cases {
+        assert_eq!(execute_in_duckdb(sql, &orders_catalog, &dataset), Err(expected), "{sql}");
     }
     let syntax = execute_in_duckdb("SELECT FROM", &orders_catalog, &BTreeMap::new());
     assert!(matches!(syntax, Err(OracleError::DuckDb(_))), "SELECT FROM: {syntax:?}");

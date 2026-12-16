@@ -77,7 +77,7 @@ fn scale_zero_decimals_decode_as_int_only_where_int_is_expected_and_replay() {
     let hinted = session.execute_one_with_hints(sql, &cat, &one_row, &int_hint);
     assert_eq!(hinted, Ok(tbl(["whole"], [[int(42)]])));
     let law = unique_law(&["whole"], false);
-    let spec = oracle_spec(cat, Vec::new(), vec![law.clone()]);
+    let spec = spec(cat, Vec::new(), vec![law.clone()], 4);
     let duplicate = scales_row_with(2, numeric_cell("3"));
     let cx = Counterexample {
         inputs: scales_inputs(vec![duplicate.clone(), duplicate]),
@@ -96,7 +96,7 @@ fn numerics_outside_duckdb_or_their_typmod_are_rejected() {
         let result = execute_in_duckdb("SELECT * FROM t", &scales_catalog(), &dataset);
         assert_eq!(result, Err(OracleError::UnrepresentableInDuckDb { value: cell }));
     }
-    let spec = oracle_spec(scales_catalog(), Vec::new(), Vec::new());
+    let spec = spec(scales_catalog(), Vec::new(), Vec::new(), 4);
     for (column_index, text) in [(1, "1.234"), (1, "100000000"), (0, "0.05"), (2, "100000")] {
         let dataset = scales_inputs(vec![scales_row_with(column_index, numeric_cell(text))]);
         let result = check_schema_and_axioms(&spec, &dataset);

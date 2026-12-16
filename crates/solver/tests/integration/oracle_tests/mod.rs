@@ -23,6 +23,15 @@ fn text_in_int_column(table: &str, column: &str, text: &str) -> OracleError {
     OracleError::CellTypeMismatch { table, column, expected: SqlType::Int, actual: text_cell(text) }
 }
 
+fn axiom_violated(axiom: &Call) -> OracleError {
+    OracleError::AxiomViolated { axiom: Box::new(axiom.clone()) }
+}
+
+fn order_id_renamed_to_id() -> OracleError {
+    let (expected, actual) = (vec![ColumnName::new("order_id")], vec![ColumnName::new("id")]);
+    OracleError::OutputColumnsMismatch { expected, actual }
+}
+
 fn tbl<const C: usize, const R: usize>(
     columns: [&str; C],
     rows: [[CellValue; C]; R],
@@ -50,10 +59,6 @@ fn fan_out_inputs() -> Dataset {
     orders_and_payments([[int(1), int(100)]], [[int(10), int(1)], [int(20), int(1)]])
 }
 
-fn oracle_spec(catalog: Catalog, axioms: Vec<Call>, laws: Vec<Call>) -> CallSpec {
-    spec(catalog, axioms, laws, 4)
-}
-
 fn select(table: &str, columns: &[&str]) -> RelationalExpression {
     project_columns(scan(table, None), columns)
 }
@@ -62,27 +67,10 @@ fn sum_plan() -> RelationalExpression {
     aggregate(scan("orders", None), vec![], vec![agg_sum(uref("amount"), "total")])
 }
 
-fn orders_left_join_payments(items: Vec<(ScalarExpression, &str)>) -> RelationalExpression {
-    let on = eq(qcol("p", "order_id"), qcol("o", "id"));
-    project(join(JoinKind::Left, scan("orders", Some("o")), scan("payments", Some("p")), on), items)
-}
-
-fn left_join_plan() -> RelationalExpression {
-    orders_left_join_payments(vec![(qcol("o", "id"), "order_id"), (qcol("p", "id"), "payment_id")])
-}
-
 fn orders_only_catalog() -> Catalog {
     tables(&[("orders", ORDERS)])
 }
 
 fn orders_payments_catalog() -> Catalog {
     tables(&[("orders", ORDERS), ("payments", "id int not null, order_id int not null")])
-}
-
-fn orders_payments_axioms() -> Vec<Call> {
-    vec![
-        unique_axiom("orders", &["id"], false),
-        unique_axiom("payments", &["id"], false),
-        fk_axiom("payments", "order_id", "orders", "id"),
-    ]
 }

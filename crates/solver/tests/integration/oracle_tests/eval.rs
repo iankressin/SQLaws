@@ -10,8 +10,7 @@ fn input_checks_judge_axioms_over_nullable_columns() {
     let not_null_k = not_null_axiom("items", "k");
     let nulls_equal = unique_axiom("t", &["a"], false);
     let nulls_distinct = unique_axiom("t", &["a"], true);
-    let violated =
-        |axiom: &Call| Err(OracleError::AxiomViolated { axiom: Box::new(axiom.clone()) });
+    let violated = |axiom: &Call| Err(axiom_violated(axiom));
     let cases = [
         (nullable_int_column("items", "k", &[int(7)]), &not_null_k, Ok(())),
         (nullable_int_column("items", "k", &[NULL]), &not_null_k, violated(&not_null_k)),
@@ -22,7 +21,7 @@ fn input_checks_judge_axioms_over_nullable_columns() {
         (nullable_int_column("t", "a", &[]), &nulls_distinct, Ok(())),
     ];
     for ((catalog, dataset), axiom, expected) in cases {
-        let spec = oracle_spec(catalog, vec![axiom.clone()], vec![]);
+        let spec = spec(catalog, vec![axiom.clone()], vec![], 4);
         let result = check_schema_and_axioms(&spec, &dataset);
         assert_eq!(result, expected, "{axiom:?} over {dataset:?}");
     }
@@ -31,7 +30,7 @@ fn input_checks_judge_axioms_over_nullable_columns() {
 #[test]
 fn input_checks_and_duckdb_reject_misshapen_tables() {
     let orders_catalog = orders_only_catalog();
-    let spec = oracle_spec(orders_catalog.clone(), vec![], vec![]);
+    let spec = spec(orders_catalog.clone(), vec![], vec![], 4);
     let orders_table = TableName::public("orders");
     let names = |names: [&str; 2]| names.map(ColumnName::new).to_vec();
     let (expected, actual) = (names(["id", "amount"]), names(["amount", "id"]));
@@ -61,17 +60,12 @@ fn bag_equality_ignores_row_order_but_not_multiplicities_or_columns() {
             OracleError::OutputBagMismatch { expected: expected.clone(), actual: actual.clone() };
         (expected, actual, Err(differ))
     };
-    let renamed = vec![ColumnName::new("order_id")];
-    let columns_differ = OracleError::OutputColumnsMismatch {
-        expected: renamed,
-        actual: vec![ColumnName::new("id")],
-    };
     let cases = [
         // SQL tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
         rows_differ(tbl(["amount"], [[int(50)]]), tbl(["amount"], [[int(50)], [int(50)]])),
         rows_differ(keys([1, 1, 2]), keys([1, 2, 2])),
         (reversed, forward, Ok(())),
-        (tbl(["order_id"], [[int(1)]]), tbl(["id"], [[int(1)]]), Err(columns_differ)),
+        (tbl(["order_id"], [[int(1)]]), tbl(["id"], [[int(1)]]), Err(order_id_renamed_to_id())),
     ];
     for (expected, actual, result) in cases {
         assert_eq!(assert_bag_eq(&expected, &actual), result, "{expected:?} against {actual:?}");
@@ -80,7 +74,7 @@ fn bag_equality_ignores_row_order_but_not_multiplicities_or_columns() {
 
 #[test]
 fn laws_hold_over_empty_and_all_null_orders() {
-    let spec = oracle_spec(orders_only_catalog(), vec![], vec![]);
+    let spec = spec(orders_only_catalog(), vec![], vec![], 4);
     let renaming = project(scan("orders", None), vec![(ucol("amount"), "total")]);
     let sum_law = || preserves_sum_law("orders", "amount", "total");
     let null_amount = || orders([[int(1), NULL]]);

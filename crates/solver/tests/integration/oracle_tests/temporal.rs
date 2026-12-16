@@ -3,7 +3,7 @@ use crate::fuzz::temporal_pool::{date_pool, timestamp_pool};
 
 const SELECT_ALL: &str = "SELECT * FROM t";
 
-fn temporal_row(date: Date, timestamp: Timestamp) -> Row {
+fn temporal_row((date, timestamp): (Date, Timestamp)) -> Row {
     row([CellValue::Date(date), CellValue::Timestamp(timestamp), CellValue::TimestampTz(timestamp)])
 }
 
@@ -12,12 +12,9 @@ fn temporal_table(rows: Vec<Row>) -> TableInstance {
 }
 
 fn pool_rows() -> Vec<Row> {
-    let mut rows: Vec<Row> =
-        date_pool().into_iter().zip(timestamp_pool()).map(|(d, ts)| temporal_row(d, ts)).collect();
-    rows.push(row([NULL, NULL, NULL]));
-    rows.push(temporal_row(Date::INFINITY, Timestamp::NEG_INFINITY));
-    rows.push(temporal_row(Date::INFINITY, Timestamp::NEG_INFINITY));
-    rows
+    let infinite = temporal_row((Date::INFINITY, Timestamp::NEG_INFINITY));
+    let extra_rows = [row([NULL, NULL, NULL]), infinite.clone(), infinite];
+    date_pool().into_iter().zip(timestamp_pool()).map(temporal_row).chain(extra_rows).collect()
 }
 
 fn load(db: &mut DuckDbSession, sql: &str, rows: Vec<Row>) -> Result<TableInstance, OracleError> {
@@ -36,8 +33,8 @@ fn duckdb_round_trips_temporal_cells_with_infinities_nulls_duplicates_extremes_a
     for rows in [
         pool_rows(),
         Vec::new(),
-        vec![temporal_row(Date::MIN, Timestamp::MIN), temporal_row(Date::MAX, Timestamp::MIN)],
-        vec![temporal_row(Date::MAX, max)],
+        [(Date::MIN, Timestamp::MIN), (Date::MAX, Timestamp::MIN)].map(temporal_row).to_vec(),
+        vec![temporal_row((Date::MAX, max))],
     ] {
         let actual = load(&mut session, SELECT_ALL, rows.clone());
         let actual =
@@ -55,19 +52,9 @@ fn duckdb_orders_both_infinities_around_every_finite_pool_value() {
         "AND tz > TIMESTAMPTZ '-infinity' AND tz < TIMESTAMPTZ 'infinity'",
     );
     let actual = load(&mut session, sql, pool_rows()).expect("infinity comparisons must run");
-    let finite = |cell: &CellValue| match cell {
-        CellValue::Date(date) => date.is_finite(),
-        CellValue::Timestamp(timestamp) | CellValue::TimestampTz(timestamp) => {
-            timestamp.is_finite()
-        }
-        CellValue::Null
-        | CellValue::Int(_)
-        | CellValue::Bool(_)
-        | CellValue::Text(_)
-        | CellValue::Numeric(_)
-        | CellValue::Opaque(_) => false,
-    };
-    let finite_rows = pool_rows().into_iter().filter(|row| row.cells.iter().all(finite)).collect();
+    let finite = |(date, timestamp): &(Date, Timestamp)| date.is_finite() && timestamp.is_finite();
+    let pool = date_pool().into_iter().zip(timestamp_pool());
+    let finite_rows = pool.filter(finite).map(temporal_row).collect();
     assert_eq!(assert_bag_eq(&temporal_table(finite_rows), &actual), Ok(()));
 }
 
@@ -76,39 +63,20 @@ fn duckdb_reads_utc_timestamptz_text_and_postgresql_extremes_and_its_own_max() {
     let mut session = open_session();
     let max = duckdb_max_timestamp();
     let utc_midnight = CellValue::TimestampTz(midnight(2026, 11, 1));
-    let cases = [
-        (
-            concat!(
-                "SELECT TIMESTAMPTZ '2026-11-01 00:00:00' AS no_offset, ",
-                "CAST(TIMESTAMP '2026-11-01 00:00:00' AS TIMESTAMPTZ) AS cast_from_timestamp, ",
-                "TIMESTAMPTZ '2026-11-01 03:00:00+03' AS east_offset",
-            ),
-            vec![utc_midnight.clone(), utc_midnight.clone(), utc_midnight],
-        ),
-        (
-            concat!(
-                "SELECT DATE '4714-11-24 (BC)' AS d_min, DATE '5874897-12-31' AS d_max, ",
-                "TIMESTAMP '4714-11-24 (BC) 00:00:00' AS ts_min, ",
-                "TIMESTAMPTZ '4714-11-24 (BC) 00:00:00+00' AS tz_min",
-            ),
-            vec![
-                CellValue::Date(Date::MIN),
-                CellValue::Date(Date::MAX),
-                CellValue::Timestamp(Timestamp::MIN),
-                CellValue::TimestampTz(Timestamp::MIN),
-            ],
-        ),
-        (
-            concat!(
-                "SELECT TIMESTAMP '294247-01-10 04:00:54.775806' AS ts, ",
-                "TIMESTAMPTZ '294247-01-10 04:00:54.775806+00' AS tz",
-            ),
-            vec![CellValue::Timestamp(max), CellValue::TimestampTz(max)],
-        ),
-    ];
-    for (sql, cells) in cases {
-        let actual = session.query_current(sql).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
-        assert_eq!(actual.rows, vec![Row { cells }], "{sql}");
+    for (literal, expected) in [
+        ("TIMESTAMPTZ '2026-11-01 00:00:00'", utc_midnight.clone()),
+        ("CAST(TIMESTAMP '2026-11-01 00:00:00' AS TIMESTAMPTZ)", utc_midnight.clone()),
+        ("TIMESTAMPTZ '2026-11-01 03:00:00+03'", utc_midnight),
+        ("DATE '4714-11-24 (BC)'", CellValue::Date(Date::MIN)),
+        ("DATE '5874897-12-31'", CellValue::Date(Date::MAX)),
+        ("TIMESTAMP '4714-11-24 (BC) 00:00:00'", CellValue::Timestamp(Timestamp::MIN)),
+        ("TIMESTAMPTZ '4714-11-24 (BC) 00:00:00+00'", CellValue::TimestampTz(Timestamp::MIN)),
+        ("TIMESTAMP '294247-01-10 04:00:54.775806'", CellValue::Timestamp(max)),
+        ("TIMESTAMPTZ '294247-01-10 04:00:54.775806+00'", CellValue::TimestampTz(max)),
+    ] {
+        let sql = format!("SELECT {literal} AS v");
+        let actual = session.query_current(&sql).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+        assert_eq!(actual.rows, vec![row([expected])], "{sql}");
     }
 }
 
