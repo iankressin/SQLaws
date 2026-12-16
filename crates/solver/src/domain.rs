@@ -147,7 +147,6 @@ impl Default for InputDomain {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::Timestamp;
 
     use super::InputDomainError::{
         EmptyTimestampRange, InfiniteTimestampBound, NumericPrecisionOutOfRange,

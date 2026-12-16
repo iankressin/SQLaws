@@ -176,12 +176,6 @@ fn collect_scalar_literal(scalar: &ScalarExpression, out: &mut Vocabulary) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
-    use sqlws_ir::{
-        AggOp, AggregateExpression, BinaryOp, ColumnName, JoinKind, Literal, ProjectionItem,
-        RelationName, RelationalExpression, ScalarExpression, UnaryOp,
-    };
 
     use super::TextDomain;
     use crate::test_support::test_prelude::*;

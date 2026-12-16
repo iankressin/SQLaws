@@ -1,9 +1,3 @@
-use std::collections::BTreeSet;
-
-use sqlws_ir::{ColumnRef, Date, RelationName, SqlType, TableName, Timestamp};
-use z3::ast::{Bool, Int};
-
-use crate::error::SolverError;
 use crate::test_support::TriBool::{False, True, Unknown};
 use crate::test_support::test_prelude::*;
 

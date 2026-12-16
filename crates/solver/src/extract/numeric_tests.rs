@@ -1,15 +1,8 @@
 use std::time::{Duration, Instant};
 
-use sqlws_ir::CellValue;
 use sqlws_ir::numeric::{MAX_FRACTIONAL_DIGITS, MAX_INTEGER_DIGITS};
-use z3::ast::{Int, Real};
-use z3::{SatResult, Solver};
 
-use crate::domain::DecimalRefinement;
-use crate::error::SolverError;
-use crate::sym::{NumericKind, SymNumeric, SymNumericVal, SymVal};
 use crate::test_support::test_prelude::*;
-use crate::z3_ops::{pow10_int, real_zero};
 
 use super::{DecimalReading, SmtReal, parse_smt_real, read_plain_decimal, terminating_scale};
 

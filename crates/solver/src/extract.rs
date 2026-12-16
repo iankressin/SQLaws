@@ -400,12 +400,7 @@ mod numeric_tests;
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{CellValue, ColumnName, Date, SqlType, Timestamp};
-    use z3::ast::Int;
-    use z3::{SatResult, Solver};
 
-    use crate::error::SolverError;
-    use crate::sym::{SymInt, SymVal};
     use crate::test_support::test_prelude::*;
 
     use super::{OpaqueDecoder, eval_int, parse_smt_int};

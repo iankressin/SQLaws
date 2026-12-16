@@ -1,16 +1,6 @@
-use std::collections::BTreeSet;
-
-use sqlws_ir::{
-    BinaryOp, Date, IrError, Literal, OutputColumn, OutputSchema, ScalarExpression, SqlType,
-    Timestamp, UnaryOp, expression_type,
-};
-use z3::ast::{Bool, Int};
-
-use crate::error::{Result, SolverError};
-use crate::sym::{SymInt, SymVal};
+use crate::error::Result;
 use crate::test_support::TriBool::{False, True, Unknown};
 use crate::test_support::test_prelude::*;
-use crate::text_domain::TextDomain;
 
 struct Env {
     schema: OutputSchema,

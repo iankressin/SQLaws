@@ -237,11 +237,8 @@ pub(crate) fn encode_aggregate(
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{Date, SortDirection, Timestamp};
-    use z3::ast::Bool;
 
     use super::GroupView;
-    use crate::sym::SymVal;
     use crate::test_support::test_prelude::*;
 
     #[test]

@@ -1,6 +1,3 @@
-use z3::ast::{Bool, Int};
-
-use crate::sym::SymInt;
 use crate::test_support::test_prelude::*;
 
 use super::{NumericKind, SymNumeric, promote_int_to_numeric, sum_numerics};

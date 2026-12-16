@@ -1,15 +1,4 @@
-use std::collections::BTreeSet;
-
-use sqlws_ir::{
-    AggFunc, AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, Date, IrError, JoinKind,
-    OutputColumn, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
-    Timestamp,
-};
-
-use crate::error::SolverError;
-use crate::sym::{SymInputs, SymTable, SymVal};
 use crate::test_support::test_prelude::*;
-use crate::text_domain::TextDomain;
 
 use super::aggregate::encode_aggregate;
 use super::{encode_distinct, encode_rel};
@@ -380,8 +369,6 @@ fn numeric_sum_is_null_over_empty_input_keeps_duplicates_and_propagates_special_
 }
 
 mod ordered_limit {
-    use sqlws_ir::{LimitId, NullPlacement, OrderKey, OrderedLimit, SortDirection};
-    use z3::{SatResult, Solver};
 
     use super::*;
     use crate::relational::limit::encode_limit;
@@ -416,7 +403,7 @@ mod ordered_limit {
         for mask in 0u8..64 {
             solver.push();
             for (slot, row) in out.rows.iter().enumerate() {
-                solver.assert(row.present.eq(z3::ast::Bool::from_bool(mask & (1 << slot) != 0)));
+                solver.assert(row.present.eq(Bool::from_bool(mask & (1 << slot) != 0)));
             }
             let legal = matches!(mask, 0b00_0111 | 0b01_0011 | 0b01_0110);
             let expected = if legal { SatResult::Sat } else { SatResult::Unsat };

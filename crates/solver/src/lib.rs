@@ -86,10 +86,6 @@ pub fn dump_smt2(
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{
-        BinaryOp, CellValue, Claim, ClaimLabel, IrError, LawName, Message, Outcome, Piece, Probe,
-        ScalarExpression, SqlType, UnaryOp, VerificationBound, VerificationSpec,
-    };
 
     use crate::test_support::test_prelude::*;
     use crate::{SolverError, dump_smt2, verify};

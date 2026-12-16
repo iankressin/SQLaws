@@ -1,14 +1,6 @@
 use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
-use sqlws_ir::{
-    Catalog, ColumnDef, ColumnType, Date, NumericTypmod, SqlType, TableName, Timestamp,
-};
-use z3::SatResult;
-use z3::ast::{Bool, Int, Real};
 
-use crate::domain::{DecimalRefinement, InputDomain};
-use crate::sym::{NumericKind, SymNumericVal, SymVal};
 use crate::test_support::test_prelude::*;
-use crate::z3_ops::pow10_int;
 
 use super::{alloc_input_tables, decimal_refinement_constraints, unconstrained_numeric_cells};
 

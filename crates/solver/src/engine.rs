@@ -201,14 +201,8 @@ fn present_flags(tables: &[SymTable]) -> Vec<Bool> {
 #[cfg(test)]
 mod tests {
     use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
-    use sqlws_ir::{Catalog, OutputSchema, SqlType};
-    use z3::SatResult;
-    use z3::ast::Real;
 
-    use crate::domain::{DecimalRefinement, InputDomain};
-    use crate::sym::{NumericKind, SymInputs, SymNumeric, SymNumericVal, SymVal};
     use crate::test_support::test_prelude::*;
-    use crate::z3_ops::pow10_int;
 
     use super::{Encoded, Engine};
 

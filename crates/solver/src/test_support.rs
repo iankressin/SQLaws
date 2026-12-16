@@ -1,22 +1,20 @@
-use std::collections::BTreeSet;
 use std::fmt::Debug;
 
-use sqlws_ir::{
-    BinaryOp, Catalog, CivilDate, CivilTime, ColumnDef, ColumnName, ColumnRef, Date, JoinKind,
-    Literal, Numeric, OutputColumn, OutputSchema, ProjectionItem, RelationalExpression,
-    ScalarExpression, SqlType, TableName, TableQualifier, TableSchema, Timestamp, UnaryOp,
-};
-use z3::ast::{Bool, Int};
-use z3::{SatResult, Solver};
+pub(crate) use std::collections::BTreeSet;
 
-use crate::error::SolverError;
+pub(crate) use sqlws_ir::*;
+pub(crate) use z3::ast::{Ast, Bool, Int, Real};
+pub(crate) use z3::{SatResult, Solver};
+
+pub(crate) use crate::domain::{DecimalRefinement, InputDomain};
+pub(crate) use crate::error::SolverError;
 use crate::extract::Extractor;
-use crate::sym::{
-    NumericKind, SymBool, SymInt, SymNumeric, SymNumericVal, SymRow, SymTable, SymVal,
+pub(crate) use crate::sym::{
+    NumericKind, SymBool, SymInputs, SymInt, SymNumeric, SymNumericVal, SymRow, SymTable, SymVal,
     numeric_literal_val,
 };
-use crate::text_domain::TextDomain;
-use crate::z3_ops::real_zero;
+pub(crate) use crate::text_domain::TextDomain;
+pub(crate) use crate::z3_ops::{pow10_int, real_zero};
 
 pub(crate) fn eval_z3_bool(ast: &Bool) -> bool {
     let solver = Solver::new();

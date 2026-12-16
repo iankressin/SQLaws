@@ -50,7 +50,6 @@ pub(crate) fn try_and(terms: impl IntoIterator<Item = Result<Bool>>) -> Result<B
 
 #[cfg(test)]
 mod tests {
-    use z3::ast::{Bool, Int, Real};
 
     use crate::test_support::test_prelude::*;
 

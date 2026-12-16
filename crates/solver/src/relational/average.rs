@@ -173,11 +173,8 @@ fn display_scale(weight: i32, minimum: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{NumericTypmod, SqlType};
-    use z3::ast::{Ast, Bool, Int, Real};
 
     use super::{Average, GroupView, Source, divide, leading_cutoff, pow10_int, rounded_multiple};
-    use crate::sym::SymRow;
     use crate::test_support::test_prelude::*;
 
     fn simplifies_equal(actual: &Real, expected: &Real) -> bool {
