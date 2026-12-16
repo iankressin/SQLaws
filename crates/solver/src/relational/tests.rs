@@ -6,8 +6,7 @@ use super::{encode_distinct, encode_rel};
 
 fn assert_sum_rejected(table: &SymTable, columns: &[&str]) {
     for column in columns {
-        let sum = [agg(AggFunc::Sum, uref(column), "s")];
-        let error = encode_aggregate(table, &[], &sum).err();
+        let error = encode_aggregate(table, &[], &[agg(AggFunc::Sum, uref(column), "s")]).err();
         let rejected =
             matches!(error, Some(SolverError::Ir(IrError::UnsupportedAggregateArgument { .. })));
         assert!(rejected, "SUM({column}) must be rejected, got {error:?}");
@@ -31,6 +30,11 @@ fn agg(func: AggFunc, column: ColumnRef, alias: &str) -> AggregateExpression {
     AggregateExpression { op: AggOp::of(func, column), alias: ColumnName::new(alias) }
 }
 
+fn star_count_and_sum(column: ColumnRef) -> [AggregateExpression; 3] {
+    let count = agg(AggFunc::Count, column.clone(), "cnt");
+    [count_star("cnt_all"), count, agg(AggFunc::Sum, column, "sum")]
+}
+
 fn agg_distinct(func: AggFunc, column: ColumnRef, alias: &str) -> AggregateExpression {
     AggregateExpression { op: AggOp::distinct(func, column), alias: ColumnName::new(alias) }
 }
@@ -43,7 +47,7 @@ fn columns(qualifier: Option<&str>, columns: &[(&str, SqlType)]) -> Vec<OutputCo
 }
 
 fn select_column(input: Plan, col_ref: ColumnRef, alias: &str) -> Plan {
-    project(input, vec![(ScalarExpression::Column(col_ref), alias)])
+    project(input, vec![(column(col_ref), alias)])
 }
 
 fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, SolverError> {
@@ -88,11 +92,7 @@ fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_n
 
 #[test]
 fn aggregates_handle_empty_and_all_null_tables_null_keys_duplicates_and_metadata() {
-    let aggs = [
-        count_star("cnt_all"),
-        agg(AggFunc::Count, uref("v"), "cnt_v"),
-        agg(AggFunc::Sum, uref("v"), "sum_v"),
-    ];
+    let aggs = star_count_and_sum(uref("v"));
     let all_null =
         vec![sym_row(true, vec![int_val(None)]), sym_row(false, vec![int_val(Some(99))])];
     for (rows, expected) in
@@ -105,11 +105,7 @@ fn aggregates_handle_empty_and_all_null_tables_null_keys_duplicates_and_metadata
     }
     let schema = columns(Some("orders"), &[("k", SqlType::Int), ("amt", SqlType::Int)]);
     let group_by = [qref("orders", "k")];
-    let aggs = [
-        count_star("cnt_all"),
-        agg(AggFunc::Count, qref("orders", "amt"), "cnt_amt"),
-        agg(AggFunc::Sum, qref("orders", "amt"), "sum_amt"),
-    ];
+    let aggs = star_count_and_sum(qref("orders", "amt"));
     let empty = sym_table(schema.clone(), Vec::new());
     let empty_out = encode_aggregate(&empty, &group_by, &aggs).expect("empty grouped agg");
     assert!(empty_out.rows.is_empty());
@@ -148,8 +144,7 @@ fn assert_one_row_per_key(
     aggregate: AggregateExpression,
     expected: &[bool],
 ) -> SymTable {
-    let distinct = encode_distinct(table).expect("distinct must encode");
-    assert_eq!(visible(&distinct), expected);
+    assert_eq!(visible(&encode_distinct(table).expect("distinct must encode")), expected);
     let grouped = encode_aggregate(table, &[key], &[aggregate]).expect("group by must encode");
     assert_eq!(visible(&grouped), expected);
     grouped
@@ -179,8 +174,7 @@ fn distinct_and_group_by_keep_one_row_per_key_and_skip_absent_rows_and_empty_inp
     let rows = values.iter().map(|&value| sym_row(true, vec![numeric_val(value)])).collect();
     let table = sym_table(vec![col_meta(Some("t"), "v", SqlType::Numeric)], rows);
     let expected = [true, false, true, false, true, false, true];
-    let count = count_star("n");
-    let grouped = assert_one_row_per_key(&table, qref("t", "v"), count, &expected);
+    let grouped = assert_one_row_per_key(&table, qref("t", "v"), count_star("n"), &expected);
     assert_ints(&grouped.rows[2].vals[1..], &[Some(2)]);
     let schema = vec![col_meta(Some("t"), "k", SqlType::Int)];
     let empty = encode_distinct(&sym_table(schema.clone(), Vec::new())).expect("empty");
@@ -243,8 +237,7 @@ fn orders_in(schema: &str) -> TableName {
 
 fn one_row_orders(schema: &str, column: Option<&str>) -> SymTable {
     let qualifier = orders_in(schema).qualifier();
-    let int_column = |name| col_meta(None, name, SqlType::Int);
-    let scoped = |name| OutputColumn { qualifier: Some(qualifier.clone()), ..int_column(name) };
+    let scoped = |name| scoped_col(qualifier.clone(), name, SqlType::Int);
     let columns: Vec<OutputColumn> = column.map(scoped).into_iter().collect();
     let vals = columns.iter().map(|_| int_val(Some(7))).collect();
     let schema = OutputSchema::with_scopes(columns, BTreeSet::from([qualifier]));
@@ -283,8 +276,7 @@ fn assert_scopes_dropped_and_seven(plan: &RelationalExpression, inputs: &SymInpu
 fn bare_orders_stay_ambiguous_across_empty_column_tables_joins_and_aggregates() {
     let inputs = two_schema_orders_inputs("only_s1", None);
     let join = join_both_orders(lit_bool(true));
-    let ambiguous_on =
-        join_both_orders(eq(ScalarExpression::Column(bare_orders("only_s1")), lit_int(7)));
+    let ambiguous_on = join_both_orders(eq(column(bare_orders("only_s1")), lit_int(7)));
     let ambiguous = select_column(join.clone(), bare_orders("only_s1"), "v");
     assert_ambiguous_orders(&ambiguous, &inputs, "with empty s2.orders in scope");
     assert_ambiguous_orders(&ambiguous_on, &inputs, "in the ON clause");
@@ -292,10 +284,7 @@ fn bare_orders_stay_ambiguous_across_empty_column_tables_joins_and_aggregates() 
     assert_scopes_dropped_and_seven(&select_column(join, exact, "v"), &inputs);
     let inputs = two_schema_orders_inputs("id", Some("id"));
     let (s1_id, s2_id) = (qref_in(orders_in("s1"), "id"), qref_in(orders_in("s2"), "id"));
-    let join = join_both_orders(eq(
-        ScalarExpression::Column(s1_id.clone()),
-        ScalarExpression::Column(s2_id),
-    ));
+    let join = join_both_orders(eq(column(s1_id.clone()), column(s2_id)));
     let aggregate = |group_by| RelationalExpression::Aggregate {
         input: Box::new(join.clone()),
         group_by,
@@ -320,11 +309,9 @@ fn numeric_amounts(amounts: &[Option<&str>]) -> SymTable {
 #[test]
 fn numeric_sum_is_null_over_empty_input_keeps_duplicates_and_propagates_special_values() {
     let aggs = [agg(AggFunc::Sum, uref("amt"), "total"), agg(AggFunc::Count, uref("amt"), "n")];
+    let output = columns(None, &[("total", SqlType::Numeric), ("n", SqlType::Int)]);
     let empty = encode_aggregate(&numeric_amounts(&[]), &[], &aggs).expect("empty sum");
-    assert_eq!(
-        schema_of(&empty),
-        columns(None, &[("total", SqlType::Numeric), ("n", SqlType::Int)])
-    );
+    assert_eq!(schema_of(&empty), output);
     assert_vals(&empty.rows[0].vals, &[numeric_val(None), int_val(Some(0))]);
     let duplicates = numeric_amounts(&[Some("1.25"), Some("1.25"), None, Some("-0.5")]);
     let total = encode_aggregate(&duplicates, &[], &aggs).expect("sum");
@@ -359,26 +346,23 @@ fn x_table<const N: usize>(ty: SqlType, rows: [(bool, SymVal); N]) -> SymTable {
 
 #[test]
 fn ordered_limits_cross_ties_legally_keep_bag_multiplicities_and_rank_nan_first_after_distinct() {
-    let data = x_table(
-        SqlType::Int,
-        [Some(2), Some(1), Some(2), None, Some(2), Some(0)].map(|n| (n != Some(0), int_val(n))),
-    );
+    let values = [Some(2), Some(1), Some(2), None, Some(2), Some(0)];
+    let data = x_table(SqlType::Int, values.map(|n| (n != Some(0), int_val(n))));
     let keys = vec![key("x", SortDirection::Asc, NullPlacement::Last)];
     let out = limit(data.clone(), keys.clone(), 3);
     let repeated = limit(data, keys, 3);
     for (first, second) in out.rows.iter().zip(&repeated.rows) {
-        assert_unsat(&[&first.present.eq(&second.present).not()]);
+        assert_unsat([first.present.eq(&second.present).not()]);
     }
-    let solver = Solver::new();
     for mask in 0u8..64 {
-        solver.push();
-        for (slot, row) in out.rows.iter().enumerate() {
-            solver.assert(row.present.eq(Bool::from_bool(mask & (1 << slot) != 0)));
-        }
+        let pins = out
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(slot, row)| row.present.eq(Bool::from_bool(mask & (1 << slot) != 0)));
         let legal = matches!(mask, 0b00_0111 | 0b01_0011 | 0b01_0110);
         let expected = if legal { SatResult::Sat } else { SatResult::Unsat };
-        assert_eq!(solver.check(), expected, "mask {mask:06b}");
-        solver.pop(1).unwrap();
+        assert_eq!(check(&[], pins), expected, "mask {mask:06b}");
     }
     let rows = [(None, Some(true)), (None, Some(false)), (None, Some(false)), (Some(7), None)]
         .map(|(x, y)| sym_row(true, vec![int_val(x), bool_val(y)]));
@@ -395,8 +379,7 @@ fn ordered_limits_cross_ties_legally_keep_bag_multiplicities_and_rank_nan_first_
     let values = [Some("Infinity"), Some("0.5"), Some("NaN"), None, Some("-Infinity")];
     let data = x_table(SqlType::Numeric, values.map(|n| (true, numeric_val(n))));
     let keys = vec![key("x", SortDirection::Desc, NullPlacement::Last)];
-    let top_one = limit(data.clone(), keys.clone(), 1);
-    assert_eq!(visible(&top_one), [false, false, true, false, false]);
+    assert_eq!(visible(&limit(data.clone(), keys.clone(), 1)), [false, false, true, false, false]);
     assert_eq!(visible(&limit(data, keys, 2)), [true, false, true, false, false]);
     let data = x_table(SqlType::Int, [1, 1, 2, 3].map(|n| (true, int_val(Some(n)))));
     let keys = vec![key("x", SortDirection::Asc, NullPlacement::Last)];

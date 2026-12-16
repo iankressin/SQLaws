@@ -56,8 +56,7 @@ fn average_division_rounding_and_count_cutoffs_match_postgresql() {
         let total = numeric_sym(sum).finite;
         let count = Int::from_u64(3);
         let narrow = Some(NumericTypmod::new(precision, scale).unwrap());
-        let wide = Some(NumericTypmod::new(1000, scale).unwrap());
-        let expected = divide(&total, &count, 3, wide);
+        let expected = divide(&total, &count, 3, Some(NumericTypmod::new(1000, scale).unwrap()));
         assert!(simplifies_equal(&divide(&total, &count, 3, narrow), &expected));
     }
     for count in [1, 2, 3, 4, 5, 6, 7, 11] {

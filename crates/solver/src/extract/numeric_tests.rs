@@ -11,8 +11,7 @@ fn model_value(value: &Real) -> Real {
     let x = Real::new_const("x");
     solver.assert(x.eq(value));
     assert_eq!(solver.check(), SatResult::Sat);
-    let model = solver.get_model().expect("model");
-    model.eval(&x, true).expect("evaluated real")
+    solver.get_model().expect("model").eval(&x, true).expect("evaluated real")
 }
 
 #[test]
@@ -48,8 +47,7 @@ fn z3_prints_reals_as_smt_rationals_and_decides_the_postgresql_scale_grid_quickl
         assert!(started.elapsed() < Duration::from_secs(5), "{copies}x = 1 took too long");
         let value = solver.get_model().and_then(|model| model.eval(&x, true));
         assert_eq!(value.map(|v| v.to_string()).as_deref(), expected);
-        let expected_result = if expected.is_some() { SatResult::Sat } else { SatResult::Unsat };
-        assert_eq!(result, expected_result);
+        assert_eq!(result, if expected.is_some() { SatResult::Sat } else { SatResult::Unsat });
     }
 }
 
@@ -71,8 +69,7 @@ fn smt_reals_parse_plain_and_fraction_numerals_and_terminate_only_within_postgre
     for (denominator, scale) in [("1", 0), ("2", 1), ("8", 3), ("5", 1), ("40", 3), ("1024", 10)] {
         assert_eq!(terminating_scale(denominator), Some(scale), "{denominator}");
     }
-    let max_scale = format!("1{}", "0".repeat(16_383));
-    assert_eq!(terminating_scale(&max_scale), Some(MAX_FRACTIONAL_DIGITS));
+    assert_eq!(terminating_scale(&format!("1{}", "0".repeat(16_383))), Some(MAX_FRACTIONAL_DIGITS));
     let beyond = format!("1{}", "0".repeat(16_384));
     for denominator in ["3", "6", "0", beyond.as_str()] {
         assert_eq!(terminating_scale(denominator), None, "{denominator:.8}");

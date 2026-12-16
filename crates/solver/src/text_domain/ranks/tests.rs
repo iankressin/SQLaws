@@ -10,8 +10,7 @@ fn text_order_round_trips_anchors_and_distinct_intermediate_values() {
     assert!(decoded.is_sorted_by(|a, b| a < b));
     assert!(decoded.iter().all(|s| !s.contains('\0')));
     for (index, word) in words.iter().enumerate() {
-        let id = ranks.at(index).unwrap();
-        assert_eq!(ranks.decode(id.into(), &words).as_ref(), Some(word));
+        assert_eq!(ranks.decode(ranks.at(index).unwrap().into(), &words).as_ref(), Some(word));
     }
     assert_eq!(decoded.iter().filter(|s| s.as_str() > "é" && s.as_str() < "😀").count(), 29);
     assert_eq!(ranks.at(1), Some(1));

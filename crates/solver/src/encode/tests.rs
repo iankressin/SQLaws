@@ -28,9 +28,10 @@ fn admits(constraints: &[Bool], term: &Int, value: i128) -> bool {
     sat(constraints, [term.eq(Int::from_i128(value))])
 }
 
-fn temporal_term(val: &SymVal) -> &Int {
-    let (SymVal::Date(sym) | SymVal::Timestamp(sym) | SymVal::TimestampTz(sym)) = val else {
-        panic!("expected a temporal value, got {}", val.sql_type());
+fn int_payload(val: &SymVal) -> &Int {
+    use SymVal::{Date, Opaque, Timestamp, TimestampTz};
+    let (Date(sym) | Timestamp(sym) | TimestampTz(sym) | Opaque(sym)) = val else {
+        panic!("expected a temporal or opaque value, got {}", val.sql_type());
     };
     &sym.val
 }
@@ -54,7 +55,7 @@ fn assert_temporal_domain(domain: InputDomain, timestamp_cases: &[(i128, bool)])
     let date_edges =
         domain_edges([Date::NEG_INFINITY, Date::MIN, Date::MAX, Date::INFINITY].map(days));
     for (col_idx, edges) in [(0, &date_edges[..]), (1, timestamp_cases), (2, timestamp_cases)] {
-        let term = temporal_term(&row.vals[col_idx]);
+        let term = int_payload(&row.vals[col_idx]);
         for &(value, expected) in edges {
             assert_eq!(admits(&constraints, term, value), expected, "column {col_idx} = {value}");
         }
@@ -76,7 +77,7 @@ fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_const
     let (symmetry, tz_not_null, temporal_cells) = (1, 2, 3 * 2);
     assert_eq!(constraints.len(), symmetry + tz_not_null + temporal_cells);
     let date = &inputs[&TableName::public("t")].rows[0].vals[0];
-    let out_of_range = temporal_term(date).eq(Int::from_i64(i64::from(i32::MAX) - 1));
+    let out_of_range = int_payload(date).eq(Int::from_i64(i64::from(i32::MAX) - 1));
     assert_eq!(check(&constraints, [date.is_null().clone(), out_of_range]), SatResult::Unsat);
     let columns =
         vec![column_def("id", SqlType::Opaque, false), column_def("ref", SqlType::Opaque, true)];
@@ -87,8 +88,8 @@ fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_const
     let rows = &inputs[&TableName::public("t")].rows;
     assert!(rows.iter().flat_map(|row| &row.vals).all(|val| val.sql_type() == SqlType::Opaque));
     for value in [i128::from(i64::MIN) - 1, -1, 0, 7, i128::from(i64::MAX) + 1] {
-        assert!(admits(&constraints, opaque_term(&rows[0].vals[0]), value), "{value}");
-        assert!(admits(&constraints, opaque_term(&rows[1].vals[1]), value), "{value}");
+        assert!(admits(&constraints, int_payload(&rows[0].vals[0]), value), "{value}");
+        assert!(admits(&constraints, int_payload(&rows[1].vals[1]), value), "{value}");
     }
 }
 
@@ -98,16 +99,8 @@ fn temporal_columns_admit_their_finite_range_and_both_infinities_in_full_and_nar
     let (min, max) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
     let domain = InputDomain::with_finite_timestamp_range(min, max).expect("valid range");
     let postgres_extremes = [Timestamp::MIN, Timestamp::MAX].map(|ts| (ts.micros().into(), false));
-    let mut cases = timestamp_edges(min, max);
-    cases.extend(postgres_extremes);
+    let cases = [timestamp_edges(min, max), postgres_extremes.to_vec()].concat();
     assert_temporal_domain(domain, &cases);
-}
-
-fn opaque_term(val: &SymVal) -> &Int {
-    let SymVal::Opaque(sym) = val else {
-        panic!("expected an opaque value, got {}", val.sql_type());
-    };
-    &sym.val
 }
 
 fn numeric_catalog() -> Catalog {
@@ -144,25 +137,21 @@ fn numeric_columns_admit_exactly_their_typmod_values_in_postgres_and_bounded_dom
     let huge = format!("{}.{}", "9".repeat(50), "1".repeat(30));
     let free = ["-Infinity", "Infinity", "NaN", "0.001", huge.as_str()];
     let money_rejected = ["1000", "0.001", "Infinity", "-Infinity"];
-    assert_numeric_domain(
-        InputDomain::POSTGRES,
-        &[
-            (0, &free, &[]),
-            (1, &["999.99", "-999.99", "NaN", "0"], &money_rejected),
-            (2, &["12000", "-99000", "NaN"], &["100000", "12500", "1"]),
-            (3, &["0.00999", "-0.0012"], &["0.01", "0.000001"]),
-        ],
-    );
+    let postgres_cases: [NumericColumnCases<'_>; 4] = [
+        (0, &free, &[]),
+        (1, &["999.99", "-999.99", "NaN", "0"], &money_rejected),
+        (2, &["12000", "-99000", "NaN"], &["100000", "12500", "1"]),
+        (3, &["0.00999", "-0.0012"], &["0.01", "0.000001"]),
+    ];
+    assert_numeric_domain(InputDomain::POSTGRES, &postgres_cases);
     let domain = InputDomain::POSTGRES.with_bounded_numeric(18, 6).expect("valid domain");
     let free_rejected = ["1234567890123.123456", "0.0000001", "NaN", "Infinity"];
-    assert_numeric_domain(
-        domain,
-        &[
-            (0, &["123456789012.123456", "-999999999999.999999"], &free_rejected),
-            (1, &["999.99"], &["NaN", "1000"]),
-            (4, &["9999999999999999.99"], &["10000000000000000", "0.001"]),
-        ],
-    );
+    let bounded_cases: [NumericColumnCases<'_>; 3] = [
+        (0, &["123456789012.123456", "-999999999999.999999"], &free_rejected),
+        (1, &["999.99"], &["NaN", "1000"]),
+        (4, &["9999999999999999.99"], &["10000000000000000", "0.001"]),
+    ];
+    assert_numeric_domain(domain, &bounded_cases);
 }
 
 #[test]
@@ -179,14 +168,14 @@ fn unconstrained_numeric_cells_keep_kinds_canonical_and_exist_only_in_the_postgr
     ] {
         assert_eq!(check(&constraints, [constraint]), expected);
     }
-    let (inputs, _) = alloc_input_tables(&numeric_catalog(), 2, InputDomain::POSTGRES);
-    let cells = unconstrained_numeric_cells(&numeric_catalog(), &inputs, InputDomain::POSTGRES)
-        .expect("cells resolve");
+    let catalog = numeric_catalog();
+    let (inputs, _) = alloc_input_tables(&catalog, 2, InputDomain::POSTGRES);
+    let cells =
+        unconstrained_numeric_cells(&catalog, &inputs, InputDomain::POSTGRES).expect("cells");
     let names: Vec<&str> = cells.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, vec!["t0_public.t__r0__c0_free", "t0_public.t__r1__c0_free"]);
     let bounded = InputDomain::POSTGRES.with_bounded_numeric(18, 6).expect("valid domain");
-    let cells =
-        unconstrained_numeric_cells(&numeric_catalog(), &inputs, bounded).expect("cells resolve");
+    let cells = unconstrained_numeric_cells(&catalog, &inputs, bounded).expect("cells resolve");
     assert!(cells.is_empty());
 }
 

@@ -27,15 +27,15 @@ fn folds_handle_empty_singleton_and_multiple_terms_and_pow10_is_one_numeral() {
     assert_eq!(z3_and(std::slice::from_ref(&lhs)).to_string(), lhs.to_string());
     assert_eq!(z3_or(std::slice::from_ref(&lhs)).to_string(), lhs.to_string());
     let bools = [lhs.clone(), mid.clone(), rhs.clone()];
-    assert_unsat(&[&z3_and(&bools).eq(Bool::and(&[&lhs, &mid, &rhs])).not()]);
-    assert_unsat(&[&z3_or(&bools).eq(Bool::or(&[&lhs, &mid, &rhs])).not()]);
+    assert_unsat([z3_and(&bools).eq(Bool::and(&[&lhs, &mid, &rhs])).not()]);
+    assert_unsat([z3_or(&bools).eq(Bool::or(&[&lhs, &mid, &rhs])).not()]);
     let [first, second, third] = ["first", "second", "third"].map(Int::new_const);
     assert_eq!(z3_sum_ints(std::slice::from_ref(&first)).to_string(), first.to_string());
     let ints = [first.clone(), second.clone(), third.clone()];
-    assert_unsat(&[&z3_sum_ints(&ints).eq(Int::add(&[&first, &second, &third])).not()]);
-    assert_unsat(&[&z3_sum_reals(&[]).eq(real_zero()).not()]);
+    assert_unsat([z3_sum_ints(&ints).eq(Int::add(&[&first, &second, &third])).not()]);
+    assert_unsat([z3_sum_reals(&[]).eq(real_zero()).not()]);
     let halves = [Real::from_rational(1, 2), Real::from_rational(-3, 2), Real::from_rational(5, 4)];
-    assert_unsat(&[&z3_sum_reals(&halves).eq(Real::from_rational(1, 4)).not()]);
+    assert_unsat([z3_sum_reals(&halves).eq(Real::from_rational(1, 4)).not()]);
     for exponent in [0_u32, 1, 2, 17, 18, 38, 16_383] {
         let expected = format!("1{}", "0".repeat(usize::try_from(exponent).expect("small")));
         assert_eq!(pow10_int(exponent).to_string(), expected);

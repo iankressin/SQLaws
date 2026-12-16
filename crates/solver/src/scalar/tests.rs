@@ -1,6 +1,5 @@
 use std::cmp::Ordering;
 
-use crate::error::Result;
 use crate::test_support::TriBool::{False, True, Unknown};
 use crate::test_support::*;
 
@@ -16,15 +15,15 @@ impl Env {
         Self { schema: OutputSchema::with_scopes(schema, BTreeSet::new()), vals, domain }
     }
 
-    fn eval(&self, expr: &Expr) -> Result<Option<SymVal>> {
+    fn eval(&self, expr: &Expr) -> Result<Option<SymVal>, SolverError> {
         super::eval_scalar(expr, &self.schema, &self.vals, &self.domain)
     }
 
-    fn predicate(&self, expr: &Expr) -> Result<Bool> {
+    fn predicate(&self, expr: &Expr) -> Result<Bool, SolverError> {
         super::eval_predicate(expr, &self.schema, &self.vals, &self.domain)
     }
 
-    fn type_of(&self, expr: &Expr) -> std::result::Result<Option<SqlType>, IrError> {
+    fn type_of(&self, expr: &Expr) -> Result<Option<SqlType>, IrError> {
         expression_type(&self.schema, expr).map(|ty| ty.map(|ty| ty.sql))
     }
 
@@ -35,11 +34,8 @@ impl Env {
     }
 
     fn assert_truth(&self, expr: &Expr, expected: TriBool) {
-        assert_sym_bool(
-            self.value_of(expr, SqlType::Bool).as_bool().expect("bool"),
-            expected,
-            expr,
-        );
+        let value = self.value_of(expr, SqlType::Bool);
+        assert_sym_bool(value.as_bool().expect("bool"), expected, expr);
         self.assert_filter(expr, expected == True);
     }
 
@@ -136,6 +132,7 @@ fn comparable_operands() -> [(SqlType, Vec<Vec<Expr>>, Vec<Expr>); 8] {
         Timestamp::INFINITY,
     ];
     let ladder = |values: [Literal; 5]| values.map(|value| vec![lit(value)]).to_vec();
+    let int_class = |value| vec![lit_int(value)];
     let numerics = vec![
         vec![lit_numeric("-Infinity")],
         vec![lit_numeric("-1000000")],
@@ -153,12 +150,7 @@ fn comparable_operands() -> [(SqlType, Vec<Vec<Expr>>, Vec<Expr>); 8] {
     [
         (
             SqlType::Int,
-            vec![
-                vec![lit_int(0)],
-                vec![lit_int(3)],
-                vec![lit_int(5), col("five")],
-                vec![lit_int(6)],
-            ],
+            vec![int_class(0), int_class(3), vec![lit_int(5), col("five")], int_class(6)],
             vec![col("null_int")],
         ),
         (
@@ -251,7 +243,7 @@ fn columns_resolve_by_qualified_or_bare_name_and_symbolic_equality_excludes_null
         assert!(matches!(unresolved, Err(SolverError::Ir(IrError::UnknownColumn(_)))), "{expr:?}");
     }
     let x_eq_y = env.predicate(&bin(BinaryOp::Eq, col("x"), col("y"))).expect("x = y predicate");
-    assert_unsat(&[&x_eq_y, &Bool::or(&[&x.is_null, &y.is_null])]);
+    assert_unsat([x_eq_y, Bool::or(&[&x.is_null, &y.is_null])]);
 }
 
 #[test]

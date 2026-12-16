@@ -28,8 +28,7 @@ fn values_report_type_and_nullness_and_typed_nulls_expose_only_their_own_accesso
         assert_eq!(null.as_bool().is_ok(), ty == SqlType::Bool, "{ty}");
         assert_eq!(null.as_numeric().is_ok(), ty == SqlType::Numeric, "{ty}");
         assert_eq!(null.is_numeric(), ty == SqlType::Numeric, "{ty}");
-        let promotable = matches!(ty, SqlType::Int | SqlType::Numeric);
-        assert_eq!(null.to_numeric().is_ok(), promotable, "{ty}");
+        assert_eq!(null.to_numeric().is_ok(), ty.is_numeric(), "{ty}");
         assert_zero_payload(&null);
     }
     for (value, ty) in [
@@ -71,11 +70,11 @@ fn kleene_truth_tables_and_symbolic_identities_hold() {
     let lhs = SymVal::Bool(a.kleene_and(&b).kleene_not());
     let rhs = SymVal::Bool(a.kleene_not().kleene_or(&b.kleene_not()));
     let de_morgan = lhs.is_not_distinct_from(&rhs).expect("matching SymBool variants");
-    assert_unsat(&[&de_morgan.not()]);
-    let x = SymInt { is_null: Bool::new_const("x_null"), val: Int::new_const("x_val") };
-    let x = SymVal::Int(x);
+    assert_unsat([de_morgan.not()]);
+    let x =
+        SymVal::Int(SymInt { is_null: Bool::new_const("x_null"), val: Int::new_const("x_val") });
     let reflexive = x.is_not_distinct_from(&x).expect("same SymInt");
-    assert_unsat(&[&reflexive.not()]);
+    assert_unsat([reflexive.not()]);
 }
 
 /// Per type: a value, a different value, a NULL and a second NULL.
@@ -118,8 +117,7 @@ fn mismatched_pairs() -> [(SymVal, SymVal); 10] {
 fn assert_equalities(lhs: &SymVal, rhs: &SymVal, sql_eq: TriBool, not_distinct: bool) {
     let row = (lhs, rhs);
     assert_sym_bool(&lhs.sql_eq(rhs).expect("same type"), sql_eq, &row);
-    let non_null_equal = lhs.eq_non_null(rhs).expect("same type");
-    assert_eq!(eval_z3_bool(&non_null_equal), sql_eq == True, "{row:?}");
+    assert_eq!(eval_z3_bool(&lhs.eq_non_null(rhs).expect("same type")), sql_eq == True, "{row:?}");
     let indistinct = lhs.is_not_distinct_from(rhs).expect("same type");
     assert_eq!(eval_z3_bool(&indistinct), not_distinct, "{row:?}");
 }
@@ -175,10 +173,9 @@ fn sym_table_resolve_checks_qualifiers_scopes_and_unknown_or_ambiguous_tables_an
     let id_twice = [SqlType::Int, SqlType::Text].map(|ty| col_meta(Some("users"), "id", ty));
     let duplicated = OutputSchema::from_columns(id_twice.into());
     assert_resolves(duplicated, &[(qref("users", "id"), Err("ambiguous column `id`"))]);
-    let int_column = |name| col_meta(None, name, SqlType::Int);
     let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
-    let s1_column = |name| OutputColumn { qualifier: Some(s1.qualifier()), ..int_column(name) };
-    let s2_id = OutputColumn { qualifier: Some(s2.qualifier()), ..int_column("id") };
+    let s1_column = |name| scoped_col(s1.qualifier(), name, SqlType::Int);
+    let s2_id = scoped_col(s2.qualifier(), "id", SqlType::Int);
     let ambiguous = Err("ambiguous table reference `orders`");
     let cases = [
         (qref_in(s1.clone(), "only_s1"), Ok(1)),
