@@ -387,23 +387,18 @@ fn parse_date_output(text: &str) -> Option<Date> {
     }
 }
 
-fn parse_timestamp_output(text: &str) -> Option<Timestamp> {
+/// Parses timestamp output whose finite values end in `zone` before any ` BC` era suffix.
+fn parse_timestamp_output(text: &str, zone: &str) -> Option<Timestamp> {
     match text {
         "-infinity" => Some(Timestamp::NEG_INFINITY),
         "infinity" => Some(Timestamp::INFINITY),
         _ => {
             let (body, era_sign) = split_era(text);
-            let (date_text, time_text) = body.split_once(' ')?;
+            let (date_text, time_text) = body.strip_suffix(zone)?.split_once(' ')?;
             let date = to_astronomical(parse_civil_date(date_text)?, era_sign)?;
             Timestamp::from_civil(date, parse_civil_time(time_text)?)
         }
     }
-}
-
-fn utc_output_to_naive(text: &str) -> Option<String> {
-    let (body, era_sign) = split_era(text);
-    let naive = body.strip_suffix("+00")?;
-    Some(if era_sign < 0 { format!("{naive} BC") } else { naive.to_owned() })
 }
 
 impl Serialize for Date {
@@ -428,7 +423,8 @@ impl Serialize for Timestamp {
 impl<'de> Deserialize<'de> for Timestamp {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let expected = "a timestamp in PostgreSQL ISO output format";
-        deserialize_canonical(deserializer, expected, parse_timestamp_output, Self::to_string)
+        let parse = |text: &str| parse_timestamp_output(text, "");
+        deserialize_canonical(deserializer, expected, parse, Self::to_string)
     }
 }
 
@@ -436,7 +432,7 @@ impl<'de> Deserialize<'de> for Timestamp {
 pub(crate) mod utc_text {
     use serde::{Deserializer, Serializer};
 
-    use super::{Timestamp, deserialize_canonical, parse_timestamp_output, utc_output_to_naive};
+    use super::{Timestamp, deserialize_canonical, parse_timestamp_output};
 
     #[expect(
         clippy::trivially_copy_pass_by_ref,
@@ -453,15 +449,9 @@ pub(crate) mod utc_text {
         deserializer: D,
     ) -> Result<Timestamp, D::Error> {
         let expected = "a timestamptz in PostgreSQL ISO output format at UTC";
+        let parse = |text: &str| parse_timestamp_output(text, "+00");
         let render = |timestamp: &Timestamp| timestamp.display_utc().to_string();
-        deserialize_canonical(deserializer, expected, parse_utc_output, render)
-    }
-
-    fn parse_utc_output(text: &str) -> Option<Timestamp> {
-        match text {
-            "-infinity" | "infinity" => parse_timestamp_output(text),
-            _ => parse_timestamp_output(&utc_output_to_naive(text)?),
-        }
+        deserialize_canonical(deserializer, expected, parse, render)
     }
 }
 

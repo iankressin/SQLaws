@@ -209,23 +209,16 @@ fn ambiguous_table(name: &str) -> Outcome {
 }
 
 fn sample_catalog() -> Catalog {
-    catalog([
-        (
-            "orders",
-            vec![
-                def("id", Int, false),
-                def("customer_id", Int, false),
-                def("amount", Int, false),
-                def("discount", Int, true),
-                def("active", Bool, true),
-                def("note", Text, true),
-            ],
-        ),
-        (
-            "customers",
-            vec![def("id", Int, false), def("name", Text, false), def("tier", Text, true)],
-        ),
-    ])
+    let orders = vec![
+        def("id", Int, false),
+        def("customer_id", Int, false),
+        def("amount", Int, false),
+        def("discount", Int, true),
+        def("active", Bool, true),
+        def("note", Text, true),
+    ];
+    let customers = vec![def("id", Int, false), def("name", Text, false), def("tier", Text, true)];
+    catalog([("orders", orders), ("customers", customers)])
 }
 
 fn temporal_catalog() -> Catalog {
@@ -239,18 +232,13 @@ fn temporal_catalog() -> Catalog {
 }
 
 fn numeric_catalog() -> Catalog {
-    catalog([
-        (
-            "ledger",
-            vec![
-                def("id", Int, false),
-                def("amount", fixed(10, 2), false),
-                def("fee", Numeric, true),
-                def("note", Text, true),
-            ],
-        ),
-        ("ref_ledger", vec![def("amount", fixed(12, 4), false)]),
-    ])
+    let ledger = vec![
+        def("id", Int, false),
+        def("amount", fixed(10, 2), false),
+        def("fee", Numeric, true),
+        def("note", Text, true),
+    ];
+    catalog([("ledger", ledger), ("ref_ledger", vec![def("amount", fixed(12, 4), false)])])
 }
 
 #[test]

@@ -383,26 +383,21 @@ mod tests {
 
     #[test]
     fn table_name_formats_and_round_trips_canonically() {
+        let table = |schema, name| TableName::qualified(schema, name);
         let cases = vec![
             (TableName::public("orders"), "public.orders"),
-            (
-                TableName::qualified("analytics", "int_binance_token_prices"),
-                "analytics.int_binance_token_prices",
-            ),
+            (table("analytics", "int_binance_token_prices"), "analytics.int_binance_token_prices"),
             (TableName::public("Orders"), r#"public."Orders""#),
-            (TableName::qualified("MySchema", "Orders"), r#""MySchema"."Orders""#),
-            (TableName::qualified("a.b", "c"), r#""a.b".c"#),
-            (TableName::qualified("a", "b.c"), r#"a."b.c""#),
-            (TableName::qualified(r#"a"b"#, r#"c""d"#), r#""a""b"."c""""d""#),
-            (TableName::qualified("123", "with space"), r#""123"."with space""#),
-            (TableName::qualified("", ""), r#"""."""#),
+            (table("MySchema", "Orders"), r#""MySchema"."Orders""#),
+            (table("a.b", "c"), r#""a.b".c"#),
+            (table("a", "b.c"), r#"a."b.c""#),
+            (table(r#"a"b"#, r#"c""d"#), r#""a""b"."c""""d""#),
+            (table("123", "with space"), r#""123"."with space""#),
+            (table("", ""), r#"""."""#),
         ];
         let invalid = ["orders", "a.b.c", r#""unterminated.orders"#, "public.", ".orders"];
         assert_round_trips(cases, &invalid);
-        assert_ne!(
-            TableName::qualified("a.b", "c").to_string(),
-            TableName::qualified("a", "b.c").to_string()
-        );
+        assert_ne!(table("a.b", "c").to_string(), table("a", "b.c").to_string());
     }
 
     #[test]

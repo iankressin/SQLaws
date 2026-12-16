@@ -227,26 +227,6 @@ impl Decimal {
     }
 
     #[must_use]
-    pub const fn is_negative(&self) -> bool {
-        self.negative
-    }
-
-    #[must_use]
-    pub fn digits(&self) -> &str {
-        &self.digits
-    }
-
-    #[must_use]
-    pub const fn exponent(&self) -> i32 {
-        self.exponent
-    }
-
-    #[must_use]
-    pub fn integer_digits(&self) -> u32 {
-        u32::try_from(self.exponent.max(0)).unwrap_or(u32::MAX)
-    }
-
-    #[must_use]
     pub fn fractional_digits(&self) -> u32 {
         if self.is_zero() {
             return 0;

@@ -36,7 +36,10 @@ pub fn validate_plan(
 ) -> Result<OutputSchema, IrError> {
     match plan {
         RelationalExpression::Scan { table, alias } => {
-            validate_scan(catalog, table, alias.as_ref())
+            let table_schema = lookup_table(catalog, table)?;
+            validate_table_columns(table_schema)?;
+            let qualifier = scan_qualifier(table, alias.as_ref());
+            Ok(OutputSchema::of_table(table, table_schema).requalified(qualifier))
         }
         RelationalExpression::Filter { input, predicate } => {
             let input_schema = validate_plan(catalog, input)?;
@@ -80,20 +83,8 @@ pub fn validate_plan(
 /// Returns [`IrError::DuplicateColumnName`] when two input columns share a name.
 pub fn rename_schema(input: OutputSchema, alias: &RelationName) -> Result<OutputSchema, IrError> {
     let mut seen_names = BTreeSet::new();
-    for col in &input.columns {
-        claim_unique_name(&mut seen_names, &col.name)?;
-    }
+    input.columns.iter().try_for_each(|col| claim_unique_name(&mut seen_names, &col.name))?;
     Ok(input.requalified(TableQualifier::unqualified(alias.clone())))
-}
-
-fn validate_scan(
-    catalog: &Catalog,
-    table: &TableName,
-    alias: Option<&RelationName>,
-) -> Result<OutputSchema, IrError> {
-    let table_schema = lookup_table(catalog, table)?;
-    validate_table_columns(table_schema)?;
-    Ok(OutputSchema::of_table(table, table_schema).requalified(scan_qualifier(table, alias)))
 }
 
 /// The name a scan of `table` is visible by: its alias, or else the table name.
@@ -241,7 +232,7 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
     match expr {
         ScalarExpression::Column(col_ref) => {
             let col = schema.resolve(col_ref)?;
-            Ok(Typed { ty: Some(col.ty), nullable: col.nullable })
+            Ok(Typed::known(col.ty, col.nullable))
         }
         ScalarExpression::Literal(lit) => Ok(typecheck_literal(lit)),
         ScalarExpression::Unary { op, expr } => {
@@ -272,12 +263,7 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
     let (ty, context) = match op {
         UnaryOp::Not => (SqlType::Bool, TypeContext::NotOperand),
         UnaryOp::Neg => {
-            let ty = if operand.sql() == Some(SqlType::Numeric) {
-                SqlType::Numeric
-            } else {
-                SqlType::Int
-            };
-            (ty, TypeContext::UnaryNegationOperand)
+            (arithmetic_operand_type(operand, operand), TypeContext::UnaryNegationOperand)
         }
         // SQL IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
         UnaryOp::IsNull | UnaryOp::IsNotNull => return Ok(Typed::known(SqlType::Bool, false)),
