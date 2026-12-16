@@ -2,9 +2,6 @@
 --   text: PASS  unique(open_time)  [proven up to 3 rows/table]
 --   text: PASS  not_null(open_time)  [proven up to 3 rows/table]
 -- check: schema_temporal_no_key.toml => Violated, Proven
---   text: FAIL  unique(open_time)
---   text: PASS  not_null(open_time)  [proven up to 3 rows/table]
---   text: Input table: public.int_binance_token_prices
 --   snapshot: temporal_btc_week_violated_text
 --   json snapshot: temporal_btc_week_violated_json
 -- @law unique(open_time)

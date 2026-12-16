@@ -1,6 +1,4 @@
-[[tables]]
-name = "t"
-columns = [
+tables = [{ name = "t", columns = [
   { name = "x", type = "numeric" },
   { name = "y", type = "int" },
-]
+] }]

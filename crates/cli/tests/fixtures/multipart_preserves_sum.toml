@@ -1,7 +1,4 @@
-[[tables]]
-schema = "analytics"
-name = "orders"
-columns = [
+tables = [{ schema = "analytics", name = "orders", columns = [
   { name = "order_id", type = "int", nullable = false },
   { name = "amount", type = "int", nullable = false },
-]
+] }]

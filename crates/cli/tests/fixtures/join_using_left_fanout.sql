@@ -5,9 +5,12 @@
 --   text: Input table: public.orders
 --   text: Input table: public.payments
 --   text: Query output
+--   counterexample 0: /output/columns = ["order_id", "amount", "payment_id"]
+--   counterexample 1: /output/columns = ["order_id", "amount", "payment_id"]
+--   counterexample 2: /output/columns = ["order_id", "amount", "payment_id"]
+--   counterexample 0: column(/output, order_id) = [{"Int": -1}, {"Int": 0}, {"Int": 0}]
+--   counterexample 2: /inputs/public.payments/rows/0 = /inputs/public.payments/rows/1
 -- @law unique(order_id)
 -- @law preserves_sum(orders.amount -> amount)
 -- @law unique(order_id, payment_id)
-SELECT *
-FROM orders o
-LEFT JOIN payments p USING (order_id)
+SELECT * FROM orders o LEFT JOIN payments p USING (order_id)
