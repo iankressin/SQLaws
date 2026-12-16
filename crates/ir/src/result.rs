@@ -96,11 +96,7 @@ pub struct Witness {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{CellValue, Row, TableInstance};
-    use crate::names::ColumnName;
-    use crate::numeric::Numeric;
-    use crate::schema::SqlType;
-    use crate::temporal::{Date, Timestamp};
+    use super::*;
 
     #[test]
     fn cell_value_is_null_sql_type_and_matches_type_cover_all_variants() {

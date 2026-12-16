@@ -219,9 +219,6 @@ impl Timestamp {
 
     #[must_use]
     pub fn civil(self) -> Option<(CivilDate, CivilTime)> {
-        if !self.is_finite() {
-            return None;
-        }
         let date = self.date()?.civil()?;
         let time = CivilTime::from_micros_of_day(self.0.rem_euclid(MICROS_PER_DAY))?;
         Some((date, time))
@@ -436,11 +433,9 @@ pub(crate) mod utc_text {
 
 #[cfg(test)]
 mod tests {
-    use serde::Deserialize;
-    use serde::de::IntoDeserializer;
     use serde::de::value::{Error, I32Deserializer, StrDeserializer};
 
-    use super::{CivilDate, CivilTime, Date, MICROS_PER_DAY, Timestamp};
+    use super::*;
 
     fn date(year: i32, month: u8, day: u8) -> Date {
         Date::from_civil(CivilDate::new(year, month, day)).expect("valid date")
@@ -512,7 +507,7 @@ mod tests {
         assert_eq!(Timestamp::from_civil(day, hms(23, 59, 60, 0)), Some(next_midnight));
         let after_leap_second = timestamp(2000, 1, 1, hms(12, 31, 0, 999_999));
         assert_eq!(Timestamp::from_civil(day, hms(12, 30, 60, 999_999)), Some(after_leap_second));
-        let rejected = [
+        for time in [
             hms(0, 60, 0, 0),
             hms(0, 99, 0, 0),
             hms(25, 0, 0, 0),
@@ -522,8 +517,7 @@ mod tests {
             hms(23, 59, 61, 0),
             hms(23, 59, 60, 500_000),
             hms(0, 0, 0, 1_000_000),
-        ];
-        for time in rejected {
+        ] {
             assert_eq!(Timestamp::from_civil(day, time), None, "{time:?}");
         }
     }
@@ -571,18 +565,16 @@ mod tests {
 
     #[test]
     fn deserializes_exactly_the_postgres_iso_output_text() {
-        let dates = [Date::MIN, Date::MAX, Date::INFINITY, Date::NEG_INFINITY, date(0, 2, 29)];
-        for sample in dates {
+        for sample in [Date::MIN, Date::MAX, Date::INFINITY, Date::NEG_INFINITY, date(0, 2, 29)] {
             assert_eq!(from_text::<Date>(&sample.to_string()), Ok(sample));
         }
-        let stamps = [
+        for sample in [
             Timestamp::MIN,
             Timestamp::MAX,
             Timestamp::NEG_INFINITY,
             timestamp(0, 1, 1, hms(1, 2, 3, 450_000)),
             timestamp(2026, 11, 1, hms(23, 59, 59, 1)),
-        ];
-        for sample in stamps {
+        ] {
             assert_eq!(from_text::<Timestamp>(&sample.to_string()), Ok(sample));
         }
         for rejected in ["2026-11-1", "2026-02-30", "4714-11-23 BC", "0000-01-01", "+infinity"] {
@@ -593,13 +585,13 @@ mod tests {
         for rejected in non_canonical {
             assert!(from_text::<Timestamp>(rejected).is_err(), "{rejected}");
         }
-        assert!(Date::deserialize(12_i32.into_deserializer() as I32Deserializer<Error>).is_err());
+        assert!(Date::deserialize(I32Deserializer::<Error>::new(12)).is_err());
     }
 
     #[test]
     fn utc_text_adapter_requires_the_utc_suffix() {
         let noon = timestamp(0, 1, 1, hms(12, 0, 0, 0));
-        let parse = |text| super::utc_text::deserialize(StrDeserializer::<Error>::new(text));
+        let parse = |text| utc_text::deserialize(StrDeserializer::<Error>::new(text));
         assert_eq!(parse("0001-01-01 12:00:00+00 BC"), Ok(noon));
         assert_eq!(parse("infinity"), Ok(Timestamp::INFINITY));
         assert!(parse("0001-01-01 12:00:00 BC").is_err());

@@ -149,9 +149,8 @@ impl OutputSchema {
 
     #[must_use]
     pub fn visible_scopes(&self) -> BTreeSet<TableQualifier> {
-        let mut visible = self.scopes.clone();
-        visible.extend(self.columns.iter().filter_map(|col| col.qualifier.clone()));
-        visible
+        let qualifiers = self.columns.iter().filter_map(|col| col.qualifier.clone());
+        self.scopes.iter().cloned().chain(qualifiers).collect()
     }
 
     /// # Errors

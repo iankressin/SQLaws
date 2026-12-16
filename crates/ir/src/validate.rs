@@ -1,14 +1,73 @@
 use std::collections::BTreeSet;
 
 use crate::aggregate::{AggResult, AggregateExpression};
+use crate::claim::{Claim, Piece, Probe};
 use crate::error::{IrError, TypeContext};
 use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
-use crate::names::{ColumnRef, RelationName, TableName, TableQualifier};
+use crate::law::VerificationSpec;
+use crate::names::{ColumnName, ColumnRef, RelationName, TableName, TableQualifier};
 use crate::pattern::TextPattern;
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
-use crate::schema::{Catalog, ColumnType, OutputColumn, OutputSchema, SqlType};
+use crate::schema::{Catalog, ColumnType, SqlType, TableSchema};
 
-use super::{claim_unique_name, lookup_table, require_type, validate_table_columns};
+pub use crate::schema::{OutputColumn, OutputSchema};
+
+/// # Errors
+/// Returns [`IrError`] if any catalog table defines duplicate column names.
+pub fn validate_catalog(catalog: &Catalog) -> Result<(), IrError> {
+    catalog.tables.values().try_for_each(validate_table_columns)
+}
+
+/// # Errors
+/// Returns [`IrError`] if any catalog table is invalid, or if any axiom claim and then any law
+/// claim fails [`validate_claim`]. The first error wins.
+pub fn validate_spec(spec: &VerificationSpec) -> Result<(), IrError> {
+    validate_catalog(&spec.catalog)?;
+    spec.axioms.iter().chain(&spec.laws).try_for_each(|claim| validate_claim(&spec.catalog, claim))
+}
+
+/// # Errors
+/// Returns [`IrError::ClaimWithoutProbes`] if `claim` has no probes, the error of
+/// [`validate_plan`] for the first probe whose rows fail validation, or [`IrError::UnknownColumn`]
+/// or [`IrError::AmbiguousColumn`] for the first message piece that names no single column the
+/// probe returns.
+pub fn validate_claim(catalog: &Catalog, claim: &Claim) -> Result<(), IrError> {
+    if claim.probes.is_empty() {
+        return Err(IrError::ClaimWithoutProbes { claim: claim.label.text.clone() });
+    }
+    claim.probes.iter().try_for_each(|probe| validate_probe(catalog, probe))
+}
+
+fn validate_probe(catalog: &Catalog, probe: &Probe) -> Result<(), IrError> {
+    let schema = validate_plan(catalog, &probe.rows)?;
+    probe.says.0.iter().try_for_each(|piece| match piece {
+        Piece::Text(_) => Ok(()),
+        Piece::Value(column) | Piece::Count(column) => {
+            schema.resolve_unqualified(column).map(|_| ())
+        }
+    })
+}
+
+fn claim_unique_name(seen: &mut BTreeSet<ColumnName>, name: &ColumnName) -> Result<(), IrError> {
+    if seen.insert(name.clone()) {
+        return Ok(());
+    }
+    Err(IrError::DuplicateColumnName(name.clone()))
+}
+
+fn validate_table_columns(table: &TableSchema) -> Result<(), IrError> {
+    let mut seen = BTreeSet::new();
+    table.columns.iter().try_for_each(|col| {
+        claim_unique_name(&mut seen, &col.name)?;
+        if col.ty.typmod.is_some() && col.ty.sql != SqlType::Numeric {
+            return Err(IrError::TypmodOnNonNumericColumn {
+                column: col.name.clone(),
+                ty: col.ty.sql,
+            });
+        }
+        Ok(())
+    })
+}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct Typed {
@@ -37,7 +96,8 @@ pub fn validate_plan(
     use RelationalExpression::{Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan};
     match plan {
         Scan { table, alias } => {
-            let table_schema = lookup_table(catalog, table)?;
+            let table_schema =
+                catalog.table(table).ok_or_else(|| IrError::UnknownTable(table.qualifier()))?;
             validate_table_columns(table_schema)?;
             let qualifier = scan_qualifier(table, alias.as_ref());
             Ok(OutputSchema::of_table(table, table_schema).requalified(qualifier))
@@ -116,8 +176,7 @@ pub fn join_schema(
     let null_padded = kind == JoinKind::Left;
     let pad = |col: OutputColumn| OutputColumn { nullable: col.nullable || null_padded, ..col };
     let right_columns = right.columns.into_iter().map(pad);
-    let mut scopes = left_qualifiers;
-    scopes.extend(right_qualifiers);
+    let scopes = left_qualifiers.into_iter().chain(right_qualifiers).collect();
     let combined =
         OutputSchema::with_scopes(left.columns.into_iter().chain(right_columns).collect(), scopes);
     validate_predicate(&combined, on)?;
@@ -223,7 +282,9 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
             let col = schema.resolve(col_ref)?;
             Ok(Typed::known(col.ty, col.nullable))
         }
-        ScalarExpression::Literal(lit) => Ok(typecheck_literal(lit)),
+        ScalarExpression::Literal(lit) => {
+            Ok(lit.sql_type().map_or(Typed::UNTYPED_NULL, |ty| Typed::known(ty, lit.is_null())))
+        }
         ScalarExpression::Unary { op, expr } => {
             typecheck_unary(*op, typecheck_expression(schema, expr)?)
         }
@@ -238,13 +299,6 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
             let right_typed = typecheck_expression(schema, right)?;
             typecheck_binary(*op, left_typed, right_typed)
         }
-    }
-}
-
-fn typecheck_literal(lit: &Literal) -> Typed {
-    match lit.sql_type() {
-        Some(ty) => Typed::known(ty, lit.is_null()),
-        None => Typed::UNTYPED_NULL,
     }
 }
 
@@ -336,7 +390,9 @@ fn require_operand_type(
     context: TypeContext,
 ) -> Result<(), IrError> {
     match (operand.sql(), expected) {
-        (Some(actual), Some(expected)) => require_type(actual, expected, context),
-        (None, _) | (_, None) => Ok(()),
+        (Some(actual), Some(expected)) if actual != expected => {
+            Err(IrError::TypeMismatch { expected, actual, context })
+        }
+        (Some(_), Some(_)) | (None, _) | (_, None) => Ok(()),
     }
 }
