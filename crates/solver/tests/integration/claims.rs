@@ -66,7 +66,7 @@ fn probes_fill_the_witness_from_the_lowest_numbered_probe_and_count_empty_and_du
 }
 
 #[test]
-fn text_literal_that_only_a_probe_holds_is_in_the_domain() {
+fn probe_literals_are_in_the_domain_and_numeric_witnesses_are_read_after_decimal_refinement() {
     let catalog = tables(&[("users", "name text")]);
     let users = || scan("users", None);
     let blocked = |input| filter(input, eq(ucol("name"), text_lit("blocked")));
@@ -75,15 +75,7 @@ fn text_literal_that_only_a_probe_holds_is_in_the_domain() {
     assert_eq!(witness.row.cells, vec![text_cell("blocked")]);
     let axiom = claim("users holds no blocked name", vec![probe(blocked(users()))]);
     assert_eq!(claim_outcome(&users(), &catalog, &[axiom], &law, 2), proven(2));
-}
 
-fn total_is_one(sum_of_totals: ScalarExpression) -> RelationalExpression {
-    let summed = aggregate(scan("t", None), Vec::new(), vec![agg_sum(uref("x"), "total")]);
-    filter(project_columns(summed, &["total"]), eq(sum_of_totals, int_lit(1)))
-}
-
-#[test]
-fn numeric_witness_is_read_after_decimal_refinement() {
     let catalog = tables(&[("t", "x numeric not null")]);
     let plan = scan("t", None);
     let total = || ucol("total");
@@ -93,6 +85,11 @@ fn numeric_witness_is_read_after_decimal_refinement() {
     let halves = claim("two totals never make 1", vec![probe(total_is_one(add(total(), total())))]);
     let (_, witness) = violated(claim_outcome(&plan, &catalog, &[], &halves, 2));
     assert_eq!(witness.row.cells, vec![numeric_cell("0.5")]);
+}
+
+fn total_is_one(sum_of_totals: ScalarExpression) -> RelationalExpression {
+    let summed = aggregate(scan("t", None), Vec::new(), vec![agg_sum(uref("x"), "total")]);
+    filter(project_columns(summed, &["total"]), eq(sum_of_totals, int_lit(1)))
 }
 
 fn assert_no_overlap_agrees(ty: &str, rows: Vec<Row>, expected: bool) {

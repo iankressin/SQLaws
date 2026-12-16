@@ -18,7 +18,7 @@ fn all_null(rows: &[Row]) -> bool {
 }
 
 #[test]
-fn projected_typed_nulls_project_null_rows_that_stay_duplicates_until_distinct_collapses_them() {
+fn typed_null_columns_project_null_duplicates_until_distinct_and_sum_to_null_in_every_group() {
     let plan = project_t(vec![(typed_null_lit(SqlType::Date), "d")]);
     let sql = r#"SELECT CAST(NULL AS DATE) AS "d" FROM "t""#;
     let cx = ids(2).violates(&plan, &not_null_law("d"), sql);
@@ -38,10 +38,7 @@ fn projected_typed_nulls_project_null_rows_that_stay_duplicates_until_distinct_c
     let sql = r#"SELECT DISTINCT CAST(NULL AS TIMESTAMPTZ) AS "at" FROM "t""#;
     let cx = ids(3).violates(&collapsed, &not_null_law("at"), sql);
     assert_eq!(cx.output.rows, vec![row([CellValue::Null])], "{cx:?}");
-}
 
-#[test]
-fn sum_of_a_typed_null_column_is_null_in_one_group_and_for_empty_and_duplicate_inputs() {
     let law = not_null_law("total");
     let null_g_and_id = project_t(vec![(typed_null_lit(SqlType::Int), "g"), (ucol("id"), "id")]);
     let counts =

@@ -38,7 +38,7 @@ fn cross_schema_unaliased_joins_verify_replay_and_keep_duplicates_and_null_paddi
 }
 
 #[test]
-fn cross_schema_foreign_key_proves_when_non_null_and_allows_null_child() {
+fn non_public_schema_foreign_keys_and_preserves_sum_prove_and_violate_like_public_ones() {
     let invoices = table_name("billing.invoices");
     let orders = TableName::public("orders");
     let invoices_and_orders = |child_order_id_type: &str| {
@@ -61,10 +61,7 @@ fn cross_schema_foreign_key_proves_when_non_null_and_allows_null_child() {
     assert_eq!(cell(&cx.output, 0, "customer"), &CellValue::Null);
     let not_null_child = axiom_on(&not_null_law("order_id"), &invoices);
     invoices_and_orders("int").with(vec![fk, not_null_child]).proves(&plan, &law);
-}
 
-#[test]
-fn preserves_sum_on_non_public_schema_table_proves_and_violates_with_oracle() {
     let orders = table_name("analytics.orders");
     let analytics = verifier(tables(&[("analytics.orders", "region text, amount int")]), 3);
     let law = preserves_sum_law("orders", "amount", "total")

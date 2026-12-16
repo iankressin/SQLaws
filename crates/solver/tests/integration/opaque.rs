@@ -69,7 +69,7 @@ fn opaque_comparisons_drop_null_operands_and_keep_rows_by_token_equality() {
 }
 
 #[test]
-fn opaque_null_checks_are_two_valued_and_typed_nulls_project_as_null() {
+fn opaque_null_checks_are_two_valued_and_column_axioms_prove_not_null_and_unique_by_nulls_mode() {
     let law = not_null_law("owner");
     let missing = accounts_where(is_null(ucol("owner")), &["owner"]);
     let sql = "SELECT owner FROM accounts WHERE owner IS NULL";
@@ -82,6 +82,22 @@ fn opaque_null_checks_are_two_valued_and_typed_nulls_project_as_null() {
     let sql = "SELECT CAST(NULL AS VARCHAR) AS owner FROM accounts";
     let cx = accounts().violates(&typed_null, &law, sql);
     assert!(column_cells(&cx.output, "owner").iter().all(CellValue::is_null), "{cx:?}");
+
+    let nulls_equal = unique_law(&["owner"], false);
+    let nulls_apart = unique_law(&["owner"], true);
+    let lenient = accounts().with(vec![unique_axiom("accounts", &["owner"], true)]);
+    lenient.proves(&owners(), &nulls_apart);
+    let sql = "SELECT owner FROM accounts";
+    let cx = lenient.violates(&owners(), &nulls_equal, sql);
+    let null_owners = column_cells(&cx.output, "owner").into_iter().filter(CellValue::is_null);
+    assert!(null_owners.count() >= 2, "only NULL owners may repeat: {cx:?}");
+    for law in [nulls_equal, nulls_apart] {
+        accounts().with(vec![unique_axiom("accounts", &["owner"], false)]).proves(&owners(), &law);
+    }
+    let law = not_null_law("owner");
+    let cx = accounts().violates(&owners(), &law, sql);
+    assert!(column_cells(&cx.output, "owner").iter().any(CellValue::is_null), "{cx:?}");
+    accounts().with(vec![not_null_axiom("accounts", "owner")]).proves(&owners(), &law);
 }
 
 #[test]
@@ -116,7 +132,7 @@ fn left_join_on_an_opaque_key_pads_and_fans_out_until_foreign_and_unique_keys_ho
 }
 
 #[test]
-fn group_by_and_distinct_collapse_opaque_tokens_and_nulls_into_single_rows() {
+fn aggregates_and_distinct_collapse_opaque_tokens_and_nulls_and_sum_no_matching_rows_to_null() {
     for nulls_distinct in [false, true] {
         accounts().proves(&owner_groups(), &unique_law(&["owner"], nulls_distinct));
         accounts().proves(&distinct(owners()), &unique_law(&["owner"], nulls_distinct));
@@ -136,29 +152,7 @@ fn group_by_and_distinct_collapse_opaque_tokens_and_nulls_into_single_rows() {
     let sql = "SELECT DISTINCT owner FROM accounts";
     let cx = accounts().violates(&distinct(owners()), &not_null_law("owner"), sql);
     assert_eq!(cx.output.rows, vec![row([CellValue::Null])], "{cx:?}");
-}
 
-#[test]
-fn opaque_column_axioms_prove_not_null_and_unique_in_their_nulls_distinct_mode() {
-    let nulls_equal = unique_law(&["owner"], false);
-    let nulls_apart = unique_law(&["owner"], true);
-    let lenient = accounts().with(vec![unique_axiom("accounts", &["owner"], true)]);
-    lenient.proves(&owners(), &nulls_apart);
-    let sql = "SELECT owner FROM accounts";
-    let cx = lenient.violates(&owners(), &nulls_equal, sql);
-    let null_owners = column_cells(&cx.output, "owner").into_iter().filter(CellValue::is_null);
-    assert!(null_owners.count() >= 2, "only NULL owners may repeat: {cx:?}");
-    for law in [nulls_equal, nulls_apart] {
-        accounts().with(vec![unique_axiom("accounts", &["owner"], false)]).proves(&owners(), &law);
-    }
-    let law = not_null_law("owner");
-    let cx = accounts().violates(&owners(), &law, sql);
-    assert!(column_cells(&cx.output, "owner").iter().any(CellValue::is_null), "{cx:?}");
-    accounts().with(vec![not_null_axiom("accounts", "owner")]).proves(&owners(), &law);
-}
-
-#[test]
-fn ungrouped_aggregate_over_no_matching_opaque_rows_sums_to_null_and_counts_zero() {
     let totals = vec![
         agg_sum(uref("n"), "total"),
         agg_count(uref("owner"), "owners"),

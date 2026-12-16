@@ -134,22 +134,7 @@ fn count_star_versus_count_nullable_column() {
 }
 
 #[test]
-fn group_by_nullable_key_preserves_null_group_and_sum_in_a_deterministic_smt2_snapshot() {
-    let catalog = tables(&[("orders", "order_id int not null, customer_id int, amount int")]);
-    let total = vec![agg_sum(uref("amount"), "total")];
-    let plan = aggregate(scan("orders", None), vec![uref("customer_id")], total);
-    let sum = preserves_sum_law("orders", "amount", "total");
-    let nullable_amounts = verifier(catalog.clone(), 3);
-    nullable_amounts.proves(&plan, &unique_law(&["customer_id"], false));
-    nullable_amounts.proves(&plan, &sum);
-    let sql = "SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id";
-    nullable_amounts.violates(&plan, &not_null_law("total"), sql);
-    let snapshot = "aggregations__grouped_sum_preserves_sum_bound2";
-    verifier(catalog, 2).assert_smt2_snapshot(&plan, &sum, snapshot);
-}
-
-#[test]
-fn group_by_qualified_shared_bare_name_proves_laws_and_collapses_duplicate_and_null_keys() {
+fn group_by_nullable_and_qualified_shared_name_keys_collapse_null_keys_and_preserve_sums() {
     let order_columns = "id int not null, customer_id int, amount int not null";
     let data = db(&[
         ("orders", order_columns, "1 10 25; 1 10 25; 2 NULL 7; 2 99 3"),
@@ -180,4 +165,16 @@ fn group_by_qualified_shared_bare_name_proves_laws_and_collapses_duplicate_and_n
             "duplicate matched and unmatched NULL-key rows must collapse into single groups",
         );
     }
+
+    let catalog = tables(&[("orders", "order_id int not null, customer_id int, amount int")]);
+    let total = vec![agg_sum(uref("amount"), "total")];
+    let plan = aggregate(scan("orders", None), vec![uref("customer_id")], total);
+    let sum = preserves_sum_law("orders", "amount", "total");
+    let nullable_amounts = verifier(catalog.clone(), 3);
+    nullable_amounts.proves(&plan, &unique_law(&["customer_id"], false));
+    nullable_amounts.proves(&plan, &sum);
+    let sql = "SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id";
+    nullable_amounts.violates(&plan, &not_null_law("total"), sql);
+    let snapshot = "aggregations__grouped_sum_preserves_sum_bound2";
+    verifier(catalog, 2).assert_smt2_snapshot(&plan, &sum, snapshot);
 }
