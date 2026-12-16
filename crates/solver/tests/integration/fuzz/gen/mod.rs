@@ -2,12 +2,10 @@ mod expr;
 mod plan;
 mod schema;
 
-use std::collections::BTreeSet;
 use std::fmt::Debug;
 
 use proptest::prelude::{BoxedStrategy, Just, Strategy};
 use proptest::strategy::Union;
-use sqlws_ir::{RelationalExpression, validate_plan};
 
 use plan::{join_plan_strategy, single_table_plan_strategy};
 pub(crate) use schema::{axiom_candidates, law_candidates};
@@ -15,8 +13,7 @@ use schema::{
     axiom_draw_strategy, join_setup_strategy, law_draw_strategy, single_table_catalog_strategy,
 };
 
-use crate::support::case::{BoundSpec, CallSpec};
-use crate::support::dsl::bound;
+use crate::support::prelude::*;
 
 #[derive(Clone, Debug)]
 pub(crate) struct FuzzCase {
@@ -99,32 +96,4 @@ pub(super) fn weighted_union<T: Debug + 'static>(
     arms: Vec<(u32, BoxedStrategy<T>)>,
 ) -> BoxedStrategy<T> {
     Union::new_weighted(arms).boxed()
-}
-
-pub(super) fn single_and_pair_subsets<T: Clone>(
-    items: &[T],
-    pair_allowed: impl Fn(&T, &T) -> bool,
-) -> (Vec<Vec<T>>, Vec<Vec<T>>) {
-    let mut singles = Vec::with_capacity(items.len());
-    let mut pairs = Vec::new();
-    for (i, first) in items.iter().enumerate() {
-        singles.push(vec![first.clone()]);
-        for second in items.iter().skip(i + 1) {
-            if pair_allowed(first, second) {
-                pairs.push(vec![first.clone(), second.clone()]);
-            }
-        }
-    }
-    (singles, pairs)
-}
-
-pub(super) fn dedup_ordered<T: Clone + Ord>(items: Vec<T>) -> Vec<T> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        if seen.insert(item.clone()) {
-            out.push(item);
-        }
-    }
-    out
 }

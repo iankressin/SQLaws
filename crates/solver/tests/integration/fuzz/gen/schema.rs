@@ -4,19 +4,13 @@ use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::subsequence;
-use sqlws_ir::{
-    Catalog, ColumnDef, ColumnName, ColumnType, LawName, NumericTypmod, RelationalExpression,
-    SqlType, TableName, TableSchema,
-};
 use sqlws_laws::{
-    Call, Form, Forms, LawError, Param, Relation, Site, Value, as_axiom, bind, candidates, forms,
-    names, params,
+    Form, LawError, Param, Relation, Site, Value, as_axiom, bind, candidates, forms, names, params,
 };
 
-use super::dedup_ordered;
 use crate::law_checks::duck::duckdb_judges;
-use crate::support::dsl::catalog;
 use crate::support::host::CatalogHost;
+use crate::support::prelude::*;
 
 const MAX_FUZZ_NUMERIC_PRECISION: i16 = 12;
 const MAX_DRAWN_LAWS: usize = 2;
@@ -30,12 +24,8 @@ pub(super) struct JoinSetup {
 
 fn sql_type_strategy() -> BoxedStrategy<SqlType> {
     prop_oneof![
-        2 => Just(SqlType::Int),
-        2 => Just(SqlType::Bool),
-        2 => Just(SqlType::Text),
-        1 => Just(SqlType::Date),
-        1 => Just(SqlType::Timestamp),
-        1 => Just(SqlType::TimestampTz),
+        2 => Just(SqlType::Int), 2 => Just(SqlType::Bool), 2 => Just(SqlType::Text),
+        1 => Just(SqlType::Date), 1 => Just(SqlType::Timestamp), 1 => Just(SqlType::TimestampTz),
         1 => Just(SqlType::Opaque),
     ]
     .boxed()
@@ -43,11 +33,7 @@ fn sql_type_strategy() -> BoxedStrategy<SqlType> {
 
 fn column_type_strategy() -> BoxedStrategy<(SqlType, Option<NumericTypmod>)> {
     let numeric = of(numeric_typmod_strategy()).prop_map(|typmod| (SqlType::Numeric, typmod));
-    prop_oneof![
-        9 => sql_type_strategy().prop_map(|ty| (ty, None)),
-        3 => numeric,
-    ]
-    .boxed()
+    prop_oneof![9 => sql_type_strategy().prop_map(|ty| (ty, None)), 3 => numeric].boxed()
 }
 
 fn numeric_typmod_strategy() -> BoxedStrategy<NumericTypmod> {
@@ -87,10 +73,7 @@ fn table_schema_strategy(
         of(column_def_strategy(third_col, None)),
     )
         .prop_map(move |(col0, col1, col2)| {
-            let mut columns = vec![col0, col1];
-            if let Some(extra) = col2 {
-                columns.push(extra);
-            }
+            let columns = [col0, col1].into_iter().chain(col2).collect();
             (TableName::public(table_name), TableSchema { columns })
         })
         .boxed()
@@ -144,21 +127,23 @@ pub(crate) fn axiom_candidates(catalog: &Catalog) -> Vec<Call> {
             panic!("`{table}` must be a relation: {err:?}\ncatalog: {catalog:#?}")
         });
         let site = Site { subject: &subject, host: &host, form: Form::Axiom };
-        calls.extend(site_candidates(catalog, &site, |call| on_table(call, table)));
+        calls.extend(site_candidates(catalog, &site, |call| {
+            as_axiom(call, table).unwrap_or_else(|err| {
+                panic!("{call:?} must turn into an axiom on {table}: {err:?}")
+            })
+        }));
     }
     calls
-}
-
-fn on_table(call: &Call, table: &TableName) -> Call {
-    as_axiom(call, table)
-        .unwrap_or_else(|err| panic!("{call:?} must turn into an axiom on {table}: {err:?}"))
 }
 
 fn site_candidates(catalog: &Catalog, site: &Site<'_>, place: impl Fn(&Call) -> Call) -> Vec<Call> {
     let mut calls = Vec::new();
     let mut known_to_bind = BTreeSet::new();
     let judged = names().into_iter().filter(duckdb_judges);
-    for law in judged.filter(|law| law_forms(law).has(site.form)) {
+    let has_form = |law: &LawName| {
+        forms(law).unwrap_or_else(|err| panic!("`{law}` has forms: {err:?}")).has(site.form)
+    };
+    for law in judged.filter(has_form) {
         let offered = candidates(&law, site)
             .unwrap_or_else(|err| panic!("`{law}` offers candidates: {err:?}"));
         calls.extend(offered.iter().map(&place));
@@ -174,25 +159,18 @@ fn site_candidates(catalog: &Catalog, site: &Site<'_>, place: impl Fn(&Call) -> 
             calls.push(flagged);
         }
     }
-    let calls = dedup_ordered(calls);
+    let mut seen = BTreeSet::new();
+    calls.retain(|call| seen.insert(call.clone()));
     for call in calls.iter().filter(|call| !known_to_bind.contains(*call)) {
-        assert_binds(catalog, site, call);
+        if let Err(err) = bind(call, site) {
+            panic!(
+                "the registry offers {call:?} in {} form, which does not bind: {err:?}\nsubject: {:#?}\ncatalog: {catalog:#?}",
+                site.form,
+                site.subject.plan(),
+            );
+        }
     }
     calls
-}
-
-fn assert_binds(catalog: &Catalog, site: &Site<'_>, call: &Call) {
-    if let Err(err) = bind(call, site) {
-        panic!(
-            "the registry offers {call:?} in {} form, which does not bind: {err:?}\nsubject: {:#?}\ncatalog: {catalog:#?}",
-            site.form,
-            site.subject.plan(),
-        );
-    }
-}
-
-fn law_forms(law: &LawName) -> Forms {
-    forms(law).unwrap_or_else(|err| panic!("`{law}` has forms: {err:?}"))
 }
 
 fn flag_copies(law: &LawName, call: &Call) -> Vec<Call> {

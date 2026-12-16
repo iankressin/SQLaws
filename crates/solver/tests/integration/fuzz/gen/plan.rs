@@ -3,19 +3,14 @@ use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::select;
-use sqlws_ir::{
-    AggFunc, AggOp, Catalog, ColumnRef, JoinKind, Literal, OutputColumn, OutputSchema,
-    RelationName, RelationalExpression, ScalarExpression, SqlType, TableName, validate_plan,
-};
 
 use super::expr::{
     RefStyle, any_proj_expr_strategy, col_ref_choices, column_ref_for, int_expr_strategy,
     join_on_strategy, numeric_expr_strategy, numeric_weight, predicate_strategy,
 };
 use super::schema::JoinSetup;
-use super::{JoinShape, single_and_pair_subsets, weighted_union};
-use crate::support::dsl::join;
-use crate::support::dsl::{agg_item, proj_item, rename, scan};
+use super::{JoinShape, weighted_union};
+use crate::support::prelude::*;
 
 #[derive(Clone, Debug)]
 pub(super) struct PlanState {
@@ -35,11 +30,12 @@ impl PlanState {
         Self::from_plan(self.catalog.clone(), plan)
     }
 
-    fn wrapped(
+    fn wrapped_if(
         &self,
-        wrap: impl FnOnce(Box<RelationalExpression>) -> RelationalExpression,
+        apply: bool,
+        wrap: impl FnOnce(RelationalExpression) -> RelationalExpression,
     ) -> Self {
-        self.with_plan(wrap(Box::new(self.plan.clone())))
+        if apply { self.with_plan(wrap(self.plan.clone())) } else { self.clone() }
     }
 }
 
@@ -102,12 +98,7 @@ fn join_stage_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
 fn optional_filter_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
     let pred_strategy = predicate_strategy(&input.schema, 1);
     (any::<bool>(), pred_strategy)
-        .prop_map(move |(apply_filter, predicate)| {
-            if !apply_filter {
-                return input.clone();
-            }
-            input.wrapped(|plan| RelationalExpression::Filter { input: plan, predicate })
-        })
+        .prop_map(move |(apply, predicate)| input.wrapped_if(apply, |plan| filter(plan, predicate)))
         .boxed()
 }
 
@@ -120,14 +111,7 @@ fn optional_aggregate_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
 }
 
 fn optional_distinct_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
-    any::<bool>()
-        .prop_map(move |apply_distinct| {
-            if !apply_distinct {
-                return input.clone();
-            }
-            input.wrapped(|input| RelationalExpression::Distinct { input })
-        })
-        .boxed()
+    any::<bool>().prop_map(move |apply| input.wrapped_if(apply, distinct)).boxed()
 }
 
 fn optional_rename_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
@@ -142,8 +126,15 @@ fn optional_rename_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
 }
 
 fn aggregate_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
-    let (single_groups, pair_groups) =
-        single_and_pair_subsets(&input.schema.columns, |first, second| first.name != second.name);
+    let columns = &input.schema.columns;
+    let single_groups: Vec<_> = columns.iter().map(|col| vec![col.clone()]).collect();
+    let pair_groups: Vec<_> = columns
+        .iter()
+        .enumerate()
+        .flat_map(|(idx, first)| columns.iter().skip(idx + 1).map(move |second| (first, second)))
+        .filter(|(first, second)| first.name != second.name)
+        .map(|(first, second)| vec![first.clone(), second.clone()])
+        .collect();
     let mut group_arms = vec![(2, Just(Vec::new()).boxed()), (3, select(single_groups).boxed())];
     if !pair_groups.is_empty() {
         group_arms.push((2, select(pair_groups).boxed()));
@@ -163,22 +154,14 @@ fn aggregate_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
             });
             (Just(group_cols), ops)
         })
-        .prop_map(move |(group_cols, ops)| build_aggregate_node(&input, &group_cols, ops))
+        .prop_map(move |(group_cols, ops): (Vec<OutputColumn>, Vec<AggOp>)| {
+            let qualified = |col| column_ref_for(&input.schema, col, RefStyle::Qualified);
+            let group_by = group_cols.iter().map(qualified).collect();
+            let named = ops.into_iter().enumerate();
+            let aggregates = named.map(|(idx, op)| agg_item(op, &format!("agg{idx}"))).collect();
+            input.with_plan(aggregate(input.plan.clone(), group_by, aggregates))
+        })
         .boxed()
-}
-
-fn build_aggregate_node(
-    input: &PlanState,
-    group_cols: &[OutputColumn],
-    ops: Vec<AggOp>,
-) -> PlanState {
-    let group_by: Vec<ColumnRef> = group_cols
-        .iter()
-        .map(|col| column_ref_for(&input.schema, col, RefStyle::Qualified))
-        .collect();
-    let aggregates =
-        ops.into_iter().enumerate().map(|(idx, op)| agg_item(op, &format!("agg{idx}"))).collect();
-    input.wrapped(|input| RelationalExpression::Aggregate { input, group_by, aggregates })
 }
 
 fn agg_op_strategy(schema: &OutputSchema) -> BoxedStrategy<AggOp> {
@@ -219,7 +202,10 @@ fn project_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
         .prop_map(move |(first, rest)| {
             let exprs = std::iter::once(first).chain(rest).enumerate();
             let items = exprs.map(|(idx, expr)| proj_item(expr, &format!("p{idx}"))).collect();
-            input.wrapped(|input| RelationalExpression::Project { input, items })
+            input.with_plan(RelationalExpression::Project {
+                input: Box::new(input.plan.clone()),
+                items,
+            })
         })
         .boxed()
 }
