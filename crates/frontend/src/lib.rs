@@ -13,6 +13,8 @@ mod prepare;
 mod schema;
 mod span;
 mod temporal;
+#[cfg(test)]
+mod tsv;
 
 pub use directives::{
     DirectiveHelp, DirectiveKind, DirectiveLine, DirectivePlacement, DirectiveToken,

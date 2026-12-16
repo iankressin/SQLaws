@@ -1,0 +1,7 @@
+prefix	fill	count	suffix	expected
+0o1	0	145_137		digest 131_072 0xe223_d959_8667_b116
+0o1	0	145_138		overflow
+0o	7	145_137		digest 131_072 0xe223_e459_8667_c3c7
+0o	7	145_138	z	overflow
+0o	7	145_140	_	syntax
+0o	7	145_141	_	overflow

@@ -1,5 +1,4 @@
-mod pg16_cases;
-mod pg16_zone_cases;
+use std::fmt::Debug;
 
 use sqlws_ir::{Date, SqlType, Timestamp};
 
@@ -7,6 +6,7 @@ use super::{
     DateOrder, SessionSettings, SessionTimeZone, TemporalError, UtcOffset, parse_date,
     parse_timestamp, parse_timestamptz,
 };
+use crate::tsv;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Session {
@@ -28,7 +28,7 @@ enum Expect {
     Named,
 }
 
-type Case = (&'static str, &'static [Session], [Expect; 3]);
+type Case<S> = (String, Vec<S>, [Expect; 3]);
 
 const ALL: &[Session] = &[Session::UtcMdy, Session::KolkataDmy, Session::PacificYmd];
 
@@ -45,8 +45,6 @@ enum ZoneSession {
     Casablanca,
     Dublin,
 }
-
-type ZoneCase = (&'static str, &'static [ZoneSession], [Expect; 3]);
 
 const ALL_ZONES: &[ZoneSession] = &[
     ZoneSession::Utc,
@@ -91,6 +89,53 @@ impl Session {
         let time_zone = SessionTimeZone::Fixed(UtcOffset::from_seconds_east(seconds_east));
         SessionSettings { time_zone, date_order, ..SessionSettings::default() }
     }
+}
+
+impl Expect {
+    fn parse(token: &str) -> Self {
+        match token {
+            "+inf" => Self::PosInf,
+            "-inf" => Self::NegInf,
+            "syntax" => Self::Syntax,
+            "field_range" => Self::FieldRange,
+            "zone_range" => Self::ZoneRange,
+            "range" => Self::Range,
+            "clock" => Self::Clock,
+            "named" => Self::Named,
+            value => Self::V(tsv::number(value)),
+        }
+    }
+}
+
+fn cases<S: Copy + Debug>(table: &str, all: &[S]) -> Vec<Case<S>> {
+    tsv::rows(table, ["input", "sessions", "date", "timestamp", "timestamptz"])
+        .into_iter()
+        .map(|[input, sessions, date, timestamp, timestamptz]| {
+            let expected = [date, timestamp, timestamptz].map(Expect::parse);
+            (tsv::unescape(input), parse_sessions(sessions, all), expected)
+        })
+        .collect()
+}
+
+fn parse_sessions<S: Copy + Debug>(field: &str, all: &[S]) -> Vec<S> {
+    if field == "ALL" {
+        return all.to_vec();
+    }
+    field
+        .split(',')
+        .map(|name| {
+            let session = all.iter().find(|session| format!("{session:?}") == name);
+            *session.unwrap_or_else(|| panic!("unknown session {name:?}"))
+        })
+        .collect()
+}
+
+fn recorded_cases() -> Vec<Case<Session>> {
+    cases(include_str!("pg16_cases.tsv"), ALL)
+}
+
+fn zone_cases() -> Vec<Case<ZoneSession>> {
+    cases(include_str!("pg16_zone_cases.tsv"), ALL_ZONES)
 }
 
 fn postgres_message(error: &TemporalError, ty: SqlType, input: &str) -> Option<String> {
@@ -173,7 +218,8 @@ fn observe(input: &str, settings: &SessionSettings) -> [Expect; 3] {
 
 #[test]
 fn matches_postgres_16_for_every_recorded_input() {
-    let mismatches: Vec<String> = pg16_cases::CASES
+    let cases = recorded_cases();
+    let mismatches: Vec<String> = cases
         .iter()
         .flat_map(|(input, sessions, expected)| {
             sessions.iter().filter_map(move |session| {
@@ -191,7 +237,8 @@ fn matches_postgres_16_for_every_recorded_input() {
 fn matches_postgres_16_under_named_time_zones() {
     let settings: Vec<(ZoneSession, SessionSettings)> =
         ALL_ZONES.iter().map(|session| (*session, session.settings())).collect();
-    let mismatches: Vec<String> = pg16_zone_cases::CASES
+    let cases = zone_cases();
+    let mismatches: Vec<String> = cases
         .iter()
         .flat_map(|(input, sessions, expected)| {
             let settings = &settings;
@@ -209,20 +256,21 @@ fn matches_postgres_16_under_named_time_zones() {
 
 #[test]
 fn zone_cases_cover_every_named_session() {
-    let checks: usize =
-        pg16_zone_cases::CASES.iter().map(|(_, sessions, _)| sessions.len() * 3).sum();
+    let cases = zone_cases();
+    let checks: usize = cases.iter().map(|(_, sessions, _)| sessions.len() * 3).sum();
     assert!(checks > 20_000);
     for session in ALL_ZONES {
-        assert!(pg16_zone_cases::CASES.iter().any(|(_, sessions, _)| sessions.contains(session)));
+        assert!(cases.iter().any(|(_, sessions, _)| sessions.contains(session)));
     }
 }
 
 #[test]
 fn recorded_inputs_cover_every_session_and_outcome() {
-    let checks: usize = pg16_cases::CASES.iter().map(|(_, sessions, _)| sessions.len() * 3).sum();
+    let cases = recorded_cases();
+    let checks: usize = cases.iter().map(|(_, sessions, _)| sessions.len() * 3).sum();
     assert!(checks > 3_000);
     for session in ALL {
-        assert!(pg16_cases::CASES.iter().any(|(_, sessions, _)| sessions.contains(session)));
+        assert!(cases.iter().any(|(_, sessions, _)| sessions.contains(session)));
     }
 }
 
