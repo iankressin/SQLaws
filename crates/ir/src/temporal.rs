@@ -59,14 +59,6 @@ impl CivilDate {
             _ => None,
         }
     }
-
-    #[must_use]
-    pub const fn is_valid(self) -> bool {
-        match Self::days_in_month(self.year, self.month) {
-            Some(last_day) => self.day >= 1 && self.day <= last_day,
-            None => false,
-        }
-    }
 }
 
 impl CivilTime {
@@ -128,7 +120,8 @@ impl Date {
 
     #[must_use]
     pub fn from_civil(date: CivilDate) -> Option<Self> {
-        if !date.is_valid() {
+        let last_day = CivilDate::days_in_month(date.year, date.month)?;
+        if !(1..=last_day).contains(&date.day) {
             return None;
         }
         let days = days_from_civil(date) - UNIX_EPOCH_DAYS_BEFORE_2000;

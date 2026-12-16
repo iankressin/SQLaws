@@ -7,7 +7,7 @@ use crate::aggregate::{AggArg, AggOp, AggregateExpression};
 use crate::error::TypeContext;
 use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
 use crate::names::{ColumnRef, SqlIdent, TableName, TableQualifier, write_quoted};
-use crate::numeric::{Decimal, Numeric};
+use crate::numeric::Numeric;
 use crate::relational::{
     JoinKind, NullPlacement, OrderKey, ProjectionItem, RelationalExpression, SortDirection,
 };
@@ -36,7 +36,7 @@ macro_rules! serialize_as_display {
     };
 }
 
-serialize_as_display!(Decimal, Numeric, Date, Timestamp, TableName, TableQualifier);
+serialize_as_display!(Numeric, Date, Timestamp, TableName, TableQualifier);
 
 display_keywords!(SqlType {
     Int => "INT", Bool => "BOOL", Text => "TEXT",

@@ -734,13 +734,13 @@ mod names {
     #[test]
     fn string_names_expose_inner_text() {
         let schema = SchemaName::public();
-        assert_eq!([schema.as_str(), schema.as_ref(), &format!("{schema}")], ["public"; 3]);
+        assert_eq!([schema.as_str(), &format!("{schema}")], ["public"; 2]);
         let relation = RelationName::new("orders");
-        assert_eq!([relation.as_str(), relation.as_ref(), &format!("{relation}")], ["orders"; 3]);
+        assert_eq!([relation.as_str(), &format!("{relation}")], ["orders"; 2]);
         let column = ColumnName::new("customer_id");
-        assert_eq!([column.as_str(), column.as_ref(), &format!("{column}")], ["customer_id"; 3]);
+        assert_eq!([column.as_str(), &format!("{column}")], ["customer_id"; 2]);
         let law = LawName::new("preserves_sum");
-        assert_eq!([law.as_str(), law.as_ref(), &format!("{law}")], ["preserves_sum"; 3]);
+        assert_eq!([law.as_str(), &format!("{law}")], ["preserves_sum"; 2]);
     }
 
     #[test]
@@ -763,7 +763,7 @@ mod names {
 
     #[test]
     fn table_qualifier_formats_and_round_trips_canonically() {
-        let table = |schema, name| TableQualifier::from_table(&TableName::qualified(schema, name));
+        let table = |schema, name| TableName::qualified(schema, name).qualifier();
         let cases = vec![
             (TableQualifier::unqualified(RelationName::new("orders")), "orders"),
             (TableQualifier::unqualified(RelationName::new("a.b")), r#""a.b""#),

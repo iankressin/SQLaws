@@ -328,11 +328,9 @@ impl Session {
     }
 
     pub(crate) fn shutdown(&mut self) {
-        self.checks.shutdown();
-        for doc in self.documents.values_mut() {
-            doc.cancel_pending(&mut self.responses);
+        for uri in self.documents.keys().cloned().collect::<Vec<_>>() {
+            self.close(&uri);
         }
-        self.documents.clear();
         self.next_poll = None;
     }
 

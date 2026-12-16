@@ -29,9 +29,7 @@ pub(crate) struct Analysis {
 
 pub(crate) fn analyze(text: &str, schema: &SchemaState) -> Analysis {
     let mut analysis = Analysis::scan(text);
-    if let Some(first) = analysis.first_marker()
-        && let Err(error) = analysis.validate(text, first, schema)
-    {
+    if let Err(error) = analysis.validate(text, schema) {
         let span = diagnostic_span(text, &error);
         analysis.issue(text, span, DiagnosticSeverity::ERROR, error.to_string());
     }
@@ -47,12 +45,8 @@ impl Analysis {
         self.lines.iter().find(|line| line.kind.is_some()).map(|line| line.span)
     }
 
-    fn validate(
-        &mut self,
-        text: &str,
-        first: TextSpan,
-        schema: &SchemaState,
-    ) -> Result<(), FrontendError> {
+    fn validate(&mut self, text: &str, schema: &SchemaState) -> Result<(), FrontendError> {
+        let Some(first) = self.first_marker() else { return Ok(()) };
         let directives = parse_sql_directives(text)?;
         let message = match schema {
             SchemaState::Ready(spec) => {

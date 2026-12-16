@@ -45,25 +45,18 @@ pub(crate) fn decode(output: &Output, job: &CheckJob) -> Result<FileReport, Chec
     }
     let mut violated = false;
     for (result, site) in file.results.iter().zip(&job.input.sites) {
-        if result.label != site.label {
+        let consistent = match &result.outcome {
+            Outcome::Proven { bound, .. } => *bound == file.bound && result.violation.is_none(),
+            Outcome::Violated { counterexample, .. } => {
+                result.violation.as_ref().is_some_and(|text| !text.trim().is_empty())
+                    && valid_rows(&counterexample.output)
+                    && counterexample.inputs.values().all(valid_rows)
+            }
+        };
+        if result.label != site.label || !consistent {
             return Err(CheckError::Incompatible);
         }
-        match &result.outcome {
-            Outcome::Proven { bound, .. } => {
-                if *bound != file.bound || result.violation.is_some() {
-                    return Err(CheckError::Incompatible);
-                }
-            }
-            Outcome::Violated { counterexample, .. } => {
-                if result.violation.as_ref().is_none_or(|text| text.trim().is_empty())
-                    || !valid_rows(&counterexample.output)
-                    || !counterexample.inputs.values().all(valid_rows)
-                {
-                    return Err(CheckError::Incompatible);
-                }
-                violated = true;
-            }
-        }
+        violated |= matches!(result.outcome, Outcome::Violated { .. });
     }
     if violated != violations {
         return Err(CheckError::Incompatible);

@@ -20,12 +20,6 @@ macro_rules! string_name {
             }
         }
 
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
-                self.as_str()
-            }
-        }
-
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(&self.0)
@@ -82,7 +76,7 @@ impl TableName {
 
     #[must_use]
     pub fn qualifier(&self) -> TableQualifier {
-        TableQualifier::from_table(self)
+        TableQualifier::qualified(self.schema.clone(), self.name.clone())
     }
 }
 
@@ -117,11 +111,6 @@ impl TableQualifier {
     #[must_use]
     pub const fn qualified(schema: SchemaName, name: RelationName) -> Self {
         Self { schema: Some(schema), name }
-    }
-
-    #[must_use]
-    pub fn from_table(table: &TableName) -> Self {
-        Self { schema: Some(table.schema.clone()), name: table.name.clone() }
     }
 
     #[must_use]

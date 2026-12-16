@@ -75,8 +75,7 @@ pub struct NumericTypmod {
 
 impl NumericTypmod {
     /// # Errors
-    /// Returns [`NumericTypmodError`] if `precision` is outside `1..=1000` or `scale` is outside
-    /// `-1000..=1000`.
+    /// Returns the same errors as [`NumericTypmod::from_raw`].
     pub fn new(precision: u16, scale: i16) -> Result<Self, NumericTypmodError> {
         Self::from_raw(u64::from(precision), i64::from(scale))
     }
@@ -223,14 +222,6 @@ impl Decimal {
         u32::try_from(frac).unwrap_or(u32::MAX)
     }
 
-    #[must_use]
-    pub fn negate(&self) -> Self {
-        if self.is_zero() {
-            return Self::zero();
-        }
-        Self { negative: !self.negative, digits: self.digits.clone(), exponent: self.exponent }
-    }
-
     /// Rounds half away from zero to `scale` fractional digits (`PostgreSQL` `numeric` rounding).
     ///
     /// # Errors
@@ -327,13 +318,6 @@ impl fmt::Display for Decimal {
     }
 }
 
-impl<'de> Deserialize<'de> for Decimal {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let parse = |text: &str| Self::from_plain_str(text).ok();
-        deserialize_canonical(deserializer, "a canonical decimal string", parse)
-    }
-}
-
 // PostgreSQL numeric ordering places -Infinity < finite values < Infinity < NaN, with NaN = NaN.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Numeric {
@@ -363,7 +347,10 @@ impl Numeric {
     pub fn negate(&self) -> Self {
         match self {
             Self::NegInfinity => Self::Infinity,
-            Self::Finite(decimal) => Self::Finite(decimal.negate()),
+            Self::Finite(decimal) if decimal.is_zero() => Self::zero(),
+            Self::Finite(decimal) => {
+                Self::Finite(Decimal { negative: !decimal.negative, ..decimal.clone() })
+            }
             Self::Infinity => Self::NegInfinity,
             Self::NaN => Self::NaN,
         }
@@ -477,7 +464,6 @@ mod tests {
         assert_eq!(dec("-0"), Decimal::zero());
         assert_eq!(dec("-0.000"), Decimal::zero());
         assert_eq!(dec("001.00"), dec("1"));
-        assert_eq!(dec("1.0"), dec("1.00"));
         assert_eq!(dec("0.00120").to_string(), "0.0012");
         assert_eq!(dec("-0.00120").to_string(), "-0.0012");
         assert_eq!(dec("1000.00").to_string(), "1000");
