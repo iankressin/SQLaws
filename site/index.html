@@ -183,15 +183,15 @@
     <ul class="nav-links">
       <li><a href="#playground">Playground</a></li>
       <li class="nav-wide"><a href="#laws">Laws</a></li>
-      <li class="nav-wide"><a href="#install">Install</a></li>
-      <li><a href="articles/">Articles</a></li>
+      <li class="nav-wide nav-phone"><a href="#install">Install</a></li>
+      <li class="nav-roomy"><a href="articles/">Articles</a></li>
       <li class="nav-roomy"><a href="https://github.com/iankressin/sqlws">GitHub<svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-out"/></svg></a></li>
     </ul>
   </nav>
 
   <div class="hero-copy">
     <h1 class="hero-title">There is a database that breaks your query.</h1>
-    <p class="hero-lede">sqlws searches every small one and hands you its rows, before production finds it first.</p>
+    <p class="hero-lede">Write a law above your SQL. sqlws searches every small database for one that breaks it, and hands you the rows before production does.</p>
     <div class="hero-actions">
       <a class="button button-solid" href="#playground">Break a query<svg class="icon" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><use href="#icon-down"/></svg></a>
       <a class="button button-line" href="#install">Install</a>
@@ -226,8 +226,10 @@
         <div class="bench-bugs" data-pg-slot="bugs"></div>
         <div class="bench-editor" data-pg-slot="editor"></div>
         <div class="bench-actions" data-pg-slot="actions"></div>
-        <div class="bench-verdict" data-pg-slot="verdict"></div>
-        <div class="bench-note" data-pg-slot="note"></div>
+        <div class="bench-result">
+          <div class="bench-verdict" data-pg-slot="verdict"></div>
+          <div class="bench-note" data-pg-slot="note"></div>
+        </div>
       </div>
     </div>
   </section>

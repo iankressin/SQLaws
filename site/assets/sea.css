@@ -363,6 +363,7 @@ body {
 
 .break-note b {
   display: block;
+  text-wrap: balance;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -390,8 +391,8 @@ body {
 .signature-text {
   margin: 0;
   writing-mode: vertical-rl;
-  color: var(--ink-2);
-  font: 400 13px/1 var(--font-code), ui-monospace, monospace;
+  color: var(--ink);
+  font: 500 14px/1 var(--font-code), ui-monospace, monospace;
   letter-spacing: .04em;
   font-variant-numeric: tabular-nums;
 }
@@ -519,13 +520,22 @@ body {
 }
 
 .section {
+  --section-pad: clamp(80px, 9vw, 128px);
   position: relative;
   z-index: 4;
-  padding: clamp(80px, 9vw, 128px) var(--gutter);
+  padding: var(--section-pad) var(--gutter);
 }
 
 .section + .section {
   padding-top: 0;
+}
+
+.laws {
+  scroll-margin-top: calc(4px - var(--section-pad));
+}
+
+.install {
+  scroll-margin-top: 4px;
 }
 
 .wrap {
@@ -558,9 +568,8 @@ body {
     "bugs"
     "editor"
     "actions"
-    "verdict"
-    "catalog"
-    "note";
+    "result"
+    "catalog";
   align-items: start;
   row-gap: 14px;
 }
@@ -572,12 +581,11 @@ body {
 .bench-bugs { grid-area: bugs; min-width: 0; }
 .bench-editor { grid-area: editor; min-width: 0; }
 .bench-actions { grid-area: actions; min-width: 0; }
-.bench-verdict { grid-area: verdict; min-width: 0; }
-.bench-note { grid-area: note; min-width: 0; }
+.bench-result { grid-area: result; min-width: 0; }
 
 .bench-catalog { margin: 30px 0 6px; }
-.bench-verdict { margin-top: 24px; }
-.bench-note { margin-top: 12px; }
+.bench-result { margin-top: 24px; }
+.bench-note { margin-top: 24px; }
 
 .sea-strip {
   position: relative;
@@ -1003,7 +1011,7 @@ body {
 @media (min-width: 900px) {
   .bench {
     grid-template-columns: minmax(200px, 236px) minmax(0, 1fr);
-    grid-template-rows: repeat(7, auto) 1fr;
+    grid-template-rows: repeat(6, auto) 1fr;
     grid-template-areas:
       "catalog tabs"
       "catalog summary"
@@ -1011,8 +1019,7 @@ body {
       "catalog bugs"
       "catalog editor"
       "catalog actions"
-      "catalog verdict"
-      "catalog note";
+      "catalog result";
     column-gap: clamp(32px, 4vw, 48px);
   }
 
@@ -1034,18 +1041,17 @@ body {
 
   .bench {
     grid-template-columns: minmax(200px, 236px) minmax(0, 1fr) minmax(320px, 404px);
-    grid-template-rows: repeat(6, auto) 1fr;
+    grid-template-rows: repeat(5, auto) 1fr;
     grid-template-areas:
-      "catalog tabs verdict"
-      "catalog summary verdict"
-      "catalog strip verdict"
-      "catalog bugs verdict"
-      "catalog editor verdict"
-      "catalog actions verdict"
-      "catalog note verdict";
+      "catalog tabs result"
+      "catalog summary result"
+      "catalog strip result"
+      "catalog bugs result"
+      "catalog editor result"
+      "catalog actions result";
   }
 
-  .bench-verdict {
+  .bench-result {
     margin-top: 0;
   }
 }
@@ -1184,10 +1190,14 @@ body {
   }
 }
 
-@media (max-width: 479px) {
+@media (max-width: 480px) {
   .signature-seals,
   .nav-roomy {
     display: none;
+  }
+
+  .nav-phone {
+    display: block;
   }
 }
 
@@ -1201,6 +1211,16 @@ body {
   }
 }
 
+@media (pointer: coarse) {
+  .brand,
+  .nav-links a,
+  .foot-links a,
+  .law-break,
+  .copy {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   html {

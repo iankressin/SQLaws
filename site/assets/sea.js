@@ -523,6 +523,15 @@
     };
   }
 
+  function stackedBridge(W, yTop, yBottom, s) {
+    const xm = W * 0.42;
+    const half = W * 0.66;
+    const rise = half * 0.42;
+    const yPeak = Math.max(yTop + 96 * s, yBottom - rise - 150 * s);
+    const piers = [-0.74, -0.3, 0.16, 0.74].map((t) => xm + t * half);
+    return { xm, half, yPeak, rise, s, gap: xm + 0.4 * half, piers, bottom: yBottom + 4 };
+  }
+
   function planStacked(W) {
     const band = relRect(room, 0);
     const yTop = band.y;
@@ -541,7 +550,7 @@
       rNear: 17,
       leftBias: 0.82,
       surface: (x) => yTop + 8 + Math.sin(x / 50) * 4,
-      bridge: { xm: 56 * u, half: 310 * u, yPeak: yTop + 62 * Math.min(u, 1.4), rise: yBottom - yTop + 10, s, gap: 168 * u, piers: [-34, 74, 262, 336].map((v) => v * u), bottom: yBottom + 4 },
+      bridge: stackedBridge(W, yTop, yBottom, s),
       breakWeight: 1.6,
       notePlace: (B, noteBox) => ({ left: clamp(B.x + 30 * u, 16, W - noteBox.w - 16), top: yTop + 8 }),
       keepPad: 10,
@@ -807,17 +816,8 @@
   }
 
   function inkStrip(from, to) {
-    const count = strip.cells.length;
-    if (!count || to <= from) return;
-    const start = Math.max(from, to - count);
-    const touched = [];
-    for (let i = start; i < to; i += 1) {
-      const cell = stripCell(i);
-      cell.el.classList.remove("is-inked", "is-settled");
-      touched.push(cell);
-    }
-    if (touched.length && strip.svg) strip.svg.getBoundingClientRect();
-    for (const cell of touched) cell.el.classList.add("is-inked");
+    const end = Math.min(to, strip.cells.length);
+    for (let i = from; i < end; i += 1) strip.cells[i].el.classList.add("is-inked");
   }
 
   function settleStrip(upTo) {

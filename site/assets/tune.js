@@ -206,23 +206,35 @@
     panel.appendChild(fieldset);
   }
 
+  function closeButton() {
+    const button = el("button", "tune-close");
+    button.type = "button";
+    button.setAttribute("aria-label", "Close");
+    button.innerHTML = svg('<path d="M4 4l8 8M12 4l-8 8"/>');
+    return button;
+  }
+
   function build() {
     const shell = el("div", "tune");
     const toggle = el("button", "tune-toggle");
     toggle.type = "button";
     toggle.setAttribute("aria-expanded", "false");
     toggle.setAttribute("aria-controls", "tune-panel");
-    toggle.innerHTML = `${svg('<path d="M2 4h7M12 4h2M2 12h2M7 12h7"/><circle cx="10.5" cy="4" r="1.5"/><circle cx="5.5" cy="12" r="1.5"/>')}<span>Tune</span>`;
+    toggle.title = "Tune: version, fonts, theme";
+    toggle.innerHTML = `${svg('<path d="M2 4h7M12 4h2M2 12h2M7 12h7"/><circle cx="10.5" cy="4" r="1.5"/><circle cx="5.5" cy="12" r="1.5"/>')}<span class="tune-label">Tune</span>`;
 
-    const panel = el("div", "tune-panel");
+    const panel = el("section", "tune-panel");
     panel.id = "tune-panel";
     panel.hidden = true;
-    panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Tune the page");
 
     const head = el("div", "tune-head");
-    head.appendChild(el("h2", "", "Tune"));
-    head.appendChild(el("p", "", "Compare versions, faces and colours."));
+    const title = el("div", "tune-title");
+    title.appendChild(el("h2", "", "Tune"));
+    title.appendChild(el("p", "", "Compare versions, faces and colours."));
+    const close = closeButton();
+    head.appendChild(title);
+    head.appendChild(close);
     panel.appendChild(head);
 
     versionField(panel);
@@ -237,6 +249,10 @@
     }
 
     toggle.addEventListener("click", () => setOpen(panel.hidden));
+    close.addEventListener("click", () => {
+      setOpen(false);
+      toggle.focus();
+    });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !panel.hidden) {
         setOpen(false);
@@ -248,9 +264,14 @@
         setOpen(false);
       }
     });
+    shell.addEventListener("focusout", (event) => {
+      if (!panel.hidden && event.relatedTarget && !shell.contains(event.relatedTarget)) {
+        setOpen(false);
+      }
+    });
 
-    shell.appendChild(panel);
     shell.appendChild(toggle);
+    shell.appendChild(panel);
     document.body.appendChild(shell);
   }
 

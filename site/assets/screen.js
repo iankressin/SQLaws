@@ -564,11 +564,41 @@
     document.documentElement.classList.add("screen-art-ready");
   }
 
-  function copyText(text) {
-    if (navigator.clipboard && window.isSecureContext) {
-      return navigator.clipboard.writeText(text).then(() => true, () => false);
+  const COPY_RESET_MS = 1800;
+  const COPY_DONE_STATUS = "Copied to the clipboard.";
+  const COPY_BLOCKED_STATUS = "Copying is blocked here. The command is selected; press Ctrl+C or Cmd+C.";
+
+  function legacyCopy(text) {
+    const returnFocus = document.activeElement;
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.left = "0";
+    area.style.top = "0";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
     }
-    return Promise.resolve(false);
+    area.remove();
+    if (returnFocus instanceof HTMLElement) returnFocus.focus({ preventScroll: true });
+    return copied;
+  }
+
+  function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(text).then(() => true, () => legacyCopy(text));
+      }
+    } catch {
+      return Promise.resolve(legacyCopy(text));
+    }
+    return Promise.resolve(legacyCopy(text));
   }
 
   function selectCode(button) {
@@ -581,21 +611,33 @@
     selection.addRange(range);
   }
 
-  function wireCopyButtons() {
-    document.querySelectorAll("[data-copy]").forEach((button) => {
-      const label = button.querySelector("[data-copy-label]");
-      button.addEventListener("click", () => {
-        copyText(button.getAttribute("data-copy")).then((copied) => {
-          if (!copied) {
-            selectCode(button);
-            return;
-          }
-          if (!label) return;
-          label.textContent = "Copied";
-          window.setTimeout(() => { label.textContent = "Copy"; }, 1600);
-        });
+  function wireCopyButton(button, status) {
+    const label = button.querySelector("[data-copy-label]");
+    const icon = button.querySelector("use");
+    let resetTimer = 0;
+    const show = (labelText, iconHref, statusText, done) => {
+      if (label) label.textContent = labelText;
+      if (icon) icon.setAttribute("href", iconHref);
+      button.classList.toggle("is-done", done);
+      if (status) status.textContent = statusText;
+    };
+    button.addEventListener("click", () => {
+      copyText(button.getAttribute("data-copy") || "").then((copied) => {
+        if (copied) {
+          show("Copied", "#icon-done", COPY_DONE_STATUS, true);
+        } else {
+          selectCode(button);
+          show("Selected", "#icon-copy", COPY_BLOCKED_STATUS, false);
+        }
+        window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(() => show("Copy", "#icon-copy", "", false), COPY_RESET_MS);
       });
     });
+  }
+
+  function wireCopyButtons() {
+    const status = document.querySelector("[data-copy-status]");
+    document.querySelectorAll("button[data-copy]").forEach((button) => wireCopyButton(button, status));
   }
 
   mountArt();

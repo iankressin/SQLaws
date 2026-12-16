@@ -175,11 +175,16 @@
 .tune{position:fixed;right:16px;bottom:16px;z-index:60;font:500 13px/1.3 var(--font-body),system-ui,sans-serif;color:var(--ink)}
 .tune-toggle{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border:1px solid var(--rule-strong);border-radius:999px;background:var(--sheet);color:var(--ink);font:inherit;cursor:pointer;box-shadow:0 6px 24px rgba(0,0,0,.18)}
 .tune-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
-.tune-panel{position:absolute;right:0;bottom:52px;width:min(340px,calc(100vw - 32px));max-height:min(640px,calc(100vh - 96px));overflow:auto;padding:16px 16px 18px;border:1px solid var(--rule-strong);border-radius:12px;background:var(--sheet);box-shadow:0 16px 48px rgba(0,0,0,.28)}
+.tune-panel{position:absolute;right:0;bottom:52px;width:min(340px,calc(100vw - 32px));max-height:min(640px,calc(100vh - 96px));max-height:min(640px,calc(100dvh - 96px));overflow:auto;padding:16px 16px 18px;border:1px solid var(--rule-strong);border-radius:12px;background:var(--sheet);box-shadow:0 16px 48px rgba(0,0,0,.28)}
 .tune-panel[hidden]{display:none}
-.tune-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:0 0 6px}
+.tune-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin:0 0 6px}
+.tune-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;padding-top:6px}
 .tune-head h2{margin:0;font:inherit;font-weight:700;font-size:14px}
 .tune-head p{margin:0;color:var(--ink-2);font-size:12px}
+.tune-close{flex:none;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;margin:-4px -6px 0 0;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink-2);cursor:pointer}
+.tune-close:hover{background:var(--sheet-2);color:var(--ink)}
+.tune-close:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.tune-close svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
 .tune fieldset{margin:12px 0 0;padding:0;border:0}
 .tune legend{padding:0;margin:0 0 6px;font-weight:700;font-size:12px;color:var(--ink-2)}
 .tune-options{display:grid;gap:4px}
@@ -196,4 +201,8 @@
 .tune-name{margin-left:auto;font-size:11px;color:var(--ink-2);white-space:nowrap}
 .tune-swatch{flex:none;width:24px;height:24px;border-radius:50%;border:1px solid var(--rule-strong)}
 .tune-panel{color-scheme:inherit}
-@media (max-width:480px){.tune{right:12px;bottom:12px}.tune-panel{bottom:50px}}
+.tune-toggle{justify-content:center;width:44px;min-height:44px;padding:0}
+.tune-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.tune-panel{bottom:56px}
+@media (pointer:coarse){.tune-toggle{min-height:44px}.tune-option{min-height:44px}.tune-close{width:44px;height:44px;margin:-10px -12px 0 0}}
+@media (max-width:480px){.tune{right:12px;bottom:12px}}

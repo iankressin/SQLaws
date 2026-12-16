@@ -16,6 +16,7 @@
   const BATCH = 32;
   const KEY_SEPARATOR = "\u0001";
   const EMPTY_ROWS = Object.freeze([]);
+  const MAX_SUGGESTION_DISTANCE = 2;
 
   const COLUMN_TYPES = new Set(["int", "text", "bool", "date"]);
   const DEFAULT_VALUES = {
@@ -303,6 +304,39 @@
     return `${names.slice(0, -1).join(", ")}, or ${names[names.length - 1]}`;
   }
 
+  function editDistance(a, b) {
+    let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i += 1) {
+      const current = [i];
+      for (let j = 1; j <= b.length; j += 1) {
+        const substitution = previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1);
+        current.push(Math.min(previous[j] + 1, current[j - 1] + 1, substitution));
+      }
+      previous = current;
+    }
+    return previous[b.length];
+  }
+
+  function nearestName(name, candidates) {
+    const lower = name.toLowerCase();
+    let best = null;
+    let bestDistance = MAX_SUGGESTION_DISTANCE + 1;
+    for (const candidate of candidates) {
+      const distance = editDistance(lower, candidate.toLowerCase());
+      if (distance < bestDistance) {
+        best = candidate;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
+  function unknownLawMessage(name) {
+    const guess = nearestName(name, LAW_NAMES);
+    if (guess === null) return `unknown law \`${name}\`; expected ${lawList()}`;
+    return `unknown law \`${name}\`; did you mean \`${guess}\`? Expected ${lawList()}`;
+  }
+
   function firstField(param) {
     if (param.kind === "arrow" || param.kind === "optional_arrow") return firstField(param.from);
     return param.field;
@@ -314,6 +348,8 @@
       this.i = 0;
       this.base = base;
       this.law = law;
+      this.role = null;
+      this.idents = [];
     }
 
     err(message) {
@@ -348,6 +384,18 @@
     }
 
     adjacentIdent() {
+      const pos = this.base + this.i;
+      const value = this.identValue();
+      this.idents.push({ value, pos, role: this.role });
+      return value;
+    }
+
+    relabelLastIdent(role) {
+      const last = this.idents[this.idents.length - 1];
+      if (last) last.role = role;
+    }
+
+    identValue() {
       if (this.s[this.i] === '"') {
         let j = this.i + 1;
         let value = "";
@@ -400,6 +448,7 @@
 
     tableColumn() {
       const parts = this.dottedName(3);
+      this.relabelLastIdent("input_column");
       if (parts.length === 1) return this.err("expected `.`");
       if (parts.length === 2) return { schema: null, table: parts[0], column: parts[1] };
       if (parts.length === 3) return { schema: parts[0], table: parts[1], column: parts[2] };
@@ -433,7 +482,9 @@
     keyPair() {
       const from = this.ident();
       if (!this.eat("->")) return [from, from];
-      return [from, this.ident()];
+      const to = this.ident();
+      this.relabelLastIdent("by_output");
+      return [from, to];
     }
 
     keyMap() {
@@ -447,14 +498,14 @@
     }
   }
 
-  function readLawArgs(name, text, base) {
+  function readLawArgs(name, reader) {
     const spec = LAW_SPECS[name];
-    const reader = new ArgReader(text, base, name);
     const values = {};
     let filled = 0;
     let remaining = null;
     let sawOption = false;
     const value = (param) => {
+      reader.role = param.field;
       switch (param.kind) {
         case "column":
           values[param.field] = reader.ident();
@@ -503,6 +554,7 @@
       if (!param) reader.err(`too many arguments for \`${name}\``);
       filled += 1;
       if (param.kind === "columns") {
+        reader.role = param.field;
         remaining = { field: param.field, columns: [reader.ident()] };
         return;
       }
@@ -546,9 +598,10 @@
     const match = /^[A-Za-z_][A-Za-z0-9_]*/.exec(body);
     if (!match) fail("directive", `expected law kind (${lawList()})`, base + lead);
     const name = match[0];
-    if (!LAW_SPECS[name]) fail("directive", `unknown law \`${name}\`; expected ${lawList()}`, base + lead);
-    const args = readLawArgs(name, body.slice(name.length), base + lead + name.length);
-    return { name, args, line, pos };
+    if (!LAW_SPECS[name]) fail("directive", unknownLawMessage(name), base + lead);
+    const reader = new ArgReader(body.slice(name.length), base + lead + name.length, name);
+    const args = readLawArgs(name, reader);
+    return { name, args, line, pos, idents: reader.idents };
   }
 
   function readDirectives(text, comments, sqlStart) {
@@ -603,6 +656,7 @@
       this.warnings = warnings;
       this.i = 0;
       this.lastEnd = 0;
+      this.implicitAlias = null;
     }
 
     peek(offset = 0) {
@@ -736,7 +790,7 @@
       const items = [this.parseSelectItem()];
       while (this.acceptOp(",")) items.push(this.parseSelectItem());
       if (this.isKw("into")) unsupported("SELECT INTO", this.peek().pos);
-      if (!this.isKw("from")) unsupported("SELECT without FROM", this.peek().pos);
+      if (!this.isKw("from")) this.failMissingFrom();
       this.next();
       const from = [this.parseFromItem()];
       while (this.isOp(",")) {
@@ -762,8 +816,24 @@
       return node("select", selectToken.pos, this.lastEnd, { distinct, items, from, where, groupBy, having });
     }
 
+    failMissingFrom() {
+      const comma = this.missingCommaPos();
+      if (comma !== null) fail("parse", "expected a comma between select items", comma);
+      unsupported("SELECT without FROM", this.peek().pos);
+    }
+
+    missingCommaPos() {
+      const alias = this.implicitAlias;
+      if (alias && (this.isOp("(") || this.isOp("."))) return alias.pos;
+      const token = this.peek();
+      const startsItem = this.isIdent() || token.t === "num" || token.t === "str" || this.isOp("(") || this.isOp("*");
+      const onLaterLine = this.text.slice(this.lastEnd, token.pos).includes("\n");
+      return startsItem && onLaterLine ? token.pos : null;
+    }
+
     parseSelectItem() {
       const start = this.peek();
+      this.implicitAlias = null;
       if (this.isOp("*")) {
         this.next();
         return { star: true, table: null, pos: start.pos };
@@ -775,9 +845,14 @@
         return { star: true, table: start.v, pos: start.pos };
       }
       const expr = this.parseExpr();
+      this.implicitAlias = null;
       let alias = null;
-      if (this.acceptKw("as")) alias = this.expectIdent("column alias").v;
-      else if (this.isIdent()) alias = this.next().v;
+      if (this.acceptKw("as")) {
+        alias = this.expectIdent("column alias").v;
+      } else if (this.isIdent()) {
+        this.implicitAlias = this.next();
+        alias = this.implicitAlias.v;
+      }
       return { star: false, expr, alias, pos: start.pos };
     }
 
@@ -2172,13 +2247,34 @@
     return { name: call.name, args: call.args, text: lawText(call.name, call.args), line: call.line };
   }
 
-  function outputIndex(query, column, law) {
+  function outputIndex(query, column, law, role) {
     const index = query.columns.findIndex((c) => c.name === column);
     if (index < 0) {
-      const names = query.columns.map((c) => c.name).join(", ");
-      fail("law", `\`${law}\` names \`${column}\`, which the query does not output (columns: ${names})`);
+      const names = query.columns.map((c) => c.name);
+      const lead = `\`${law}\` names \`${column}\`, which the query does not output`;
+      fail("law", missingColumnMessage(lead, column, "", names), undefined, {
+        argument: { value: column, role },
+      });
     }
     return index;
+  }
+
+  function argumentPos(call, argument) {
+    if (!argument || !Array.isArray(call.idents)) return call.pos;
+    const named = call.idents.filter((ident) => ident.value === argument.value);
+    const match = named.find((ident) => ident.role === argument.role) || named[0];
+    return match ? match.pos : call.pos;
+  }
+
+  function missingColumnMessage(lead, column, prefix, names) {
+    const guess = nearestName(column, names);
+    if (guess === null) return `${lead} (columns: ${names.join(", ")})`;
+    return `${lead}; did you mean \`${prefix}${guess}\`? Columns: ${names.join(", ")}`;
+  }
+
+  function missingTableColumn(lead, table, tableName, column) {
+    const names = table.columns.map((c) => c.name);
+    return missingColumnMessage(`${lead} does not exist`, column, `${tableName}.`, names);
   }
 
   function bindLaw(call, query, cx) {
@@ -2195,7 +2291,7 @@
           return bindTotals(call, query, cx, descriptor);
       }
     } catch (err) {
-      if (err instanceof PlaygroundError && err.pos === undefined) err.pos = call.pos;
+      if (err instanceof PlaygroundError && err.pos === undefined) err.pos = argumentPos(call, err.extra.argument);
       throw err;
     }
   }
@@ -2204,7 +2300,7 @@
     const columns = call.args.columns;
     const repeated = columns.find((c, i) => columns.indexOf(c) !== i);
     if (repeated) fail("law", `\`unique\` lists \`${repeated}\` twice`);
-    const indexes = columns.map((c) => outputIndex(query, c, "unique"));
+    const indexes = columns.map((c) => outputIndex(query, c, "unique", "columns"));
     const types = indexes.map((i) => query.columns[i].type);
     const nullsDistinct = call.args.nulls_distinct === true;
     const check = (db, out) => {
@@ -2236,7 +2332,7 @@
 
   function bindNotNull(call, query, descriptor) {
     const column = call.args.column;
-    const index = outputIndex(query, column, "not_null");
+    const index = outputIndex(query, column, "not_null", "column");
     const check = (db, out) => {
       const badRows = [];
       out.rows.forEach((row, r) => {
@@ -2253,9 +2349,9 @@
   function bindNoOverlap(call, query, descriptor) {
     const { start, end } = call.args;
     const by = call.args.by || [];
-    const startIndex = outputIndex(query, start, "no_overlap");
-    const endIndex = outputIndex(query, end, "no_overlap");
-    const byIndexes = by.map((c) => outputIndex(query, c, "no_overlap"));
+    const startIndex = outputIndex(query, start, "no_overlap", "start");
+    const endIndex = outputIndex(query, end, "no_overlap", "end");
+    const byIndexes = by.map((c) => outputIndex(query, c, "no_overlap", "by"));
     const startType = query.columns[startIndex].type;
     const endType = query.columns[endIndex].type;
     for (const [name, type] of [[start, startType], [end, endType]]) {
@@ -2305,12 +2401,21 @@
     const name = call.name;
     const tableName = publicTable(args.input_schema, args.input_table);
     const table = cx.catalog.byName.get(tableName);
-    if (!table) fail("law", `\`${name}\` names table \`${tableName}\`, which the catalog does not declare`);
+    if (!table) {
+      const known = cx.catalog.tables.map((t) => t.name).join(", ");
+      fail("law", `\`${name}\` names table \`${tableName}\`, which the catalog does not declare (tables: ${known})`, undefined, {
+        argument: { value: tableName, role: "input_table" },
+      });
+    }
     const reads = [];
     let inputMeasure = { kind: "rows" };
     if (name === "preserves_sum") {
       const index = table.index.get(args.input_column);
-      if (index === undefined) fail("law", `column \`${tableName}.${args.input_column}\` does not exist`);
+      if (index === undefined) {
+        fail("law", missingTableColumn(`column \`${tableName}.${args.input_column}\``, table, tableName, args.input_column), undefined, {
+          argument: { value: args.input_column, role: "input_column" },
+        });
+      }
       if (table.columns[index].type !== "int") {
         fail("law", `\`preserves_sum\` needs an int input column; \`${tableName}.${args.input_column}\` is ${table.columns[index].type}`);
       }
@@ -2319,7 +2424,7 @@
     }
     let outputMeasure = { kind: "rows" };
     if (args.output_column !== undefined) {
-      const index = outputIndex(query, args.output_column, name);
+      const index = outputIndex(query, args.output_column, name, "output_column");
       const type = query.columns[index].type;
       if (type !== "int" && type !== "null") {
         fail("law", `\`${name}\` needs an int output column; \`${args.output_column}\` is ${type}`);
@@ -2328,8 +2433,12 @@
     }
     const by = (args.by || []).map(([inCol, outCol]) => {
       const inIndex = table.index.get(inCol);
-      if (inIndex === undefined) fail("law", `\`by\` key \`${tableName}.${inCol}\` does not exist`);
-      const outIndex = outputIndex(query, outCol, name);
+      if (inIndex === undefined) {
+        fail("law", missingTableColumn(`\`by\` key \`${tableName}.${inCol}\``, table, tableName, inCol), undefined, {
+          argument: { value: inCol, role: "by" },
+        });
+      }
+      const outIndex = outputIndex(query, outCol, name, "by_output");
       const inType = table.columns[inIndex].type;
       const outType = query.columns[outIndex].type;
       if (inType !== outType && outType !== "null") {
