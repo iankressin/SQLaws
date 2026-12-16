@@ -36,22 +36,20 @@ fn table_names(spec: &SchemaSpec) -> Vec<TableName> {
     spec.catalog().tables.keys().cloned().collect()
 }
 
-/// The axiom labels with their tables, after checking that each label names its law.
-fn axiom_labels(spec: &SchemaSpec) -> Vec<String> {
+/// Parses `tables` with the `[fields, label]` axioms and checks each axiom's label with its table,
+/// after checking that each label names its law.
+fn assert_axiom_labels(tables: &str, axioms: &[[&str; 2]]) -> SchemaSpec {
+    let fields: Vec<&str> = axioms.iter().map(|[fields, _]| *fields).collect();
+    let spec = parse_schema(&with_axioms(tables, &fields));
     let label = |claim: &sqlws_ir::Claim| {
         let text = &claim.label.text;
         assert_eq!(text.split('(').next(), Some(claim.label.law.as_str()), "{claim:?}");
         let on = claim.label.on.as_ref().expect("every axiom is attached to a table");
         format!("{text} on {on}")
     };
-    spec.axioms().iter().map(label).collect()
-}
-
-fn assert_axiom_labels(tables: &str, axioms: &[[&str; 2]]) -> SchemaSpec {
-    let fields: Vec<&str> = axioms.iter().map(|[fields, _]| *fields).collect();
-    let spec = parse_schema(&with_axioms(tables, &fields));
-    let labels: Vec<&str> = axioms.iter().map(|[_, label]| *label).collect();
-    assert_eq!(axiom_labels(&spec), labels);
+    let labels: Vec<String> = spec.axioms().iter().map(label).collect();
+    let expected: Vec<&str> = axioms.iter().map(|[_, label]| *label).collect();
+    assert_eq!(labels, expected);
     spec
 }
 

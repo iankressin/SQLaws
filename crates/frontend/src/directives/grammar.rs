@@ -146,12 +146,10 @@ impl Reader<'_> {
     }
 
     fn option(&mut self, key: &str) -> Result<(), GrammarError> {
-        let named = self.params.options.iter().find_map(|param| {
-            option_name(param).filter(|name| *name == key).map(|name| (name, param))
-        });
-        let Some((field, param)) = named else {
+        let Some(param) = self.params.options.iter().find(|param| first_field(param) == key) else {
             return Err(GrammarError::UnknownOption { law: self.law.clone(), key: key.to_owned() });
         };
+        let field = first_field(param);
         if self.values.contains_key(field) {
             return Err(GrammarError::RepeatedOption { field });
         }
@@ -211,18 +209,6 @@ impl Reader<'_> {
         }
         let call = Call::new(self.law.clone());
         Ok(self.values.into_iter().fold(call, |call, (field, value)| call.with(field, value)))
-    }
-}
-
-const fn option_name(param: &Param) -> Option<&'static str> {
-    match *param {
-        Param::Column(name) | Param::Columns(name) | Param::Flag(name) | Param::KeyMap(name) => {
-            Some(name)
-        }
-        Param::Table { .. }
-        | Param::TableColumn { .. }
-        | Param::Arrow(..)
-        | Param::OptionalArrow(..) => None,
     }
 }
 

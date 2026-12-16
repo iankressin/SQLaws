@@ -107,26 +107,20 @@ impl ParenState {
     fn advance(mut self, line: &str) -> Self {
         let mut rest = line;
         while self != Self::Done
-            && let Some((next_state, next_rest)) = self.step(rest)
+            && let Some(ch) = rest.chars().next()
         {
-            self = next_state;
-            rest = next_rest;
+            rest = rest.get(ch.len_utf8()..).unwrap_or_default();
+            match ch {
+                '"' => match closing_quote(rest, '"') {
+                    Some(close) => rest = rest.get(close + 1..).unwrap_or_default(),
+                    None => return Self::Done,
+                },
+                '(' => self = self.open(),
+                ')' => self = self.close(),
+                _ => {}
+            }
         }
         self
-    }
-
-    fn step(self, rest: &str) -> Option<(Self, &str)> {
-        let ch = rest.chars().next()?;
-        let next = rest.get(ch.len_utf8()..).unwrap_or_default();
-        Some(match ch {
-            '"' => match closing_quote(next, '"') {
-                Some(close) => (self, next.get(close + 1..).unwrap_or_default()),
-                None => (Self::Done, ""),
-            },
-            '(' => (self.open(), next),
-            ')' => (self.close(), next),
-            _ => (self, next),
-        })
     }
 
     const fn open(self) -> Self {
