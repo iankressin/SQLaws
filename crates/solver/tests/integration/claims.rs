@@ -54,9 +54,10 @@ fn counted(input: RelationalExpression) -> RelationalExpression {
 }
 
 #[test]
-fn null_probe_row_violates_and_fills_the_witness_until_an_axiom_claim_removes_it() {
+fn null_probe_rows_fill_the_witness_from_the_lowest_numbered_probe_until_an_axiom_removes_them() {
+    let catalog = orders_catalog();
     let law = claim("amount is never NULL", vec![probe(null_amount(orders()))]);
-    let (counterexample, witness) = violated(outcome(&orders(), &orders_catalog(), &[], &law, 3));
+    let (counterexample, witness) = violated(outcome(&orders(), &catalog, &[], &law, 3));
     assert_eq!(witness.probe, 0);
     assert_eq!(witness.row.cells.len(), 2, "the witness row follows the probe's columns");
     assert_eq!(witness.row.cells[1], CellValue::Null);
@@ -65,16 +66,19 @@ fn null_probe_row_violates_and_fills_the_witness_until_an_axiom_claim_removes_it
         "witness {witness:?} must be an `orders` row of {counterexample:#?}"
     );
     let axiom = claim("orders.amount is never NULL", vec![probe(null_amount(orders()))]);
-    assert_eq!(outcome(&orders(), &orders_catalog(), &[axiom], &law, 3), proven(3));
+    assert_eq!(outcome(&orders(), &catalog, &[axiom], &law, 3), proven(3));
+    let id_is_null = filter(orders(), is_null(ucol("id")));
+    let probes = vec![probe(id_is_null), probe(null_amount(orders()))];
+    let law = claim("id and amount are never NULL", probes);
+    let (_, witness) = violated(outcome(&orders(), &catalog, &[], &law, 2));
+    assert_eq!(witness.probe, 1, "probe 0 can return no row because `id` is NOT NULL");
 }
 
 #[test]
 fn counting_probes_find_empty_inputs_and_duplicate_rows() {
     let counted_all = aggregate(orders(), Vec::new(), vec![agg_count_star("n")]);
-    let law = claim(
-        "the result is never empty",
-        vec![probe(filter(counted_all, eq(ucol("n"), int_lit(0))))],
-    );
+    let no_rows = filter(counted_all, eq(ucol("n"), int_lit(0)));
+    let law = claim("the result is never empty", vec![probe(no_rows)]);
     let catalog = orders_catalog();
     let (counterexample, witness) = violated(outcome(&orders(), &catalog, &[], &law, 3));
     for table in catalog.tables.keys() {
@@ -90,22 +94,11 @@ fn counting_probes_find_empty_inputs_and_duplicate_rows() {
     let (counterexample, witness) = violated(outcome(&orders(), &catalog, &[], &law, 3));
     assert_eq!(witness.row.cells[1], CellValue::Int(2));
     let id = &witness.row.cells[0];
-    let ids = column_cells(input_table(&counterexample, "orders"), "id");
+    let ids = input_cells(&counterexample, "orders", "id");
     let holders = ids.iter().filter(|holder| *holder == id).count();
     assert_eq!(holders, 2, "two `orders` rows must hold id {id:?}: {counterexample:#?}");
     let axiom = claim("orders.id is unique", vec![probe(counted(orders()))]);
     assert_eq!(outcome(&orders(), &catalog, &[axiom], &law, 3), proven(3));
-}
-
-#[test]
-fn witness_comes_from_the_lowest_numbered_probe_with_a_row() {
-    let id_is_null = filter(orders(), is_null(ucol("id")));
-    let law = claim(
-        "id and amount are never NULL",
-        vec![probe(id_is_null), probe(null_amount(orders()))],
-    );
-    let (_, witness) = violated(outcome(&orders(), &orders_catalog(), &[], &law, 2));
-    assert_eq!(witness.probe, 1, "probe 0 can return no row because `id` is NOT NULL");
 }
 
 #[test]
