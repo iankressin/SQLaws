@@ -129,6 +129,15 @@ pub(crate) fn int_cell(value: Option<i128>) -> CellValue {
     value.map_or(CellValue::Null, CellValue::Int)
 }
 
+pub(crate) fn int_table<const WIDTH: usize>(
+    name: &str,
+    columns: [&str; WIDTH],
+    rows: &[[Option<i128>; WIDTH]],
+) -> ExampleTable {
+    let rows = rows.iter().map(|row| row.iter().copied().map(int_cell).collect());
+    ExampleTable::public(name, &columns.map(|column| (column, SqlType::Int)), rows.collect())
+}
+
 #[cfg(test)]
 mod tests {
     use sqlws_ir::{BinaryOp, LawName, Literal};

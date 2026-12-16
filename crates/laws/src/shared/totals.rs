@@ -31,10 +31,7 @@ impl Measure {
         not_summable: impl FnOnce(SqlType) -> LawError,
     ) -> Result<Self, LawError> {
         let actual = rows.column_type(&column)?;
-        if summable(actual) {
-            return Ok(Self::Sum(column));
-        }
-        Err(not_summable(actual))
+        if summable(actual) { Ok(Self::Sum(column)) } else { Err(not_summable(actual)) }
     }
 }
 
@@ -144,10 +141,8 @@ impl Totals {
         let (i, o) = (input.col(&total)?, output.col(&total)?);
         let on = self.by.same_slots(&input, &output)?;
         let mut items = key_items(&input, &self.slot_keys())?;
-        items.extend([
-            (i.clone(), ColumnName::new("input")),
-            (o.clone(), ColumnName::new("output")),
-        ]);
+        items.push((i.clone(), ColumnName::new("input")));
+        items.push((o.clone(), ColumnName::new("output")));
         input.join(JoinKind::Left, output, on)?.filter(breaks(self.compare, i, o))?.project(items)
     }
 

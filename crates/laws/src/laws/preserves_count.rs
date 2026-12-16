@@ -60,16 +60,16 @@ const NUMERIC: &[NumericCase] = &[("numeric_sum", &[1, 1, 1], true)];
 const FILTERED: &[QueryCase] = &[
     (
         "filtered_skips_null_and_false",
-        &[(Some(1), Some(1)), (Some(2), None), (Some(3), Some(0))],
+        &[[Some(1), Some(1)], [Some(2), None], [Some(3), Some(0)]],
         &[Some(1)],
         true,
     ),
-    ("filtered_keeps_duplicates", &[(Some(1), Some(1)); 2], &[Some(1); 2], true),
+    ("filtered_keeps_duplicates", &[[Some(1), Some(1)]; 2], &[Some(1); 2], true),
     ("filtered_empty_table", &[], &[], true),
 ];
 
 const WHERE_WITHOUT_FILTERED: &[QueryCase] =
-    &[("where_without_filtered", &[(Some(1), Some(1)), (Some(2), Some(0))], &[Some(1)], false)];
+    &[("where_without_filtered", &[[Some(1), Some(1)], [Some(2), Some(0)]], &[Some(1)], false)];
 
 const BY_FILTERED_CASES: &[QueryCase] = &[BY_FILTERED, ("by_filtered_empty", &[], &[], true)];
 

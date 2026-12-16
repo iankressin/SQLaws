@@ -5,7 +5,7 @@ use sqlws_ir::{
 
 use crate::call::{Args, Call, Value};
 use crate::counts::filtered;
-use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
+use crate::example::{Example, ExampleTable, column, int_cell, int_table, select_where, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::logic::{eq, gt, int};
@@ -344,25 +344,14 @@ fn status_is_one() -> ScalarExpression {
 }
 
 fn unkeyed_tables(orders: &[[Option<i128>; 2]], out: &[[Option<i128>; 1]]) -> [ExampleTable; 2] {
-    let orders_columns = [("status", SqlType::Int), ("amount", SqlType::Int)];
-    [
-        ExampleTable::public("orders", &orders_columns, int_rows(orders)),
-        ExampleTable::public("out", &[("amount", SqlType::Int)], int_rows(out)),
-    ]
+    [int_table("orders", ["status", "amount"], orders), int_table("out", ["amount"], out)]
 }
 
 fn keyed_tables(orders: &[[Option<i128>; 3]], out: &[[Option<i128>; 2]]) -> [ExampleTable; 2] {
-    let orders_columns =
-        [("customer_id", SqlType::Int), ("status", SqlType::Int), ("amount", SqlType::Int)];
-    let out_columns = [("customer_id", SqlType::Int), ("amount", SqlType::Int)];
     [
-        ExampleTable::public("orders", &orders_columns, int_rows(orders)),
-        ExampleTable::public("out", &out_columns, int_rows(out)),
+        int_table("orders", ["customer_id", "status", "amount"], orders),
+        int_table("out", ["customer_id", "amount"], out),
     ]
-}
-
-fn int_rows<const WIDTH: usize>(rows: &[[Option<i128>; WIDTH]]) -> Vec<Vec<CellValue>> {
-    rows.iter().map(|row| row.iter().copied().map(int_cell).collect()).collect()
 }
 
 fn query_example(
