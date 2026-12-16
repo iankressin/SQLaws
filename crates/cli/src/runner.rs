@@ -107,10 +107,6 @@ fn verify_with_workers(
     prepared: Vec<PreparedFile>,
     worker_count: usize,
 ) -> Result<Vec<FileReport>, CliError> {
-    if prepared.len() <= 1 {
-        return prepared.into_iter().map(verify_query).collect();
-    }
-
     let queue = Mutex::new(prepared.into_iter().enumerate());
     let results = Mutex::new(BTreeMap::new());
     let run_worker = || {
