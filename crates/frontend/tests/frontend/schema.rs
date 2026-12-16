@@ -3,11 +3,13 @@ use sqlws_frontend::{
     UtcOffset, parse_schema_toml,
 };
 use sqlws_ir::{
-    Catalog, ColumnName, ColumnRef, ColumnType, IrError, NumericTypmod, SchemaName, SqlType,
-    TableName, TableSchema,
+    Catalog, ColumnType, IrError, NumericTypmod, SchemaName, SqlType, TableName, TableSchema,
 };
 
-use crate::common::{ColumnSummary, cases, col, parse_schema, rows, schema_toml, span_text};
+use crate::common::{
+    ColumnSummary, cases, col, described_ir_error, ir_source, parse_schema, rows, schema_toml,
+    span_text,
+};
 
 fn table(name: &str, column: &str, ty: &str) -> String {
     format!(
@@ -246,26 +248,21 @@ fn rejects_unknown_keys_and_empty_or_nul_names_at_every_nesting_level_with_spans
 #[test]
 fn rejects_zero_bounds_empty_catalogs_duplicate_names_and_unresolvable_axioms_without_spans() {
     use FrontendError::{DuplicateTableName, EmptyCatalog, InvalidBound};
-    use IrError::{
-        DuplicateColumnName, EmptyUniqueColumns, ForeignKeyTypeMismatch, UnknownColumn,
-        UnknownTable,
-    };
+    use IrError::{EmptyUniqueColumns, ForeignKeyTypeMismatch};
     use SqlType::{Int, Opaque, Text};
     let users = table("users", "id", "int");
     let on_users = |axiom| with_axioms(&users, &[axiom]);
     let ir = |source| FrontendError::Ir { source, span: None };
+    let described = |description| ir(described_ir_error(description));
     let zero_bound = InvalidBound { max_bound: 0, span: None };
-    let duplicate_id = || ir(DuplicateColumnName(ColumnName::new("id")));
+    let duplicate_id = || described("duplicate column id");
     let duplicate_public = |name: &str| DuplicateTableName(TableName::public(name));
     let foreign_key = r#"kind = "foreign_key"; child_table = "orders"; child_column = "user_id"; parent_table = "users"; parent_column = "id""#;
     let text_child =
         with_axioms(&schema_toml("users(id int)\norders(user_id text)"), &[foreign_key]);
     let text_sessions = schema_toml(&OPAQUE_TABLES.replace("account_id opaque", "account_id text"));
-    let missing_table = ir(UnknownTable(TableName::public("missing").qualifier()));
-    let missing_column = ir(UnknownColumn(ColumnRef::qualified(
-        TableName::public("users"),
-        ColumnName::new("missing"),
-    )));
+    let missing_table = described("unknown table public.missing");
+    let missing_column = described("unknown column public.users.missing");
     let cases = [
         ("max_bound = 0".to_owned(), zero_bound.clone()),
         (format!("max_bound = 0\n{users}"), zero_bound),
@@ -540,6 +537,5 @@ fn law_axioms_on_mistyped_or_repeated_columns_or_with_filtered_totals_are_refuse
     let by = r#"kind = "no_overlap"; table = "candles"; start = "open_time"; end = "close_time"; by = ["token", "token"]"#;
     let err = schema_err(&with_axioms(&law_tables, &[by]));
     assert_eq!(err.to_string(), "duplicate column name `token`");
-    let FrontendError::Ir { source, .. } = err else { panic!("expected Ir, got {err:?}") };
-    assert_eq!(source, IrError::DuplicateColumnName(ColumnName::new("token")));
+    assert_eq!(ir_source(&err), &described_ir_error("duplicate column token"));
 }
