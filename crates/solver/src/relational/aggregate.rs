@@ -220,6 +220,3 @@ pub(crate) fn encode_aggregate(
         .collect::<Result<Vec<_>>>()?;
     Ok(SymTable { schema, rows: out_rows })
 }
-
-#[cfg(test)]
-mod tests;

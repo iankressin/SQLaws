@@ -113,19 +113,23 @@ impl<'a> Extractor<'a> {
             return Ok(CellValue::Null);
         }
         let val_label = format!("{cell_label}.val");
-        let int = |sym: &SymInt| eval_int(self.model, &sym.val, &val_label);
-        let timestamp =
-            |sym: &SymInt| eval_timestamp(self.model, &sym.val, &val_label, val.sql_type());
+        let read_int = |sym: &SymInt| eval_int(self.model, &sym.val, &val_label);
+        let read_timestamp =
+            |sym: &SymInt, ty| eval_timestamp(self.model, &sym.val, &val_label, ty);
         Ok(match val {
-            SymVal::Int(sym) => CellValue::Int(int(sym)?),
+            SymVal::Int(sym) => CellValue::Int(read_int(sym)?),
             SymVal::Bool(sym) => CellValue::Bool(eval_bool(self.model, &sym.val, &val_label)?),
-            SymVal::Text(sym) => CellValue::Text(self.text_decoder.decode(int(sym)?)),
+            SymVal::Text(sym) => CellValue::Text(self.text_decoder.decode(read_int(sym)?)),
             SymVal::Date(sym) => CellValue::Date(eval_date(self.model, &sym.val, &val_label)?),
-            SymVal::Timestamp(sym) => CellValue::Timestamp(timestamp(sym)?),
-            SymVal::TimestampTz(sym) => CellValue::TimestampTz(timestamp(sym)?),
+            SymVal::Timestamp(sym) => {
+                CellValue::Timestamp(read_timestamp(sym, SqlType::Timestamp)?)
+            }
+            SymVal::TimestampTz(sym) => {
+                CellValue::TimestampTz(read_timestamp(sym, SqlType::TimestampTz)?)
+            }
             SymVal::Numeric(sym) => self.numeric_cell(&sym.val, cell_label)?,
             SymVal::Opaque(sym) => {
-                CellValue::Opaque(self.opaque_labels.label(int(sym)?, 'v', |_| false))
+                CellValue::Opaque(self.opaque_labels.label(read_int(sym)?, 'v', |_| false))
             }
         })
     }
@@ -169,7 +173,7 @@ enum SmtReal {
 }
 
 fn eval_decimal(model: &Model, ast: &Real, symbol: &str) -> Result<DecimalReading> {
-    let evaluated = evaluate(model, ast, symbol, Some)?;
+    let evaluated = evaluate(model, ast, symbol)?;
     let raw = evaluated.to_string();
     let plain = match parse_smt_real(&raw)? {
         SmtReal::Plain(plain) => plain,
@@ -323,22 +327,21 @@ fn validate_table_schema(
     Ok(())
 }
 
-fn evaluate<T: Ast, V>(
-    model: &Model,
-    ast: &T,
-    symbol: &str,
-    read: fn(T) -> Option<V>,
-) -> Result<V> {
-    let failed = || SolverError::ModelEvaluationFailed { symbol: symbol.to_owned() };
-    model.eval(ast, true).and_then(read).ok_or_else(failed)
+fn evaluate<T: Ast>(model: &Model, ast: &T, symbol: &str) -> Result<T> {
+    model.eval(ast, true).ok_or_else(|| evaluation_failed(symbol))
+}
+
+fn evaluation_failed(symbol: &str) -> SolverError {
+    SolverError::ModelEvaluationFailed { symbol: symbol.to_owned() }
 }
 
 fn eval_bool(model: &Model, ast: &Bool, symbol: &str) -> Result<bool> {
-    evaluate(model, ast, symbol, |evaluated| evaluated.as_bool())
+    evaluate(model, ast, symbol)?.as_bool().ok_or_else(|| evaluation_failed(symbol))
 }
 
 fn eval_int(model: &Model, ast: &Int, symbol: &str) -> Result<i128> {
-    parse_smt_int(&evaluate(model, ast, symbol, Some)?.to_string())
+    let evaluated = evaluate(model, ast, symbol)?;
+    parse_smt_int(&evaluated.to_string())
 }
 
 fn parse_smt_int(raw: &str) -> Result<i128> {
@@ -354,9 +357,6 @@ fn parse_smt_int(raw: &str) -> Result<i128> {
     }
     signed.parse().map_err(|_| parse_failed())
 }
-
-#[cfg(test)]
-mod numeric_tests;
 
 #[cfg(test)]
 mod tests;

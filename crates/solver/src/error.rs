@@ -40,6 +40,3 @@ impl SolverError {
         Self::InternalInvariant { detail: detail.into() }
     }
 }
-
-#[cfg(test)]
-mod tests;

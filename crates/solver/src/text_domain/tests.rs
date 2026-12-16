@@ -1,4 +1,5 @@
 use super::TextDomain;
+use super::ranks::Ranks;
 use crate::test_support::*;
 
 fn text_eq(name: &str, value: &str) -> Expr {
@@ -48,12 +49,13 @@ fn assert_decodes(domain: &TextDomain, ids: LiteralIds<'_>, sequence: Decodings<
         if domain.id_for_literal(name).is_none() {
             synthetic.insert(id);
         }
-        assert_eq!(decoder.extras.labels.len(), synthetic.len(), "extras after decode({id})");
+        let labels = decoder.synthetic_labels.labels.len();
+        assert_eq!(labels, synthetic.len(), "synthetic labels after decode({id})");
     }
 }
 
 #[test]
-fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_ids_freshly() {
+fn text_domains_sort_literals_decode_unknown_ids_freshly_and_order_ranks_round_trip() {
     let plan = build_composite_plan();
     let domain = TextDomain::from_plans([&plan]);
     assert_eq!(domain, TextDomain::from_plans([&plan]));
@@ -95,4 +97,19 @@ fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_i
     let domain = TextDomain::from_plans([&b, &a, &b]);
     assert_eq!(domain.id_for_literal("a"), Some(0));
     assert_eq!(domain.id_for_literal("b"), Some(1));
+    let words = ["", "\u{1}", "!", "a", "a\u{1}\u{1}\u{1}", "a\u{1}\u{1}\u{1}!", "a0", "é", "😀"]
+        .map(str::to_owned);
+    let ranks = Ranks::for_slots(&words, 29).unwrap();
+    let ranked_words =
+        (0..=ranks.highest).map(|i| ranks.decode(i.into(), &words).unwrap()).collect::<Vec<_>>();
+    assert!(ranked_words.is_sorted_by(|a, b| a < b));
+    assert!(ranked_words.iter().all(|s| !s.contains('\0')));
+    for (index, word) in words.iter().enumerate() {
+        assert_eq!(ranks.decode(ranks.at(index).unwrap().into(), &words).as_ref(), Some(word));
+    }
+    assert_eq!(ranked_words.iter().filter(|s| s.as_str() > "é" && s.as_str() < "😀").count(), 29);
+    assert_eq!(ranks.at(1), Some(1));
+    assert_eq!(ranks.at(4).unwrap() - ranks.at(3).unwrap(), 3);
+    assert_eq!(ranks.decode(-1, &words), None);
+    assert_eq!(ranks.decode(i128::from(ranks.highest) + 1, &words), None);
 }

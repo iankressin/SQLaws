@@ -1,7 +1,7 @@
 use crate::test_support::TriBool::{False, True, Unknown};
 use crate::test_support::*;
 
-use super::{SymBool, SymInt, SymTable, SymVal};
+use super::{NumericKind, SymBool, SymInt, SymTable, SymVal, sum_numerics};
 
 fn assert_zero_payload(null: &SymVal) {
     match null {
@@ -10,9 +10,27 @@ fn assert_zero_payload(null: &SymVal) {
         | SymVal::Date(sym)
         | SymVal::Timestamp(sym)
         | SymVal::TimestampTz(sym)
-        | SymVal::Opaque(sym) => assert!(eval_z3_bool(&sym.val.eq(0))),
+        | SymVal::Opaque(sym) => assert_eq!(sym.val.simplify().as_i64(), Some(0)),
         SymVal::Bool(sym) => assert!(!eval_z3_bool(&sym.val)),
         SymVal::Numeric(sym) => assert_numeric_eq(&sym.val, "0"),
+    }
+}
+
+#[test]
+fn typed_nulls_report_their_type_and_zero_payload_and_expose_only_their_own_accessors() {
+    for ty in ALL_SQL_TYPES {
+        let null = SymVal::null_of_type(ty);
+        assert_eq!(null.sql_type(), ty);
+        assert!(eval_z3_bool(null.is_null()), "{ty}");
+        let int_encoded_orderable = ty.is_orderable() && ty != SqlType::Numeric;
+        assert_eq!(null.as_int_orderable().is_ok(), int_encoded_orderable, "{ty}");
+        assert_eq!(null.as_int().is_ok(), ty == SqlType::Int, "{ty}");
+        assert_eq!(null.as_bool().is_ok(), ty == SqlType::Bool, "{ty}");
+        assert_eq!(null.as_numeric().is_ok(), ty == SqlType::Numeric, "{ty}");
+        assert_eq!(null.is_numeric(), ty == SqlType::Numeric, "{ty}");
+        let promotable = matches!(ty, SqlType::Int | SqlType::Numeric);
+        assert_eq!(null.to_numeric().is_ok(), promotable, "{ty}");
+        assert_zero_payload(&null);
     }
 }
 
@@ -116,21 +134,7 @@ fn assert_resolves(schema: OutputSchema, cases: &[(ColumnRef, Result<usize, &str
 }
 
 #[test]
-fn typed_nulls_expose_only_their_own_accessors_and_resolve_forwards_ir_column_positions() {
-    for ty in ALL_SQL_TYPES {
-        let null = SymVal::null_of_type(ty);
-        assert_eq!(null.sql_type(), ty);
-        assert!(eval_z3_bool(null.is_null()), "{ty}");
-        let int_encoded_orderable = ty.is_orderable() && ty != SqlType::Numeric;
-        assert_eq!(null.as_int_orderable().is_ok(), int_encoded_orderable, "{ty}");
-        assert_eq!(null.as_int().is_ok(), ty == SqlType::Int, "{ty}");
-        assert_eq!(null.as_bool().is_ok(), ty == SqlType::Bool, "{ty}");
-        assert_eq!(null.as_numeric().is_ok(), ty == SqlType::Numeric, "{ty}");
-        assert_eq!(null.is_numeric(), ty == SqlType::Numeric, "{ty}");
-        let promotable = matches!(ty, SqlType::Int | SqlType::Numeric);
-        assert_eq!(null.to_numeric().is_ok(), promotable, "{ty}");
-        assert_zero_payload(&null);
-    }
+fn sym_table_resolve_forwards_ir_positions_for_unqualified_duplicated_and_empty_scope_columns() {
     let id_twice = [SqlType::Int, SqlType::Text].map(|ty| col_meta(Some("users"), "id", ty));
     let schema = [id_twice.to_vec(), vec![col_meta(None, "total", SqlType::Int)]].concat();
     let cases = [
@@ -152,3 +156,74 @@ fn typed_nulls_expose_only_their_own_accessors_and_resolve_forwards_ir_column_po
     ];
     assert_resolves(OutputSchema::with_scopes(vec![only_s1], scopes), &cases);
 }
+
+#[test]
+fn numeric_kinds_literals_arithmetic_and_sums_follow_postgresql_special_value_rules() {
+    let kinds =
+        [NumericKind::NegInfinity, NumericKind::Finite, NumericKind::Infinity, NumericKind::NaN];
+    for (code, kind) in (0..).zip(kinds) {
+        assert_eq!(kind.code(), code);
+        assert_eq!(NumericKind::from_code(i128::from(code)), Some(kind));
+    }
+    assert_eq!(NumericKind::from_code(i128::MAX), None);
+    let huge = format!("-{}.{}", "9".repeat(60), "1".repeat(40));
+    assert_numeric_eq(&numeric_sym(&huge), &huge);
+    assert_numeric_eq(&numeric_sym("1.00"), "1");
+    for (rows, expected) in SUMS {
+        let rows: Vec<_> =
+            rows.iter().map(|&(present, text)| sym_row(present, vec![numeric_val(text)])).collect();
+        let counted: Vec<_> = rows
+            .iter()
+            .map(|row| Bool::and(&[&row.present, &row.vals[0].is_null().not()]))
+            .collect();
+        let total = sum_numerics(rows.iter().map(|row| &row.vals[0]).zip(&counted)).expect("sums");
+        assert_eq!(eval_z3_bool(&total.is_null), expected.is_none(), "{rows:?}");
+        assert_numeric_eq(&total.val, expected.unwrap_or("0"));
+    }
+    let rows = [sym_row(true, vec![int_val(Some(1))])];
+    assert_invariant_err(&sum_numerics(rows.iter().map(|row| (&row.vals[0], &row.present))));
+    assert!(eval_z3_bool(&numeric_sym("1.0").equals(&numeric_sym("1.00"))));
+    for (input, expected) in [
+        ("-Infinity", "Infinity"),
+        ("Infinity", "-Infinity"),
+        ("NaN", "NaN"),
+        ("0", "0"),
+        ("12.5", "-12.5"),
+        ("-0.001", "0.001"),
+    ] {
+        assert_numeric_eq(&numeric_sym(input).negate(), expected);
+    }
+    for (left, right, sum, difference) in [
+        ("1.5", "2.25", "3.75", "-0.75"),
+        ("5", "7.5", "12.5", "-2.5"),
+        ("1.0", "1", "2", "0"),
+        ("Infinity", "1.5", "Infinity", "Infinity"),
+        ("Infinity", "1", "Infinity", "Infinity"),
+        ("1", "Infinity", "Infinity", "-Infinity"),
+        ("Infinity", "Infinity", "Infinity", "NaN"),
+        ("-Infinity", "-Infinity", "-Infinity", "NaN"),
+        ("Infinity", "-Infinity", "NaN", "Infinity"),
+        ("-Infinity", "Infinity", "NaN", "-Infinity"),
+        ("NaN", "Infinity", "NaN", "NaN"),
+        ("-Infinity", "NaN", "NaN", "NaN"),
+        ("NaN", "0", "NaN", "NaN"),
+        ("1", "NaN", "NaN", "NaN"),
+    ] {
+        let (left, right) = (numeric_sym(left), numeric_sym(right));
+        assert_numeric_eq(&left.add(&right), sum);
+        assert_numeric_eq(&left.sub(&right), difference);
+    }
+}
+
+type SumRow<'a> = (bool, Option<&'a str>);
+
+const SUMS: [(&[SumRow<'_>], Option<&str>); 8] = [
+    (&[], None),
+    (&[(true, None), (false, Some("5"))], None),
+    (&[(true, Some("1.5")), (true, None), (true, Some("1.5")), (false, Some("9"))], Some("3")),
+    (&[(true, Some("Infinity")), (true, None), (true, Some("2.5"))], Some("Infinity")),
+    (&[(true, Some("-Infinity")), (true, Some("3"))], Some("-Infinity")),
+    (&[(true, Some("Infinity")), (true, Some("-Infinity"))], Some("NaN")),
+    (&[(true, Some("NaN")), (true, Some("Infinity"))], Some("NaN")),
+    (&[(true, Some("1")), (false, Some("NaN"))], Some("1")),
+];

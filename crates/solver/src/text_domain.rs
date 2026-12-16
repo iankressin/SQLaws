@@ -35,7 +35,7 @@ struct Vocabulary {
 #[derive(Debug)]
 pub(crate) struct TextDecoder<'a> {
     domain: &'a TextDomain,
-    extras: SyntheticLabels,
+    synthetic_labels: SyntheticLabels,
 }
 
 /// Labels each new id with the next of `{prefix}0`, `{prefix}1`, ... that is not taken, and
@@ -48,15 +48,17 @@ pub(crate) struct SyntheticLabels {
 
 impl SyntheticLabels {
     pub(crate) fn label(&mut self, id: i128, prefix: char, taken: impl Fn(&str) -> bool) -> String {
-        let next_id = &mut self.next_id;
-        let mint = || loop {
-            let candidate = format!("{prefix}{next_id}");
-            *next_id = next_id.saturating_add(1);
-            if !taken(&candidate) {
-                return candidate;
-            }
-        };
-        self.labels.entry(id).or_insert_with(mint).clone()
+        self.labels.entry(id).or_insert_with(|| mint(&mut self.next_id, prefix, taken)).clone()
+    }
+}
+
+fn mint(next_id: &mut u64, prefix: char, taken: impl Fn(&str) -> bool) -> String {
+    loop {
+        let candidate = format!("{prefix}{next_id}");
+        *next_id = next_id.saturating_add(1);
+        if !taken(&candidate) {
+            return candidate;
+        }
     }
 }
 
@@ -122,7 +124,7 @@ impl TextDomain {
     }
 
     pub(crate) fn decoder(&self) -> TextDecoder<'_> {
-        TextDecoder { domain: self, extras: SyntheticLabels::default() }
+        TextDecoder { domain: self, synthetic_labels: SyntheticLabels::default() }
     }
 }
 
@@ -138,7 +140,7 @@ impl TextDecoder<'_> {
             return known;
         }
         let literal = |name: &str| self.domain.id_for_literal(name).is_some();
-        self.extras.label(id, 's', literal)
+        self.synthetic_labels.label(id, 's', literal)
     }
 }
 

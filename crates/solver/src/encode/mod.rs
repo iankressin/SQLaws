@@ -25,8 +25,8 @@ pub(crate) fn alloc_input_tables(
         let rows: Vec<SymRow> = (0..bound)
             .map(|row_idx| alloc_row(&tbl_prefix, schema, row_idx, domain, &mut constraints))
             .collect();
-        let prefix_packed = rows.iter().zip(rows.iter().skip(1));
-        constraints.extend(prefix_packed.map(|(prev, next)| next.present.implies(&prev.present)));
+        let adjacent_rows = rows.iter().zip(rows.iter().skip(1));
+        constraints.extend(adjacent_rows.map(|(prev, next)| next.present.implies(&prev.present)));
         tables
             .insert(name.clone(), SymTable { schema: OutputSchema::of_table(name, schema), rows });
     }

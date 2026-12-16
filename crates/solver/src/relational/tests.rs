@@ -1,6 +1,6 @@
 use crate::test_support::*;
 
-use super::aggregate::encode_aggregate;
+use super::aggregate::{GroupView, encode_aggregate};
 use super::limit::encode_limit;
 use super::{encode_distinct, encode_rel};
 
@@ -51,7 +51,7 @@ fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, S
 }
 
 #[test]
-fn left_joins_null_pad_by_type_and_numeric_projections_and_sums_keep_nulls_and_duplicates() {
+fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_numeric() {
     let rows =
         vec![sym_row(true, vec![int_val(Some(10))]), sym_row(false, vec![int_val(Some(20))])];
     let orders = sym_table(columns(Some("orders"), &[("id", SqlType::Int)]), rows);
@@ -81,19 +81,10 @@ fn left_joins_null_pad_by_type_and_numeric_projections_and_sums_keep_nulls_and_d
     let joined = encode(&plan, &inputs).expect("left join");
     let padded = joined.rows.iter().find(|row| eval_z3_bool(&row.present)).expect("padded row");
     assert_same_val(&padded.vals[3], &numeric_val(None));
-    let aggs = [agg(AggFunc::Sum, uref("amt"), "total"), agg(AggFunc::Count, uref("amt"), "n")];
-    let empty = encode_aggregate(&numeric_amounts(&[]), &[], &aggs).expect("empty sum");
-    assert_vals(&empty.rows[0].vals, &[numeric_val(None), int_val(Some(0))]);
-    let duplicates = numeric_amounts(&[Some("1.25"), Some("1.25"), None, Some("-0.5")]);
-    let total = encode_aggregate(&duplicates, &[], &aggs).expect("sum");
-    assert_vals(&total.rows[0].vals, &[numeric_val(Some("2")), int_val(Some(3))]);
-    let grouped = encode_aggregate(&duplicates, &[uref("k")], &aggs).expect("grouped sum");
-    assert_same_val(&grouped.rows[0].vals[1], &numeric_val(Some("1.25")));
-    assert_same_val(&grouped.rows[1].vals[1], &numeric_val(Some("0.75")));
 }
 
 #[test]
-fn aggregates_handle_empty_inputs_null_keys_duplicates_group_only_keys_and_reject_bool_sums() {
+fn int_and_numeric_aggregates_handle_empty_inputs_null_keys_and_duplicates_and_reject_bool_sums() {
     let aggs = star_count_and_sum(uref("v"));
     let all_null =
         vec![sym_row(true, vec![int_val(None)]), sym_row(false, vec![int_val(Some(99))])];
@@ -123,6 +114,15 @@ fn aggregates_handle_empty_inputs_null_keys_duplicates_group_only_keys_and_rejec
     assert_eq!(schema_of(&group_only), vec![col_meta(Some("orders"), "k", SqlType::Int)]);
     let flags = sym_table(vec![col_meta(None, "flag", SqlType::Bool)], Vec::new());
     assert_sum_rejected(&flags, &["flag"]);
+    let aggs = [agg(AggFunc::Sum, uref("amt"), "total"), agg(AggFunc::Count, uref("amt"), "n")];
+    let empty = encode_aggregate(&numeric_amounts(&[]), &[], &aggs).expect("empty sum");
+    assert_vals(&empty.rows[0].vals, &[numeric_val(None), int_val(Some(0))]);
+    let duplicates = numeric_amounts(&[Some("1.25"), Some("1.25"), None, Some("-0.5")]);
+    let total = encode_aggregate(&duplicates, &[], &aggs).expect("sum");
+    assert_vals(&total.rows[0].vals, &[numeric_val(Some("2")), int_val(Some(3))]);
+    let grouped = encode_aggregate(&duplicates, &[uref("k")], &aggs).expect("grouped sum");
+    assert_same_val(&grouped.rows[0].vals[1], &numeric_val(Some("1.25")));
+    assert_same_val(&grouped.rows[1].vals[1], &numeric_val(Some("0.75")));
 }
 
 fn assert_one_row_per_key(
@@ -138,7 +138,7 @@ fn assert_one_row_per_key(
 }
 
 #[test]
-fn distinct_and_group_by_keep_one_row_per_key_and_skip_absent_rows_and_empty_inputs() {
+fn distinct_and_group_by_keep_one_row_per_key_including_projected_typed_nulls_and_empty_inputs() {
     let (day, instant) = (civil_date(2026, 11, 1), civil_timestamp(2026, 11, 1, 12));
     let known_day = [date_val(Some(day)), timestamp_val(Some(instant)), timestamptz_val(None)];
     let null_day = [date_val(None), timestamp_val(None), timestamptz_val(Some(instant))];
@@ -171,16 +171,6 @@ fn distinct_and_group_by_keep_one_row_per_key_and_skip_absent_rows_and_empty_inp
     let out = encode_distinct(&sym_table(schema, rows.into())).expect("distinct must encode");
     assert_eq!(visible(&out), [false, true, false, true, false]);
     assert_eq!(schema_of(&out)[0].qualifier, Some(TableName::public("t").qualifier()));
-}
-
-fn single_column_inputs(presences: &[bool]) -> SymInputs {
-    let rows = presences.iter().map(|&present| sym_row(present, vec![int_val(Some(7))])).collect();
-    let table = sym_table(vec![col_meta(Some("t"), "id", SqlType::Int)], rows);
-    SymInputs::from([(TableName::public("t"), table)])
-}
-
-#[test]
-fn projected_typed_nulls_keep_their_types_and_collapse_into_one_distinct_or_group_row() {
     let items = vec![(lit_typed_null(SqlType::Int), "i"), (lit_null(), "untyped")];
     let plan = project(scan("t"), items);
     let nulls = [SqlType::Int, SqlType::Text].map(SymVal::null_of_type);
@@ -209,6 +199,12 @@ fn projected_typed_nulls_keep_their_types_and_collapse_into_one_distinct_or_grou
     let empty = single_column_inputs(&[]);
     assert!(encode(&distinct, &empty).expect("empty distinct").rows.is_empty());
     assert!(encode(&grouped, &empty).expect("empty group by").rows.is_empty());
+}
+
+fn single_column_inputs(presences: &[bool]) -> SymInputs {
+    let rows = presences.iter().map(|&present| sym_row(present, vec![int_val(Some(7))])).collect();
+    let table = sym_table(vec![col_meta(Some("t"), "id", SqlType::Int)], rows);
+    SymInputs::from([(TableName::public("t"), table)])
 }
 
 fn orders_in(schema: &str) -> TableName {
@@ -372,4 +368,34 @@ fn count_distinct_is_local_to_groups_skips_absent_and_null_values_and_compares_b
     .map(|(a, b)| sym_row(true, vec![numeric_val(a), text_val(b)]));
     let out = encode_aggregate(&sym_table(schema, rows.into()), &[], &ops).unwrap();
     assert_ints(&out.rows[0].vals, &[Some(4), Some(2)]);
+}
+
+#[test]
+fn extrema_skip_nulls_and_nonmembers_and_preserve_special_values() {
+    let (neg_infinity, infinity) = (Some(Timestamp::NEG_INFINITY), Some(Timestamp::INFINITY));
+    for (lo, hi) in [
+        (int_val(Some(-1)), int_val(Some(3))),
+        (date_val(Some(Date::NEG_INFINITY)), date_val(Some(Date::INFINITY))),
+        (timestamp_val(neg_infinity), timestamp_val(infinity)),
+        (timestamptz_val(neg_infinity), timestamptz_val(infinity)),
+        (numeric_val(Some("-1.23")), numeric_val(Some("0.1"))),
+        (numeric_val(Some("-Infinity")), numeric_val(Some("Infinity"))),
+        (numeric_val(Some("Infinity")), numeric_val(Some("NaN"))),
+    ] {
+        let ty = lo.sql_type();
+        let schema = [col_meta(None, "v", ty)];
+        let rows = [SymVal::null_of_type(ty), hi.clone(), lo.clone(), lo.clone()]
+            .map(|v| sym_row(true, vec![v]));
+        let extreme = |direction, members: [bool; 4]| {
+            let group = GroupView::new(&schema, &rows, members.map(Bool::from_bool).to_vec());
+            group.extreme(0, direction).unwrap()
+        };
+        for (direction, expected) in [(SortDirection::Asc, &lo), (SortDirection::Desc, &hi)] {
+            assert_same_val(&extreme(direction, [true; 4]), expected);
+            assert_same_val(&extreme(direction, [true, true, false, false]), &hi);
+            assert!(eval_z3_bool(extreme(direction, [true, false, false, false]).is_null()));
+            let empty = GroupView::new(&schema, &[], Vec::new()).extreme(0, direction).unwrap();
+            assert!(eval_z3_bool(empty.is_null()));
+        }
+    }
 }
