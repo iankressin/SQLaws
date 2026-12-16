@@ -111,7 +111,7 @@ fn narrowing_timestamps_leaves_dates_on_postgresql_full_range() {
 }
 
 #[test]
-fn postgres_domain_is_the_default_and_matches_verify() {
+fn postgres_domain_is_the_default_matches_verify_and_invalid_narrowing_is_rejected() {
     assert_eq!(InputDomain::default(), InputDomain::POSTGRES);
     let plan = notes_where(gt(ucol("at"), timestamp_lit(Timestamp::MAX)));
     let events = verifier(events_catalog(SqlType::Timestamp), 2);
@@ -121,10 +121,7 @@ fn postgres_domain_is_the_default_and_matches_verify() {
         verify_in_domain(&plan, &verification, InputDomain::POSTGRES),
         verify(&plan, &verification)
     );
-}
 
-#[test]
-fn invalid_narrowing_is_rejected() {
     let (early, late) = (midnight(1900, 1, 1), midnight(2100, 1, 1));
     assert_eq!(
         InputDomain::with_finite_timestamp_range(late, early),

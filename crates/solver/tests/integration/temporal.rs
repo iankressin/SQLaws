@@ -88,17 +88,14 @@ fn strict_infinity_bounds_drop_exactly_the_infinite_dates() {
 }
 
 #[test]
-fn sum_over_an_unsatisfiable_date_filter_is_null_even_for_empty_tables() {
+fn date_aggregates_sum_unsatisfiable_filters_to_null_and_group_null_dates_into_one_key() {
     let empty_filter = scan_where("days", gt(ucol("d"), date_lit(Date::INFINITY)));
     let totals = vec![agg_sum(uref("id"), "total"), agg_count_star("n")];
     let plan = aggregate(empty_filter, Vec::new(), totals);
     let sql = "SELECT CAST(SUM(id) AS HUGEINT) AS total, COUNT(*) AS n FROM days WHERE d > DATE 'infinity'";
     let cx = verifier(days_catalog(), 2).violates(&plan, &not_null_law("total"), sql);
     assert_eq!(cx.output.rows, [row([CellValue::Null, CellValue::Int(0)])]);
-}
 
-#[test]
-fn grouping_by_a_nullable_date_yields_one_row_per_key_including_null() {
     let plan =
         aggregate(scan("visits", None), vec![uref("on_day")], vec![agg_count_star("visits")]);
     verifier(tables(&[("visits", "id int not null, on_day date")]), 3)

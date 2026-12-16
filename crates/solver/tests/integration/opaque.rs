@@ -65,17 +65,14 @@ fn is_synthetic_token(value: &CellValue) -> bool {
 }
 
 #[test]
-fn opaque_comparisons_with_a_null_operand_never_pass_a_filter() {
+fn opaque_comparisons_drop_null_operands_and_keep_rows_by_token_equality() {
     let law = not_null_law("owner");
     for op in [BinaryOp::Eq, BinaryOp::Neq] {
         accounts().proves(&accounts_where(id_versus_owner(op), &["owner"]), &law);
     }
     let negated = unary(UnaryOp::Not, id_versus_owner(BinaryOp::Eq));
     accounts().proves(&accounts_where(negated, &["owner"]), &law);
-}
 
-#[test]
-fn opaque_equality_keeps_duplicate_rows_whose_tokens_match() {
     let plan = accounts_where(id_versus_owner(BinaryOp::Eq), &["id", "owner"]);
     let law = unique_law(&["id"], false);
     let sql = "SELECT id, owner FROM accounts WHERE id = owner";
@@ -85,10 +82,7 @@ fn opaque_equality_keeps_duplicate_rows_whose_tokens_match() {
     assert_eq!(ids, column_cells(&cx.output, "owner"), "{cx:?}");
     assert!(ids.iter().all(is_synthetic_token), "{cx:?}");
     accounts().with(vec![unique_axiom("accounts", &["id"], false)]).proves(&plan, &law);
-}
 
-#[test]
-fn opaque_inequality_keeps_only_rows_with_two_distinct_tokens() {
     let plan = accounts_where(id_versus_owner(BinaryOp::Neq), &["id", "owner", "n"]);
     let sql = "SELECT id, owner, n FROM accounts WHERE id <> owner";
     let cx = accounts().violates(&plan, &unique_law(&["n"], false), sql);
@@ -117,7 +111,7 @@ fn opaque_null_checks_are_two_valued_and_typed_nulls_project_as_null() {
 }
 
 #[test]
-fn left_join_on_an_opaque_key_pads_unmatched_sessions_until_a_foreign_key_holds() {
+fn left_join_on_an_opaque_key_pads_and_fans_out_until_foreign_and_unique_keys_hold() {
     let plan = sessions_left_join_accounts();
     let law = not_null_law("account");
     let cx = sessions_and_accounts("opaque not null").violates(&plan, &law, SESSIONS_LEFT_JOIN_SQL);
@@ -130,11 +124,7 @@ fn left_join_on_an_opaque_key_pads_unmatched_sessions_until_a_foreign_key_holds(
     assert!(column_cells(sessions, "account_id").iter().any(CellValue::is_null), "{cx:?}");
     let axioms = vec![fk, not_null_axiom("sessions", "account_id")];
     sessions_and_accounts("opaque").with(axioms).proves(&plan, &law);
-}
 
-#[test]
-fn left_join_fans_out_on_duplicate_opaque_keys_until_the_key_is_unique() {
-    let plan = sessions_left_join_accounts();
     let law = unique_law(&["sid"], false);
     let session_key = unique_axiom("sessions", &["sid"], false);
     let fan_out = sessions_and_accounts("opaque not null").with(vec![session_key.clone()]);
@@ -147,19 +137,16 @@ fn left_join_fans_out_on_duplicate_opaque_keys_until_the_key_is_unique() {
 }
 
 #[test]
-fn group_by_an_opaque_column_forms_one_null_group_with_zero_counted_tokens() {
+fn group_by_and_distinct_collapse_opaque_tokens_and_nulls_into_single_rows() {
     for nulls_distinct in [false, true] {
         accounts().proves(&owner_groups(), &unique_law(&["owner"], nulls_distinct));
     }
     let cx = accounts().violates(&owner_groups(), &not_null_law("owner"), OWNER_GROUPS_SQL);
-    let owners = column_cells(&cx.output, "owner");
-    let null_group = owners.iter().position(CellValue::is_null).expect("a NULL owner group");
+    let owner_cells = column_cells(&cx.output, "owner");
+    let null_group = owner_cells.iter().position(CellValue::is_null).expect("a NULL owner group");
     assert_eq!(cell(&cx.output, null_group, "owners"), &CellValue::Int(0), "{cx:?}");
     assert_ne!(cell(&cx.output, null_group, "total_rows"), &CellValue::Int(0), "{cx:?}");
-}
 
-#[test]
-fn duplicate_opaque_tokens_break_unique_until_distinct_collapses_them() {
     let sql = "SELECT owner FROM accounts";
     let cx = accounts().violates(&owners(), &unique_law(&["owner"], true), sql);
     let tokens: Vec<CellValue> =
@@ -235,7 +222,7 @@ fn run_hinted(plan: &RelationalExpression, sql: &str, accounts: TableInstance) -
 }
 
 #[test]
-fn duckdb_groups_and_deduplicates_opaque_tokens_with_bag_semantics() {
+fn duckdb_groups_deduplicates_and_decodes_opaque_tokens_only_under_an_opaque_hint() {
     let grouped = run_hinted(&owner_groups(), OWNER_GROUPS_SQL, sample_accounts());
     let group = |owner: CellValue, total: i128, counted: i128| {
         row([owner, CellValue::Int(total), CellValue::Int(counted)])
@@ -252,10 +239,7 @@ fn duckdb_groups_and_deduplicates_opaque_tokens_with_bag_semantics() {
     let no_groups = run_hinted(&owner_groups(), OWNER_GROUPS_SQL, empty);
     let expected = table_rows(&["owner", "total_rows", "owners"], Vec::new());
     assert_eq!(assert_bag_eq(&expected, &no_groups), Ok(()));
-}
 
-#[test]
-fn duckdb_decodes_varchar_outputs_as_opaque_only_under_an_opaque_hint() {
     let one_account = || table_rows(&["id", "owner", "n"], vec![account("v0", None, 1)]);
     let sql = "SELECT id FROM accounts";
     let untyped =

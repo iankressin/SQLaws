@@ -139,7 +139,7 @@ fn preserves_sum_on_non_public_schema_table_proves_and_violates_with_oracle() {
 }
 
 #[test]
-fn pathological_dotted_schema_and_table_names_keep_z3_symbols_independent() {
+fn pathological_dotted_and_delimiter_names_keep_z3_symbols_independent() {
     let left_table = TableName::qualified("a.b", "c");
     let right_table = TableName::qualified("a", "b.c");
     let cat = catalog(vec![qtable("a.b", "c", "v int"), qtable("a", "b.c", "v int not null")]);
@@ -159,10 +159,7 @@ fn pathological_dotted_schema_and_table_names_keep_z3_symbols_independent() {
     let neq_cx = verifier(cat, 2).violates(&plan, &law, &render_sql(&plan));
     let right = column_cells(&neq_cx.output, "right_v");
     assert!(column_cells(&neq_cx.output, "left_v").iter().zip(&right).all(|(l, r)| l != r));
-}
 
-#[test]
-fn pathological_delimiter_names_in_table_and_column_keep_z3_symbols_independent() {
     let table_x = TableName::public("x");
     let table_delim = TableName::public("x__r0__c0_y");
     let cat = catalog(vec![
@@ -180,7 +177,7 @@ fn pathological_delimiter_names_in_table_and_column_keep_z3_symbols_independent(
 }
 
 #[test]
-fn duckdb_session_set_search_path_resolves_unqualified_tables_in_order() {
+fn duckdb_session_set_search_path_resolves_tables_in_order_with_empty_and_special_schemas() {
     let entries =
         [("billing", "orders", 101), ("public", "orders", 202), ("public", "customers", 303)];
     let (cat, data) = search_path_fixture(&entries);
@@ -194,21 +191,7 @@ fn duckdb_session_set_search_path_resolves_unqualified_tables_in_order() {
     assert_eq!(billing_first("SELECT id FROM orders"), ids(101), "billing.orders first");
     assert_eq!(billing_first("SELECT id FROM public.orders"), ids(202), "explicit public.orders");
     assert_eq!(billing_first("SELECT id FROM customers"), ids(303), "fallback to public.customers");
-}
 
-fn query(session: &mut DuckDbSession, cat: &Catalog, data: &Dataset, sql: &str) -> TableInstance {
-    session.execute_one(sql, cat, data).unwrap_or_else(|err| panic!("`{sql}` failed: {err:?}"))
-}
-
-fn search_path_fixture(entries: &[(&str, &str, i128)]) -> (Catalog, Dataset) {
-    let tables = entries.iter().map(|&(schema, table, _)| qtable(schema, table, "id int not null"));
-    let data =
-        entries.iter().map(|&(schema, table, id)| (TableName::qualified(schema, table), ids(id)));
-    (catalog(tables.collect()), data.collect())
-}
-
-#[test]
-fn duckdb_session_set_search_path_handles_empty_and_special_schema_names() {
     let (cat, data) = search_path_fixture(&[
         ("a,b", "orders", 1),
         ("o'reilly", "orders", 2),
@@ -238,4 +221,15 @@ fn duckdb_session_set_search_path_handles_empty_and_special_schema_names() {
         let actual = query(&mut session, &cat, &data, &format!("SELECT id FROM {table}"));
         assert_eq!(actual, ids(expected_id));
     }
+}
+
+fn query(session: &mut DuckDbSession, cat: &Catalog, data: &Dataset, sql: &str) -> TableInstance {
+    session.execute_one(sql, cat, data).unwrap_or_else(|err| panic!("`{sql}` failed: {err:?}"))
+}
+
+fn search_path_fixture(entries: &[(&str, &str, i128)]) -> (Catalog, Dataset) {
+    let tables = entries.iter().map(|&(schema, table, _)| qtable(schema, table, "id int not null"));
+    let data =
+        entries.iter().map(|&(schema, table, id)| (TableName::qualified(schema, table), ids(id)));
+    (catalog(tables.collect()), data.collect())
 }

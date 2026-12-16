@@ -54,7 +54,8 @@ fn typed_null_rows_are_duplicates_until_distinct_collapses_them() {
 }
 
 #[test]
-fn group_by_a_typed_null_column_forms_one_group_whose_sum_is_null() {
+fn sum_of_a_typed_null_column_is_null_in_one_group_and_for_empty_and_duplicate_inputs() {
+    let law = not_null_law("total");
     let null_g_and_id = project_t(vec![(typed_null_lit(SqlType::Int), "g"), (ucol("id"), "id")]);
     let counts =
         vec![agg_count_star("n"), agg_sum(uref("g"), "total"), agg_count(uref("g"), "non_null")];
@@ -65,20 +66,11 @@ fn group_by_a_typed_null_column_forms_one_group_whose_sum_is_null() {
         r#"COUNT("g") AS "non_null" FROM (SELECT CAST(NULL AS HUGEINT) AS "g", "id" FROM "t") "#,
         r#"GROUP BY "g""#,
     );
-    let cx = ids(3).violates(&plan, &not_null_law("total"), sql);
+    let cx = ids(3).violates(&plan, &law, sql);
     let rows = i128::try_from(input_row_count(&cx)).expect("small bound");
     let expected = [CellValue::Null, CellValue::Int(rows), CellValue::Null, CellValue::Int(0)];
     assert_eq!(cx.output.rows, vec![row(expected)], "{cx:?}");
-}
 
-fn ungrouped_sum_of_null_g(input: RelationalExpression) -> RelationalExpression {
-    let null_g = project(input, vec![(typed_null_lit(SqlType::Int), "g")]);
-    aggregate(null_g, Vec::new(), vec![agg_sum(uref("g"), "total"), agg_count_star("n")])
-}
-
-#[test]
-fn ungrouped_sum_of_a_typed_null_column_is_null_for_empty_and_duplicate_inputs() {
-    let law = not_null_law("total");
     let sql = |where_sql: &str| {
         format!(
             r#"SELECT CAST(SUM("g") AS HUGEINT) AS "total", COUNT(*) AS "n" FROM (SELECT CAST(NULL AS HUGEINT) AS "g" FROM "t"{where_sql})"#
@@ -93,8 +85,13 @@ fn ungrouped_sum_of_a_typed_null_column_is_null_for_empty_and_duplicate_inputs()
     assert_eq!(cx.output.rows, vec![row([CellValue::Null, CellValue::Int(0)])]);
 }
 
+fn ungrouped_sum_of_null_g(input: RelationalExpression) -> RelationalExpression {
+    let null_g = project(input, vec![(typed_null_lit(SqlType::Int), "g")]);
+    aggregate(null_g, Vec::new(), vec![agg_sum(uref("g"), "total"), agg_count_star("n")])
+}
+
 #[test]
-fn filters_on_typed_null_comparisons_drop_every_row() {
+fn typed_null_filters_drop_every_row_unless_a_null_check_keeps_rows_duckdb_reproduces() {
     let law = not_null_law("note");
     let null_bool = || typed_null_lit(SqlType::Bool);
     let day = date_lit(Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date"));
@@ -111,12 +108,7 @@ fn filters_on_typed_null_comparisons_drop_every_row() {
     ] {
         events().proves(&notes_where(predicate), &law);
     }
-}
 
-#[test]
-fn filters_that_keep_rows_despite_typed_nulls_reproduce_in_duckdb() {
-    let law = not_null_law("note");
-    let null_bool = || typed_null_lit(SqlType::Bool);
     let cases = [
         (is_null(typed_null_lit(SqlType::Date)), "CAST(NULL AS DATE) IS NULL"),
         (or(null_bool(), is_not_null(ucol("id"))), r#"CAST(NULL AS BOOLEAN) OR "id" IS NOT NULL"#),

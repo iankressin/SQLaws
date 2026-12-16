@@ -148,7 +148,7 @@ fn composite_unique_nulls_distinct_false_vs_true() {
 }
 
 #[test]
-fn self_join_resolves_qualified_columns_without_collision() {
+fn self_joins_resolve_qualified_columns_and_one_renamed_subplan_under_two_aliases() {
     let on = eq(qcol("o1", "parent_id"), qcol("o2", "order_id"));
     let joined = join(JoinKind::Left, scan("orders", Some("o1")), scan("orders", Some("o2")), on);
     let items =
@@ -159,6 +159,21 @@ fn self_join_resolves_qualified_columns_without_collision() {
     let cx = orders.with(vec![orders_key()]).violates(&plan, &law_not_null, SELF_JOIN_ORDERS_SQL);
     assert_eq!(input_table(&cx, "orders").rows.len(), 1);
     orders.violates(&plan, &unique_law(&["order_id"], false), SELF_JOIN_ORDERS_SQL);
+
+    let kept = scan_where("orders", gt(ucol("order_id"), int_lit(0)));
+    let on = eq(qcol("k1", "parent_id"), qcol("k2", "order_id"));
+    let joined = join(JoinKind::Left, rename(kept.clone(), "k1"), rename(kept, "k2"), on);
+    let items =
+        vec![(qcol("k1", "order_id"), "order_id"), (qcol("k2", "order_id"), "parent_order_id")];
+    let plan = project(joined, items);
+    let sql = concat!(
+        "WITH kept AS (SELECT * FROM orders WHERE order_id > 0) ",
+        "SELECT k1.order_id AS order_id, k2.order_id AS parent_order_id ",
+        "FROM kept k1 LEFT JOIN kept k2 ON k1.parent_id = k2.order_id",
+    );
+    let keyed = verifier(self_join_orders_catalog(), 3).with(vec![orders_key()]);
+    keyed.proves(&plan, &unique_law(&["order_id"], false));
+    keyed.violates(&plan, &not_null_law("parent_order_id"), sql);
 }
 
 #[test]
@@ -248,7 +263,7 @@ fn dump_smt2_left_join_unique_is_deterministic_ignores_a_rename_and_matches_snap
 }
 
 #[test]
-fn left_join_onto_renamed_subplan_pads_nulls_and_keeps_unique_keys() {
+fn renamed_subplans_pad_left_joins_keep_unique_keys_and_sum_to_null_on_empty_input() {
     let paid = rename(project_columns(scan("payments", None), &["order_id", "payment_id"]), "paid");
     let on = eq(qcol("o", "order_id"), qcol("paid", "order_id"));
     let joined = join(JoinKind::Left, scan("orders", Some("o")), paid, on);
@@ -264,28 +279,7 @@ fn left_join_onto_renamed_subplan_pads_nulls_and_keeps_unique_keys() {
     assert!(column_cells(&cx.output, "payment_id").contains(&CellValue::Null));
     let keyed = orders_payments(3).with(vec![orders_key(), payments_key()]);
     keyed.proves(&plan, &unique_law(&["order_id"], false));
-}
 
-#[test]
-fn self_join_of_one_renamed_subplan_under_two_aliases() {
-    let kept = scan_where("orders", gt(ucol("order_id"), int_lit(0)));
-    let on = eq(qcol("k1", "parent_id"), qcol("k2", "order_id"));
-    let joined = join(JoinKind::Left, rename(kept.clone(), "k1"), rename(kept, "k2"), on);
-    let items =
-        vec![(qcol("k1", "order_id"), "order_id"), (qcol("k2", "order_id"), "parent_order_id")];
-    let plan = project(joined, items);
-    let sql = concat!(
-        "WITH kept AS (SELECT * FROM orders WHERE order_id > 0) ",
-        "SELECT k1.order_id AS order_id, k2.order_id AS parent_order_id ",
-        "FROM kept k1 LEFT JOIN kept k2 ON k1.parent_id = k2.order_id",
-    );
-    let keyed = verifier(self_join_orders_catalog(), 3).with(vec![orders_key()]);
-    keyed.proves(&plan, &unique_law(&["order_id"], false));
-    keyed.violates(&plan, &not_null_law("parent_order_id"), sql);
-}
-
-#[test]
-fn renamed_ungrouped_sum_is_null_on_empty_input_but_preserves_sum() {
     let totals =
         aggregate(scan("orders", None), Vec::new(), vec![agg_sum(uref("amount"), "total")]);
     let plan = project(rename(totals, "t"), vec![(qcol("t", "total"), "total")]);

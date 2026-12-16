@@ -79,7 +79,7 @@ fn null_probe_row_violates_and_fills_the_witness_until_an_axiom_claim_removes_it
 }
 
 #[test]
-fn empty_input_gives_a_witness_from_an_ungrouped_count() {
+fn counting_probes_find_empty_inputs_and_duplicate_rows() {
     let counted_all = aggregate(orders(), Vec::new(), vec![agg_count_star("n")]);
     let law = claim(
         "the result is never empty",
@@ -95,10 +95,7 @@ fn empty_input_gives_a_witness_from_an_ungrouped_count() {
         );
     }
     assert_eq!(witness.row.cells, vec![CellValue::Int(0)]);
-}
 
-#[test]
-fn duplicate_rows_are_found_by_a_grouped_count() {
     let catalog = orders_catalog();
     let law = claim("id is unique", vec![probe(counted(orders()))]);
     let (counterexample, witness) = violated(outcome(&orders(), &catalog, &[], &law, 3));

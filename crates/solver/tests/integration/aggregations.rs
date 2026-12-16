@@ -97,7 +97,7 @@ fn orders_key() -> Call {
 }
 
 #[test]
-fn left_join_fan_out_breaks_preserves_sum_until_payments_are_unique() {
+fn left_join_fan_out_breaks_preserves_sum_until_payments_are_unique_even_when_grouped() {
     let plan = amounts_by_order(orders_left_join_payments());
     let keyed = orders_payments().with(vec![orders_key()]);
     let cx = keyed.violates(&plan, &amount_sum(), LEFT_JOIN_ORDERS_AMOUNT_SQL);
@@ -105,6 +105,12 @@ fn left_join_fan_out_breaks_preserves_sum_until_payments_are_unique() {
     assert_eq!(input_table(&cx, "payments").rows.len(), 2);
     let both_keys = vec![orders_key(), unique_axiom("payments", &["order_id"], false)];
     orders_payments().with(both_keys).proves(&plan, &amount_sum());
+
+    let totals = vec![agg_sum(qref("o", "amount"), "total_amount")];
+    let plan = aggregate(orders_left_join_payments(), vec![qref("o", "order_id")], totals);
+    let keyed = orders_payments().with(vec![orders_key()]);
+    let cx = keyed.violates(&plan, &amount_sum(), CHAINED_LEFT_JOIN_GROUP_BY_SUM_SQL);
+    assert_eq!(input_table(&cx, "payments").rows.len(), 2);
 }
 
 #[test]
@@ -182,15 +188,6 @@ fn group_by_nullable_key_preserves_null_group_and_sum() {
     nullable_amounts.proves(&plan, &preserves_sum_law("orders", "amount", "total"));
     let sql = "SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id";
     nullable_amounts.violates(&plan, &not_null_law("total"), sql);
-}
-
-#[test]
-fn chained_left_join_group_by_sum_catches_double_counting() {
-    let totals = vec![agg_sum(qref("o", "amount"), "total_amount")];
-    let plan = aggregate(orders_left_join_payments(), vec![qref("o", "order_id")], totals);
-    let keyed = orders_payments().with(vec![orders_key()]);
-    let cx = keyed.violates(&plan, &amount_sum(), CHAINED_LEFT_JOIN_GROUP_BY_SUM_SQL);
-    assert_eq!(input_table(&cx, "payments").rows.len(), 2);
 }
 
 fn shared_id_orders_customers_catalog() -> Catalog {

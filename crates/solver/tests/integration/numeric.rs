@@ -184,7 +184,7 @@ fn non_decimal_models_are_refined_to_postgresql_decimals() {
 }
 
 #[test]
-fn mixed_int_and_numeric_comparisons_promote_the_int_side() {
+fn int_and_numeric_mixes_compare_after_promotion_and_sum_exactly() {
     let columns = "qty int not null, price numeric(5,2) not null";
     let between = |upper: i64| {
         let price_above =
@@ -194,10 +194,7 @@ fn mixed_int_and_numeric_comparisons_promote_the_int_side() {
     assert!(row_satisfying(columns, between(3)).is_none());
     let cx = row_satisfying(columns, between(4)).expect("qty = 3, price in (2.5, 3)");
     assert!(t_cells(&cx, "qty").contains(&CellValue::Int(3)), "{cx:?}");
-}
 
-#[test]
-fn preserves_sum_compares_int_and_numeric_totals_exactly() {
     let qty = t("qty int", 2);
     let shifted =
         |offset: &str| project(scan("t", None), vec![(add(ucol("qty"), numeric_lit(offset)), "q")]);
