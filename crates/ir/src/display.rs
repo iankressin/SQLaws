@@ -112,35 +112,26 @@ pub struct InDialect<'a, T: ?Sized, D: ?Sized>(pub &'a T, pub &'a D);
 
 impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use ScalarExpression::{Binary, Column, Unary};
         let Self(expr, dialect) = *self;
         match expr {
-            ScalarExpression::Column(col) => dialect.column(col, f),
+            Column(col) => dialect.column(col, f),
             ScalarExpression::Literal(lit) => dialect.literal(lit, f),
-            ScalarExpression::Unary { op: UnaryOp::Not, expr } => {
-                write!(f, "NOT {}", Operand(InDialect(expr.as_ref(), dialect)))
-            }
+            Unary { op: UnaryOp::Not, expr } => write!(f, "NOT {}", Operand(expr, dialect)),
             // `--` starts a SQL comment, so a negative literal under a minus needs parentheses.
-            ScalarExpression::Unary { op: UnaryOp::Neg, expr } => match expr.as_ref() {
+            Unary { op: UnaryOp::Neg, expr } => match expr.as_ref() {
                 ScalarExpression::Literal(Literal::Int(value)) if *value < 0 => {
                     write!(f, "-({})", InDialect(expr.as_ref(), dialect))
                 }
-                ScalarExpression::Column(_)
-                | ScalarExpression::Literal(_)
-                | ScalarExpression::Unary { .. }
-                | ScalarExpression::Binary { .. } => {
-                    write!(f, "-{}", Operand(InDialect(expr.as_ref(), dialect)))
+                Column(_) | ScalarExpression::Literal(_) | Unary { .. } | Binary { .. } => {
+                    write!(f, "-{}", Operand(expr, dialect))
                 }
             },
-            ScalarExpression::Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
-                write!(f, "{} {op}", Operand(InDialect(expr.as_ref(), dialect)))
+            Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
+                write!(f, "{} {op}", Operand(expr, dialect))
             }
-            ScalarExpression::Binary { op, left, right } => {
-                write!(
-                    f,
-                    "{} {op} {}",
-                    Operand(InDialect(left.as_ref(), dialect)),
-                    Operand(InDialect(right.as_ref(), dialect))
-                )?;
+            Binary { op, left, right } => {
+                write!(f, "{} {op} {}", Operand(left, dialect), Operand(right, dialect))?;
                 let escape =
                     if op.pattern_case().is_some() { dialect.pattern_escape() } else { "" };
                 f.write_str(escape)
@@ -151,15 +142,15 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
 
 /// Wraps a compound operand in parentheses so precedence never depends on the engine.
 #[derive(Debug)]
-struct Operand<'a, D: ?Sized>(InDialect<'a, ScalarExpression, D>);
+struct Operand<'a, D: ?Sized>(&'a ScalarExpression, &'a D);
 
 impl<D: SqlDialect + ?Sized> fmt::Display for Operand<'_, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.0 {
-            ScalarExpression::Column(_) | ScalarExpression::Literal(_) => write!(f, "{}", self.0),
-            ScalarExpression::Unary { .. } | ScalarExpression::Binary { .. } => {
-                write!(f, "({})", self.0)
-            }
+        use ScalarExpression::{Binary, Column, Unary};
+        let Self(expr, dialect) = *self;
+        match expr {
+            Column(_) | ScalarExpression::Literal(_) => write!(f, "{}", InDialect(expr, dialect)),
+            Unary { .. } | Binary { .. } => write!(f, "({})", InDialect(expr, dialect)),
         }
     }
 }
