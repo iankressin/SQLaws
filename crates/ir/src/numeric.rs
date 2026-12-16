@@ -234,9 +234,6 @@ impl Decimal {
     /// # Errors
     /// Returns [`NumericParseError::Overflow`] if rounding carries past [`MAX_INTEGER_DIGITS`].
     pub fn round_to_scale(&self, scale: i16) -> Result<Self, NumericParseError> {
-        if self.is_zero() {
-            return Ok(Self::zero());
-        }
         let keep = i64::from(self.exponent) + i64::from(scale);
         if keep < 0 {
             return Ok(Self::zero());
