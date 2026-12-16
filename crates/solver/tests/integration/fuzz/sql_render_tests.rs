@@ -11,8 +11,8 @@ use super::temporal_pool::{date_pool, timestamp_pool};
 use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
 use crate::support::dsl::{
     agg_item, bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_cell, numeric_col,
-    numeric_lit, numeric_typmod_col, proj_item, qcol, qref, rename, row, scan, table_rows,
-    table_schema, ucol, unary, uref,
+    numeric_lit, numeric_typmod_col, proj_item, q3col, qcol, qref, rename, row, scan, table_rows,
+    table_schema, typed_null_lit, ucol, unary, uref,
 };
 
 fn assert_rendered_sql_matches_bag(
@@ -574,10 +574,6 @@ const ALL_TYPES: [SqlType; 8] = [
     SqlType::Opaque,
 ];
 
-fn typed_null(ty: SqlType) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::TypedNull(ty))
-}
-
 #[test]
 fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
     let columns: Vec<String> = (0..ALL_TYPES.len()).map(|idx| format!("c{idx}")).collect();
@@ -589,7 +585,7 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
         .iter()
         .zip(&columns)
         .flat_map(|(&ty, name)| {
-            [proj_item(ucol(name), name), proj_item(typed_null(ty), &format!("n{name}"))]
+            [proj_item(ucol(name), name), proj_item(typed_null_lit(ty), &format!("n{name}"))]
         })
         .collect();
     let plan = RelationalExpression::Project { input: Box::new(scan("t", None)), items };
@@ -626,12 +622,12 @@ fn rendered_typed_nulls_follow_three_valued_logic_in_duckdb() {
         "t",
         vec![not_null_col("x", SqlType::Int), null_col("d", SqlType::Date)],
     )]);
-    let null_bool = || typed_null(SqlType::Bool);
+    let null_bool = || typed_null_lit(SqlType::Bool);
     let plan = RelationalExpression::Project {
         input: Box::new(scan("t", None)),
         items: vec![
-            proj_item(bin(BinaryOp::Lt, ucol("d"), typed_null(SqlType::Date)), "d_lt"),
-            proj_item(bin(BinaryOp::Eq, typed_null(SqlType::Int), ucol("x")), "x_eq"),
+            proj_item(bin(BinaryOp::Lt, ucol("d"), typed_null_lit(SqlType::Date)), "d_lt"),
+            proj_item(bin(BinaryOp::Eq, typed_null_lit(SqlType::Int), ucol("x")), "x_eq"),
             proj_item(
                 bin(BinaryOp::And, null_bool(), ScalarExpression::Literal(Literal::Bool(false))),
                 "and_f",
@@ -641,9 +637,9 @@ fn rendered_typed_nulls_follow_three_valued_logic_in_duckdb() {
                 "or_t",
             ),
             proj_item(unary(UnaryOp::Not, null_bool()), "not_n"),
-            proj_item(unary(UnaryOp::IsNull, typed_null(SqlType::Timestamp)), "is_n"),
-            proj_item(bin(BinaryOp::Add, typed_null(SqlType::Int), ucol("x")), "plus"),
-            proj_item(typed_null(SqlType::Text), "s"),
+            proj_item(unary(UnaryOp::IsNull, typed_null_lit(SqlType::Timestamp)), "is_n"),
+            proj_item(bin(BinaryOp::Add, typed_null_lit(SqlType::Int), ucol("x")), "plus"),
+            proj_item(typed_null_lit(SqlType::Text), "s"),
         ],
     };
     let date = Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date");
@@ -734,10 +730,6 @@ fn renders_three_part_column_refs_for_cross_schema_same_name_join() {
         ],
     );
     assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
-}
-
-fn q3col(table: &TableName, col: &str) -> ScalarExpression {
-    ScalarExpression::Column(ColumnRef::qualified(table.clone(), ColumnName::new(col)))
 }
 
 fn filtered_cross_schema_orders_fixture()
@@ -941,7 +933,7 @@ fn renders_numeric_literals_and_typed_nulls_with_explicit_decimal_scales() {
             proj_item(numeric_lit("12.5"), "a"),
             proj_item(numeric_lit("-0.001"), "b"),
             proj_item(numeric_lit("7"), "c"),
-            proj_item(typed_null(SqlType::Numeric), "d"),
+            proj_item(typed_null_lit(SqlType::Numeric), "d"),
         ],
     };
     assert_eq!(

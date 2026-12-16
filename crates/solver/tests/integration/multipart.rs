@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggFunc, AggOp, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef, JoinKind,
-    RelationalExpression, ScalarExpression, SchemaName, SqlType, TableName, TableSchema, UnaryOp,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, ColumnDef, JoinKind, RelationalExpression,
+    SchemaName, SqlType, TableName, TableSchema, UnaryOp,
 };
 use sqlws_laws::{Value, as_axiom};
 
@@ -11,7 +11,7 @@ use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
 use crate::support::assert::{assert_proven, expect_violated_oracle_ok, law_smt2};
 use crate::support::dsl::{
     agg_item, bin, catalog, cell, fk_axiom, not_null_col, not_null_law, null_col,
-    preserves_sum_law, proj_item, row, spec, table_rows, unary, unique_law,
+    preserves_sum_law, proj_item, q3col, q3ref, row, spec, table_rows, unary, unique_law,
 };
 
 fn qtable(schema: &str, name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
@@ -20,14 +20,6 @@ fn qtable(schema: &str, name: &str, columns: Vec<ColumnDef>) -> (TableName, Tabl
 
 fn qscan(table: &TableName) -> RelationalExpression {
     RelationalExpression::Scan { table: table.clone(), alias: None }
-}
-
-fn q3ref(table: &TableName, column: &str) -> ColumnRef {
-    ColumnRef::qualified(table.clone(), ColumnName::new(column))
-}
-
-fn q3col(table: &TableName, column: &str) -> ScalarExpression {
-    ScalarExpression::Column(q3ref(table, column))
 }
 
 fn cross_schema_orders_catalog() -> (TableName, TableName, Catalog) {

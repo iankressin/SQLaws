@@ -83,6 +83,14 @@ pub(crate) fn uref(column: &str) -> ColumnRef {
     ColumnRef::unqualified(ColumnName::new(column))
 }
 
+pub(crate) fn q3ref(table: &TableName, column: &str) -> ColumnRef {
+    ColumnRef::qualified(table.clone(), ColumnName::new(column))
+}
+
+pub(crate) fn q3col(table: &TableName, column: &str) -> ScalarExpression {
+    ScalarExpression::Column(q3ref(table, column))
+}
+
 pub(crate) fn qcol(table: &str, column: &str) -> ScalarExpression {
     ScalarExpression::Column(qref(table, column))
 }

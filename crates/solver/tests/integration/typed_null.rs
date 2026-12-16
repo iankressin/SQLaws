@@ -1,17 +1,13 @@
 use sqlws_ir::{
-    AggFunc, AggOp, BinaryOp, Catalog, CellValue, CivilDate, Counterexample, Date, Literal,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, CivilDate, Counterexample, Date,
     RelationalExpression, Row, ScalarExpression, SqlType, TableName, UnaryOp, validate_plan,
 };
 
 use crate::support::assert::{assert_proven, expect_violated_oracle_ok};
 use crate::support::dsl::{
     agg_item, bin, catalog, date_lit, int_lit, not_null_col, not_null_law, null_col, proj_item,
-    scan, spec, table_schema, ucol, unary, unique_law, uref,
+    scan, spec, table_schema, typed_null_lit, ucol, unary, unique_law, uref,
 };
-
-fn typed_null(ty: SqlType) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::TypedNull(ty))
-}
 
 fn ids_catalog() -> Catalog {
     catalog(vec![table_schema("t", vec![not_null_col("id", SqlType::Int)])])
@@ -34,7 +30,7 @@ fn all_null(rows: &[Row]) -> bool {
 
 #[test]
 fn projected_date_null_violates_not_null_with_a_date_typed_column() {
-    let plan = project_t(vec![(typed_null(SqlType::Date), "d")]);
+    let plan = project_t(vec![(typed_null_lit(SqlType::Date), "d")]);
     let output = validate_plan(&ids_catalog(), &plan).expect("NULL::date projection validates");
     let column = output.columns.first().expect("one output column");
     assert_eq!((column.ty.sql, column.nullable), (SqlType::Date, true));
@@ -60,7 +56,7 @@ fn projected_date_null_violates_not_null_with_a_date_typed_column() {
 
 #[test]
 fn typed_null_rows_are_duplicates_until_distinct_collapses_them() {
-    let projected = project_t(vec![(typed_null(SqlType::TimestampTz), "at")]);
+    let projected = project_t(vec![(typed_null_lit(SqlType::TimestampTz), "at")]);
     let nulls_equal = unique_law(&["at"], false);
     let sql = r#"SELECT CAST(NULL AS TIMESTAMPTZ) AS "at" FROM "t""#;
     let cx = expect_violated_oracle_ok(
@@ -95,7 +91,7 @@ fn typed_null_rows_are_duplicates_until_distinct_collapses_them() {
 
 fn grouped_by_typed_null() -> RelationalExpression {
     RelationalExpression::Aggregate {
-        input: Box::new(project_t(vec![(typed_null(SqlType::Int), "g"), (ucol("id"), "id")])),
+        input: Box::new(project_t(vec![(typed_null_lit(SqlType::Int), "g"), (ucol("id"), "id")])),
         group_by: vec![uref("g")],
         aggregates: vec![
             agg_item(AggOp::count_star(), "n"),
@@ -133,7 +129,7 @@ fn ungrouped_sum_of_null_g(input: RelationalExpression) -> RelationalExpression 
     RelationalExpression::Aggregate {
         input: Box::new(RelationalExpression::Project {
             input: Box::new(input),
-            items: vec![proj_item(typed_null(SqlType::Int), "g")],
+            items: vec![proj_item(typed_null_lit(SqlType::Int), "g")],
         }),
         group_by: Vec::new(),
         aggregates: vec![
@@ -160,7 +156,7 @@ fn ungrouped_sum_of_a_typed_null_column_is_null_for_empty_and_duplicate_inputs()
 
     let no_row = ungrouped_sum_of_null_g(RelationalExpression::Filter {
         input: Box::new(scan("t", None)),
-        predicate: typed_null(SqlType::Bool),
+        predicate: typed_null_lit(SqlType::Bool),
     });
     let where_null = sql(" WHERE CAST(NULL AS BOOLEAN)");
     let cx = expect_violated_oracle_ok(&no_row, &verification, &law, &where_null);
@@ -196,15 +192,19 @@ fn day_lit() -> ScalarExpression {
 fn filters_on_typed_null_comparisons_drop_every_row() {
     let law = not_null_law("note");
     for predicate in [
-        bin(BinaryOp::Lt, ucol("day"), typed_null(SqlType::Date)),
-        bin(BinaryOp::Eq, typed_null(SqlType::Date), ucol("day")),
-        bin(BinaryOp::Gte, typed_null(SqlType::Date), day_lit()),
-        bin(BinaryOp::Neq, ucol("id"), typed_null(SqlType::Int)),
-        typed_null(SqlType::Bool),
-        unary(UnaryOp::Not, typed_null(SqlType::Bool)),
-        bin(BinaryOp::And, typed_null(SqlType::Bool), bin(BinaryOp::Gt, ucol("id"), int_lit(0))),
-        bin(BinaryOp::Or, typed_null(SqlType::Bool), unary(UnaryOp::IsNull, ucol("id"))),
-        unary(UnaryOp::IsNotNull, typed_null(SqlType::Date)),
+        bin(BinaryOp::Lt, ucol("day"), typed_null_lit(SqlType::Date)),
+        bin(BinaryOp::Eq, typed_null_lit(SqlType::Date), ucol("day")),
+        bin(BinaryOp::Gte, typed_null_lit(SqlType::Date), day_lit()),
+        bin(BinaryOp::Neq, ucol("id"), typed_null_lit(SqlType::Int)),
+        typed_null_lit(SqlType::Bool),
+        unary(UnaryOp::Not, typed_null_lit(SqlType::Bool)),
+        bin(
+            BinaryOp::And,
+            typed_null_lit(SqlType::Bool),
+            bin(BinaryOp::Gt, ucol("id"), int_lit(0)),
+        ),
+        bin(BinaryOp::Or, typed_null_lit(SqlType::Bool), unary(UnaryOp::IsNull, ucol("id"))),
+        unary(UnaryOp::IsNotNull, typed_null_lit(SqlType::Date)),
     ] {
         let verification = spec(events_catalog(), Vec::new(), vec![law.clone()], 3);
         assert_proven(&notes_where(predicate), &verification, &law, 3);
@@ -215,13 +215,13 @@ fn filters_on_typed_null_comparisons_drop_every_row() {
 fn filters_that_keep_rows_despite_typed_nulls_reproduce_in_duckdb() {
     let law = not_null_law("note");
     let cases = [
-        (unary(UnaryOp::IsNull, typed_null(SqlType::Date)), "CAST(NULL AS DATE) IS NULL"),
+        (unary(UnaryOp::IsNull, typed_null_lit(SqlType::Date)), "CAST(NULL AS DATE) IS NULL"),
         (
-            bin(BinaryOp::Or, typed_null(SqlType::Bool), unary(UnaryOp::IsNotNull, ucol("id"))),
+            bin(BinaryOp::Or, typed_null_lit(SqlType::Bool), unary(UnaryOp::IsNotNull, ucol("id"))),
             r#"CAST(NULL AS BOOLEAN) OR "id" IS NOT NULL"#,
         ),
         (
-            unary(UnaryOp::Not, bin(BinaryOp::And, typed_null(SqlType::Bool), day_is_null())),
+            unary(UnaryOp::Not, bin(BinaryOp::And, typed_null_lit(SqlType::Bool), day_is_null())),
             r#"NOT (CAST(NULL AS BOOLEAN) AND "day" IS NULL)"#,
         ),
     ];
