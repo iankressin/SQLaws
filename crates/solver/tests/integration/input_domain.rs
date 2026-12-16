@@ -2,15 +2,15 @@ use crate::support::prelude::*;
 
 type TimestampLiteral = fn(Timestamp) -> ScalarExpression;
 
-const TIMESTAMP_TYPES: [(SqlType, TimestampLiteral); 2] =
-    [(SqlType::Timestamp, timestamp_lit), (SqlType::TimestampTz, timestamptz_lit)];
+const TIMESTAMP_TYPES: [(&str, TimestampLiteral); 2] =
+    [("timestamp", timestamp_lit), ("timestamptz", timestamptz_lit)];
 
 fn twentieth_and_twenty_first_centuries() -> InputDomain {
     InputDomain::with_finite_timestamp_range(midnight(1900, 1, 1), midnight(2100, 1, 1))
         .expect("valid range")
 }
 
-fn events(at_type: SqlType, max_bound: usize) -> Verifier {
+fn events(at_type: &str, max_bound: usize) -> Verifier {
     verifier(tables(&[("events", &format!("note int, at {at_type} not null"))]), max_bound)
 }
 
@@ -25,17 +25,17 @@ fn event_instants(cx: &Counterexample) -> Vec<Timestamp> {
 }
 
 fn assert_broken_only_outside(
-    ty: SqlType,
+    ty: &str,
     finite_outside: ScalarExpression,
     is_outside: impl Fn(Timestamp) -> bool,
     side: &str,
 ) {
-    let events = events(ty, 2);
+    let typed_events = events(ty, 2);
     let plan = notes_where(finite_outside);
     let law = not_null_law("note");
-    let narrowed = events.outcome_in(&plan, &law, twentieth_and_twenty_first_centuries());
+    let narrowed = typed_events.outcome_in(&plan, &law, twentieth_and_twenty_first_centuries());
     assert!(is_proven_up_to(&narrowed, 2), "{ty} {side}: {narrowed:?}");
-    let (cx, _) = violated(events.outcome_in(&plan, &law, InputDomain::POSTGRES));
+    let (cx, _) = violated(typed_events.outcome_in(&plan, &law, InputDomain::POSTGRES));
     let witness = event_instants(&cx).into_iter().find(|at| is_outside(*at) && at.is_finite());
     assert!(witness.is_some(), "{ty}: the witness lies {side}: {cx:?}");
 }
@@ -60,12 +60,13 @@ fn narrowed_timestamps_stay_in_range_or_infinite_while_dates_keep_postgresql_ful
     let (min, max) = (domain.finite_timestamp_min(), domain.finite_timestamp_max());
     let law = not_null_law("note");
     for (ty, literal) in TIMESTAMP_TYPES {
-        let events = events(ty, 3);
+        let typed_events = events(ty, 3);
         let after_max = notes_where(gt(ucol("at"), literal(max)));
-        let instants = event_instants(&violated(events.outcome_in(&after_max, &law, domain)).0);
-        assert!(instants.contains(&Timestamp::INFINITY), "{ty}: infinity stays allowed");
+        let (cx, _) = violated(typed_events.outcome_in(&after_max, &law, domain));
+        assert!(event_instants(&cx).contains(&Timestamp::INFINITY), "{ty}: infinity stays allowed");
         let every_row = notes_where(ScalarExpression::Literal(Literal::Bool(true)));
-        for at in event_instants(&violated(events.outcome_in(&every_row, &law, domain)).0) {
+        let (cx, _) = violated(typed_events.outcome_in(&every_row, &law, domain));
+        for at in event_instants(&cx) {
             assert!(!at.is_finite() || (min <= at && at <= max), "{ty}: {at} escapes the range");
         }
     }
@@ -74,8 +75,9 @@ fn narrowed_timestamps_stay_in_range_or_infinite_while_dates_keep_postgresql_ful
     let finite_after =
         and(gt(ucol("day"), date_lit(after_2100)), lt(ucol("day"), date_lit(Date::INFINITY)));
     let days = verifier(tables(&[("events", "note int, day date not null")]), 2);
-    for domain in [InputDomain::POSTGRES, domain] {
-        violated(days.outcome_in(&notes_where(finite_after.clone()), &law, domain));
+    for input_domain in [InputDomain::POSTGRES, domain] {
+        let outcome = days.outcome_in(&notes_where(finite_after.clone()), &law, input_domain);
+        assert!(matches!(outcome, Outcome::Violated { .. }), "dates keep their range: {outcome:?}");
     }
 }
 
@@ -83,9 +85,9 @@ fn narrowed_timestamps_stay_in_range_or_infinite_while_dates_keep_postgresql_ful
 fn postgres_domain_is_the_default_matches_verify_and_invalid_narrowing_is_rejected() {
     assert_eq!(InputDomain::default(), InputDomain::POSTGRES);
     let plan = notes_where(gt(ucol("at"), timestamp_lit(Timestamp::MAX)));
-    let events = events(SqlType::Timestamp, 2);
+    let timestamp_events = events("timestamp", 2);
     let verification =
-        events.spec(&not_null_law("note")).bind(&plan).expect("the spec must bind").spec;
+        timestamp_events.spec(&not_null_law("note")).bind(&plan).expect("the spec must bind").spec;
     assert_eq!(
         verify_in_domain(&plan, &verification, InputDomain::POSTGRES),
         verify(&plan, &verification)

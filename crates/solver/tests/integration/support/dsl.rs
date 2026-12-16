@@ -114,6 +114,10 @@ pub(crate) fn not_null_axiom(table: &str, column: &str) -> Call {
     axiom_on(&not_null_law(column), &TableName::public(table))
 }
 
+pub(crate) fn finite_axiom(table: &str, column: &str) -> Call {
+    axiom_on(&finite_law(column), &TableName::public(table))
+}
+
 pub(crate) fn fk_axiom(
     child_table: &str,
     child_column: &str,
@@ -208,8 +212,7 @@ pub(crate) fn tables(tables: &[(&str, &str)]) -> Catalog {
 }
 
 /// Columns written like SQL DDL and separated by `", "`, as in `"id int not null, amount
-/// numeric(10,2)"`: a column is nullable unless it says `not null`, and type names ignore case,
-/// as in SQL.
+/// numeric(10,2)"`: a column is nullable unless it says `not null`, as in SQL.
 pub(crate) fn columns(ddl: &str) -> Vec<ColumnDef> {
     let definition = |text: &str| {
         let words: Vec<&str> = text.split_whitespace().collect();
@@ -234,7 +237,7 @@ fn column_type(name: &str) -> ColumnType {
 }
 
 fn sql_type(name: &str) -> SqlType {
-    match name.to_ascii_lowercase().as_str() {
+    match name {
         "int" => SqlType::Int,
         "bool" => SqlType::Bool,
         "text" => SqlType::Text,

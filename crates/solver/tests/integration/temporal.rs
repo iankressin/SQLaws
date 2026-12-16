@@ -45,27 +45,27 @@ fn timestamp_filters_drop_unknown_null_comparisons_and_keep_duplicate_rows_insid
 
 #[test]
 fn no_value_sorts_beyond_the_infinities_and_strict_bounds_drop_exactly_the_infinite_dates() {
-    let days = days(3);
+    let days_table = days(3);
     let unique_id = unique_law(&["id"], false);
     let preserves_ids = preserves_sum_law("days", "id", "id");
     let beyond_dates =
         [lt(ucol("d"), date_lit(Date::NEG_INFINITY)), gt(ucol("d"), date_lit(Date::INFINITY))];
     for predicate in beyond_dates {
-        days.proves(&project_columns(scan_where("days", predicate), &["id"]), &unique_id);
+        days_table.proves(&project_columns(scan_where("days", predicate), &["id"]), &unique_id);
     }
     let between_infinities =
         and(gte(ucol("d"), date_lit(Date::NEG_INFINITY)), lte(ucol("d"), date_lit(Date::INFINITY)));
     let keeps_every_row = project_columns(scan_where("days", between_infinities), &["id"]);
-    days.proves(&keeps_every_row, &preserves_ids);
+    days_table.proves(&keeps_every_row, &preserves_ids);
     let beyond_timestamptz = gt(ucol("seen_at"), timestamptz_lit(Timestamp::INFINITY));
-    let events = events("timestamptz not null");
-    events.proves(&project_columns(scan_where("events", beyond_timestamptz), &["id"]), &unique_id);
+    let no_events = project_columns(scan_where("events", beyond_timestamptz), &["id"]);
+    events("timestamptz not null").proves(&no_events, &unique_id);
 
     let strictly_finite =
         and(gt(ucol("d"), date_lit(Date::NEG_INFINITY)), lt(ucol("d"), date_lit(Date::INFINITY)));
     let plan = project_columns(scan_where("days", strictly_finite), &["id", "d"]);
     let sql = "SELECT id, d FROM days WHERE d > DATE '-infinity' AND d < DATE 'infinity'";
-    let cx = days.violates(&plan, &preserves_ids, sql);
+    let cx = days_table.violates(&plan, &preserves_ids, sql);
     let input_days = input_table(&cx, "days");
     let all_dates: Vec<Date> = column_cells(input_days, "d").iter().map(date_of).collect();
     let dropped_rows =

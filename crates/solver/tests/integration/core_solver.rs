@@ -14,12 +14,8 @@ fn orders_payments(max_bound: usize) -> Verifier {
     verifier(catalog, max_bound)
 }
 
-fn orders_key() -> Call {
-    unique_axiom("orders", &["order_id"], false)
-}
-
-fn payments_key() -> Call {
-    unique_axiom("payments", &["order_id"], false)
+fn order_id_key(table: &str) -> Call {
+    unique_axiom(table, &["order_id"], false)
 }
 
 fn orders_join(kind: JoinKind, paid: RelationalExpression, alias: &str) -> RelationalExpression {
@@ -33,14 +29,14 @@ fn orders_join(kind: JoinKind, paid: RelationalExpression, alias: &str) -> Relat
 fn left_join_fans_out_until_payments_are_unique_and_null_pads_while_inner_join_only_fans_out() {
     let left = orders_join(JoinKind::Left, scan("payments", Some("p")), "p");
     let unique_order = unique_law(&["order_id"], false);
-    let keyed = orders_payments(3).with(vec![orders_key()]);
+    let keyed = orders_payments(3).with(vec![order_id_key("orders")]);
     let cx = keyed.violates(&left, &unique_order, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
     let order_ids = input_cells(&cx, "orders", "order_id");
     let paid_ids = input_cells(&cx, "payments", "order_id");
     assert!((1..=2).contains(&order_ids.len()));
     assert_eq!(paid_ids.len(), 2);
     assert!(paid_ids[0] == paid_ids[1] && order_ids.contains(&paid_ids[0]), "{cx:?}");
-    orders_payments(3).with(vec![orders_key(), payments_key()]).proves(&left, &unique_order);
+    keyed.with(vec![order_id_key("orders"), order_id_key("payments")]).proves(&left, &unique_order);
     let not_null_payment = not_null_law("payment_id");
     let cx = keyed.violates(&left, &not_null_payment, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
     assert_eq!(input_table(&cx, "orders").rows.len(), 1);
@@ -116,7 +112,7 @@ fn composite_unique_nulls_distinct_false_vs_true() {
 #[test]
 fn self_joins_resolve_qualified_columns_and_one_renamed_subplan_under_two_aliases() {
     let orders = verifier(tables(&[("orders", "order_id int not null, parent_id int")]), 3);
-    let keyed = orders.with(vec![orders_key()]);
+    let keyed = orders.with(vec![order_id_key("orders")]);
     let unique_order = unique_law(&["order_id"], false);
     let not_null_parent = not_null_law("parent_order_id");
     let on = eq(qcol("o1", "parent_id"), qcol("o2", "order_id"));
@@ -184,7 +180,7 @@ fn bag_semantics_keep_duplicate_bool_and_text_rows_even_through_a_rename() {
 fn dump_smt2_is_deterministic_ignores_a_rename_matches_snapshot_and_rejects_invalid_ir() {
     let plan = orders_join(JoinKind::Left, scan("payments", Some("p")), "p");
     let law = unique_law(&["order_id"], false);
-    let keyed = orders_payments(2).with(vec![orders_key()]);
+    let keyed = orders_payments(2).with(vec![order_id_key("orders")]);
     let smt2 = keyed.assert_smt2_snapshot(&plan, &law, "core_solver__left_join_unique_bound2");
     let renamed = keyed.smt2(&rename(plan.clone(), "renamed"), &law);
     assert_eq!(renamed, Ok(smt2), "a rename adds no SMT constraints");
@@ -218,7 +214,7 @@ fn renamed_subplans_pad_left_joins_keep_unique_keys_and_sum_to_null_on_empty_inp
         FROM orders o LEFT JOIN paid ON o.order_id = paid.order_id";
     let cx = orders_payments(2).violates(&plan, &not_null_law("payment_id"), sql);
     assert!(column_cells(&cx.output, "payment_id").contains(&CellValue::Null));
-    let keyed = orders_payments(3).with(vec![orders_key(), payments_key()]);
+    let keyed = orders_payments(3).with(vec![order_id_key("orders"), order_id_key("payments")]);
     keyed.proves(&plan, &unique_law(&["order_id"], false));
 
     let totals =
