@@ -73,11 +73,7 @@ fn columns(qualifier: Option<&str>, columns: &[(&str, SqlType)]) -> Vec<OutputCo
     columns.iter().map(|&(name, ty)| col_meta(qualifier, name, ty)).collect()
 }
 
-fn select_column(
-    input: RelationalExpression,
-    col_ref: ColumnRef,
-    alias: &str,
-) -> RelationalExpression {
+fn select_column(input: Plan, col_ref: ColumnRef, alias: &str) -> Plan {
     project(input, vec![(ScalarExpression::Column(col_ref), alias)])
 }
 
@@ -116,7 +112,6 @@ fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_n
         encode(&project(scan("t"), vec![(shifted, "shifted")]), &inputs).expect("project");
     assert_eq!(schema_of(&projected)[0].ty.sql, SqlType::Numeric);
     assert_numeric_val(&projected.rows[0].vals[0], Some("2.5"));
-
     let right =
         RelationalExpression::Rename { input: Box::new(scan("t")), alias: RelationName::new("r") };
     let plan = join(JoinKind::Left, scan("t"), right, lit_bool(false));
@@ -153,7 +148,6 @@ fn aggregates_handle_empty_and_all_null_tables_null_keys_duplicates_and_metadata
     let empty_out = encode_aggregate(&empty, &group_by, &aggs).expect("empty grouped agg");
     assert!(empty_out.rows.is_empty());
     assert_eq!(empty_out.schema.columns.len(), 4);
-
     let rows = [(Some(10), Some(5)), (Some(10), Some(5)), (None, None), (None, Some(7))]
         .map(|(k, amt)| sym_row(true, vec![int_val(k), int_val(amt)]));
     let out = encode_aggregate(&sym_table(schema, rows.into()), &group_by, &aggs).expect("grouped");
@@ -226,7 +220,6 @@ fn distinct_and_group_by_keep_one_row_per_key_and_skip_absent_rows_and_empty_inp
     let empty = encode_distinct(&sym_table(schema.clone(), Vec::new())).expect("empty");
     assert!(empty.rows.is_empty());
     assert_eq!(schema_of(&empty), schema);
-
     let rows = [(false, Some(1)), (true, Some(1)), (true, Some(1)), (true, None), (true, None)]
         .map(|(present, k)| sym_row(present, vec![int_val(k)]));
     let out = encode_distinct(&sym_table(schema, rows.into())).expect("distinct must encode");
@@ -249,7 +242,6 @@ fn projected_typed_nulls_keep_their_types_and_collapse_into_one_distinct_or_grou
     let plan = project(scan("t"), items);
     let mut expected_types: Vec<SqlType> = typed.iter().flatten().map(|&(_, ty)| ty).collect();
     expected_types.push(SqlType::Text);
-
     for presences in [&[][..], &[true, true, false][..]] {
         let out = encode(&plan, &single_column_inputs(presences)).expect("project");
         let schema_types: Vec<SqlType> =
@@ -269,17 +261,14 @@ fn projected_typed_nulls_keep_their_types_and_collapse_into_one_distinct_or_grou
         aggregates: vec![count_star("n"), agg(AggFunc::Count, uref("d"), "c")],
     };
     let duplicates = single_column_inputs(&[true, true, false, true]);
-
     let out = encode(&distinct, &duplicates).expect("distinct");
     assert_eq!(visible(&out), [true, false, false, false]);
     assert_eq!(schema_of(&out), vec![col_meta(None, "d", SqlType::Date)]);
-
     let out = encode(&grouped, &duplicates).expect("group by");
     assert_eq!(visible(&out), [true, false, false, false]);
     assert_eq!(schema_of(&out)[0], col_meta(None, "d", SqlType::Date));
     assert_typed_nulls(&out.rows[0].vals[..1], &[SqlType::Date]);
     assert_ints(&out.rows[0].vals[1..], &[Some(3), Some(0)]);
-
     let empty = single_column_inputs(&[]);
     assert!(encode(&distinct, &empty).expect("empty distinct").rows.is_empty());
     assert!(encode(&grouped, &empty).expect("empty group by").rows.is_empty());
@@ -331,7 +320,6 @@ fn bare_orders_stay_ambiguous_across_empty_column_tables_joins_and_aggregates() 
     let join = join_both_orders(lit_bool(true));
     let ambiguous_on =
         join_both_orders(eq(ScalarExpression::Column(bare_orders("only_s1")), lit_int(7)));
-
     let ambiguous = select_column(join.clone(), bare_orders("only_s1"), "v");
     assert_ambiguous_orders(&ambiguous, &inputs, "with empty s2.orders in scope");
     assert_ambiguous_orders(&ambiguous_on, &inputs, "in the ON clause");
@@ -349,12 +337,10 @@ fn bare_orders_stay_ambiguous_across_empty_column_tables_joins_and_aggregates() 
         aggregates: vec![count_star("cnt")],
     };
     let grouped = aggregate(vec![s1_id.clone()]);
-    let expected_scopes =
-        BTreeSet::from([orders_in("s1").qualifier(), orders_in("s2").qualifier()]);
+    let scopes = BTreeSet::from([orders_in("s1").qualifier(), orders_in("s2").qualifier()]);
     for plan in [&grouped, &aggregate(Vec::new())] {
-        assert_eq!(encode(plan, &inputs).expect("aggregate").schema.scopes, expected_scopes);
+        assert_eq!(encode(plan, &inputs).expect("aggregate").schema.scopes, scopes);
     }
-
     let ambiguous = select_column(grouped.clone(), bare_orders("id"), "id");
     assert_ambiguous_orders(&ambiguous, &inputs, "in a post-aggregate Project");
     assert_scopes_dropped_and_seven(&select_column(grouped, s1_id, "id"), &inputs);
@@ -374,12 +360,10 @@ fn numeric_sum_is_null_over_empty_input_keeps_duplicates_and_propagates_special_
     assert_eq!(schema_of(&empty)[1], col_meta(None, "n", SqlType::Int));
     assert_numeric_val(&empty.rows[0].vals[0], None);
     assert_int_val(&empty.rows[0].vals[1], Some(0));
-
     let duplicates = numeric_amounts(&[Some("1.25"), Some("1.25"), None, Some("-0.5")]);
     let total = encode_aggregate(&duplicates, &[], &aggs).expect("sum");
     assert_numeric_val(&total.rows[0].vals[0], Some("2"));
     assert_int_val(&total.rows[0].vals[1], Some(3));
-
     let grouped = encode_aggregate(&duplicates, &[uref("k")], &aggs).expect("grouped sum");
     assert_eq!(schema_of(&grouped)[1], col_meta(None, "total", SqlType::Numeric));
     assert_numeric_val(&grouped.rows[0].vals[1], Some("1.25"));

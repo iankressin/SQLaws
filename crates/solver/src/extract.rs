@@ -480,7 +480,6 @@ mod tests {
             let matching = extractor.table(&table, "t", names(&["a"])).expect("aligned row");
             assert_eq!(matching.rows.len(), 1);
             assert_eq!(matching.rows[0].cells, vec![CellValue::Null]);
-
             let joined = sym_table(
                 vec![
                     col_meta(Some("orders"), "id", SqlType::Int),

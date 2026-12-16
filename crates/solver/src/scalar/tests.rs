@@ -73,9 +73,8 @@ fn text_domain_with(literals: &[&str]) -> TextDomain {
     TextDomain::from_plan(&filter(scan("t"), predicate))
 }
 
-/// One row with a column of every type. The int, bool and text NULLs carry the payload of a
-/// non-NULL neighbour, so comparing a NULL by its payload would be caught, and `text_id_7`
-/// shares its raw id with `token`.
+/// A column of every type. Int, bool and text NULLs carry a non-NULL neighbour's payload, so
+/// comparing a NULL by its payload would be caught; `text_id_7` shares `token`'s raw id.
 fn sample_row() -> Env {
     let domain = text_domain_with(&["alpha", "beta", "2026-11-01"]);
     let alpha = domain.id_for_literal("alpha").expect("alpha must be interned");
@@ -215,9 +214,10 @@ fn typed_nulls_keep_their_type_and_is_null_is_two_valued_for_every_operand() {
         (lit_null(), false),
     ];
     let typed_nulls = ALL_SQL_TYPES.map(|ty| (lit_typed_null(ty), false));
+    let truth = |holds: bool| if holds { True } else { False };
     for (operand, present) in operands.into_iter().chain(typed_nulls) {
-        env.assert_truth(&un(UnaryOp::IsNull, operand.clone()), TriBool::from(!present));
-        env.assert_truth(&un(UnaryOp::IsNotNull, operand), TriBool::from(present));
+        env.assert_truth(&un(UnaryOp::IsNull, operand.clone()), truth(!present));
+        env.assert_truth(&un(UnaryOp::IsNotNull, operand), truth(present));
     }
 }
 
@@ -287,7 +287,6 @@ fn temporal_ordering_places_infinities_around_finite_values_and_null_operands_ar
         assert_eq!(env.type_of(&ladder[2]), Ok(Some(ty)));
         assert_ladder_is_strictly_increasing(&env, &ladder);
     }
-    let env = sample_row();
     for ((_, ladder), column) in temporal_ladders().into_iter().zip(["d", "ts", "tz"]) {
         for value in ladder {
             for op in [BinaryOp::Lt, BinaryOp::Gte, BinaryOp::Eq, BinaryOp::Neq] {
@@ -353,7 +352,6 @@ fn typed_null_comparisons_are_unknown_and_numerics_order_minus_infinity_finite_i
             env.assert_truth(&expr, Unknown);
         }
     }
-    let env = sample_row();
     for (op, left, right, expected) in [
         (BinaryOp::Gt, lit_int(3), lit_numeric("2.5"), True),
         (BinaryOp::Eq, lit_numeric("1.0"), lit_int(1), True),

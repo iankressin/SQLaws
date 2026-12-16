@@ -54,23 +54,20 @@ fn values_report_type_and_nullness_and_typed_nulls_expose_only_their_own_accesso
 const KLEENE_INPUTS: [(bool, bool, TriBool); 4] =
     [(false, true, True), (false, false, False), (true, false, Unknown), (true, true, Unknown)];
 
-fn expected_not(input: TriBool) -> TriBool {
-    match input {
+#[test]
+fn kleene_truth_tables_and_symbolic_identities_hold() {
+    let kleene_not = |input| match input {
         True => False,
         False => True,
         Unknown => Unknown,
-    }
-}
-
-#[test]
-fn kleene_truth_tables_and_symbolic_identities_hold() {
+    };
     assert_sym_bool(&SymBool::null(), Unknown, &"SymBool::null()");
     for (is_null, val, kind) in KLEENE_INPUTS {
         let lhs = mk_bool(is_null, val);
         assert_eq!(eval_z3_bool(&lhs.is_true()), kind == True);
         assert_eq!(eval_z3_bool(&lhs.is_false()), kind == False);
         let negated = lhs.kleene_not();
-        assert_sym_bool(&negated, expected_not(kind), &("NOT", kind));
+        assert_sym_bool(&negated, kleene_not(kind), &("NOT", kind));
         assert_eq!(eval_z3_bool(&negated.val), !val);
         for (r_null, r_val, r_kind) in KLEENE_INPUTS {
             let rhs = mk_bool(r_null, r_val);
@@ -116,17 +113,16 @@ fn equality_samples() -> [[SymVal; 4]; 7] {
 fn mismatched_pairs() -> [(SymVal, SymVal); 10] {
     let epoch = civil_timestamp(2000, 1, 1, 0);
     let epoch_date = || date_val(Some(civil_date(2000, 1, 1)));
-    let (epoch_timestamp, epoch_instant) =
-        (timestamp_val(Some(epoch)), timestamptz_val(Some(epoch)));
+    let (wall_clock, instant) = (timestamp_val(Some(epoch)), timestamptz_val(Some(epoch)));
     [
         (int_val(Some(5)), bool_val(Some(true))),
         (int_val(Some(5)), text_val(Some(1))),
         (bool_val(Some(true)), text_val(Some(1))),
-        (epoch_date(), epoch_timestamp.clone()),
-        (epoch_timestamp.clone(), epoch_instant.clone()),
-        (epoch_instant, epoch_date()),
+        (epoch_date(), wall_clock.clone()),
+        (wall_clock.clone(), instant.clone()),
+        (instant, epoch_date()),
         (epoch_date(), int_val(Some(0))),
-        (text_val(Some(0)), epoch_timestamp),
+        (text_val(Some(0)), wall_clock),
         (opaque_val(Some(3)), text_val(Some(3))),
         (opaque_val(Some(3)), int_val(Some(3))),
     ]
@@ -183,19 +179,17 @@ fn sym_table_resolve_handles_qualified_unqualified_unknown_and_ambiguous() {
         ],
         vec![sym_row(true, null_row)],
     );
-    assert_resolves(
-        &table,
-        &[
-            (qref("users", "id"), Ok(0)),
-            (qref("orders", "id"), Ok(1)),
-            (uref("active"), Ok(2)),
-            (uref("total"), Ok(3)),
-            (qref("other", "id"), Err("unknown column `public.other.id`")),
-            (qref("users", "total"), Err("unknown column `public.users.total`")),
-            (uref("missing"), Err("unknown column `missing`")),
-            (uref("id"), Err("ambiguous column `id`")),
-        ],
-    );
+    let cases = [
+        (qref("users", "id"), Ok(0)),
+        (qref("orders", "id"), Ok(1)),
+        (uref("active"), Ok(2)),
+        (uref("total"), Ok(3)),
+        (qref("other", "id"), Err("unknown column `public.other.id`")),
+        (qref("users", "total"), Err("unknown column `public.users.total`")),
+        (uref("missing"), Err("unknown column `missing`")),
+        (uref("id"), Err("ambiguous column `id`")),
+    ];
+    assert_resolves(&table, &cases);
     let id_twice = [SqlType::Int, SqlType::Text].map(|ty| col_meta(Some("users"), "id", ty));
     let duplicated = sym_table(id_twice.to_vec(), Vec::new());
     assert_resolves(&duplicated, &[(qref("users", "id"), Err("ambiguous column `id`"))]);
@@ -208,25 +202,21 @@ fn sym_table_resolve_checks_table_qualifier_ambiguity_and_scopes_before_column_l
     let s2_id = col_meta_qualified(Some(s2.qualifier()), "id", SqlType::Int);
     let ambiguous = Err("ambiguous table reference `orders`");
     let two_schemas = sym_table(vec![s1_column("id"), s1_column("only_s1"), s2_id], Vec::new());
-    assert_resolves(
-        &two_schemas,
-        &[
-            (qref_in(s1.clone(), "only_s1"), Ok(1)),
-            (qref_in(s2.clone(), "id"), Ok(2)),
-            (uref("only_s1"), Ok(1)),
-            (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
-            (qref_in(RelationName::new("ghost"), "id"), Err("unknown column `ghost.id`")),
-        ],
-    );
+    let cases = [
+        (qref_in(s1.clone(), "only_s1"), Ok(1)),
+        (qref_in(s2.clone(), "id"), Ok(2)),
+        (uref("only_s1"), Ok(1)),
+        (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
+        (qref_in(RelationName::new("ghost"), "id"), Err("unknown column `ghost.id`")),
+    ];
+    assert_resolves(&two_schemas, &cases);
     let scopes = BTreeSet::from([s1.qualifier(), s2.qualifier()]);
     let with_empty_s2_scope = sym_table_with_scopes(vec![s1_column("only_s1")], scopes, Vec::new());
-    assert_resolves(
-        &with_empty_s2_scope,
-        &[
-            (qref_in(s1, "only_s1"), Ok(0)),
-            (uref("only_s1"), Ok(0)),
-            (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
-            (qref_in(s2, "only_s1"), Err("unknown column `s2.orders.only_s1`")),
-        ],
-    );
+    let cases = [
+        (qref_in(s1, "only_s1"), Ok(0)),
+        (uref("only_s1"), Ok(0)),
+        (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
+        (qref_in(s2, "only_s1"), Err("unknown column `s2.orders.only_s1`")),
+    ];
+    assert_resolves(&with_empty_s2_scope, &cases);
 }

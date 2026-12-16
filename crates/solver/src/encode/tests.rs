@@ -12,10 +12,6 @@ use crate::z3_ops::pow10_int;
 
 use super::{alloc_input_tables, decimal_refinement_constraints, unconstrained_numeric_cells};
 
-fn table_t(columns: Vec<ColumnDef>) -> Catalog {
-    catalog([("t", columns)])
-}
-
 fn sample_catalog() -> Catalog {
     let children =
         vec![column_def("code", SqlType::Text, true), column_def("flag", SqlType::Bool, false)];
@@ -23,12 +19,15 @@ fn sample_catalog() -> Catalog {
 }
 
 fn temporal_catalog() -> Catalog {
-    table_t(vec![
-        column_def("d", SqlType::Date, true),
-        column_def("ts", SqlType::Timestamp, true),
-        column_def("tz", SqlType::TimestampTz, false),
-        column_def("n", SqlType::Int, true),
-    ])
+    catalog([(
+        "t",
+        vec![
+            column_def("d", SqlType::Date, true),
+            column_def("ts", SqlType::Timestamp, true),
+            column_def("tz", SqlType::TimestampTz, false),
+            column_def("n", SqlType::Int, true),
+        ],
+    )])
 }
 
 fn sat(constraints: &[Bool], extra: impl IntoIterator<Item = Bool>) -> bool {
@@ -84,21 +83,18 @@ fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_const
     let (inputs, constraints) = alloc_input_tables(&temporal_catalog(), 2, InputDomain::POSTGRES);
     let (symmetry, tz_not_null, temporal_cells) = (1, 2, 3 * 2);
     assert_eq!(constraints.len(), symmetry + tz_not_null + temporal_cells);
-
-    let (_, int_bool_text_constraints) =
-        alloc_input_tables(&sample_catalog(), 2, InputDomain::POSTGRES);
+    let (_, sample_constraints) = alloc_input_tables(&sample_catalog(), 2, InputDomain::POSTGRES);
     let (symmetry_per_table, not_null_cells) = (2, 2 * 2);
-    assert_eq!(int_bool_text_constraints.len(), symmetry_per_table + not_null_cells);
-
+    assert_eq!(sample_constraints.len(), symmetry_per_table + not_null_cells);
     let date = &inputs[&TableName::public("t")].rows[0].vals[0];
     let out_of_range = temporal_term(date).eq(Int::from_i64(i64::from(i32::MAX) - 1));
     assert_eq!(check(&constraints, [date.is_null().clone(), out_of_range]), SatResult::Unsat);
     let columns =
         vec![column_def("id", SqlType::Opaque, false), column_def("ref", SqlType::Opaque, true)];
-    let (inputs, constraints) = alloc_input_tables(&table_t(columns), 2, InputDomain::POSTGRES);
+    let (inputs, constraints) =
+        alloc_input_tables(&catalog([("t", columns)]), 2, InputDomain::POSTGRES);
     let (symmetry, id_not_null) = (1, 2);
     assert_eq!(constraints.len(), symmetry + id_not_null);
-
     let rows = &inputs[&TableName::public("t")].rows;
     assert!(rows.iter().flat_map(|row| &row.vals).all(|val| val.sql_type() == SqlType::Opaque));
     for value in [i128::from(i64::MIN) - 1, -1, 0, 7, i128::from(i64::MAX) + 1] {
@@ -131,13 +127,16 @@ fn numeric_catalog() -> Catalog {
         ty: ColumnType::numeric(Some(NumericTypmod::new(precision, scale).expect("valid typmod"))),
         ..column_def(name, SqlType::Numeric, true)
     };
-    table_t(vec![
-        column_def("free", SqlType::Numeric, true),
-        typmod_col("money", 5, 2),
-        typmod_col("thousands", 2, -3),
-        typmod_col("tiny", 3, 5),
-        typmod_col("wide", 30, 2),
-    ])
+    catalog([(
+        "t",
+        vec![
+            column_def("free", SqlType::Numeric, true),
+            typmod_col("money", 5, 2),
+            typmod_col("thousands", 2, -3),
+            typmod_col("tiny", 3, 5),
+            typmod_col("wide", 30, 2),
+        ],
+    )])
 }
 
 fn numeric_cell(val: &SymVal) -> &SymNumericVal {

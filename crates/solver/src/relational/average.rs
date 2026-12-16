@@ -264,17 +264,13 @@ mod tests {
         let rows = [Some(1), None, Some(2), Some(8)].map(|n| sym_row(true, vec![int_val(n)]));
         assert_mean(integer, &rows, &[true, true, true, false], Some("1.5"));
         assert_mean(integer, &rows, &[false, true, false, false], None);
-
         let key = Average { column: 0, source: Source::GroupingKey };
         let rows = [None, Some("5")].map(|n| sym_row(true, vec![numeric_val(n)]));
         assert_mean(key, &rows, &[true, false], None);
-
-        let decimal =
-            |precision, scale| Source::Decimal(NumericTypmod::new(precision, scale).unwrap());
+        let decimal = |digits, scale| Source::Decimal(NumericTypmod::new(digits, scale).unwrap());
         let thousands = Average { column: 0, source: decimal(2, -3) };
         let rows = ["-1000", "0", "0"].map(|n| sym_row(true, vec![numeric_val(Some(n))]));
         assert_mean(thousands, &rows, &[true; 3], Some("-333.3333333333333333"));
-
         let cents = Average { column: 0, source: decimal(22, 2) };
         let rows =
             [Some("100000000000000000.00"), Some("100000000000000000.01"), None, Some("NaN")]

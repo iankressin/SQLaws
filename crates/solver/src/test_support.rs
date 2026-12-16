@@ -22,8 +22,7 @@ pub(crate) fn eval_z3_bool(ast: &Bool) -> bool {
     let solver = Solver::new();
     assert_eq!(solver.check(), SatResult::Sat);
     let model = solver.get_model().expect("satisfiable solver must yield a model");
-    let value =
-        model.eval(ast, true).and_then(|evaluated| evaluated.as_bool()).expect("bool model");
+    let value = model.eval(ast, true).and_then(|value| value.as_bool()).expect("bool model");
     let uniqueness = Solver::new();
     uniqueness.assert(if value { ast.not() } else { ast.clone() });
     assert_eq!(uniqueness.check(), SatResult::Unsat);
@@ -193,8 +192,8 @@ pub(crate) fn qref_in(qualifier: impl Into<TableQualifier>, name: &str) -> Colum
     ColumnRef::qualified(qualifier, ColumnName::new(name))
 }
 
-type Expr = ScalarExpression;
-type Plan = RelationalExpression;
+pub(crate) type Expr = ScalarExpression;
+pub(crate) type Plan = RelationalExpression;
 
 pub(crate) fn lit(literal: Literal) -> Expr {
     ScalarExpression::Literal(literal)
@@ -268,16 +267,10 @@ pub(crate) fn assert_invariant_err<T>(result: &Result<T, SolverError>) {
     assert!(invariant, "expected InternalInvariant, got {error:?}");
 }
 
-pub(crate) const ALL_SQL_TYPES: [SqlType; 8] = [
-    SqlType::Int,
-    SqlType::Bool,
-    SqlType::Text,
-    SqlType::Date,
-    SqlType::Timestamp,
-    SqlType::TimestampTz,
-    SqlType::Numeric,
-    SqlType::Opaque,
-];
+pub(crate) const ALL_SQL_TYPES: [SqlType; 8] = {
+    use SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
+    [Int, Bool, Text, Date, Timestamp, TimestampTz, Numeric, Opaque]
+};
 
 /// SQL three-valued truth, ordered `False < Unknown < True` so that Kleene `AND` is the minimum
 /// of its operands and `OR` the maximum.
@@ -286,12 +279,6 @@ pub(crate) enum TriBool {
     False,
     Unknown,
     True,
-}
-
-impl From<bool> for TriBool {
-    fn from(value: bool) -> Self {
-        if value { Self::True } else { Self::False }
-    }
 }
 
 pub(crate) fn assert_sym_bool(actual: &SymBool, expected: TriBool, row: &dyn Debug) {

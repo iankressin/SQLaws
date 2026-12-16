@@ -86,8 +86,6 @@ pub fn dump_smt2(
 
 #[cfg(test)]
 mod tests {
-    use std::fmt::Debug;
-
     use sqlws_ir::{
         BinaryOp, CellValue, Claim, ClaimLabel, IrError, LawName, Message, Outcome, Piece, Probe,
         ScalarExpression, SqlType, UnaryOp, VerificationBound, VerificationSpec,
@@ -114,11 +112,6 @@ mod tests {
         VerificationSpec { catalog, axioms, laws, max_bound }
     }
 
-    fn assert_unknown_table<T: Debug>(result: &Result<T, SolverError>) {
-        let unknown = matches!(result, Err(SolverError::Ir(IrError::UnknownTable(_))));
-        assert!(unknown, "unexpected result: {result:?}");
-    }
-
     #[test]
     fn verify_returns_one_result_per_law_in_order_after_axioms_and_dump_smt2_validates_claims() {
         let never = bin(BinaryOp::And, is_null("a"), un(UnaryOp::IsNotNull, col("a")));
@@ -139,8 +132,12 @@ mod tests {
         let ghost = claim("ghost", "ghost", is_null("a"));
         let missing_column_law = claim("missing", "t", is_null("missing"));
         let axiom_first = spec(vec![ghost.clone()], vec![missing_column_law]);
-        assert_unknown_table(&verify(&scan("t"), &axiom_first));
         let empty = spec(vec![], vec![]);
-        assert_unknown_table(&dump_smt2(&scan("t"), &empty, &ghost, VerificationBound::MIN));
+        let checked_axiom = verify(&scan("t"), &axiom_first).map(|_| ());
+        let dumped = dump_smt2(&scan("t"), &empty, &ghost, VerificationBound::MIN).map(|_| ());
+        for result in [checked_axiom, dumped] {
+            let unknown = matches!(result, Err(SolverError::Ir(IrError::UnknownTable(_))));
+            assert!(unknown, "unexpected result: {result:?}");
+        }
     }
 }

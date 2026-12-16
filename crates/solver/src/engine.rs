@@ -212,18 +212,14 @@ mod tests {
 
     use super::{Encoded, Engine};
 
-    fn one_probe_row_with_numeric_total(total: &Real) -> Encoded {
-        let cell = SymNumericVal { kind: NumericKind::Finite.ast(), finite: total.clone() };
-        let row = sym_row(true, vec![SymVal::Numeric(SymNumeric::non_null(cell))]);
-        let probe = sym_table(vec![col_meta(None, "total", SqlType::Numeric)], vec![row]);
-        let output = sym_table(Vec::new(), Vec::new());
-        Encoded { inputs: SymInputs::new(), output, probes: vec![probe] }
-    }
-
     #[test]
     fn magnitude_refinement_bounds_numeric_cells_of_law_probes() {
         let free = Real::new_const("free");
-        let encoded = one_probe_row_with_numeric_total(&free);
+        let cell = SymNumericVal { kind: NumericKind::Finite.ast(), finite: free.clone() };
+        let row = sym_row(true, vec![SymVal::Numeric(SymNumeric::non_null(cell))]);
+        let probe = sym_table(vec![col_meta(None, "total", SqlType::Numeric)], vec![row]);
+        let output = sym_table(Vec::new(), Vec::new());
+        let encoded = Encoded { inputs: SymInputs::new(), output, probes: vec![probe] };
         let (plan, catalog) = (scan("orders"), Catalog::default());
         let engine =
             Engine::new(&plan, &catalog, &[], OutputSchema::default(), InputDomain::POSTGRES);

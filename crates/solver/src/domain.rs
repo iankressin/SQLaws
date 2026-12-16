@@ -191,18 +191,16 @@ mod tests {
         let full = InputDomain::with_finite_timestamp_range(Timestamp::MIN, Timestamp::MAX);
         assert_eq!(full, Ok(InputDomain::POSTGRES));
         let (from, until) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
-        let (earlier, midday) =
-            (civil_timestamp(2026, 11, 1, 11), civil_timestamp(2026, 11, 1, 12));
-        let (neg_infinity, infinity, latest) =
-            (Timestamp::NEG_INFINITY, Timestamp::INFINITY, Timestamp::MAX);
+        let (earlier, noon) = (civil_timestamp(2026, 11, 1, 11), civil_timestamp(2026, 11, 1, 12));
+        let (neg_inf, inf, latest) = (Timestamp::NEG_INFINITY, Timestamp::INFINITY, Timestamp::MAX);
         for (min, max, expected) in [
             (from, until, Ok((from, until))),
             (from, from, Ok((from, from))),
             (latest, latest, Ok((latest, latest))),
-            (neg_infinity, midday, Err(InfiniteTimestampBound { bound: neg_infinity })),
-            (midday, infinity, Err(InfiniteTimestampBound { bound: infinity })),
-            (infinity, neg_infinity, Err(InfiniteTimestampBound { bound: infinity })),
-            (midday, earlier, Err(EmptyTimestampRange { min: midday, max: earlier })),
+            (neg_inf, noon, Err(InfiniteTimestampBound { bound: neg_inf })),
+            (noon, inf, Err(InfiniteTimestampBound { bound: inf })),
+            (inf, neg_inf, Err(InfiniteTimestampBound { bound: inf })),
+            (noon, earlier, Err(EmptyTimestampRange { min: noon, max: earlier })),
         ] {
             assert_eq!(InputDomain::with_finite_timestamp_range(min, max).map(bounds), expected);
         }
@@ -212,7 +210,7 @@ mod tests {
                 "timestamp range bound infinity must be finite; -infinity and infinity stay allowed in every input domain",
             ),
             (
-                EmptyTimestampRange { min: midday, max: earlier },
+                EmptyTimestampRange { min: noon, max: earlier },
                 "timestamp range is empty: its minimum 2026-11-01 12:00:00 is after its maximum 2026-11-01 11:00:00",
             ),
             (
