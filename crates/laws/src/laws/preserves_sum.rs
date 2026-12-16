@@ -201,7 +201,7 @@ fn example(
     Example::new(name, vec![orders], out, amount_to_total(), holds)
 }
 
-pub(super) fn amount_to_total() -> Call {
+fn amount_to_total() -> Call {
     PreservesSum::call()
         .with("input_table", Value::table("orders"))
         .with("input_column", Value::column("amount"))

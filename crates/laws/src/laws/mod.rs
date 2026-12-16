@@ -174,7 +174,6 @@ mod tests {
         validate_claim, validate_plan,
     };
 
-    use super::preserves_sum::amount_to_total;
     use super::*;
     use crate::counts::filtered;
     use crate::host::HostError;
@@ -430,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn axiom_subject_and_as_axiom_round_trip_and_an_absent_schema_reads_as_none() {
+    fn axiom_subject_and_as_axiom_round_trip() {
         for table in [TableName::public("t"), TableName::qualified("Billing", "Order Items")] {
             let axiom = as_axiom(&not_null("a"), &table).unwrap();
             assert_eq!(axiom.get("table"), Some(&Value::Table(table.name().clone())));
@@ -438,6 +437,10 @@ mod tests {
             assert_eq!(axiom.get("column"), Some(&Value::column("a")));
             assert_eq!(axiom_subject(&axiom), Ok(TableRef::of(&table)));
         }
+    }
+
+    #[test]
+    fn axiom_subject_reads_an_absent_schema_as_none() {
         let bare = not_null("a").with("table", Value::table("t"));
         let public = Value::Schema(SchemaName::public());
         let schema_kind = wrong_kind("not_null", "schema", "a schema");
@@ -553,6 +556,10 @@ mod tests {
             .with("output_column", Value::column(output))
     }
 
+    fn amount_to_total() -> Call {
+        preserves_sum("orders", "amount", "total")
+    }
+
     fn ledger() -> Fixture {
         fixture(&["orders: amount int", "out: total numeric"], "out")
     }
@@ -580,15 +587,6 @@ mod tests {
             .with("input_schema", Value::schema("Billing"));
         let label = ledger.renamed("orders", &table).claim(LAW, &quoted).label;
         assert_eq!(label.text, format!("preserves_sum({table}.amount -> total)"));
-        let sum = by(amount_to_total(), &[("a", "x"), ("b", "b")]);
-        keyed_chain().assert_labels(&[
-            (LAW, &sum, "preserves_sum(public.orders.amount -> total, by = (a -> x, b))"),
-            (
-                AXIOM,
-                &sum,
-                "preserves_sum(public.orders.amount -> public.blocks.total, by = (a -> x, b))",
-            ),
-        ]);
     }
 
     #[test]
@@ -760,6 +758,19 @@ mod tests {
             (LAW, hash_twice, duplicate("hash")),
         ]);
         assert!(chain.bind(LAW, &keyed(&[("block_hash", "token"), ("token", "hash")])).is_ok());
+    }
+
+    #[test]
+    fn preserves_sum_prints_its_keys_in_both_forms() {
+        let sum = by(amount_to_total(), &[("a", "x"), ("b", "b")]);
+        keyed_chain().assert_labels(&[
+            (LAW, &sum, "preserves_sum(public.orders.amount -> total, by = (a -> x, b))"),
+            (
+                AXIOM,
+                &sum,
+                "preserves_sum(public.orders.amount -> public.blocks.total, by = (a -> x, b))",
+            ),
+        ]);
     }
 
     #[test]

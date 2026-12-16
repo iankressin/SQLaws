@@ -92,8 +92,10 @@ impl Totals {
         let total = ColumnName::new("total");
         let (input_name, output_name) = (ColumnName::new("input"), ColumnName::new("output"));
         let host_relation = self.input.filter.apply(site.host.relation(&self.input.table)?)?;
-        let input = whole_total(host_relation, &self.input.measure, "input")?;
-        let output = whole_total(site.subject.clone(), &self.output_measure, "output")?;
+        let input_op = aggregate(&host_relation, &self.input.measure)?;
+        let output_op = aggregate(site.subject, &self.output_measure)?;
+        let input = whole_total(host_relation, input_op, &total, "input")?;
+        let output = whole_total(site.subject.clone(), output_op, &total, "output")?;
         let (i, o) = (input.col(&total)?, output.col(&total)?);
         let rows = input
             .join(JoinKind::Inner, output, always())?
@@ -214,18 +216,18 @@ fn key_items(
     rows: &Relation<'_>,
     keys: &Keys,
 ) -> Result<Vec<(ScalarExpression, ColumnName)>, IrError> {
-    let named_slots = keys.columns.iter().zip(&keys.slots);
-    named_slots.map(|(column, slot)| Ok((rows.col(column)?, slot.clone()))).collect()
+    let column_slots = keys.columns.iter().zip(&keys.slots);
+    column_slots.map(|(column, slot)| Ok((rows.col(column)?, slot.clone()))).collect()
 }
 
 // An ungrouped aggregate returns one row even over no rows, so the join ON TRUE yields one row.
 fn whole_total<'c>(
     rows: Relation<'c>,
-    measure: &Measure,
+    op: AggOp,
+    total: &ColumnName,
     alias: &str,
 ) -> Result<Relation<'c>, IrError> {
-    let op = aggregate(&rows, measure)?;
-    rows.group(&[], vec![(op, ColumnName::new("total"))])?.rename(&RelationName::new(alias))
+    rows.group(&[], vec![(op, total.clone())])?.rename(&RelationName::new(alias))
 }
 
 // SQL GROUP BY puts every NULL key in one group and emits no group for a key with no rows.
@@ -354,9 +356,9 @@ mod tests {
         table_instance, table_relation,
     };
 
-    type KeyPairs<'k> = &'k [(&'k str, &'k str)];
+    type KeyNames<'k> = &'k [(&'k str, &'k str)];
 
-    const HASH: KeyPairs<'static> = &[("block_hash", "hash")];
+    const HASH: KeyNames<'static> = &[("block_hash", "hash")];
     const HASH_ROWS: (&str, &str) = ("block_hash", "hash tx_count");
     const INPUT_T: &str = ", COUNT(*) FROM public.t = {#input}";
     const INPUT_T_FILTERED: &str = ", COUNT(*) FROM public.t (filtered) = {#input}";
@@ -374,7 +376,7 @@ mod tests {
     struct Spec<'k> {
         subject: RelationalExpression,
         table: &'static str,
-        keys: KeyPairs<'k>,
+        keys: KeyNames<'k>,
         measures: (Measure, Measure),
         compare: Compare,
     }
@@ -496,7 +498,7 @@ mod tests {
     #[test]
     fn keyed_totals_produce_two_valid_probes_and_keyed_sentence() {
         let pair = &[("a", "x"), ("b", "y")];
-        let cases: [(KeyPairs<'_>, &[&str], &str); 2] = [
+        let cases: [(KeyNames<'_>, &[&str], &str); 2] = [
             (HASH, &["k0", "input", "output"], "key hash = {k0}"),
             (pair, &["k0", "k1", "input", "output"], "key x = {k0}, y = {k1}"),
         ];
