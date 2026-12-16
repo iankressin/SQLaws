@@ -1,4 +1,4 @@
-use ls_types::{Diagnostic, DiagnosticSeverity};
+use ls_types::{Diagnostic, DiagnosticSeverity, Range};
 use sqlws_frontend::{
     DirectiveLine, FrontendError, QueryDirectives, TextSpan, check_sql_syntax, diagnostic_span,
     parse_sql_directives, prepare_query, scan_directives,
@@ -90,12 +90,7 @@ impl Analysis {
                 .zip(&spec.laws)
                 .any(|(directive, claim)| directive.call.law() != &claim.label.law)
         {
-            self.issue(
-                text,
-                self.first_marker(),
-                DiagnosticSeverity::WARNING,
-                "Check unavailable: prepared laws do not match the query directives".to_owned(),
-            );
+            self.warn(text, "Check unavailable: prepared laws do not match the query directives");
             return;
         }
         let sites = directives
@@ -114,12 +109,26 @@ impl Analysis {
         severity: DiagnosticSeverity,
         message: String,
     ) {
-        self.diagnostics.push(Diagnostic {
-            range: span.and_then(|span| position::range(text, span)).unwrap_or_default(),
-            severity: Some(severity),
-            source: Some("sqlws".to_owned()),
-            message,
-            ..Diagnostic::default()
-        });
+        let range = span.and_then(|span| position::range(text, span)).unwrap_or_default();
+        self.diagnostics.push(diagnostic(range, severity, message));
+    }
+
+    /// Issues a warning on the first directive marker.
+    pub(crate) fn warn(&mut self, text: &str, message: impl Into<String>) {
+        self.issue(text, self.first_marker(), DiagnosticSeverity::WARNING, message.into());
+    }
+}
+
+pub(crate) fn diagnostic(
+    range: Range,
+    severity: DiagnosticSeverity,
+    message: String,
+) -> Diagnostic {
+    Diagnostic {
+        range,
+        severity: Some(severity),
+        source: Some("sqlws".to_owned()),
+        message,
+        ..Diagnostic::default()
     }
 }
