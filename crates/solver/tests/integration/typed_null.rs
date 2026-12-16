@@ -1,5 +1,5 @@
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, CivilDate, Counterexample, Date, Literal,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, CivilDate, Counterexample, Date, Literal,
     RelationalExpression, Row, ScalarExpression, SqlType, TableName, UnaryOp, validate_plan,
 };
 
@@ -98,9 +98,9 @@ fn grouped_by_typed_null() -> RelationalExpression {
         input: Box::new(project_t(vec![(typed_null(SqlType::Int), "g"), (ucol("id"), "id")])),
         group_by: vec![uref("g")],
         aggregates: vec![
-            agg_item(AggOp::CountStar, "n"),
-            agg_item(AggOp::Sum(uref("g")), "total"),
-            agg_item(AggOp::CountColumn(uref("g")), "non_null"),
+            agg_item(AggOp::count_star(), "n"),
+            agg_item(AggOp::of(AggFunc::Sum, uref("g")), "total"),
+            agg_item(AggOp::of(AggFunc::Count, uref("g")), "non_null"),
         ],
     }
 }
@@ -136,7 +136,10 @@ fn ungrouped_sum_of_null_g(input: RelationalExpression) -> RelationalExpression 
             items: vec![proj_item(typed_null(SqlType::Int), "g")],
         }),
         group_by: Vec::new(),
-        aggregates: vec![agg_item(AggOp::Sum(uref("g")), "total"), agg_item(AggOp::CountStar, "n")],
+        aggregates: vec![
+            agg_item(AggOp::of(AggFunc::Sum, uref("g")), "total"),
+            agg_item(AggOp::count_star(), "n"),
+        ],
     }
 }
 

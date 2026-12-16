@@ -1,6 +1,7 @@
 use std::fmt;
 
-use crate::expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
+use crate::aggregate::{AggArg, AggOp, AggregateExpression};
+use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
 use crate::names::{ColumnRef, write_sql_ident};
 use crate::relational::{
     JoinKind, NullPlacement, OrderKey, ProjectionItem, RelationalExpression, SortDirection,
@@ -88,14 +89,10 @@ impl fmt::Display for ScalarExpression {
 
 impl fmt::Display for AggOp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::CountStar => f.write_str("COUNT(*)"),
-            Self::CountColumn(col) => write!(f, "COUNT({col})"),
-            Self::CountDistinct(col) => write!(f, "COUNT(DISTINCT {col})"),
-            Self::Sum(col) => write!(f, "SUM({col})"),
-            Self::Avg(col) => write!(f, "AVG({col})"),
-            Self::Min(col) => write!(f, "MIN({col})"),
-            Self::Max(col) => write!(f, "MAX({col})"),
+        let distinct = if self.distinct { "DISTINCT " } else { "" };
+        match &self.arg {
+            AggArg::Star => write!(f, "{}(*)", self.func.name()),
+            AggArg::Column(col) => write!(f, "{}({distinct}{col})", self.func.name()),
         }
     }
 }
@@ -248,9 +245,8 @@ fn write_node(
 
 #[cfg(test)]
 mod tests {
-    use crate::expression::{
-        AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp,
-    };
+    use crate::aggregate::{AggFunc, AggOp, AggregateExpression};
+    use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
     use crate::names::{ColumnName, ColumnRef, RelationName, TableName};
     use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
     use crate::schema::SqlType;
@@ -306,7 +302,7 @@ mod tests {
         let aggregate = RelationalExpression::Aggregate {
             input: Box::new(join),
             group_by: vec![qref("o", "order_id")],
-            aggregates: vec![agg(AggOp::Sum(qref("p", "amount")), "total")],
+            aggregates: vec![agg(AggOp::of(AggFunc::Sum, qref("p", "amount")), "total")],
         };
         let project = RelationalExpression::Project {
             input: Box::new(aggregate),
@@ -369,8 +365,8 @@ mod tests {
             input: Box::new(scan("orders", None)),
             group_by: Vec::new(),
             aggregates: vec![
-                agg(AggOp::CountStar, "n"),
-                agg(AggOp::CountColumn(uref("id")), "non_null_n"),
+                agg(AggOp::count_star(), "n"),
+                agg(AggOp::of(AggFunc::Count, uref("id")), "non_null_n"),
             ],
         };
         assert_eq!(
@@ -405,10 +401,17 @@ mod tests {
         assert_eq!(qref("o", "order_id").to_string(), "o.order_id");
         assert_eq!(uref("total").to_string(), "total");
 
-        assert_eq!(AggOp::CountStar.to_string(), "COUNT(*)");
-        assert_eq!(AggOp::CountColumn(qref("o", "id")).to_string(), "COUNT(o.id)");
-        assert_eq!(AggOp::Sum(qref("p", "amount")).to_string(), "SUM(p.amount)");
-        let sum_agg = agg(AggOp::Sum(qref("p", "amount")), "total");
+        assert_eq!(AggOp::count_star().to_string(), "COUNT(*)");
+        assert_eq!(AggOp::of(AggFunc::Count, qref("o", "id")).to_string(), "COUNT(o.id)");
+        assert_eq!(AggOp::of(AggFunc::Sum, qref("p", "amount")).to_string(), "SUM(p.amount)");
+        for (op, text) in [
+            (AggOp::distinct(AggFunc::Count, uref("v")), "COUNT(DISTINCT v)"),
+            (AggOp::of(AggFunc::Avg, uref("v")), "AVG(v)"),
+            (AggOp::of(AggFunc::Max, uref("v")), "MAX(v)"),
+        ] {
+            assert_eq!(op.to_string(), text);
+        }
+        let sum_agg = agg(AggOp::of(AggFunc::Sum, qref("p", "amount")), "total");
         assert_eq!(sum_agg.to_string(), "SUM(p.amount) AS total");
 
         assert_eq!(JoinKind::Inner.to_string(), "INNER");

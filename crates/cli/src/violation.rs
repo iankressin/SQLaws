@@ -144,7 +144,10 @@ columns = [
         let groups = RelationalExpression::Aggregate {
             input: Box::new(scan("t")),
             group_by: vec![ColumnRef::unqualified(column("a"))],
-            aggregates: vec![AggregateExpression { op: AggOp::CountStar, alias: column("copies") }],
+            aggregates: vec![AggregateExpression {
+                op: AggOp::count_star(),
+                alias: column("copies"),
+            }],
         };
         let items = ["copies", "a"]
             .map(|name| ProjectionItem { expr: reference(name), alias: column(name) })

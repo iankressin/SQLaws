@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef, JoinKind,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef, JoinKind,
     RelationalExpression, ScalarExpression, SchemaName, SqlType, TableName, TableSchema, UnaryOp,
 };
 use sqlws_laws::{Value, as_axiom};
@@ -244,7 +244,7 @@ fn preserves_sum_on_non_public_schema_table_proves_and_violates_with_oracle() {
     let grouped_plan = RelationalExpression::Aggregate {
         input: Box::new(qscan(&orders)),
         group_by: vec![q3ref(&orders, "region")],
-        aggregates: vec![agg_item(AggOp::Sum(q3ref(&orders, "amount")), "total")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, q3ref(&orders, "amount")), "total")],
     };
     assert_proven(&grouped_plan, &spec(cat.clone(), Vec::new(), vec![law.clone()], 3), &law, 3);
 

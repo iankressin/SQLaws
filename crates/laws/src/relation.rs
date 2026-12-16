@@ -236,7 +236,7 @@ mod tests {
 
         let filtered = r.clone().filter(is_null(a.clone())).unwrap();
         let projected = r.clone().project(vec![(a, name("k"))]).unwrap();
-        let grouped = r.clone().group(&[name("a")], vec![(AggOp::CountStar, name("copies"))]);
+        let grouped = r.clone().group(&[name("a")], vec![(AggOp::count_star(), name("copies"))]);
         let grouped = grouped.unwrap();
 
         assert_eq!(filtered.columns(), r.columns());

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, Claim, ClaimLabel, ClaimResult, ColumnName,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, Claim, ClaimLabel, ClaimResult, ColumnName,
     Counterexample, IrError, LawName, Literal, Message, Outcome, Piece, Probe,
     RelationalExpression, Row, ScalarExpression, SqlType, TableName, Timestamp, UnaryOp,
     VerificationSpec,
@@ -75,7 +75,7 @@ fn counted(input: RelationalExpression) -> RelationalExpression {
     let grouped = RelationalExpression::Aggregate {
         input: Box::new(input),
         group_by: vec![uref("id")],
-        aggregates: vec![agg_item(AggOp::CountStar, "n")],
+        aggregates: vec![agg_item(AggOp::count_star(), "n")],
     };
     filter(grouped, bin(BinaryOp::Gt, ucol("n"), int_lit(1)))
 }
@@ -119,7 +119,7 @@ fn empty_input_gives_a_witness_from_an_ungrouped_count() {
     let counted_all = RelationalExpression::Aggregate {
         input: Box::new(orders()),
         group_by: Vec::new(),
-        aggregates: vec![agg_item(AggOp::CountStar, "n")],
+        aggregates: vec![agg_item(AggOp::count_star(), "n")],
     };
     let law = claim(
         "the result is never empty",
@@ -200,7 +200,7 @@ fn total_of_t() -> RelationalExpression {
     let summed = RelationalExpression::Aggregate {
         input: Box::new(scan("t", None)),
         group_by: Vec::new(),
-        aggregates: vec![agg_item(AggOp::Sum(uref("x")), "total")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("x")), "total")],
     };
     RelationalExpression::Project {
         input: Box::new(summed),

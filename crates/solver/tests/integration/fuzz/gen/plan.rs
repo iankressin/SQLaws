@@ -4,9 +4,9 @@ use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::select;
 use sqlws_ir::{
-    AggOp, AggregateExpression, Catalog, ColumnName, ColumnRef, JoinKind, Literal, OutputColumn,
-    OutputSchema, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType,
-    TableName, validate_plan,
+    AggFunc, AggOp, AggregateExpression, Catalog, ColumnName, ColumnRef, JoinKind, Literal,
+    OutputColumn, OutputSchema, ProjectionItem, RelationName, RelationalExpression,
+    ScalarExpression, SqlType, TableName, validate_plan,
 };
 
 use super::expr::{
@@ -213,13 +213,13 @@ fn build_aggregate_node(
 fn agg_op_strategy(schema: &OutputSchema) -> BoxedStrategy<AggOp> {
     let all_cols = col_ref_choices(schema, None);
     let mut arms = vec![
-        (1, Just(AggOp::CountStar).boxed()),
-        (1, select(all_cols).prop_map(AggOp::CountColumn).boxed()),
+        (1, Just(AggOp::count_star()).boxed()),
+        (1, select(all_cols).prop_map(|column| AggOp::of(AggFunc::Count, column)).boxed()),
     ];
     for summable in [SqlType::Int, SqlType::Numeric] {
         let cols = col_ref_choices(schema, Some(summable));
         if !cols.is_empty() {
-            arms.push((2, select(cols).prop_map(AggOp::Sum).boxed()));
+            arms.push((2, select(cols).prop_map(|column| AggOp::of(AggFunc::Sum, column)).boxed()));
         }
     }
     let ordered: Vec<_> = schema
@@ -230,8 +230,9 @@ fn agg_op_strategy(schema: &OutputSchema) -> BoxedStrategy<AggOp> {
         .collect();
     if !ordered.is_empty() {
         let column = select(ordered);
-        arms.push((1, column.clone().prop_map(AggOp::Min).boxed()));
-        arms.push((1, column.prop_map(AggOp::Max).boxed()));
+        for func in [AggFunc::Min, AggFunc::Max] {
+            arms.push((1, column.clone().prop_map(move |column| AggOp::of(func, column)).boxed()));
+        }
     }
     weighted_union(arms)
 }

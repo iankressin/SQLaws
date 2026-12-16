@@ -274,7 +274,7 @@ mod tests {
             input: Box::new(input),
             group_by: vec![status.clone()],
             aggregates: vec![AggregateExpression {
-                op: AggOp::CountStar,
+                op: AggOp::count_star(),
                 alias: ColumnName::new("n"),
             }],
         };

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{AggOp, CellValue, Counterexample, RelationalExpression, SqlType};
+use sqlws_ir::{AggFunc, AggOp, CellValue, Counterexample, RelationalExpression, SqlType};
 
 use super::{
     LEFT_JOIN_SQL, fan_out_inputs, left_join_plan, oracle_spec, orders_left_join_payments,
@@ -21,7 +21,7 @@ fn sum_plan() -> RelationalExpression {
     RelationalExpression::Aggregate {
         input: Box::new(scan("orders", None)),
         group_by: vec![],
-        aggregates: vec![agg_item(AggOp::Sum(uref("amount")), "total")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("amount")), "total")],
     }
 }
 

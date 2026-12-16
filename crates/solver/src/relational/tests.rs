@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
-    AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, Date, JoinKind, Literal,
+    AggFunc, AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, Date, JoinKind, Literal,
     ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
     Timestamp,
 };
@@ -16,7 +16,8 @@ use crate::test_support::{
 };
 use crate::text_domain::TextDomain;
 
-use super::{encode_aggregate, encode_distinct, encode_rel};
+use super::aggregate::encode_aggregate;
+use super::{encode_distinct, encode_rel};
 
 fn assert_int_val(val: &SymVal, expected: Option<i64>) {
     match val {
@@ -140,9 +141,9 @@ fn ungrouped_aggregate_handles_empty_and_all_null_tables() {
     with_z3_config(&Config::new(), || {
         let schema = vec![col_meta(None, "v", SqlType::Int)];
         let aggs = vec![
-            agg(AggOp::CountStar, "cnt_all"),
-            agg(AggOp::CountColumn(uref("v")), "cnt_v"),
-            agg(AggOp::Sum(uref("v")), "sum_v"),
+            agg(AggOp::count_star(), "cnt_all"),
+            agg(AggOp::of(AggFunc::Count, uref("v")), "cnt_v"),
+            agg(AggOp::of(AggFunc::Sum, uref("v")), "sum_v"),
         ];
         let empty_out =
             encode_aggregate(&sym_table(schema.clone(), Vec::new()), &[], &aggs).expect("empty");
@@ -173,9 +174,9 @@ fn grouped_aggregate_handles_empty_null_keys_duplicates_and_metadata() {
         ];
         let group_by = vec![qref("orders", "k")];
         let aggs = vec![
-            agg(AggOp::CountStar, "cnt_all"),
-            agg(AggOp::CountColumn(qref("orders", "amt")), "cnt_amt"),
-            agg(AggOp::Sum(qref("orders", "amt")), "sum_amt"),
+            agg(AggOp::count_star(), "cnt_all"),
+            agg(AggOp::of(AggFunc::Count, qref("orders", "amt")), "cnt_amt"),
+            agg(AggOp::of(AggFunc::Sum, qref("orders", "amt")), "sum_amt"),
         ];
 
         let empty_out = encode_aggregate(&sym_table(schema.clone(), Vec::new()), &group_by, &aggs)
@@ -235,11 +236,15 @@ fn group_only_aggregate_and_sum_type_mismatch() {
         assert!(!eval_z3_bool(&group_only.rows[1].present));
         assert_eq!(group_only.schema, vec![col_meta(Some("t"), "k", SqlType::Int)]);
 
-        assert_invariant_err(&encode_aggregate(&table, &[], &[agg(AggOp::Sum(uref("flag")), "s")]));
         assert_invariant_err(&encode_aggregate(
             &table,
             &[],
-            &[agg(AggOp::Sum(uref("label")), "s")],
+            &[agg(AggOp::of(AggFunc::Sum, uref("flag")), "s")],
+        ));
+        assert_invariant_err(&encode_aggregate(
+            &table,
+            &[],
+            &[agg(AggOp::of(AggFunc::Sum, uref("label")), "s")],
         ));
     });
 }
@@ -289,7 +294,7 @@ fn distinct_and_group_by_treat_equal_and_null_temporal_values_as_one_key() {
         let grouped = encode_aggregate(
             &table,
             &[qref("t", "d")],
-            &[agg(AggOp::CountColumn(qref("t", "ts")), "n")],
+            &[agg(AggOp::of(AggFunc::Count, qref("t", "ts")), "n")],
         )
         .expect("group by date");
         let presences: Vec<bool> = grouped.rows.iter().map(|r| eval_z3_bool(&r.present)).collect();
@@ -299,7 +304,7 @@ fn distinct_and_group_by_treat_equal_and_null_temporal_values_as_one_key() {
         assert_int_val(&grouped.rows[2].vals[1], Some(0));
 
         for column in ["d", "ts", "tz"] {
-            let sum = [agg(AggOp::Sum(uref(column)), "s")];
+            let sum = [agg(AggOp::of(AggFunc::Sum, uref(column)), "s")];
             assert_invariant_err(&encode_aggregate(&table, &[], &sum));
         }
     });
@@ -410,7 +415,10 @@ fn distinct_and_group_by_collapse_a_typed_null_column_into_one_row() {
         let grouped = RelationalExpression::Aggregate {
             input: Box::new(project),
             group_by: vec![uref("d")],
-            aggregates: vec![agg(AggOp::CountStar, "n"), agg(AggOp::CountColumn(uref("d")), "c")],
+            aggregates: vec![
+                agg(AggOp::count_star(), "n"),
+                agg(AggOp::of(AggFunc::Count, uref("d")), "c"),
+            ],
         };
         let duplicates = single_column_inputs(&[true, true, false, true]);
         let domain = TextDomain::from_plan(&grouped);
@@ -539,7 +547,7 @@ fn aggregate_preserves_input_scopes_for_post_aggregate_project() {
         let grouped = RelationalExpression::Aggregate {
             input: Box::new(join.clone()),
             group_by: vec![s1_id.clone()],
-            aggregates: vec![agg(AggOp::CountStar, "cnt")],
+            aggregates: vec![agg(AggOp::count_star(), "cnt")],
         };
         assert_eq!(
             encode_rel(&grouped, &inputs, &TextDomain::from_plan(&grouped))
@@ -551,7 +559,7 @@ fn aggregate_preserves_input_scopes_for_post_aggregate_project() {
         let ungrouped = RelationalExpression::Aggregate {
             input: Box::new(join),
             group_by: Vec::new(),
-            aggregates: vec![agg(AggOp::CountStar, "cnt")],
+            aggregates: vec![agg(AggOp::count_star(), "cnt")],
         };
         assert_eq!(
             encode_rel(&ungrouped, &inputs, &TextDomain::from_plan(&ungrouped))
@@ -599,8 +607,10 @@ fn numeric_amounts(amounts: &[Option<&str>]) -> SymTable {
 #[test]
 fn numeric_sum_is_numeric_null_over_empty_input_and_keeps_duplicates() {
     with_z3_config(&Config::new(), || {
-        let aggs =
-            [agg(AggOp::Sum(uref("amt")), "total"), agg(AggOp::CountColumn(uref("amt")), "n")];
+        let aggs = [
+            agg(AggOp::of(AggFunc::Sum, uref("amt")), "total"),
+            agg(AggOp::of(AggFunc::Count, uref("amt")), "n"),
+        ];
         let empty = encode_aggregate(&numeric_amounts(&[]), &[], &aggs).expect("empty sum");
         assert_eq!(empty.schema[0], col_meta(None, "total", SqlType::Numeric));
         assert_eq!(empty.schema[1], col_meta(None, "n", SqlType::Int));
@@ -622,7 +632,7 @@ fn numeric_sum_is_numeric_null_over_empty_input_and_keeps_duplicates() {
 #[test]
 fn numeric_sum_propagates_nan_and_opposite_infinities() {
     with_z3_config(&Config::new(), || {
-        let sum = [agg(AggOp::Sum(uref("amt")), "total")];
+        let sum = [agg(AggOp::of(AggFunc::Sum, uref("amt")), "total")];
         for (amounts, expected) in [
             (vec![Some("Infinity"), Some("1"), None], "Infinity"),
             (vec![Some("Infinity"), Some("-Infinity")], "NaN"),
@@ -647,7 +657,7 @@ fn distinct_and_group_by_treat_equal_numerics_and_nans_as_one_key() {
         let presences: Vec<bool> = distinct.rows.iter().map(|r| eval_z3_bool(&r.present)).collect();
         assert_eq!(presences, expected);
 
-        let grouped = encode_aggregate(&table, &[qref("t", "v")], &[agg(AggOp::CountStar, "n")])
+        let grouped = encode_aggregate(&table, &[qref("t", "v")], &[agg(AggOp::count_star(), "n")])
             .expect("group by numeric");
         let presences: Vec<bool> = grouped.rows.iter().map(|r| eval_z3_bool(&r.present)).collect();
         assert_eq!(presences, expected);
@@ -809,10 +819,10 @@ fn count_distinct_values_are_local_to_groups_and_skip_absent_occurrences() {
     .map(|(present, k, v)| sym_row(present, vec![int_val(k), int_val(v)]))
     .collect();
     let operations = [
-        agg(AggOp::CountDistinct(uref("v")), "n"),
-        agg(AggOp::CountDistinct(uref("k")), "keys"),
-        agg(AggOp::CountColumn(uref("v")), "all_n"),
-        agg(AggOp::Sum(uref("v")), "s"),
+        agg(AggOp::distinct(AggFunc::Count, uref("v")), "n"),
+        agg(AggOp::distinct(AggFunc::Count, uref("k")), "keys"),
+        agg(AggOp::of(AggFunc::Count, uref("v")), "all_n"),
+        agg(AggOp::of(AggFunc::Sum, uref("v")), "s"),
     ];
     let out = encode_aggregate(&sym_table(schema, rows), &[uref("k")], &operations).unwrap();
     let present: Vec<_> = out.rows.iter().filter(|r| eval_z3_bool(&r.present)).collect();
@@ -832,8 +842,10 @@ fn count_distinct_values_are_local_to_groups_and_skip_absent_occurrences() {
 #[test]
 fn count_distinct_handles_empty_input_numeric_special_values_and_text_keys() {
     let schema = vec![col_meta(None, "a", SqlType::Numeric), col_meta(None, "b", SqlType::Text)];
-    let ops =
-        [agg(AggOp::CountDistinct(uref("a")), "na"), agg(AggOp::CountDistinct(uref("b")), "nb")];
+    let ops = [
+        agg(AggOp::distinct(AggFunc::Count, uref("a")), "na"),
+        agg(AggOp::distinct(AggFunc::Count, uref("b")), "nb"),
+    ];
     let empty = sym_table(schema.clone(), vec![]);
     let out = encode_aggregate(&empty, &[], &ops).unwrap();
     assert_eq!(out.rows.len(), 1);

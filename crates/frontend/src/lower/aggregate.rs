@@ -6,8 +6,8 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, OutputColumn, OutputSchema,
-    RelationalExpression, ScalarExpression, SqlType, validate_plan,
+    AggArg, AggFunc, AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, OutputColumn,
+    OutputSchema, RelationalExpression, ScalarExpression, SqlType, validate_plan,
 };
 
 use super::expr::unwrap_nested;
@@ -214,15 +214,48 @@ fn argument_form(
     func: &Function,
     from_scope: &FromScope,
 ) -> Result<ArgumentForm> {
-    let (arg, _, treatment) = single_argument(lowerer, &func.args, func.span())?;
-    let column = if let FunctionArgExpr::Expr(expr) = arg
+    let argument = single_argument(lowerer, &func.args, func.span())?;
+    let column = if let FunctionArgExpr::Expr(expr) = argument.expr
         && let Some(name) = lowerer.column_ref(unwrap_nested(expr))?
     {
         from_scope.column_form(&name)
     } else {
         ColumnForm::Direct
     };
-    Ok(ArgumentForm { distinct: treatment == Some(DuplicateTreatment::Distinct), column })
+    let distinct = argument.treatment == Some(DuplicateTreatment::Distinct);
+    Ok(ArgumentForm { distinct, column })
+}
+
+/// How an aggregate treats an `ALL` or `DISTINCT` modifier.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Duplicates {
+    Rejected,
+    AllOnly,
+    Counted,
+    // The extremum of a group is the same with or without its duplicates.
+    Ignored,
+}
+
+struct AggregateFunction {
+    func: AggFunc,
+    duplicates: Duplicates,
+}
+
+const AGGREGATES: &[AggregateFunction] = &[
+    AggregateFunction { func: AggFunc::Count, duplicates: Duplicates::Counted },
+    AggregateFunction { func: AggFunc::Sum, duplicates: Duplicates::Rejected },
+    AggregateFunction { func: AggFunc::Avg, duplicates: Duplicates::AllOnly },
+    AggregateFunction { func: AggFunc::Min, duplicates: Duplicates::Ignored },
+    AggregateFunction { func: AggFunc::Max, duplicates: Duplicates::Ignored },
+];
+
+fn supported_aggregates() -> String {
+    let names: Vec<_> = AGGREGATES.iter().map(|def| def.func.name()).collect();
+    match names.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
 }
 
 fn lower_aggregate_call(
@@ -256,58 +289,69 @@ fn lower_aggregate_call(
     ];
     lowerer.reject_clauses(func_span, clauses)?;
     let ident = lowerer.single_ident(name, "qualified function name")?;
-    let lower_argument = match normalize_ident(ident).as_str() {
-        "count" => lower_count_arg,
-        "sum" => lower_sum_arg,
-        "avg" => lower_avg_arg,
-        "min" => return lower_extremum(lowerer, func, from_scope, "MIN", AggOp::Min),
-        "max" => return lower_extremum(lowerer, func, from_scope, "MAX", AggOp::Max),
-        _ => {
-            let construct =
-                format!("function `{name}` (only COUNT, SUM, AVG, MIN and MAX are supported)");
-            return Err(lowerer.unsupported(construct, func_span));
+    let wanted = normalize_ident(ident);
+    let Some(def) = AGGREGATES.iter().find(|def| def.func.name().eq_ignore_ascii_case(&wanted))
+    else {
+        let construct =
+            format!("function `{name}` (only {} are supported)", supported_aggregates());
+        return Err(lowerer.unsupported(construct, func_span));
+    };
+    let argument = single_argument(lowerer, args, func_span)?;
+    let arg = aggregate_argument(lowerer, def.func, &argument, func_span, from_scope)?;
+    let duplicates = if arg == AggArg::Star { Duplicates::Rejected } else { def.duplicates };
+    let distinct = match (argument.treatment, duplicates) {
+        (None, _)
+        | (Some(DuplicateTreatment::All), Duplicates::AllOnly | Duplicates::Counted)
+        | (Some(_), Duplicates::Ignored) => false,
+        (Some(DuplicateTreatment::Distinct), Duplicates::Counted) => true,
+        (Some(_), Duplicates::Rejected | Duplicates::AllOnly) => {
+            return Err(lowerer.unsupported("aggregate DISTINCT/ALL modifier", func_span));
         }
     };
-    let (argument, span, treatment) = single_argument(lowerer, args, func_span)?;
-    let op = lower_argument(lowerer, argument, span, func_span, from_scope)?;
-    let Some(treatment) = treatment else { return Ok(op) };
-    if treatment == DuplicateTreatment::All && matches!(op, AggOp::Avg(_)) {
-        return Ok(op);
+    if def.func.orders_values()
+        && let AggArg::Column(column) = &arg
+        && from_scope.bound(column).map_err(|source| lowerer.ir_error(source, argument.span))?.ty
+            == SqlType::Text
+    {
+        lowerer.require_text_order(argument.span)?;
     }
-    let AggOp::CountColumn(column) = op else {
-        return Err(lowerer.unsupported("aggregate DISTINCT/ALL modifier", func_span));
-    };
-    Ok(match treatment {
-        DuplicateTreatment::All => AggOp::CountColumn(column),
-        DuplicateTreatment::Distinct => AggOp::CountDistinct(column),
-    })
+    Ok(AggOp { func: def.func, arg, distinct })
 }
 
-fn lower_extremum(
+fn aggregate_argument(
     lowerer: &Lowerer<'_>,
-    func: &Function,
+    func: AggFunc,
+    argument: &Argument<'_>,
+    func_span: Span,
     from_scope: &FromScope,
-    name: &str,
-    op: fn(ColumnRef) -> AggOp,
-) -> Result<AggOp> {
-    // Neither ALL nor DISTINCT changes the extremum of a group.
-    let (arg, span, _) = single_argument(lowerer, &func.args, func.span())?;
-    let FunctionArgExpr::Expr(expr) = arg else {
-        return Err(lowerer.unsupported_or(format!("wildcard in {name}"), span, func.span()));
+) -> Result<AggArg> {
+    let name = func.name();
+    let problem = match argument.expr {
+        FunctionArgExpr::Expr(expr) => {
+            let column = argument_column(lowerer, unwrap_nested(expr), name, from_scope)?;
+            return Ok(AggArg::Column(column));
+        }
+        FunctionArgExpr::Wildcard if func.accepts_star() => return Ok(AggArg::Star),
+        FunctionArgExpr::QualifiedWildcard(_) if func.accepts_star() => "qualified wildcard in",
+        FunctionArgExpr::WildcardWithOptions(_) if func.accepts_star() => "wildcard modifier in",
+        FunctionArgExpr::Wildcard
+        | FunctionArgExpr::QualifiedWildcard(_)
+        | FunctionArgExpr::WildcardWithOptions(_) => "wildcard in",
     };
-    let column = argument_column(lowerer, unwrap_nested(expr), name, from_scope)?;
-    let source = from_scope.bound(&column).map_err(|source| lowerer.ir_error(source, span))?;
-    if source.ty == SqlType::Text {
-        lowerer.require_text_order(span)?;
-    }
-    Ok(op(column))
+    Err(lowerer.unsupported_or(format!("{problem} {name}"), argument.span, func_span))
+}
+
+struct Argument<'f> {
+    expr: &'f FunctionArgExpr,
+    span: Span,
+    treatment: Option<DuplicateTreatment>,
 }
 
 fn single_argument<'f>(
     lowerer: &Lowerer<'_>,
     args: &'f FunctionArguments,
     func_span: Span,
-) -> Result<(&'f FunctionArgExpr, Span, Option<DuplicateTreatment>)> {
+) -> Result<Argument<'f>> {
     let FunctionArgumentList { duplicate_treatment, args, clauses } = match args {
         FunctionArguments::List(list) => list,
         FunctionArguments::None => {
@@ -328,64 +372,13 @@ fn single_argument<'f>(
         return Err(lowerer.unsupported("aggregate requires exactly one argument", func_span));
     };
     match argument {
-        FunctionArg::Unnamed(arg_expr) => Ok((arg_expr, argument.span(), *duplicate_treatment)),
+        FunctionArg::Unnamed(expr) => {
+            Ok(Argument { expr, span: argument.span(), treatment: *duplicate_treatment })
+        }
         FunctionArg::Named { .. } | FunctionArg::ExprNamed { .. } => {
             Err(lowerer.unsupported_or("named aggregate argument", argument.span(), func_span))
         }
     }
-}
-
-fn lower_count_arg(
-    lowerer: &Lowerer<'_>,
-    arg: &FunctionArgExpr,
-    arg_span: Span,
-    func_span: Span,
-    from_scope: &FromScope,
-) -> Result<AggOp> {
-    match arg {
-        FunctionArgExpr::Wildcard => Ok(AggOp::CountStar),
-        FunctionArgExpr::Expr(expr) => {
-            Ok(AggOp::CountColumn(argument_column(lowerer, expr, "COUNT", from_scope)?))
-        }
-        FunctionArgExpr::QualifiedWildcard(_) => {
-            Err(lowerer.unsupported_or("qualified wildcard in COUNT", arg_span, func_span))
-        }
-        FunctionArgExpr::WildcardWithOptions(_) => {
-            Err(lowerer.unsupported_or("wildcard modifier in COUNT", arg_span, func_span))
-        }
-    }
-}
-
-fn lower_sum_arg(
-    lowerer: &Lowerer<'_>,
-    arg: &FunctionArgExpr,
-    arg_span: Span,
-    func_span: Span,
-    from_scope: &FromScope,
-) -> Result<AggOp> {
-    match arg {
-        FunctionArgExpr::Expr(expr) => {
-            Ok(AggOp::Sum(argument_column(lowerer, expr, "SUM", from_scope)?))
-        }
-        FunctionArgExpr::Wildcard
-        | FunctionArgExpr::QualifiedWildcard(_)
-        | FunctionArgExpr::WildcardWithOptions(_) => {
-            Err(lowerer.unsupported_or("wildcard in SUM", arg_span, func_span))
-        }
-    }
-}
-
-fn lower_avg_arg(
-    lowerer: &Lowerer<'_>,
-    arg: &FunctionArgExpr,
-    arg_span: Span,
-    func_span: Span,
-    from_scope: &FromScope,
-) -> Result<AggOp> {
-    let FunctionArgExpr::Expr(expr) = arg else {
-        return Err(lowerer.unsupported_or("wildcard in AVG", arg_span, func_span));
-    };
-    Ok(AggOp::Avg(argument_column(lowerer, expr, "AVG", from_scope)?))
 }
 
 fn argument_column(
@@ -409,16 +402,9 @@ fn argument_column(
 
 fn resolved_op(op: &AggOp, input: &OutputSchema) -> AggOp {
     let mut resolved = op.clone();
-    let column = match &mut resolved {
-        AggOp::CountStar => return resolved,
-        AggOp::CountColumn(column)
-        | AggOp::CountDistinct(column)
-        | AggOp::Sum(column)
-        | AggOp::Avg(column)
-        | AggOp::Min(column)
-        | AggOp::Max(column) => column,
-    };
-    if let Ok(source) = input.resolve(column) {
+    if let AggArg::Column(column) = &mut resolved.arg
+        && let Ok(source) = input.resolve(column)
+    {
         column.table.clone_from(&source.qualifier);
     }
     resolved

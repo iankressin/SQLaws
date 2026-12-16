@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use sqlws_ir::{BinaryOp, Literal, ScalarExpression, SqlType, TableQualifier, UnaryOp};
+use sqlws_ir::{
+    BinaryOp, Literal, ScalarExpression, SortDirection, SqlType, TableQualifier, UnaryOp,
+};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
@@ -296,6 +298,18 @@ impl NumericOperands {
                 val: op(&left.val, &right.val),
             },
         }
+    }
+}
+
+/// Whether `left` sorts strictly before `right` in `direction`, ignoring NULLs.
+pub(crate) fn sorts_before(
+    direction: SortDirection,
+    left: &SymVal,
+    right: &SymVal,
+) -> Result<Bool> {
+    match direction {
+        SortDirection::Asc => sort_less(left, right),
+        SortDirection::Desc => sort_less(right, left),
     }
 }
 

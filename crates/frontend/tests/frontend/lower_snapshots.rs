@@ -4,7 +4,7 @@ use sqlws_frontend::{
 };
 use sqlws_ir::SqlType::{Int, Numeric, Text};
 use sqlws_ir::{
-    AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, JoinKind, ProjectionItem,
+    AggFunc, AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, JoinKind, ProjectionItem,
     RelationName, RelationalExpression, ScalarExpression, TableName, TableQualifier,
     VerificationBound,
 };
@@ -963,8 +963,8 @@ fn lowers_group_by_qualified_columns_sharing_bare_name_with_distinct_aliases() {
     assert_eq!(
         aggregates,
         &[
-            aggregate(AggOp::CountStar, "row_count"),
-            aggregate(AggOp::Sum(qref("o", "amount")), "total_amount"),
+            aggregate(AggOp::count_star(), "row_count"),
+            aggregate(AggOp::of(AggFunc::Sum, qref("o", "amount")), "total_amount"),
         ]
     );
     assert_eq!(
@@ -1224,7 +1224,7 @@ fn average_supports_all_grouping_and_ordering_but_rejects_unsupported_arguments(
     }
     assert!(matches!(
         ir_error("WITH m AS (SELECT AVG(amount) AS a FROM orders) SELECT AVG(a) AS v FROM m").0,
-        IrError::UnknownAverageScale(_)
+        IrError::UnsupportedAggregateArgument { op: AggOp { func: AggFunc::Avg, .. }, .. }
     ));
 }
 
@@ -1252,7 +1252,13 @@ fn average_uses_postgresql_numeric_sources_for_merged_join_columns() {
         assert!(
             matches!(
                 lower(query),
-                Err(FrontendError::Ir { source: IrError::UnknownAverageScale(_), .. })
+                Err(FrontendError::Ir {
+                    source: IrError::UnsupportedAggregateArgument {
+                        op: AggOp { func: AggFunc::Avg, .. },
+                        ..
+                    },
+                    ..
+                })
             ),
             "{query}"
         );

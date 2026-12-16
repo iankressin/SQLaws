@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, Counterexample, Date,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, Counterexample, Date,
     RelationalExpression, ScalarExpression, SqlType, TableInstance, TableName, Timestamp,
 };
 use sqlws_laws::Call;
@@ -208,8 +208,8 @@ fn sum_over_an_unsatisfiable_date_filter_is_null_even_for_empty_tables() {
         input: Box::new(empty_filter),
         group_by: Vec::new(),
         aggregates: vec![
-            agg_item(AggOp::Sum(uref("id")), "total"),
-            agg_item(AggOp::CountStar, "n"),
+            agg_item(AggOp::of(AggFunc::Sum, uref("id")), "total"),
+            agg_item(AggOp::count_star(), "n"),
         ],
     };
     let law = not_null_law("total");
@@ -233,7 +233,7 @@ fn grouping_by_a_nullable_date_yields_one_row_per_key_including_null() {
     let plan = RelationalExpression::Aggregate {
         input: Box::new(scan("visits", None)),
         group_by: vec![uref("on_day")],
-        aggregates: vec![agg_item(AggOp::CountStar, "visits")],
+        aggregates: vec![agg_item(AggOp::count_star(), "visits")],
     };
     let law = unique_law(&["on_day"], false);
     assert_proven(&plan, &spec(cat, Vec::new(), vec![law.clone()], 3), &law, 3);

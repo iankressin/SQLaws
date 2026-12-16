@@ -1,15 +1,14 @@
 use std::collections::BTreeSet;
 
+use crate::aggregate::AggregateExpression;
 use crate::error::{IrError, TypeContext};
-use crate::expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
+use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
 use crate::names::{ColumnRef, RelationName, TableName, TableQualifier};
 use crate::pattern::TextPattern;
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
 use crate::schema::{Catalog, OutputColumn, OutputSchema, SqlType};
 
-use super::{
-    claim_unique_name, lookup_table, require_summable, require_type, validate_table_columns,
-};
+use super::{claim_unique_name, lookup_table, require_type, validate_table_columns};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct Typed {
@@ -205,51 +204,20 @@ fn aggregate_column(
     input: &OutputSchema,
     agg: &AggregateExpression,
 ) -> Result<OutputColumn, IrError> {
-    let (ty, nullable) = match &agg.op {
-        AggOp::CountStar => (SqlType::Int, false),
-        AggOp::CountColumn(col_ref) => {
-            input.resolve(col_ref)?;
-            (SqlType::Int, false)
+    let argument = agg.op.column().map(|column| input.resolve(column)).transpose()?;
+    let typed = argument.map(|column| (column.ty, column.numeric_typmod));
+    let result = agg.op.func.result(typed, agg.op.distinct).ok_or_else(|| {
+        IrError::UnsupportedAggregateArgument {
+            op: agg.op.clone(),
+            ty: argument.map(|column| column.ty),
         }
-        AggOp::CountDistinct(col_ref) => {
-            if input.resolve(col_ref)?.ty == SqlType::Opaque {
-                return Err(IrError::OpaqueDistinctCount(col_ref.clone()));
-            }
-            (SqlType::Int, false)
-        }
-        AggOp::Sum(col_ref) => {
-            let ty = require_summable(input.resolve(col_ref)?.ty, TypeContext::SumArgument)?;
-            // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
-            (ty, true)
-        }
-        AggOp::Avg(col_ref) => {
-            let column = input.resolve(col_ref)?;
-            require_summable(column.ty, TypeContext::AvgArgument)?;
-            if column.ty == SqlType::Numeric && column.numeric_typmod.is_none() {
-                return Err(IrError::UnknownAverageScale(col_ref.clone()));
-            }
-            (SqlType::Numeric, true)
-        }
-        AggOp::Min(col_ref) | AggOp::Max(col_ref) => {
-            let column = input.resolve(col_ref)?;
-            if !column.ty.is_orderable() && column.ty != SqlType::Text {
-                return Err(IrError::UnsupportedExtremum(column.ty));
-            }
-            return Ok(OutputColumn {
-                qualifier: None,
-                name: agg.alias.clone(),
-                ty: column.ty,
-                nullable: true,
-                numeric_typmod: column.numeric_typmod,
-            });
-        }
-    };
+    })?;
     Ok(OutputColumn {
         qualifier: None,
         name: agg.alias.clone(),
-        ty,
-        nullable,
-        numeric_typmod: None,
+        ty: result.ty,
+        nullable: result.nullable,
+        numeric_typmod: result.numeric_typmod,
     })
 }
 

@@ -1,7 +1,7 @@
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, ClaimResult, ColumnDef, ColumnName, Counterexample,
-    JoinKind, Literal, Outcome, RelationalExpression, ScalarExpression, SqlType, TableInstance,
-    TableName, UnaryOp, validate_plan,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, ClaimResult, ColumnDef, ColumnName,
+    Counterexample, JoinKind, Literal, Outcome, RelationalExpression, ScalarExpression, SqlType,
+    TableInstance, TableName, UnaryOp, validate_plan,
 };
 use sqlws_laws::Call;
 
@@ -148,7 +148,7 @@ fn sum_t(input_column: &str) -> RelationalExpression {
     RelationalExpression::Aggregate {
         input: Box::new(scan("t", None)),
         group_by: Vec::new(),
-        aggregates: vec![agg_item(AggOp::Sum(uref(input_column)), "total")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref(input_column)), "total")],
     }
 }
 
@@ -243,7 +243,7 @@ fn distinct_and_group_by_collapse_nan_rows_into_one_key() {
     let grouped = RelationalExpression::Aggregate {
         input: Box::new(nan_rows.clone()),
         group_by: vec![uref("x")],
-        aggregates: vec![agg_item(AggOp::CountStar, "n")],
+        aggregates: vec![agg_item(AggOp::count_star(), "n")],
     };
     let distinct = RelationalExpression::Distinct {
         input: Box::new(project(nan_rows, vec![(ucol("x"), "x")])),
@@ -382,7 +382,7 @@ fn grouped_numeric_sums_preserve_the_total_even_with_nan_and_infinities() {
     let grouped = RelationalExpression::Aggregate {
         input: Box::new(scan("t", None)),
         group_by: vec![uref("k")],
-        aggregates: vec![agg_item(AggOp::Sum(uref("amount")), "total")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("amount")), "total")],
     };
     let law = preserves_sum_law("t", "amount", "total");
     assert_proven(&grouped, &spec(columns.clone(), Vec::new(), vec![law.clone()], 3), &law, 3);
@@ -411,7 +411,7 @@ fn dump_smt2_numeric_grouped_sum_preserves_sum_matches_snapshot() {
     let grouped = RelationalExpression::Aggregate {
         input: Box::new(rename(scan("orders", None), "o")),
         group_by: vec![uref("customer_id")],
-        aggregates: vec![agg_item(AggOp::Sum(uref("amount")), "total")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("amount")), "total")],
     };
     let law = preserves_sum_law("orders", "amount", "total");
     let verification = spec(columns, Vec::new(), vec![law.clone()], 2);

@@ -1,12 +1,11 @@
 use std::fmt;
 
+use crate::aggregate::AggOp;
 use crate::names::{ColumnName, ColumnRef, RelationName, TableQualifier};
 use crate::schema::SqlType;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum TypeContext {
-    SumArgument,
-    AvgArgument,
     NotOperand,
     UnaryNegationOperand,
     EqualityComparison,
@@ -21,8 +20,6 @@ pub enum TypeContext {
 impl fmt::Display for TypeContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::SumArgument => "SUM argument",
-            Self::AvgArgument => "AVG argument",
             Self::NotOperand => "NOT operand",
             Self::UnaryNegationOperand => "unary negation operand",
             Self::EqualityComparison => "equality comparison",
@@ -65,14 +62,8 @@ pub enum IrError {
     #[error("aggregate must specify at least one group-by column or aggregate expression")]
     EmptyAggregate,
 
-    #[error("COUNT(DISTINCT ...) requires known equality for opaque column `{0}`")]
-    OpaqueDistinctCount(ColumnRef),
-
-    #[error("AVG requires a known numeric scale for column `{0}`")]
-    UnknownAverageScale(ColumnRef),
-
-    #[error("MIN and MAX do not support {0} arguments")]
-    UnsupportedExtremum(SqlType),
+    #[error("{}", .op.rejection(*.ty))]
+    UnsupportedAggregateArgument { op: AggOp, ty: Option<SqlType> },
 
     #[error(
         "LIKE and ILIKE require a valid literal pattern with a complete escape sequence and ASCII for ILIKE"
@@ -108,7 +99,6 @@ mod tests {
 
     #[test]
     fn type_context_display_matches_expected_labels() {
-        assert_eq!(TypeContext::SumArgument.to_string(), "SUM argument");
         assert_eq!(TypeContext::NotOperand.to_string(), "NOT operand");
         assert_eq!(TypeContext::UnaryNegationOperand.to_string(), "unary negation operand");
         assert_eq!(TypeContext::EqualityComparison.to_string(), "equality comparison");
@@ -121,8 +111,11 @@ mod tests {
         let err = IrError::TypeMismatch {
             expected: SqlType::Int,
             actual: SqlType::Text,
-            context: TypeContext::SumArgument,
+            context: TypeContext::ArithmeticOperand,
         };
-        assert_eq!(err.to_string(), "type mismatch in SUM argument: expected INT, found TEXT");
+        assert_eq!(
+            err.to_string(),
+            "type mismatch in arithmetic operand: expected INT, found TEXT"
+        );
     }
 }

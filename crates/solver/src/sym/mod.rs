@@ -10,7 +10,7 @@ mod numeric;
 
 pub(crate) use numeric::{
     NumericKind, SymNumeric, SymNumericVal, numeric_literal_val, promote_int_to_numeric,
-    sum_numeric_column,
+    sum_numerics,
 };
 
 #[derive(Clone, Debug)]
@@ -372,19 +372,18 @@ pub(crate) fn lookup_table<'a>(inputs: &'a SymInputs, table: &TableName) -> Resu
 }
 
 // SQL SUM ignores NULLs and returns NULL over zero non-NULL rows; val holds COALESCE(SUM(col), 0).
-pub(crate) fn sum_int_column<'a>(
-    entries: impl IntoIterator<Item = (&'a SymRow, &'a Bool)>,
-    col_idx: usize,
+/// Sums the values whose flag holds. A flagged value must not be NULL; the sum is NULL when no
+/// flag holds.
+pub(crate) fn sum_ints<'a>(
+    counted: impl IntoIterator<Item = (&'a SymVal, &'a Bool)>,
 ) -> Result<SymInt> {
     let zero = Int::from_i64(0);
-    let (mut actives, mut terms) = (Vec::new(), Vec::new());
-    for (row, member) in entries {
-        let sym_int = row.val(col_idx)?.as_int()?;
-        let active = Bool::and(&[member, &sym_int.is_null.not()]);
-        terms.push(active.ite(&sym_int.val, &zero));
-        actives.push(active);
+    let (mut flags, mut terms) = (Vec::new(), Vec::new());
+    for (value, flag) in counted {
+        terms.push(flag.ite(&value.as_int()?.val, &zero));
+        flags.push(flag.clone());
     }
-    Ok(SymInt { is_null: z3_or(&actives).not(), val: z3_sum_ints(&terms) })
+    Ok(SymInt { is_null: z3_or(&flags).not(), val: z3_sum_ints(&terms) })
 }
 
 #[cfg(test)]

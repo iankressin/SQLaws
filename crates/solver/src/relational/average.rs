@@ -2,14 +2,10 @@ use sqlws_ir::{NumericTypmod, SortDirection, SqlType};
 use z3::ast::{Ast, Bool, Int, Real};
 
 use crate::error::{Result, SolverError};
-use crate::sym::{
-    NumericKind, SymNumeric, SymRow, SymTable, promote_int_to_numeric, sum_int_column,
-    sum_numeric_column,
-};
+use crate::sym::{NumericKind, SymNumeric, SymTable, SymVal};
 use crate::z3_ops::{pow10_int, real_zero};
 
-use super::count_column;
-use super::extremum::Extremum;
+use super::aggregate::{AggEncoder, GroupView};
 
 const BASE: u64 = 10_000;
 const DIGITS: i32 = 4;
@@ -30,11 +26,7 @@ pub(super) struct Average {
 }
 
 impl Average {
-    pub(super) fn resolve(
-        table: &SymTable,
-        column: usize,
-        group_indices: &[usize],
-    ) -> Result<Self> {
+    pub(super) fn resolve(table: &SymTable, column: usize, group_keys: &[usize]) -> Result<Self> {
         let meta =
             table.schema.get(column).ok_or_else(|| SolverError::invariant("missing AVG column"))?;
         let source = match meta.ty {
@@ -51,35 +43,25 @@ impl Average {
                 return Err(SolverError::invariant(format!("AVG over {}", meta.ty)));
             }
         };
-        let source = if group_indices.contains(&column) { Source::GroupingKey } else { source };
+        let source = if group_keys.contains(&column) { Source::GroupingKey } else { source };
         Ok(Self { column, source })
     }
 
-    pub(super) fn evaluate(self, rows: &[SymRow], members: &[Bool]) -> Result<SymNumeric> {
-        let entries = rows.iter().zip(members);
-        let (mut sum, ty, numeric_typmod) = match self.source {
+    fn mean(self, group: &GroupView<'_>) -> Result<SymNumeric> {
+        let typmod = match self.source {
             // Every member has the representative key, including in the all-NULL group.
-            Source::GroupingKey => {
-                let key = rows
-                    .first()
-                    .ok_or_else(|| SolverError::invariant("missing AVG group representative"))?;
-                return key.val(self.column)?.to_numeric();
-            }
-            Source::Integer => {
-                (promote_int_to_numeric(&sum_int_column(entries, self.column)?), SqlType::Int, None)
-            }
-            Source::Decimal(typmod) => {
-                (sum_numeric_column(entries, self.column)?, SqlType::Numeric, Some(typmod))
-            }
+            Source::GroupingKey => return group.representative()?.val(self.column)?.to_numeric(),
+            Source::Integer => None,
+            Source::Decimal(typmod) => Some(typmod),
         };
-        if rows.len() > 1 {
-            let count = count_column(rows, members, self.column)?;
-            let bound = u64::try_from(rows.len())
+        let mut sum = group.sum(self.column)?.to_numeric()?;
+        if group.len() > 1 {
+            let count = group.count(self.column, false)?;
+            let bound = u64::try_from(group.len())
                 .map_err(|_| SolverError::invariant("AVG row count exceeds u64"))?;
-            let mean = divide(&sum.val.finite, &count.val, bound, numeric_typmod);
+            let mean = divide(&sum.val.finite, &count.val, bound, typmod);
             let endpoint = |direction| -> Result<Real> {
-                let op = Extremum { column: self.column, direction, ty, numeric_typmod };
-                Ok(op.evaluate(rows, members)?.to_numeric()?.val.finite)
+                Ok(group.extreme(self.column, direction)?.to_numeric()?.val.finite)
             };
             // PostgreSQL keeps at least the input scale. Rounding fixes both finite
             // endpoints, so even a rounded mean stays within the member interval.
@@ -89,6 +71,12 @@ impl Average {
             sum.val.finite = sum.val.is_kind(NumericKind::Finite).ite(&bounded, &real_zero());
         }
         Ok(sum)
+    }
+}
+
+impl AggEncoder for Average {
+    fn finalize(&self, group: &GroupView<'_>) -> Result<SymVal> {
+        self.mean(group).map(SymVal::Numeric)
     }
 }
 
@@ -192,7 +180,18 @@ mod tests {
         assert_numeric_eq, eval_z3_bool, int_val, numeric_sym, numeric_val, sym_row,
     };
 
-    use super::{Average, Source, divide, leading_cutoff, pow10_int, rounded_multiple};
+    use sqlws_ir::{ColumnName, SqlType};
+
+    use super::{Average, GroupView, Source, divide, leading_cutoff, pow10_int, rounded_multiple};
+    use crate::sym::{SymColMeta, SymNumeric, SymRow};
+
+    fn evaluate(average: Average, rows: &[SymRow], members: &[Bool]) -> SymNumeric {
+        let ty = if let Source::Integer = average.source { SqlType::Int } else { SqlType::Numeric };
+        let meta =
+            SymColMeta { qualifier: None, name: ColumnName::new("v"), ty, numeric_typmod: None };
+        let schema = [meta];
+        average.mean(&GroupView::new(&schema, rows, members.to_vec())).unwrap()
+    }
 
     fn assert_rounding(count: u64, places: u32) {
         let factor = pow10_int(places);
@@ -285,11 +284,11 @@ mod tests {
         let average = Average { column: 0, source: Source::Integer };
         let rows = [Some(1), None, Some(2), Some(8)].map(|n| sym_row(true, vec![int_val(n)]));
         let members = [true, true, true, false].map(Bool::from_bool);
-        let mean = average.evaluate(&rows, &members).unwrap();
+        let mean = evaluate(average, &rows, &members);
         assert!(!eval_z3_bool(&mean.is_null));
         assert_numeric_eq(&mean.val, "1.5");
         let none = [false, true, false, false].map(Bool::from_bool);
-        assert!(eval_z3_bool(&average.evaluate(&rows, &none).unwrap().is_null));
+        assert!(eval_z3_bool(&evaluate(average, &rows, &none).is_null));
     }
 
     #[test]
@@ -297,7 +296,7 @@ mod tests {
         let key = Average { column: 0, source: Source::GroupingKey };
         let rows =
             [sym_row(true, vec![numeric_val(None)]), sym_row(true, vec![numeric_val(Some("5"))])];
-        let mean = key.evaluate(&rows, &[true, false].map(Bool::from_bool)).unwrap();
+        let mean = evaluate(key, &rows, &[true, false].map(Bool::from_bool));
         assert!(eval_z3_bool(&mean.is_null));
     }
 
@@ -306,7 +305,7 @@ mod tests {
         let average =
             Average { column: 0, source: Source::Decimal(NumericTypmod::new(2, -3).unwrap()) };
         let rows = ["-1000", "0", "0"].map(|n| sym_row(true, vec![numeric_val(Some(n))]));
-        let mean = average.evaluate(&rows, &[true; 3].map(Bool::from_bool)).unwrap();
+        let mean = evaluate(average, &rows, &[true; 3].map(Bool::from_bool));
         assert_numeric_eq(&mean.val, "-333.3333333333333333");
     }
 
@@ -322,11 +321,11 @@ mod tests {
             ([true, false, true, false], "100000000000000000"),
             ([true, true, true, true], "NaN"),
         ] {
-            let result = average.evaluate(&rows, &mask.map(Bool::from_bool)).unwrap();
+            let result = evaluate(average, &rows, &mask.map(Bool::from_bool));
             assert!(!eval_z3_bool(&result.is_null));
             assert_numeric_eq(&result.val, expected);
         }
         let mask = [false, false, true, false].map(Bool::from_bool);
-        assert!(eval_z3_bool(&average.evaluate(&rows, &mask).unwrap().is_null));
+        assert!(eval_z3_bool(&evaluate(average, &rows, &mask).is_null));
     }
 }
