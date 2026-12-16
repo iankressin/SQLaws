@@ -22,13 +22,9 @@ fn load(db: &mut DuckDbSession, sql: &str, rows: Vec<Row>) -> Result<TableInstan
     db.execute_one(sql, &catalog, &inputs([("t", temporal_table(rows))]))
 }
 
-fn open_session() -> DuckDbSession {
-    DuckDbSession::open().expect("DuckDB session must initialize")
-}
-
 #[test]
 fn duckdb_round_trips_temporal_cells_with_infinities_nulls_duplicates_extremes_and_empty_tables() {
-    let mut session = open_session();
+    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
     let max = duckdb_max_timestamp();
     for rows in [
         pool_rows(),
@@ -45,7 +41,7 @@ fn duckdb_round_trips_temporal_cells_with_infinities_nulls_duplicates_extremes_a
 
 #[test]
 fn duckdb_orders_both_infinities_around_every_finite_pool_value() {
-    let mut session = open_session();
+    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
     let sql = concat!(
         "SELECT * FROM t WHERE d > DATE '-infinity' AND d < DATE 'infinity' ",
         "AND ts > TIMESTAMP '-infinity' AND ts < TIMESTAMP 'infinity' ",
@@ -60,7 +56,7 @@ fn duckdb_orders_both_infinities_around_every_finite_pool_value() {
 
 #[test]
 fn duckdb_reads_utc_timestamptz_and_temporal_extremes_and_rejects_text_beyond_either_range() {
-    let mut session = open_session();
+    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
     let max = duckdb_max_timestamp();
     let utc_midnight = CellValue::TimestampTz(midnight(2026, 11, 1));
     for (literal, expected) in [
@@ -106,16 +102,14 @@ fn duckdb_max_timestamp_bounds_the_input_domain_and_later_cells_are_unrepresenta
     assert_eq!(duckdb_input_domain().finite_timestamp_max(), max);
     assert_eq!(duckdb_input_domain().finite_timestamp_min(), Timestamp::MIN);
 
-    let mut session = open_session();
+    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
     let beyond = max.checked_add_micros(1).expect("a PostgreSQL value");
     for (index, value) in [
         (1, CellValue::Timestamp(Timestamp::MAX)),
         (2, CellValue::TimestampTz(beyond)),
         (1, CellValue::Timestamp(beyond)),
     ] {
-        let mut cells = [NULL, NULL, NULL];
-        cells[index] = value.clone();
-        let result = load(&mut session, SELECT_ALL, vec![row(cells)]);
+        let result = load(&mut session, SELECT_ALL, vec![row_with(3, index, value.clone())]);
         assert_eq!(result, Err(OracleError::UnrepresentableInDuckDb { value }));
     }
 }

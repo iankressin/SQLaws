@@ -6,10 +6,6 @@ use crate::support::prelude::*;
 
 type TableColumn = (TableName, ColumnName);
 
-pub(super) fn forms_of(forms: Forms) -> Vec<Form> {
-    [Form::Law, Form::Axiom].into_iter().filter(|form| forms.has(*form)).collect()
-}
-
 pub(super) fn call_in(form: Form, call: &Call, subject: &TableName) -> Call {
     match form {
         Form::Law => call.clone(),
@@ -65,10 +61,7 @@ fn check_duckdb(session: &mut DuckDbSession, claim: &Claim, example: &Example) {
     subject_is_query_output(session, example).unwrap_or_else(|err| {
         panic!("{name}: the subject must hold the query's DuckDB rows: {err}")
     });
-    let counts = probe_row_counts(session, &catalog, claim, slice::from_ref(&dataset));
-    let [counts] = counts.as_slice() else {
-        panic!("{name}: one dataset gives one list of counts, got {counts:?}");
-    };
+    let counts = &probe_row_counts(session, &catalog, claim, slice::from_ref(&dataset))[0];
     let (duckdb_holds, law) = (counts.iter().all(|count| *count == 0), &claim.label.text);
     assert_eq!(duckdb_holds, example.holds, "{name}: DuckDB counts {counts:?} for {law}");
 }
@@ -251,14 +244,10 @@ fn has_a_null(example: &Example, table: &TableName, column: &ColumnName) -> bool
 
 fn sets(call: &Call, param: &Param) -> bool {
     match param {
-        Param::Flag(field) => call.get(field) == Some(&Value::Flag(true)),
-        Param::Column(field) => call.get(field).is_some(),
-        Param::Columns(field) => {
-            matches!(call.get(field), Some(Value::Columns(columns)) if !columns.is_empty())
-        }
-        Param::KeyMap(field) => {
-            matches!(call.get(field), Some(Value::Pairs(pairs)) if !pairs.is_empty())
-        }
+        Param::Flag(field)
+        | Param::Column(field)
+        | Param::Columns(field)
+        | Param::KeyMap(field) => call.get(field).is_some_and(sets_option),
         Param::Table { table, .. } => call.get(table).is_some(),
         Param::TableColumn { table, column, .. } => {
             call.get(table).is_some() && call.get(column).is_some()
@@ -266,6 +255,16 @@ fn sets(call: &Call, param: &Param) -> bool {
         Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
             sets(call, left) && sets(call, right)
         }
+    }
+}
+
+pub(crate) fn sets_option(value: &Value) -> bool {
+    match value {
+        Value::Flag(set) => *set,
+        Value::Pairs(pairs) => !pairs.is_empty(),
+        Value::Column(_) => true,
+        Value::Columns(columns) => !columns.is_empty(),
+        Value::Table(_) | Value::Schema(_) => false,
     }
 }
 

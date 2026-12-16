@@ -8,11 +8,11 @@ const DUCKDB_DECIMAL_WIDTH: u8 = 38;
 pub(super) const BOUNDED_NUMERIC_PRECISION: u16 = 18;
 pub(super) const UNCONSTRAINED_NUMERIC_SCALE: u8 = 6;
 
-pub(crate) const UNCONSTRAINED_NUMERIC_TYPE: &str = "DECIMAL(38, 6)";
+pub(super) const UNCONSTRAINED_NUMERIC_TYPE: &str = "DECIMAL(38, 6)";
 
 // DuckDB reads a bare NUMERIC as DECIMAL(18,3) and rounds silently, so every numeric column is
 // declared at DuckDB's full width with the PostgreSQL scale when the bounded domain fits 38 digits.
-pub(crate) fn duckdb_numeric_scale(typmod: Option<NumericTypmod>) -> Result<u8, OracleError> {
+pub(super) fn duckdb_numeric_scale(typmod: Option<NumericTypmod>) -> Result<u8, OracleError> {
     let Some(typmod) = typmod else {
         return Ok(UNCONSTRAINED_NUMERIC_SCALE);
     };
@@ -31,7 +31,7 @@ pub(crate) fn duckdb_decimal_type_name(scale: u32) -> String {
     format!("DECIMAL({DUCKDB_DECIMAL_WIDTH}, {scale})")
 }
 
-pub(crate) fn numeric_value(numeric: &Numeric, column_scale: u8) -> Option<Value> {
+pub(super) fn numeric_value(numeric: &Numeric, column_scale: u8) -> Option<Value> {
     match numeric {
         Numeric::Finite(decimal) => finite_decimal_value(decimal, column_scale),
         Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN => None,
@@ -46,7 +46,7 @@ fn finite_decimal_value(decimal: &Decimal, column_scale: u8) -> Option<Value> {
     DuckDbDecimal::new(DUCKDB_DECIMAL_WIDTH, column_scale, units).ok().map(Value::Decimal)
 }
 
-pub(crate) fn decimal_cell(
+pub(super) fn decimal_cell(
     decimal: DuckDbDecimal,
     expected: Option<SqlType>,
 ) -> Result<CellValue, OracleError> {

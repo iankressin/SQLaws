@@ -27,9 +27,10 @@ fn axiom_violated(axiom: &Call) -> OracleError {
     OracleError::AxiomViolated { axiom: Box::new(axiom.clone()) }
 }
 
-fn order_id_renamed_to_id() -> OracleError {
-    let (expected, actual) = (vec![ColumnName::new("order_id")], vec![ColumnName::new("id")]);
-    OracleError::OutputColumnsMismatch { expected, actual }
+fn row_with(width: usize, index: usize, cell: CellValue) -> Row {
+    let mut cells = vec![NULL; width];
+    cells[index] = cell;
+    Row { cells }
 }
 
 fn tbl<const C: usize, const R: usize>(

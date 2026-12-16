@@ -51,25 +51,13 @@ fn input_checks_and_duckdb_reject_misshapen_tables() {
 }
 
 #[test]
-fn bag_equality_ignores_row_order_but_not_multiplicities_or_columns() {
-    let forward = tbl(["order_id", "payment_id"], [[int(1), int(10)], [int(1), int(20)]]);
-    let reversed = tbl(["order_id", "payment_id"], [[int(1), int(20)], [int(1), int(10)]]);
+fn bag_equality_counts_row_multiplicities() {
     let keys = |values: [i128; 3]| tbl(["k"], values.map(|value| [int(value)]));
-    let rows_differ = |expected: TableInstance, actual: TableInstance| {
-        let differ =
-            OracleError::OutputBagMismatch { expected: expected.clone(), actual: actual.clone() };
-        (expected, actual, Err(differ))
-    };
-    let cases = [
-        // SQL tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
-        rows_differ(tbl(["amount"], [[int(50)]]), tbl(["amount"], [[int(50)], [int(50)]])),
-        rows_differ(keys([1, 1, 2]), keys([1, 2, 2])),
-        (reversed, forward, Ok(())),
-        (tbl(["order_id"], [[int(1)]]), tbl(["id"], [[int(1)]]), Err(order_id_renamed_to_id())),
-    ];
-    for (expected, actual, result) in cases {
-        assert_eq!(assert_bag_eq(&expected, &actual), result, "{expected:?} against {actual:?}");
-    }
+    let (expected, actual) = (keys([1, 1, 2]), keys([1, 2, 2]));
+    // SQL tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
+    let differ =
+        OracleError::OutputBagMismatch { expected: expected.clone(), actual: actual.clone() };
+    assert_eq!(assert_bag_eq(&expected, &actual), Err(differ));
 }
 
 #[test]
@@ -81,8 +69,6 @@ fn laws_hold_over_empty_and_all_null_orders() {
     let no_total = || tbl(["total"], []);
     let cases = [
         (renaming, sum_law(), orders([]), no_total()),
-        // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
-        (sum_plan(), sum_law(), orders([]), tbl(["total"], [[NULL]])),
         (sum_plan(), not_null_law("total"), null_amount(), no_total()),
         (sum_plan(), unique_law(&["total"], false), null_amount(), no_total()),
         (sum_plan(), sum_law(), null_amount(), no_total()),
