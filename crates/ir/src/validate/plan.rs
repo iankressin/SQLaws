@@ -222,18 +222,8 @@ fn aggregate_column(
 }
 
 fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<(), IrError> {
-    match typecheck_expression(schema, expr)?.sql() {
-        Some(SqlType::Bool) | None => Ok(()),
-        Some(
-            actual @ (SqlType::Int
-            | SqlType::Text
-            | SqlType::Date
-            | SqlType::Timestamp
-            | SqlType::TimestampTz
-            | SqlType::Numeric
-            | SqlType::Opaque),
-        ) => Err(IrError::PredicateNotBool { actual }),
-    }
+    let not_bool = typecheck_expression(schema, expr)?.sql().filter(|ty| *ty != SqlType::Bool);
+    not_bool.map_or(Ok(()), |actual| Err(IrError::PredicateNotBool { actual }))
 }
 
 /// The type of `expr` over `schema`, or `None` for an untyped `NULL`.
@@ -298,23 +288,21 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
 
 fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, IrError> {
     let nullable = left.nullable || right.nullable;
-    if numeric_promotion(left.sql(), right.sql()).is_some() {
-        match op {
-            BinaryOp::Eq
-            | BinaryOp::Neq
-            | BinaryOp::Lt
-            | BinaryOp::Lte
-            | BinaryOp::Gt
-            | BinaryOp::Gte => return Ok(Typed::known(SqlType::Bool, nullable)),
-            BinaryOp::Add | BinaryOp::Sub => return Ok(Typed::known(SqlType::Numeric, nullable)),
-            BinaryOp::And
-            | BinaryOp::Or
-            | BinaryOp::TextBefore
-            | BinaryOp::Like
-            | BinaryOp::ILike => {}
-        }
-    }
+    let promoted = promotes_to_numeric(left.sql(), right.sql());
     let (operand_ty, result_ty, context) = match op {
+        BinaryOp::Eq
+        | BinaryOp::Neq
+        | BinaryOp::Lt
+        | BinaryOp::Lte
+        | BinaryOp::Gt
+        | BinaryOp::Gte
+            if promoted =>
+        {
+            return Ok(Typed::known(SqlType::Bool, nullable));
+        }
+        BinaryOp::Add | BinaryOp::Sub if promoted => {
+            return Ok(Typed::known(SqlType::Numeric, nullable));
+        }
         BinaryOp::Eq | BinaryOp::Neq => {
             (left.sql(), SqlType::Bool, TypeContext::EqualityComparison)
         }
@@ -343,35 +331,18 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
     Ok(Typed::known(result_ty, nullable))
 }
 
-const fn is_numeric_compatible(ty: Option<SqlType>) -> bool {
-    match ty {
-        None | Some(SqlType::Int | SqlType::Numeric) => true,
-        Some(
-            SqlType::Bool
-            | SqlType::Text
-            | SqlType::Date
-            | SqlType::Timestamp
-            | SqlType::TimestampTz
-            | SqlType::Opaque,
-        ) => false,
-    }
+fn has_numeric(left: Option<SqlType>, right: Option<SqlType>) -> bool {
+    left == Some(SqlType::Numeric) || right == Some(SqlType::Numeric)
 }
 
-fn numeric_promotion(left: Option<SqlType>, right: Option<SqlType>) -> Option<SqlType> {
-    let has_numeric = left == Some(SqlType::Numeric) || right == Some(SqlType::Numeric);
-    if has_numeric && is_numeric_compatible(left) && is_numeric_compatible(right) {
-        Some(SqlType::Numeric)
-    } else {
-        None
-    }
+// PostgreSQL implicitly casts an int operand to numeric when the other operand is numeric.
+fn promotes_to_numeric(left: Option<SqlType>, right: Option<SqlType>) -> bool {
+    has_numeric(left, right)
+        && [left, right].into_iter().all(|ty| ty.is_none_or(SqlType::is_numeric))
 }
 
 fn arithmetic_operand_type(left: Typed, right: Typed) -> SqlType {
-    if left.sql() == Some(SqlType::Numeric) || right.sql() == Some(SqlType::Numeric) {
-        SqlType::Numeric
-    } else {
-        SqlType::Int
-    }
+    if has_numeric(left.sql(), right.sql()) { SqlType::Numeric } else { SqlType::Int }
 }
 
 fn ordering_operand_type(left: Typed, right: Typed) -> SqlType {

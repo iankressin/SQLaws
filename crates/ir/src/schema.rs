@@ -26,6 +26,20 @@ impl SqlType {
             Self::Bool | Self::Text | Self::Opaque => false,
         }
     }
+
+    /// Whether values of the type are numbers, which arithmetic, SUM and AVG accept.
+    #[must_use]
+    pub const fn is_numeric(self) -> bool {
+        match self {
+            Self::Int | Self::Numeric => true,
+            Self::Bool
+            | Self::Text
+            | Self::Date
+            | Self::Timestamp
+            | Self::TimestampTz
+            | Self::Opaque => false,
+        }
+    }
 }
 
 /// A text collation whose ordering the verifier models.
@@ -189,14 +203,7 @@ impl OutputSchema {
     /// Returns [`IrError::UnknownColumn`] if no column matches `column`, or
     /// [`IrError::AmbiguousColumn`] if multiple columns share `column`.
     pub fn resolve_unqualified(&self, column: &ColumnName) -> Result<&OutputColumn, IrError> {
-        let mut matches = self.columns.iter().filter(|col| &col.name == column);
-        let Some(first) = matches.next() else {
-            return Err(IrError::UnknownColumn(ColumnRef::unqualified(column.clone())));
-        };
-        if matches.next().is_some() {
-            return Err(IrError::AmbiguousColumn(column.clone()));
-        }
-        Ok(first)
+        self.resolve(&ColumnRef::unqualified(column.clone()))
     }
 }
 
