@@ -4,8 +4,8 @@ use sqlws_frontend::{CastType, FrontendError, TemporalError};
 use sqlws_ir::SqlType;
 
 use crate::common::{
-    assert_unsupported_rows, assert_unsupported_span, assert_where_sections, columns, ir_source,
-    lower_err, lower_ok, plan_report, rows, sections, span_text, split_sections,
+    assert_error_rows, assert_outcome, assert_plan_report, assert_unsupported,
+    assert_unsupported_rows, assert_where_rows, ir_source, lower_err, rows, span_text,
 };
 
 const TEMPORAL: &str = "
@@ -24,53 +24,69 @@ const MOTIVATING_QUERY: &str = "SELECT token, open_time, close_time, open, high,
                                 WHERE token = 'BTC' \
                                 AND open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')";
 
-const SELECT_LIST_QUERIES: [&str; 4] = [
-    "SELECT e.id, s.starts_on >= '2026-11-01' AS upcoming, \
-     e.instant < '2026-11-01 12:00' AS before_noon \
-     FROM events e \
-     INNER JOIN shifts s ON e.id = s.event_id AND s.starts_at > '2026-11-01' \
-     WHERE e.local_ts BETWEEN '2026-11-01' AND '2026-11-02'",
-    "SELECT starts_on, starts_on < '2026-11-01' AS early, COUNT(*) AS shifts \
-     FROM shifts GROUP BY starts_on",
-    "SELECT id, instant <@ tstzrange('2026-11-01', NULL) AS since_november FROM events",
-    "SELECT DATE '2026-11-01' AS d, '2026-11-01 10:00'::timestamp AS ts, \
-     CAST('2026-11-01' AS timestamptz) AS tz, '2026-11-01' AS untyped \
-     FROM events",
-];
+const MOTIVATING_PLAN: &str = "
+  Project [token AS token, open_time AS open_time, close_time AS close_time, open AS open, high AS high, low AS low, close AS close]
+    Filter [(token = 'BTC') AND ((open_time >= TIMESTAMPTZ '2026-11-01 00:00:00+00') AND (open_time < TIMESTAMPTZ '2026-11-08 00:00:00+00'))]
+      Scan public.int_binance_token_prices
+  columns: token text not null, open_time timestamptz not null, close_time timestamptz not null, open text, high text, low text, close text
+";
 
-const TYPED_NULL_SELECT_LISTS: [&str; 3] = [
-    "SELECT NULL::date AS d, CAST(NULL AS timestamp(3)) AS ts, NULL::timestamptz AS tz, \
-     NULL::int AS i, NULL::bigint AS b, NULL::bool AS f, NULL::text AS t, \
-     NULL::varchar(5) AS v, NULL AS u, NULL::date::timestamptz AS nested, \
-     NULL::text::date AS from_text, NULL::date = '2026-11-01' AS compared \
-     FROM events",
-    "SELECT event_day, NULL::date AS no_day, COUNT(*) AS n FROM events GROUP BY event_day",
-    "SELECT NULL::int2 AS a, NULL::int4 AS b, NULL::int8 AS c, NULL::int AS d, \
-     NULL::bool AS e, NULL::character varying AS f, NULL::character varying(3) AS g, \
-     NULL::timestamp without time zone AS h, NULL::timestamp with time zone AS i, \
-     NULL::timestamptz(0) AS j, NULL::timestamp(7) AS k, \
-     CAST(NULL AS varchar(10485760)) AS l, NULL::numeric AS m, NULL::decimal AS n, \
-     NULL::dec(3) AS o, NULL::numeric(5,2) AS p FROM events",
-];
+const TEMPORAL_PLANS: &str = "
+## temporal select lists
+SELECT e.id, s.starts_on >= '2026-11-01' AS upcoming, e.instant < '2026-11-01 12:00' AS before_noon FROM events e
+INNER JOIN shifts s ON e.id = s.event_id AND s.starts_at > '2026-11-01' WHERE e.local_ts BETWEEN '2026-11-01' AND '2026-11-02'
+  Project [e.id AS id, s.starts_on >= DATE '2026-11-01' AS upcoming, e.instant < TIMESTAMPTZ '2026-11-01 07:00:00+00' AS before_noon]
+    Filter [(e.local_ts >= TIMESTAMP '2026-11-01 00:00:00') AND (e.local_ts <= TIMESTAMP '2026-11-02 00:00:00')]
+      Join [INNER ON (e.id = s.event_id) AND (s.starts_at > TIMESTAMPTZ '2026-10-31 19:00:00+00')]
+        Scan public.events AS e
+        Scan public.shifts AS s
+  columns: id int not null, upcoming bool not null, before_noon bool
+SELECT starts_on, starts_on < '2026-11-01' AS early, COUNT(*) AS shifts FROM shifts GROUP BY starts_on
+  Project [starts_on AS starts_on, starts_on < DATE '2026-11-01' AS early, shifts AS shifts]
+    Aggregate [group_by: starts_on; aggs: COUNT(*) AS shifts]
+      Scan public.shifts
+  columns: starts_on date not null, early bool not null, shifts int not null
+SELECT id, instant <@ tstzrange('2026-11-01', NULL) AS since_november FROM events
+  Project [id AS id, instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00' AS since_november]
+    Scan public.events
+  columns: id int not null, since_november bool
+SELECT DATE '2026-11-01' AS d, '2026-11-01 10:00'::timestamp AS ts, CAST('2026-11-01' AS timestamptz) AS tz, '2026-11-01' AS untyped FROM events
+  Project [DATE '2026-11-01' AS d, TIMESTAMP '2026-11-01 10:00:00' AS ts, TIMESTAMPTZ '2026-10-31 19:00:00+00' AS tz, '2026-11-01' AS untyped]
+    Scan public.events
+  columns: d date not null, ts timestamp not null, tz timestamptz not null, untyped text not null
+## typed NULL select lists
+SELECT NULL::date AS d, CAST(NULL AS timestamp(3)) AS ts, NULL::timestamptz AS tz, NULL::int AS i, NULL::bigint AS b,
+NULL::bool AS f, NULL::text AS t, NULL::varchar(5) AS v, NULL AS u, NULL::date::timestamptz AS nested,
+NULL::text::date AS from_text, NULL::date = '2026-11-01' AS compared FROM events
+  Project [NULL::DATE AS d, NULL::TIMESTAMP AS ts, NULL::TIMESTAMPTZ AS tz, NULL::INT AS i, NULL::INT AS b, NULL::BOOL AS f, NULL::TEXT AS t, NULL::TEXT AS v, NULL AS u, NULL::TIMESTAMPTZ AS nested, NULL::DATE AS from_text, NULL::DATE = DATE '2026-11-01' AS compared]
+    Scan public.events
+  columns: d date, ts timestamp, tz timestamptz, i int, b int, f bool, t text, v text, u text, nested timestamptz, from_text date, compared bool
+SELECT event_day, NULL::date AS no_day, COUNT(*) AS n FROM events GROUP BY event_day
+  Project [event_day AS event_day, NULL::DATE AS no_day, n AS n]
+    Aggregate [group_by: event_day; aggs: COUNT(*) AS n]
+      Scan public.events
+  columns: event_day date, no_day date, n int not null
+SELECT NULL::int2 AS a, NULL::int4 AS b, NULL::int8 AS c, NULL::int AS d, NULL::bool AS e, NULL::character varying AS f,
+NULL::character varying(3) AS g, NULL::timestamp without time zone AS h, NULL::timestamp with time zone AS i, NULL::timestamptz(0) AS j,
+NULL::timestamp(7) AS k, CAST(NULL AS varchar(10485760)) AS l, NULL::numeric AS m, NULL::decimal AS n, NULL::dec(3) AS o, NULL::numeric(5,2) AS p FROM events
+  Project [NULL::INT AS a, NULL::INT AS b, NULL::INT AS c, NULL::INT AS d, NULL::BOOL AS e, NULL::TEXT AS f, NULL::TEXT AS g, NULL::TIMESTAMP AS h, NULL::TIMESTAMPTZ AS i, NULL::TIMESTAMPTZ AS j, NULL::TIMESTAMP AS k, NULL::TEXT AS l, NULL::NUMERIC AS m, NULL::NUMERIC AS n, NULL::NUMERIC AS o, NULL::NUMERIC AS p]
+    Scan public.events
+  columns: a int, b int, c int, d int, e bool, f text, g text, h timestamp, i timestamptz, j timestamptz, k timestamp, l text, m numeric, n numeric, o numeric, p numeric
+";
 
 #[test]
-fn snapshot_temporal_plans() {
-    insta::assert_snapshot!(sections([
-        ("motivating tstzrange query", plan_report(UTC_PRICES, &[MOTIVATING_QUERY])),
-        ("temporal select lists", plan_report(TEMPORAL, &SELECT_LIST_QUERIES)),
-        ("typed NULL select lists", plan_report(TEMPORAL, &TYPED_NULL_SELECT_LISTS)),
-    ]));
+fn temporal_and_typed_null_select_lists_lower_to_their_plans() {
+    assert_plan_report(TEMPORAL, TEMPORAL_PLANS);
 }
 
 #[test]
 fn explicit_offsets_ignore_the_session_zone() {
     let schema_in_session_zone = format!("[session]\ntime_zone = \"+05:00\"\n{UTC_PRICES}");
-    let in_session_zone = lower_ok(&schema_in_session_zone, MOTIVATING_QUERY);
-    assert_eq!(in_session_zone.plan, lower_ok(UTC_PRICES, MOTIVATING_QUERY).plan);
+    for schema in [UTC_PRICES, &schema_in_session_zone] {
+        assert_plan_report(schema, &format!("{MOTIVATING_QUERY}{MOTIVATING_PLAN}"));
+    }
 }
 
-/// Every `## heading` section holds `condition | predicate` rows: the WHERE `condition` of
-/// `SELECT id FROM events` lowers to the filter `predicate`.
 const WHERE_CONDITIONS: &str = r#"
 ## typed_literals_and_casts
 event_day = DATE '2026-11-01' | event_day = DATE '2026-11-01'
@@ -225,7 +241,7 @@ tsrange(NULL, NULL) @> NULL::timestamp | NULL::TIMESTAMP >= TIMESTAMP '-infinity
 
 #[test]
 fn where_conditions_lower_like_postgres() {
-    assert_where_sections(TEMPORAL, "SELECT id FROM events", WHERE_CONDITIONS);
+    assert_where_rows(TEMPORAL, "SELECT id FROM events", WHERE_CONDITIONS);
 }
 
 /// Each `condition | literal | type | message` row: `SELECT id FROM events WHERE {condition}`
@@ -266,8 +282,6 @@ fn invalid_temporal_literals_report_postgres_messages_and_the_literal_span() {
     }
 }
 
-/// Every `## heading` section holds `condition | span | message` rows: `SELECT id FROM events WHERE
-/// {condition}` fails with the Postgres range error `message`, spanning `span`.
 const RANGE_ERRORS: &str = r#"
 ## range_literals_and_constructors
 instant <@ tstzrange('2026-11-08', '2026-11-01') | tstzrange('2026-11-08', '2026-11-01') | range lower bound must be less than or equal to range upper bound
@@ -293,19 +307,10 @@ NULL::int <@ daterange('2026-11-01', NULL) | NULL | operator does not exist: INT
 
 #[test]
 fn range_errors_report_postgres_messages_and_spans() {
-    for (_, table) in split_sections(RANGE_ERRORS) {
-        for [condition, spanned, message] in rows(table) {
-            let sql = format!("SELECT id FROM events WHERE {condition}");
-            let err = lower_err(TEMPORAL, &sql);
-            assert!(matches!(err, FrontendError::InvalidRange { .. }), "`{sql}`: {err:?}");
-            assert_eq!(err.to_string(), message, "`{sql}`");
-            assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
-        }
-    }
+    let is_range_error = |err: &FrontendError| matches!(err, FrontendError::InvalidRange { .. });
+    assert_error_rows(TEMPORAL, "SELECT id FROM events WHERE ", RANGE_ERRORS, is_range_error);
 }
 
-/// Each `sql | construct | span` row: lowering `sql` fails on the unsupported `construct`, spanning
-/// `span`.
 const UNSUPPORTED_CONSTRUCTS: &str = "
 SELECT id FROM events WHERE event_day::timestamp > TIMESTAMP '2026-11-01' | cast of column `event_day` to TIMESTAMP | event_day
 SELECT id FROM events WHERE local_ts::timestamp(3) > TIMESTAMP '2026-11-01' | cast of column `local_ts` to TIMESTAMP | local_ts
@@ -373,19 +378,21 @@ const POSTGRES_16_NULL_CASTS: [(&str, CastType, [Postgres16; 10]); 10] = [
     ("numeric", CastType::Numeric, [OK, OK, OK, NO, OK, OK, NO, NO, NO, OK]),
 ];
 
+const INT_TO_BOOL: &str = "cast of INT to BOOL (PostgreSQL casts only a 4-byte integer to boolean, \
+                           and sqlws INT does not keep the width)";
+
 fn assert_null_cast(source: (&str, CastType), target: (&str, CastType), postgres: Postgres16) {
     let ((source_name, source_type), (target_name, target_type)) = (source, target);
     let sql = format!("SELECT NULL::{source_name}::{target_name} AS v FROM events");
     let from = source_type.sql_type();
     if from == SqlType::Int && target_type == CastType::Bool {
-        assert_unsupported_span(TEMPORAL, &sql, "NULL");
+        assert_unsupported(&sql, &lower_err(TEMPORAL, &sql), INT_TO_BOOL, "NULL");
         return;
     }
     match postgres {
         Postgres16::Casts => {
             let ty = target_type.sql_type().to_string().to_lowercase();
-            let lowered = lower_ok(TEMPORAL, &sql);
-            assert_eq!(columns(&lowered.output_schema.columns), format!("v {ty}"), "`{sql}`");
+            assert_outcome(TEMPORAL, &sql, &format!("v {ty}"));
         }
         Postgres16::CannotCast => {
             let err = lower_err(TEMPORAL, &sql);
@@ -406,26 +413,21 @@ fn every_cast_pair_of_typed_null_follows_postgres_16() {
     }
 }
 
-/// Each `sql | message` row is rejected with the cast error `message` Postgres gives, spanning `NULL`.
 const INVALID_NULL_CASTS: &str = "
-SELECT id FROM events WHERE event_day = NULL::int::date | cannot cast type INT to DATE
-SELECT id FROM events WHERE id = CAST(CAST(NULL AS boolean) AS bigint) | cannot cast type BOOL to BIGINT
-SELECT NULL::timestamptz::int2 AS n FROM events | cannot cast type TIMESTAMPTZ to SMALLINT
-SELECT id FROM events WHERE (NULL::date)::boolean | cannot cast type DATE to BOOL
-SELECT id FROM events WHERE instant = NULL::bool::timestamptz | cannot cast type BOOL to TIMESTAMPTZ
-SELECT NULL::bool::numeric AS n FROM events | cannot cast type BOOL to NUMERIC
-SELECT NULL::date::numeric(5,2) AS n FROM events | cannot cast type DATE to NUMERIC
-SELECT NULL::numeric::boolean AS f FROM events | cannot cast type NUMERIC to BOOL
+SELECT id FROM events WHERE event_day = NULL::int::date | NULL | cannot cast type INT to DATE
+SELECT id FROM events WHERE id = CAST(CAST(NULL AS boolean) AS bigint) | NULL | cannot cast type BOOL to BIGINT
+SELECT NULL::timestamptz::int2 AS n FROM events | NULL | cannot cast type TIMESTAMPTZ to SMALLINT
+SELECT id FROM events WHERE (NULL::date)::boolean | NULL | cannot cast type DATE to BOOL
+SELECT id FROM events WHERE instant = NULL::bool::timestamptz | NULL | cannot cast type BOOL to TIMESTAMPTZ
+SELECT NULL::bool::numeric AS n FROM events | NULL | cannot cast type BOOL to NUMERIC
+SELECT NULL::date::numeric(5,2) AS n FROM events | NULL | cannot cast type DATE to NUMERIC
+SELECT NULL::numeric::boolean AS f FROM events | NULL | cannot cast type NUMERIC to BOOL
 ";
 
 #[test]
 fn invalid_casts_of_typed_null_report_postgres_errors_and_spans() {
-    for [sql, message] in rows(INVALID_NULL_CASTS) {
-        let err = lower_err(TEMPORAL, sql);
-        assert!(matches!(err, FrontendError::InvalidCast { .. }), "`{sql}`: {err:?}");
-        assert_eq!(err.to_string(), message, "`{sql}`");
-        assert_eq!(span_text(sql, &err), "NULL", "`{sql}`");
-    }
+    let is_cast_error = |err: &FrontendError| matches!(err, FrontendError::InvalidCast { .. });
+    assert_error_rows(TEMPORAL, "", INVALID_NULL_CASTS, is_cast_error);
 }
 
 /// Each `sql | message` row fails with the IR error `message`, spanning its SELECT.

@@ -1,16 +1,14 @@
 use sqlws_frontend::FrontendError;
 
 use crate::common::{
-    assert_unsupported_rows, assert_where_sections, columns, ir_source, lower_err, lower_ok, rows,
-    span_text, split_sections,
+    assert_error_rows, assert_plan_report, assert_unsupported_rows, assert_where_rows, ir_source,
+    lower_err, rows,
 };
 
 const LEDGER: &str = "
 ledger(id int not null, amount numeric(10,2), fee numeric, label text, flag bool, posted_on date)
 ";
 
-/// Every `## heading` section holds `condition | predicate` rows: the WHERE `condition` of
-/// `SELECT id FROM ledger` lowers to the filter `predicate`.
 const WHERE_CONDITIONS: &str = "
 ## untyped_strings_read_as_numeric_only_beside_numeric_operands
 amount = '1.5' | amount = NUMERIC '1.5'
@@ -132,39 +130,32 @@ CAST(amount AS decimal) <= fee::dec | amount <= fee
 
 #[test]
 fn numeric_where_conditions_lower_like_postgres() {
-    assert_where_sections(LEDGER, "SELECT id FROM ledger", WHERE_CONDITIONS);
+    assert_where_rows(LEDGER, "SELECT id FROM ledger", WHERE_CONDITIONS);
 }
+
+const NUMERIC_PLANS: &str = "
+SELECT amount + fee AS a, id + amount AS b, -amount AS c, id + id AS d, 1.5 + 1 AS e, -1.5 AS f, id - 1 AS g, -(id + fee) AS h FROM ledger
+  Project [amount + fee AS a, id + amount AS b, -amount AS c, id + id AS d, NUMERIC '1.5' + 1 AS e, NUMERIC '-1.5' AS f, id - 1 AS g, -(id + fee) AS h]
+    Scan public.ledger
+  columns: a numeric, b numeric, c numeric, d int not null, e numeric not null, f numeric not null, g int not null, h numeric
+SELECT id, SUM(amount) AS total, SUM(fee) AS fees, COUNT(fee) AS n FROM ledger GROUP BY id
+  Project [id AS id, total AS total, fees AS fees, n AS n]
+    Aggregate [group_by: id; aggs: SUM(amount) AS total, SUM(fee) AS fees, COUNT(fee) AS n]
+      Scan public.ledger
+  columns: id int not null, total numeric, fees numeric, n int not null
+SELECT SUM(amount) AS total FROM ledger WHERE amount > '0'
+  Project [total AS total]
+    Aggregate [aggs: SUM(amount) AS total]
+      Filter [amount > NUMERIC '0']
+        Scan public.ledger
+  columns: total numeric
+";
 
 #[test]
 fn arithmetic_and_sum_results_take_numeric_types() {
-    let arithmetic = lower_ok(
-        LEDGER,
-        "SELECT amount + fee AS a, id + amount AS b, -amount AS c, id + id AS d, 1.5 + 1 AS e, \
-         -1.5 AS f, id - 1 AS g, -(id + fee) AS h FROM ledger",
-    );
-    assert_eq!(
-        columns(&arithmetic.output_schema.columns),
-        "a numeric, b numeric, c numeric, d int not null, e numeric not null, f numeric not null, \
-         g int not null, h numeric"
-    );
-    let sums = lower_ok(
-        LEDGER,
-        "SELECT id, SUM(amount) AS total, SUM(fee) AS fees, COUNT(fee) AS n FROM ledger GROUP BY id",
-    );
-    assert_eq!(
-        columns(&sums.output_schema.columns),
-        "id int not null, total numeric, fees numeric, n int not null"
-    );
-    let plan = lower_ok(LEDGER, "SELECT SUM(amount) AS total FROM ledger WHERE amount > '0'").plan;
-    assert_eq!(
-        plan.to_string(),
-        "Project [total AS total]\n  Aggregate [aggs: SUM(amount) AS total]\n    \
-         Filter [amount > NUMERIC '0']\n      Scan public.ledger"
-    );
+    assert_plan_report(LEDGER, NUMERIC_PLANS);
 }
 
-/// Every `## heading` section holds `condition | span | message` rows: lowering `SELECT id FROM
-/// ledger WHERE {condition}` fails with the Postgres numeric error `message`, spanning `span`.
 const NUMERIC_ERRORS: &str = r#"
 ## conversion_errors
 fee = 'abc'::numeric | 'abc' | invalid input syntax for type numeric: "abc"
@@ -198,15 +189,9 @@ fee = 1.5::dec(5,-1001) | 1.5 | NUMERIC scale -1001 must be between -1000 and 10
 
 #[test]
 fn numeric_errors_repeat_postgres_messages_and_spans() {
-    for (_, table) in split_sections(NUMERIC_ERRORS) {
-        for [condition, spanned, message] in rows(table) {
-            let sql = format!("SELECT id FROM ledger WHERE {condition}");
-            let err = lower_err(LEDGER, &sql);
-            assert!(matches!(err, FrontendError::InvalidNumeric { .. }), "`{sql}`: {err:?}");
-            assert_eq!(err.to_string(), message, "`{sql}`");
-            assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
-        }
-    }
+    let is_numeric_error =
+        |err: &FrontendError| matches!(err, FrontendError::InvalidNumeric { .. });
+    assert_error_rows(LEDGER, "SELECT id FROM ledger WHERE ", NUMERIC_ERRORS, is_numeric_error);
     let err = lower_err(LEDGER, "SELECT NULL::numeric(0,0) AS n FROM ledger");
     assert_eq!(err.to_string(), "NUMERIC precision 0 must be between 1 and 1000");
 }
@@ -222,12 +207,8 @@ SELECT FALSE::decimal(5,2) AS n FROM ledger | FALSE | cannot cast type BOOL to N
 
 #[test]
 fn casts_postgres_lacks_between_numeric_and_bool_or_temporal_types_are_invalid() {
-    for [sql, spanned, message] in rows(INVALID_NUMERIC_CASTS) {
-        let err = lower_err(LEDGER, sql);
-        assert!(matches!(err, FrontendError::InvalidCast { .. }), "`{sql}`: {err:?}");
-        assert_eq!(err.to_string(), message, "`{sql}`");
-        assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
-    }
+    let is_cast_error = |err: &FrontendError| matches!(err, FrontendError::InvalidCast { .. });
+    assert_error_rows(LEDGER, "", INVALID_NUMERIC_CASTS, is_cast_error);
 }
 
 const UNMODELLED_NUMERIC_CASTS: &str = "

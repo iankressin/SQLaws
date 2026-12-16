@@ -2282,7 +2282,6 @@ dependencies = [
 name = "sqlws-frontend"
 version = "0.7.0"
 dependencies = [
- "insta",
  "jiff",
  "serde",
  "sqlparser",

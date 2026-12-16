@@ -42,7 +42,6 @@ impl Radix {
 #[derive(Debug, Default)]
 struct Group {
     value: u64,
-    bits: u32,
     len: u32,
 }
 
@@ -52,10 +51,10 @@ struct DecimalLimbs {
 }
 
 impl DecimalLimbs {
-    fn fold(&mut self, group: &Group) {
-        let low_bits = group.bits / 2;
-        self.shift_add(group.bits - low_bits, group.value >> low_bits);
-        self.shift_add(low_bits, group.value & ((1 << low_bits) - 1));
+    fn fold(&mut self, value: u64, bits: u32) {
+        let low_bits = bits / 2;
+        self.shift_add(bits - low_bits, value >> low_bits);
+        self.shift_add(low_bits, value & ((1 << low_bits) - 1));
     }
 
     fn shift_add(&mut self, bits: u32, addend: u64) {
@@ -111,14 +110,13 @@ impl IntegerScan {
             self.fold_group()?;
         }
         self.group.value = (self.group.value << self.radix.bits_per_digit()) | digit;
-        self.group.bits += self.radix.bits_per_digit();
         self.group.len += 1;
         self.saw_digit = true;
         Ok(())
     }
 
     fn fold_group(&mut self) -> Result<(), NumericParseError> {
-        self.total.fold(&self.group);
+        self.total.fold(self.group.value, self.group.len * self.radix.bits_per_digit());
         self.group = Group::default();
         if self.total.overflows_numeric() {
             return Err(NumericParseError::Overflow);

@@ -78,7 +78,7 @@ impl Decoder {
             return Ok(FieldMask::DATE);
         }
         let day_fraction = fraction_value(fraction).ok_or(DecodeError::Malformed)?;
-        self.tm.time = TimeOfDay::from_day_fraction(day_fraction).ok_or(DecodeError::Malformed)?;
+        self.time = TimeOfDay::from_day_fraction(day_fraction).ok_or(DecodeError::Malformed)?;
         Ok(FieldMask::DATE | FieldMask::TIME)
     }
 
@@ -101,18 +101,20 @@ impl Decoder {
             match keywords::lookup(part) {
                 Some(Keyword::Filler) => numbers.push(part),
                 Some(Keyword::Month(month)) => {
-                    self.tm.month = i64::from(month);
+                    self.date.month = i64::from(month);
                     text_month = true;
                     known.claim(FieldMask::MONTH)?;
                 }
                 Some(
-                    Keyword::Reserved(_)
+                    Keyword::Special(_)
+                    | Keyword::Now
+                    | Keyword::RelativeDay
+                    | Keyword::Midnight
                     | Keyword::Weekday
                     | Keyword::Meridiem(_)
                     | Keyword::Era(_)
                     | Keyword::DaylightSaving
-                    | Keyword::Unit(_)
-                    | Keyword::TimeMarker,
+                    | Keyword::Prefix(_),
                 )
                 | None => return Err(DecodeError::Malformed),
             }
@@ -143,7 +145,7 @@ impl Decoder {
             if text.len() - rest.len() > 2 {
                 return self.concatenated(text, seen | FieldMask::DATE);
             }
-            self.tm.time.micros = fraction_micros(rest).ok_or(DecodeError::Malformed)?;
+            self.time.micros = fraction_micros(rest).ok_or(DecodeError::Malformed)?;
         } else if !rest.is_empty() {
             return Err(DecodeError::Malformed);
         }
@@ -152,7 +154,7 @@ impl Decoder {
             && seen.intersection(FieldMask::DATE) == FieldMask::YEAR
             && (1..=366).contains(&value);
         if is_day_of_year {
-            self.tm.day_of_year = value;
+            self.day_of_year = value;
             return Ok(FieldMask::DAY_OF_YEAR | FieldMask::MONTH | FieldMask::DAY);
         }
         let claimed = self.place_date_number(value, text, text_month, seen)?;
@@ -181,8 +183,8 @@ impl Decoder {
                 if text_month && long && self.year_style == YearStyle::TwoDigit =>
             {
                 self.year_style = YearStyle::Written;
-                self.tm.day = self.tm.year;
-                self.tm.year = value;
+                self.date.day = self.date.year;
+                self.date.year = value;
                 Ok(FieldMask::DAY)
             }
             FieldMask::MONTH | FieldMask::YEAR_MONTH => Ok(self.set_day(value)),
@@ -203,17 +205,17 @@ impl Decoder {
     }
 
     fn set_year(&mut self, value: i64) -> FieldMask {
-        self.tm.year = value;
+        self.date.year = value;
         FieldMask::YEAR
     }
 
     fn set_month(&mut self, value: i64) -> FieldMask {
-        self.tm.month = value;
+        self.date.month = value;
         FieldMask::MONTH
     }
 
     fn set_day(&mut self, value: i64) -> FieldMask {
-        self.tm.day = value;
+        self.date.day = value;
         FieldMask::DAY
     }
 
@@ -227,7 +229,7 @@ impl Decoder {
         if let Some((digits, fraction)) =
             text.find('.').and_then(|point| text.split_at_checked(point))
         {
-            self.tm.time.micros = fraction_micros(fraction).ok_or(DecodeError::Malformed)?;
+            self.time.micros = fraction_micros(fraction).ok_or(DecodeError::Malformed)?;
             return self.concatenated_time(digits, seen);
         }
         if !seen.contains(FieldMask::DATE) && text.len() >= 6 {
@@ -242,9 +244,9 @@ impl Decoder {
             digits.split_at_checked(length - 2).ok_or(DecodeError::Malformed)?;
         let (year, month) =
             year_and_month.split_at_checked(length - 4).ok_or(DecodeError::Malformed)?;
-        self.tm.day = wrapping_atoi(day);
-        self.tm.month = wrapping_atoi(month);
-        self.tm.year = wrapping_atoi(year);
+        self.date.day = wrapping_atoi(day);
+        self.date.month = wrapping_atoi(month);
+        self.date.year = wrapping_atoi(year);
         if year.len() == 2 {
             self.year_style = YearStyle::TwoDigit;
         }
@@ -265,9 +267,9 @@ impl Decoder {
             _ => return Err(DecodeError::Malformed),
         };
         let (hour, minute) = hour_and_minute.split_at_checked(2).ok_or(DecodeError::Malformed)?;
-        self.tm.time.hour = wrapping_atoi(hour);
-        self.tm.time.minute = wrapping_atoi(minute);
-        self.tm.time.second = wrapping_atoi(second);
+        self.time.hour = wrapping_atoi(hour);
+        self.time.minute = wrapping_atoi(minute);
+        self.time.second = wrapping_atoi(second);
         Ok(FieldMask::TIME)
     }
 }
