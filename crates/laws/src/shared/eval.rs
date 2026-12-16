@@ -81,8 +81,8 @@ fn binary(op: BinaryOp, left: CellValue, right: CellValue) -> Result<CellValue, 
         BinaryOp::Gte => Ok(truth_cell(order(&left, &right)?.map(Ordering::is_ge))),
         BinaryOp::TextBefore => text_before(&left, &right),
         BinaryOp::Like | BinaryOp::ILike => match_pattern(op, &left, &right),
-        BinaryOp::Add => arithmetic(Arithmetic::Add, &left, &right),
-        BinaryOp::Sub => arithmetic(Arithmetic::Sub, &left, &right),
+        BinaryOp::Add => arithmetic(&left, &right, i128::checked_add, numeric_sum),
+        BinaryOp::Sub => arithmetic(&left, &right, i128::checked_sub, numeric_difference),
     }
 }
 
@@ -207,6 +207,7 @@ fn numeric_operands(
     left: &CellValue,
     right: &CellValue,
 ) -> Result<Option<(Numeric, Numeric)>, WorldError> {
+    let is_numeric = |value: &CellValue| value.sql_type() == Some(SqlType::Numeric);
     if !is_numeric(left) && !is_numeric(right) {
         return Ok(None);
     }
@@ -222,10 +223,6 @@ fn numeric_order(left: &Numeric, right: &Numeric) -> Result<Ordering, WorldError
         return Ok(left.cmp(right));
     };
     Total::of_decimal(left_decimal)?.compare(Total::of_decimal(right_decimal)?)
-}
-
-fn is_numeric(value: &CellValue) -> bool {
-    value.sql_type() == Some(SqlType::Numeric)
 }
 
 // PostgreSQL casts an int operand to numeric exactly when the other operand is numeric.
@@ -264,46 +261,29 @@ fn negate(value: CellValue) -> Result<CellValue, WorldError> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Arithmetic {
-    Add,
-    Sub,
-}
-
-impl Arithmetic {
-    fn ints(self, left: i128, right: i128) -> Option<i128> {
-        match self {
-            Self::Add => left.checked_add(right),
-            Self::Sub => left.checked_sub(right),
-        }
-    }
-
-    fn numerics(self, left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
-        match self {
-            Self::Add => numeric_sum(left, right),
-            // PostgreSQL numeric a - b equals a + (-b), so Infinity - Infinity is NaN.
-            Self::Sub => numeric_sum(left, &right.negate()),
-        }
-    }
-}
-
 // SQL arithmetic is NULL when an operand is NULL; int with numeric computes in numeric.
 fn arithmetic(
-    op: Arithmetic,
     left: &CellValue,
     right: &CellValue,
+    ints: fn(i128, i128) -> Option<i128>,
+    numerics: impl FnOnce(&Numeric, &Numeric) -> Result<Numeric, WorldError>,
 ) -> Result<CellValue, WorldError> {
     if left.is_null() || right.is_null() {
         return Ok(CellValue::Null);
     }
     if let (CellValue::Int(left_units), CellValue::Int(right_units)) = (left, right) {
-        return op.ints(*left_units, *right_units).map(CellValue::Int).ok_or(WorldError::Overflow);
+        return ints(*left_units, *right_units).map(CellValue::Int).ok_or(WorldError::Overflow);
     }
     let (Some(left_number), Some(right_number)) = (promoted(left), promoted(right)) else {
         let value = if promoted(left).is_some() { right } else { left };
         return Err(WorldError::NotArithmetic { value: value.clone() });
     };
-    op.numerics(&left_number, &right_number).map(CellValue::Numeric)
+    numerics(&left_number, &right_number).map(CellValue::Numeric)
+}
+
+// PostgreSQL numeric a - b equals a + (-b), so Infinity - Infinity is NaN.
+fn numeric_difference(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
+    numeric_sum(left, &right.negate())
 }
 
 // PostgreSQL numeric addition is NaN when an operand is NaN or the operands are opposite
@@ -340,7 +320,7 @@ mod tests {
     use super::{passes, strictly_less};
     use crate::shared::logic::{eq, gt, int, lt, neq};
     use crate::shared::world::WorldError;
-    use crate::testing::plans::{binary, column, unary};
+    use crate::testing::{binary, column, unary};
 
     type Case = (ScalarExpression, Result<bool, WorldError>);
 

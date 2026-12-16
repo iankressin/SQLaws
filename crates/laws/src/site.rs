@@ -1,6 +1,6 @@
 use sqlws_ir::TableName;
 
-use crate::host::Host;
+use crate::host::{Host, TableRef};
 use crate::params::Form;
 use crate::relation::Relation;
 
@@ -11,8 +11,17 @@ pub struct Site<'a> {
     pub form: Form,
 }
 
-impl Site<'_> {
+impl<'a> Site<'a> {
     pub(crate) fn tables(&self) -> Vec<TableName> {
         self.subject.catalog().tables.keys().cloned().collect()
+    }
+
+    /// Every catalog table the host resolves, with its rows.
+    pub(crate) fn relations(&self) -> Vec<(TableName, Relation<'a>)> {
+        let resolve = |table: TableName| {
+            let rows = self.host.relation(&TableRef::of(&table)).ok()?;
+            Some((table, rows))
+        };
+        self.tables().into_iter().filter_map(resolve).collect()
     }
 }

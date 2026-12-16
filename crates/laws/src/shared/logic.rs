@@ -143,8 +143,7 @@ mod tests {
     use sqlws_ir::ColumnName;
 
     use super::*;
-    use crate::testing::fixtures::{schema_catalog, table_relation};
-    use crate::testing::plans::column;
+    use crate::testing::{column, schema_catalog, table_relation};
 
     #[test]
     fn predicates_have_the_shapes_the_rules_name_and_still_validate() {

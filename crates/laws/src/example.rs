@@ -38,7 +38,7 @@ impl ExampleTable {
     }
 }
 
-fn nullable_column(name: &str, ty: SqlType) -> ColumnDef {
+pub(crate) fn nullable_column(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable: true }
 }
 
@@ -132,14 +132,14 @@ pub(crate) fn int_cell(value: Option<i128>) -> CellValue {
 #[cfg(test)]
 mod tests {
     use sqlws_ir::{
-        BinaryOp, CellValue, ColumnDef, ColumnName, LawName, Literal, Row, ScalarExpression,
-        SqlType, TableInstance, TableName,
+        BinaryOp, CellValue, ColumnDef, ColumnName, LawName, Literal, ScalarExpression, SqlType,
+        TableName,
     };
 
-    use super::{Example, ExampleTable, column, select_where};
+    use super::{Example, ExampleTable, column, int_cell, select_where, text};
     use crate::call::{Call, Value};
     use crate::params::{Form, Forms};
-    use crate::testing::plans::{binary, filter, project, scan};
+    use crate::testing::{binary, filter, project, scan, table_instance};
 
     fn null_cell() -> Example {
         let cells = vec![vec![CellValue::Int(1)], vec![CellValue::Null]];
@@ -158,26 +158,17 @@ mod tests {
         assert_eq!(schema.and_then(|schema| schema.column(&a)), Some(&expected));
         assert_eq!(catalog.tables.len(), 1);
         let dataset = example.dataset();
-        let rows = [CellValue::Int(1), CellValue::Null].map(|cell| Row { cells: vec![cell] });
-        let expected = TableInstance { columns: vec![a], rows: rows.to_vec() };
-        assert_eq!(dataset.get(&TableName::public("t")), Some(&expected));
+        assert_eq!(dataset.get(&TableName::public("t")), Some(&table_instance("a", "1, NULL")));
         assert_eq!(dataset.len(), 1);
     }
 
     #[test]
     fn example_keeps_an_empty_table_and_duplicate_rows() {
-        let duplicate = vec![CellValue::Int(1)];
-        let example = Example {
-            tables: vec![
-                ExampleTable::public("empty", &[("a", SqlType::Int)], Vec::new()),
-                ExampleTable::public(
-                    "t",
-                    &[("a", SqlType::Int)],
-                    vec![duplicate.clone(), duplicate],
-                ),
-            ],
-            ..null_cell()
-        };
+        let int_a = [("a", SqlType::Int)];
+        let duplicates = vec![vec![CellValue::Int(1)]; 2];
+        let empty = ExampleTable::public("empty", &int_a, Vec::new());
+        let tables = vec![empty, ExampleTable::public("t", &int_a, duplicates)];
+        let example = Example { tables, ..null_cell() };
         let dataset = example.dataset();
         let rows = |name: &str| dataset.get(&TableName::public(name)).map(|table| table.rows.len());
         assert_eq!(rows("empty"), Some(0));
@@ -190,12 +181,8 @@ mod tests {
     }
 
     fn ones_of_t() -> Example {
-        let row = |a, b: &str| vec![a, CellValue::Text(b.to_owned())];
-        let t_rows = vec![
-            row(CellValue::Int(1), "x"),
-            row(CellValue::Int(1), "x"),
-            row(CellValue::Null, "y"),
-        ];
+        let row = |a, b| vec![int_cell(a), text(b)];
+        let t_rows = vec![row(Some(1), "x"), row(Some(1), "x"), row(None, "y")];
         let t = ExampleTable::public("t", &[("a", SqlType::Int), ("b", SqlType::Text)], t_rows);
         let out_rows = vec![vec![CellValue::Int(1)], vec![CellValue::Int(1)]];
         let out = ExampleTable::public("out", &[("a", SqlType::Int)], out_rows);

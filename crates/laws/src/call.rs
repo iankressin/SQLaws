@@ -38,12 +38,8 @@ impl Value {
 
     #[must_use]
     pub fn pairs(pairs: &[(&str, &str)]) -> Self {
-        Self::Pairs(
-            pairs
-                .iter()
-                .map(|&(input, output)| (ColumnName::new(input), ColumnName::new(output)))
-                .collect(),
-        )
+        let pairs = pairs.iter().map(|&(from, to)| (ColumnName::new(from), ColumnName::new(to)));
+        Self::Pairs(pairs.collect())
     }
 }
 
@@ -186,19 +182,16 @@ impl<'a> Args<'a> {
 mod tests {
     use std::fmt::Debug;
 
-    use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName};
+    use sqlws_ir::{LawName, RelationName, SchemaName};
 
     use super::{Args, Call, Value};
     use crate::law::LawError;
-
-    fn column(name: &str) -> ColumnName {
-        ColumnName::new(name)
-    }
+    use crate::testing::name;
 
     #[test]
     fn call_keeps_named_values_and_replaces_a_field_given_twice() {
         let call = Call::new(LawName::new("unique")).with("columns", Value::columns(&["a", "b"]));
-        assert_eq!(call.get("columns"), Some(&Value::Columns(vec![column("a"), column("b")])));
+        assert_eq!(call.get("columns"), Some(&Value::Columns(vec![name("a"), name("b")])));
         assert_eq!(call.get("x"), None);
         assert_eq!(call.law(), &LawName::new("unique"));
         let twice = Call::new(LawName::new("not_null"))
@@ -211,9 +204,9 @@ mod tests {
     fn value_constructors_build_their_kind() {
         assert_eq!(Value::table("t"), Value::Table(RelationName::new("t")));
         assert_eq!(Value::schema("billing"), Value::Schema(SchemaName::new("billing")));
-        assert_eq!(Value::column("a"), Value::Column(column("a")));
+        assert_eq!(Value::column("a"), Value::Column(name("a")));
         assert_eq!(Value::columns(&[]), Value::Columns(Vec::new()));
-        assert_eq!(Value::pairs(&[("a", "x")]), Value::Pairs(vec![(column("a"), column("x"))]));
+        assert_eq!(Value::pairs(&[("a", "x")]), Value::Pairs(vec![(name("a"), name("x"))]));
     }
 
     fn assert_reads_optional<T: Debug + PartialEq>(
@@ -235,13 +228,13 @@ mod tests {
 
     #[test]
     fn optional_readers_read_their_kind_or_nothing() {
-        let column_b = (Value::column("b"), Some(column("b")), None);
+        let column_b = (Value::column("b"), Some(name("b")), None);
         assert_reads_optional("output_column", column_b, "a column", |args| {
             args.optional_column("output_column")
         });
-        let columns = (Value::columns(&["a", "b"]), vec![column("a"), column("b")], Vec::new());
+        let columns = (Value::columns(&["a", "b"]), vec![name("a"), name("b")], Vec::new());
         assert_reads_optional("by", columns, "a column list", |args| args.optional_columns("by"));
-        let pairs = (Value::pairs(&[("a", "x")]), vec![(column("a"), column("x"))], Vec::new());
+        let pairs = (Value::pairs(&[("a", "x")]), vec![(name("a"), name("x"))], Vec::new());
         assert_reads_optional("by", pairs, "a key map", |args| args.key_map("by"));
     }
 }

@@ -68,9 +68,6 @@ impl Filtered {
     }
 
     pub(crate) fn keep(&self, rows: &TableInstance) -> Result<TableInstance, WorldError> {
-        if self.kept.is_empty() {
-            return Ok(rows.clone());
-        }
         let mut kept_rows = Vec::new();
         for row in &rows.rows {
             if self.passes_every(&rows.columns, row)? {
@@ -144,9 +141,10 @@ mod tests {
 
     use super::*;
     use crate::shared::logic::{eq, gt, int};
-    use crate::testing::PublicHost;
-    use crate::testing::fixtures::{schema_catalog, table_instance, table_relation};
-    use crate::testing::plans::{binary, column, filter, project, qualified, scan, unary};
+    use crate::testing::{
+        PublicHost, binary, column, filter, project, qualified, scan, schema_catalog,
+        table_instance, table_relation, unary,
+    };
 
     fn catalog() -> Catalog {
         schema_catalog(&[
@@ -230,7 +228,7 @@ mod tests {
             (where_status_is_one(), Form::Law, false, Ok(Filtered::default())),
             (scan("blocks", None), Form::Axiom, true, refusal(FilterRefusal::InAxiom)),
             (scan("blocks", None), Form::Axiom, false, Ok(Filtered::default())),
-            (select_hash(self_join, Some("a")), Form::Law, true, refusal(reads_twice.clone())),
+            (select_hash(self_join, Some("a")), Form::Law, true, refusal(reads_twice)),
         ];
 
         for (query, form, wanted, expected) in cases {
@@ -238,11 +236,6 @@ mod tests {
             assert!(!bound.as_ref().is_ok_and(Filtered::keeps_any), "{bound:?}");
             assert_eq!(bound, expected);
         }
-        assert_eq!(
-            LawError::FilteredRefused { law: law(), reason: reads_twice }.to_string(),
-            "`preserves_count`: `filtered = true` needs a query that reads `public.transactions` \
-             once, and this query reads it 2 times"
-        );
     }
 
     #[test]

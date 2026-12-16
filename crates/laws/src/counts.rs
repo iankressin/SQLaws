@@ -8,13 +8,12 @@ use sqlws_ir::{CellValue, ColumnName, LawName, Numeric, Probe, SqlType, TableNam
 
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
-use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::logic::{eq, int};
 use crate::shared::options::by::{By, candidate_keys};
 use crate::shared::options::filtered::Filtered;
-use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable};
+use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable_columns};
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
 
@@ -68,25 +67,15 @@ impl<K: CountKind> Law for Count<K> {
     }
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
-        let outputs: Vec<ColumnName> = site
-            .subject
-            .columns()
-            .columns
-            .iter()
-            .filter(|output| summable(output.ty.sql))
-            .map(|output| output.name.clone())
-            .collect();
-        site.tables()
-            .iter()
-            .flat_map(|table| {
-                let rows = Self::candidate(table);
-                let sums = outputs.iter().map(move |output| {
-                    Self::candidate(table).with("output_column", Value::Column(output.clone()))
-                });
-                iter::once(rows).chain(sums)
-            })
-            .chain(Self::keyed_candidates(site, outputs.first()))
-            .collect()
+        let outputs = summable_columns(site.subject);
+        let tables = site.tables();
+        let unkeyed = tables.iter().flat_map(|table| {
+            let sums = outputs.iter().map(move |output| {
+                Self::candidate(table).with("output_column", Value::Column(output.clone()))
+            });
+            iter::once(Self::candidate(table)).chain(sums)
+        });
+        unkeyed.chain(Self::keyed_candidates(site, outputs.first())).collect()
     }
 
     fn examples() -> Vec<Example> {
@@ -108,12 +97,9 @@ impl<K: CountKind> Count<K> {
     }
 
     fn keyed_candidates(site: &Site<'_>, first_output: Option<&ColumnName>) -> Vec<Call> {
-        site.tables()
+        site.relations()
             .into_iter()
-            .flat_map(|table| {
-                let Ok(rows) = site.host.relation(&TableRef::of(&table)) else {
-                    return Vec::new();
-                };
+            .flat_map(|(table, rows)| {
                 let keys = candidate_keys(&rows, site.subject);
                 let summed = first_output.zip(keys.first()).map(|(output, first_key)| {
                     Self::candidate(&table)
@@ -123,7 +109,7 @@ impl<K: CountKind> Count<K> {
                 keys.iter()
                     .map(|key| Self::candidate(&table).with("by", Value::Pairs(key.clone())))
                     .chain(summed)
-                    .collect()
+                    .collect::<Vec<_>>()
             })
             .collect()
     }
@@ -146,9 +132,8 @@ pub(crate) type QueryCase =
 /// An example's name, the input table's flags, and whether it holds.
 pub(crate) type NumericCase = (&'static str, &'static [i128], bool);
 
-/// An example's name, the input's `(symbol, flag)` rows, the output's `(token, count)` rows, and
-/// whether it holds.
-pub(crate) type BySumCase = (
+/// An example's name, the input's and the output's `(text key, int)` rows, and whether it holds.
+pub(crate) type KeyedCase = (
     &'static str,
     &'static [(Option<&'static str>, i128)],
     &'static [(Option<&'static str>, i128)],
@@ -241,11 +226,26 @@ impl Tables {
         self.query_examples(key, &call, cases)
     }
 
-    /// Examples summing `out(token, output)` per `input(symbol, flag)` key.
-    pub(crate) fn by_sum_examples(self, cases: &[BySumCase]) -> Vec<Example> {
-        let call = self.summing().with("by", Value::pairs(&[("symbol", "token")]));
-        let input_columns = [("symbol", SqlType::Text), (self.flag, SqlType::Int)];
-        let output_columns = [("token", SqlType::Text), (self.output, SqlType::Int)];
+    /// Examples summing `out(output_key, output)` per `input(input_key, flag)` key.
+    pub(crate) fn by_sum_examples(
+        self,
+        (input_key, output_key): (&'static str, &'static str),
+        cases: &[KeyedCase],
+    ) -> Vec<Example> {
+        let call = self.summing().with("by", Value::pairs(&[(input_key, output_key)]));
+        self.keyed_examples([input_key, self.flag], [output_key, self.output], &call, cases)
+    }
+
+    /// Examples whose `input` and `out` hold `(text, int)` rows in the named columns.
+    pub(crate) fn keyed_examples(
+        self,
+        input_columns: [&'static str; 2],
+        output_columns: [&'static str; 2],
+        call: &Call,
+        cases: &[KeyedCase],
+    ) -> Vec<Example> {
+        let typed = |[key, count]: [&'static str; 2]| [(key, SqlType::Text), (count, SqlType::Int)];
+        let (input_columns, output_columns) = (typed(input_columns), typed(output_columns));
         let examples = cases.iter().map(|&(name, input, out, holds)| {
             let input = ExampleTable::public(self.input, &input_columns, keyed_counts(input));
             let out = ExampleTable::public("out", &output_columns, keyed_counts(out));
@@ -269,8 +269,7 @@ pub(crate) fn filtered(call: Call) -> Call {
 }
 
 fn keyed_counts(rows: &[(Option<&str>, i128)]) -> Vec<Vec<CellValue>> {
-    let row = |&(key, count): &(Option<&str>, i128)| {
-        vec![key.map_or(CellValue::Null, text), CellValue::Int(count)]
-    };
-    rows.iter().map(row).collect()
+    rows.iter()
+        .map(|&(key, count)| vec![key.map_or(CellValue::Null, text), CellValue::Int(count)])
+        .collect()
 }

@@ -1,8 +1,10 @@
 use sqlws_ir::{CellValue, Numeric, SqlType};
 
-use crate::call::{Call, Value};
-use crate::counts::{BY_FILTERED, CountKind, NumericCase, QueryCase, TableCase, Tables, filtered};
-use crate::example::{Example, ExampleTable, text};
+use crate::call::Value;
+use crate::counts::{
+    BY_FILTERED, CountKind, KeyedCase, NumericCase, QueryCase, TableCase, Tables, filtered,
+};
+use crate::example::{Example, ExampleTable};
 use crate::law::LawDoc;
 use crate::shared::totals::Compare;
 
@@ -23,7 +25,7 @@ impl CountKind for PreservesCount {
         let counting = TRANSACTIONS.counting();
         examples.extend(TRANSACTIONS.query_examples("hash", &filtered(counting.clone()), FILTERED));
         examples.extend(TRANSACTIONS.query_examples("hash", &counting, WHERE_WITHOUT_FILTERED));
-        examples.extend(by_block_examples());
+        examples.extend(TRANSACTIONS.by_sum_examples(("block_hash", "hash"), BY_BLOCK));
         examples.extend(by_two_keys_examples());
         examples.extend(by_numeric_key_examples().into_iter().flatten());
         examples.extend(TRANSACTIONS.by_filtered_examples("block_hash", BY_FILTERED_CASES));
@@ -76,129 +78,53 @@ const WHERE_WITHOUT_FILTERED: &[QueryCase] =
 
 const BY_FILTERED_CASES: &[QueryCase] = &[BY_FILTERED, ("by_filtered_empty", &[], &[], true)];
 
-struct KeyedSite {
-    transactions: &'static [(&'static str, SqlType)],
-    out: &'static [(&'static str, SqlType)],
-    output_column: Option<&'static str>,
-    by: &'static [(&'static str, &'static str)],
-}
+const B1: Option<&str> = Some("b1");
+const B2: Option<&str> = Some("b2");
 
-const BY_BLOCK: KeyedSite = KeyedSite {
-    transactions: &[("block_hash", SqlType::Text), ("status", SqlType::Int)],
-    out: &[("hash", SqlType::Text), ("tx_count", SqlType::Int)],
-    output_column: Some("tx_count"),
-    by: &[("block_hash", "hash")],
-};
+const BY_BLOCK: &[KeyedCase] = &[
+    ("by_sum_both_empty", &[], &[], true),
+    ("by_sum_matches_with_zero_block", &[(B1, 1), (B1, 1)], &[(B1, 2), (B2, 0)], true),
+    ("by_sum_count_star_extra_block", &[], &[(B1, 1)], false),
+    ("by_sum_missing_block", &[(B1, 1)], &[], false),
+    ("by_sum_null_key_matches", &[(None, 1), (None, 2)], &[(None, 2)], true),
+    ("by_sum_null_key_only_in_input", &[(None, 1)], &[], false),
+    ("by_sum_null_key_only_in_output", &[], &[(None, 1)], false),
+];
 
-const BY_TWO_KEYS: KeyedSite = KeyedSite {
-    transactions: &[("token", SqlType::Text), ("interval", SqlType::Int)],
-    out: &[("token", SqlType::Text), ("interval", SqlType::Int)],
-    output_column: None,
-    by: &[("token", "token"), ("interval", "interval")],
-};
+const TOKEN_A: Option<&str> = Some("a");
+const TOKEN_B: Option<&str> = Some("b");
 
-const BY_NUMERIC_KEY: KeyedSite = KeyedSite {
-    transactions: &[("k", SqlType::Int)],
-    out: &[("k", SqlType::Numeric)],
-    output_column: None,
-    by: &[("k", "k")],
-};
-
-fn by_block_examples() -> Vec<Example> {
-    let site = &BY_BLOCK;
-    let (b1, b2, null) = (text("b1"), text("b2"), CellValue::Null);
-    let one = CellValue::Int(1);
-    let block = |hash: &CellValue, count: i128| vec![hash.clone(), CellValue::Int(count)];
-    vec![
-        keyed_example("by_sum_both_empty", site, vec![], vec![], true),
-        keyed_example(
-            "by_sum_matches_with_zero_block",
-            site,
-            vec![block(&b1, 1), block(&b1, 1)],
-            vec![block(&b1, 2), block(&b2, 0)],
-            true,
-        ),
-        keyed_example("by_sum_count_star_extra_block", site, vec![], vec![block(&b1, 1)], false),
-        keyed_example("by_sum_missing_block", site, vec![block(&b1, 1)], vec![], false),
-        keyed_example(
-            "by_sum_null_key_matches",
-            site,
-            vec![block(&null, 1), block(&null, 2)],
-            vec![block(&null, 2)],
-            true,
-        ),
-        keyed_example(
-            "by_sum_null_key_only_in_input",
-            site,
-            vec![vec![null.clone(), one.clone()]],
-            vec![],
-            false,
-        ),
-        keyed_example("by_sum_null_key_only_in_output", site, vec![], vec![vec![null, one]], false),
-    ]
-}
+const BY_TWO_KEYS: &[KeyedCase] = &[
+    (
+        "by_two_keys_match",
+        &[(TOKEN_A, 1), (TOKEN_A, 1), (None, 1)],
+        &[(TOKEN_A, 1), (TOKEN_A, 1), (None, 1)],
+        true,
+    ),
+    ("by_two_keys_swapped", &[(TOKEN_A, 1), (TOKEN_B, 2)], &[(TOKEN_A, 2), (TOKEN_B, 1)], false),
+];
 
 fn by_two_keys_examples() -> Vec<Example> {
-    let site = &BY_TWO_KEYS;
-    let row = |token: Option<&str>, interval: i128| {
-        vec![token.map_or(CellValue::Null, text), CellValue::Int(interval)]
-    };
-    vec![
-        keyed_example(
-            "by_two_keys_match",
-            site,
-            vec![row(Some("a"), 1), row(Some("a"), 1), row(None, 1)],
-            vec![row(Some("a"), 1), row(Some("a"), 1), row(None, 1)],
-            true,
-        ),
-        keyed_example(
-            "by_two_keys_swapped",
-            site,
-            vec![row(Some("a"), 1), row(Some("b"), 2)],
-            vec![row(Some("a"), 2), row(Some("b"), 1)],
-            false,
-        ),
-    ]
+    let keys = ["token", "interval"];
+    let call = TRANSACTIONS
+        .counting()
+        .with("by", Value::pairs(&[("token", "token"), ("interval", "interval")]));
+    TRANSACTIONS.keyed_examples(keys, keys, &call, BY_TWO_KEYS)
 }
 
 fn by_numeric_key_examples() -> Option<Vec<Example>> {
-    let site = &BY_NUMERIC_KEY;
     let two = CellValue::Numeric(Numeric::from_i64(2));
     let two_and_a_half = CellValue::Numeric(Numeric::parse_output("2.5").ok()?);
+    let call = TRANSACTIONS.counting().with("by", Value::pairs(&[("k", "k")]));
+    let example = |name, keys: &[i128], out: &[&CellValue], holds| {
+        let keys = keys.iter().map(|key| vec![CellValue::Int(*key)]).collect();
+        let transactions = ExampleTable::public("transactions", &[("k", SqlType::Int)], keys);
+        let out = out.iter().map(|&key| vec![key.clone()]).collect();
+        let out = ExampleTable::public("out", &[("k", SqlType::Numeric)], out);
+        Example::new(name, vec![transactions], out, call.clone(), holds)
+    };
     Some(vec![
-        keyed_example(
-            "by_int_and_numeric_keys_match",
-            site,
-            vec![vec![CellValue::Int(2)], vec![CellValue::Int(2)]],
-            vec![vec![two.clone()], vec![two]],
-            true,
-        ),
-        keyed_example(
-            "by_int_and_numeric_keys_differ",
-            site,
-            vec![vec![CellValue::Int(2)]],
-            vec![vec![two_and_a_half]],
-            false,
-        ),
+        example("by_int_and_numeric_keys_match", &[2, 2], &[&two, &two], true),
+        example("by_int_and_numeric_keys_differ", &[2], &[&two_and_a_half], false),
     ])
-}
-
-fn keyed_call(site: &KeyedSite) -> Call {
-    let call = TRANSACTIONS.counting().with("by", Value::pairs(site.by));
-    match site.output_column {
-        Some(output_column) => call.with("output_column", Value::column(output_column)),
-        None => call,
-    }
-}
-
-fn keyed_example(
-    name: &'static str,
-    site: &KeyedSite,
-    transactions: Vec<Vec<CellValue>>,
-    out: Vec<Vec<CellValue>>,
-    holds: bool,
-) -> Example {
-    let transactions = ExampleTable::public("transactions", site.transactions, transactions);
-    let out = ExampleTable::public("out", site.out, out);
-    Example::new(name, vec![transactions], out, keyed_call(site), holds)
 }
