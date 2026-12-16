@@ -154,7 +154,9 @@ fn distinct_and_aggregate_verify_unique_id_and_preserves_sum_proves_beside_not_n
     mixed_spec.laws.push(preserves_sum.clone());
     let mixed = verified(&projected, &mixed_spec);
     assert_eq!(mixed.len(), 2);
-    assert!(mixed.iter().all(|(_, result)| is_proven_up_to(&result.outcome, 2)), "{mixed:?}");
+    let proven =
+        mixed.iter().all(|(_, result)| violation_up_to(result.outcome.clone(), 2).is_none());
+    assert!(proven, "{mixed:?}");
     assert_eq!(mixed[1].0, preserves_sum);
 }
 

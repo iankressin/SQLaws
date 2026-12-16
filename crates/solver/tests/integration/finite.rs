@@ -1,8 +1,5 @@
 use crate::support::prelude::*;
 
-const X_VALUES: [Option<&str>; 6] =
-    [None, Some("-Infinity"), Some("-1.5"), Some("0"), Some("Infinity"), Some("NaN")];
-
 fn x_catalog() -> Catalog {
     tables(&[("t", "x numeric")])
 }
@@ -10,14 +7,6 @@ fn x_catalog() -> Catalog {
 fn x_rows(values: &[Option<&str>]) -> Dataset {
     let rows = values.iter().map(|value| row([value.map_or(CellValue::Null, numeric_cell)]));
     inputs([("t", table_rows(&["x"], rows.collect()))])
-}
-
-fn bags_of_up_to_two_rows() -> Vec<Vec<Option<&'static str>>> {
-    let singles = X_VALUES.iter().map(|value| vec![*value]);
-    let pairs = X_VALUES.iter().enumerate().flat_map(|(index, first)| {
-        X_VALUES.iter().skip(index).map(move |second| vec![*first, *second])
-    });
-    std::iter::once(Vec::new()).chain(singles).chain(pairs).collect()
 }
 
 fn verdict_on(
@@ -46,7 +35,13 @@ fn holds_agrees_with_the_solver_on_every_table_of_up_to_two_rows() {
     let plan = scan("t", None);
     let law = finite_law("x");
     let judge = spec(x_catalog(), Vec::new(), vec![law.clone()], 2);
-    let bags = bags_of_up_to_two_rows();
+    let x_values =
+        [None, Some("-Infinity"), Some("-1.5"), Some("0"), Some("Infinity"), Some("NaN")];
+    let singles = x_values.iter().map(|value| vec![*value]);
+    let pairs = x_values.iter().enumerate().flat_map(|(index, first)| {
+        x_values.iter().skip(index).map(move |second| vec![*first, *second])
+    });
+    let bags: Vec<_> = std::iter::once(Vec::new()).chain(singles).chain(pairs).collect();
     assert_eq!(bags.len(), 28);
     let mut holding = 0;
     for values in &bags {

@@ -34,7 +34,7 @@ fn assert_broken_only_outside(
     let plan = notes_where(finite_outside);
     let law = not_null_law("note");
     let narrowed = typed_events.outcome_in(&plan, &law, twentieth_and_twenty_first_centuries());
-    assert!(is_proven_up_to(&narrowed, 2), "{ty} {side}: {narrowed:?}");
+    assert!(violation_up_to(narrowed.clone(), 2).is_none(), "{ty} {side}: {narrowed:?}");
     let (cx, _) = violated(typed_events.outcome_in(&plan, &law, InputDomain::POSTGRES));
     let witness = event_instants(&cx).into_iter().find(|at| is_outside(*at) && at.is_finite());
     assert!(witness.is_some(), "{ty}: the witness lies {side}: {cx:?}");

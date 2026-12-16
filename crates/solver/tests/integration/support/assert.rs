@@ -103,13 +103,6 @@ impl Verifier {
     }
 }
 
-pub(crate) fn is_proven_up_to(outcome: &Outcome, max_bound: usize) -> bool {
-    match outcome {
-        Outcome::Proven { bound: proven, uses: _ } => *proven == bound(max_bound),
-        Outcome::Violated { counterexample: _, witness: _ } => false,
-    }
-}
-
 /// The counterexample and witness of a violation; panics on a proof.
 pub(crate) fn violated(outcome: Outcome) -> (Counterexample, Witness) {
     let Outcome::Violated { counterexample, witness } = outcome else {
@@ -132,10 +125,17 @@ pub(crate) fn violation_up_to(
     }
 }
 
-/// The outcome of the one law claim of `spec`, whose result must carry its label.
-pub(crate) fn sole_outcome(plan: &RelationalExpression, spec: &VerificationSpec) -> Outcome {
-    let [law] = spec.laws.as_slice() else { panic!("expected one law claim: {:#?}", spec.laws) };
-    let results = verify(plan, spec)
+/// The outcome of `law` alone under the claims `axioms`; the result must carry its label.
+pub(crate) fn claim_outcome(
+    plan: &RelationalExpression,
+    catalog: &Catalog,
+    axioms: &[Claim],
+    law: &Claim,
+    max_bound: usize,
+) -> Outcome {
+    let (catalog, axioms, laws) = (catalog.clone(), axioms.to_vec(), vec![law.clone()]);
+    let spec = VerificationSpec { catalog, axioms, laws, max_bound: bound(max_bound) };
+    let results = verify(plan, &spec)
         .unwrap_or_else(|err| panic!("verify must succeed for `{}`: {err:?}", law.label.text));
     let [result]: [ClaimResult; 1] = results.try_into().unwrap_or_else(|results: Vec<_>| {
         panic!("expected one result for `{}`, got {}: {results:#?}", law.label.text, results.len())
@@ -144,7 +144,7 @@ pub(crate) fn sole_outcome(plan: &RelationalExpression, spec: &VerificationSpec)
     result.outcome
 }
 
-/// [`sole_outcome`] of the one claim `law` binds at `plan` once `dataset` is pinned as axioms.
+/// The [`claim_outcome`] of the one claim `law` binds at `plan` with `dataset` pinned as axioms.
 pub(crate) fn pinned_outcome(
     catalog: &Catalog,
     plan: &RelationalExpression,
@@ -152,8 +152,6 @@ pub(crate) fn pinned_outcome(
     dataset: &Dataset,
     max_bound: usize,
 ) -> Outcome {
-    let checked = spec(catalog.clone(), Vec::new(), vec![law.clone()], max_bound);
-    let (pinned, _) = checked.bind_one(plan);
-    let axioms = pin_dataset(catalog, dataset);
-    sole_outcome(plan, &VerificationSpec { axioms, ..pinned })
+    let (_, claim) = spec(catalog.clone(), Vec::new(), vec![law.clone()], max_bound).bind_one(plan);
+    claim_outcome(plan, catalog, &pin_dataset(catalog, dataset), &claim, max_bound)
 }
