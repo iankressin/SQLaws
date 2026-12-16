@@ -1,8 +1,8 @@
 use sqlws_frontend::LoweredQuery;
 
 use crate::common::{
-    assert_ir_error, assert_ir_error_rows, assert_plan_report, assert_unsupported_rows,
-    described_ir_error, ir_source, lower_err, lower_ok, rows,
+    assert_ir_error_rows, assert_plan_report, assert_unsupported_rows, described_ir_error,
+    ir_source, lower_err, lower_ok, rows,
 };
 
 const SCHEMA: &str = r#"
@@ -160,9 +160,7 @@ fn search_path_orders_resolution_and_empty_search_path_requires_qualification() 
     assert_eq!(ir_source(&shadowed), &described_ir_error("unknown column s1.orders.id"));
 
     let empty = search_path("");
-    let unqualified = "SELECT id FROM orders";
-    let expected = described_ir_error("unknown table orders");
-    assert_ir_error(unqualified, &lower_err(&empty, unqualified), &expected, "orders");
+    assert_ir_error_rows(&empty, "SELECT id FROM orders | unknown table orders | orders");
     assert_eq!(output_names(&lower_ok(&empty, "SELECT id FROM s1.orders")), "id");
 }
 
