@@ -64,17 +64,15 @@ fn skip_abbreviation(text: &str) -> Option<(usize, &str)> {
 fn offset(text: &str) -> Option<(i32, &str)> {
     let (negative, unsigned) = split_sign(text);
     let (hours, rest) = bounded_number(unsigned, MAX_POSIX_HOURS)?;
-    let (minutes, rest) = colon_number(rest, MAX_POSIX_MINUTES)?;
-    let (extra_seconds, rest) = colon_number(rest, MAX_POSIX_SECONDS)?;
+    let (minutes, rest) = colon_part(rest, MAX_POSIX_MINUTES)?;
+    let (extra_seconds, rest) = colon_part(rest, MAX_POSIX_SECONDS)?;
     let seconds = hours * SECONDS_PER_HOUR + minutes * SECONDS_PER_MINUTE + extra_seconds;
     Some((if negative { -seconds } else { seconds }, rest))
 }
 
-fn colon_number(text: &str, max: i32) -> Option<(i32, &str)> {
-    match text.strip_prefix(':') {
-        Some(number) => bounded_number(number, max),
-        None => Some((0, text)),
-    }
+fn colon_part(text: &str, max: i32) -> Option<(i32, &str)> {
+    let Some(digits) = text.strip_prefix(':') else { return Some((0, text)) };
+    bounded_number(digits, max)
 }
 
 fn bounded_number(text: &str, max: i32) -> Option<(i32, &str)> {
