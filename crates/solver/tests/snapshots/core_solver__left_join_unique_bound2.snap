@@ -1,5 +1,4 @@
 ---
-source: crates/solver/tests/integration/support/assert.rs
 expression: smt2
 ---
 (declare-fun t0_public.orders__r0__c0_order_id__null () Bool)

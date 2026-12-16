@@ -2,18 +2,10 @@ use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::subsequence;
-use sqlws_ir::{
-    Catalog, ColumnDef, ColumnName, ColumnType, LawName, NumericTypmod, RelationalExpression,
-    SqlType, TableName, TableSchema,
-};
-use sqlws_laws::{
-    Call, Form, Forms, LawError, Param, Relation, Site, Value, as_axiom, bind, candidates, forms,
-    names, params,
-};
+use sqlws_ir::RelationalExpression as Rel;
 
-use super::dedup_ordered;
 use crate::law_checks::duck::duckdb_judges;
-use crate::support::host::CatalogHost;
+use crate::support::prelude::*;
 
 const MAX_FUZZ_NUMERIC_PRECISION: i16 = 12;
 const MAX_DRAWN_LAWS: usize = 2;
@@ -22,17 +14,13 @@ const MAX_DRAWN_AXIOMS: usize = 3;
 #[derive(Clone, Debug)]
 pub(super) struct JoinSetup {
     pub(super) catalog: Catalog,
-    pub(super) right_table: TableName,
+    pub(super) right_table: &'static str,
 }
 
 fn sql_type_strategy() -> BoxedStrategy<SqlType> {
     prop_oneof![
-        2 => Just(SqlType::Int),
-        2 => Just(SqlType::Bool),
-        2 => Just(SqlType::Text),
-        1 => Just(SqlType::Date),
-        1 => Just(SqlType::Timestamp),
-        1 => Just(SqlType::TimestampTz),
+        2 => Just(SqlType::Int), 2 => Just(SqlType::Bool), 2 => Just(SqlType::Text),
+        1 => Just(SqlType::Date), 1 => Just(SqlType::Timestamp), 1 => Just(SqlType::TimestampTz),
         1 => Just(SqlType::Opaque),
     ]
     .boxed()
@@ -40,11 +28,7 @@ fn sql_type_strategy() -> BoxedStrategy<SqlType> {
 
 fn column_type_strategy() -> BoxedStrategy<(SqlType, Option<NumericTypmod>)> {
     let numeric = of(numeric_typmod_strategy()).prop_map(|typmod| (SqlType::Numeric, typmod));
-    prop_oneof![
-        9 => sql_type_strategy().prop_map(|ty| (ty, None)),
-        3 => numeric,
-    ]
-    .boxed()
+    prop_oneof![9 => sql_type_strategy().prop_map(|ty| (ty, None)), 3 => numeric].boxed()
 }
 
 fn numeric_typmod_strategy() -> BoxedStrategy<NumericTypmod> {
@@ -56,11 +40,8 @@ fn numeric_typmod_strategy() -> BoxedStrategy<NumericTypmod> {
         .boxed()
 }
 
-fn column_def_strategy(
-    name: &'static str,
-    fixed_type: Option<SqlType>,
-) -> BoxedStrategy<ColumnDef> {
-    let column_type = match fixed_type {
+fn column_def_strategy(name: &'static str, fixed: Option<SqlType>) -> BoxedStrategy<ColumnDef> {
+    let column_type = match fixed {
         Some(ty) => Just((ty, None)).boxed(),
         None => column_type_strategy(),
     };
@@ -84,32 +65,22 @@ fn table_schema_strategy(
         of(column_def_strategy(third_col, None)),
     )
         .prop_map(move |(col0, col1, col2)| {
-            let mut columns = vec![col0, col1];
-            if let Some(extra) = col2 {
-                columns.push(extra);
-            }
+            let columns = [col0, col1].into_iter().chain(col2).collect();
             (TableName::public(table_name), TableSchema { columns })
         })
         .boxed()
 }
 
-fn catalog_from_tables(tables: Vec<(TableName, TableSchema)>) -> Catalog {
-    Catalog { tables: tables.into_iter().collect() }
-}
-
 pub(super) fn single_table_catalog_strategy() -> BoxedStrategy<Catalog> {
-    table_schema_strategy("t0", "c1", "c2").prop_map(|t0| catalog_from_tables(vec![t0])).boxed()
+    table_schema_strategy("t0", "c1", "c2").prop_map(|t0| catalog(vec![t0])).boxed()
 }
 
 pub(super) fn join_setup_strategy() -> BoxedStrategy<JoinSetup> {
     let two_table =
         (table_schema_strategy("t0", "c1", "c2"), table_schema_strategy("t1", "d1", "d2"))
-            .prop_map(|(t0, t1)| JoinSetup {
-                catalog: catalog_from_tables(vec![t0, t1]),
-                right_table: TableName::public("t1"),
-            });
+            .prop_map(|(t0, t1)| JoinSetup { catalog: catalog(vec![t0, t1]), right_table: "t1" });
     let self_join = single_table_catalog_strategy()
-        .prop_map(|catalog| JoinSetup { catalog, right_table: TableName::public("t0") });
+        .prop_map(|catalog| JoinSetup { catalog, right_table: "t0" });
     prop_oneof![3 => two_table, 1 => self_join].boxed()
 }
 
@@ -119,16 +90,13 @@ pub(super) fn axiom_draw_strategy(catalog: &Catalog) -> BoxedStrategy<Vec<Call>>
     subsequence(offered, 0..=most).boxed()
 }
 
-pub(super) fn law_draw_strategy(
-    catalog: &Catalog,
-    plan: &RelationalExpression,
-) -> BoxedStrategy<Vec<Call>> {
+pub(super) fn law_draw_strategy(catalog: &Catalog, plan: &Rel) -> BoxedStrategy<Vec<Call>> {
     let offered = law_candidates(catalog, plan);
     let most = offered.len().min(MAX_DRAWN_LAWS);
     subsequence(offered, 1..=most).boxed()
 }
 
-pub(crate) fn law_candidates(catalog: &Catalog, plan: &RelationalExpression) -> Vec<Call> {
+pub(crate) fn law_candidates(catalog: &Catalog, plan: &Rel) -> Vec<Call> {
     let host = CatalogHost { catalog };
     let query = Relation::from_plan(catalog, plan.clone()).unwrap_or_else(|err| {
         panic!("the fuzz plan must lower to a relation: {err:?}\nplan: {plan:#?}\ncatalog: {catalog:#?}")
@@ -145,53 +113,50 @@ pub(crate) fn axiom_candidates(catalog: &Catalog) -> Vec<Call> {
             panic!("`{table}` must be a relation: {err:?}\ncatalog: {catalog:#?}")
         });
         let site = Site { subject: &subject, host: &host, form: Form::Axiom };
-        calls.extend(site_candidates(catalog, &site, |call| on_table(call, table)));
+        calls.extend(site_candidates(catalog, &site, |call| {
+            as_axiom(call, table).unwrap_or_else(|err| {
+                panic!("{call:?} must turn into an axiom on {table}: {err:?}")
+            })
+        }));
     }
     calls
-}
-
-fn on_table(call: &Call, table: &TableName) -> Call {
-    as_axiom(call, table)
-        .unwrap_or_else(|err| panic!("{call:?} must turn into an axiom on {table}: {err:?}"))
 }
 
 fn site_candidates(catalog: &Catalog, site: &Site<'_>, place: impl Fn(&Call) -> Call) -> Vec<Call> {
     let mut calls = Vec::new();
+    let mut known_to_bind = BTreeSet::new();
     let judged = names().into_iter().filter(duckdb_judges);
-    for law in judged.filter(|law| law_forms(law).has(site.form)) {
+    let has_form = |law: &LawName| {
+        forms(law).unwrap_or_else(|err| panic!("`{law}` has forms: {err:?}")).has(site.form)
+    };
+    for law in judged.filter(has_form) {
         let offered = candidates(&law, site)
             .unwrap_or_else(|err| panic!("`{law}` offers candidates: {err:?}"));
-        let flagged: Vec<Call> = offered
-            .iter()
-            .flat_map(|call| flag_copies(&law, call))
-            .map(|call| place(&call))
-            .filter(|call| !refuses_its_filter(site, call))
-            .collect();
-        calls.extend(offered.iter().map(&place).chain(flagged));
+        calls.extend(offered.iter().map(&place));
+        for flagged in offered.iter().flat_map(|call| flag_copies(&law, call)) {
+            let flagged = place(&flagged);
+            let bound = bind(&flagged, site);
+            if matches!(bound, Err(LawError::FilteredRefused { .. })) {
+                continue;
+            }
+            if bound.is_ok() {
+                known_to_bind.insert(flagged.clone());
+            }
+            calls.push(flagged);
+        }
     }
-    let calls = dedup_ordered(calls);
-    for call in &calls {
-        assert_binds(catalog, site, call);
+    let mut seen = BTreeSet::new();
+    calls.retain(|call| seen.insert(call.clone()));
+    for call in calls.iter().filter(|call| !known_to_bind.contains(*call)) {
+        if let Err(err) = bind(call, site) {
+            panic!(
+                "the registry offers {call:?} in {} form, which does not bind: {err:?}\nsubject: {:#?}\ncatalog: {catalog:#?}",
+                site.form,
+                site.subject.plan(),
+            );
+        }
     }
     calls
-}
-
-fn refuses_its_filter(site: &Site<'_>, call: &Call) -> bool {
-    matches!(bind(call, site), Err(LawError::FilteredRefused { .. }))
-}
-
-fn assert_binds(catalog: &Catalog, site: &Site<'_>, call: &Call) {
-    if let Err(err) = bind(call, site) {
-        panic!(
-            "the registry offers {call:?} in {} form, which does not bind: {err:?}\nsubject: {:#?}\ncatalog: {catalog:#?}",
-            site.form,
-            site.subject.plan(),
-        );
-    }
-}
-
-fn law_forms(law: &LawName) -> Forms {
-    forms(law).unwrap_or_else(|err| panic!("`{law}` has forms: {err:?}"))
 }
 
 fn flag_copies(law: &LawName, call: &Call) -> Vec<Call> {

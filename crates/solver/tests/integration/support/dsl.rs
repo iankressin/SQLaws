@@ -1,14 +1,4 @@
-use std::collections::BTreeMap;
-
-use sqlws_ir::{
-    AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef,
-    ColumnType, Date, LawName, Literal, Numeric, NumericTypmod, ProjectionItem, RelationName,
-    RelationalExpression, Row, ScalarExpression, SchemaName, SqlType, TableInstance, TableName,
-    TableSchema, Timestamp, UnaryOp, VerificationBound,
-};
-use sqlws_laws::{Call, Value, as_axiom};
-
-use crate::support::case::CallSpec;
+use crate::support::prelude::*;
 
 pub(crate) fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable: false }
@@ -16,20 +6,6 @@ pub(crate) fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {
 
 pub(crate) fn null_col(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable: true }
-}
-
-pub(crate) fn numeric_col(name: &str, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty: SqlType::Numeric.into(), nullable }
-}
-
-pub(crate) fn numeric_typmod_col(
-    name: &str,
-    nullable: bool,
-    precision: u16,
-    scale: i16,
-) -> ColumnDef {
-    let typmod = NumericTypmod::new(precision, scale).expect("test typmod must be valid");
-    ColumnDef { ty: ColumnType::numeric(Some(typmod)), ..numeric_col(name, nullable) }
 }
 
 pub(crate) fn numeric(text: &str) -> Numeric {
@@ -46,10 +22,6 @@ pub(crate) fn numeric_cell(text: &str) -> CellValue {
 
 pub(crate) fn opaque_cell(label: &str) -> CellValue {
     CellValue::Opaque(label.to_owned())
-}
-
-pub(crate) fn typed_null_lit(ty: SqlType) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::TypedNull(ty))
 }
 
 pub(crate) fn bound(value: usize) -> VerificationBound {
@@ -83,6 +55,14 @@ pub(crate) fn uref(column: &str) -> ColumnRef {
     ColumnRef::unqualified(ColumnName::new(column))
 }
 
+pub(crate) fn q3ref(table: &TableName, column: &str) -> ColumnRef {
+    ColumnRef::qualified(table.clone(), ColumnName::new(column))
+}
+
+pub(crate) fn q3col(table: &TableName, column: &str) -> ScalarExpression {
+    ScalarExpression::Column(q3ref(table, column))
+}
+
 pub(crate) fn qcol(table: &str, column: &str) -> ScalarExpression {
     ScalarExpression::Column(qref(table, column))
 }
@@ -91,21 +71,16 @@ pub(crate) fn ucol(column: &str) -> ScalarExpression {
     ScalarExpression::Column(uref(column))
 }
 
-pub(crate) fn int_lit(value: i64) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Int(value))
+macro_rules! literals {
+    ($($name:ident($ty:ty) => $variant:ident),*) => {$(
+        pub(crate) fn $name(value: $ty) -> ScalarExpression {
+            ScalarExpression::Literal(Literal::$variant(value))
+        }
+    )*};
 }
 
-pub(crate) fn date_lit(value: Date) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Date(value))
-}
-
-pub(crate) fn timestamp_lit(value: Timestamp) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Timestamp(value))
-}
-
-pub(crate) fn timestamptz_lit(value: Timestamp) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::TimestampTz(value))
-}
+literals!(int_lit(i64) => Int, date_lit(Date) => Date, timestamp_lit(Timestamp) => Timestamp,
+    timestamptz_lit(Timestamp) => TimestampTz, typed_null_lit(SqlType) => TypedNull);
 
 pub(crate) fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
     ScalarExpression::Unary { op, expr: Box::new(expr) }
@@ -211,4 +186,167 @@ pub(crate) fn cell<'a>(table: &'a TableInstance, row_idx: usize, column: &str) -
         .column_index(&ColumnName::new(column))
         .unwrap_or_else(|| panic!("missing column `{column}`"));
     &table.rows[row_idx].cells[col_idx]
+}
+
+pub(crate) fn column_cells(table: &TableInstance, column: &str) -> Vec<CellValue> {
+    (0..table.rows.len()).map(|row_idx| cell(table, row_idx, column).clone()).collect()
+}
+
+pub(crate) fn input_table<'a>(cx: &'a Counterexample, table: &str) -> &'a TableInstance {
+    cx.inputs
+        .get(&TableName::public(table))
+        .unwrap_or_else(|| panic!("the counterexample has no `{table}` table: {cx:#?}"))
+}
+
+pub(crate) fn column(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
+    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable }
+}
+
+pub(crate) fn table_catalog(table: &str, columns: Vec<ColumnDef>) -> Catalog {
+    catalog(vec![table_schema(table, columns)])
+}
+
+/// Public tables, each with DDL-like columns as in [`columns`].
+pub(crate) fn tables(tables: &[(&str, &str)]) -> Catalog {
+    catalog(tables.iter().map(|&(table, ddl)| table_schema(table, columns(ddl))).collect())
+}
+
+/// Columns written like SQL DDL and separated by `", "`, as in `"id int not null, amount
+/// numeric(10,2)"`: a column is nullable unless it says `not null`, as in SQL.
+pub(crate) fn columns(ddl: &str) -> Vec<ColumnDef> {
+    let definition = |text: &str| {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let (name, ty, nullable) = match words.as_slice() {
+            [name, ty] => (*name, *ty, true),
+            [name, ty, "not", "null"] => (*name, *ty, false),
+            _ => panic!("expected `name type [not null]`, got `{text}`"),
+        };
+        ColumnDef { name: ColumnName::new(name), ty: column_type(ty), nullable }
+    };
+    ddl.split(", ").map(definition).collect()
+}
+
+fn column_type(name: &str) -> ColumnType {
+    let Some(typmod) = name.strip_prefix("numeric(").and_then(|rest| rest.strip_suffix(')')) else {
+        return sql_type(name).into();
+    };
+    let (precision, scale) = typmod.split_once(',').expect("numeric(precision,scale)");
+    let precision = precision.parse().expect("a numeric precision");
+    let scale = scale.parse().expect("a numeric scale");
+    ColumnType::numeric(Some(NumericTypmod::new(precision, scale).expect("a valid typmod")))
+}
+
+fn sql_type(name: &str) -> SqlType {
+    match name {
+        "int" => SqlType::Int,
+        "bool" => SqlType::Bool,
+        "text" => SqlType::Text,
+        "date" => SqlType::Date,
+        "timestamp" => SqlType::Timestamp,
+        "timestamptz" => SqlType::TimestampTz,
+        "numeric" => SqlType::Numeric,
+        "opaque" => SqlType::Opaque,
+        _ => panic!("unknown column type `{name}`"),
+    }
+}
+
+pub(crate) fn midnight(year: i32, month: u8, day: u8) -> Timestamp {
+    Timestamp::from_civil(CivilDate::new(year, month, day), CivilTime::default())
+        .expect("valid timestamp")
+}
+
+pub(crate) fn text_lit(value: &str) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::Text(value.to_owned()))
+}
+
+pub(crate) fn text_cell(value: &str) -> CellValue {
+    CellValue::Text(value.to_owned())
+}
+
+pub(crate) fn null_lit() -> ScalarExpression {
+    ScalarExpression::Literal(Literal::Null)
+}
+
+macro_rules! binary_operators {
+    ($($name:ident => $op:ident),*) => {$(
+        pub(crate) fn $name(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+            bin(BinaryOp::$op, left, right)
+        }
+    )*};
+}
+
+binary_operators!(and => And, or => Or, eq => Eq, neq => Neq, gt => Gt, gte => Gte, lt => Lt,
+    lte => Lte, add => Add);
+
+pub(crate) fn is_null(expr: ScalarExpression) -> ScalarExpression {
+    unary(UnaryOp::IsNull, expr)
+}
+
+pub(crate) fn is_not_null(expr: ScalarExpression) -> ScalarExpression {
+    unary(UnaryOp::IsNotNull, expr)
+}
+
+pub(crate) fn filter(
+    input: RelationalExpression,
+    predicate: ScalarExpression,
+) -> RelationalExpression {
+    RelationalExpression::Filter { input: Box::new(input), predicate }
+}
+
+pub(crate) fn scan_where(table: &str, predicate: ScalarExpression) -> RelationalExpression {
+    filter(scan(table, None), predicate)
+}
+
+pub(crate) fn project(
+    input: RelationalExpression,
+    items: Vec<(ScalarExpression, &str)>,
+) -> RelationalExpression {
+    RelationalExpression::Project {
+        input: Box::new(input),
+        items: items.into_iter().map(|(expr, alias)| proj_item(expr, alias)).collect(),
+    }
+}
+
+pub(crate) fn project_columns(
+    input: RelationalExpression,
+    columns: &[&str],
+) -> RelationalExpression {
+    project(input, columns.iter().map(|&column| (ucol(column), column)).collect())
+}
+
+pub(crate) fn notes_where(predicate: ScalarExpression) -> RelationalExpression {
+    project_columns(scan_where("events", predicate), &["note"])
+}
+
+pub(crate) fn distinct(input: RelationalExpression) -> RelationalExpression {
+    RelationalExpression::Distinct { input: Box::new(input) }
+}
+
+pub(crate) fn join(
+    kind: JoinKind,
+    left: RelationalExpression,
+    right: RelationalExpression,
+    on: ScalarExpression,
+) -> RelationalExpression {
+    RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on }
+}
+
+pub(crate) fn aggregate(
+    input: RelationalExpression,
+    group_by: Vec<ColumnRef>,
+    aggregates: Vec<AggregateExpression>,
+) -> RelationalExpression {
+    RelationalExpression::Aggregate { input: Box::new(input), group_by, aggregates }
+}
+
+pub(crate) fn agg_sum(column: ColumnRef, alias: &str) -> AggregateExpression {
+    agg_item(AggOp::of(AggFunc::Sum, column), alias)
+}
+
+pub(crate) fn agg_count(column: ColumnRef, alias: &str) -> AggregateExpression {
+    agg_item(AggOp::of(AggFunc::Count, column), alias)
+}
+
+pub(crate) fn agg_count_star(alias: &str) -> AggregateExpression {
+    agg_item(AggOp::count_star(), alias)
 }

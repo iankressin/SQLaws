@@ -200,68 +200,32 @@ fn present_flags(tables: &[SymTable]) -> Vec<Bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-
     use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
-    use sqlws_ir::{Catalog, OutputSchema, RelationalExpression, SqlType, TableName};
-    use z3::ast::{Bool, Real};
-    use z3::{Config, SatResult, Solver};
 
-    use crate::domain::{DecimalRefinement, InputDomain};
-    use crate::sym::{NumericKind, SymInputs, SymNumeric, SymNumericVal, SymRow, SymVal};
-    use crate::test_support::{col_meta, sym_table};
-    use crate::z3_ops::pow10_int;
+    use crate::test_support::test_prelude::*;
 
     use super::{Encoded, Engine};
 
-    fn one_probe_row_with_numeric_total(total: &Real) -> Encoded {
-        let cell = SymNumericVal { kind: NumericKind::Finite.ast(), finite: total.clone() };
-        let row = SymRow {
-            present: Bool::from_bool(true),
-            vals: vec![SymVal::Numeric(SymNumeric::non_null(cell))],
-        };
-        let probe = sym_table(vec![col_meta(None, "total", SqlType::Numeric)], vec![row]);
-        Encoded {
-            inputs: SymInputs::new(),
-            output: sym_table(Vec::new(), Vec::new()),
-            probes: vec![probe],
-        }
-    }
-
-    fn check_refined(
-        engine: &Engine<'_>,
-        encoded: &Encoded,
-        needed: DecimalRefinement,
-        fixed: &Bool,
-    ) -> SatResult {
-        let solver = Solver::new();
-        for constraint in engine.refinement_constraints(encoded, needed).unwrap() {
-            solver.assert(&constraint);
-        }
-        solver.assert(fixed);
-        solver.check()
-    }
-
     #[test]
     fn magnitude_refinement_bounds_numeric_cells_of_law_probes() {
-        z3::with_z3_config(&Config::new(), || {
-            let free = Real::new_const("free");
-            let encoded = one_probe_row_with_numeric_total(&free);
-            let catalog = Catalog { tables: BTreeMap::new() };
-            let plan =
-                RelationalExpression::Scan { table: TableName::public("orders"), alias: None };
-            let output_schema = OutputSchema { columns: Vec::new(), scopes: BTreeSet::new() };
-            let engine = Engine::new(&plan, &catalog, &[], output_schema, InputDomain::POSTGRES);
-            let limit = Real::from_int(&pow10_int(MAX_INTEGER_DIGITS));
-            let widest = Real::sub(&[&limit, &Real::from_rational(1, 2)]);
-            for (needed, value, expected) in [
-                (DecimalRefinement::Scale, limit.clone(), SatResult::Sat),
-                (DecimalRefinement::ScaleAndMagnitude, limit.clone(), SatResult::Unsat),
-                (DecimalRefinement::ScaleAndMagnitude, widest, SatResult::Sat),
-            ] {
-                let result = check_refined(&engine, &encoded, needed, &free.eq(&value));
-                assert_eq!(result, expected, "{needed:?}");
-            }
-        });
+        let free = Real::new_const("free");
+        let cell = SymNumericVal { kind: NumericKind::Finite.ast(), finite: free.clone() };
+        let row = sym_row(true, vec![SymVal::Numeric(SymNumeric::non_null(cell))]);
+        let probe = sym_table(vec![col_meta(None, "total", SqlType::Numeric)], vec![row]);
+        let output = sym_table(Vec::new(), Vec::new());
+        let encoded = Encoded { inputs: SymInputs::new(), output, probes: vec![probe] };
+        let (plan, catalog) = (scan("orders"), Catalog::default());
+        let engine =
+            Engine::new(&plan, &catalog, &[], OutputSchema::default(), InputDomain::POSTGRES);
+        let limit = Real::from_int(&pow10_int(MAX_INTEGER_DIGITS));
+        let widest = Real::sub(&[&limit, &Real::from_rational(1, 2)]);
+        for (needed, value, expected) in [
+            (DecimalRefinement::Scale, limit.clone(), SatResult::Sat),
+            (DecimalRefinement::ScaleAndMagnitude, limit.clone(), SatResult::Unsat),
+            (DecimalRefinement::ScaleAndMagnitude, widest, SatResult::Sat),
+        ] {
+            let constraints = engine.refinement_constraints(&encoded, needed).unwrap();
+            assert_eq!(check(&constraints, [free.eq(&value)]), expected, "{needed:?}");
+        }
     }
 }

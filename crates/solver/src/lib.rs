@@ -86,62 +86,37 @@ pub fn dump_smt2(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
-    use sqlws_ir::{
-        BinaryOp, Catalog, CellValue, Claim, ClaimLabel, ColumnDef, ColumnName, ColumnRef, IrError,
-        LawName, Message, Outcome, Piece, Probe, RelationalExpression, ScalarExpression, SqlType,
-        TableName, TableSchema, UnaryOp, VerificationBound, VerificationSpec,
-    };
-
+    use crate::test_support::test_prelude::*;
     use crate::{SolverError, dump_smt2, verify};
 
-    fn catalog() -> Catalog {
-        let a = ColumnDef { name: ColumnName::new("a"), ty: SqlType::Int.into(), nullable: true };
-        Catalog {
-            tables: BTreeMap::from([(TableName::public("t"), TableSchema { columns: vec![a] })]),
-        }
-    }
-
-    fn scan(table: &str) -> RelationalExpression {
-        RelationalExpression::Scan { table: TableName::public(table), alias: None }
-    }
-
-    fn column(name: &str) -> ScalarExpression {
-        ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new(name)))
-    }
-
-    fn test(op: UnaryOp, name: &str) -> ScalarExpression {
-        ScalarExpression::Unary { op, expr: Box::new(column(name)) }
+    fn is_null(name: &str) -> ScalarExpression {
+        un(UnaryOp::IsNull, col(name))
     }
 
     fn claim(text: &str, table: &str, predicate: ScalarExpression) -> Claim {
-        let rows = RelationalExpression::Filter { input: Box::new(scan(table)), predicate };
+        let rows = filter(scan(table), predicate);
         let says = Message(vec![Piece::Text(text.to_owned())]);
         let label =
             ClaimLabel { law: LawName::new(text), text: text.to_owned(), part_of: None, on: None };
         Claim { label, probes: vec![Probe { rows, says }] }
     }
 
-    fn a_is_null(text: &str) -> Claim {
-        claim(text, "t", test(UnaryOp::IsNull, "a"))
-    }
-
     fn spec(axioms: Vec<Claim>, laws: Vec<Claim>) -> VerificationSpec {
+        let catalog = catalog([("t", vec![column_def("a", SqlType::Int, true)])]);
         let max_bound = VerificationBound::new(2).expect("2 is non-zero");
-        VerificationSpec { catalog: catalog(), axioms, laws, max_bound }
+        VerificationSpec { catalog, axioms, laws, max_bound }
     }
 
     #[test]
-    fn verify_returns_one_result_per_law_in_order() {
-        let never = ScalarExpression::Binary {
-            op: BinaryOp::And,
-            left: Box::new(test(UnaryOp::IsNull, "a")),
-            right: Box::new(test(UnaryOp::IsNotNull, "a")),
-        };
-        let laws = vec![a_is_null("first"), claim("second", "t", never), a_is_null("third")];
+    fn verify_returns_one_result_per_law_in_order_after_axioms_and_dump_smt2_validates_claims() {
+        let never = bin(BinaryOp::And, is_null("a"), un(UnaryOp::IsNotNull, col("a")));
+        let laws = vec![
+            claim("first", "t", is_null("a")),
+            claim("second", "t", never),
+            claim("third", "t", is_null("a")),
+        ];
         let results = verify(&scan("t"), &spec(vec![], laws)).expect("verifies");
-
         let labels: Vec<&str> = results.iter().map(|result| result.label.text.as_str()).collect();
         assert_eq!(labels, ["first", "second", "third"]);
         let witness_cells = |outcome: &Outcome| match outcome {
@@ -150,26 +125,15 @@ mod tests {
         };
         let cells: Vec<_> = results.iter().map(|result| witness_cells(&result.outcome)).collect();
         assert_eq!(cells, [Some(vec![CellValue::Null]), None, Some(vec![CellValue::Null])]);
-    }
-
-    #[test]
-    fn verify_checks_axioms_before_laws() {
-        let ghost_axiom = claim("ghost", "ghost", test(UnaryOp::IsNull, "a"));
-        let missing_column_law = claim("missing", "t", test(UnaryOp::IsNull, "missing"));
-        let result = verify(&scan("t"), &spec(vec![ghost_axiom], vec![missing_column_law]));
-        assert!(
-            matches!(result, Err(SolverError::Ir(IrError::UnknownTable(_)))),
-            "unexpected result: {result:?}"
-        );
-    }
-
-    #[test]
-    fn dump_smt2_validates_the_claim() {
-        let ghost = claim("ghost", "ghost", test(UnaryOp::IsNull, "a"));
-        let result = dump_smt2(&scan("t"), &spec(vec![], vec![]), &ghost, VerificationBound::MIN);
-        assert!(
-            matches!(result, Err(SolverError::Ir(IrError::UnknownTable(_)))),
-            "unexpected result: {result:?}"
-        );
+        let ghost = claim("ghost", "ghost", is_null("a"));
+        let missing_column_law = claim("missing", "t", is_null("missing"));
+        let axiom_first = spec(vec![ghost.clone()], vec![missing_column_law]);
+        let empty = spec(vec![], vec![]);
+        let checked_axiom = verify(&scan("t"), &axiom_first).map(|_| ());
+        let dumped = dump_smt2(&scan("t"), &empty, &ghost, VerificationBound::MIN).map(|_| ());
+        for result in [checked_axiom, dumped] {
+            let unknown = matches!(result, Err(SolverError::Ir(IrError::UnknownTable(_))));
+            assert!(unknown, "unexpected result: {result:?}");
+        }
     }
 }

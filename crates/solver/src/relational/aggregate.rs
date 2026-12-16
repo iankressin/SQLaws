@@ -237,41 +237,24 @@ pub(crate) fn encode_aggregate(
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{ColumnName, Date, SortDirection, Timestamp};
-    use z3::ast::Bool;
 
     use super::GroupView;
-    use sqlws_ir::OutputColumn;
-
-    use crate::sym::SymVal;
-    use crate::test_support::{
-        date_val, eval_z3_bool, int_val, numeric_val, sym_row, timestamp_val, timestamptz_val,
-    };
+    use crate::test_support::test_prelude::*;
 
     #[test]
     fn extrema_skip_nulls_and_nonmembers_and_preserve_special_values() {
+        let (neg_infinity, infinity) = (Some(Timestamp::NEG_INFINITY), Some(Timestamp::INFINITY));
         for (lo, hi) in [
             (int_val(Some(-1)), int_val(Some(3))),
             (date_val(Some(Date::NEG_INFINITY)), date_val(Some(Date::INFINITY))),
-            (
-                timestamp_val(Some(Timestamp::NEG_INFINITY)),
-                timestamp_val(Some(Timestamp::INFINITY)),
-            ),
-            (
-                timestamptz_val(Some(Timestamp::NEG_INFINITY)),
-                timestamptz_val(Some(Timestamp::INFINITY)),
-            ),
+            (timestamp_val(neg_infinity), timestamp_val(infinity)),
+            (timestamptz_val(neg_infinity), timestamptz_val(infinity)),
             (numeric_val(Some("-1.23")), numeric_val(Some("0.1"))),
             (numeric_val(Some("-Infinity")), numeric_val(Some("Infinity"))),
             (numeric_val(Some("Infinity")), numeric_val(Some("NaN"))),
         ] {
             let ty = lo.sql_type();
-            let schema = [OutputColumn {
-                qualifier: None,
-                name: ColumnName::new("v"),
-                ty: ty.into(),
-                nullable: true,
-            }];
+            let schema = [col_meta(None, "v", ty)];
             let rows = [SymVal::null_of_type(ty), hi.clone(), lo.clone(), lo.clone()]
                 .map(|v| sym_row(true, vec![v]));
             let extreme = |direction, members: [bool; 4]| {
