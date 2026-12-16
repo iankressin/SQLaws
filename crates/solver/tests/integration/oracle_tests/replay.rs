@@ -182,7 +182,7 @@ fn axioms_judge_the_counterexample_inputs() {
 }
 
 #[test]
-fn inputs_outside_the_schema_are_rejected_before_replay() {
+fn inputs_outside_the_schema_and_outputs_that_duckdb_does_not_return_are_rejected() {
     let (orders_table, amount) = (TableName::public("orders"), ColumnName::new("amount"));
     let null_amount =
         OracleError::SchemaNotNullViolated { table: orders_table, column: amount, row_index: 1 };
@@ -202,10 +202,6 @@ fn inputs_outside_the_schema_are_rejected_before_replay() {
         .inputs(orders([[int(1), text_cell("abc")]]))
         .output(tbl(["amount"], [[text_cell("abc")]]))
         .check(&not_null_law("amount"), BadInputs(text_in_int_column("orders", "amount", "abc")));
-}
-
-#[test]
-fn outputs_that_duckdb_does_not_return_are_rejected() {
     let missing_duplicate = OracleError::OutputBagMismatch {
         expected: tbl(["amount"], [[int(50)]]),
         actual: tbl(["amount"], [[int(50)], [int(50)]]),
