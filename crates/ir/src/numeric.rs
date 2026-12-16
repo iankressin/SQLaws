@@ -251,13 +251,6 @@ impl Decimal {
         if keep < 0 {
             return Ok(Self::zero());
         }
-        if keep == 0 {
-            return if self.digits.bytes().next().is_some_and(|b| b >= b'5') {
-                Self::from_parts(self.negative, "1", 1 - i64::from(scale))
-            } else {
-                Ok(Self::zero())
-            };
-        }
         let Ok(keep_len) = usize::try_from(keep) else {
             return Ok(self.clone());
         };
