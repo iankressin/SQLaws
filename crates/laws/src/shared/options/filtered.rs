@@ -1,6 +1,7 @@
 use sqlws_ir::{
-    ColumnName, IrError, LawName, OutputSchema, RelationName, RelationalExpression, Row,
-    ScalarExpression, TableInstance, TableName, TableQualifier, validate_plan,
+    ColumnName, IrError, LawName, OutputSchema, ParameterValues, RelationName,
+    RelationalExpression, Row, ScalarExpression, TableInstance, TableName, TableQualifier,
+    validate_plan,
 };
 
 use crate::law::{FilterRefusal, LawError};
@@ -66,19 +67,28 @@ impl Filtered {
         rows.filter(all(self.kept.iter().cloned().map(is_true)))
     }
 
-    pub(crate) fn keep(&self, rows: &TableInstance) -> Result<TableInstance, WorldError> {
+    pub(crate) fn keep(
+        &self,
+        rows: &TableInstance,
+        parameters: Option<&ParameterValues>,
+    ) -> Result<TableInstance, WorldError> {
         let mut kept_rows = Vec::new();
         for row in &rows.rows {
-            if self.passes_every(&rows.columns, row)? {
+            if self.passes_every(&rows.columns, row, parameters)? {
                 kept_rows.push(row.clone());
             }
         }
         Ok(TableInstance { columns: rows.columns.clone(), rows: kept_rows })
     }
 
-    fn passes_every(&self, columns: &[ColumnName], row: &Row) -> Result<bool, WorldError> {
+    fn passes_every(
+        &self,
+        columns: &[ColumnName],
+        row: &Row,
+        parameters: Option<&ParameterValues>,
+    ) -> Result<bool, WorldError> {
         for condition in &self.kept {
-            if !passes(condition, columns, row)? {
+            if !passes(condition, columns, row, parameters)? {
                 return Ok(false);
             }
         }
@@ -278,8 +288,8 @@ mod tests {
         let statuses = |rows| table_instance("hash block_hash status", rows);
         let rows = statuses("h NULL 1, h NULL NULL, h NULL 0, h NULL 1");
 
-        assert_eq!(filtered.keep(&rows).unwrap(), statuses("h NULL 1, h NULL 1"));
-        assert_eq!(filtered.keep(&statuses("")).unwrap(), statuses(""));
-        assert_eq!(Filtered::default().keep(&rows).unwrap(), rows);
+        assert_eq!(filtered.keep(&rows, None).unwrap(), statuses("h NULL 1, h NULL 1"));
+        assert_eq!(filtered.keep(&statuses(""), None).unwrap(), statuses(""));
+        assert_eq!(Filtered::default().keep(&rows, None).unwrap(), rows);
     }
 }

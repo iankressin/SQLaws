@@ -1,17 +1,95 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
-use serde::{Serialize, Serializer};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sqlws_ir::{
     CellValue, ClaimLabel, ColumnName, Row, TableInstance, TableName, VerificationBound,
 };
 
-use crate::{Assumption, ReportedResult, Source};
+use crate::{Assumption, Literal, ParameterInfo, ParameterSpec, ReportedResult, Source, SqlType};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParameterInput {
+    position: NonZeroUsize,
+    name: Option<String>,
+    #[serde(default, rename = "type", deserialize_with = "parameter_type")]
+    ty: Option<SqlType>,
+    nullable: Option<bool>,
+    #[serde(default, deserialize_with = "fixed_value")]
+    fixed: Option<Literal>,
+}
+
+impl From<ParameterInput> for ParameterSpec {
+    fn from(input: ParameterInput) -> Self {
+        let ParameterInput { position, name, ty, nullable, fixed } = input;
+        Self { position, name, ty, nullable, fixed }
+    }
+}
+
+fn parameter_type<'de, D: Deserializer<'de>>(source: D) -> Result<Option<SqlType>, D::Error> {
+    let ty = String::deserialize(source)?;
+    Ok(Some(match ty.as_str() {
+        "int" => SqlType::Int,
+        "bool" => SqlType::Bool,
+        "text" => SqlType::Text,
+        "numeric" => SqlType::Numeric,
+        "date" => SqlType::Date,
+        "timestamp" => SqlType::Timestamp,
+        "timestamptz" => SqlType::TimestampTz,
+        _ => return Err(D::Error::custom(format!("unsupported parameter type `{ty}`"))),
+    }))
+}
+
+fn fixed_value<'de, D: Deserializer<'de>>(source: D) -> Result<Option<Literal>, D::Error> {
+    #[derive(Deserialize)]
+    enum Value {
+        Null,
+        Int(String),
+        Bool(bool),
+        Text(String),
+    }
+    Ok(Some(match Value::deserialize(source)? {
+        Value::Null => Literal::Null,
+        Value::Int(n) => Literal::Int(n.parse().map_err(D::Error::custom)?),
+        Value::Bool(b) => Literal::Bool(b),
+        Value::Text(s) => Literal::Text(s),
+    }))
+}
+
+#[derive(Serialize)]
+struct Parameter<'a> {
+    position: NonZeroUsize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    shared_position: NonZeroUsize,
+    #[serde(rename = "type")]
+    ty: String,
+    nullable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fixed: Option<ExactCell<'a>>,
+}
+
+impl<'a> From<&'a ParameterInfo> for Parameter<'a> {
+    fn from(input: &'a ParameterInfo) -> Self {
+        Self {
+            position: input.position,
+            name: input.name.as_deref(),
+            shared_position: input.shared_position,
+            ty: input.ty.to_string().to_ascii_lowercase(),
+            nullable: input.nullable,
+            fixed: input.fixed.as_ref().map(ExactCell),
+        }
+    }
+}
 
 #[derive(Serialize)]
 pub(super) struct Report<'a> {
     name: &'a str,
     schema_source: Source,
     bound: VerificationBound,
+    parameters: Vec<Parameter<'a>>,
     results: Vec<LawResult<'a>>,
     assumptions: &'a [Assumption],
 }
@@ -22,6 +100,7 @@ impl<'a> From<&'a crate::Report> for Report<'a> {
             name: &report.name,
             schema_source: report.schema_source,
             bound: report.bound,
+            parameters: report.parameters.iter().map(Parameter::from).collect(),
             results: report.results.iter().map(LawResult::from).collect(),
             assumptions: &report.assumptions,
         }
@@ -44,6 +123,7 @@ enum Outcome<'a> {
 #[derive(Serialize)]
 struct Counterexample<'a> {
     inputs: BTreeMap<&'a TableName, Table<'a>>,
+    parameters: BTreeMap<NonZeroUsize, ExactCell<'a>>,
     output: Table<'a>,
 }
 
@@ -64,8 +144,13 @@ impl<'a> From<&'a ReportedResult> for LawResult<'a> {
                     .map(|(name, table)| (name, Table::from(table)))
                     .collect();
                 let output = Table::from(&counterexample.output);
+                let parameters = counterexample
+                    .parameters
+                    .iter()
+                    .map(|(&n, value)| (n, ExactCell(value)))
+                    .collect();
                 Outcome::Violated {
-                    counterexample: Counterexample { inputs, output },
+                    counterexample: Counterexample { inputs, parameters, output },
                     witness: Witness { probe: witness.probe, row: ExactRow::from(&witness.row) },
                 }
             }

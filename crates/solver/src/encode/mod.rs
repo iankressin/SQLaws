@@ -1,5 +1,8 @@
+use std::num::NonZeroUsize;
+
 use sqlws_ir::{
-    Catalog, ColumnDef, ColumnName, Date, OutputSchema, SqlType, TableName, TableSchema, Timestamp,
+    Catalog, ColumnName, ColumnType, Date, OutputSchema, Parameter, SqlType, TableName,
+    TableSchema, Timestamp,
 };
 use z3::ast::{Bool, Int};
 
@@ -58,20 +61,42 @@ fn alloc_row(
     for (col_idx, col) in schema.columns.iter().enumerate() {
         let col_prefix = column_prefix(&row_prefix, col_idx, &col.name);
         let is_null = Bool::new_const(format!("{col_prefix}__null"));
-        let val = alloc_value(col, is_null, &col_prefix);
+        let val = alloc_value(col.ty.sql, is_null, &col_prefix);
         if !col.nullable {
             constraints.push(present.implies(val.is_null().not()));
         }
-        constraints.extend(value_domain(&val, col, &col_prefix, domain));
+        constraints.extend(value_domain(&val, col.ty, &col_prefix, domain));
         vals.push(val);
     }
     SymRow { present, vals }
 }
 
-fn alloc_value(col: &ColumnDef, is_null: Bool, col_prefix: &str) -> SymVal {
+pub(crate) fn parameter_prefix(position: NonZeroUsize) -> String {
+    format!("parameter_{position}")
+}
+
+pub(crate) fn parameter_value(parameter: Parameter) -> SymVal {
+    let prefix = parameter_prefix(parameter.position);
+    let is_null = if parameter.nullable {
+        Bool::new_const(format!("{prefix}__null"))
+    } else {
+        Bool::from_bool(false)
+    };
+    alloc_value(parameter.ty, is_null, &prefix)
+}
+
+pub(crate) fn parameter_constraints(
+    parameter: Parameter,
+    value: &SymVal,
+    domain: InputDomain,
+) -> Vec<Bool> {
+    value_domain(value, parameter.ty.into(), &parameter_prefix(parameter.position), domain)
+}
+
+fn alloc_value(ty: SqlType, is_null: Bool, col_prefix: &str) -> SymVal {
     let val_name = format!("{col_prefix}__val");
     let int = |is_null| Nullable { is_null, val: Int::new_const(val_name.as_str()) };
-    match col.ty.sql {
+    match ty {
         SqlType::Int => SymVal::Int(int(is_null)),
         SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
         SqlType::Text => SymVal::Text(int(is_null)),
@@ -83,7 +108,7 @@ fn alloc_value(col: &ColumnDef, is_null: Bool, col_prefix: &str) -> SymVal {
     }
 }
 
-fn value_domain(val: &SymVal, col: &ColumnDef, col_prefix: &str, domain: InputDomain) -> Vec<Bool> {
+fn value_domain(val: &SymVal, ty: ColumnType, col_prefix: &str, domain: InputDomain) -> Vec<Bool> {
     let (sym, temporal) = match val {
         SymVal::Date(sym) => (sym, TemporalDomain::date()),
         SymVal::Timestamp(sym) | SymVal::TimestampTz(sym) => {
@@ -91,7 +116,7 @@ fn value_domain(val: &SymVal, col: &ColumnDef, col_prefix: &str, domain: InputDo
         }
         SymVal::Numeric(sym) => {
             let numeric_domain = domain.numeric_domain();
-            return numeric_cell_domain(&sym.val, col_prefix, col.ty.typmod, numeric_domain);
+            return numeric_cell_domain(&sym.val, col_prefix, ty.typmod, numeric_domain);
         }
         SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) | SymVal::Opaque(_) => {
             return Vec::new();

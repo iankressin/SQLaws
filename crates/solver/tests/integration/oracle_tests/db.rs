@@ -55,7 +55,8 @@ fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
 
     let law = unique_law(&[names[0]], false);
     let verification_spec = oracle_spec(quoted_catalog, vec![], vec![law.clone()]);
-    let cx = Counterexample { inputs: input_tables, output: items };
+    let cx =
+        Counterexample { parameters: ParameterValues::new(), inputs: input_tables, output: items };
     let plan = project_columns(scan(table_name, None), &names);
     assert_eq!(verify_counterexample(sql, &plan, &verification_spec, &law, &cx), Ok(()));
 }

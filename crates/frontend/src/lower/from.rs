@@ -7,7 +7,7 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
     BinaryOp, ColumnName, ColumnType, IrError, JoinKind, RelationName, RelationalExpression,
-    ScalarExpression, TableQualifier, TypeContext,
+    ScalarExpression, SqlType, TableQualifier, TypeContext,
 };
 
 use super::parse::{QualifiedNameRole, normalize_ident, relation_name};
@@ -91,6 +91,7 @@ impl Lowerer<'_> {
             }
             let (on, next_scope) = match condition {
                 JoinCondition::On(on_expr) => {
+                    self.expect_type(on_expr, SqlType::Bool)?;
                     let combined = from_scope.extend_on(right_table);
                     let scope = self.join_scope(&plan, &right);
                     (self.lower_local_expr(on_expr, &scope, &combined, None)?, combined)

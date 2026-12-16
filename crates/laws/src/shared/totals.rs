@@ -102,7 +102,8 @@ impl Totals {
     }
 
     pub(crate) fn holds(&self, world: &World<'_>) -> Result<bool, WorldError> {
-        let input_rows = self.input.filter.keep(world.table(&self.input_table)?)?;
+        let input_rows =
+            self.input.filter.keep(world.table(&self.input_table)?, world.parameters())?;
         if !self.by.is_empty() {
             return self.keyed_holds(&input_rows, world.subject());
         }

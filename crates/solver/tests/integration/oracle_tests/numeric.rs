@@ -63,7 +63,11 @@ fn scale_zero_decimals_decode_as_int_only_where_int_is_expected_and_replay() {
     let law = unique_law(&["whole"], false);
     let spec = oracle_spec(catalog, Vec::new(), vec![law.clone()]);
     let duplicates = scales("NULL NULL 3.0 NULL; NULL NULL 3.0 NULL").tables;
-    let cx = Counterexample { inputs: duplicates, output: rows("whole", "3.0; 3.0") };
+    let cx = Counterexample {
+        parameters: ParameterValues::new(),
+        inputs: duplicates,
+        output: rows("whole", "3.0; 3.0"),
+    };
     let plan = project_columns(scan("t", None), &["whole"]);
     assert_eq!(verify_counterexample(sql, &plan, &spec, &law, &cx), Ok(()));
 }

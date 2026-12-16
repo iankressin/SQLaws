@@ -22,7 +22,7 @@ pub use aggregate::{AggArg, AggFunc, AggOp, AggResult, AggregateExpression};
 pub use claim::{Claim, ClaimLabel, Message, Piece, Probe};
 pub use display::{InDialect, Postgres, SqlDialect};
 pub use error::{IrError, TypeContext};
-pub use expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
+pub use expression::{BinaryOp, Literal, Parameter, ScalarExpression, UnaryOp};
 pub use law::{VerificationBound, VerificationSpec};
 pub use names::{
     ColumnName, ColumnRef, LawName, RelationName, SchemaName, TableName, TableQualifier,
@@ -35,12 +35,15 @@ pub use relational::{
     JoinKind, LimitId, NullPlacement, OrderKey, OrderedLimit, ProjectionItem, RelationalExpression,
     SortDirection,
 };
-pub use result::{CellValue, ClaimResult, Counterexample, Outcome, Row, TableInstance, Witness};
+pub use result::{
+    CellValue, ClaimResult, Counterexample, Outcome, ParameterValues, Row, TableInstance, Witness,
+};
 pub use schema::{
     Catalog, Collation, ColumnDef, ColumnType, OutputColumn, OutputSchema, SqlType, TableSchema,
 };
 pub use temporal::{CivilDate, CivilTime, Date, Timestamp, TimestampTzDisplay};
 pub use validate::{
-    aggregate_schema, expression_type, join_schema, project_schema, rename_schema, scan_qualifier,
-    validate_catalog, validate_claim, validate_plan, validate_predicate, validate_spec,
+    aggregate_schema, collect_parameters, expression_type, join_schema, project_schema,
+    rename_schema, scan_qualifier, validate_catalog, validate_claim, validate_plan,
+    validate_predicate, validate_spec,
 };

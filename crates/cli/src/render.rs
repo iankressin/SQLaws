@@ -108,7 +108,7 @@ fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()
     Ok(())
 }
 
-fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> {
+pub(crate) fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> {
     let label = &result.label.text;
     let counterexample = match &result.outcome {
         Outcome::Proven { bound, .. } => {
@@ -121,6 +121,9 @@ fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> 
     writeln!(out, "FAIL  {label}  [counterexample found: {rows} input {}]", row_word(rows))?;
     if let Some(violation) = &result.violation {
         writeln!(out, "  Violation: {violation}")?;
+    }
+    for (position, value) in &counterexample.parameters {
+        writeln!(out, "  ${position} = {}", format_cell(value))?;
     }
     for (table_name, instance) in &counterexample.inputs {
         write_table(&format!("Input table: {table_name}"), instance, out)?;
@@ -224,7 +227,11 @@ mod tests {
 
     fn counterexample(inputs: Vec<(&str, TableInstance)>, output: TableInstance) -> Counterexample {
         let inputs = inputs.into_iter().map(|(name, rows)| (TableName::public(name), rows));
-        Counterexample { inputs: inputs.collect(), output }
+        Counterexample {
+            parameters: sqlws_ir::ParameterValues::new(),
+            inputs: inputs.collect(),
+            output,
+        }
     }
 
     fn label(text: &str) -> ClaimLabel {

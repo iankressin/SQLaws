@@ -8,14 +8,21 @@ pub(super) struct Ranks {
     pub(super) highest: i64,
 }
 
-pub(super) fn text_slots(catalog: &Catalog, bound: VerificationBound) -> Result<usize> {
+pub(super) fn text_slots(
+    catalog: &Catalog,
+    bound: VerificationBound,
+    parameters: usize,
+) -> Result<usize> {
     let columns = catalog
         .tables
         .values()
         .flat_map(|table| &table.columns)
         .filter(|col| col.ty.sql == SqlType::Text)
         .count();
-    columns.checked_mul(bound.get()).ok_or_else(too_many_ranks)
+    columns
+        .checked_mul(bound.get())
+        .and_then(|slots| slots.checked_add(parameters))
+        .ok_or_else(too_many_ranks)
 }
 
 impl Ranks {

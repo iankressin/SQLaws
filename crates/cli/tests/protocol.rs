@@ -92,6 +92,48 @@ fn explicit_toml_accepts_key_pairs_and_preserves_exact_integers() {
 }
 
 #[test]
+fn named_inputs_share_assignments_and_fixed_values_remain_exact() {
+    let mut input = request();
+    let query = &mut input["queries"][0];
+    query["sql"] = json!("SELECT id AS item FROM items WHERE id = $2 AND id = $1 AND id <> $3");
+    query["parameters"] = json!([
+        {"position":1,"name":"itemId"},
+        {"position":2,"name":"itemId","nullable":false},
+        {"position":3,"fixed":{"Int":"9007199254740993"}}
+    ]);
+    let result = exchange(&input.to_string(), ExitStatus::Pass);
+    let first = &result["reports"][0];
+    assert_eq!(first["parameters"][1]["shared_position"], 1);
+    assert_eq!(first["parameters"][0]["nullable"], false);
+    assert_eq!(first["parameters"][1]["name"], "itemId");
+    assert_eq!(first["parameters"][0]["type"], "int");
+    assert_eq!(first["parameters"][2]["fixed"]["Int"], "9007199254740993");
+    let example = &first["results"][0]["outcome"]["Violated"]["counterexample"];
+    assert!(example["parameters"]["1"]["Int"].is_string());
+    assert_eq!(example["parameters"]["1"], example["parameters"]["2"]);
+    assert_eq!(example["parameters"]["3"]["Int"], "9007199254740993");
+}
+
+#[test]
+fn malformed_fixed_inputs_do_not_become_symbolic() {
+    for invalid in [
+        json!({"position":0}),
+        json!({"position":1,"fixed":null}),
+        json!({"position":1,"fixed":{"Int":42}}),
+        json!({"position":1,"fixed":{"Int":"9223372036854775808"}}),
+        json!({"position":1,"fixed":{"Bool":true}}),
+        json!({"position":1,"type":"unknown"}),
+        json!({"position":1,"fixed":"Null","nullable":false}),
+    ] {
+        let mut input = request();
+        input["queries"][0]["sql"] = json!("SELECT id AS item FROM items WHERE id = $1");
+        input["queries"][0]["parameters"] = json!([invalid]);
+        let reply = exchange(&input.to_string(), ExitStatus::Error);
+        assert!(reply["error"]["message"].is_string());
+    }
+}
+
+#[test]
 fn errors_are_machine_readable_and_never_return_partial_reports() {
     for (pointer, value) in [
         ("/version", json!(2)),

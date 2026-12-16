@@ -1,12 +1,15 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use sqlws_ir::{CellValue, ColumnName, Decimal, Numeric, Row, TableInstance, TableName};
+use sqlws_ir::{
+    CellValue, ColumnName, Decimal, Numeric, ParameterValues, Row, TableInstance, TableName,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct World<'a> {
     subject: &'a TableInstance,
     tables: &'a BTreeMap<TableName, TableInstance>,
+    parameters: Option<&'a ParameterValues>,
 }
 
 impl<'a> World<'a> {
@@ -15,7 +18,17 @@ impl<'a> World<'a> {
         subject: &'a TableInstance,
         tables: &'a BTreeMap<TableName, TableInstance>,
     ) -> Self {
-        Self { subject, tables }
+        Self { subject, tables, parameters: None }
+    }
+
+    #[must_use]
+    pub const fn with_parameters(mut self, parameters: &'a ParameterValues) -> Self {
+        self.parameters = Some(parameters);
+        self
+    }
+
+    pub(crate) const fn parameters(&self) -> Option<&'a ParameterValues> {
+        self.parameters
     }
 
     #[must_use]
@@ -32,6 +45,10 @@ impl<'a> World<'a> {
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum WorldError {
+    #[error("missing assignment for parameter ${0}")]
+    MissingParameter(std::num::NonZeroUsize),
+    #[error("assignment does not match the type or nullability of parameter ${0}")]
+    InvalidParameter(std::num::NonZeroUsize),
     #[error("the world holds no table `{0}`")]
     MissingTable(TableName),
     #[error("the rows hold no column `{0}`")]

@@ -5,7 +5,8 @@ pub use sqlws_laws::{Call, Value};
 pub use crate::axioms::{AxiomCall, LawCall};
 use crate::directives::{QueryDirectives, parse_sql_directives};
 use crate::error::FrontendError;
-use crate::lower::{LoweredQuery, parse_and_lower_sql};
+use crate::lower::{LoweredQuery, parse_and_lower_application_sql};
+pub use crate::lower::{ParameterSpec, ResolvedParameter};
 use crate::prepare::{DeclaredLaw, PreparedQuery, prepare_laws};
 use crate::schema::{RawSchema, SchemaSpec};
 
@@ -25,14 +26,31 @@ impl SchemaInput {
 pub struct ApplicationQuery<'a> {
     schema: &'a SchemaSpec,
     query: LoweredQuery,
+    parameters: Vec<ResolvedParameter>,
 }
 
 impl<'a> ApplicationQuery<'a> {
-    #[doc = "# Errors\nRejects SQL directives, parse errors and unsupported SQL."]
+    #[doc = "Leaves every `$n` symbolic and infers its type from the query.\n\n# Errors\nRejects SQL directives, parse errors and unsupported SQL."]
     pub fn parse(sql: &str, schema: &'a SchemaSpec) -> Result<Self, FrontendError> {
+        Self::parse_with_params(sql, schema, &[])
+    }
+
+    #[doc = "# Errors\nRejects what `parse` rejects, conflicting or absent parameters, and parameters without a type."]
+    pub fn parse_with_params(
+        sql: &str,
+        schema: &'a SchemaSpec,
+        params: &[ParameterSpec],
+    ) -> Result<Self, FrontendError> {
         reject_directives(sql)?;
-        let query = parse_and_lower_sql(sql, schema.catalog(), schema.session())?;
-        Ok(Self { schema, query })
+        let (query, parameters) =
+            parse_and_lower_application_sql(sql, schema.catalog(), schema.session(), params)?;
+        Ok(Self { schema, query, parameters })
+    }
+
+    #[doc = "Every `$n` in the SQL, by position."]
+    #[must_use]
+    pub fn parameters(&self) -> &[ResolvedParameter] {
+        &self.parameters
     }
 
     #[must_use]

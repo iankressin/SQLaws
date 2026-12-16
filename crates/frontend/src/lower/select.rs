@@ -18,6 +18,7 @@ use crate::temporal::SessionSettings;
 use super::aggregate::{self, SelectAggregates};
 use super::cast_type::CastTarget;
 use super::order::{self, LimitCount, OrderScope};
+use super::parameters::{ParameterSpec, Parameters, ResolvedParameter};
 use super::parse::{QualifiedNameRole, normalize_ident, parse_query};
 use super::rewrite::unwrap_nested;
 use super::scope::{BoundColumn, FromScope};
@@ -84,7 +85,25 @@ pub fn parse_and_lower_sql(
     session: &SessionSettings,
 ) -> Result<LoweredQuery, FrontendError> {
     let query = parse_query(sql)?;
-    Lowerer { sql, catalog, session, ctes: BTreeMap::new() }.lower_query(&query)
+    let parameters = Parameters::default();
+    Lowerer { sql, catalog, session, ctes: BTreeMap::new(), parameters: &parameters }
+        .lower_query(&query)
+}
+
+pub(crate) fn parse_and_lower_application_sql(
+    sql: &str,
+    catalog: &Catalog,
+    session: &SessionSettings,
+    specs: &[ParameterSpec],
+) -> Result<(LoweredQuery, Vec<ResolvedParameter>)> {
+    let statement = parse_query(sql)?;
+    let parameters = Parameters::declare(specs)?;
+    let lowerer = Lowerer { sql, catalog, session, ctes: BTreeMap::new(), parameters: &parameters };
+    let mut query = lowerer.lower_query(&statement)?;
+    if lowerer.needs_second_pass()? {
+        query = lowerer.lower_query(&statement)?;
+    }
+    Ok((query, parameters.into_resolved()?))
 }
 
 type BoundProjection = (ProjectionItem, Option<NumericTypmod>);

@@ -52,7 +52,11 @@ impl<'a> Extractor<'a> {
         }
         let output_columns = output_schema.columns.iter().map(|col| col.name.clone());
         let output = self.table(&encoded.output, "output", output_columns.collect())?;
-        let counterexample = Counterexample { inputs, output };
+        let mut parameters = BTreeMap::new();
+        for (&position, value) in &encoded.parameters {
+            parameters.insert(position, self.cell(value, &format!("${position}"))?);
+        }
+        let counterexample = Counterexample { inputs, parameters, output };
         let witness = self.witness(&encoded.probes)?;
         Ok(match self.refinement {
             Some(refinement) => ViolationReading::NeedsRefinement(refinement),

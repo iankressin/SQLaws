@@ -209,8 +209,11 @@ mod tests {
     }
 
     fn violated(probe: usize) -> Outcome {
-        let counterexample =
-            Counterexample { inputs: BTreeMap::new(), output: TableInstance::default() };
+        let counterexample = Counterexample {
+            parameters: sqlws_ir::ParameterValues::new(),
+            inputs: BTreeMap::new(),
+            output: TableInstance::default(),
+        };
         Outcome::Violated { counterexample, witness: witness(probe, Vec::new()) }
     }
 

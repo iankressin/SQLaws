@@ -150,7 +150,9 @@ pub(super) fn sql_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<
 /// the operator alone, even when its operands are ill-typed.
 pub(super) fn operator_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {
     match expr {
-        ScalarExpression::Column(_) | ScalarExpression::Literal(_) => sql_type(scope, expr),
+        ScalarExpression::Column(_)
+        | ScalarExpression::Parameter(_)
+        | ScalarExpression::Literal(_) => sql_type(scope, expr),
         ScalarExpression::Unary { op, expr } => Some(match op {
             UnaryOp::Not | UnaryOp::IsNull | UnaryOp::IsNotNull => SqlType::Bool,
             UnaryOp::Neg => arithmetic_type(&[operator_type(scope, expr)]),

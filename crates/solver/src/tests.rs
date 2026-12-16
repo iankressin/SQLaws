@@ -16,6 +16,66 @@ fn spec(axioms: Vec<Claim>, laws: Vec<Claim>) -> VerificationSpec {
     VerificationSpec { catalog, axioms, laws, max_bound: bound(2) }
 }
 
+fn parameter(position: usize, ty: SqlType, nullable: bool) -> ScalarExpression {
+    ScalarExpression::Parameter(Parameter {
+        position: std::num::NonZeroUsize::new(position).unwrap(),
+        ty,
+        nullable,
+    })
+}
+
+#[test]
+fn statement_parameters_are_shared_with_probes_and_independent_positions_can_differ() {
+    let first = parameter(1, SqlType::Int, true);
+    let second = parameter(2, SqlType::Int, true);
+    let output = project(scan("t"), vec![(first.clone(), "x"), (second.clone(), "y")]);
+    let laws = vec![
+        claim("same", "t", neq(first.clone(), first.clone())),
+        claim("independent", "t", and(eq(first, int_lit(7)), eq(second, int_lit(42)))),
+    ];
+    let results = verify(&output, &spec(vec![], laws)).unwrap();
+    let [same, different] = results.as_slice() else { panic!("expected two judgments") };
+    assert!(matches!(same.outcome, Outcome::Proven { .. }));
+    let Outcome::Violated { counterexample, .. } = &different.outcome else {
+        panic!("independent values should witness the violation");
+    };
+    let values = vec![CellValue::Int(7), CellValue::Int(42)];
+    assert_eq!(counterexample.parameters.values().cloned().collect::<Vec<_>>(), values);
+    assert_eq!(counterexample.output.rows, [Row { cells: values }]);
+}
+
+#[test]
+fn nullability_and_text_identity_survive_counterexample_extraction() {
+    let text = parameter(1, SqlType::Text, true);
+    let flag = parameter(2, SqlType::Bool, false);
+    let output = project(scan("t"), vec![(text.clone(), "word"), (flag.clone(), "flag")]);
+    let laws = vec![
+        claim("never", "t", is_null(flag)),
+        claim("nullable", "t", is_null(text.clone())),
+        claim("fixed by predicate", "t", eq(text, text_lit("orange"))),
+    ];
+    let results = verify(&output, &spec(vec![], laws)).unwrap();
+    let [never, missing, named] = results.as_slice() else { panic!("expected three judgments") };
+    assert!(matches!(never.outcome, Outcome::Proven { .. }));
+    for (result, expected) in [(missing, CellValue::Null), (named, text_cell("orange"))] {
+        let Outcome::Violated { counterexample, .. } = &result.outcome else {
+            panic!("expected a witness");
+        };
+        assert_eq!(counterexample.parameters.values().next(), Some(&expected));
+        assert_eq!(counterexample.output.rows.first().unwrap().cells.first(), Some(&expected));
+    }
+}
+
+#[test]
+fn incompatible_parameter_declarations_in_different_probes_are_rejected() {
+    let input = project(scan("t"), vec![(parameter(1, SqlType::Int, true), "id")]);
+    for invalid in [parameter(1, SqlType::Bool, true), parameter(1, SqlType::Int, false)] {
+        let law = claim("conflict", "t", is_null(invalid));
+        let err = verify(&input, &spec(vec![], vec![law])).unwrap_err();
+        assert!(matches!(err, SolverError::Ir(IrError::ConflictingParameter(_))));
+    }
+}
+
 #[test]
 fn verify_returns_one_result_per_law_in_order_after_axioms_and_dump_smt2_validates_claims() {
     let never = and(is_null(ucol("a")), is_not_null(ucol("a")));

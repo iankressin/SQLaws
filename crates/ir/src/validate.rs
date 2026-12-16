@@ -1,9 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 
 use crate::aggregate::{AggResult, AggregateExpression};
 use crate::claim::{Claim, Piece, Probe};
 use crate::error::{IrError, TypeContext};
-use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
+use crate::expression::{BinaryOp, Literal, Parameter, ScalarExpression, UnaryOp};
 use crate::law::VerificationSpec;
 use crate::names::{ColumnName, ColumnRef, RelationName, TableName, TableQualifier};
 use crate::pattern::TextPattern;
@@ -22,6 +23,20 @@ pub fn validate_catalog(catalog: &Catalog) -> Result<(), IrError> {
 pub fn validate_spec(spec: &VerificationSpec) -> Result<(), IrError> {
     validate_catalog(&spec.catalog)?;
     spec.axioms.iter().chain(&spec.laws).try_for_each(|claim| validate_claim(&spec.catalog, claim))
+}
+
+#[doc = "Collects the shared parameter domain of a statement and its probes.\n\n# Errors\nRejects two declarations of one position with different types or nullability."]
+pub fn collect_parameters<'a>(
+    plans: impl IntoIterator<Item = &'a RelationalExpression>,
+) -> Result<BTreeMap<NonZeroUsize, Parameter>, IrError> {
+    let mut parameters = BTreeMap::new();
+    for node in plans.into_iter().flat_map(RelationalExpression::scalar_nodes) {
+        let ScalarExpression::Parameter(parameter) = node else { continue };
+        if parameters.insert(parameter.position, *parameter).is_some_and(|old| old != *parameter) {
+            return Err(IrError::ConflictingParameter(parameter.position));
+        }
+    }
+    Ok(parameters)
 }
 
 /// # Errors
@@ -278,6 +293,12 @@ pub fn expression_type(
 
 fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Result<Typed, IrError> {
     match expr {
+        ScalarExpression::Parameter(parameter) => {
+            if parameter.ty == SqlType::Opaque {
+                return Err(IrError::OpaqueParameter(parameter.position));
+            }
+            Ok(Typed::known(parameter.ty, parameter.nullable))
+        }
         ScalarExpression::Column(col_ref) => {
             let col = schema.resolve(col_ref)?;
             Ok(Typed::known(col.ty, col.nullable))

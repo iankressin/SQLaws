@@ -28,6 +28,7 @@ enum Encoding {
 #[derive(Default)]
 struct Vocabulary {
     words: BTreeSet<String>,
+    parameters: BTreeSet<std::num::NonZeroUsize>,
     ordered: bool,
     patterns: BTreeSet<(BinaryOp, String)>,
 }
@@ -81,7 +82,7 @@ impl TextDomain {
             }
         }
         if !collected.patterns.is_empty() {
-            let slots = ranks::text_slots(catalog, bound)?;
+            let slots = ranks::text_slots(catalog, bound, collected.parameters.len())?;
             let (literals, ranks) =
                 PatternRanks::build(&collected.words, &collected.patterns, slots)?;
             return Ok(Self { literals, encoding: Encoding::Patterns(ranks) });
@@ -91,7 +92,8 @@ impl TextDomain {
         }
         let literals = collected.words.into_iter().collect::<Vec<_>>();
         let encoding = if collected.ordered {
-            Encoding::Ordered(Ranks::for_slots(&literals, ranks::text_slots(catalog, bound)?)?)
+            let slots = ranks::text_slots(catalog, bound, collected.parameters.len())?;
+            Encoding::Ordered(Ranks::for_slots(&literals, slots)?)
         } else {
             Encoding::Equality
         };
@@ -158,6 +160,11 @@ fn needs_text_order(node: &RelationalExpression) -> bool {
 }
 
 fn collect_scalar_literal(scalar: &ScalarExpression, out: &mut Vocabulary) {
+    if let ScalarExpression::Parameter(parameter) = scalar
+        && parameter.ty == sqlws_ir::SqlType::Text
+    {
+        out.parameters.insert(parameter.position);
+    }
     if let ScalarExpression::Literal(Literal::Text(text)) = scalar {
         out.words.insert(text.clone());
     }

@@ -4,12 +4,13 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    ColumnName, ColumnRef, LimitId, NullPlacement, NumericTypmod, OrderKey, OrderedLimit,
+    ColumnName, ColumnRef, LimitId, Literal, NullPlacement, NumericTypmod, OrderKey, OrderedLimit,
     OutputSchema, ProjectionItem, RelationalExpression, ScalarExpression, SortDirection, SqlType,
 };
 
 use super::aggregate::SelectAggregates;
 use super::analyze::sql_type;
+use super::parameters::ParameterUse;
 use super::parse::{normalize_ident, reserved_name};
 use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
@@ -54,13 +55,27 @@ impl Lowerer<'_> {
         if !ordered || !limit_by.is_empty() {
             return Err(unsupported());
         }
-        let Expr::Value(ValueWithSpan { value: Value::Number(count, false), .. }) = expr else {
-            return Err(unsupported());
+        let count = if let Some(parameter) = self.parameter_use(expr)? {
+            self.limit_parameter(parameter)?
+        } else {
+            let Expr::Value(ValueWithSpan { value: Value::Number(count, false), .. }) = expr else {
+                return Err(unsupported());
+            };
+            let parsed = count.parse::<i64>().ok().and_then(|n| u64::try_from(n).ok());
+            parsed.ok_or_else(unsupported)?
         };
-        let parsed = count.parse::<i64>().ok().and_then(|n| u64::try_from(n).ok());
-        let count = parsed.ok_or_else(unsupported)?;
         let span = self.span(expr.span()).ok_or_else(unsupported)?;
         Ok(LimitCount { id: LimitId(span.offset), count })
+    }
+
+    fn limit_parameter(&self, parameter: ParameterUse) -> Result<u64> {
+        let value = self.parameter_value(parameter, Some(SqlType::Int))?;
+        let ScalarExpression::Literal(Literal::Int(count)) = value else {
+            let problem = "as a LIMIT count (give it a fixed integer value)";
+            return Err(self.unsupported_parameter(parameter, problem));
+        };
+        u64::try_from(count)
+            .map_err(|_| self.unsupported_parameter(parameter, "as a negative LIMIT count"))
     }
 
     pub(super) fn bind_limit(

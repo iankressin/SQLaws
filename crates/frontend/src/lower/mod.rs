@@ -9,6 +9,7 @@ mod from;
 mod functions;
 mod operators;
 mod order;
+mod parameters;
 mod parse;
 mod pattern;
 mod preimage;
@@ -30,10 +31,14 @@ use crate::numeric::NumericError;
 use crate::span::{TextSpan, from_sqlparser_span};
 use crate::temporal::{SessionSettings, TemporalError};
 
+use self::parameters::Parameters;
+
 pub use self::cast_type::CastType;
+pub use self::parameters::{ParameterSpec, ResolvedParameter};
 pub use self::parse::check_sql_syntax;
 pub use self::range::{MalformedRangeDetail, RangeError, RangeType};
 pub use self::scope::{JoinSide, JoinUsingError};
+pub(crate) use self::select::parse_and_lower_application_sql;
 pub use self::select::{LoweredQuery, parse_and_lower_sql};
 
 type Result<T, E = FrontendError> = std::result::Result<T, E>;
@@ -48,6 +53,7 @@ pub(super) struct Lowerer<'a> {
     pub(super) catalog: &'a Catalog,
     session: &'a SessionSettings,
     ctes: BTreeMap<RelationName, LoweredQuery>,
+    parameters: &'a Parameters,
 }
 
 impl Lowerer<'_> {

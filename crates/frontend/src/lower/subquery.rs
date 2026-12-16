@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use sqlparser::ast::{BinaryOperator, Expr, InTarget, Query, Select, SelectItem, SetExpr, Spanned};
 use sqlws_ir::{
     BinaryOp, ColumnName, ColumnRef, JoinKind, Literal, OutputSchema, ProjectionItem, RelationName,
-    RelationalExpression, ScalarExpression, TableQualifier, UnaryOp,
+    RelationalExpression, ScalarExpression, SqlType, TableQualifier, UnaryOp,
 };
 
-use super::analyze::Names;
+use super::analyze::{Names, sql_type};
 use super::compare::Operand;
 use super::expr::ExprCx;
 use super::from::{contains_limit, join_plan};
@@ -83,6 +83,7 @@ impl Lowerer<'_> {
         if let Some(test) = self.scalar_comparison(predicate)? {
             return Ok((self.lower_scalar_comparison(input, from, &test)?, None));
         }
+        self.expect_type(predicate, SqlType::Bool)?;
         Ok((input, Some(self.lower_local_expr(predicate, schema, from, None)?)))
     }
 
@@ -178,8 +179,11 @@ impl Lowerer<'_> {
             self.check_exists_projection(select, &mut cx)?;
             None
         };
-        let condition =
-            select.selection.as_ref().map(|expr| self.lower_expr(expr, &mut cx)).transpose()?;
+        let lower_condition = |expr| {
+            self.expect_type(expr, SqlType::Bool)?;
+            self.lower_expr(expr, &mut cx)
+        };
+        let condition = select.selection.as_ref().map(lower_condition).transpose()?;
         let on = fold(BinaryOp::And, condition.into_iter().chain(matched))
             .unwrap_or(ScalarExpression::Literal(Literal::Bool(true)));
         Ok(join_plan(test.kind, left, right, on))
@@ -244,7 +248,7 @@ impl Lowerer<'_> {
             Operand::Typed(ScalarExpression::Column(left.target.clone())),
             Operand::Typed(self.lower_expr(expr, cx)?),
         ];
-        let types = operands.iter().map(|operand| operand.sql_type(cx.scope));
+        let types = operands.iter().map(|operand| self.operand_type(operand, cx.scope, sql_type));
         self.reject_opaque(types, "opaque IN subquery operand", expr.span())?;
         self.lower_comparison(ComparisonOp::Eq, operands, expr.span(), cx.scope)
     }

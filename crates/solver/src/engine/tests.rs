@@ -4,6 +4,7 @@ use crate::encode::decimal_refinement_constraints;
 use crate::test_support::*;
 
 use super::{Encoded, Engine};
+use std::collections::BTreeMap;
 
 #[test]
 fn decimal_refinement_constraints_and_engine_refinement_constraints_bound_digits_then_magnitude() {
@@ -40,7 +41,12 @@ fn decimal_refinement_constraints_and_engine_refinement_constraints_bound_digits
     let row = sym_row(true, vec![SymVal::Numeric(SymNumeric::non_null(cell.clone()))]);
     let probe = sym_table(vec![col_meta(None, "total", SqlType::Numeric)], vec![row]);
     let output = sym_table(Vec::new(), Vec::new());
-    let encoded = Encoded { inputs: SymInputs::new(), output, probes: vec![probe] };
+    let encoded = Encoded {
+        inputs: SymInputs::new(),
+        parameters: BTreeMap::new(),
+        output,
+        probes: vec![probe],
+    };
     let (plan, catalog) = (scan("orders"), Catalog::default());
     let engine = Engine::new(&plan, &catalog, &[], OutputSchema::default(), InputDomain::POSTGRES);
     for (needed, value, expected) in [

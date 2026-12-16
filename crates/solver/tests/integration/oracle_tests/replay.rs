@@ -23,7 +23,11 @@ struct Replay {
 }
 
 fn replay(name: &'static str, query: Query, db: Db, axioms: Vec<Call>) -> Replay {
-    let cx = Counterexample { inputs: db.tables, output: table_rows(&[], Vec::new()) };
+    let cx = Counterexample {
+        parameters: ParameterValues::new(),
+        inputs: db.tables,
+        output: table_rows(&[], Vec::new()),
+    };
     Replay { name, query, catalog: db.catalog, axioms, cx }
 }
 

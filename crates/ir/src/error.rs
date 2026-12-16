@@ -17,6 +17,12 @@ pub enum TypeContext {
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum IrError {
+    #[error("conflicting types or nullability for parameter ${0}")]
+    ConflictingParameter(std::num::NonZeroUsize),
+
+    #[error("parameter ${0} needs a concrete SQL type")]
+    OpaqueParameter(std::num::NonZeroUsize),
+
     #[error("unknown table `{0}`")]
     UnknownTable(TableQualifier),
 

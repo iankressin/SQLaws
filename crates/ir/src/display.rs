@@ -129,6 +129,7 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
         let Self(expr, dialect) = *self;
         match expr {
             ScalarExpression::Column(col) => dialect.column(col, f),
+            ScalarExpression::Parameter(parameter) => write!(f, "${}", parameter.position),
             ScalarExpression::Literal(lit) => dialect.literal(lit, f),
             ScalarExpression::Unary { op: UnaryOp::Not, expr } => {
                 write!(f, "NOT {}", Operand(expr, dialect))
@@ -139,6 +140,7 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
                     write!(f, "-({})", InDialect(expr.as_ref(), dialect))
                 }
                 ScalarExpression::Column(_)
+                | ScalarExpression::Parameter(_)
                 | ScalarExpression::Literal(_)
                 | ScalarExpression::Unary { .. }
                 | ScalarExpression::Binary { .. } => write!(f, "-{}", Operand(expr, dialect)),
@@ -164,7 +166,9 @@ impl<D: SqlDialect + ?Sized> fmt::Display for Operand<'_, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(expr, dialect) = *self;
         match expr {
-            ScalarExpression::Column(_) | ScalarExpression::Literal(_) => {
+            ScalarExpression::Column(_)
+            | ScalarExpression::Literal(_)
+            | ScalarExpression::Parameter(_) => {
                 write!(f, "{}", InDialect(expr, dialect))
             }
             ScalarExpression::Unary { .. } | ScalarExpression::Binary { .. } => {

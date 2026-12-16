@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
 use std::iter;
+use std::num::NonZeroUsize;
 
 use sqlws_ir::{
-    Catalog, Claim, Outcome, OutputSchema, Probe, RelationalExpression, VerificationBound,
+    Catalog, Claim, Outcome, OutputSchema, Parameter, Probe, RelationalExpression,
+    VerificationBound, collect_parameters,
 };
 use z3::ast::{Bool, Int};
 use z3::{Config, SatResult, Solver};
@@ -9,7 +12,7 @@ use z3::{Config, SatResult, Solver};
 use crate::domain::{DecimalRefinement, InputDomain};
 use crate::encode::{
     alloc_input_tables, decimal_refinement_constraints, output_magnitude_constraints,
-    unconstrained_numeric_cells,
+    parameter_constraints, parameter_prefix, parameter_value, unconstrained_numeric_cells,
 };
 use crate::error::{Result, SolverError};
 use crate::extract::{Extractor, ViolationReading};
@@ -28,8 +31,14 @@ pub(crate) struct Engine<'a> {
 
 pub(crate) struct Encoded {
     pub(crate) inputs: SymInputs,
+    pub(crate) parameters: BTreeMap<NonZeroUsize, SymVal>,
     pub(crate) output: SymTable,
     pub(crate) probes: Vec<SymTable>,
+}
+
+struct Domains {
+    text: TextDomain,
+    parameters: BTreeMap<NonZeroUsize, Parameter>,
 }
 
 impl<'a> Engine<'a> {
@@ -44,10 +53,10 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn verify(&self, law: &Claim, max_bound: VerificationBound) -> Result<Outcome> {
-        let text_domain = self.text_domain(law, max_bound)?;
+        let domains = self.domains(law, max_bound)?;
         for bound in 1..=max_bound.get() {
-            let violation = self.solve(law, bound, &text_domain, |solver, encoded| {
-                self.find_violation(solver, encoded, &text_domain)
+            let violation = self.solve(law, bound, &domains, |solver, encoded| {
+                self.find_violation(solver, encoded, &domains.text)
             })?;
             if let Some(outcome) = violation {
                 return Ok(outcome);
@@ -57,32 +66,47 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn dump_smt2(&self, law: &Claim, bound: VerificationBound) -> Result<String> {
-        let text_domain = self.text_domain(law, bound)?;
-        self.solve(law, bound.get(), &text_domain, |solver, _| Ok(solver.to_string()))
+        let domains = self.domains(law, bound)?;
+        self.solve(law, bound.get(), &domains, |solver, _| Ok(solver.to_string()))
     }
 
     fn axiom_probes(&self) -> impl Iterator<Item = &'a Probe> {
         self.axioms.iter().flat_map(|axiom| &axiom.probes)
     }
 
-    fn text_domain(&self, law: &Claim, bound: VerificationBound) -> Result<TextDomain> {
+    fn domains(&self, law: &Claim, bound: VerificationBound) -> Result<Domains> {
         let probe_plans = self.axiom_probes().chain(&law.probes).map(|probe| &probe.rows);
-        TextDomain::bounded(iter::once(self.plan).chain(probe_plans), self.catalog, bound)
+        let plans: Vec<_> = iter::once(self.plan).chain(probe_plans).collect();
+        let parameters = collect_parameters(plans.iter().copied())?;
+        let text = TextDomain::bounded(plans, self.catalog, bound)?;
+        Ok(Domains { text, parameters })
     }
 
     fn solve<T: Send + Sync>(
         &self,
         law: &Claim,
         bound: usize,
-        text_domain: &TextDomain,
+        domains: &Domains,
         inspect: impl FnOnce(&Solver, &Encoded) -> Result<T> + Send + Sync,
     ) -> Result<T> {
         z3::with_z3_config(&Config::new(), || {
             let solver = Solver::new();
-            let (inputs, schema_constraints) =
+            let text_domain = &domains.text;
+            let (inputs, mut schema_constraints) =
                 alloc_input_tables(self.catalog, bound, self.input_domain);
+            let mut parameters = BTreeMap::new();
+            for &parameter in domains.parameters.values() {
+                let value = parameter_value(parameter);
+                schema_constraints.extend(parameter_constraints(
+                    parameter,
+                    &value,
+                    self.input_domain,
+                ));
+                parameters.insert(parameter.position, value);
+            }
             if let Some(highest) = text_domain.highest_rank() {
-                constrain_text_ranks(&solver, &inputs, highest);
+                let cells = inputs.values().flat_map(|table| &table.rows).flat_map(|row| &row.vals);
+                constrain_text_ranks(&solver, cells.chain(parameters.values()), highest);
             }
             let output = encode_rel(self.plan, &inputs, text_domain)?;
             let axiom_terms = self.axiom_terms(&inputs, text_domain)?;
@@ -94,7 +118,7 @@ impl<'a> Engine<'a> {
                 solver.assert(constraint);
             }
             solver.assert(&violation);
-            inspect(&solver, &Encoded { inputs, output, probes })
+            inspect(&solver, &Encoded { inputs, parameters, output, probes })
         })
     }
 
@@ -164,7 +188,13 @@ impl<'a> Engine<'a> {
         encoded: &Encoded,
         needed: DecimalRefinement,
     ) -> Result<Vec<Bool>> {
-        let cells = unconstrained_numeric_cells(self.catalog, &encoded.inputs, self.input_domain)?;
+        let mut cells =
+            unconstrained_numeric_cells(self.catalog, &encoded.inputs, self.input_domain)?;
+        for (&position, value) in &encoded.parameters {
+            if let SymVal::Numeric(number) = value {
+                cells.push((parameter_prefix(position), &number.val));
+            }
+        }
         let mut constraints = decimal_refinement_constraints(&cells, needed);
         if needed >= DecimalRefinement::ScaleAndMagnitude {
             for table in iter::once(&encoded.output).chain(&encoded.probes) {
@@ -175,10 +205,14 @@ impl<'a> Engine<'a> {
     }
 }
 
-fn constrain_text_ranks(solver: &Solver, inputs: &SymInputs, highest: i64) {
+fn constrain_text_ranks<'a>(
+    solver: &Solver,
+    values: impl Iterator<Item = &'a SymVal>,
+    highest: i64,
+) {
     let first = Int::from_i64(0);
     let last = Int::from_i64(highest);
-    for value in inputs.values().flat_map(|table| &table.rows).flat_map(|row| &row.vals) {
+    for value in values {
         if let SymVal::Text(text) = value {
             solver.assert(text.val.ge(&first));
             solver.assert(text.val.le(&last));
