@@ -114,12 +114,7 @@ impl Checked<'_> {
         let hints = OutputTypeHints::from_schema(&self.output_schema());
         let outputs = session
             .execute_batch_with_hints(sql, &spec.catalog, &datasets, &hints)
-            .unwrap_or_else(|err| {
-                panic!(
-                    "DuckDB failed to execute SQL for proven laws:\n{}\nerror: {err:?}",
-                    context()
-                )
-            });
+            .unwrap_or_else(|err| panic!("DuckDB failed on proven laws: {err:?}\n{}", context()));
         for (dataset, actual) in datasets.iter().zip(&outputs) {
             for law in laws {
                 let verdict = spec.law_holds(&self.case.plan, law, dataset, actual);
