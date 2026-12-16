@@ -368,42 +368,31 @@ mod tests {
     use crate::span::TextSpan;
     use crate::temporal::TZDB_RELEASE;
 
+    const TABLE_T: &str = "[[tables]]\nname = \"t\"\ncolumns = [{ name = \"id\", type = \"int\" }]";
+
+    fn toml_parse_error(head: &str) -> (String, Option<TextSpan>) {
+        match parse_schema_toml(&format!("{head}\n{TABLE_T}")) {
+            Err(FrontendError::TomlParse { message, span }) => (message, span),
+            other => panic!("expected TomlParse, got {other:?}"),
+        }
+    }
+
     #[test]
     fn unknown_time_zone_names_report_the_bundled_tzdb_release() {
-        let toml = "[session]\n\
-                    time_zone = \"Europe/Atlantis\"\n\
-                    [[tables]]\n\
-                    name = \"t\"\n\
-                    columns = [{ name = \"id\", type = \"int\" }]";
-        let err = parse_schema_toml(toml).expect_err("unknown zone name");
-        let FrontendError::TomlParse { message, span } = err else {
-            panic!("expected TomlParse, got {err:?}");
-        };
-        assert_eq!(
-            message,
-            format!(
-                "invalid time_zone \"Europe/Atlantis\": unknown time zone name; sqlws knows the \
-                 zones of the IANA time zone database release {TZDB_RELEASE}"
-            )
+        let (message, span) = toml_parse_error("[session]\ntime_zone = \"Europe/Atlantis\"");
+        let expected = format!(
+            "invalid time_zone \"Europe/Atlantis\": unknown time zone name; sqlws knows the \
+             zones of the IANA time zone database release {TZDB_RELEASE}"
         );
+        assert_eq!(message, expected);
         assert_eq!(span, Some(TextSpan { offset: 22, len: 17 }));
     }
 
     #[test]
     fn array_form_axiom_reports_user_facing_table_error_without_rust_names() {
-        let toml = "axioms = [[\"unique\", \"t\"]]\n\
-                    [[tables]]\n\
-                    name = \"t\"\n\
-                    columns = [{ name = \"id\", type = \"int\" }]";
-        let err = parse_schema_toml(toml).expect_err("array-form axiom should fail");
-        let FrontendError::TomlParse { message, span } = err else {
-            panic!("expected TomlParse, got {err:?}");
-        };
+        let (message, span) = toml_parse_error("axioms = [[\"unique\", \"t\"]]");
         assert!(!message.contains("RawAxiom"), "leaked internal Rust type in `{message}`");
-        assert!(
-            message.contains("expected an axiom table"),
-            "expected user-facing axiom table error, got `{message}`"
-        );
+        assert!(message.contains("expected an axiom table"), "got `{message}`");
         assert_eq!(span, Some(TextSpan { offset: 10, len: 15 }));
     }
 }

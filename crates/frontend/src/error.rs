@@ -164,152 +164,104 @@ mod tests {
     use crate::lower::{JoinSide, JoinUsingError};
     use crate::span::TextSpan;
 
-    #[test]
-    fn invalid_bound_reports_optional_span_without_std_error_source() {
-        let schema_err = FrontendError::InvalidBound { max_bound: 0, span: None };
-        assert_eq!(schema_err.span(), None);
-        assert!(schema_err.source().is_none());
+    const SPAN: TextSpan = TextSpan { offset: 3, len: 9 };
 
-        let span = TextSpan { offset: 3, len: 8 };
-        let query_err = FrontendError::InvalidBound { max_bound: 0, span: Some(span) };
-        assert_eq!(query_err.span(), Some(span));
-        assert!(query_err.source().is_none());
+    fn column(name: &str) -> ColumnName {
+        ColumnName::new(name)
+    }
+
+    fn missing_using_column() -> FrontendError {
+        let source =
+            JoinUsingError::MissingColumn { column: column("order_id"), side: JoinSide::Right };
+        FrontendError::InvalidJoinUsing { source, span: Some(SPAN) }
+    }
+
+    fn form_not_open() -> LawError {
+        LawError::FormNotOpen { law: LawName::new("foreign_key"), form: Form::Law }
     }
 
     #[test]
-    fn ir_variant_chains_std_error_source_with_optional_span() {
-        let unspanned = FrontendError::Ir { source: IrError::EmptyUniqueColumns, span: None };
-        assert_eq!(unspanned.span(), None);
-        assert!(unspanned.source().is_some());
-
-        let span = TextSpan { offset: 7, len: 5 };
-        let spanned = FrontendError::Ir {
-            source: IrError::UnknownTable(TableName::public("ghost").qualifier()),
-            span: Some(span),
-        };
-        assert_eq!(spanned.span(), Some(span));
-        assert!(spanned.source().is_some());
+    fn span_and_std_error_source_follow_the_variant() {
+        let ghost = IrError::UnknownTable(TableName::public("ghost").qualifier());
+        let cases = [
+            (FrontendError::InvalidBound { max_bound: 0, span: None }, None, false),
+            (FrontendError::InvalidBound { max_bound: 0, span: Some(SPAN) }, Some(SPAN), false),
+            (FrontendError::Ir { source: IrError::EmptyUniqueColumns, span: None }, None, true),
+            (FrontendError::Ir { source: ghost, span: Some(SPAN) }, Some(SPAN), true),
+            (missing_using_column(), Some(SPAN), true),
+            (FrontendError::Law { source: form_not_open(), span: Some(SPAN) }, Some(SPAN), true),
+            (FrontendError::UnknownDirective { name: "foo".into(), span: SPAN }, Some(SPAN), false),
+            (FrontendError::NoLawsDeclared, None, false),
+            (FrontendError::SqlParse { message: "syntax error".into() }, None, false),
+        ];
+        for (error, span, chains_source) in cases {
+            assert_eq!(error.span(), span, "{error:?}");
+            assert_eq!(error.source().is_some(), chains_source, "{error:?}");
+        }
     }
 
     #[test]
-    fn invalid_join_using_chains_source_and_reports_span() {
-        let span = TextSpan { offset: 12, len: 8 };
-        let err = FrontendError::InvalidJoinUsing {
-            source: JoinUsingError::MissingColumn {
-                column: ColumnName::new("order_id"),
-                side: JoinSide::Right,
-            },
-            span: Some(span),
-        };
-        assert_eq!(err.span(), Some(span));
-        assert!(err.source().is_some());
+    fn messages_name_the_cause() {
         assert_eq!(
-            err.to_string(),
+            missing_using_column().to_string(),
             "column `order_id` specified in USING clause does not exist in right table"
         );
+        let not_open = law_error(form_not_open(), Some(SPAN));
+        assert_eq!(not_open.to_string(), "`foreign_key` has no law form");
     }
 
     #[test]
-    fn span_covers_directive_sql_parse_and_unspanned_variants() {
-        let span = TextSpan { offset: 0, len: 10 };
-        let directive_err = FrontendError::UnknownDirective { name: String::from("foo"), span };
-        assert_eq!(directive_err.span(), Some(span));
-
-        assert_eq!(FrontendError::NoLawsDeclared.span(), None);
-        assert_eq!(FrontendError::SqlParse { message: String::from("syntax error") }.span(), None);
-    }
-
-    #[test]
-    fn law_error_keeps_ir_values_and_wraps_registry_errors() {
-        let span = Some(TextSpan { offset: 3, len: 9 });
+    fn law_error_keeps_ir_values() {
         let ghost = TableRef { schema: None, name: RelationName::new("ghost") };
         let unknown = IrError::UnknownTable(ghost.qualifier());
-
-        assert_eq!(
-            law_error(LawError::Ir(IrError::EmptyUniqueColumns), None),
-            FrontendError::Ir { source: IrError::EmptyUniqueColumns, span: None }
-        );
-        assert_eq!(
-            law_error(LawError::Host(HostError::Ir(unknown.clone())), span),
-            FrontendError::Ir { source: unknown.clone(), span }
-        );
-        assert_eq!(
-            law_error(LawError::Host(HostError::UnknownTable(ghost)), span),
-            FrontendError::Ir { source: unknown, span }
-        );
-
-        let not_open = LawError::FormNotOpen { law: LawName::new("foreign_key"), form: Form::Law };
-        let err = law_error(not_open.clone(), span);
-        assert_eq!(err, FrontendError::Law { source: not_open, span });
-        assert_eq!(err.to_string(), "`foreign_key` has no law form");
-        assert_eq!(err.span(), span);
-        assert!(err.source().is_some());
-
-        let law = LawName::new("preserves_count");
-        let not_summable = LawError::NotSummable {
-            law: law.clone(),
-            column: ColumnName::new("label"),
-            actual: SqlType::Text,
-        };
-        assert_eq!(
-            law_error(not_summable.clone(), span),
-            FrontendError::Law { source: not_summable, span }
-        );
-
-        let not_numeric = LawError::NotNumeric {
-            law: LawName::new("finite"),
-            column: ColumnName::new("qty"),
-            actual: SqlType::Int,
-        };
-        assert_eq!(
-            law_error(not_numeric.clone(), span),
-            FrontendError::Law { source: not_numeric, span }
-        );
-
-        let refused =
-            LawError::FilteredRefused { law: law.clone(), reason: FilterRefusal::InAxiom };
-        assert_eq!(
-            law_error(refused.clone(), None),
-            FrontendError::Law { source: refused, span: None }
-        );
-
-        let mismatch = LawError::KeyTypeMismatch {
-            law,
-            input: ColumnName::new("block_hash"),
-            input_type: SqlType::Text,
-            output: ColumnName::new("number"),
-            output_type: SqlType::Int,
-        };
-        assert_eq!(
-            law_error(mismatch.clone(), span),
-            FrontendError::Law { source: mismatch, span }
-        );
+        let cases = [
+            (LawError::Ir(IrError::EmptyUniqueColumns), IrError::EmptyUniqueColumns),
+            (LawError::Host(HostError::Ir(unknown.clone())), unknown.clone()),
+            (LawError::Host(HostError::UnknownTable(ghost)), unknown),
+        ];
+        for (error, source) in cases {
+            for span in [None, Some(SPAN)] {
+                let expected = FrontendError::Ir { source: source.clone(), span };
+                assert_eq!(law_error(error.clone(), span), expected, "{error:?}");
+            }
+        }
     }
 
     #[test]
-    fn law_error_wraps_range_bound_errors() {
-        let span = Some(TextSpan { offset: 3, len: 9 });
-        let no_overlap = LawName::new("no_overlap");
-        let not_orderable = LawError::NotOrderable {
-            law: no_overlap.clone(),
-            column: ColumnName::new("token"),
-            actual: SqlType::Text,
-        };
-        assert_eq!(
-            law_error(not_orderable.clone(), span),
-            FrontendError::Law { source: not_orderable, span }
-        );
-
-        let bounds = LawError::BoundTypeMismatch {
-            law: no_overlap,
-            start: ColumnName::new("open_date"),
-            start_type: SqlType::Date,
-            end: ColumnName::new("close_time"),
-            end_type: SqlType::Timestamp,
-        };
-        assert_eq!(
-            law_error(bounds.clone(), None),
-            FrontendError::Law { source: bounds, span: None }
-        );
+    fn law_error_wraps_registry_and_range_bound_errors() {
+        use SqlType::{Date, Int, Text, Timestamp};
+        let law = LawName::new;
+        let count = law("preserves_count");
+        let cases = [
+            form_not_open(),
+            LawError::NotSummable { law: count.clone(), column: column("label"), actual: Text },
+            LawError::NotNumeric { law: law("finite"), column: column("qty"), actual: Int },
+            LawError::FilteredRefused { law: count.clone(), reason: FilterRefusal::InAxiom },
+            LawError::KeyTypeMismatch {
+                law: count,
+                input: column("block_hash"),
+                input_type: Text,
+                output: column("number"),
+                output_type: Int,
+            },
+            LawError::NotOrderable {
+                law: law("no_overlap"),
+                column: column("token"),
+                actual: Text,
+            },
+            LawError::BoundTypeMismatch {
+                law: law("no_overlap"),
+                start: column("open_date"),
+                start_type: Date,
+                end: column("close_time"),
+                end_type: Timestamp,
+            },
+        ];
+        for error in cases {
+            for span in [None, Some(SPAN)] {
+                let expected = FrontendError::Law { source: error.clone(), span };
+                assert_eq!(law_error(error.clone(), span), expected);
+            }
+        }
     }
 }

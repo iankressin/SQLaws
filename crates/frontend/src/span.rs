@@ -59,6 +59,8 @@ fn location_to_byte_offset(sql: &str, target: Location) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use sqlparser::dialect::GenericDialect;
     use sqlparser::tokenizer::{Location, Span, Tokenizer};
 
@@ -70,96 +72,47 @@ mod tests {
 
     #[test]
     fn from_byte_range_handles_normal_empty_and_inverted_ranges() {
-        assert_eq!(from_byte_range(3..8), TextSpan { offset: 3, len: 5 });
-        assert_eq!(from_byte_range(4..4), TextSpan { offset: 4, len: 0 });
-        assert_eq!(
-            from_byte_range(std::ops::Range { start: 9, end: 2 }),
-            TextSpan { offset: 9, len: 0 }
-        );
+        for (range, offset, len) in [(3..8, 3, 5), (4..4, 4, 0), (Range { start: 9, end: 2 }, 9, 0)]
+        {
+            assert_eq!(from_byte_range(range.clone()), TextSpan { offset, len }, "{range:?}");
+        }
     }
 
     #[test]
-    fn from_sqlparser_span_rejects_empty_inverted_and_out_of_bounds_spans() {
-        let sql = "SELECT 1";
-        assert_eq!(from_sqlparser_span(sql, Span::empty()), None);
-        assert_eq!(
-            from_sqlparser_span(sql, Span::new(Location::new(0, 1), Location::new(1, 2))),
-            None
-        );
-        assert_eq!(
-            from_sqlparser_span(sql, Span::new(Location::new(1, 0), Location::new(1, 2))),
-            None
-        );
-        assert_eq!(
-            from_sqlparser_span(sql, Span::new(Location::new(1, 5), Location::new(1, 2))),
-            None
-        );
-        assert_eq!(
-            from_sqlparser_span(sql, Span::new(Location::new(1, 1), Location::new(2, 1))),
-            None
-        );
-        assert_eq!(
-            from_sqlparser_span(sql, Span::new(Location::new(1, 1), Location::new(1, 99))),
-            None
-        );
+    fn from_sqlparser_span_maps_lines_eof_and_multibyte_columns_and_rejects_bad_spans() {
+        let multiline = "SELECT order_id\r\nFROM orders\r\nWHERE note = 'café'\r\n";
+        let cases = [
+            ("SELECT 1", (0, 0), (0, 0), None),
+            ("SELECT 1", (0, 1), (1, 2), None),
+            ("SELECT 1", (1, 0), (1, 2), None),
+            ("SELECT 1", (1, 5), (1, 2), None),
+            ("SELECT 1", (1, 1), (2, 1), None),
+            ("SELECT 1", (1, 1), (1, 99), None),
+            ("SELECT 1", (1, 1), (1, 7), Some((0, "SELECT"))),
+            ("SELECT 1", (1, 8), (1, 9), Some((7, "1"))),
+            ("", (1, 1), (1, 1), Some((0, ""))),
+            (multiline, (2, 6), (3, 20), Some((22, "orders\r\nWHERE note = 'café'"))),
+        ];
+        for (sql, (start_line, start_column), (end_line, end_column), expected) in cases {
+            let span = Span::new(
+                Location::new(start_line, start_column),
+                Location::new(end_line, end_column),
+            );
+            let found =
+                from_sqlparser_span(sql, span).map(|found| (found.offset, slice_span(sql, found)));
+            assert_eq!(found, expected, "{sql:?} {span:?}");
+        }
     }
 
     #[test]
-    fn from_sqlparser_span_maps_single_line_and_eof_locations() {
-        let sql = "SELECT 1";
-        let select_span = Span::new(Location::new(1, 1), Location::new(1, 7));
-        let select = from_sqlparser_span(sql, select_span).expect("SELECT span should resolve");
-        assert_eq!(select, TextSpan { offset: 0, len: 6 });
-        assert_eq!(slice_span(sql, select), "SELECT");
-
-        let lit_span = Span::new(Location::new(1, 8), Location::new(1, 9));
-        let lit = from_sqlparser_span(sql, lit_span).expect("EOF-terminated span should resolve");
-        assert_eq!(lit, TextSpan { offset: 7, len: 1 });
-        assert_eq!(slice_span(sql, lit), "1");
-
-        let empty_eof = Span::new(Location::new(1, 1), Location::new(1, 1));
-        assert_eq!(from_sqlparser_span("", empty_eof), Some(TextSpan { offset: 0, len: 0 }));
-    }
-
-    #[test]
-    fn from_sqlparser_span_handles_crlf_and_multibyte_utf8() {
+    fn from_sqlparser_span_handles_crlf_and_multibyte_utf8_tokens() {
         let sql = "SELECT 'café', '🦀'\r\nFROM orders";
-        let tokens = Tokenizer::new(&GenericDialect, sql)
-            .tokenize_with_location()
-            .expect("SQL should tokenize");
-
-        let cafe_tok = tokens
-            .iter()
-            .find(|tok| tok.to_string() == "'café'")
-            .expect("UTF-8 string literal token should exist");
-        let cafe_span = from_sqlparser_span(sql, cafe_tok.span).expect("cafe span should resolve");
-        assert_eq!(slice_span(sql, cafe_span), "'café'");
-        assert_eq!(cafe_span.len, 7);
-
-        let crab_tok = tokens
-            .iter()
-            .find(|tok| tok.to_string() == "'🦀'")
-            .expect("emoji string literal token should exist");
-        let crab_span = from_sqlparser_span(sql, crab_tok.span).expect("emoji span should resolve");
-        assert_eq!(slice_span(sql, crab_span), "'🦀'");
-        assert_eq!(crab_span.len, 6);
-
-        let orders_tok = tokens
-            .iter()
-            .find(|tok| tok.to_string() == "orders")
-            .expect("orders identifier token should exist");
-        let orders_span = from_sqlparser_span(sql, orders_tok.span)
-            .expect("orders span after CRLF should resolve");
-        assert_eq!(slice_span(sql, orders_span), "orders");
-    }
-
-    #[test]
-    fn from_sqlparser_span_handles_multiline_crlf_utf8_span() {
-        let sql = "SELECT order_id\r\nFROM orders\r\nWHERE note = 'café'\r\n";
-        let multiline_span =
-            from_sqlparser_span(sql, Span::new(Location::new(2, 6), Location::new(3, 20)))
-                .expect("multiline crlf span should resolve");
-        assert_eq!(multiline_span, TextSpan { offset: 22, len: 28 });
-        assert_eq!(slice_span(sql, multiline_span), "orders\r\nWHERE note = 'café'");
+        let tokens = Tokenizer::new(&GenericDialect, sql).tokenize_with_location().unwrap();
+        for (text, len) in [("'café'", 7), ("'🦀'", 6), ("orders", 6)] {
+            let token = tokens.iter().find(|token| token.to_string() == text).expect(text);
+            let span = from_sqlparser_span(sql, token.span).expect(text);
+            assert_eq!(span.len, len, "{text}");
+            assert_eq!(slice_span(sql, span), text);
+        }
     }
 }
