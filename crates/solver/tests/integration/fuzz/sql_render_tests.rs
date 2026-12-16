@@ -169,8 +169,8 @@ fn renders_project_over_grouped_and_global_aggregates() {
         r#"FROM "public"."orders" WHERE (("orders"."amt") >= (0)) GROUP BY "orders"."cust""#,
         r#") AS "__sub0""#,
     );
-    let grouped_db = db(&[("orders", "cust int not null, amt int", "")]);
-    grouped_db.assert_renders(&project(grouped_agg, items), grouped_sql);
+    let grouped_plan = project(grouped_agg, items);
+    db(&[("orders", "cust int not null, amt int", "")]).assert_renders(&grouped_plan, grouped_sql);
 
     let global_agg = aggregate(scan("orders", None), vec![], vec![agg_sum(amt(), "total")]);
     let global_sql = concat!(

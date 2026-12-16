@@ -104,16 +104,16 @@ impl Checked<'_> {
 
     fn assert_violated(&self, law: &Call, cx: &Counterexample, session: &mut DuckDbSession) {
         let schema = self.output_schema();
-        for row in &cx.output.rows {
-            for (cell, column) in row.cells.iter().zip(&schema.columns) {
-                assert!(
-                    cell.matches_type(column.ty.sql),
-                    "counterexample cell {cell:?} is not of the plan's {} type for `{}`:\n{}\ncounterexample: {cx:#?}",
-                    column.ty.sql,
-                    column.name,
-                    self.context(),
-                );
-            }
+        let typed_cells =
+            cx.output.rows.iter().flat_map(|row| row.cells.iter().zip(&schema.columns));
+        for (cell, column) in typed_cells {
+            assert!(
+                cell.matches_type(column.ty.sql),
+                "counterexample cell {cell:?} is not of the plan's {} type for `{}`:\n{}\ncounterexample: {cx:#?}",
+                column.ty.sql,
+                column.name,
+                self.context(),
+            );
         }
         let query = Query { sql: &self.sql, plan: &self.case.plan };
         if let Err(err) = verify_counterexample_with(session, query, &self.case.spec, law, cx) {
@@ -307,7 +307,7 @@ fn counting_law(law: &str, input_table: &str) -> Call {
 }
 
 #[test]
-fn candidates_offer_flag_copies_only_where_they_bind() {
+fn candidates_offer_bindable_flag_copies_and_only_laws_duckdb_judges() {
     let catalog = tables(&[("t", "a int")]);
     let on_t = |call: Call| as_axiom(&call, &TableName::public("t")).expect("an axiom subject");
     let axioms = axiom_candidates(&catalog);
@@ -345,14 +345,11 @@ fn candidates_offer_flag_copies_only_where_they_bind() {
         |call: &&Call| call.get("filtered").is_some() && scoped.contains(&call.law().as_str());
     let refused: Vec<&Call> = twice.iter().filter(is_refused).collect();
     assert_eq!(refused, Vec::<&Call>::new(), "t is scanned twice");
-}
 
-#[test]
-fn candidates_leave_out_laws_duckdb_cannot_judge() {
-    let catalog = tables(&[("t", "x numeric")]);
-    let mut offered = law_candidates(&catalog, &scan("t", None));
-    offered.extend(axiom_candidates(&catalog));
+    let numeric = tables(&[("t", "x numeric")]);
+    let mut offered = law_candidates(&numeric, &scan("t", None));
+    offered.extend(axiom_candidates(&numeric));
     let unjudged: Vec<&Call> =
         offered.iter().filter(|call| call.law().as_str() == "finite").collect();
-    assert_eq!(unjudged, Vec::<&Call>::new());
+    assert_eq!(unjudged, Vec::<&Call>::new(), "DuckDB cannot judge `finite`");
 }

@@ -4,6 +4,7 @@ use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::subsequence;
+use sqlws_ir::RelationalExpression as Rel;
 use sqlws_laws::{
     Form, LawError, Param, Relation, Site, Value, as_axiom, bind, candidates, forms, names, params,
 };
@@ -45,11 +46,8 @@ fn numeric_typmod_strategy() -> BoxedStrategy<NumericTypmod> {
         .boxed()
 }
 
-fn column_def_strategy(
-    name: &'static str,
-    fixed_type: Option<SqlType>,
-) -> BoxedStrategy<ColumnDef> {
-    let column_type = match fixed_type {
+fn column_def_strategy(name: &'static str, fixed: Option<SqlType>) -> BoxedStrategy<ColumnDef> {
+    let column_type = match fixed {
         Some(ty) => Just((ty, None)).boxed(),
         None => column_type_strategy(),
     };
@@ -98,16 +96,13 @@ pub(super) fn axiom_draw_strategy(catalog: &Catalog) -> BoxedStrategy<Vec<Call>>
     subsequence(offered, 0..=most).boxed()
 }
 
-pub(super) fn law_draw_strategy(
-    catalog: &Catalog,
-    plan: &RelationalExpression,
-) -> BoxedStrategy<Vec<Call>> {
+pub(super) fn law_draw_strategy(catalog: &Catalog, plan: &Rel) -> BoxedStrategy<Vec<Call>> {
     let offered = law_candidates(catalog, plan);
     let most = offered.len().min(MAX_DRAWN_LAWS);
     subsequence(offered, 1..=most).boxed()
 }
 
-pub(crate) fn law_candidates(catalog: &Catalog, plan: &RelationalExpression) -> Vec<Call> {
+pub(crate) fn law_candidates(catalog: &Catalog, plan: &Rel) -> Vec<Call> {
     let host = CatalogHost { catalog };
     let query = Relation::from_plan(catalog, plan.clone()).unwrap_or_else(|err| {
         panic!("the fuzz plan must lower to a relation: {err:?}\nplan: {plan:#?}\ncatalog: {catalog:#?}")

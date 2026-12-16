@@ -3,38 +3,36 @@ use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::select;
+use proptest::strategy::Union;
+use sqlws_ir::RelationalExpression as Rel;
 
+use super::JoinShape;
 use super::expr::{
-    RefStyle, any_proj_expr_strategy, col_ref_choices, column_ref_for, int_expr_strategy,
+    RefStyle, any_proj_expr_strategy, col_ref_choices, column_ref, int_expr_strategy,
     join_on_strategy, numeric_expr_strategy, numeric_weight, predicate_strategy,
 };
 use super::schema::JoinSetup;
-use super::{JoinShape, weighted_union};
 use crate::support::prelude::*;
 
 #[derive(Clone, Debug)]
 pub(super) struct PlanState {
     catalog: Catalog,
-    pub(super) plan: RelationalExpression,
+    pub(super) plan: Rel,
     pub(super) schema: OutputSchema,
 }
 
 impl PlanState {
-    fn from_plan(catalog: Catalog, plan: RelationalExpression) -> Self {
+    fn from_plan(catalog: Catalog, plan: Rel) -> Self {
         let schema = validate_plan(&catalog, &plan)
             .unwrap_or_else(|err| panic!("generated plan failed validate_plan: {err:?}"));
         Self { catalog, plan, schema }
     }
 
-    fn with_plan(&self, plan: RelationalExpression) -> Self {
+    fn with_plan(&self, plan: Rel) -> Self {
         Self::from_plan(self.catalog.clone(), plan)
     }
 
-    fn wrapped_if(
-        &self,
-        apply: bool,
-        wrap: impl FnOnce(RelationalExpression) -> RelationalExpression,
-    ) -> Self {
+    fn wrapped_if(&self, apply: bool, wrap: impl FnOnce(Rel) -> Rel) -> Self {
         if apply { self.with_plan(wrap(self.plan.clone())) } else { self.clone() }
     }
 }
@@ -68,21 +66,17 @@ pub(super) fn join_plan_strategy(setup: &JoinSetup, shape: JoinShape) -> BoxedSt
 
 fn join_stage_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
     let catalog = setup.catalog.clone();
-    let left_plan = scan("t0", Some("a"));
-    let right_plan = scan(setup.right_table, Some("b"));
-    let left_schema =
-        validate_plan(&catalog, &left_plan).expect("left scan plan must validate against catalog");
-    let right_schema = validate_plan(&catalog, &right_plan)
-        .expect("right scan plan must validate against catalog");
+    let left = PlanState::from_plan(catalog.clone(), scan("t0", Some("a")));
+    let right = PlanState::from_plan(catalog.clone(), scan(setup.right_table, Some("b")));
     prop_oneof![Just(JoinKind::Inner), Just(JoinKind::Left)]
         .prop_flat_map(move |kind| {
-            let (left, right) = (left_plan.clone(), right_plan.clone());
-            let join_on = move |on| join(kind, left.clone(), right.clone(), on);
+            let (left_plan, right_plan) = (left.plan.clone(), right.plan.clone());
+            let join_on = move |on| join(kind, left_plan.clone(), right_plan.clone(), on);
             let placeholder_join = join_on(ScalarExpression::Literal(Literal::Bool(true)));
-            let combined = validate_plan(&catalog, &placeholder_join)
-                .expect("placeholder join must validate against catalog");
+            let combined = PlanState::from_plan(catalog.clone(), placeholder_join).schema;
+            let (left_schema, right_schema) = (&left.schema, &right.schema);
             let catalog = catalog.clone();
-            join_on_strategy(&left_schema, &right_schema, &combined)
+            join_on_strategy(left_schema, right_schema, &combined)
                 .prop_map(move |on| PlanState::from_plan(catalog.clone(), join_on(on)))
         })
         .boxed()
@@ -132,7 +126,7 @@ fn aggregate_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
     if !pair_groups.is_empty() {
         group_arms.push((2, select(pair_groups).boxed()));
     }
-    let group_mode = weighted_union(group_arms);
+    let group_mode = Union::new_weighted(group_arms).boxed();
     let op_strategy = agg_op_strategy(&input.schema);
     group_mode
         .prop_flat_map(move |group_cols| {
@@ -148,7 +142,7 @@ fn aggregate_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
             (Just(group_cols), ops)
         })
         .prop_map(move |(group_cols, ops): (Vec<OutputColumn>, Vec<AggOp>)| {
-            let qualified = |col| column_ref_for(&input.schema, col, RefStyle::Qualified);
+            let qualified = |col| column_ref(&input.schema, col, RefStyle::Qualified);
             let group_by = group_cols.iter().map(qualified).collect();
             let named = ops.into_iter().enumerate();
             let aggregates = named.map(|(idx, op)| agg_item(op, &format!("agg{idx}"))).collect();
@@ -173,7 +167,7 @@ fn agg_op_strategy(schema: &OutputSchema) -> BoxedStrategy<AggOp> {
         .columns
         .iter()
         .filter(|col| col.ty.sql.is_orderable() || col.ty.sql == SqlType::Text)
-        .map(|col| column_ref_for(schema, col, RefStyle::Qualified))
+        .map(|col| column_ref(schema, col, RefStyle::Qualified))
         .collect();
     if !ordered.is_empty() {
         let column = select(ordered);
@@ -181,7 +175,7 @@ fn agg_op_strategy(schema: &OutputSchema) -> BoxedStrategy<AggOp> {
             arms.push((1, column.clone().prop_map(move |column| AggOp::of(func, column)).boxed()));
         }
     }
-    weighted_union(arms)
+    Union::new_weighted(arms).boxed()
 }
 
 fn project_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
@@ -195,10 +189,7 @@ fn project_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
         .prop_map(move |(first, rest)| {
             let exprs = std::iter::once(first).chain(rest).enumerate();
             let items = exprs.map(|(idx, expr)| proj_item(expr, &format!("p{idx}"))).collect();
-            input.with_plan(RelationalExpression::Project {
-                input: Box::new(input.plan.clone()),
-                items,
-            })
+            input.with_plan(Rel::Project { input: Box::new(input.plan.clone()), items })
         })
         .boxed()
 }

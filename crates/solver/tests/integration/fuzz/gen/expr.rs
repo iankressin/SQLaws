@@ -1,8 +1,8 @@
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::select;
+use proptest::strategy::Union;
 
-use super::weighted_union;
 use crate::fuzz::temporal_pool::{date_pool, timestamp_pool};
 use crate::support::prelude::*;
 
@@ -20,26 +20,21 @@ pub(super) enum RefStyle {
     PreferUnqualified,
 }
 
-pub(super) fn column_ref_for(
-    schema: &OutputSchema,
-    col: &OutputColumn,
-    style: RefStyle,
-) -> ColumnRef {
+pub(super) fn column_ref(schema: &OutputSchema, col: &OutputColumn, style: RefStyle) -> ColumnRef {
     let unique_name = schema.columns.iter().filter(|other| other.name == col.name).count() == 1;
-    if style == RefStyle::PreferUnqualified && unique_name {
-        return ColumnRef::unqualified(col.name.clone());
-    }
     match &col.qualifier {
-        Some(table) => ColumnRef::qualified(table.clone(), col.name.clone()),
-        None => ColumnRef::unqualified(col.name.clone()),
+        Some(table) if style == RefStyle::Qualified || !unique_name => {
+            ColumnRef::qualified(table.clone(), col.name.clone())
+        }
+        Some(_) | None => ColumnRef::unqualified(col.name.clone()),
     }
 }
 
 pub(super) fn col_ref_choices(schema: &OutputSchema, filter_ty: Option<SqlType>) -> Vec<ColumnRef> {
     let typed = schema.columns.iter().filter(|col| filter_ty.is_none_or(|ty| col.ty.sql == ty));
     let refs = typed.flat_map(|col| {
-        let qualified = column_ref_for(schema, col, RefStyle::Qualified);
-        let unqualified = column_ref_for(schema, col, RefStyle::PreferUnqualified);
+        let qualified = column_ref(schema, col, RefStyle::Qualified);
+        let unqualified = column_ref(schema, col, RefStyle::PreferUnqualified);
         (unqualified != qualified).then_some(unqualified).into_iter().chain([qualified])
     });
     refs.collect()
@@ -102,7 +97,7 @@ fn typed_leaf_strategy(schema: &OutputSchema, ty: SqlType) -> ExprStrategy {
     if !cols.is_empty() {
         arms.push((3, select(cols).prop_map(ScalarExpression::Column).boxed()));
     }
-    weighted_union(arms)
+    Union::new_weighted(arms).boxed()
 }
 
 pub(super) fn int_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrategy {
@@ -182,7 +177,7 @@ fn ordering_op_strategy() -> BoxedStrategy<BinaryOp> {
 fn ordering_comparison_strategy(schema: &OutputSchema) -> ExprStrategy {
     let mut arms = vec![(3, int_pair(schema)), numeric_pair_arm(schema)];
     arms.extend(temporal_pair_arms(schema));
-    swappable_binary(ordering_op_strategy(), weighted_union(arms))
+    swappable_binary(ordering_op_strategy(), Union::new_weighted(arms).boxed())
 }
 
 fn equality_comparison_strategy(schema: &OutputSchema) -> ExprStrategy {
@@ -194,8 +189,10 @@ fn equality_comparison_strategy(schema: &OutputSchema) -> ExprStrategy {
         numeric_pair_arm(schema),
     ];
     arms.extend(temporal_pair_arms(schema));
-    arms.extend(opaque_pair_arm(schema));
-    swappable_binary(eq_op, weighted_union(arms))
+    if !col_ref_choices(schema, Some(SqlType::Opaque)).is_empty() {
+        arms.push((2, leaf_pair(schema, SqlType::Opaque)));
+    }
+    swappable_binary(eq_op, Union::new_weighted(arms).boxed())
 }
 
 fn int_pair(schema: &OutputSchema) -> BoxedStrategy<OperandPair> {
@@ -218,11 +215,6 @@ fn temporal_pair_arms(schema: &OutputSchema) -> Vec<(u32, BoxedStrategy<OperandP
         .filter(|&ty| !col_ref_choices(schema, Some(ty)).is_empty())
         .map(|ty| (2, leaf_pair(schema, ty)))
         .collect()
-}
-
-fn opaque_pair_arm(schema: &OutputSchema) -> Option<(u32, BoxedStrategy<OperandPair>)> {
-    let has_opaque_column = !col_ref_choices(schema, Some(SqlType::Opaque)).is_empty();
-    has_opaque_column.then(|| (2, leaf_pair(schema, SqlType::Opaque)))
 }
 
 fn null_check_strategy(schema: &OutputSchema) -> ExprStrategy {
@@ -259,8 +251,8 @@ fn cross_table_predicate_strategy(
             if l_col.ty.sql != r_col.ty.sql {
                 continue;
             }
-            let l_ref = column_ref_for(combined, l_col, RefStyle::Qualified);
-            let r_ref = column_ref_for(combined, r_col, RefStyle::Qualified);
+            let l_ref = column_ref(combined, l_col, RefStyle::Qualified);
+            let r_ref = column_ref(combined, r_col, RefStyle::Qualified);
             eq_pairs.push((l_ref.clone(), r_ref.clone()));
             if l_col.ty.sql.is_orderable() {
                 orderable_pairs.push((l_ref, r_ref));

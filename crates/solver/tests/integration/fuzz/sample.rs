@@ -104,10 +104,7 @@ pub(crate) fn sample_valid_datasets(
 }
 
 fn table_rows_of(schema: &TableSchema, rows: Vec<Row>) -> TableInstance {
-    TableInstance {
-        columns: schema.columns.iter().map(|column| column.name.clone()).collect(),
-        rows,
-    }
+    TableInstance { columns: schema.columns.iter().map(|def| def.name.clone()).collect(), rows }
 }
 
 fn build_sampling_plan(spec: &CallSpec, bound: usize) -> SamplingPlan {
