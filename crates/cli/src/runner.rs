@@ -179,7 +179,7 @@ fn display_path(path: &Path, is_windows: bool) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use sqlws_ir::{ClaimResult, Counterexample, Outcome, TableInstance, VerificationBound};
 
@@ -188,9 +188,9 @@ mod tests {
         verify_with_workers,
     };
     use crate::render::{FileReport, ReportedResult};
-    use crate::tests::{law_claims, witness};
+    use crate::tests::{law_claims, parse_check, witness};
     use crate::violation::ViolationError;
-    use crate::{CheckArgs, ExitStatus, OutputFormat, QueryInput};
+    use crate::{ExitStatus, QueryInput};
 
     const FIXTURE_SCHEMA: &str = "tests/fixtures/schema.toml";
     const FIXTURE_QUERIES: [&str; 3] = [
@@ -198,12 +198,6 @@ mod tests {
         "tests/fixtures/passing_order_totals.sql",
         "tests/fixtures/bound_override.sql",
     ];
-
-    fn check_args(schema: &str, queries: &[&str]) -> CheckArgs {
-        let queries = queries.iter().map(|path| QueryInput::File(PathBuf::from(path))).collect();
-        let schema = PathBuf::from(schema);
-        CheckArgs { schema, bound: None, format: OutputFormat::Text, query: None, queries }
-    }
 
     fn summary(files: &[FileReport]) -> Vec<(&str, usize, Vec<ExitStatus>)> {
         let status = |result: &ReportedResult| match result.outcome {
@@ -241,7 +235,8 @@ mod tests {
             (totals, 3, vec![Pass, Pass, Pass]),
             (bound_override, 4, vec![Pass, Pass]),
         ];
-        let report = check(check_args(FIXTURE_SCHEMA, &FIXTURE_QUERIES)).unwrap();
+        let args = [&["--schema", FIXTURE_SCHEMA][..], &FIXTURE_QUERIES].concat();
+        let report = check(parse_check(&args).unwrap()).unwrap();
         assert_eq!(summary(&report.files), expected);
         assert_eq!(report.exit_status(), Violated);
 

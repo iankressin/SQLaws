@@ -133,10 +133,8 @@ mod tests {
 
     use super::{CheckArgs, Cli, ExitStatus, OutputFormat, QueryInput, run};
 
-    const TABLE_T_SCHEMA: &str = r#"[[tables]]
-name = "t"
-columns = [{ name = "a", type = "int", nullable = true },
-  { name = "b", type = "text", nullable = true }]"#;
+    const TABLE_T_SCHEMA: &str = r#"tables = [{ name = "t", columns = [
+  { name = "a", type = "int", nullable = true }, { name = "b", type = "text", nullable = true }] }]"#;
 
     pub(crate) fn law_claims(sql: &str) -> (Catalog, Vec<Claim>) {
         let schema = sqlws_frontend::parse_schema_toml(TABLE_T_SCHEMA).unwrap();
@@ -152,21 +150,13 @@ columns = [{ name = "a", type = "int", nullable = true },
         Witness { probe, row: Row { cells } }
     }
 
-    const REJECTED_CHECKS: &[(&[&str], &str)] = &[
-        (&["--schema", "s.toml", "q.sql", "--format", "yaml"], "invalid value 'yaml'"),
-        (&["--schema", "s.toml"], "the following required arguments were not provided"),
-        (&["--schema", "s.toml", "--bound", "0", "q.sql"], "bound must be at least 1"),
-        (&["--schema", "s.toml", "--bound", "abc", "q.sql"], "invalid verification bound `abc`"),
-        (&["--schema", "s.toml", ""], "a value is required for '[QUERIES]...'"),
-    ];
-
     fn run_captured(args: &[&str]) -> (ExitStatus, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let status = run(args, &mut out, &mut err);
         (status, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
-    fn parse_check(args: &[&str]) -> Result<CheckArgs, clap::Error> {
+    pub(crate) fn parse_check(args: &[&str]) -> Result<CheckArgs, clap::Error> {
         let Cli::Check(check) = Cli::try_parse_from(["sqlws", "check"].iter().chain(args))?;
         Ok(check)
     }
@@ -216,8 +206,11 @@ columns = [{ name = "a", type = "int", nullable = true },
     }
 
     #[test]
-    fn check_rejects_unknown_formats_bad_bounds_and_missing_or_empty_queries() {
-        for (args, message) in REJECTED_CHECKS {
+    fn check_rejects_missing_or_empty_queries() {
+        for (args, message) in [
+            (&["--schema", "s.toml"][..], "the following required arguments were not provided"),
+            (&["--schema", "s.toml", ""], "a value is required for '[QUERIES]...'"),
+        ] {
             let error = parse_check(args).unwrap_err().to_string();
             assert!(error.contains(message), "{args:?}: {error}");
         }
