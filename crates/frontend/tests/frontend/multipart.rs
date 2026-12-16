@@ -87,7 +87,7 @@ SELECT public."a.b".id FROM "a.b"
   Project [public."a.b".id AS id]
     Scan public."a.b"
   columns: id int not null
-## ADR-0004 motivating analytics query
+## ADR-0006 motivating query
 SELECT token, open_time, close_time, open, high, low, close
 FROM analytics.int_binance_token_prices
 WHERE token = 'BTC'
