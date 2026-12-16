@@ -1,4 +1,4 @@
-use crate::test_support::test_prelude::*;
+use crate::test_support::*;
 
 use super::{NumericKind, SymNumeric, promote_int_to_numeric, sum_numerics};
 
@@ -68,29 +68,25 @@ fn equality_negation_addition_and_subtraction_follow_postgresql_special_value_ru
     ] {
         assert_numeric_eq(&numeric_sym(input).negate(), expected);
     }
-    for (left, right, sum) in [
-        ("1.5", "2.25", "3.75"),
-        ("Infinity", "1.5", "Infinity"),
-        ("-Infinity", "-Infinity", "-Infinity"),
-        ("Infinity", "-Infinity", "NaN"),
-        ("-Infinity", "Infinity", "NaN"),
-        ("NaN", "Infinity", "NaN"),
-        ("-Infinity", "NaN", "NaN"),
-        ("NaN", "0", "NaN"),
+    for (left, right, sum, difference) in [
+        ("1.5", "2.25", "3.75", "-0.75"),
+        ("5", "7.5", "12.5", "-2.5"),
+        ("1.0", "1", "2", "0"),
+        ("Infinity", "1.5", "Infinity", "Infinity"),
+        ("Infinity", "1", "Infinity", "Infinity"),
+        ("1", "Infinity", "Infinity", "-Infinity"),
+        ("Infinity", "Infinity", "Infinity", "NaN"),
+        ("-Infinity", "-Infinity", "-Infinity", "NaN"),
+        ("Infinity", "-Infinity", "NaN", "Infinity"),
+        ("-Infinity", "Infinity", "NaN", "-Infinity"),
+        ("NaN", "Infinity", "NaN", "NaN"),
+        ("-Infinity", "NaN", "NaN", "NaN"),
+        ("NaN", "0", "NaN", "NaN"),
+        ("1", "NaN", "NaN", "NaN"),
     ] {
-        assert_numeric_eq(&numeric_sym(left).add(&numeric_sym(right)), sum);
-    }
-    for (left, right, difference) in [
-        ("5", "7.5", "-2.5"),
-        ("1.0", "1", "0"),
-        ("Infinity", "Infinity", "NaN"),
-        ("Infinity", "-Infinity", "Infinity"),
-        ("-Infinity", "Infinity", "-Infinity"),
-        ("Infinity", "1", "Infinity"),
-        ("1", "Infinity", "-Infinity"),
-        ("1", "NaN", "NaN"),
-    ] {
-        assert_numeric_eq(&numeric_sym(left).sub(&numeric_sym(right)), difference);
+        let (left, right) = (numeric_sym(left), numeric_sym(right));
+        assert_numeric_eq(&left.add(&right), sum);
+        assert_numeric_eq(&left.sub(&right), difference);
     }
 }
 

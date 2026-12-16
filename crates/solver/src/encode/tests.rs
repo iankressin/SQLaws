@@ -1,6 +1,6 @@
 use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
 
-use crate::test_support::test_prelude::*;
+use crate::test_support::*;
 
 use super::{alloc_input_tables, decimal_refinement_constraints, unconstrained_numeric_cells};
 
@@ -11,15 +11,13 @@ fn sample_catalog() -> Catalog {
 }
 
 fn temporal_catalog() -> Catalog {
-    catalog([(
-        "t",
-        vec![
-            column_def("d", SqlType::Date, true),
-            column_def("ts", SqlType::Timestamp, true),
-            column_def("tz", SqlType::TimestampTz, false),
-            column_def("n", SqlType::Int, true),
-        ],
-    )])
+    let columns = vec![
+        column_def("d", SqlType::Date, true),
+        column_def("ts", SqlType::Timestamp, true),
+        column_def("tz", SqlType::TimestampTz, false),
+        column_def("n", SqlType::Int, true),
+    ];
+    catalog([("t", columns)])
 }
 
 fn sat(constraints: &[Bool], extra: impl IntoIterator<Item = Bool>) -> bool {
@@ -66,6 +64,8 @@ fn assert_temporal_domain(domain: InputDomain, timestamp_cases: &[(i128, bool)])
 #[test]
 fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_constraints() {
     let (inputs, constraints) = alloc_input_tables(&sample_catalog(), 2, InputDomain::POSTGRES);
+    let (symmetry_per_table, not_null_cells) = (2, 2 * 2);
+    assert_eq!(constraints.len(), symmetry_per_table + not_null_cells);
     let parents = &inputs[&TableName::public("parents")];
     assert_eq!(parents.rows.len(), 2);
     let gap_before_row_1 = [parents.rows[1].present.clone(), parents.rows[0].present.not()];
@@ -75,9 +75,6 @@ fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_const
     let (inputs, constraints) = alloc_input_tables(&temporal_catalog(), 2, InputDomain::POSTGRES);
     let (symmetry, tz_not_null, temporal_cells) = (1, 2, 3 * 2);
     assert_eq!(constraints.len(), symmetry + tz_not_null + temporal_cells);
-    let (_, sample_constraints) = alloc_input_tables(&sample_catalog(), 2, InputDomain::POSTGRES);
-    let (symmetry_per_table, not_null_cells) = (2, 2 * 2);
-    assert_eq!(sample_constraints.len(), symmetry_per_table + not_null_cells);
     let date = &inputs[&TableName::public("t")].rows[0].vals[0];
     let out_of_range = temporal_term(date).eq(Int::from_i64(i64::from(i32::MAX) - 1));
     assert_eq!(check(&constraints, [date.is_null().clone(), out_of_range]), SatResult::Unsat);
@@ -100,8 +97,7 @@ fn temporal_columns_admit_their_finite_range_and_both_infinities_in_full_and_nar
     assert_temporal_domain(InputDomain::POSTGRES, &timestamp_edges(Timestamp::MIN, Timestamp::MAX));
     let (min, max) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
     let domain = InputDomain::with_finite_timestamp_range(min, max).expect("valid range");
-    let postgres_extremes =
-        [(Timestamp::MIN.micros().into(), false), (Timestamp::MAX.micros().into(), false)];
+    let postgres_extremes = [Timestamp::MIN, Timestamp::MAX].map(|ts| (ts.micros().into(), false));
     let mut cases = timestamp_edges(min, max);
     cases.extend(postgres_extremes);
     assert_temporal_domain(domain, &cases);
@@ -115,20 +111,13 @@ fn opaque_term(val: &SymVal) -> &Int {
 }
 
 fn numeric_catalog() -> Catalog {
-    let typmod_col = |name: &str, precision: u16, scale: i16| ColumnDef {
+    let typmod_col = |(name, precision, scale): (&str, u16, i16)| ColumnDef {
         ty: ColumnType::numeric(Some(NumericTypmod::new(precision, scale).expect("valid typmod"))),
         ..column_def(name, SqlType::Numeric, true)
     };
-    catalog([(
-        "t",
-        vec![
-            column_def("free", SqlType::Numeric, true),
-            typmod_col("money", 5, 2),
-            typmod_col("thousands", 2, -3),
-            typmod_col("tiny", 3, 5),
-            typmod_col("wide", 30, 2),
-        ],
-    )])
+    let typmods = [("money", 5, 2), ("thousands", 2, -3), ("tiny", 3, 5), ("wide", 30, 2)];
+    let free = column_def("free", SqlType::Numeric, true);
+    catalog([("t", [free].into_iter().chain(typmods.map(typmod_col)).collect())])
 }
 
 fn numeric_cell(val: &SymVal) -> &SymNumericVal {
@@ -180,20 +169,16 @@ fn numeric_columns_admit_exactly_their_typmod_values_in_postgres_and_bounded_dom
 fn unconstrained_numeric_cells_keep_kinds_canonical_and_exist_only_in_the_postgres_domain() {
     let (inputs, constraints) = alloc_input_tables(&numeric_catalog(), 1, InputDomain::POSTGRES);
     let cell = numeric_cell(&inputs[&TableName::public("t")].rows[0].vals[0]);
-    let kind_four = cell.kind.eq(Int::from_i64(4));
-    let kind_minus_one = cell.kind.eq(Int::from_i64(-1));
-    let infinite_with_payload = Bool::and(&[
-        &cell.is_kind(NumericKind::Infinity),
-        &cell.finite.eq(Real::from_rational(5, 1)),
-    ]);
-    for unsatisfiable in [kind_four, kind_minus_one, infinite_with_payload] {
-        assert_eq!(check(&constraints, [unsatisfiable]), SatResult::Unsat);
+    let infinite_with_payload =
+        SymNumericVal { kind: NumericKind::Infinity.ast(), finite: Real::from_rational(5, 1) };
+    for (constraint, expected) in [
+        (cell.kind.eq(Int::from_i64(4)), SatResult::Unsat),
+        (cell.kind.eq(Int::from_i64(-1)), SatResult::Unsat),
+        (cell.equals(&infinite_with_payload), SatResult::Unsat),
+        (cell.equals(&SymNumericVal::finite(Real::from_rational(1, 3))), SatResult::Sat),
+    ] {
+        assert_eq!(check(&constraints, [constraint]), expected);
     }
-    let third = Bool::and(&[
-        &cell.is_kind(NumericKind::Finite),
-        &cell.finite.eq(Real::from_rational(1, 3)),
-    ]);
-    assert_eq!(check(&constraints, [third]), SatResult::Sat);
     let (inputs, _) = alloc_input_tables(&numeric_catalog(), 2, InputDomain::POSTGRES);
     let cells = unconstrained_numeric_cells(&numeric_catalog(), &inputs, InputDomain::POSTGRES)
         .expect("cells resolve");
@@ -205,35 +190,23 @@ fn unconstrained_numeric_cells_keep_kinds_canonical_and_exist_only_in_the_postgr
     assert!(cells.is_empty());
 }
 
-fn free_finite_cell() -> SymNumericVal {
-    SymNumericVal { kind: NumericKind::Finite.ast(), finite: Real::new_const("free") }
-}
-
-fn decimal_parts(text: &str) -> (String, String) {
-    let Some((integer, fraction)) = text.split_once('.') else {
-        return (text.to_owned(), String::from("1"));
-    };
-    (format!("{integer}{fraction}"), format!("1{}", "0".repeat(fraction.len())))
-}
-
 #[test]
 fn scale_refinement_bounds_fractional_digits_and_magnitude_refinement_also_integer_digits() {
-    let free = free_finite_cell();
+    let free = SymNumericVal::finite(Real::new_const("free"));
     let cells = [(String::from("free"), &free)];
     let constraints = decimal_refinement_constraints(&cells, DecimalRefinement::Scale);
     assert_eq!(constraints.len(), 1);
-    let finest = format!("0.{}1", "0".repeat(16_382));
-    let too_fine = format!("0.{}1", "0".repeat(16_383));
-    let large = format!("1{}", "0".repeat(1_000));
-    for (value, expected) in
-        [("0.5", true), (finest.as_str(), true), (too_fine.as_str(), false), (large.as_str(), true)]
-    {
-        let (numerator, denominator) = decimal_parts(value);
-        let exact = Real::from_rational_str(&numerator, &denominator).expect("rational");
-        assert_eq!(sat(&constraints, [free.finite.eq(&exact)]), expected, "{value}");
+    let power_of_ten = |zeros: usize| format!("1{}", "0".repeat(zeros));
+    let tenth_power = |zeros| Real::from_rational_str("1", &power_of_ten(zeros)).expect("rational");
+    for (value, expected) in [
+        (Real::from_rational(1, 2), true),
+        (tenth_power(16_383), true),
+        (tenth_power(16_384), false),
+        (Real::from_rational_str(&power_of_ten(1_000), "1").expect("rational"), true),
+        (Real::from_rational(1, 3), false),
+    ] {
+        assert_eq!(sat(&constraints, [free.finite.eq(&value)]), expected, "{value}");
     }
-    let third = free.finite.eq(Real::from_rational(1, 3));
-    assert_eq!(check(&constraints, [third]), SatResult::Unsat);
     let constraints = decimal_refinement_constraints(&cells, DecimalRefinement::ScaleAndMagnitude);
     assert_eq!(constraints.len(), 2);
     let limit = Real::from_int(&pow10_int(MAX_INTEGER_DIGITS));
