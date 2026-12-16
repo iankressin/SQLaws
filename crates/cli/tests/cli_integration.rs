@@ -46,7 +46,7 @@
 //! The Rust tests cover the rest: stdin, `--query`, and a text report read failure by failure.
 #![cfg(test)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
@@ -57,6 +57,7 @@ use std::{fs, panic, thread};
 
 use serde_json::Value;
 use sqlws::ExitStatus;
+use sqlws_ir::LawName;
 
 const FIXTURES: &str = "tests/fixtures";
 const SCHEMA_PATH: &str = "tests/fixtures/schema.toml";
@@ -521,16 +522,8 @@ fn every_checks_file_sits_beside_its_query() {
 #[test]
 fn every_directive_law_has_a_fixture_folder() {
     let laws = Path::new(FIXTURES).join("laws");
-    let folders: BTreeSet<String> = fs::read_dir(&laws)
-        .expect("the law fixtures should be listable")
-        .map(|entry| entry.expect("a law fixture entry should be readable").path())
-        .filter(|path| path.is_dir())
-        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
-        .collect();
-    let directive_laws: BTreeSet<String> =
-        sqlws_frontend::directive_laws().iter().map(|law| law.as_str().to_owned()).collect();
-    assert_eq!(folders, directive_laws);
-    for law in &folders {
+    let directive_laws = sqlws_frontend::directive_laws();
+    for law in directive_laws.iter().map(LawName::as_str) {
         let folder = laws.join(law);
         assert!(folder.join("schema.toml").is_file(), "`{law}` should have a schema.toml");
         for verdict in ["pass", "fail"] {
@@ -538,6 +531,9 @@ fn every_directive_law_has_a_fixture_folder() {
             assert!(!queries.is_empty(), "`{law}/{verdict}` should hold at least one .sql file");
         }
     }
+    let entries = fs::read_dir(&laws).expect("the law fixtures should be listable");
+    let folders = entries.filter(|entry| entry.as_ref().is_ok_and(|entry| entry.path().is_dir()));
+    assert_eq!(folders.count(), directive_laws.len(), "a law folder names no directive law");
 }
 
 fn assert_one_file_report(args: &[&str], stdin: &[u8], code: i32, source: &str, variant: &str) {
