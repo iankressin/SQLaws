@@ -1,7 +1,7 @@
 //! End-to-end tests of `sqlws check`.
 //!
-//! Every `.sql` file under `tests/fixtures/` declares its own checks in plain comment lines, and
-//! `every_fixture_meets_its_checks` runs them in process:
+//! Every `.sql` file under `tests/fixtures/` declares its own checks in plain comment lines, which
+//! the `every_*_fixture_*` tests run in process:
 //!
 //! ```text
 //! -- check: schema_numeric.toml => Violated, Proven
@@ -57,10 +57,11 @@ struct CliRun {
     stderr: String,
 }
 
-fn run_cli(args: &[&str]) -> CliRun {
+fn run_check(schema: &str, args: &[&str]) -> CliRun {
+    let args = [&["sqlws", "check", "--schema", schema], args].concat();
     let mut out = Vec::new();
     let mut err_out = Vec::new();
-    let status = sqlws::run(args.iter().copied(), &mut out, &mut err_out);
+    let status = sqlws::run(args, &mut out, &mut err_out);
     let stdout = String::from_utf8(out).expect("stdout should be valid UTF-8");
     let stderr = String::from_utf8(err_out).expect("stderr should be valid UTF-8");
     CliRun { status, stdout, stderr }
@@ -209,11 +210,10 @@ impl Check {
     }
 
     fn run(&self, format: Option<&str>) -> CliRun {
-        let mut args = vec!["sqlws", "check", "--schema", &self.schema];
-        args.extend(self.args.iter().map(String::as_str));
+        let mut args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         args.extend(format.into_iter().flat_map(|format| ["--format", format]));
         args.push(&self.query);
-        run_cli(&args)
+        run_check(&self.schema, &args)
     }
 
     fn verify(&self) {
@@ -313,20 +313,21 @@ fn fixture_checks(query: &str) -> Vec<Check> {
 }
 
 fn verify_fixtures(queries: impl Iterator<Item = String>) {
+    let mut checks = Vec::new();
     let mut unchecked = Vec::new();
-    let mut failures = Vec::new();
     for query in queries {
-        let checks = fixture_checks(&query);
-        if checks.is_empty() {
+        let found = fixture_checks(&query);
+        if found.is_empty() {
             unchecked.push(query);
         }
-        for check in checks {
-            if panic::catch_unwind(|| check.verify()).is_err() {
-                failures.push(check.to_string());
-            }
-        }
+        checks.extend(found);
     }
     assert!(unchecked.is_empty(), "fixtures without checks: {unchecked:?}");
+    let failures: Vec<String> = checks
+        .iter()
+        .filter(|check| panic::catch_unwind(|| check.verify()).is_err())
+        .map(Check::to_string)
+        .collect();
     assert!(failures.is_empty(), "failed fixture checks:\n{}", failures.join("\n"));
 }
 
@@ -372,8 +373,8 @@ fn every_directive_law_has_a_fixture_folder() {
 }
 
 fn check(schema: &str, query: &str, format: &str) -> CliRun {
-    let (schema, query) = (fixture(schema), fixture(query));
-    let run = run_cli(&["sqlws", "check", "--schema", &schema, "--format", format, &query]);
+    let query = fixture(query);
+    let run = run_check(&fixture(schema), &["--format", format, &query]);
     assert!(run.stderr.is_empty(), "`{query}`: expected empty stderr, got: {}", run.stderr);
     run
 }
@@ -551,8 +552,7 @@ fn query_flag_accepts_leading_directives_and_trailing_options() {
 
 #[test]
 fn query_flag_requires_laws_and_identifies_the_source() {
-    let run =
-        run_cli(&["sqlws", "check", "--schema", SCHEMA_PATH, "--query", "SELECT * FROM orders"]);
+    let run = run_check(SCHEMA_PATH, &["--query", "SELECT * FROM orders"]);
     assert_eq!(run.status, ExitStatus::Error);
     assert!(run.stdout.is_empty());
     assert!(
@@ -566,9 +566,7 @@ fn query_flag_requires_laws_and_identifies_the_source() {
 fn query_flag_cannot_be_combined_with_other_inputs() {
     let sql = include_str!("fixtures/passing_order_totals.sql");
     for extra in [&[PASSING_QUERY_PATH][..], &["-"], &["--query", sql]] {
-        let mut args = vec!["sqlws", "check", "--schema", SCHEMA_PATH, "--query", sql];
-        args.extend_from_slice(extra);
-        let run = run_cli(&args);
+        let run = run_check(SCHEMA_PATH, &[&["--query", sql], extra].concat());
         assert_eq!(run.status, ExitStatus::Error);
         assert!(run.stdout.is_empty());
         assert!(run.stderr.contains("--query"), "{}", run.stderr);
@@ -597,14 +595,7 @@ fn quickstart_grouping_can_double_count_revenue_even_with_unique_ids() {
 
 #[test]
 fn multi_file_mixed_pass_and_fail_text() {
-    let run = run_cli(&[
-        "sqlws",
-        "check",
-        "--schema",
-        SCHEMA_PATH,
-        PASSING_QUERY_PATH,
-        FAILING_QUERY_PATH,
-    ]);
+    let run = run_check(SCHEMA_PATH, &[PASSING_QUERY_PATH, FAILING_QUERY_PATH]);
 
     assert_eq!(run.status, ExitStatus::Violated);
     assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
@@ -621,16 +612,7 @@ fn multi_file_mixed_pass_and_fail_text() {
 
 #[test]
 fn multi_file_json_output() {
-    let run = run_cli(&[
-        "sqlws",
-        "check",
-        "--schema",
-        SCHEMA_PATH,
-        "--format",
-        "json",
-        PASSING_QUERY_PATH,
-        FAILING_QUERY_PATH,
-    ]);
+    let run = run_check(SCHEMA_PATH, &["--format", "json", PASSING_QUERY_PATH, FAILING_QUERY_PATH]);
 
     assert_eq!(run.status, ExitStatus::Violated);
     assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
@@ -653,16 +635,8 @@ fn multi_file_json_output() {
 
 #[test]
 fn multi_file_json_emits_no_partial_output_when_second_query_fails() {
-    let run = run_cli(&[
-        "sqlws",
-        "check",
-        "--schema",
-        SCHEMA_PATH,
-        "--format",
-        "json",
-        PASSING_QUERY_PATH,
-        BAD_LAW_COLUMN_QUERY_PATH,
-    ]);
+    let args = ["--format", "json", PASSING_QUERY_PATH, BAD_LAW_COLUMN_QUERY_PATH];
+    let run = run_check(SCHEMA_PATH, &args);
 
     assert_eq!(run.status, ExitStatus::Error);
     assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
@@ -672,14 +646,14 @@ fn multi_file_json_emits_no_partial_output_when_second_query_fails() {
 #[test]
 fn missing_file_paths_fail_with_exit_2() {
     let missing_query = "tests/fixtures/does_not_exist.sql";
-    let query_run = run_cli(&["sqlws", "check", "--schema", SCHEMA_PATH, missing_query]);
+    let query_run = run_check(SCHEMA_PATH, &[missing_query]);
     assert_eq!(query_run.status, ExitStatus::Error);
     assert!(query_run.stdout.is_empty(), "expected empty stdout, got: {}", query_run.stdout);
     assert!(!query_run.stderr.is_empty());
     assert!(query_run.stderr.contains(missing_query));
 
     let missing_schema = "tests/fixtures/missing_schema.toml";
-    let schema_run = run_cli(&["sqlws", "check", "--schema", missing_schema, PASSING_QUERY_PATH]);
+    let schema_run = run_check(missing_schema, &[PASSING_QUERY_PATH]);
     assert_eq!(schema_run.status, ExitStatus::Error);
     assert!(schema_run.stdout.is_empty(), "expected empty stdout, got: {}", schema_run.stdout);
     assert!(!schema_run.stderr.is_empty());
@@ -688,8 +662,7 @@ fn missing_file_paths_fail_with_exit_2() {
 
 #[test]
 fn zero_bound_cli_flag_fails_with_exit_2() {
-    let run =
-        run_cli(&["sqlws", "check", "--schema", SCHEMA_PATH, "--bound", "0", PASSING_QUERY_PATH]);
+    let run = run_check(SCHEMA_PATH, &["--bound", "0", PASSING_QUERY_PATH]);
 
     assert_eq!(run.status, ExitStatus::Error);
     assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
@@ -697,15 +670,7 @@ fn zero_bound_cli_flag_fails_with_exit_2() {
     assert!(!run.stderr.contains(PASSING_QUERY_PATH));
 
     let missing_schema = "tests/fixtures/missing_schema.toml";
-    let early_run = run_cli(&[
-        "sqlws",
-        "check",
-        "--schema",
-        missing_schema,
-        "--bound",
-        "0",
-        PASSING_QUERY_PATH,
-    ]);
+    let early_run = run_check(missing_schema, &["--bound", "0", PASSING_QUERY_PATH]);
 
     assert_eq!(early_run.status, ExitStatus::Error);
     assert!(early_run.stdout.is_empty(), "expected empty stdout, got: {}", early_run.stdout);
