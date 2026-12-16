@@ -1,0 +1,248 @@
+[session]
+time_zone = "America/New_York"
+
+[[tables]]
+name = "accounts"
+columns = [
+  { name = "account_id", type = "int", nullable = false },
+  { name = "account_code", type = "text", nullable = false },
+]
+
+[[tables]]
+name = "listings"
+columns = [
+  { name = "listing_id", type = "int", nullable = false },
+  { name = "exchange", type = "text", nullable = false },
+  { name = "symbol", type = "text", nullable = false },
+  { name = "trade_currency", type = "text", nullable = false },
+]
+
+[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "listing_id", type = "int", nullable = false },
+  { name = "side", type = "text", nullable = false },
+  { name = "ordered_shares", type = "int", nullable = false },
+  { name = "limit_price", type = "numeric(18,4)" },
+  { name = "submitted_at", type = "timestamptz", nullable = false },
+  { name = "canceled_at", type = "timestamptz" },
+]
+
+[[tables]]
+name = "executions"
+columns = [
+  { name = "execution_id", type = "int", nullable = false },
+  { name = "order_id", type = "int", nullable = false },
+  { name = "venue", type = "text", nullable = false },
+  { name = "executed_at", type = "timestamptz", nullable = false },
+  { name = "filled_shares", type = "int", nullable = false },
+  { name = "price", type = "numeric(18,4)", nullable = false },
+]
+
+[[tables]]
+name = "execution_fees"
+columns = [
+  { name = "execution_id", type = "int", nullable = false },
+  { name = "line_number", type = "int", nullable = false },
+  { name = "fee_type", type = "text", nullable = false },
+  { name = "amount", type = "numeric(18,4)", nullable = false },
+]
+
+[[tables]]
+name = "allocations"
+columns = [
+  { name = "allocation_id", type = "int", nullable = false },
+  { name = "execution_id", type = "int", nullable = false },
+  { name = "account_id", type = "int", nullable = false },
+  { name = "allocated_shares", type = "int", nullable = false },
+  { name = "settlement_date", type = "date", nullable = false },
+  { name = "settlement_currency", type = "text", nullable = false },
+  { name = "net_cash", type = "numeric(18,2)", nullable = false },
+  { name = "affirmed_at", type = "timestamptz" },
+]
+
+[[tables]]
+name = "settlement_instructions"
+columns = [
+  { name = "instruction_id", type = "int", nullable = false },
+  { name = "account_id", type = "int", nullable = false },
+  { name = "settlement_currency", type = "text", nullable = false },
+  { name = "custodian_code", type = "text", nullable = false },
+  { name = "valid_from", type = "date", nullable = false },
+  { name = "valid_until", type = "date", nullable = false },
+]
+
+[[tables]]
+name = "settlements"
+columns = [
+  { name = "settlement_id", type = "int", nullable = false },
+  { name = "allocation_id", type = "int", nullable = false },
+  { name = "settled_at", type = "timestamptz", nullable = false },
+  { name = "settled_shares", type = "int", nullable = false },
+  { name = "settled_cash", type = "numeric(18,2)", nullable = false },
+]
+
+[[tables]]
+name = "position_entries"
+columns = [
+  { name = "entry_id", type = "int", nullable = false },
+  { name = "account_id", type = "int", nullable = false },
+  { name = "listing_id", type = "int", nullable = false },
+  { name = "settlement_id", type = "int" },
+  { name = "posted_at", type = "timestamptz", nullable = false },
+  { name = "share_change", type = "int", nullable = false },
+]
+
+[[axioms]]
+kind = "unique"
+table = "accounts"
+columns = ["account_id"]
+
+[[axioms]]
+kind = "unique"
+table = "accounts"
+columns = ["account_code"]
+
+[[axioms]]
+kind = "unique"
+table = "listings"
+columns = ["listing_id"]
+
+[[axioms]]
+kind = "unique"
+table = "orders"
+columns = ["order_id"]
+
+[[axioms]]
+kind = "unique"
+table = "executions"
+columns = ["execution_id"]
+
+[[axioms]]
+kind = "unique"
+table = "execution_fees"
+columns = ["execution_id", "line_number"]
+
+[[axioms]]
+kind = "unique"
+table = "allocations"
+columns = ["allocation_id"]
+
+[[axioms]]
+kind = "unique"
+table = "settlement_instructions"
+columns = ["instruction_id"]
+
+[[axioms]]
+kind = "unique"
+table = "settlements"
+columns = ["settlement_id"]
+
+[[axioms]]
+kind = "unique"
+table = "position_entries"
+columns = ["entry_id"]
+
+[[axioms]]
+kind = "unique"
+table = "position_entries"
+columns = ["settlement_id"]
+nulls_distinct = true
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "orders"
+child_column = "listing_id"
+parent_table = "listings"
+parent_column = "listing_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "executions"
+child_column = "order_id"
+parent_table = "orders"
+parent_column = "order_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "execution_fees"
+child_column = "execution_id"
+parent_table = "executions"
+parent_column = "execution_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "allocations"
+child_column = "execution_id"
+parent_table = "executions"
+parent_column = "execution_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "allocations"
+child_column = "account_id"
+parent_table = "accounts"
+parent_column = "account_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "settlement_instructions"
+child_column = "account_id"
+parent_table = "accounts"
+parent_column = "account_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "settlements"
+child_column = "allocation_id"
+parent_table = "allocations"
+parent_column = "allocation_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "position_entries"
+child_column = "account_id"
+parent_table = "accounts"
+parent_column = "account_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "position_entries"
+child_column = "listing_id"
+parent_table = "listings"
+parent_column = "listing_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "position_entries"
+child_column = "settlement_id"
+parent_table = "settlements"
+parent_column = "settlement_id"
+
+[[axioms]]
+kind = "finite"
+table = "executions"
+column = "price"
+
+[[axioms]]
+kind = "finite"
+table = "execution_fees"
+column = "amount"
+
+[[axioms]]
+kind = "finite"
+table = "allocations"
+column = "net_cash"
+
+[[axioms]]
+kind = "finite"
+table = "settlements"
+column = "settled_cash"
+
+[[axioms]]
+kind = "no_overlap"
+table = "settlement_instructions"
+start = "valid_from"
+end = "valid_until"
+by = ["account_id", "settlement_currency"]
