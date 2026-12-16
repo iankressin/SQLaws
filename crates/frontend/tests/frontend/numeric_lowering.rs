@@ -1,7 +1,9 @@
 use sqlws_frontend::FrontendError;
 
-use crate::common::{assert_unsupported, columns, ir_source, lower_err, lower_ok, rows, span_text};
-use crate::temporal_named_zones::{assert_where_sections, split_sections};
+use crate::common::{
+    assert_unsupported_rows, assert_where_sections, columns, ir_source, lower_err, lower_ok, rows,
+    span_text, split_sections,
+};
 
 const LEDGER: &str = "
 ledger(id int not null, amount numeric(10,2), fee numeric, label text, flag bool, posted_on date)
@@ -240,9 +242,7 @@ SELECT NULL::bignumeric AS n FROM ledger | cast to BIGNUMERIC | NULL
 
 #[test]
 fn unmodelled_numeric_casts_are_unsupported() {
-    for [sql, construct, spanned] in rows(UNMODELLED_NUMERIC_CASTS) {
-        assert_unsupported(sql, &lower_err(LEDGER, sql), construct, spanned);
-    }
+    assert_unsupported_rows(LEDGER, UNMODELLED_NUMERIC_CASTS);
 }
 
 /// An untyped string beside a non-numeric operand keeps its text reading, so `id + '1.5'` is a

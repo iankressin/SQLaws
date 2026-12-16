@@ -1,11 +1,10 @@
-use sqlws_frontend::{CastType, FrontendError, RangeError, RangeType, TemporalError};
+use sqlws_frontend::{CastType, FrontendError, TemporalError};
 use sqlws_ir::SqlType;
 
 use crate::common::{
-    assert_range_error, assert_unsupported, assert_unsupported_span, columns, ir_source, lower_err,
-    lower_ok, plan_report, rows, sections, span_text,
+    assert_unsupported_rows, assert_unsupported_span, assert_where_sections, columns, ir_source,
+    lower_err, lower_ok, plan_report, rows, sections, span_text, split_sections,
 };
-use crate::temporal_named_zones::assert_where_sections;
 
 const TEMPORAL: &str = "
 [session]
@@ -265,49 +264,41 @@ fn invalid_temporal_literals_report_postgres_messages_and_the_literal_span() {
     }
 }
 
-/// Each `condition | span | message` row: `SELECT id FROM events WHERE {condition}` fails with the
-/// Postgres range error `message`, spanning `span`; an untyped `<@` element reads as a range.
+/// Every `## heading` section holds `condition | span | message` rows: `SELECT id FROM events WHERE
+/// {condition}` fails with the Postgres range error `message`, spanning `span`.
 const RANGE_ERRORS: &str = r#"
+## range_literals_and_constructors
 instant <@ tstzrange('2026-11-08', '2026-11-01') | tstzrange('2026-11-08', '2026-11-01') | range lower bound must be less than or equal to range upper bound
 event_day <@ '[2026-11-01,2026-11-08'::daterange | '[2026-11-01,2026-11-08' | malformed range literal: "[2026-11-01,2026-11-08": Unexpected end of input.
 event_day <@ daterange('2026-11-01', NULL, '[x') | '[x' | invalid range bound flags "[x": valid values are "[]", "[)", "(]", and "()"
 event_day <@ daterange('2026-11-01', NULL, NULL) | NULL | range constructor flags argument must not be null
 event_day <@ tstzrange('2026-11-01', NULL) | event_day | operator does not exist: DATE <@ tstzrange (its elements are TIMESTAMPTZ)
 event_day <@ daterange(TIMESTAMP '2026-11-01', NULL) | '2026-11-01' | daterange bounds must be DATE, found TIMESTAMP
+## untyped_range_elements_resolve_as_ranges_like_postgres
 '2026-11-03' <@ daterange('2026-11-01', NULL) | '2026-11-03' | malformed range literal: "2026-11-03": Missing left parenthesis or bracket.
+## typed_null_range_arguments_follow_postgres_function_resolution
+event_day <@ daterange(NULL::timestamp, NULL) | NULL | daterange bounds must be DATE, found TIMESTAMP
+local_ts <@ tsrange(NULL::timestamptz, NULL) | NULL | tsrange bounds must be TIMESTAMP, found TIMESTAMPTZ
+event_day <@ daterange(NULL::int, NULL) | NULL | daterange bounds must be DATE, found INT
+event_day <@ daterange(NULL::text, NULL) | NULL | daterange bounds must be DATE, found TEXT
+event_day <@ daterange('2026-11-01', NULL::bool) | NULL | daterange bounds must be DATE, found BOOL
+event_day <@ daterange('2026-11-01', NULL, NULL::text) | NULL | range constructor flags argument must not be null
+event_day <@ daterange('2026-11-01', NULL, NULL::varchar) | NULL | range constructor flags argument must not be null
+NULL::timestamp <@ daterange('2026-11-01', '2026-11-08') | NULL | operator does not exist: TIMESTAMP <@ daterange (its elements are DATE)
+NULL::date <@ tstzrange('2026-11-01', '2026-11-08') | NULL | operator does not exist: DATE <@ tstzrange (its elements are TIMESTAMPTZ)
+NULL::int <@ daterange('2026-11-01', NULL) | NULL | operator does not exist: INT <@ daterange (its elements are DATE)
 "#;
 
 #[test]
 fn range_errors_report_postgres_messages_and_spans() {
-    for [condition, spanned, message] in rows(RANGE_ERRORS) {
-        let sql = format!("SELECT id FROM events WHERE {condition}");
-        let err = lower_err(TEMPORAL, &sql);
-        assert!(matches!(err, FrontendError::InvalidRange { .. }), "`{sql}`: {err:?}");
-        assert_eq!(err.to_string(), message, "`{sql}`");
-        assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
-    }
-}
-
-#[test]
-fn typed_null_range_arguments_follow_postgres_function_resolution() {
-    use RangeType::{DateRange, TsRange, TstzRange};
-    use SqlType::{Bool, Date, Int, Text, Timestamp, TimestampTz};
-    let bound = |range, bound| RangeError::BoundType { range, bound };
-    let element = |range, element| RangeError::ElementType { range, element };
-    let cases = [
-        ("event_day <@ daterange(NULL::timestamp, NULL)", bound(DateRange, Timestamp)),
-        ("local_ts <@ tsrange(NULL::timestamptz, NULL)", bound(TsRange, TimestampTz)),
-        ("event_day <@ daterange(NULL::int, NULL)", bound(DateRange, Int)),
-        ("event_day <@ daterange(NULL::text, NULL)", bound(DateRange, Text)),
-        ("event_day <@ daterange('2026-11-01', NULL::bool)", bound(DateRange, Bool)),
-        ("event_day <@ daterange('2026-11-01', NULL, NULL::text)", RangeError::NullBoundFlags),
-        ("event_day <@ daterange('2026-11-01', NULL, NULL::varchar)", RangeError::NullBoundFlags),
-        ("NULL::timestamp <@ daterange('2026-11-01', '2026-11-08')", element(DateRange, Timestamp)),
-        ("NULL::date <@ tstzrange('2026-11-01', '2026-11-08')", element(TstzRange, Date)),
-        ("NULL::int <@ daterange('2026-11-01', NULL)", element(DateRange, Int)),
-    ];
-    for (condition, expected) in cases {
-        assert_range_error(TEMPORAL, condition, &expected, "NULL");
+    for (_, table) in split_sections(RANGE_ERRORS) {
+        for [condition, spanned, message] in rows(table) {
+            let sql = format!("SELECT id FROM events WHERE {condition}");
+            let err = lower_err(TEMPORAL, &sql);
+            assert!(matches!(err, FrontendError::InvalidRange { .. }), "`{sql}`: {err:?}");
+            assert_eq!(err.to_string(), message, "`{sql}`");
+            assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
+        }
     }
 }
 
@@ -354,9 +345,7 @@ SELECT (id + 1)::int AS n FROM events | cast of a non-constant expression to INT
 
 #[test]
 fn unsupported_constructs_report_the_construct_and_span() {
-    for [sql, construct, spanned] in rows(UNSUPPORTED_CONSTRUCTS) {
-        assert_unsupported(sql, &lower_err(TEMPORAL, sql), construct, spanned);
-    }
+    assert_unsupported_rows(TEMPORAL, UNSUPPORTED_CONSTRUCTS);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

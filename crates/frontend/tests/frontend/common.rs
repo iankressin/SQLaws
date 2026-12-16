@@ -1,8 +1,7 @@
 use std::fmt::Write as _;
 
 use sqlws_frontend::{
-    FrontendError, LoweredQuery, RangeError, SchemaSpec, TextSpan, parse_and_lower_sql,
-    parse_schema_toml,
+    FrontendError, LoweredQuery, SchemaSpec, TextSpan, parse_and_lower_sql, parse_schema_toml,
 };
 use sqlws_ir::{
     ColumnDef, ColumnName, ColumnRef, IrError, OutputColumn, RelationName, RelationalExpression,
@@ -72,6 +71,18 @@ pub(crate) fn cases<const N: usize>(text: &str) -> Vec<[&str; N]> {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
     assert_eq!(lines.len() % N, 0, "expected cases of {N} lines, got {} lines", lines.len());
     lines.chunks(N).map(|case| case.try_into().expect("a case of N lines")).collect()
+}
+
+/// Splits `table` into the heading and the rows of each of its `## heading` sections.
+pub(crate) fn split_sections(table: &str) -> Vec<(&str, &str)> {
+    let sections = table.split("\n## ").skip(1);
+    sections.map(|section| section.split_once('\n').expect("a `## heading` line")).collect()
+}
+
+/// Joins every indented `=> ` line of `table` onto the line above it as one more ` | ` cell, so
+/// that a long [`rows`] row can wrap.
+pub(crate) fn join_wrapped_cells(table: &str) -> String {
+    table.replace("\n  => ", " | ")
 }
 
 /// Joins named report sections into the body of one batched snapshot.
@@ -148,6 +159,14 @@ pub(crate) fn assert_where_rows(schema_toml: &str, select_from: &str, table: &st
     for [condition, expected] in rows(table) {
         let predicate = where_predicate(schema_toml, select_from, condition);
         assert_eq!(predicate, expected, "`{condition}`");
+    }
+}
+
+/// Asserts the `condition | predicate` rows of every `## heading` section of `table` with
+/// [`assert_where_rows`].
+pub(crate) fn assert_where_sections(schema_toml: &str, select_from: &str, table: &str) {
+    for (_, rows) in split_sections(table) {
+        assert_where_rows(schema_toml, select_from, rows);
     }
 }
 
@@ -236,16 +255,4 @@ pub(crate) fn assert_unsupported_span(schema_toml: &str, sql: &str, spanned: &st
     let err = lower_err(schema_toml, sql);
     assert!(matches!(err, FrontendError::UnsupportedConstruct { .. }), "`{sql}`: {err:?}");
     assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
-}
-
-/// Asserts that `SELECT id FROM events WHERE {condition}` is rejected with the range `error`,
-/// spanning `spanned`.
-pub(crate) fn assert_range_error(schema: &str, condition: &str, error: &RangeError, spanned: &str) {
-    let sql = format!("SELECT id FROM events WHERE {condition}");
-    let err = lower_err(schema, &sql);
-    let FrontendError::InvalidRange { source, .. } = &err else {
-        panic!("expected InvalidRange for `{sql}`, got {err:?}");
-    };
-    assert_eq!(source, error, "`{sql}`");
-    assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
 }

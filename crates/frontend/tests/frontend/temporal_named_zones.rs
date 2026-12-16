@@ -1,27 +1,8 @@
-use crate::common::{assert_where_rows, lower_ok, rows, where_predicate};
+use crate::common::{join_wrapped_cells, lower_ok, rows, split_sections, where_predicate};
 
 fn zone_schema(zone: &str) -> String {
     let events = "events(id int not null, event_day date, local_ts timestamp, instant timestamptz)";
     format!("[session]\ntime_zone = \"{zone}\"\n{events}")
-}
-
-/// Joins every indented `=> ` line onto the line above it as one more ` | ` cell.
-fn join_wrapped_cells(table: &str) -> String {
-    table.replace("\n  => ", " | ")
-}
-
-/// Splits `table` into the heading and the rows of each of its `## heading` sections.
-pub(crate) fn split_sections(table: &str) -> Vec<(&str, &str)> {
-    let sections = table.split("\n## ").skip(1);
-    sections.map(|section| section.split_once('\n').expect("a `## heading` line")).collect()
-}
-
-/// Asserts the `condition | predicate` rows of every `## heading` section of `table` with
-/// [`assert_where_rows`].
-pub(crate) fn assert_where_sections(schema_toml: &str, select_from: &str, table: &str) {
-    for (_, rows) in split_sections(table) {
-        assert_where_rows(schema_toml, select_from, rows);
-    }
 }
 
 /// Every `## name | zone` section holds `condition | predicate` rows for that session time zone;
