@@ -22,17 +22,10 @@ pub(crate) fn duckdb_max_timestamp() -> Timestamp {
 }
 
 pub(crate) fn duckdb_input_domain() -> InputDomain {
+    let scale = u16::from(UNCONSTRAINED_NUMERIC_SCALE);
     InputDomain::with_finite_timestamp_range(Timestamp::MIN, duckdb_max_timestamp())
-        .and_then(|domain| {
-            domain.with_bounded_numeric(
-                BOUNDED_NUMERIC_PRECISION,
-                u16::from(UNCONSTRAINED_NUMERIC_SCALE),
-            )
-        })
-        .expect(
-            "DuckDB represents every finite timestamp from PostgreSQL's minimum to its own maximum \
-             and every bounded decimal",
-        )
+        .and_then(|domain| domain.with_bounded_numeric(BOUNDED_NUMERIC_PRECISION, scale))
+        .expect("DuckDB holds every timestamp up to its maximum and every bounded decimal")
 }
 
 pub(super) fn date_value(date: Date) -> Option<Value> {

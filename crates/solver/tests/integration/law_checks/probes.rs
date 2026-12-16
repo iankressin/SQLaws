@@ -74,16 +74,13 @@ fn assert_violated_claim(
 fn assert_proven_claims(
     case: &FuzzCase,
     proven: &[&Claim],
-    sample_seed: u64,
+    seed: u64,
     session: &mut DuckDbSession,
 ) {
-    let datasets = sample_valid_datasets(
-        &case.spec,
-        case.spec.max_bound.get(),
-        sample_seed,
-        PROVEN_SAMPLE_COUNT,
-        |dataset| check_schema_and_axioms(&case.spec, dataset).is_ok(),
-    );
+    let (spec, bound) = (&case.spec, case.spec.max_bound.get());
+    let datasets = sample_valid_datasets(spec, bound, seed, PROVEN_SAMPLE_COUNT, |dataset| {
+        check_schema_and_axioms(spec, dataset).is_ok()
+    });
     assert!(!datasets.is_empty(), "the sampler returned no dataset:\n{}", case.fmt_context());
     for claim in proven {
         let counts = probe_row_counts(session, &case.spec.catalog, claim, &datasets);

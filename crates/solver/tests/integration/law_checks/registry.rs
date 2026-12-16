@@ -53,10 +53,8 @@ fn duckdb_judges_every_law_but_finite() {
 #[test]
 fn readme_law_table_equals_the_registry_table() {
     let readme = fs::read_to_string(README).expect("README.md must be readable");
-    let (_, from_begin) =
-        readme.split_once(README_BEGIN).expect("README.md must mark the law table's start");
-    let (table, _) =
-        from_begin.split_once(README_END).expect("README.md must mark the law table's end");
+    let (_, from_begin) = readme.split_once(README_BEGIN).expect("README.md marks the table start");
+    let (table, _) = from_begin.split_once(README_END).expect("README.md marks the table end");
     assert_eq!(table, readme_table(), "README.md's law table must be `readme_table()`");
 }
 

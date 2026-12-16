@@ -249,11 +249,19 @@ fn create_table_ddl(table_name: &TableName, schema: &TableSchema) -> Result<Stri
 }
 
 fn column_type_sql(column: &ColumnDef) -> Result<String, OracleError> {
-    if column.ty.sql != SqlType::Numeric {
-        return Ok(sql_type_name(column.ty.sql).to_owned());
+    match column.ty.sql {
+        SqlType::Numeric => {
+            let scale = duckdb_numeric_scale(column.ty.typmod)?;
+            Ok(duckdb_decimal_type_name(u32::from(scale)))
+        }
+        SqlType::Int
+        | SqlType::Bool
+        | SqlType::Text
+        | SqlType::Date
+        | SqlType::Timestamp
+        | SqlType::TimestampTz
+        | SqlType::Opaque => Ok(sql_type_name(column.ty.sql).to_owned()),
     }
-    let scale = duckdb_numeric_scale(column.ty.typmod)?;
-    Ok(duckdb_decimal_type_name(u32::from(scale)))
 }
 
 fn build_insert_sql(table_name: &TableName, schema: &TableSchema) -> String {
@@ -309,7 +317,7 @@ fn value_to_cell(
         Value::Int(number) => Ok(CellValue::Int(i128::from(number))),
         Value::BigInt(number) => Ok(CellValue::Int(i128::from(number))),
         Value::HugeInt(number) => Ok(CellValue::Int(number)),
-        Value::Text(text) => Ok(text_cell(text, expected)),
+        Value::Text(text) => Ok(decode_text(text, expected)),
         Value::Decimal(decimal) => decimal_cell(decimal, expected),
         Value::Date32(days) => date_cell(days),
         Value::Timestamp(unit, micros) => timestamp_cell(unit, micros, column_type),
@@ -336,8 +344,20 @@ fn value_to_cell(
     }
 }
 
-fn text_cell(text: String, expected: Option<SqlType>) -> CellValue {
-    if expected == Some(SqlType::Opaque) { CellValue::Opaque(text) } else { CellValue::Text(text) }
+fn decode_text(text: String, expected: Option<SqlType>) -> CellValue {
+    match expected {
+        Some(SqlType::Opaque) => CellValue::Opaque(text),
+        Some(
+            SqlType::Int
+            | SqlType::Bool
+            | SqlType::Text
+            | SqlType::Date
+            | SqlType::Timestamp
+            | SqlType::TimestampTz
+            | SqlType::Numeric,
+        )
+        | None => CellValue::Text(text),
+    }
 }
 
 fn cell_to_duckdb_value(cell: &CellValue, column: &ColumnDef) -> Result<Value, OracleError> {

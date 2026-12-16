@@ -4,7 +4,6 @@ use crate::support::prelude::*;
 
 const SAMPLES_PER_SITE: usize = 500;
 const SAMPLE_BOUND: usize = 3;
-const SHARDS: usize = 24;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct SampledSite {
@@ -96,9 +95,7 @@ fn check_site(session: &mut DuckDbSession, site: &SampledSite, seed: u64) -> BTr
         assert_eq!(
             verdict,
             Ok(duckdb_holds),
-            "holds disagrees with DuckDB on dataset #{index} (seed {seed}):\ncall: {:?}\nform: {form}\nsubject: {}\nsubject rows: {subject_rows:?}\nprobe counts: {probe_counts:?}\ndataset: {dataset:#?}",
-            site.call,
-            site.subject,
+            "holds disagrees with DuckDB on dataset #{index} (seed {seed}) of {site:?}:\nsubject rows: {subject_rows:?}\nprobe counts: {probe_counts:?}\ndataset: {dataset:#?}",
         );
         verdicts.insert(duckdb_holds);
     }
@@ -112,7 +109,10 @@ fn seeded_sites(law: &LawName) -> Vec<(u64, SampledSite)> {
     (0_u64..).zip(sites).collect()
 }
 
-fn check_shard(shard: usize) {
+fn check_shard(test_name: &str) {
+    let shard = test_name.rsplit('_').next().and_then(|digits| digits.parse::<usize>().ok());
+    let shard = shard.unwrap_or_else(|| panic!("{test_name} must end in its shard number"));
+    assert!(shard < SHARDS, "{test_name} names a shard beyond the {SHARDS} shards");
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
     let sites: Vec<(u64, SampledSite)> =
         names().iter().filter(|law| duckdb_judges(law)).flat_map(seeded_sites).collect();
@@ -146,24 +146,25 @@ fn every_law_both_holds_and_fails_among_its_table_site_samples() {
 }
 
 macro_rules! shard_tests {
-    ($($shard:literal => $name:ident,)*) => {
-        $(#[test] fn $name() { check_shard($shard); })*
+    ($($name:ident,)*) => {
+        const SHARDS: usize = [$(stringify!($name)),*].len();
+        $(#[test] fn $name() { check_shard(stringify!($name)); })*
     };
 }
 
 shard_tests! {
-    0 => holds_agrees_with_duckdb_shard_0, 1 => holds_agrees_with_duckdb_shard_1,
-    2 => holds_agrees_with_duckdb_shard_2, 3 => holds_agrees_with_duckdb_shard_3,
-    4 => holds_agrees_with_duckdb_shard_4, 5 => holds_agrees_with_duckdb_shard_5,
-    6 => holds_agrees_with_duckdb_shard_6, 7 => holds_agrees_with_duckdb_shard_7,
-    8 => holds_agrees_with_duckdb_shard_8, 9 => holds_agrees_with_duckdb_shard_9,
-    10 => holds_agrees_with_duckdb_shard_10, 11 => holds_agrees_with_duckdb_shard_11,
-    12 => holds_agrees_with_duckdb_shard_12, 13 => holds_agrees_with_duckdb_shard_13,
-    14 => holds_agrees_with_duckdb_shard_14, 15 => holds_agrees_with_duckdb_shard_15,
-    16 => holds_agrees_with_duckdb_shard_16, 17 => holds_agrees_with_duckdb_shard_17,
-    18 => holds_agrees_with_duckdb_shard_18, 19 => holds_agrees_with_duckdb_shard_19,
-    20 => holds_agrees_with_duckdb_shard_20, 21 => holds_agrees_with_duckdb_shard_21,
-    22 => holds_agrees_with_duckdb_shard_22, 23 => holds_agrees_with_duckdb_shard_23,
+    holds_agrees_with_duckdb_shard_0, holds_agrees_with_duckdb_shard_1,
+    holds_agrees_with_duckdb_shard_2, holds_agrees_with_duckdb_shard_3,
+    holds_agrees_with_duckdb_shard_4, holds_agrees_with_duckdb_shard_5,
+    holds_agrees_with_duckdb_shard_6, holds_agrees_with_duckdb_shard_7,
+    holds_agrees_with_duckdb_shard_8, holds_agrees_with_duckdb_shard_9,
+    holds_agrees_with_duckdb_shard_10, holds_agrees_with_duckdb_shard_11,
+    holds_agrees_with_duckdb_shard_12, holds_agrees_with_duckdb_shard_13,
+    holds_agrees_with_duckdb_shard_14, holds_agrees_with_duckdb_shard_15,
+    holds_agrees_with_duckdb_shard_16, holds_agrees_with_duckdb_shard_17,
+    holds_agrees_with_duckdb_shard_18, holds_agrees_with_duckdb_shard_19,
+    holds_agrees_with_duckdb_shard_20, holds_agrees_with_duckdb_shard_21,
+    holds_agrees_with_duckdb_shard_22, holds_agrees_with_duckdb_shard_23,
 }
 
 #[test]

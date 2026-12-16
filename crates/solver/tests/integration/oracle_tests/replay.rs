@@ -55,10 +55,8 @@ impl Replay {
 }
 
 fn selecting(table: &str, columns: &[&str]) -> Query {
-    Query {
-        sql: format!("SELECT {} FROM {table}", columns.join(", ")),
-        plan: select(table, columns),
-    }
+    let sql = format!("SELECT {} FROM {table}", columns.join(", "));
+    Query { sql, plan: select(table, columns) }
 }
 
 fn left_join(sql: &str) -> Query {
@@ -127,6 +125,7 @@ fn sum_counterexamples_replay_over_fan_outs_empty_and_omitted_tables() {
         .output(tbl(["total"], [[NULL]]))
         .check(&not_null_law("total"), Replays);
     replay("SUM over an omitted table is NULL", summing(), orders_only())
+        .inputs(BTreeMap::new())
         .output(tbl(["total"], [[NULL]]))
         .check(&not_null_law("total"), Replays)
         .check(&sum_law(), LawHolds);

@@ -70,19 +70,19 @@ fn execute_in_duckdb_rejects_type_coercion_duplicate_columns_and_unsupported_val
     let text_amount = orders([[int(1), text_cell("123")]]);
     let coerced = execute_in_duckdb("SELECT amount FROM orders", &orders_catalog, &text_amount);
     assert_eq!(coerced, Err(text_in_int_column("orders", "amount", "123")));
-    for (sql, unsupported_value) in [
-        ("SELECT 1 AS a, 2 AS a", false),
-        ("SELECT FROM", false),
-        ("SELECT CAST(1.5 AS DOUBLE) AS price", true),
-    ] {
-        let result = execute_in_duckdb(sql, &orders_catalog, &BTreeMap::new());
-        let rejected = if unsupported_value {
-            matches!(result, Err(OracleError::UnsupportedDuckDbValue(_)))
-        } else {
-            matches!(result, Err(OracleError::DuckDb(_)))
-        };
-        assert!(rejected, "{sql}: {result:?}");
+    let duplicate = OracleError::DuckDb("query returned duplicate output column `a`".into());
+    let double = OracleError::UnsupportedDuckDbValue("Double(1.5)".into());
+    for (sql, expected) in
+        [("SELECT 1 AS a, 2 AS a", duplicate), ("SELECT CAST(1.5 AS DOUBLE) AS price", double)]
+    {
+        assert_eq!(
+            execute_in_duckdb(sql, &orders_catalog, &BTreeMap::new()),
+            Err(expected),
+            "{sql}"
+        );
     }
+    let syntax = execute_in_duckdb("SELECT FROM", &orders_catalog, &BTreeMap::new());
+    assert!(matches!(syntax, Err(OracleError::DuckDb(_))), "SELECT FROM: {syntax:?}");
 }
 
 #[test]

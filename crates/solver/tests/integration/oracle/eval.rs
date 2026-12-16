@@ -52,14 +52,10 @@ fn validate_table_instance(
     instance: &TableInstance,
     policy: NullabilityPolicy,
 ) -> Result<(), OracleError> {
-    let expected_columns: Vec<ColumnName> =
-        schema.columns.iter().map(|col| col.name.clone()).collect();
-    if instance.columns != expected_columns {
-        return Err(OracleError::ColumnMismatch {
-            table: table.clone(),
-            expected: expected_columns,
-            actual: instance.columns.clone(),
-        });
+    let expected: Vec<ColumnName> = schema.columns.iter().map(|col| col.name.clone()).collect();
+    if instance.columns != expected {
+        let (table, actual) = (table.clone(), instance.columns.clone());
+        return Err(OracleError::ColumnMismatch { table, expected, actual });
     }
     for (row_index, row) in instance.rows.iter().enumerate() {
         if row.cells.len() != schema.columns.len() {

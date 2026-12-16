@@ -5,6 +5,7 @@ use super::pin::{count_rows, label, largest_table, pin_dataset, table_scan};
 use crate::support::prelude::*;
 
 type Dataset = BTreeMap<TableName, TableInstance>;
+type TableColumn = (TableName, ColumnName);
 
 pub(super) fn forms_of(forms: Forms) -> Vec<Form> {
     [Form::Law, Form::Axiom].into_iter().filter(|form| forms.has(*form)).collect()
@@ -143,12 +144,8 @@ fn check_solver(catalog: &Catalog, dataset: &Dataset, claim: &Claim, example: &E
     let max_bound = largest_table(dataset);
     let plan = example.query.clone().unwrap_or_else(|| table_scan(&example.subject));
     let solve = |law: Claim| {
-        let spec = VerificationSpec {
-            catalog: catalog.clone(),
-            axioms: axioms.clone(),
-            laws: vec![law],
-            max_bound,
-        };
+        let (catalog, axioms) = (catalog.clone(), axioms.clone());
+        let spec = VerificationSpec { catalog, axioms, laws: vec![law], max_bound };
         let results = verify(&plan, &spec)
             .unwrap_or_else(|err| panic!("{}: verify must succeed: {err:?}", example.name));
         let [ClaimResult { outcome, .. }] = results.as_slice() else {
@@ -205,10 +202,8 @@ fn has_an_empty_table(example: &Example) -> bool {
 }
 
 fn has_duplicate_rows(example: &Example) -> bool {
-    example
-        .tables
-        .iter()
-        .any(|table| table.rows.iter().collect::<BTreeSet<_>>().len() < table.rows.len())
+    let distinct = |rows: &[Row]| rows.iter().collect::<BTreeSet<_>>().len();
+    example.tables.iter().any(|table| distinct(&table.rows) < table.rows.len())
 }
 
 fn reads_a_null_cell(law_params: &Params, example: &Example) -> bool {
@@ -220,7 +215,7 @@ fn reads_a_null_cell(law_params: &Params, example: &Example) -> bool {
         .any(|(table, column)| has_a_null(example, &table, &column))
 }
 
-fn read_columns(param: &Param, example: &Example) -> Vec<(TableName, ColumnName)> {
+fn read_columns(param: &Param, example: &Example) -> Vec<TableColumn> {
     let call = &example.call;
     match param {
         Param::Column(field) | Param::Columns(field) => subject_columns(call.get(field))
@@ -247,12 +242,7 @@ fn subject_columns(value: Option<&Value>) -> Vec<ColumnName> {
     }
 }
 
-fn table_column(
-    call: &Call,
-    table: &str,
-    schema: &str,
-    column: &str,
-) -> Option<(TableName, ColumnName)> {
+fn table_column(call: &Call, table: &str, schema: &str, column: &str) -> Option<TableColumn> {
     let (Some(Value::Table(table)), Some(Value::Column(column))) =
         (call.get(table), call.get(column))
     else {
@@ -339,11 +329,8 @@ fn query_rows_must_match_duckdb() {
         let example = query_example(t_rows, eq(ucol("a"), int_lit(1)), out_rows, true);
         let (catalog, dataset) = (example.catalog(), example.dataset());
         let checked = subject_is_the_query_output(&mut session, &catalog, &dataset, &example);
-        let as_expected = if matches {
-            checked.is_ok()
-        } else {
-            matches!(checked, Err(OracleError::OutputBagMismatch { .. }))
-        };
+        let mismatch = matches!(checked, Err(OracleError::OutputBagMismatch { .. }));
+        let as_expected = if matches { checked.is_ok() } else { mismatch };
         assert!(as_expected, "{dataset:?}: {checked:?}");
         if matches {
             check_example(&mut session, Forms::Both, &example);

@@ -55,9 +55,17 @@ fn duckdb_orders_both_infinities_around_every_finite_pool_value() {
         "AND tz > TIMESTAMPTZ '-infinity' AND tz < TIMESTAMPTZ 'infinity'",
     );
     let actual = load(&mut session, sql, pool_rows()).expect("infinity comparisons must run");
-    let finite = |cell: &CellValue| {
-        matches!(cell, CellValue::Date(date) if date.is_finite())
-            || matches!(cell, CellValue::Timestamp(ts) | CellValue::TimestampTz(ts) if ts.is_finite())
+    let finite = |cell: &CellValue| match cell {
+        CellValue::Date(date) => date.is_finite(),
+        CellValue::Timestamp(timestamp) | CellValue::TimestampTz(timestamp) => {
+            timestamp.is_finite()
+        }
+        CellValue::Null
+        | CellValue::Int(_)
+        | CellValue::Bool(_)
+        | CellValue::Text(_)
+        | CellValue::Numeric(_)
+        | CellValue::Opaque(_) => false,
     };
     let finite_rows = pool_rows().into_iter().filter(|row| row.cells.iter().all(finite)).collect();
     assert_eq!(assert_bag_eq(&temporal_table(finite_rows), &actual), Ok(()));
