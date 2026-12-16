@@ -63,14 +63,23 @@ impl Lowerer<'_> {
         expr: &Expr,
         names: Names<'_>,
     ) -> Result<Option<ColumnBinding>> {
-        let Some(reference) = self.column_ref(expr)? else {
-            return Ok(None);
-        };
+        let Some(reference) = self.column_ref(expr)? else { return Ok(None) };
         let span = expr.span();
         let form = names.scope().column_form(&reference);
         let target =
             names.resolve(reference.clone()).map_err(|source| self.ir_error(source, span))?;
         Ok(Some(ColumnBinding { reference, target, form, span }))
+    }
+
+    /// The column `expr` names in `scope`, or `construct` unsupported when `expr` is no column.
+    pub(super) fn require_column(
+        &self,
+        expr: &Expr,
+        scope: &FromScope,
+        construct: &str,
+    ) -> Result<ColumnBinding> {
+        let column = self.bind_column(expr, Names::Local(scope))?;
+        column.ok_or_else(|| self.unsupported(construct, expr.span()))
     }
 
     /// The declared type of a bound column, or `None` when it binds in an outer scope.
@@ -132,12 +141,9 @@ impl Lowerer<'_> {
         left: &RelationalExpression,
         right: &RelationalExpression,
     ) -> OutputSchema {
-        let left_scope = self.static_scope(left);
-        let right_scope = self.static_scope(right);
-        let mut columns = left_scope.columns;
-        columns.extend(right_scope.columns);
-        let mut scopes = left_scope.scopes;
-        scopes.extend(right_scope.scopes);
+        let [left, right] = [left, right].map(|plan| self.static_scope(plan));
+        let columns = left.columns.into_iter().chain(right.columns).collect();
+        let scopes = left.scopes.into_iter().chain(right.scopes).collect();
         OutputSchema::with_scopes(columns, scopes)
     }
 }

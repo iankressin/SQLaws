@@ -58,10 +58,8 @@ pub(super) fn aggregate_named(name: &str) -> Option<(AggFunc, Duplicates)> {
 pub(super) fn supported_aggregates() -> String {
     let names: Vec<_> = FUNCTIONS
         .iter()
-        .filter_map(|(_, function)| match function {
-            SqlFunction::Aggregate(func, _) => Some(func.name()),
-            SqlFunction::Clock | SqlFunction::RangeConstructor(_) => None,
-        })
+        .filter_map(|(name, _)| aggregate_named(name))
+        .map(|(func, _)| func.name())
         .collect();
     match names.split_last() {
         Some((last, [])) => (*last).to_owned(),
@@ -72,9 +70,7 @@ pub(super) fn supported_aggregates() -> String {
 
 /// The range type whose constructor function, and type, is called `name`.
 pub(super) fn range_type_named(name: &ObjectName) -> Option<RangeType> {
-    let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else {
-        return None;
-    };
+    let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else { return None };
     match lookup(&normalize_ident(ident))? {
         SqlFunction::RangeConstructor(range_type) => Some(range_type),
         SqlFunction::Aggregate(..) | SqlFunction::Clock => None,
@@ -88,9 +84,7 @@ fn clock_function_name(func: &Function) -> Option<String> {
 
 impl Lowerer<'_> {
     pub(super) fn reject_clock_function(&self, func: &Function, span: Span) -> Result<()> {
-        let Some(name) = clock_function_name(func) else {
-            return Ok(());
-        };
+        let Some(name) = clock_function_name(func) else { return Ok(()) };
         let construct = format!("`{name}`, which depends on the current time");
         Err(self.unsupported(construct, span))
     }

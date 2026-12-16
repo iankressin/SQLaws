@@ -9,7 +9,7 @@ use sqlws_ir::{
 };
 
 use super::aggregate::SelectAggregates;
-use super::analyze::{Names, sql_type};
+use super::analyze::sql_type;
 use super::parse::{normalize_ident, reserved_name};
 use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
@@ -57,11 +57,8 @@ impl Lowerer<'_> {
         let Expr::Value(ValueWithSpan { value: Value::Number(count, false), .. }) = expr else {
             return Err(unsupported());
         };
-        let count = count
-            .parse::<i64>()
-            .ok()
-            .and_then(|n| u64::try_from(n).ok())
-            .ok_or_else(unsupported)?;
+        let parsed = count.parse::<i64>().ok().and_then(|n| u64::try_from(n).ok());
+        let count = parsed.ok_or_else(unsupported)?;
         let span = self.span(expr.span()).ok_or_else(unsupported)?;
         Ok(LimitCount { id: LimitId(span.offset), count })
     }
@@ -112,11 +109,8 @@ impl Lowerer<'_> {
                 let expr = self.sort_expr(unwrap_nested(&key.expr), scope, aggs)?;
                 let descending = matches!(key.options.sort, Some(OrderBySort::Desc));
                 let direction = if descending { SortDirection::Desc } else { SortDirection::Asc };
-                let nulls = if key.options.nulls_first.unwrap_or(descending) {
-                    NullPlacement::First
-                } else {
-                    NullPlacement::Last
-                };
+                let first = key.options.nulls_first.unwrap_or(descending);
+                let nulls = if first { NullPlacement::First } else { NullPlacement::Last };
                 Ok(SortKey { key: OrderKey { expr, direction, nulls }, span: key.expr.span() })
             })
             .collect()
@@ -130,12 +124,9 @@ impl Lowerer<'_> {
     ) -> Result<ScalarExpression> {
         let span = expr.span();
         if let Expr::Value(ValueWithSpan { value: Value::Number(position, false), .. }) = expr {
-            let item = position
-                .parse::<usize>()
-                .ok()
-                .and_then(|n| n.checked_sub(1))
-                .and_then(|index| scope.items.get(index))
-                .ok_or_else(|| self.unsupported("invalid ORDER BY position", span))?;
+            let invalid = || self.unsupported("invalid ORDER BY position", span);
+            let index = position.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+            let item = index.and_then(|index| scope.items.get(index)).ok_or_else(invalid)?;
             return Ok(item.expr.clone());
         }
         if let Expr::Identifier(name) = expr {
@@ -154,9 +145,7 @@ impl Lowerer<'_> {
             }
             return Ok(key);
         }
-        let Some(column) = self.bind_column(expr, Names::Local(scope.from))? else {
-            return Err(self.unsupported("ORDER BY expression", span));
-        };
+        let column = self.require_column(expr, scope.from, "ORDER BY expression")?;
         let modifier = self.declared_type(&column, scope.from)?.and_then(|ty| ty.typmod);
         let resolved =
             scope.input.resolve(&column.target).map_err(|err| self.ir_error(err, span))?;
@@ -200,10 +189,8 @@ fn projects_column(projection: &[SelectItem], name: &ColumnName) -> bool {
         if let SelectItem::ExprWithAlias { expr, alias } = item
             && normalize_ident(alias) == name.as_str()
         {
-            return matches!(
-                unwrap_nested(expr),
-                Expr::Identifier(_) | Expr::CompoundIdentifier(_)
-            );
+            let expr = unwrap_nested(expr);
+            return matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_));
         }
     }
     true

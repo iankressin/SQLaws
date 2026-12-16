@@ -10,7 +10,7 @@ use sqlws_ir::{
     ScalarExpression, TableQualifier, TypeContext,
 };
 
-use super::parse::{QualifiedNameRole, normalize_ident};
+use super::parse::{QualifiedNameRole, normalize_ident, relation_name};
 use super::rewrite::fold;
 use super::scope::{
     BoundColumn, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
@@ -59,9 +59,8 @@ impl Lowerer<'_> {
             if matches!(materialized, Some(CteAsMaterialized::NotMaterialized))
                 && contains_limit(&definition.plan)
             {
-                return Err(
-                    self.unsupported("NOT MATERIALIZED CTE depending on LIMIT", query.span())
-                );
+                let construct = "NOT MATERIALIZED CTE depending on LIMIT";
+                return Err(self.unsupported(construct, query.span()));
             }
             scope.ctes.insert(name, definition);
         }
@@ -77,9 +76,8 @@ impl Lowerer<'_> {
             [] => return Err(self.unsupported("SELECT without FROM", select_span)),
             [single] => single,
             [_, second, ..] => {
-                return Err(
-                    self.unsupported("comma-separated FROM (implicit cross join)", second.span())
-                );
+                let construct = "comma-separated FROM (implicit cross join)";
+                return Err(self.unsupported(construct, second.span()));
             }
         };
         let (mut plan, first_table, _) = self.lower_table_factor(&table_with_joins.relation)?;
@@ -94,21 +92,15 @@ impl Lowerer<'_> {
             let (on, next_scope) = match condition {
                 JoinCondition::On(on_expr) => {
                     let combined = from_scope.extend_on(right_table);
-                    let on =
-                        self.lower_row_expr(on_expr, &self.join_scope(&plan, &right), &combined)?;
-                    (on, combined)
+                    let scope = self.join_scope(&plan, &right);
+                    (self.lower_local_expr(on_expr, &scope, &combined, None)?, combined)
                 }
                 JoinCondition::Using(using) => {
                     self.lower_join_using(from_scope, right_table, using, kind)?
                 }
             };
             from_scope = next_scope;
-            plan = RelationalExpression::Join {
-                kind,
-                left: Box::new(plan),
-                right: Box::new(right),
-                on,
-            };
+            plan = join_plan(kind, plan, right, on);
         }
         Ok((plan, from_scope))
     }
@@ -129,18 +121,16 @@ impl Lowerer<'_> {
             let ident = self.single_ident(col, "qualified column name in JOIN USING")?;
             let name = ColumnName::new(normalize_ident(ident));
             if !seen.insert(name.clone()) {
-                return Err(
-                    self.join_using_error(JoinUsingError::DuplicateColumn(name), ident.span)
-                );
+                let source = JoinUsingError::DuplicateColumn(name);
+                return Err(self.join_using_error(source, ident.span));
             }
             let (bound, eq) =
                 self.lower_using_column(&left_scope, &right_table, kind, (name, ident.span))?;
             equalities.push(eq);
             merged.push(bound);
         }
-        let Some(on) = fold(BinaryOp::And, equalities) else {
-            return Err(self.unsupported("empty JOIN USING column list", using.span));
-        };
+        let on = fold(BinaryOp::And, equalities)
+            .ok_or_else(|| self.unsupported("empty JOIN USING column list", using.span))?;
         let next_scope = left_scope.extend_using(right_table, merged, alias_name);
         Ok((on, next_scope))
     }
@@ -151,10 +141,8 @@ impl Lowerer<'_> {
         right_scope_name: &TableQualifier,
         alias: Option<&Ident>,
     ) -> Result<Option<RelationName>> {
-        let Some(ident) = alias else {
-            return Ok(None);
-        };
-        let name = RelationName::new(normalize_ident(ident));
+        let Some(ident) = alias else { return Ok(None) };
+        let name = relation_name(ident);
         let qualifier = TableQualifier::unqualified(name.clone());
         if left_scope.has_scope(&qualifier) || right_scope_name.conflicts_with(&qualifier) {
             return Err(self.ir_error(IrError::DuplicateTableScope(qualifier), ident.span));
@@ -181,26 +169,17 @@ impl Lowerer<'_> {
             };
             return Err(self.ir_error(source, span));
         }
-        let eq = ScalarExpression::binary(
-            BinaryOp::Eq,
-            ScalarExpression::Column(left.target.clone()),
-            ScalarExpression::Column(right.target.clone()),
-        );
+        let [left_column, right_column] =
+            [left, right].map(|bound| ScalarExpression::Column(bound.target.clone()));
+        let eq = ScalarExpression::binary(BinaryOp::Eq, left_column, right_column);
         // PostgreSQL prefers an unmodified input for INNER JOIN USING. Equal numerics
         // can have different display scales, which changes the rounding of AVG.
         let typmod = left.ty.typmod.filter(|m| Some(*m) == right.ty.typmod);
-        let source =
-            if kind == JoinKind::Inner && left.ty.typmod.is_some() && right.ty.typmod.is_none() {
-                right
-            } else {
-                left
-            };
-        let merged = BoundColumn {
-            name,
-            target: source.target.clone(),
-            ty: ColumnType { typmod, ..left.ty },
-            merged: true,
-        };
+        let prefer_right =
+            kind == JoinKind::Inner && left.ty.typmod.is_some() && right.ty.typmod.is_none();
+        let source = if prefer_right { right } else { left };
+        let ty = ColumnType { typmod, ..left.ty };
+        let merged = BoundColumn { name, target: source.target.clone(), ty, merged: true };
         Ok((merged, eq))
     }
 
@@ -221,11 +200,9 @@ impl Lowerer<'_> {
                 (JoinKind::Left, constraint)
             }
             _ => {
-                return Err(self.unsupported_or(
-                    "unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported)",
-                    join.join_operator.span(),
-                    join_span,
-                ));
+                let construct =
+                    "unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported)";
+                return Err(self.unsupported_or(construct, join.join_operator.span(), join_span));
             }
         };
         let (cols, alias) = match constraint {
@@ -278,13 +255,9 @@ impl Lowerer<'_> {
 
         let qualifier = self.table_qualifier(name, QualifiedNameRole::TABLE)?;
         let name_span = name.span();
-        let (alias_name, scope_span) = match alias {
-            Some(table_alias) => {
-                let (alias_name, alias_span) = self.lower_table_alias(table_alias)?;
-                (Some(alias_name), alias_span)
-            }
-            None => (None, name_span),
-        };
+        let alias = alias.as_ref().map(|alias| self.lower_table_alias(alias)).transpose()?;
+        let scope_span = alias.as_ref().map_or(name_span, |(_, alias_span)| *alias_span);
+        let alias_name = alias.map(|(alias_name, _)| alias_name);
         let (plan, table_scope) = self.resolve_table_relation(&qualifier, alias_name, name_span)?;
         Ok((plan, table_scope, scope_span))
     }
@@ -306,10 +279,8 @@ impl Lowerer<'_> {
                 alias: scope_rel.clone(),
             };
             let scope_name = TableQualifier::unqualified(scope_rel);
-            return Ok((
-                plan,
-                TableScope::from_schema(scope_name, &cte.output_schema, ScopeOrigin::Cte),
-            ));
+            let scope = TableScope::from_schema(scope_name, &cte.output_schema, ScopeOrigin::Cte);
+            return Ok((plan, scope));
         }
         let table = self
             .session
@@ -331,8 +302,17 @@ impl Lowerer<'_> {
             (at.is_some().then_some(alias_span), "table AT alias"),
         ];
         self.reject_clauses(alias_span, clauses)?;
-        Ok((RelationName::new(normalize_ident(name)), name.span))
+        Ok((relation_name(name), name.span))
     }
+}
+
+pub(super) fn join_plan(
+    kind: JoinKind,
+    left: RelationalExpression,
+    right: RelationalExpression,
+    on: ScalarExpression,
+) -> RelationalExpression {
+    RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on }
 }
 
 pub(super) fn contains_limit(plan: &RelationalExpression) -> bool {

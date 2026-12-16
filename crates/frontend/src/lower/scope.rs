@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 
 use sqlws_ir::{
-    ColumnName, ColumnRef, ColumnType, IrError, OutputSchema, RelationName, TableQualifier,
+    ColumnName, ColumnRef, ColumnType, IrError, OutputColumn, OutputSchema, RelationName,
+    TableQualifier,
 };
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -54,12 +55,6 @@ pub(super) enum ScopeOrigin {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct QualifiedScope {
-    pub(super) origin: ScopeOrigin,
-    pub(super) columns: Vec<BoundColumn>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct TableScope {
     origin: ScopeOrigin,
     pub(super) scope_name: TableQualifier,
@@ -72,16 +67,11 @@ impl TableScope {
         schema: &OutputSchema,
         origin: ScopeOrigin,
     ) -> Self {
-        let columns = schema
-            .columns
-            .iter()
-            .map(|col| BoundColumn {
-                name: col.name.clone(),
-                target: ColumnRef::qualified(scope_name.clone(), col.name.clone()),
-                ty: col.ty,
-                merged: false,
-            })
-            .collect();
+        let bind = |col: &OutputColumn| {
+            let target = ColumnRef::qualified(scope_name.clone(), col.name.clone());
+            BoundColumn { name: col.name.clone(), target, ty: col.ty, merged: false }
+        };
+        let columns = schema.columns.iter().map(bind).collect();
         Self { origin, scope_name, columns }
     }
 }
@@ -89,7 +79,7 @@ impl TableScope {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct FromScope {
     visible: Vec<BoundColumn>,
-    qualified: BTreeMap<TableQualifier, QualifiedScope>,
+    tables: Vec<TableScope>,
 }
 
 impl FromScope {
@@ -105,17 +95,11 @@ impl FromScope {
     }
 
     pub(super) fn from_table(table: TableScope) -> Self {
-        let visible = table.columns.clone();
-        let mut qualified = BTreeMap::new();
-        qualified.insert(
-            table.scope_name,
-            QualifiedScope { origin: table.origin, columns: table.columns },
-        );
-        Self { visible, qualified }
+        Self { visible: Vec::new(), tables: Vec::new() }.extend_on(table)
     }
 
     pub(super) fn has_scope(&self, name: &TableQualifier) -> bool {
-        self.qualified.keys().any(|existing| existing.conflicts_with(name))
+        self.tables.iter().any(|existing| existing.scope_name.conflicts_with(name))
     }
 
     pub(super) fn visible(&self) -> &[BoundColumn] {
@@ -124,11 +108,9 @@ impl FromScope {
 
     // In a subquery a matching table name hides the outer table even if the column is missing.
     pub(super) fn lookup(&self, column: &ColumnRef) -> Result<Option<&BoundColumn>, IrError> {
-        let columns = if let Some(table) = &column.table {
-            if !self.qualified.keys().any(|name| table.matches_scope(name)) {
-                return Ok(None);
-            }
-            self.qualified(table)?
+        let columns = if let Some(name) = &column.table {
+            let Some(table) = self.table(name)? else { return Ok(None) };
+            table.columns.as_slice()
         } else {
             self.visible()
         };
@@ -146,8 +128,8 @@ impl FromScope {
     // A single base relation exposes hidden system columns before the search reaches
     // outer scopes. A CTE or the result of a join has no implicit system columns.
     fn has_system_column(&self, name: &ColumnName) -> bool {
-        self.qualified.len() == 1
-            && self.qualified.values().any(|scope| scope.origin == ScopeOrigin::Table)
+        self.tables.len() == 1
+            && self.tables.iter().any(|table| table.origin == ScopeOrigin::Table)
             && matches!(name.as_str(), "ctid" | "tableoid" | "xmin" | "xmax" | "cmin" | "cmax")
     }
 
@@ -155,23 +137,26 @@ impl FromScope {
         self.lookup(column)?.ok_or_else(|| IrError::UnknownColumn(column.clone()))
     }
 
-    pub(super) fn qualified(&self, name: &TableQualifier) -> Result<&[BoundColumn], IrError> {
-        let mut matches = self.qualified.iter().filter(|(scope, _)| name.matches_scope(scope));
-        let Some((_, first)) = matches.next() else {
-            return Err(IrError::UnknownTable(name.clone()));
-        };
-        if matches.next().is_some() {
+    /// The FROM item that `name` designates, or `None` when no FROM item matches it.
+    fn table(&self, name: &TableQualifier) -> Result<Option<&TableScope>, IrError> {
+        let mut matches = self.tables.iter().filter(|table| name.matches_scope(&table.scope_name));
+        let first = matches.next();
+        // PostgreSQL resolves the table qualifier before the column name, so `orders.c`
+        // is ambiguous whenever two FROM items named `orders` (in different schemas) match.
+        if first.is_some() && matches.next().is_some() {
             return Err(IrError::AmbiguousTable(name.name().clone()));
         }
-        Ok(first.columns.as_slice())
+        Ok(first)
+    }
+
+    pub(super) fn qualified(&self, name: &TableQualifier) -> Result<&[BoundColumn], IrError> {
+        let table = self.table(name)?.ok_or_else(|| IrError::UnknownTable(name.clone()))?;
+        Ok(&table.columns)
     }
 
     pub(super) fn extend_on(mut self, right: TableScope) -> Self {
         self.visible.extend(right.columns.iter().cloned());
-        self.qualified.insert(
-            right.scope_name,
-            QualifiedScope { origin: right.origin, columns: right.columns },
-        );
+        self.tables.push(right);
         self
     }
 
@@ -183,63 +168,40 @@ impl FromScope {
         merged: Vec<BoundColumn>,
         alias: Option<RelationName>,
     ) -> Self {
-        let using_names: BTreeSet<ColumnName> = merged.iter().map(|col| col.name.clone()).collect();
-        let mut visible = Vec::with_capacity(
-            self.visible.len().saturating_add(right.columns.len()).saturating_sub(merged.len()),
-        );
-        visible.extend(merged.iter().cloned());
-        visible.extend(self.visible.into_iter().filter(|col| !using_names.contains(&col.name)));
-        visible
-            .extend(right.columns.iter().filter(|col| !using_names.contains(&col.name)).cloned());
-        self.visible = visible;
-        self.qualified.insert(
-            right.scope_name,
-            QualifiedScope { origin: right.origin, columns: right.columns },
-        );
+        let using_names: BTreeSet<&ColumnName> = merged.iter().map(|col| &col.name).collect();
+        let unmerged = |col: &&BoundColumn| !using_names.contains(&col.name);
+        let left_only = self.visible.iter().filter(unmerged);
+        let right_only = right.columns.iter().filter(unmerged);
+        self.visible = merged.iter().chain(left_only).chain(right_only).cloned().collect();
+        self.tables.push(right);
         if let Some(alias_name) = alias {
-            self.qualified.insert(
-                TableQualifier::unqualified(alias_name),
-                QualifiedScope { origin: ScopeOrigin::UsingAlias, columns: merged },
-            );
+            let scope_name = TableQualifier::unqualified(alias_name);
+            let origin = ScopeOrigin::UsingAlias;
+            self.tables.push(TableScope { origin, scope_name, columns: merged });
         }
         self
     }
 
     pub(super) fn resolve_ref(&self, col_ref: ColumnRef) -> Result<ColumnRef, IrError> {
-        match &col_ref.table {
-            None => {
-                let mut matches = self.visible.iter().filter(|col| col.name == col_ref.column);
-                let Some(first) = matches.next() else {
-                    return Ok(col_ref);
-                };
-                if first.merged && matches.next().is_none() {
-                    Ok(first.target.clone())
-                } else {
-                    Ok(col_ref)
-                }
+        let Some(qualifier) = &col_ref.table else {
+            let mut matches = self.visible.iter().filter(|col| col.name == col_ref.column);
+            if let (Some(only), None) = (matches.next(), matches.next())
+                && only.merged
+            {
+                return Ok(only.target.clone());
             }
-            Some(qualifier) => {
-                let mut matches =
-                    self.qualified.iter().filter(|(scope, _)| qualifier.matches_scope(scope));
-                let Some((_, scope)) = matches.next() else {
-                    return Ok(col_ref);
-                };
-                // PostgreSQL resolves the table qualifier before the column name, so `orders.c`
-                // is ambiguous whenever two FROM items named `orders` (in different schemas) match.
-                if matches.next().is_some() {
-                    return Err(IrError::AmbiguousTable(qualifier.name().clone()));
-                }
-                if scope.origin != ScopeOrigin::UsingAlias {
-                    return Ok(col_ref);
-                }
-                scope
-                    .columns
-                    .iter()
-                    .find(|col| col.name == col_ref.column)
-                    .map(|col| col.target.clone())
-                    .ok_or(IrError::UnknownColumn(col_ref))
-            }
+            return Ok(col_ref);
+        };
+        let Some(scope) = self.table(qualifier)? else { return Ok(col_ref) };
+        if scope.origin != ScopeOrigin::UsingAlias {
+            return Ok(col_ref);
         }
+        scope
+            .columns
+            .iter()
+            .find(|col| col.name == col_ref.column)
+            .map(|col| col.target.clone())
+            .ok_or(IrError::UnknownColumn(col_ref))
     }
 }
 
