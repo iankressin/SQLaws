@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, Claim, ClaimLabel, ClaimResult, ColumnName, LawName,
-    Message, Outcome, Probe, RelationalExpression, ScalarExpression, SchemaName, SqlType,
-    TableInstance, TableName, VerificationSpec,
+    BinaryOp, Catalog, CellValue, Claim, ClaimResult, ColumnName, LawName, Message, Outcome, Probe,
+    RelationalExpression, ScalarExpression, SchemaName, SqlType, TableInstance, TableName,
+    VerificationSpec,
 };
 use sqlws_laws::{
     Call, Example, ExampleTable, Form, Forms, Param, Params, Site, Value, World, as_axiom, bind,
@@ -13,10 +13,10 @@ use sqlws_laws::{
 use sqlws_solver::verify;
 
 use super::duck::{duckdb_judges, probe_row_counts};
-use super::pin::{largest_table, pin_dataset};
+use super::pin::{claim, count_rows, largest_table, pin_dataset, table_scan};
 use crate::fuzz::sql_render::render_sql;
 use crate::oracle::{DuckDbSession, OracleError, OutputTypeHints, assert_bag_eq};
-use crate::support::dsl::{agg_item, bin, int_lit, not_null_law, proj_item, scan, ucol};
+use crate::support::dsl::{bin, int_lit, not_null_law, proj_item, scan, ucol};
 use crate::support::host::CatalogHost;
 
 type Dataset = BTreeMap<TableName, TableInstance>;
@@ -174,10 +174,7 @@ fn bound_claim(call: &Call, site: &Site<'_>, example: &Example) -> Claim {
 fn check_solver(catalog: &Catalog, dataset: &Dataset, claim: &Claim, example: &Example) {
     let axioms = pin_dataset(catalog, dataset);
     let max_bound = largest_table(dataset);
-    let plan = example.query.clone().unwrap_or_else(|| RelationalExpression::Scan {
-        table: example.subject.clone(),
-        alias: None,
-    });
+    let plan = example.query.clone().unwrap_or_else(|| table_scan(&example.subject));
     let solve = |law: &Claim| {
         let spec = VerificationSpec {
             catalog: catalog.clone(),
@@ -212,18 +209,8 @@ fn solved(plan: &RelationalExpression, spec: &VerificationSpec, example: &Exampl
 }
 
 fn count_of_subject(subject: &TableName) -> Claim {
-    let rows = RelationalExpression::Aggregate {
-        input: Box::new(RelationalExpression::Scan { table: subject.clone(), alias: None }),
-        group_by: Vec::new(),
-        aggregates: vec![agg_item(AggOp::count_star(), "n")],
-    };
-    let label = ClaimLabel {
-        law: LawName::new("count"),
-        text: format!("count({subject})"),
-        part_of: None,
-        on: None,
-    };
-    Claim { label, probes: vec![Probe { rows, says: Message(Vec::new()) }] }
+    let probe = Probe { rows: count_rows(table_scan(subject)), says: Message(Vec::new()) };
+    claim("count", format!("count({subject})"), None, vec![probe])
 }
 
 fn assert_inputs_are_the_dataset(outcome: Outcome, dataset: &Dataset, example: &Example) {
@@ -307,10 +294,9 @@ fn table_column(
     schema: &str,
     column: &str,
 ) -> Option<(TableName, ColumnName)> {
-    let Some(Value::Table(table)) = call.get(table) else {
-        return None;
-    };
-    let Some(Value::Column(column)) = call.get(column) else {
+    let (Some(Value::Table(table)), Some(Value::Column(column))) =
+        (call.get(table), call.get(column))
+    else {
         return None;
     };
     let schema = if let Some(Value::Schema(schema)) = call.get(schema) {

@@ -42,12 +42,9 @@ struct Verdicts {
 }
 
 impl Verdicts {
-    fn record(&mut self, verdict: bool) {
-        if verdict {
-            self.saw_true = true;
-        } else {
-            self.saw_false = true;
-        }
+    const fn record(&mut self, verdict: bool) {
+        self.saw_true |= verdict;
+        self.saw_false |= !verdict;
     }
 
     const fn merge(&mut self, other: Self) {
@@ -201,124 +198,25 @@ fn every_law_both_holds_and_fails_among_its_table_site_samples() {
     }
 }
 
-#[test]
-fn holds_agrees_with_duckdb_shard_0() {
-    check_shard(0);
+macro_rules! shard_tests {
+    ($($shard:literal => $name:ident,)*) => {
+        $(#[test] fn $name() { check_shard($shard); })*
+    };
 }
 
-#[test]
-fn holds_agrees_with_duckdb_shard_1() {
-    check_shard(1);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_2() {
-    check_shard(2);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_3() {
-    check_shard(3);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_4() {
-    check_shard(4);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_5() {
-    check_shard(5);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_6() {
-    check_shard(6);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_7() {
-    check_shard(7);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_8() {
-    check_shard(8);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_9() {
-    check_shard(9);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_10() {
-    check_shard(10);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_11() {
-    check_shard(11);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_12() {
-    check_shard(12);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_13() {
-    check_shard(13);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_14() {
-    check_shard(14);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_15() {
-    check_shard(15);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_16() {
-    check_shard(16);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_17() {
-    check_shard(17);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_18() {
-    check_shard(18);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_19() {
-    check_shard(19);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_20() {
-    check_shard(20);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_21() {
-    check_shard(21);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_22() {
-    check_shard(22);
-}
-
-#[test]
-fn holds_agrees_with_duckdb_shard_23() {
-    check_shard(23);
+shard_tests! {
+    0 => holds_agrees_with_duckdb_shard_0, 1 => holds_agrees_with_duckdb_shard_1,
+    2 => holds_agrees_with_duckdb_shard_2, 3 => holds_agrees_with_duckdb_shard_3,
+    4 => holds_agrees_with_duckdb_shard_4, 5 => holds_agrees_with_duckdb_shard_5,
+    6 => holds_agrees_with_duckdb_shard_6, 7 => holds_agrees_with_duckdb_shard_7,
+    8 => holds_agrees_with_duckdb_shard_8, 9 => holds_agrees_with_duckdb_shard_9,
+    10 => holds_agrees_with_duckdb_shard_10, 11 => holds_agrees_with_duckdb_shard_11,
+    12 => holds_agrees_with_duckdb_shard_12, 13 => holds_agrees_with_duckdb_shard_13,
+    14 => holds_agrees_with_duckdb_shard_14, 15 => holds_agrees_with_duckdb_shard_15,
+    16 => holds_agrees_with_duckdb_shard_16, 17 => holds_agrees_with_duckdb_shard_17,
+    18 => holds_agrees_with_duckdb_shard_18, 19 => holds_agrees_with_duckdb_shard_19,
+    20 => holds_agrees_with_duckdb_shard_20, 21 => holds_agrees_with_duckdb_shard_21,
+    22 => holds_agrees_with_duckdb_shard_22, 23 => holds_agrees_with_duckdb_shard_23,
 }
 
 #[test]

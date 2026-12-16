@@ -2,6 +2,7 @@ use sqlws_ir::{
     Catalog, CellValue, CivilDate, CivilTime, Date, Row, SqlType, TableInstance, Timestamp,
 };
 
+use super::{Inputs, NULL};
 use crate::fuzz::temporal_pool::{date_pool, timestamp_pool};
 use crate::oracle::{
     DuckDbSession, OracleError, assert_bag_eq, duckdb_input_domain, duckdb_max_timestamp,
@@ -9,6 +10,7 @@ use crate::oracle::{
 use crate::support::dsl::{catalog, inputs, null_col, row, table_rows, table_schema};
 
 const COLUMNS: [&str; 3] = ["d", "ts", "tz"];
+const SELECT_ALL: &str = "SELECT * FROM t";
 
 fn temporal_catalog() -> Catalog {
     catalog(vec![table_schema(
@@ -25,34 +27,44 @@ fn temporal_row(date: Date, timestamp: Timestamp) -> Row {
     row([CellValue::Date(date), CellValue::Timestamp(timestamp), CellValue::TimestampTz(timestamp)])
 }
 
+fn temporal_table(rows: Vec<Row>) -> TableInstance {
+    table_rows(&COLUMNS, rows)
+}
+
+fn t_rows(rows: Vec<Row>) -> Inputs {
+    inputs([("t", temporal_table(rows))])
+}
+
 fn pool_table() -> TableInstance {
     let mut rows: Vec<Row> =
         date_pool().into_iter().zip(timestamp_pool()).map(|(d, ts)| temporal_row(d, ts)).collect();
-    rows.push(row([CellValue::Null, CellValue::Null, CellValue::Null]));
+    rows.push(row([NULL, NULL, NULL]));
     rows.push(temporal_row(Date::INFINITY, Timestamp::NEG_INFINITY));
     rows.push(temporal_row(Date::INFINITY, Timestamp::NEG_INFINITY));
-    table_rows(&COLUMNS, rows)
+    temporal_table(rows)
 }
 
 fn open_session() -> DuckDbSession {
     DuckDbSession::open().expect("DuckDB session must initialize")
 }
 
+fn assert_outside_postgres(session: &mut DuckDbSession, sql: &str, expected_ty: SqlType) {
+    let result = session.query_current(sql);
+    assert!(
+        matches!(result, Err(OracleError::OutsidePostgresDomain { ty, .. }) if ty == expected_ty),
+        "{sql}: expected OutsidePostgresDomain for {expected_ty}, got {result:?}",
+    );
+}
+
 #[test]
 fn duckdb_round_trips_temporal_cells_with_infinities_nulls_duplicates_and_empty_tables() {
     let mut session = open_session();
-    let cat = temporal_catalog();
-    let table = pool_table();
-    let actual = session
-        .execute_one("SELECT * FROM t", &cat, &inputs([("t", table.clone())]))
-        .expect("pool values must load and read back");
-    assert_eq!(assert_bag_eq(&table, &actual), Ok(()));
-
-    let empty = table_rows(&COLUMNS, Vec::new());
-    let actual_empty = session
-        .execute_one("SELECT * FROM t", &cat, &inputs([("t", empty.clone())]))
-        .expect("empty table must load");
-    assert_eq!(assert_bag_eq(&empty, &actual_empty), Ok(()));
+    for table in [pool_table(), temporal_table(Vec::new())] {
+        let dataset = inputs([("t", table.clone())]);
+        let actual = session.execute_one(SELECT_ALL, &temporal_catalog(), &dataset);
+        let actual = actual.expect("temporal values must load and read back");
+        assert_eq!(assert_bag_eq(&table, &actual), Ok(()));
+    }
 }
 
 #[test]
@@ -71,7 +83,7 @@ fn duckdb_orders_both_infinities_around_every_finite_pool_value() {
         .into_iter()
         .filter(|candidate| candidate.cells.iter().all(is_finite_temporal))
         .collect();
-    assert_eq!(assert_bag_eq(&table_rows(&COLUMNS, finite_rows), &actual), Ok(()));
+    assert_eq!(assert_bag_eq(&temporal_table(finite_rows), &actual), Ok(()));
 }
 
 fn is_finite_temporal(cell: &CellValue) -> bool {
@@ -109,39 +121,31 @@ fn session_reads_timestamptz_text_without_an_offset_as_utc() {
 fn oracle_fails_loudly_on_values_only_one_side_can_represent() {
     let mut session = open_session();
     let beyond_duckdb = duckdb_max_timestamp().checked_add_micros(1).expect("PostgreSQL value");
-    for cells in [
-        [CellValue::Null, CellValue::Timestamp(Timestamp::MAX), CellValue::Null],
-        [CellValue::Null, CellValue::Null, CellValue::TimestampTz(beyond_duckdb)],
+    for (cells, value) in [
+        ([NULL, CellValue::Timestamp(Timestamp::MAX), NULL], CellValue::Timestamp(Timestamp::MAX)),
+        (
+            [NULL, NULL, CellValue::TimestampTz(beyond_duckdb)],
+            CellValue::TimestampTz(beyond_duckdb),
+        ),
     ] {
-        let unrepresentable = cells.iter().find(|cell| !cell.is_null()).cloned();
-        let dataset = inputs([("t", table_rows(&COLUMNS, vec![row(cells)]))]);
-        let result = session.execute_one("SELECT * FROM t", &temporal_catalog(), &dataset);
-        let Some(value) = unrepresentable else { panic!("each case holds one temporal value") };
+        let result =
+            session.execute_one(SELECT_ALL, &temporal_catalog(), &t_rows(vec![row(cells)]));
         assert_eq!(result, Err(OracleError::UnrepresentableInDuckDb { value }));
     }
-
     for (sql, expected_ty) in [
         ("SELECT DATE '4714-11-23 (BC)' AS v", SqlType::Date),
         ("SELECT TIMESTAMP '4714-11-23 (BC) 23:59:59.999999' AS v", SqlType::Timestamp),
         ("SELECT TIMESTAMPTZ '5000-01-01 (BC) 00:00:00+00' AS v", SqlType::TimestampTz),
     ] {
-        let result = session.query_current(sql);
-        assert!(
-            matches!(result, Err(OracleError::OutsidePostgresDomain { ty, .. }) if ty == expected_ty),
-            "{sql}: expected OutsidePostgresDomain for {expected_ty}, got {result:?}",
-        );
+        assert_outside_postgres(&mut session, sql, expected_ty);
     }
-}
-
-fn civil_timestamp(date: CivilDate, time: CivilTime) -> Timestamp {
-    Timestamp::from_civil(date, time).expect("valid timestamp")
 }
 
 #[test]
 fn duckdb_accepts_its_derived_max_timestamp_and_rejects_one_microsecond_later() {
     let max = duckdb_max_timestamp();
     let clock = CivilTime { hour: 4, minute: 0, second: 54, microsecond: 775_806 };
-    assert_eq!(max, civil_timestamp(CivilDate::new(294_247, 1, 10), clock));
+    assert_eq!(Timestamp::from_civil(CivilDate::new(294_247, 1, 10), clock), Some(max));
     assert!(max < Timestamp::MAX, "DuckDB's maximum lies inside PostgreSQL's finite range");
     assert_eq!(duckdb_input_domain().finite_timestamp_max(), max);
     assert_eq!(duckdb_input_domain().finite_timestamp_min(), Timestamp::MIN);
@@ -164,24 +168,13 @@ fn duckdb_accepts_its_derived_max_timestamp_and_rejects_one_microsecond_later() 
 
     let at_max = temporal_row(Date::MAX, max);
     let loaded = session
-        .execute_one(
-            "SELECT * FROM t",
-            &temporal_catalog(),
-            &inputs([("t", table_rows(&COLUMNS, vec![at_max.clone()]))]),
-        )
+        .execute_one(SELECT_ALL, &temporal_catalog(), &t_rows(vec![at_max.clone()]))
         .expect("the bound loads as a query parameter");
     assert_eq!(loaded.rows, vec![at_max]);
-    let beyond = max.checked_add_micros(1).expect("still a PostgreSQL value");
-    let over = row([CellValue::Null, CellValue::Timestamp(beyond), CellValue::Null]);
-    let result = session.execute_one(
-        "SELECT * FROM t",
-        &temporal_catalog(),
-        &inputs([("t", table_rows(&COLUMNS, vec![over]))]),
-    );
-    assert_eq!(
-        result,
-        Err(OracleError::UnrepresentableInDuckDb { value: CellValue::Timestamp(beyond) })
-    );
+    let beyond = CellValue::Timestamp(max.checked_add_micros(1).expect("a PostgreSQL value"));
+    let over = t_rows(vec![row([NULL, beyond.clone(), NULL])]);
+    let result = session.execute_one(SELECT_ALL, &temporal_catalog(), &over);
+    assert_eq!(result, Err(OracleError::UnrepresentableInDuckDb { value: beyond }));
 }
 
 #[test]
@@ -201,26 +194,13 @@ fn duckdb_timestamp_minimum_and_date_range_cover_postgresql_so_need_no_narrowing
         CellValue::TimestampTz(Timestamp::MIN),
     ]);
     assert_eq!(extremes.rows, vec![expected]);
-
-    for (sql, ty) in [
-        ("SELECT DATE '4714-11-23 (BC)' AS v", SqlType::Date),
-        ("SELECT DATE '5874898-01-01' AS v", SqlType::Date),
-    ] {
-        let beyond_postgres = session.query_current(sql);
-        assert!(
-            matches!(beyond_postgres, Err(OracleError::OutsidePostgresDomain { ty: actual, .. }) if actual == ty),
-            "{sql}: DuckDB holds the value PostgreSQL cannot, got {beyond_postgres:?}",
-        );
-    }
+    assert_outside_postgres(&mut session, "SELECT DATE '4714-11-23 (BC)' AS v", SqlType::Date);
+    assert_outside_postgres(&mut session, "SELECT DATE '5874898-01-01' AS v", SqlType::Date);
 
     let extreme_rows =
         vec![temporal_row(Date::MIN, Timestamp::MIN), temporal_row(Date::MAX, Timestamp::MIN)];
     let loaded = session
-        .execute_one(
-            "SELECT * FROM t",
-            &temporal_catalog(),
-            &inputs([("t", table_rows(&COLUMNS, extreme_rows.clone()))]),
-        )
+        .execute_one(SELECT_ALL, &temporal_catalog(), &t_rows(extreme_rows.clone()))
         .expect("PostgreSQL's extreme dates load as query parameters");
-    assert_eq!(assert_bag_eq(&table_rows(&COLUMNS, extreme_rows), &loaded), Ok(()));
+    assert_eq!(assert_bag_eq(&temporal_table(extreme_rows), &loaded), Ok(()));
 }

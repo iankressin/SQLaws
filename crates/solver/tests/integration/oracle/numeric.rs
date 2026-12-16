@@ -10,26 +10,6 @@ pub(super) const UNCONSTRAINED_NUMERIC_SCALE: u8 = 6;
 
 pub(crate) const UNCONSTRAINED_NUMERIC_TYPE: &str = "DECIMAL(38, 6)";
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ScaledDecimal {
-    units: i128,
-    scale: u32,
-}
-
-impl ScaledDecimal {
-    pub(crate) fn from_decimal(decimal: &Decimal) -> Option<Self> {
-        let (numerator, denominator) = decimal.to_rational_parts();
-        let units = numerator.parse::<i128>().ok()?;
-        let scale = u32::try_from(denominator.len().checked_sub(1)?).ok()?;
-        Some(Self { units, scale })
-    }
-
-    pub(crate) fn units_at_scale(self, scale: u32) -> Option<i128> {
-        let extra_digits = scale.checked_sub(self.scale)?;
-        self.units.checked_mul(10_i128.checked_pow(extra_digits)?)
-    }
-}
-
 // DuckDB reads a bare NUMERIC as DECIMAL(18,3) and rounds silently, so every numeric column is
 // declared at DuckDB's full width with the PostgreSQL scale when the bounded domain fits 38 digits.
 pub(crate) fn duckdb_numeric_scale(typmod: Option<NumericTypmod>) -> Result<u8, OracleError> {
@@ -59,7 +39,10 @@ pub(crate) fn numeric_value(numeric: &Numeric, column_scale: u8) -> Option<Value
 }
 
 fn finite_decimal_value(decimal: &Decimal, column_scale: u8) -> Option<Value> {
-    let units = ScaledDecimal::from_decimal(decimal)?.units_at_scale(u32::from(column_scale))?;
+    let (numerator, denominator) = decimal.to_rational_parts();
+    let scale = u32::try_from(denominator.len().checked_sub(1)?).ok()?;
+    let extra_digits = u32::from(column_scale).checked_sub(scale)?;
+    let units = numerator.parse::<i128>().ok()?.checked_mul(10_i128.checked_pow(extra_digits)?)?;
     DuckDbDecimal::new(DUCKDB_DECIMAL_WIDTH, column_scale, units).ok().map(Value::Decimal)
 }
 

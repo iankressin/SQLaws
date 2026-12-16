@@ -1,30 +1,65 @@
-mod bag;
 mod db;
 mod eval;
 mod numeric;
+mod replay;
 mod temporal;
-mod verify;
 
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    BinaryOp, Catalog, CellValue, JoinKind, ProjectionItem, RelationalExpression, SqlType,
-    TableInstance, TableName,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, JoinKind, ProjectionItem, RelationalExpression,
+    SqlType, TableInstance, TableName, TableSchema,
 };
 use sqlws_laws::Call;
 
-use crate::oracle::OracleError;
 use crate::support::case::CallSpec;
 use crate::support::dsl::{
-    bin, catalog, fk_axiom, inputs, not_null_col, null_col, preserves_sum_law, proj_item, qcol,
-    row, scan, spec, table_rows, table_schema, ucol, unique_axiom,
+    agg_item, bin, catalog, fk_axiom, inputs, not_null_col, proj_item, qcol, row, scan, spec,
+    table_rows, table_schema, ucol, unique_axiom, uref,
 };
 
+type Inputs = BTreeMap<TableName, TableInstance>;
+
+const NULL: CellValue = CellValue::Null;
+const SUM_SQL: &str = "SELECT SUM(amount) AS total FROM orders";
 const LEFT_JOIN_SQL: &str = concat!(
     "SELECT o.id AS order_id, p.id AS payment_id ",
     "FROM orders o ",
     "LEFT JOIN payments p ON p.order_id = o.id",
 );
+
+const fn int(value: i128) -> CellValue {
+    CellValue::Int(value)
+}
+
+fn text(value: &str) -> CellValue {
+    CellValue::Text(value.to_owned())
+}
+
+fn tbl<const C: usize, const R: usize>(
+    columns: [&str; C],
+    rows: [[CellValue; C]; R],
+) -> TableInstance {
+    table_rows(&columns, rows.into_iter().map(row).collect())
+}
+
+fn orders<const R: usize>(rows: [[CellValue; 2]; R]) -> Inputs {
+    inputs([("orders", tbl(["id", "amount"], rows))])
+}
+
+fn orders_and_payments<const O: usize, const P: usize>(
+    orders: [[CellValue; 2]; O],
+    payments: [[CellValue; 2]; P],
+) -> Inputs {
+    inputs([
+        ("orders", tbl(["id", "amount"], orders)),
+        ("payments", tbl(["id", "order_id"], payments)),
+    ])
+}
+
+fn fan_out_inputs() -> Inputs {
+    orders_and_payments([[int(1), int(100)]], [[int(10), int(1)], [int(20), int(1)]])
+}
 
 fn oracle_spec(catalog: Catalog, axioms: Vec<Call>, laws: Vec<Call>) -> CallSpec {
     spec(catalog, axioms, laws, 4)
@@ -34,6 +69,14 @@ fn select(table: &str, columns: &[&str]) -> RelationalExpression {
     RelationalExpression::Project {
         input: Box::new(scan(table, None)),
         items: columns.iter().map(|column| proj_item(ucol(column), column)).collect(),
+    }
+}
+
+fn sum_plan() -> RelationalExpression {
+    RelationalExpression::Aggregate {
+        input: Box::new(scan("orders", None)),
+        group_by: vec![],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("amount")), "total")],
     }
 }
 
@@ -54,19 +97,20 @@ fn left_join_plan() -> RelationalExpression {
     ])
 }
 
-fn orders_only_catalog() -> Catalog {
-    catalog(vec![table_schema(
+fn orders_schema() -> (TableName, TableSchema) {
+    table_schema(
         "orders",
         vec![not_null_col("id", SqlType::Int), not_null_col("amount", SqlType::Int)],
-    )])
+    )
+}
+
+fn orders_only_catalog() -> Catalog {
+    catalog(vec![orders_schema()])
 }
 
 fn orders_payments_catalog() -> Catalog {
     catalog(vec![
-        table_schema(
-            "orders",
-            vec![not_null_col("id", SqlType::Int), not_null_col("amount", SqlType::Int)],
-        ),
+        orders_schema(),
         table_schema(
             "payments",
             vec![not_null_col("id", SqlType::Int), not_null_col("order_id", SqlType::Int)],
@@ -74,54 +118,10 @@ fn orders_payments_catalog() -> Catalog {
     ])
 }
 
-fn nullable_fk_catalog() -> Catalog {
-    catalog(vec![
-        table_schema("orders", vec![not_null_col("id", SqlType::Int)]),
-        table_schema(
-            "payments",
-            vec![not_null_col("id", SqlType::Int), null_col("order_id", SqlType::Int)],
-        ),
-    ])
-}
-
-fn payments_fk_axiom() -> Call {
-    fk_axiom("payments", "order_id", "orders", "id")
-}
-
 fn orders_payments_axioms() -> Vec<Call> {
     vec![
         unique_axiom("orders", &["id"], false),
         unique_axiom("payments", &["id"], false),
-        payments_fk_axiom(),
+        fk_axiom("payments", "order_id", "orders", "id"),
     ]
-}
-
-fn fan_out_inputs() -> BTreeMap<TableName, TableInstance> {
-    inputs([
-        (
-            "orders",
-            table_rows(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(100)])]),
-        ),
-        (
-            "payments",
-            table_rows(
-                &["id", "order_id"],
-                vec![
-                    row([CellValue::Int(10), CellValue::Int(1)]),
-                    row([CellValue::Int(20), CellValue::Int(1)]),
-                ],
-            ),
-        ),
-    ])
-}
-
-fn orders_preserves_sum_law() -> Call {
-    preserves_sum_law("orders", "amount", "total")
-}
-
-fn assert_axiom_violated(result: &Result<(), OracleError>, expected: &Call) {
-    assert!(
-        matches!(result, Err(OracleError::AxiomViolated { axiom }) if axiom.as_ref() == expected),
-        "expected AxiomViolated({expected:?}), got {result:?}",
-    );
 }

@@ -22,21 +22,22 @@ pub(crate) fn largest_table(dataset: &BTreeMap<TableName, TableInstance>) -> Ver
 
 fn pin_table(table: &TableName, instance: Option<&TableInstance>) -> Claim {
     let filled = instance.filter(|instance| !instance.rows.is_empty());
-    let probes = filled
-        .map_or_else(|| vec![probe(table, scan(table))], |instance| pinned_rows(table, instance));
-    let label = ClaimLabel {
-        law: LawName::new("pinned"),
-        text: format!("pinned({table})"),
-        part_of: None,
-        on: Some(table.clone()),
-    };
+    let probes = filled.map_or_else(
+        || vec![probe(table, table_scan(table))],
+        |instance| pinned_rows(table, instance),
+    );
+    claim("pinned", format!("pinned({table})"), Some(table.clone()), probes)
+}
+
+pub(super) fn claim(law: &str, text: String, on: Option<TableName>, probes: Vec<Probe>) -> Claim {
+    let label = ClaimLabel { law: LawName::new(law), text, part_of: None, on };
     Claim { label, probes }
 }
 
 fn pinned_rows(table: &TableName, instance: &TableInstance) -> Vec<Probe> {
     let copies = multiplicities(&instance.rows);
     let known = disjunction(copies.keys().map(|row| matches(&instance.columns, row)));
-    let stray = filter(scan(table), unary(UnaryOp::Not, known));
+    let stray = filter(table_scan(table), unary(UnaryOp::Not, known));
     let miscounted = copies.iter().map(|(row, count)| {
         probe(table, miscounted(table, matches(&instance.columns, row), *count))
     });
@@ -57,11 +58,7 @@ fn miscounted(
     matching: ScalarExpression,
     copies: usize,
 ) -> RelationalExpression {
-    let counted = RelationalExpression::Aggregate {
-        input: Box::new(filter(scan(table), matching)),
-        group_by: Vec::new(),
-        aggregates: vec![agg_item(AggOp::count_star(), "n")],
-    };
+    let counted = count_rows(filter(table_scan(table), matching));
     let copies = i64::try_from(copies).expect("a row count fits in i64");
     filter(counted, bin(BinaryOp::Neq, ucol("n"), int_lit(copies)))
 }
@@ -111,7 +108,15 @@ fn disjunction(parts: impl IntoIterator<Item = ScalarExpression>) -> ScalarExpre
         .unwrap_or(ScalarExpression::Literal(Literal::Bool(false)))
 }
 
-fn scan(table: &TableName) -> RelationalExpression {
+pub(super) fn count_rows(input: RelationalExpression) -> RelationalExpression {
+    RelationalExpression::Aggregate {
+        input: Box::new(input),
+        group_by: Vec::new(),
+        aggregates: vec![agg_item(AggOp::count_star(), "n")],
+    }
+}
+
+pub(super) fn table_scan(table: &TableName) -> RelationalExpression {
     RelationalExpression::Scan { table: table.clone(), alias: None }
 }
 

@@ -140,25 +140,18 @@ impl DuckDbSession {
         if self.active_shapes == desired_shapes {
             return Ok(());
         }
-        let mut to_drop: BTreeSet<TableName> = self.active_shapes.keys().cloned().collect();
-        for table_name in desired_shapes.keys() {
-            to_drop.insert(table_name.clone());
-        }
+        let to_drop: BTreeSet<&TableName> =
+            self.active_shapes.keys().chain(desired_shapes.keys()).collect();
+        let drop_ddl: Vec<String> = to_drop
+            .into_iter()
+            .map(|table_name| format!("DROP TABLE IF EXISTS {};", quote_table(table_name)))
+            .collect();
         self.active_shapes.clear();
         self.loaded_rows.clear();
-        if !to_drop.is_empty() {
-            let drop_ddl = to_drop
-                .iter()
-                .map(|table_name| format!("DROP TABLE IF EXISTS {};", quote_table(table_name)))
-                .collect::<Vec<_>>()
-                .join("\n");
-            self.conn.execute_batch(&drop_ddl)?;
-        }
+        execute_ddl(&self.conn, &drop_ddl)?;
         create_catalog_schemas(&self.conn, catalog)?;
         create_catalog_tables(&self.conn, catalog)?;
-        for table_name in desired_shapes.keys() {
-            self.loaded_rows.insert(table_name.clone(), Vec::new());
-        }
+        self.loaded_rows = desired_shapes.keys().map(|table| (table.clone(), Vec::new())).collect();
         self.active_shapes = desired_shapes;
         Ok(())
     }
@@ -212,18 +205,20 @@ pub(crate) fn quote_table(table: &TableName) -> String {
     format!("{}.{}", quote_ident(table.schema().as_str()), quote_ident(table.name().as_str()))
 }
 
+fn execute_ddl(conn: &Connection, statements: &[String]) -> Result<(), OracleError> {
+    if !statements.is_empty() {
+        conn.execute_batch(&statements.join("\n"))?;
+    }
+    Ok(())
+}
+
 fn create_catalog_schemas(conn: &Connection, catalog: &Catalog) -> Result<(), OracleError> {
     let schemas: BTreeSet<&SchemaName> = catalog.tables.keys().map(TableName::schema).collect();
-    if schemas.is_empty() {
-        return Ok(());
-    }
-    let ddl = schemas
+    let ddl: Vec<String> = schemas
         .into_iter()
         .map(|schema| format!("CREATE SCHEMA IF NOT EXISTS {};", quote_ident(schema.as_str())))
-        .collect::<Vec<_>>()
-        .join("\n");
-    conn.execute_batch(&ddl)?;
-    Ok(())
+        .collect();
+    execute_ddl(conn, &ddl)
 }
 
 fn catalog_ddl_shapes(catalog: &Catalog) -> BTreeMap<TableName, TableDdlShape> {
@@ -310,17 +305,12 @@ fn stage_table_loads<'a>(
 }
 
 fn create_catalog_tables(conn: &Connection, catalog: &Catalog) -> Result<(), OracleError> {
-    if catalog.tables.is_empty() {
-        return Ok(());
-    }
-    let ddl = catalog
+    let ddl: Vec<String> = catalog
         .tables
         .iter()
         .map(|(table_name, schema)| build_unconstrained_create_table_ddl(table_name, schema))
-        .collect::<Result<Vec<_>, _>>()?
-        .join("\n");
-    conn.execute_batch(&ddl)?;
-    Ok(())
+        .collect::<Result<_, _>>()?;
+    execute_ddl(conn, &ddl)
 }
 
 fn build_unconstrained_create_table_ddl(
@@ -338,19 +328,11 @@ fn build_unconstrained_create_table_ddl(
 }
 
 fn column_type_sql(column: &ColumnDef) -> Result<String, OracleError> {
-    match column.ty.sql {
-        SqlType::Numeric => {
-            let scale = duckdb_numeric_scale(column.ty.typmod)?;
-            Ok(duckdb_decimal_type_name(u32::from(scale)))
-        }
-        SqlType::Int
-        | SqlType::Bool
-        | SqlType::Text
-        | SqlType::Date
-        | SqlType::Timestamp
-        | SqlType::TimestampTz
-        | SqlType::Opaque => Ok(sql_type_name(column.ty.sql).to_owned()),
+    if column.ty.sql != SqlType::Numeric {
+        return Ok(sql_type_name(column.ty.sql).to_owned());
     }
+    let scale = duckdb_numeric_scale(column.ty.typmod)?;
+    Ok(duckdb_decimal_type_name(u32::from(scale)))
 }
 
 fn build_insert_sql(table_name: &TableName, schema: &TableSchema) -> String {
@@ -389,14 +371,10 @@ fn execute_prepared_query(
 
 fn validate_unique_output_columns(columns: &[ColumnName]) -> Result<(), OracleError> {
     let mut seen = BTreeSet::new();
-    for column in columns {
-        if !seen.insert(column) {
-            return Err(OracleError::DuckDb(format!(
-                "query returned duplicate output column `{column}`"
-            )));
-        }
-    }
-    Ok(())
+    let Some(duplicate) = columns.iter().find(|column| !seen.insert(*column)) else {
+        return Ok(());
+    };
+    Err(OracleError::DuckDb(format!("query returned duplicate output column `{duplicate}`")))
 }
 
 fn decode_row(
@@ -404,11 +382,11 @@ fn decode_row(
     column_types: &[LogicalTypeId],
     hints: &OutputTypeHints,
 ) -> Result<Row, OracleError> {
-    let mut cells = Vec::with_capacity(column_types.len());
-    for (index, column_type) in column_types.iter().enumerate() {
+    let cell = |(index, column_type): (usize, &LogicalTypeId)| {
         let value: Value = db_row.get(index)?;
-        cells.push(value_to_cell(value, *column_type, hints.get(index))?);
-    }
+        value_to_cell(value, *column_type, hints.get(index))
+    };
+    let cells = column_types.iter().enumerate().map(cell).collect::<Result<_, _>>()?;
     Ok(Row { cells })
 }
 
@@ -453,19 +431,7 @@ fn value_to_cell(
 }
 
 fn text_cell(text: String, expected: Option<SqlType>) -> CellValue {
-    match expected {
-        Some(SqlType::Opaque) => CellValue::Opaque(text),
-        Some(
-            SqlType::Int
-            | SqlType::Bool
-            | SqlType::Text
-            | SqlType::Date
-            | SqlType::Timestamp
-            | SqlType::TimestampTz
-            | SqlType::Numeric,
-        )
-        | None => CellValue::Text(text),
-    }
+    if expected == Some(SqlType::Opaque) { CellValue::Opaque(text) } else { CellValue::Text(text) }
 }
 
 fn cell_to_duckdb_value(cell: &CellValue, column: &ColumnDef) -> Result<Value, OracleError> {
