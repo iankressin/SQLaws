@@ -126,8 +126,7 @@ impl RelationalExpression {
             Self::Filter { input, predicate } => Self::Filter { input: map(input), predicate },
             Self::Project { input, items } => Self::Project { input: map(input), items },
             Self::Join { kind, left, right, on } => {
-                let left = map(left);
-                Self::Join { kind, left, right: map(right), on }
+                Self::Join { kind, left: map(left), right: map(right), on }
             }
             Self::Aggregate { input, group_by, aggregates } => {
                 Self::Aggregate { input: map(input), group_by, aggregates }
