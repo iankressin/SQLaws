@@ -4,8 +4,8 @@ use sqlws_ir::{
 };
 
 use crate::common::{
-    assert_unsupported, columns, ir_source, lower_err, lower_ok, plan_report, rows, sections,
-    span_text,
+    assert_ir_error, assert_unsupported, columns, ir_source, lower_err, lower_ok, plan_report,
+    rows, sections, span_text,
 };
 
 const SCHEMA: &str = "
@@ -27,11 +27,6 @@ mismatch_ts(event_day timestamp not null, extra int)
 ";
 
 /// Asserts that lowering failed with `expected` and points at the text `spanned`.
-pub(crate) fn assert_ir_error(sql: &str, err: &FrontendError, expected: &IrError, spanned: &str) {
-    assert_eq!(ir_source(err), expected, "`{sql}`");
-    assert_eq!(span_text(sql, err), spanned, "`{sql}`");
-}
-
 fn assert_span_is_last_occurrence(sql: &str, err: &FrontendError, spanned: &str) {
     assert_eq!(span_text(sql, err), spanned, "`{sql}`");
     assert_eq!(err.span().map(|span| span.offset), sql.rfind(spanned), "`{sql}`");

@@ -2,9 +2,8 @@ use sqlws_frontend::LoweredQuery;
 use sqlws_ir::{ColumnName, ColumnRef, IrError, RelationName, TableName, TableQualifier};
 
 use crate::common::{
-    assert_unsupported, columns, ir_source, lower_err, lower_ok, plan_report, rows,
+    assert_ir_error, assert_unsupported, columns, ir_source, lower_err, lower_ok, plan_report, rows,
 };
-use crate::join_using::assert_ir_error;
 
 const SCHEMA: &str = r#"
 orders(id int not null, amount int not null, only_public int)

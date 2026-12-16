@@ -1,8 +1,10 @@
 use sqlws_frontend::{CastType, FrontendError, RangeError, RangeType, TemporalError};
 use sqlws_ir::{IrError, SqlType, TypeContext};
 
-use crate::common::{columns, ir_source, lower_err, lower_ok, plan_report, rows, span_text};
-use crate::temporal_lowering::{assert_range_error, assert_unsupported_span, assert_where_rows};
+use crate::common::{
+    assert_range_error, assert_unsupported_span, assert_where_rows, columns, ir_source, lower_err,
+    lower_ok, plan_report, rows, span_text,
+};
 
 const EVENTS: &str = "
 [session]

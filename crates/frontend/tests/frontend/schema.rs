@@ -8,7 +8,7 @@ use sqlws_ir::{
 };
 use sqlws_laws::{FilterRefusal, LawError};
 
-use crate::common::{ColumnSummary, col, parse_schema, rows, span_text};
+use crate::common::{ColumnSummary, col, parse_schema, rows, schema_toml, span_text};
 
 fn table(name: &str, column: &str, ty: &str) -> String {
     format!(
@@ -21,29 +21,6 @@ fn schema_table(schema: &str, name: &str, column: &str, ty: &str) -> String {
         "[[tables]]\nschema = \"{schema}\"\nname = \"{name}\"\n\
          columns = [{{ name = \"{column}\", type = \"{ty}\" }}]\n"
     )
-}
-
-/// Expands lines `[schema.]table(column type [not null], ...)` into `[[tables]]` entries, like
-/// the compact syntax of `parse_schema`, for schemas that must reach `parse_schema_toml` as TOML.
-fn tables(compact: &str) -> String {
-    let column = |column: &str| {
-        let (name, ty) = column.split_once(' ').expect("a column has a name and a type");
-        match ty.strip_suffix(" not null") {
-            Some(ty) => format!("{{ name = \"{name}\", type = \"{ty}\", nullable = false }}"),
-            None => format!("{{ name = \"{name}\", type = \"{ty}\" }}"),
-        }
-    };
-    let table = |line: &str| {
-        let parts = line.strip_suffix(')').and_then(|line| line.split_once('('));
-        let (name, columns) = parts.expect("a table line has columns in parentheses");
-        let name = match name.rsplit_once('.') {
-            Some((schema, name)) => format!("schema = \"{schema}\"\nname = \"{name}\""),
-            None => format!("name = \"{name}\""),
-        };
-        let columns: Vec<String> = columns.split(", ").map(column).collect();
-        format!("[[tables]]\n{name}\ncolumns = [{}]\n", columns.join(", "))
-    };
-    compact.lines().map(str::trim).filter(|line| !line.is_empty()).map(table).collect()
 }
 
 /// Appends an `[[axioms]]` entry per axiom, whose fields are separated by `; ` for newlines.
@@ -220,7 +197,7 @@ const OPAQUE_AXIOMS: [&str; 3] = [
 #[test]
 fn parses_opaque_columns_with_unique_not_null_and_foreign_key_axioms() {
     use SqlType::Opaque;
-    let spec = parse_schema(&with_axioms(&tables(OPAQUE_TABLES), &OPAQUE_AXIOMS));
+    let spec = parse_schema(&with_axioms(&schema_toml(OPAQUE_TABLES), &OPAQUE_AXIOMS));
     let expected = catalog(&[
         (TableName::public("accounts"), &[("id", Opaque, false), ("tags", Opaque, true)]),
         (TableName::public("sessions"), &[("account_id", Opaque, true)]),
@@ -325,11 +302,14 @@ fn rejects_zero_bounds_empty_catalogs_and_duplicate_names_without_spans() {
         (format!("max_bound = 0\n{users}"), zero_bound),
         (String::new(), EmptyCatalog),
         ("tables = []".to_owned(), EmptyCatalog),
-        (tables("users(id int)\nusers(other text)"), duplicate_public("users")),
-        (tables("users(id int, id text)"), FrontendError::Ir { source: duplicate_id, span: None }),
-        (tables("orders(id int)\npublic.orders(id int)"), duplicate_public("orders")),
+        (schema_toml("users(id int)\nusers(other text)"), duplicate_public("users")),
         (
-            tables("billing.orders(id int)\nbilling.orders(id text)"),
+            schema_toml("users(id int, id text)"),
+            FrontendError::Ir { source: duplicate_id, span: None },
+        ),
+        (schema_toml("orders(id int)\npublic.orders(id int)"), duplicate_public("orders")),
+        (
+            schema_toml("billing.orders(id int)\nbilling.orders(id text)"),
             DuplicateTableName(TableName::qualified("billing", "orders")),
         ),
     ];
@@ -349,8 +329,9 @@ fn rejects_axioms_on_unknown_tables_or_columns_and_mismatched_types_without_span
     use SqlType::{Int, Opaque, Text};
     let on_users = |axiom| with_axioms(&table("users", "id", "int"), &[axiom]);
     let foreign_key = r#"kind = "foreign_key"; child_table = "orders"; child_column = "user_id"; parent_table = "users"; parent_column = "id""#;
-    let text_child = with_axioms(&tables("users(id int)\norders(user_id text)"), &[foreign_key]);
-    let text_sessions = tables(&OPAQUE_TABLES.replace("account_id opaque", "account_id text"));
+    let text_child =
+        with_axioms(&schema_toml("users(id int)\norders(user_id text)"), &[foreign_key]);
+    let text_sessions = schema_toml(&OPAQUE_TABLES.replace("account_id opaque", "account_id text"));
     let missing_column =
         ColumnRef::qualified(TableName::public("users"), ColumnName::new("missing"));
     let cases = [
@@ -469,7 +450,7 @@ const CROSS_SCHEMA_AXIOMS: [&str; 3] = [
 
 #[test]
 fn parses_explicit_schemas_and_cross_schema_axioms_defaulting_an_omitted_parent_schema() {
-    let explicit = with_axioms(&tables(CROSS_SCHEMA_TABLES), &CROSS_SCHEMA_AXIOMS);
+    let explicit = with_axioms(&schema_toml(CROSS_SCHEMA_TABLES), &CROSS_SCHEMA_AXIOMS);
     let omitted_parent_schema = explicit.replace("parent_schema = \"public\"\n", "");
     assert_ne!(omitted_parent_schema, explicit);
     for input in [&explicit, &omitted_parent_schema] {
@@ -495,7 +476,7 @@ fn parses_explicit_schemas_and_cross_schema_axioms_defaulting_an_omitted_parent_
 
 #[test]
 fn same_bare_table_name_coexists_across_different_schemas() {
-    let input = tables("orders(id int)\nbilling.orders(invoice_id text)");
+    let input = schema_toml("orders(id int)\nbilling.orders(invoice_id text)");
     let expected = catalog(&[
         (TableName::public("orders"), &[("id", SqlType::Int, true)]),
         (TableName::qualified("billing", "orders"), &[("invoice_id", SqlType::Text, true)]),
@@ -615,12 +596,12 @@ kind = "finite"; table = "readings"; column = "total"
 
 #[test]
 fn law_axioms_bind_with_their_labels() {
-    assert_axiom_labels(&tables(LAW_TABLES), &axiom_cases(LAW_AXIOMS));
+    assert_axiom_labels(&schema_toml(LAW_TABLES), &axiom_cases(LAW_AXIOMS));
 }
 
 #[test]
 fn law_axioms_on_mistyped_or_repeated_columns_are_refused() {
-    let law_tables = tables(LAW_TABLES);
+    let law_tables = schema_toml(LAW_TABLES);
     let refused = |axiom: &str, display| law_error(&with_axioms(&law_tables, &[axiom]), display);
     let keys = r#"kind = "preserves_count"; input_table = "transactions"; output_table = "blocks"; by = [["block_hash", "interval"]]"#;
     let source =
@@ -663,6 +644,9 @@ fn filtered_totals_and_bounded_axioms_are_refused() {
         let display = format!("`{law}`: `filtered = true` cannot be used in an axiom");
         let expected =
             LawError::FilteredRefused { law: LawName::new(law), reason: FilterRefusal::InAxiom };
-        assert_eq!(law_error(&with_axioms(&tables(LAW_TABLES), &[&axiom]), &display), expected);
+        assert_eq!(
+            law_error(&with_axioms(&schema_toml(LAW_TABLES), &[&axiom]), &display),
+            expected
+        );
     }
 }

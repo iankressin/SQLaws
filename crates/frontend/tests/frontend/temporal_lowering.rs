@@ -2,8 +2,9 @@ use sqlws_frontend::{FrontendError, MalformedRangeDetail, RangeError, RangeType,
 use sqlws_ir::{IrError, SqlType, TypeContext};
 
 use crate::common::{
-    assert_unsupported, assert_where_predicates, filter_predicate, ir_source, lower_err, lower_ok,
-    plan_report, rows, sections, span_text, where_predicate,
+    assert_range_error, assert_unsupported, assert_unsupported_span, assert_where_predicates,
+    assert_where_rows, filter_predicate, ir_source, lower_err, lower_ok, plan_report, rows,
+    sections, span_text,
 };
 
 const TEMPORAL: &str = "
@@ -40,33 +41,6 @@ const SELECT_LIST_QUERIES: [&str; 4] = [
 
 fn in_zone(zone: &str, tables: &str) -> String {
     format!("[session]\ntime_zone = \"{zone}\"\n{tables}")
-}
-
-/// Asserts the lowered `WHERE` predicate of every `condition | predicate` row of `table`.
-pub(crate) fn assert_where_rows(schema_toml: &str, select_from: &str, table: &str) {
-    for [condition, expected] in rows(table) {
-        let predicate = where_predicate(schema_toml, select_from, condition);
-        assert_eq!(predicate, expected, "`{condition}`");
-    }
-}
-
-/// Asserts that `SELECT id FROM events WHERE {condition}` is rejected with the range `error`,
-/// spanning `spanned`.
-pub(crate) fn assert_range_error(schema: &str, condition: &str, error: &RangeError, spanned: &str) {
-    let sql = format!("SELECT id FROM events WHERE {condition}");
-    let err = lower_err(schema, &sql);
-    let FrontendError::InvalidRange { source, .. } = &err else {
-        panic!("expected InvalidRange for `{sql}`, got {err:?}");
-    };
-    assert_eq!(source, error, "`{sql}`");
-    assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
-}
-
-/// Asserts that `sql` is rejected as an unsupported construct spanning `spanned`.
-pub(crate) fn assert_unsupported_span(schema_toml: &str, sql: &str, spanned: &str) {
-    let err = lower_err(schema_toml, sql);
-    assert!(matches!(err, FrontendError::UnsupportedConstruct { .. }), "`{sql}`: {err:?}");
-    assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
 }
 
 #[test]

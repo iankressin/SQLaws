@@ -1,7 +1,8 @@
 use std::fmt::Write as _;
 
 use sqlws_frontend::{
-    FrontendError, LoweredQuery, SchemaSpec, TextSpan, parse_and_lower_sql, parse_schema_toml,
+    FrontendError, LoweredQuery, RangeError, SchemaSpec, TextSpan, parse_and_lower_sql,
+    parse_schema_toml,
 };
 use sqlws_ir::{ColumnDef, ColumnName, IrError, OutputColumn, RelationalExpression, SqlType};
 
@@ -9,8 +10,13 @@ use sqlws_ir::{ColumnDef, ColumnName, IrError, OutputColumn, RelationalExpressio
 /// stands for one `[[tables]]` entry. Names are verbatim, types have no spaces, and a column is
 /// nullable unless it says `not null`.
 pub(crate) fn parse_schema(schema: &str) -> SchemaSpec {
-    let toml: String = schema.lines().map(|line| table_entry(line.trim()) + "\n").collect();
+    let toml = schema_toml(schema);
     parse_schema_toml(&toml).unwrap_or_else(|err| panic!("schema should parse, got {err:?}"))
+}
+
+/// Expands the table lines of a [`parse_schema`] test schema into TOML.
+pub(crate) fn schema_toml(schema: &str) -> String {
+    schema.lines().map(|line| table_entry(line.trim()) + "\n").collect()
 }
 
 fn table_entry(line: &str) -> String {
@@ -117,6 +123,14 @@ pub(crate) fn assert_where_predicates(
     }
 }
 
+/// Asserts every `condition | predicate` row of `table` on `{select_from} WHERE {condition}`.
+pub(crate) fn assert_where_rows(schema_toml: &str, select_from: &str, table: &str) {
+    for [condition, expected] in rows(table) {
+        let predicate = where_predicate(schema_toml, select_from, condition);
+        assert_eq!(predicate, expected, "`{condition}`");
+    }
+}
+
 pub(crate) fn where_report(schema_toml: &str, select_from: &str, conditions: &[&str]) -> String {
     let mut report = String::new();
     for condition in conditions {
@@ -127,10 +141,6 @@ pub(crate) fn where_report(schema_toml: &str, select_from: &str, conditions: &[&
 }
 
 pub(crate) type ColumnSummary<'a> = (&'a str, SqlType, bool);
-
-pub(crate) fn schema_summary(columns: &[OutputColumn]) -> Vec<ColumnSummary<'_>> {
-    columns.iter().map(|col| (col.name.as_str(), col.ty.sql, col.nullable)).collect()
-}
 
 pub(crate) fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable }
@@ -161,4 +171,29 @@ pub(crate) fn assert_unsupported(sql: &str, err: &FrontendError, construct: &str
     assert_eq!(actual, construct, "`{sql}`");
     assert_eq!(err.to_string(), format!("unsupported SQL construct: {construct}"), "`{sql}`");
     assert_eq!(span_text(sql, err), spanned, "`{sql}`");
+}
+
+/// Asserts that lowering `sql` failed with the IR error `expected`, spanning `spanned`.
+pub(crate) fn assert_ir_error(sql: &str, err: &FrontendError, expected: &IrError, spanned: &str) {
+    assert_eq!(ir_source(err), expected, "`{sql}`");
+    assert_eq!(span_text(sql, err), spanned, "`{sql}`");
+}
+
+/// Asserts that `sql` is rejected as an unsupported construct spanning `spanned`.
+pub(crate) fn assert_unsupported_span(schema_toml: &str, sql: &str, spanned: &str) {
+    let err = lower_err(schema_toml, sql);
+    assert!(matches!(err, FrontendError::UnsupportedConstruct { .. }), "`{sql}`: {err:?}");
+    assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
+}
+
+/// Asserts that `SELECT id FROM events WHERE {condition}` is rejected with the range `error`,
+/// spanning `spanned`.
+pub(crate) fn assert_range_error(schema: &str, condition: &str, error: &RangeError, spanned: &str) {
+    let sql = format!("SELECT id FROM events WHERE {condition}");
+    let err = lower_err(schema, &sql);
+    let FrontendError::InvalidRange { source, .. } = &err else {
+        panic!("expected InvalidRange for `{sql}`, got {err:?}");
+    };
+    assert_eq!(source, error, "`{sql}`");
+    assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
 }
