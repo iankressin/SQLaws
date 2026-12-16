@@ -325,14 +325,15 @@ fn count_distinct_is_local_to_groups_skips_absent_and_null_values_and_compares_b
         count_distinct(uref("k"), "keys"),
         agg_count(uref("v"), "all_n"),
         agg_sum(uref("v"), "s"),
+        count_distinct(uref("v"), "n_again"),
     ];
     let out = encode_aggregate(&sym_table(schema, rows.into()), &[uref("k")], &operations).unwrap();
     let present: Vec<_> = out.rows.iter().filter(|r| eval_z3_bool(&r.present)).collect();
     assert_eq!(present.len(), 3);
     let expected = [
-        [Some(1), Some(1), Some(1), Some(2), Some(10)],
-        [None, Some(2), Some(0), Some(2), Some(12)],
-        [Some(2), Some(0), Some(1), Some(0), None],
+        [Some(1), Some(1), Some(1), Some(2), Some(10), Some(1)],
+        [None, Some(2), Some(0), Some(2), Some(12), Some(2)],
+        [Some(2), Some(0), Some(1), Some(0), None, Some(0)],
     ];
     for (row, values) in present.iter().zip(expected) {
         assert_ints(&row.vals, &values);

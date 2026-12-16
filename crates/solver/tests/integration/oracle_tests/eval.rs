@@ -50,12 +50,25 @@ fn input_checks_and_duckdb_reject_misshapen_tables() {
 }
 
 #[test]
-fn bag_equality_compares_row_multiplicities() {
+fn bag_equality_ignores_row_order_but_not_multiplicities_or_columns() {
+    let forward = rows("order_id payment_id", "1 10; 1 20");
+    let reversed = rows("order_id payment_id", "1 20; 1 10");
+    assert_eq!(assert_bag_eq(&reversed, &forward), Ok(()));
+
+    let renamed = OracleError::OutputColumnsMismatch {
+        expected: vec![ColumnName::new("order_id")],
+        actual: vec![ColumnName::new("id")],
+    };
+    assert_eq!(assert_bag_eq(&rows("order_id", "1"), &rows("id", "1")), Err(renamed));
+
     // SQL tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
-    let (expected, actual) = (rows("k", "1; 1; 2"), rows("k", "1; 2; 2"));
-    let differ =
-        OracleError::OutputBagMismatch { expected: expected.clone(), actual: actual.clone() };
-    assert_eq!(assert_bag_eq(&expected, &actual), Err(differ));
+    for (expected, actual) in [
+        (rows("amount", "50"), rows("amount", "50; 50")),
+        (rows("k", "1; 1; 2"), rows("k", "1; 2; 2")),
+    ] {
+        let result = assert_bag_eq(&expected, &actual);
+        assert_eq!(result, Err(OracleError::OutputBagMismatch { expected, actual }));
+    }
 }
 
 #[test]
@@ -63,16 +76,17 @@ fn laws_hold_over_empty_and_all_null_orders() {
     let spec = oracle_spec(orders("").catalog, vec![], vec![]);
     let renaming = project(scan("orders", None), vec![(ucol("amount"), "total")]);
     let sum_law = || preserves_sum_law("orders", "amount", "total");
-    let no_total = rows("total", "");
     let cases = [
-        (renaming, sum_law(), ""),
-        (sum_plan(), not_null_law("total"), "1 NULL"),
-        (sum_plan(), unique_law(&["total"], false), "1 NULL"),
-        (sum_plan(), sum_law(), "1 NULL"),
+        (renaming, sum_law(), "", ""),
+        (sum_plan(), sum_law(), "", "NULL"),
+        (sum_plan(), not_null_law("total"), "1 NULL", ""),
+        (sum_plan(), unique_law(&["total"], false), "1 NULL", ""),
+        (sum_plan(), sum_law(), "1 NULL", ""),
     ];
-    for (plan, law, data) in cases {
+    for (plan, law, data, totals) in cases {
         let dataset = orders(data).tables;
-        let verdict = spec.law_holds(&plan, &law, &dataset, &no_total);
-        assert_eq!(verdict, Ok(true), "{law:?} over {dataset:?} giving {no_total:?}");
+        let output = rows("total", totals);
+        let verdict = spec.law_holds(&plan, &law, &dataset, &output);
+        assert_eq!(verdict, Ok(true), "{law:?} over {dataset:?} giving {output:?}");
     }
 }

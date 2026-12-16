@@ -21,6 +21,7 @@ fn execute_in_duckdb_returns_query_rows_or_rejects_coercions_duplicates_and_unsu
     let cases = [
         (ordered_left_join.as_str(), fan_out(), Ok(rows("order_id payment_id", "1 10; 1 20"))),
         ("SELECT amount AS total FROM orders", orders(""), Ok(rows("total", ""))),
+        (SUM_SQL, orders(""), Ok(rows("total", "NULL"))),
         (SUM_SQL, huge, Ok(rows("total", &(first + second).to_string()))),
         ("SELECT amount FROM orders", orders("1 '123'"), Err(coerced)),
         ("SELECT 1 AS a, 2 AS a", orders(""), Err(duplicate)),
