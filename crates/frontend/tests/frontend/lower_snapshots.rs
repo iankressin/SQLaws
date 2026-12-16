@@ -73,6 +73,10 @@ fn ir_error(sql: &str) -> (IrError, &str) {
     (ir_source(&err).clone(), span_text(sql, &err))
 }
 
+fn collated(schema: &str) -> String {
+    format!("{schema}\n[session]\ntext_collation = \"builtin_c_utf8\"")
+}
+
 const SELECT_PLANS: [&str; 12] = [
     "SELECT order_id AS id, amount AS order_amount, note AS order_note \
      FROM orders WHERE amount > 100 AND note IS NOT NULL",
@@ -409,32 +413,23 @@ fn rejects_unsupported_clauses_joins_statements_and_aggregate_shapes() {
     }
 }
 
+const UNKNOWN_TABLES: &str = "
+WITH ghost AS (SELECT order_id FROM ghost) SELECT order_id FROM ghost | ghost
+WITH a AS (SELECT order_id FROM b), b AS (SELECT order_id FROM orders) SELECT order_id FROM a | b
+WITH s AS (WITH inner_cte AS (SELECT order_id FROM orders) SELECT order_id FROM inner_cte) SELECT order_id FROM inner_cte | inner_cte
+SELECT ghost.* FROM orders | ghost
+";
+
 #[test]
 fn rejects_unknown_duplicate_and_ambiguous_names_with_spans() {
     let unqualified = |name: &str| TableQualifier::unqualified(RelationName::new(name));
-    let unknown = |name: &str| IrError::UnknownTable(unqualified(name));
+    for [sql, name] in rows(UNKNOWN_TABLES) {
+        assert_eq!(ir_error(sql), (IrError::UnknownTable(unqualified(name)), name), "`{sql}`");
+    }
     let duplicate = "WITH r AS (SELECT order_id FROM orders), r AS (SELECT order_id FROM ghost) \
                      SELECT order_id FROM r";
     let cases = [
         (duplicate, IrError::DuplicateTableScope(unqualified("r")), "r"),
-        (
-            "WITH ghost AS (SELECT order_id FROM ghost) SELECT order_id FROM ghost",
-            unknown("ghost"),
-            "ghost",
-        ),
-        (
-            "WITH a AS (SELECT order_id FROM b), b AS (SELECT order_id FROM orders) \
-             SELECT order_id FROM a",
-            unknown("b"),
-            "b",
-        ),
-        (
-            "WITH s AS (WITH inner_cte AS (SELECT order_id FROM orders) \
-             SELECT order_id FROM inner_cte) SELECT order_id FROM inner_cte",
-            unknown("inner_cte"),
-            "inner_cte",
-        ),
-        ("SELECT ghost.* FROM orders", unknown("ghost"), "ghost"),
         (
             "SELECT order_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id",
             IrError::AmbiguousColumn(ColumnName::new("order_id")),
@@ -617,21 +612,15 @@ fn scalar_comparison_rejects_outer_references_and_other_expression_contexts() {
 
 #[test]
 fn scalar_comparison_rejects_opaque_operands() {
-    let schema = r#"[[tables]]
-           name = "t"
-           columns = [{name="x", type="opaque"}, {name="id", type="int"}]"#;
     let sql = "SELECT id FROM t WHERE x = (SELECT x FROM t ORDER BY id LIMIT 1)";
-    assert!(common::lower_err(schema, sql).to_string().contains("opaque"));
+    assert!(common::lower_err("t(x opaque, id int)", sql).to_string().contains("opaque"));
 }
 
 #[test]
 fn scalar_comparison_requires_matching_temporal_column_types() {
-    let schema = r#"[[tables]]
-           name = "t"
-           columns = [{name="d", type="date"}, {name="ts", type="timestamp"}]"#;
     for (col, valid) in [("ts", true), ("d", false)] {
         let sql = format!("SELECT d FROM t WHERE ts < (SELECT MAX({col}) FROM t)");
-        assert_eq!(common::lower(schema, &sql).is_ok(), valid);
+        assert_eq!(common::lower("t(d date, ts timestamp)", &sql).is_ok(), valid);
     }
 }
 
@@ -734,14 +723,7 @@ fn semijoin_rejects_shapes_that_would_change_presence_or_multiplicity() {
 
 #[test]
 fn order_by_distinct_matches_expressions_before_removing_casts() {
-    let schema = r#"
-        [[tables]]
-        name = "t"
-        columns = [
-          { name = "n", type = "numeric(10,2)" },
-          { name = "ts", type = "timestamp" },
-        ]
-    "#;
+    let schema = "t(n numeric(10,2), ts timestamp)";
     for (expr, source) in [("n::numeric", "t.n"), ("ts::timestamp", "ts")] {
         let sql = format!("SELECT DISTINCT {expr} AS m FROM t ORDER BY ");
         let lower = |key: &str| common::lower(schema, &format!("{sql}{key}"));
@@ -777,23 +759,16 @@ fn ordered_limit_places_hidden_keys_before_projection_and_distinct_keys_after() 
     assert!(distinct.plan.to_string().starts_with("Limit 2 [a ASC NULLS LAST]\n  Distinct"));
 }
 
+const ORDERED_LIMITS: &str = "
+SELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id ORDER BY 2 DESC, customer_id NULLS FIRST LIMIT 0 | Limit 0 [n DESC NULLS FIRST, customer_id ASC NULLS FIRST]
+SELECT customer_id FROM orders GROUP BY customer_id ORDER BY SUM(amount) DESC NULLS LAST LIMIT 99 | Limit 99 [__agg_0 DESC NULLS LAST]
+SELECT order_id AS amount FROM orders ORDER BY amount LIMIT 1 | Limit 1 [order_id ASC NULLS LAST]
+SELECT active FROM customers ORDER BY 1 LIMIT 1 | Limit 1 [active ASC NULLS LAST]
+";
+
 #[test]
 fn ordered_limit_binds_positions_aggregates_aliased_expressions_and_null_ordering() {
-    for (sql, expected) in [
-        (
-            "SELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id ORDER BY 2 DESC, customer_id NULLS FIRST LIMIT 0",
-            "Limit 0 [n DESC NULLS FIRST, customer_id ASC NULLS FIRST]",
-        ),
-        (
-            "SELECT customer_id FROM orders GROUP BY customer_id ORDER BY SUM(amount) DESC NULLS LAST LIMIT 99",
-            "Limit 99 [__agg_0 DESC NULLS LAST]",
-        ),
-        (
-            "SELECT order_id AS amount FROM orders ORDER BY amount LIMIT 1",
-            "Limit 1 [order_id ASC NULLS LAST]",
-        ),
-        ("SELECT active FROM customers ORDER BY 1 LIMIT 1", "Limit 1 [active ASC NULLS LAST]"),
-    ] {
+    for [sql, expected] in rows(ORDERED_LIMITS) {
         let plan = lower_ok(sql).plan.to_string();
         assert!(plan.contains(expected), "{plan}");
     }
@@ -887,7 +862,7 @@ fn in_list_has_bounded_expression_depth_for_long_lists() {
 
 #[test]
 fn text_order_requires_a_known_collation_when_row_membership_depends_on_it() {
-    let toml = format!("{SAMPLE_SCHEMA_TOML}\n[session]\ntext_collation = \"builtin_c_utf8\"");
+    let toml = collated(SAMPLE_SCHEMA_TOML);
     let check = |sql| common::lower(&toml, sql);
     for sql in [
         "SELECT note FROM orders WHERE note BETWEEN 'A' AND 'z'",
@@ -928,7 +903,7 @@ fn text_order_rejects_nul_input_and_identifies_a_missing_collation() {
 
 #[test]
 fn text_patterns_require_supported_literal_patterns_and_inputs() {
-    let toml = format!("{SAMPLE_SCHEMA_TOML}\n[session]\ntext_collation = \"builtin_c_utf8\"");
+    let toml = collated(SAMPLE_SCHEMA_TOML);
     let check = |sql: &str| common::lower(&toml, sql);
     for predicate in [
         "note LIKE '%é_'",
@@ -970,19 +945,14 @@ fn average_supports_all_grouping_and_ordering_but_rejects_unsupported_arguments(
     ));
 }
 
+fn refuses_avg_argument(lowered: Result<LoweredQuery, FrontendError>) -> bool {
+    let source = lowered.err().map(|err| ir_source(&err).clone());
+    matches!(source, Some(IrError::UnsupportedAggregateArgument { op, .. }) if op.func == AggFunc::Avg)
+}
+
 #[test]
 fn average_uses_postgresql_numeric_sources_for_merged_join_columns() {
-    let schema = r#"
-        [[tables]]
-        name = "a"
-        columns = [{ name = "v", type = "numeric(10,2)" }]
-        [[tables]]
-        name = "b"
-        columns = [{ name = "v", type = "numeric" }]
-        [[tables]]
-        name = "c"
-        columns = [{ name = "v", type = "numeric(30,24)" }]
-        "#;
+    let schema = "a(v numeric(10,2))\nb(v numeric)\nc(v numeric(30,24))";
     let lower = |sql: &str| common::lower(schema, sql);
     for query in [
         "SELECT AVG(v) AS m FROM a JOIN b USING (v)",
@@ -991,19 +961,7 @@ fn average_uses_postgresql_numeric_sources_for_merged_join_columns() {
         "WITH x AS (SELECT * FROM a JOIN b USING (v)) SELECT AVG(v) AS m FROM x",
         "WITH x AS (SELECT v AS n FROM a JOIN b USING (v)) SELECT AVG(n) AS m FROM x",
     ] {
-        assert!(
-            matches!(
-                lower(query),
-                Err(FrontendError::Ir {
-                    source: IrError::UnsupportedAggregateArgument {
-                        op: AggOp { func: AggFunc::Avg, .. },
-                        ..
-                    },
-                    ..
-                })
-            ),
-            "{query}"
-        );
+        assert!(refuses_avg_argument(lower(query)), "{query}");
     }
     for (prefix, join, source) in [
         ("", "a LEFT JOIN b USING (v)", "public.a.v"),
@@ -1024,18 +982,9 @@ fn average_uses_postgresql_numeric_sources_for_merged_join_columns() {
 
 #[test]
 fn extrema_require_known_order_and_keep_a_known_numeric_scale() {
-    let toml = r#"
-        [[tables]]
-        name = "t"
-        columns = [
-            {name="category", type="text"},
-            {name="price", type="numeric(12,4)"},
-            {name="active", type="bool"},
-            {name="unknown", type="opaque"},
-        ]
-    "#;
+    let toml = "t(category text, price numeric(12,4), active bool, unknown opaque)";
     let lower = |sql: &str| common::lower(toml, sql);
-    let ordered = format!("{toml}\n[session]\ntext_collation = \"builtin_c_utf8\"");
+    let ordered = collated(toml);
     for op in ["MIN", "MAX"] {
         for sql in [
             format!("SELECT {op}(category) AS x FROM t"),
@@ -1083,14 +1032,7 @@ fn extrema_distinct_sort_keys_match_duplicate_treatment_before_folding() {
 
 #[test]
 fn extrema_merged_numeric_columns_match_postgresql_relabels_before_simplification() {
-    let schema = r#"
-        [[tables]]
-        name = "a"
-        columns = [{name="k",type="int"}, {name="v",type="numeric(10,2)"}]
-        [[tables]]
-        name = "b"
-        columns = [{name="v",type="numeric(12,4)"}]
-    "#;
+    let schema = "a(k int, v numeric(10,2))\nb(v numeric(12,4))";
     let check = |select: &str, tail: &str| {
         common::lower(schema, &format!("SELECT {select} FROM a JOIN b USING (v) AS j {tail}"))
     };
@@ -1117,18 +1059,12 @@ fn extrema_merged_numeric_columns_match_postgresql_relabels_before_simplificatio
 
 #[test]
 fn extrema_do_not_capture_session_role_as_a_bare_column() {
-    let schema = r#"
-        [session]
-        text_collation = "builtin_c_utf8"
-        [[tables]]
-        name = "t"
-        columns = [{name="current_role",type="text"},{name="end",type="int"}]
-    "#;
+    let schema = collated("t(current_role text, end int)");
     for name in ["current_role", "end"] {
         for template in
             ["SELECT @ AS v FROM t", "SELECT MIN(@) AS v FROM t", "SELECT MAX(@) AS v FROM t"]
         {
-            let check = |arg: &str| common::lower(schema, &template.replace('@', arg));
+            let check = |arg: &str| common::lower(&schema, &template.replace('@', arg));
             assert!(check(name).is_err(), "{name} {template}");
             check(&format!("t.{name}")).unwrap();
             check(&format!("\"{name}\"")).unwrap();
