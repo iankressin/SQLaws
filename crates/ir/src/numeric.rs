@@ -223,14 +223,6 @@ impl Decimal {
         u32::try_from(frac).unwrap_or(u32::MAX)
     }
 
-    #[must_use]
-    pub fn negate(&self) -> Self {
-        if self.is_zero() {
-            return Self::zero();
-        }
-        Self { negative: !self.negative, digits: self.digits.clone(), exponent: self.exponent }
-    }
-
     /// Rounds half away from zero to `scale` fractional digits (`PostgreSQL` `numeric` rounding).
     ///
     /// # Errors
@@ -356,7 +348,10 @@ impl Numeric {
     pub fn negate(&self) -> Self {
         match self {
             Self::NegInfinity => Self::Infinity,
-            Self::Finite(decimal) => Self::Finite(decimal.negate()),
+            Self::Finite(decimal) if decimal.is_zero() => Self::zero(),
+            Self::Finite(decimal) => {
+                Self::Finite(Decimal { negative: !decimal.negative, ..decimal.clone() })
+            }
             Self::Infinity => Self::NegInfinity,
             Self::NaN => Self::NaN,
         }

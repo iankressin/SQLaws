@@ -102,18 +102,16 @@ impl ScalarExpression {
         std::iter::once(self).chain(descendants).collect()
     }
 
-    #[must_use]
-    pub const fn as_column(&self) -> Option<&ColumnRef> {
-        match self {
-            Self::Column(column) => Some(column),
-            Self::Literal(_) | Self::Unary { .. } | Self::Binary { .. } => None,
-        }
-    }
-
     /// Every column reference in the expression, with repeats.
     #[must_use]
     pub fn columns(&self) -> Vec<&ColumnRef> {
-        self.nodes().into_iter().filter_map(Self::as_column).collect()
+        self.nodes()
+            .into_iter()
+            .filter_map(|node| match node {
+                Self::Column(column) => Some(column),
+                Self::Literal(_) | Self::Unary { .. } | Self::Binary { .. } => None,
+            })
+            .collect()
     }
 
     /// Splits a predicate into its top-level `AND` operands.
