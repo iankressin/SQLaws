@@ -328,7 +328,7 @@ impl Session {
     }
 
     pub(crate) fn shutdown(&mut self) {
-        while let Some(uri) = self.documents.keys().next().cloned() {
+        for uri in self.documents.keys().cloned().collect::<Vec<_>>() {
             self.close(&uri);
         }
         self.next_poll = None;

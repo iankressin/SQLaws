@@ -408,8 +408,8 @@ fn handle_notification(session: &mut Session, note: Notification, now: Instant) 
                 return Ok(None);
             };
             let uri = params.text_document.uri;
-            let version = session.close(&uri).map(|document| document.version);
-            Ok(version.map(|version| PublishDiagnosticsParams::new(uri, Vec::new(), Some(version))))
+            let Some(document) = session.close(&uri) else { return Ok(None) };
+            Ok(Some(PublishDiagnosticsParams::new(uri, Vec::new(), Some(document.version))))
         }
         _ => Ok(None),
     }
