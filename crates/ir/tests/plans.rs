@@ -742,9 +742,9 @@ mod names {
 
     use serde::de::DeserializeOwned;
     use serde::de::value::{Error, StrDeserializer};
-    use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName, TableName, TableQualifier};
+    use sqlws_ir::SchemaName;
 
-    use super::{cref, qualifier};
+    use super::*;
 
     fn from_text<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
         T::deserialize(StrDeserializer::<Error>::new(text))
@@ -859,13 +859,9 @@ mod names {
 }
 
 mod traversal {
-    use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
-    use sqlws_ir::{
-        AggOp, BinaryOp, JoinKind, LimitId, NullPlacement, OrderKey, OrderedLimit,
-        ScalarExpression, SortDirection, UnaryOp,
-    };
+    use sqlws_ir::{LimitId, NullPlacement, OrderKey, OrderedLimit, SortDirection};
 
-    use super::{Expr, Plan, aggregate, bin, col, eq, filter, int, join, project, rename, scan};
+    use super::*;
 
     fn join_on_a_eq_b(kind: JoinKind, left: Plan, right: Plan) -> Plan {
         join(kind, left, right, eq(col("a"), col("b")))
@@ -929,7 +925,7 @@ mod traversal {
 
     #[test]
     fn scalar_helpers_split_conjuncts_and_map_columns() {
-        let not_b = Expr::unary(UnaryOp::Not, col("b"));
+        let not_b = Expr::unary(Not, col("b"));
         let rest = bin(BinaryOp::And, not_b, bin(BinaryOp::Or, col("c"), col("a")));
         let predicate = bin(BinaryOp::And, eq(col("a"), int(1)), rest);
         let parts: Vec<_> = predicate.conjuncts().into_iter().map(ToString::to_string).collect();
@@ -947,16 +943,9 @@ mod traversal {
 mod display {
     use std::fmt::{self, Display};
 
-    use sqlws_ir::AggFunc::{Avg, Count, Max, Sum};
-    use sqlws_ir::{
-        AggOp, AggregateExpression, BinaryOp, CivilDate, CivilTime, ColumnName, ColumnRef, Date,
-        Decimal, InDialect, JoinKind, Literal, Numeric, ProjectionItem, SqlDialect, SqlType,
-        Timestamp, UnaryOp,
-    };
+    use sqlws_ir::{InDialect, SqlDialect};
 
-    use super::{
-        Expr, Plan, agg, aggregate, col, cref, eq, filter, int, join, lit, project, rename, scan,
-    };
+    use super::*;
 
     fn orders_join_payments(kind: JoinKind, on: Expr) -> Plan {
         join(kind, scan("orders o"), scan("payments p"), on)
@@ -984,8 +973,8 @@ mod display {
 
     #[test]
     fn dialects_spell_columns_literals_and_pattern_escapes() {
-        let like = Expr::binary(BinaryOp::Like, col("o.note"), lit(Literal::Text("a%".into())));
-        let neg = |value| Expr::unary(UnaryOp::Neg, int(value));
+        let like = Expr::binary(Like, col("o.note"), lit(Literal::Text("a%".into())));
+        let neg = |value| Expr::unary(Neg, int(value));
         let conjunction = Expr::binary(BinaryOp::And, like, eq(col("a"), neg(-5)));
         let cases = [
             (conjunction, "([o.note] LIKE <'a%'> ESCAPE '!') AND ([a] = (-(<-5>)))"),
@@ -1001,7 +990,7 @@ mod display {
 
     #[test]
     fn formats_canonical_plan_tree() {
-        let joined = orders_join_payments(JoinKind::Left, eq(col("o.order_id"), col("p.order_id")));
+        let joined = orders_join_payments(Left, eq(col("o.order_id"), col("p.order_id")));
         let grouped = aggregate(joined, &["o.order_id"], [(agg(Sum, "p.amount"), "total")]);
         let plan = project(grouped, [(col("o.order_id"), "order_id"), (col("total"), "total")]);
         let expected = [
@@ -1017,7 +1006,7 @@ mod display {
     #[test]
     fn formats_each_plan_node_above_its_indented_input() {
         let orders = || scan("orders");
-        let positive = Expr::binary(BinaryOp::Gt, col("amount"), int(0));
+        let positive = Expr::binary(Gt, col("amount"), int(0));
         let counts = [(AggOp::count_star(), "n"), (agg(Count, "id"), "non_null_n")];
         let cases = [
             (rename(orders(), "recent"), "Rename AS recent"),
@@ -1037,7 +1026,7 @@ mod display {
         let grouped_text =
             "Aggregate [group_by: o.customer_id, o.status]\n  Scan public.orders AS o";
         assert_eq!(grouped.to_string(), grouped_text);
-        let inner = orders_join_payments(JoinKind::Inner, eq(col("o.id"), col("p.order_id")));
+        let inner = orders_join_payments(Inner, eq(col("o.id"), col("p.order_id")));
         let inner_text = [
             "Join [INNER ON o.id = p.order_id]",
             "  Scan public.orders AS o",
@@ -1048,15 +1037,14 @@ mod display {
 
     #[test]
     fn formats_types_join_kinds_operators_column_refs_and_aggregates() {
-        use SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
         let types = [Int, Bool, Text, Date, Timestamp, TimestampTz, Numeric, Opaque];
         let type_names = "INT | BOOL | TEXT | DATE | TIMESTAMP | TIMESTAMPTZ | NUMERIC | OPAQUE";
         assert_eq!(joined(&types), type_names);
-        assert_eq!(joined(&[JoinKind::Inner, JoinKind::Left]), "INNER | LEFT");
-        let unary = [UnaryOp::Not, UnaryOp::Neg, UnaryOp::IsNull, UnaryOp::IsNotNull];
+        assert_eq!(joined(&[Inner, Left]), "INNER | LEFT");
+        let unary = [Not, Neg, IsNull, IsNotNull];
         assert_eq!(joined(&unary), "NOT | - | IS NULL | IS NOT NULL");
         let binary = {
-            use BinaryOp::{Add, And, Eq, Gt, Gte, Lt, Lte, Neq, Or, Sub};
+            use BinaryOp::{And, Eq, Neq, Or};
             [Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub]
         };
         assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | -");
@@ -1083,17 +1071,17 @@ mod display {
     #[test]
     fn formats_literals_as_typed_postgres_literals_and_escapes_sql_strings() {
         let day = CivilDate::new(2026, 11, 1);
-        let date = Date::from_civil(day).expect("valid date");
+        let date = DateValue::from_civil(day).expect("valid date");
         let noon = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 250_000 };
-        let timestamp = Timestamp::from_civil(day, noon).expect("valid");
+        let timestamp = TimestampValue::from_civil(day, noon).expect("valid");
         let decimal = Decimal::from_plain_str("12.5").expect("valid");
         let text = |value: &str| Literal::Text(value.to_owned());
         let cases = [
             (Literal::Null, "NULL"),
-            (Literal::TypedNull(SqlType::Date), "NULL::DATE"),
-            (Literal::TypedNull(SqlType::Int), "NULL::INT"),
-            (Literal::TypedNull(SqlType::Numeric), "NULL::NUMERIC"),
-            (Literal::TypedNull(SqlType::Opaque), "NULL::OPAQUE"),
+            (Literal::TypedNull(Date), "NULL::DATE"),
+            (Literal::TypedNull(Int), "NULL::INT"),
+            (Literal::TypedNull(Numeric), "NULL::NUMERIC"),
+            (Literal::TypedNull(Opaque), "NULL::OPAQUE"),
             (Literal::Int(0), "0"),
             (Literal::Int(-42), "-42"),
             (Literal::Bool(true), "TRUE"),
@@ -1103,14 +1091,14 @@ mod display {
             (text("it's"), "'it''s'"),
             (text("'a''b'"), "'''a''''b'''"),
             (Literal::Date(date), "DATE '2026-11-01'"),
-            (Literal::Date(Date::NEG_INFINITY), "DATE '-infinity'"),
+            (Literal::Date(DateValue::NEG_INFINITY), "DATE '-infinity'"),
             (Literal::Timestamp(timestamp), "TIMESTAMP '2026-11-01 12:00:00.25'"),
             (Literal::TimestampTz(timestamp), "TIMESTAMPTZ '2026-11-01 12:00:00.25+00'"),
-            (Literal::TimestampTz(Timestamp::INFINITY), "TIMESTAMPTZ 'infinity'"),
-            (Literal::Numeric(Numeric::Finite(decimal)), "NUMERIC '12.5'"),
-            (Literal::Numeric(Numeric::NaN), "NUMERIC 'NaN'"),
-            (Literal::Numeric(Numeric::Infinity), "NUMERIC 'Infinity'"),
-            (Literal::Numeric(Numeric::NegInfinity), "NUMERIC '-Infinity'"),
+            (Literal::TimestampTz(TimestampValue::INFINITY), "TIMESTAMPTZ 'infinity'"),
+            (Literal::Numeric(NumericValue::Finite(decimal)), "NUMERIC '12.5'"),
+            (Literal::Numeric(NumericValue::NaN), "NUMERIC 'NaN'"),
+            (Literal::Numeric(NumericValue::Infinity), "NUMERIC 'Infinity'"),
+            (Literal::Numeric(NumericValue::NegInfinity), "NUMERIC '-Infinity'"),
         ];
         for (literal, expected) in cases {
             assert_eq!(literal.to_string(), expected);
@@ -1119,8 +1107,7 @@ mod display {
 
     #[test]
     fn formats_scalar_expressions_with_explicit_compound_parens() {
-        use BinaryOp::{Add, And, Or, Sub};
-        use UnaryOp::{IsNotNull, IsNull, Neg, Not};
+        use BinaryOp::{And, Or};
         let (un, bin) = (Expr::unary, Expr::binary);
         let cases = [
             (eq(col("o.order_id"), col("p.order_id")), "o.order_id = p.order_id"),
