@@ -206,30 +206,18 @@ fn resolve_column_source(
     let Some(targets) = targets.filter(|targets| !targets.is_empty()) else {
         return Some(ColumnSource::Unconstrained { ty: column.ty, nullable });
     };
-    let mut pool = intersect_parent_pools(targets, generated);
-    pool.retain(|value| fits_column(value, column.ty.typmod));
+    let mut pools = targets.iter().map(|target| non_null_parent_values(target, generated));
+    let first = pools.next().unwrap_or_default();
+    let shared = pools.fold(first, |pool, next| pool.intersection(&next).cloned().collect());
+    let pool: Vec<_> =
+        shared.into_iter().filter(|value| fits_column(value, column.ty.typmod)).collect();
     if pool.is_empty() {
         return nullable.then_some(ColumnSource::AlwaysNull);
     }
     Some(ColumnSource::ForeignKeyPool { values: pool, nullable })
 }
 
-fn intersect_parent_pools(
-    targets: &BTreeSet<ForeignKeyTarget>,
-    generated: &Dataset,
-) -> Vec<CellValue> {
-    let mut pools = targets.iter().map(|target| collect_non_null_column_values(target, generated));
-    let Some(first) = pools.next() else {
-        return Vec::new();
-    };
-    let shared = pools.fold(first, |pool, next| pool.intersection(&next).cloned().collect());
-    shared.into_iter().collect()
-}
-
-fn collect_non_null_column_values(
-    target: &ForeignKeyTarget,
-    generated: &Dataset,
-) -> BTreeSet<CellValue> {
+fn non_null_parent_values(target: &ForeignKeyTarget, generated: &Dataset) -> BTreeSet<CellValue> {
     let Some(parent_instance) = generated.get(&target.parent_table) else {
         return BTreeSet::new();
     };

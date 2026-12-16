@@ -245,9 +245,8 @@ fn render_sql_handles_self_join_aliases_and_distinct_nulls() {
     let db = db(&[("t0", "id int not null, parent_id int", "1 NULL; 2 1; 3 NULL; 4 1; 5 99")]);
     let on = eq(qcol("a", "parent_id"), qcol("b", "id"));
     let self_join = join(JoinKind::Left, scan("t0", Some("a")), scan("t0", Some("b")), on);
-    let self_join_plan =
-        project(self_join, vec![(qcol("a", "id"), "a_id"), (qcol("b", "id"), "b_id")]);
-    db.assert_replays(&self_join_plan, "a_id b_id", "1 NULL; 2 1; 3 NULL; 4 1; 5 NULL");
+    let plan = project(self_join, vec![(qcol("a", "id"), "a_id"), (qcol("b", "id"), "b_id")]);
+    db.assert_replays(&plan, "a_id b_id", "1 NULL; 2 1; 3 NULL; 4 1; 5 NULL");
 
     let parent_ids = project(scan("t0", None), vec![(ucol("parent_id"), "parent_id")]);
     db.assert_replays(&distinct(parent_ids), "parent_id", "NULL; 1; 99");
@@ -271,14 +270,9 @@ fn render_sql_preserves_filtered_join_operand_aliases() {
 
 #[test]
 fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
-    let db = db(&[
-        (
-            "orders",
-            "id int not null, customer_id int, amount int",
-            "1 10 5; 1 10 5; 2 NULL NULL; 3 20 7",
-        ),
-        ("customers", "id int not null", "10; 20; 30"),
-    ]);
+    let orders_rows = "1 10 5; 1 10 5; 2 NULL NULL; 3 20 7";
+    let orders = ("orders", "id int not null, customer_id int, amount int", orders_rows);
+    let db = db(&[orders, ("customers", "id int not null", "10; 20; 30")]);
     let totals = aggregate(
         scan("orders", None),
         vec![qref("orders", "customer_id")],
@@ -310,13 +304,12 @@ fn renders_temporal_and_numeric_literals_in_duckdb_syntax() {
             (timestamptz_lit(instant), "tz"),
         ],
     );
-    assert_eq!(
-        render_sql(&temporal),
-        concat!(
-            r#"SELECT DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
-            r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz" FROM "public"."t""#,
-        )
+    let temporal_sql = concat!(
+        r#"SELECT DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
+        r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz" FROM "public"."t""#,
     );
+    let db = db(&[("t", "x int", "")]);
+    db.assert_renders(&temporal, temporal_sql);
 
     let numeric = project(
         scan("t", None),
@@ -327,28 +320,24 @@ fn renders_temporal_and_numeric_literals_in_duckdb_syntax() {
             (typed_null_lit(SqlType::Numeric), "d"),
         ],
     );
-    assert_eq!(
-        render_sql(&numeric),
-        concat!(
-            r#"SELECT CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
-            r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "d" FROM "public"."t""#,
-        )
+    let numeric_sql = concat!(
+        r#"SELECT CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
+        r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "d" FROM "public"."t""#,
     );
+    db.assert_renders(&numeric, numeric_sql);
 }
 
 #[test]
 fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
+    let stamps = timestamp_pool();
     let dates = date_pool().into_iter().map(|at| (Literal::Date(at), CellValue::Date(at)));
-    let timestamps =
-        timestamp_pool().into_iter().map(|at| (Literal::Timestamp(at), CellValue::Timestamp(at)));
-    let instants = timestamp_pool()
-        .into_iter()
-        .map(|at| (Literal::TimestampTz(at), CellValue::TimestampTz(at)));
+    let timestamps = stamps.iter().map(|&at| (Literal::Timestamp(at), CellValue::Timestamp(at)));
+    let instants = stamps.iter().map(|&at| (Literal::TimestampTz(at), CellValue::TimestampTz(at)));
     let (literals, cells): (Vec<_>, Vec<_>) = dates.chain(timestamps).chain(instants).unzip();
     let aliases: Vec<String> = (0..literals.len()).map(|idx| format!("v{idx}")).collect();
-    let items = literals.into_iter().map(lit).zip(aliases.iter().map(String::as_str));
-    let plan = project(scan("t", None), items.collect());
     let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
+    let items = literals.into_iter().map(lit).zip(alias_refs.iter().copied());
+    let plan = project(scan("t", None), items.collect());
     let expected = table_rows(&alias_refs, vec![Row { cells }]);
     db(&[("t", "x int not null", "1")]).assert_replays_to(&plan, &expected);
 }
@@ -358,13 +347,11 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
     let ddl =
         "c0 int, c1 bool, c2 text, c3 date, c4 timestamp, c5 timestamptz, c6 numeric, c7 opaque";
     let db = db(&[("t", ddl, &["NULL"; 8].join(" "))]);
-    let column_types: Vec<(String, SqlType)> = columns(ddl)
-        .into_iter()
-        .map(|column| (column.name.as_str().to_owned(), column.ty.sql))
-        .collect();
-    let null_names: Vec<String> = column_types.iter().map(|(name, _)| format!("n{name}")).collect();
-    let items = column_types.iter().zip(&null_names).flat_map(|((name, ty), null_name)| {
-        [(ucol(name), name.as_str()), (typed_null_lit(*ty), null_name.as_str())]
+    let defs = columns(ddl);
+    let null_names: Vec<String> = defs.iter().map(|def| format!("n{}", def.name)).collect();
+    let items = defs.iter().zip(&null_names).flat_map(|(def, null_name)| {
+        let name = def.name.as_str();
+        [(ucol(name), name), (typed_null_lit(def.ty.sql), null_name.as_str())]
     });
     let plan = project(scan("t", None), items.collect());
     validate_plan(&db.catalog, &plan).expect("typed NULL projection must validate");
@@ -373,16 +360,16 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
     assert!(rendered.contains(r#"CAST(NULL AS DECIMAL(38, 6)) AS "nc6""#), "{rendered}");
     assert!(rendered.contains(r#"CAST(NULL AS VARCHAR) AS "nc7""#), "{rendered}");
 
-    let typeofs = column_types
+    let typeofs = defs
         .iter()
-        .map(|(name, _)| format!(r#"typeof("{name}") AS "{name}", typeof("n{name}") AS "n{name}""#))
+        .map(|def| format!(r#"typeof("{0}") AS "{0}", typeof("n{0}") AS "n{0}""#, def.name))
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!("SELECT {typeofs} FROM ({rendered})");
     let actual = execute_in_duckdb(&sql, &db.catalog, &db.tables)
         .unwrap_or_else(|err| panic!("DuckDB failed for `{sql}`: {err:?}"));
     let [types] = actual.rows.as_slice() else { panic!("one row expected: {actual:?}") };
-    for ((_, ty), pair) in column_types.iter().zip(types.cells.chunks(2)) {
+    for (ty, pair) in defs.iter().map(|def| def.ty.sql).zip(types.cells.chunks(2)) {
         let [column_type, null_type] = pair else { panic!("typeof pairs: {types:?}") };
         assert_eq!(column_type, null_type, "{ty}: a typed NULL must have its column's DuckDB type");
         assert!(matches!(column_type, CellValue::Text(_)), "{ty}: {column_type:?}");

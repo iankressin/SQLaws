@@ -146,7 +146,7 @@ impl SqlRenderer<'_> {
         match source {
             Rel::Scan { table, alias } => {
                 let alias =
-                    alias.as_ref().map(|alias| format!(" AS {}", quote_ident(alias.as_str())));
+                    alias.as_ref().map(|name| format!(" AS {}", quote_ident(name.as_str())));
                 RenderedFrom::plain(format!("{}{}", quote_table(table), alias.unwrap_or_default()))
             }
             Rel::Rename { input, alias } => {
@@ -283,12 +283,9 @@ fn render_limit(limit: &OrderedLimit, scope: ColumnScope<'_>) -> String {
 }
 
 fn render_where_clause(predicates: &[&ScalarExpression], scope: ColumnScope<'_>) -> String {
-    let mut rendered = predicates.iter().map(|pred| render_scalar(pred, scope));
-    let Some(first) = rendered.next() else {
-        return String::new();
-    };
-    let combined = rendered.fold(first, |acc, next| format!("(({acc}) AND ({next}))"));
-    format!(" WHERE {combined}")
+    let rendered = predicates.iter().map(|pred| render_scalar(pred, scope));
+    let combined = rendered.reduce(|acc, next| format!("(({acc}) AND ({next}))"));
+    combined.map(|combined| format!(" WHERE {combined}")).unwrap_or_default()
 }
 
 fn render_scalar(expr: &ScalarExpression, scope: ColumnScope<'_>) -> String {

@@ -170,7 +170,8 @@ fn fuzz_join_aggregate_queries() {
     run_fuzz_suite(20, join_aggregate_case_strategy());
 }
 
-fn committed_regression_case() -> FuzzCase {
+#[test]
+fn committed_regression_case_replays_postgres_domain_witnesses_in_duckdb() {
     let a_col = |column: &str| qcol("a", column);
     let b_minus_a = bin(BinaryOp::Sub, qcol("b", "c0"), a_col("c0"));
     let on = or(neq(a_col("c2"), qcol("b", "c2")), and(a_col("c1"), lte(b_minus_a, a_col("c0"))));
@@ -180,12 +181,7 @@ fn committed_regression_case() -> FuzzCase {
     let plan = project(filter(joined, predicate), vec![(int_lit(0), "p0")]);
     let catalog = tables(&[("t0", "c0 int not null, c1 bool not null, c2 timestamptz not null")]);
     let axioms = vec![unique_axiom("t0", &["c2"], false)];
-    FuzzCase { plan, spec: spec(catalog, axioms, vec![unique_law(&["p0"], false)], 2) }
-}
-
-#[test]
-fn committed_regression_case_replays_postgres_domain_witnesses_in_duckdb() {
-    let case = committed_regression_case();
+    let case = FuzzCase { plan, spec: spec(catalog, axioms, vec![unique_law(&["p0"], false)], 2) };
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
     let sql = render_sql(&case.plan);
     let mut assert_replays_or_exceeds_duckdb = |law: &Call, cx: &Counterexample| {
