@@ -83,6 +83,87 @@ pub enum ScalarExpression {
     Binary { op: BinaryOp, left: Box<ScalarExpression>, right: Box<ScalarExpression> },
 }
 
+impl ScalarExpression {
+    #[must_use]
+    pub fn unary(op: UnaryOp, expr: Self) -> Self {
+        Self::Unary { op, expr: Box::new(expr) }
+    }
+
+    #[must_use]
+    pub fn binary(op: BinaryOp, left: Self, right: Self) -> Self {
+        Self::Binary { op, left: Box::new(left), right: Box::new(right) }
+    }
+
+    /// The operands of this node, left to right.
+    #[must_use]
+    pub fn children(&self) -> Vec<&Self> {
+        match self {
+            Self::Column(_) | Self::Literal(_) => Vec::new(),
+            Self::Unary { expr, .. } => vec![expr],
+            Self::Binary { left, right, .. } => vec![left, right],
+        }
+    }
+
+    /// This node and every node below it, in pre-order.
+    #[must_use]
+    pub fn nodes(&self) -> Vec<&Self> {
+        let mut nodes = vec![self];
+        for child in self.children() {
+            nodes.extend(child.nodes());
+        }
+        nodes
+    }
+
+    #[must_use]
+    pub const fn as_column(&self) -> Option<&ColumnRef> {
+        match self {
+            Self::Column(column) => Some(column),
+            Self::Literal(_) | Self::Unary { .. } | Self::Binary { .. } => None,
+        }
+    }
+
+    /// Every column reference in the expression, with repeats.
+    #[must_use]
+    pub fn columns(&self) -> Vec<&ColumnRef> {
+        self.nodes().into_iter().filter_map(Self::as_column).collect()
+    }
+
+    /// Splits a predicate into its top-level `AND` operands.
+    // SQL WHERE keeps a row only when `a AND b` is TRUE, which holds exactly when both `a` and `b`
+    // are TRUE; an AND under OR or NOT does not split that way.
+    #[must_use]
+    pub fn conjuncts(&self) -> Vec<&Self> {
+        match self {
+            Self::Binary { op: BinaryOp::And, left, right } => {
+                let mut parts = left.conjuncts();
+                parts.extend(right.conjuncts());
+                parts
+            }
+            Self::Binary { .. } | Self::Column(_) | Self::Literal(_) | Self::Unary { .. } => {
+                vec![self]
+            }
+        }
+    }
+
+    /// Rebuilds the expression with every column reference replaced by `f(column)`.
+    ///
+    /// # Errors
+    /// Returns the first error `f` returns.
+    pub fn try_map_columns<E>(
+        &self,
+        f: &mut impl FnMut(&ColumnRef) -> Result<Self, E>,
+    ) -> Result<Self, E> {
+        Ok(match self {
+            Self::Column(column) => f(column)?,
+            Self::Literal(literal) => Self::Literal(literal.clone()),
+            Self::Unary { op, expr } => Self::unary(*op, expr.try_map_columns(f)?),
+            Self::Binary { op, left, right } => {
+                Self::binary(*op, left.try_map_columns(f)?, right.try_map_columns(f)?)
+            }
+        })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum AggOp {
     CountStar,

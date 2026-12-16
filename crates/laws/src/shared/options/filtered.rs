@@ -1,7 +1,6 @@
 use sqlws_ir::{
-    BinaryOp, ColumnName, ColumnRef, IrError, LawName, OutputSchema, RelationName,
-    RelationalExpression, Row, ScalarExpression, TableInstance, TableName, TableQualifier,
-    validate_plan,
+    ColumnName, IrError, LawName, OutputSchema, RelationName, RelationalExpression, Row,
+    ScalarExpression, TableInstance, TableName, TableQualifier, validate_plan,
 };
 
 use crate::law::{FilterRefusal, LawError};
@@ -34,7 +33,7 @@ impl Filtered {
             return Ok(Self::default());
         };
         let plan = site.subject.plan();
-        let scans = scans_of(plan, table);
+        let scans = plan.scanned_tables().into_iter().filter(|scanned| *scanned == table).count();
         if scans >= 2 {
             return Err(refused(
                 law,
@@ -48,10 +47,11 @@ impl Filtered {
             return Ok(Self::default());
         };
         let schema = validate_plan(site.subject.catalog(), rows)?;
-        let kept = conjuncts(predicate)
+        let kept = predicate
+            .conjuncts()
             .into_iter()
             .filter(|conjunct| reads_only(&schema, conjunct, &scope))
-            .map(|conjunct| on_input(input, conjunct))
+            .map(|conjunct| conjunct.try_map_columns(&mut |column| input.col(&column.column)))
             .collect::<Result<Vec<_>, IrError>>()?;
         Ok(Self { kept })
     }
@@ -94,21 +94,6 @@ fn refused(law: &LawName, reason: FilterRefusal) -> LawError {
     LawError::FilteredRefused { law: law.clone(), reason }
 }
 
-fn scans_of(plan: &RelationalExpression, table: &TableName) -> usize {
-    match plan {
-        RelationalExpression::Scan { table: scanned, alias: _ } => usize::from(scanned == table),
-        RelationalExpression::Filter { input, .. }
-        | RelationalExpression::Project { input, .. }
-        | RelationalExpression::Aggregate { input, .. }
-        | RelationalExpression::Limit { input, .. }
-        | RelationalExpression::Distinct { input }
-        | RelationalExpression::Rename { input, .. } => scans_of(input, table),
-        RelationalExpression::Join { left, right, .. } => {
-            scans_of(left, table).saturating_add(scans_of(right, table))
-        }
-    }
-}
-
 // SQL evaluates WHERE after FROM and before GROUP BY, SELECT, DISTINCT and LIMIT.
 fn query_where(plan: &RelationalExpression) -> Option<(&RelationalExpression, &ScalarExpression)> {
     match plan {
@@ -146,57 +131,10 @@ fn scan_scope(table: &TableName, alias: Option<&RelationName>) -> TableQualifier
     alias.map_or_else(|| table.qualifier(), |alias| TableQualifier::unqualified(alias.clone()))
 }
 
-// SQL WHERE keeps a row only when `a AND b` is TRUE, which holds exactly when both `a` and `b`
-// are TRUE; an AND under OR or NOT does not split that way.
-fn conjuncts(predicate: &ScalarExpression) -> Vec<&ScalarExpression> {
-    match predicate {
-        ScalarExpression::Binary { op: BinaryOp::And, left, right } => {
-            let mut parts = conjuncts(left);
-            parts.extend(conjuncts(right));
-            parts
-        }
-        ScalarExpression::Binary { .. }
-        | ScalarExpression::Column(_)
-        | ScalarExpression::Literal(_)
-        | ScalarExpression::Unary { .. } => vec![predicate],
-    }
-}
-
 fn reads_only(schema: &OutputSchema, conjunct: &ScalarExpression, scope: &TableQualifier) -> bool {
-    columns_read(conjunct).into_iter().all(|column| {
+    conjunct.columns().into_iter().all(|column| {
         schema.resolve(column).is_ok_and(|resolved| resolved.qualifier.as_ref() == Some(scope))
     })
-}
-
-fn columns_read(expression: &ScalarExpression) -> Vec<&ColumnRef> {
-    match expression {
-        ScalarExpression::Column(column) => vec![column],
-        ScalarExpression::Literal(_) => Vec::new(),
-        ScalarExpression::Unary { op: _, expr } => columns_read(expr),
-        ScalarExpression::Binary { op: _, left, right } => {
-            let mut columns = columns_read(left);
-            columns.extend(columns_read(right));
-            columns
-        }
-    }
-}
-
-fn on_input(
-    input: &Relation<'_>,
-    expression: &ScalarExpression,
-) -> Result<ScalarExpression, IrError> {
-    match expression {
-        ScalarExpression::Column(column) => input.col(&column.column),
-        ScalarExpression::Literal(literal) => Ok(ScalarExpression::Literal(literal.clone())),
-        ScalarExpression::Unary { op, expr } => {
-            Ok(ScalarExpression::Unary { op: *op, expr: Box::new(on_input(input, expr)?) })
-        }
-        ScalarExpression::Binary { op, left, right } => Ok(ScalarExpression::Binary {
-            op: *op,
-            left: Box::new(on_input(input, left)?),
-            right: Box::new(on_input(input, right)?),
-        }),
-    }
 }
 
 #[cfg(test)]
