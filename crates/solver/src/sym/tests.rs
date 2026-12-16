@@ -28,7 +28,8 @@ fn values_report_type_and_nullness_and_typed_nulls_expose_only_their_own_accesso
         assert_eq!(null.as_bool().is_ok(), ty == SqlType::Bool, "{ty}");
         assert_eq!(null.as_numeric().is_ok(), ty == SqlType::Numeric, "{ty}");
         assert_eq!(null.is_numeric(), ty == SqlType::Numeric, "{ty}");
-        assert_eq!(null.to_numeric().is_ok(), ty.is_numeric(), "{ty}");
+        let promotable = matches!(ty, SqlType::Int | SqlType::Numeric);
+        assert_eq!(null.to_numeric().is_ok(), promotable, "{ty}");
         assert_zero_payload(&null);
     }
     for (value, ty) in [

@@ -61,23 +61,20 @@ fn sequences(words: &[String], patterns: &[TextPattern]) -> BTreeSet<Vec<Vec<boo
     let mut seen = BTreeSet::from([Vec::new()]);
     for word in words {
         let label = patterns.iter().map(|pattern| pattern.matches(word)).collect::<Vec<_>>();
-        let new = seen
-            .iter()
-            .filter(|sequence| sequence.len() < 3)
-            .map(|prefix| [prefix.as_slice(), std::slice::from_ref(&label)].concat())
-            .collect::<Vec<_>>();
-        seen.extend(new);
+        let prefixes: Vec<_> = seen.iter().filter(|sequence| sequence.len() < 3).cloned().collect();
+        for mut sequence in prefixes {
+            sequence.push(label.clone());
+            seen.insert(sequence);
+        }
     }
     seen
 }
 
 fn short_words() -> Vec<String> {
+    let letters = ['\u{1}', 'A', 'a', 'b'];
     let mut all = BTreeSet::from([String::new()]);
     for _ in 0..4 {
-        let next = all
-            .iter()
-            .flat_map(|s| ['\u{1}', 'A', 'a', 'b'].map(|c| format!("{s}{c}")))
-            .collect::<Vec<_>>();
+        let next: Vec<_> = all.iter().flat_map(|s| letters.map(|c| format!("{s}{c}"))).collect();
         all.extend(next);
     }
     all.into_iter().collect()

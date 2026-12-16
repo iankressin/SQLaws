@@ -45,9 +45,7 @@ impl Env {
     }
 
     fn assert_value(&self, expr: &Expr, expected: &SymVal) {
-        let value = self.value_of(expr, expected.sql_type());
-        let same = value.is_not_distinct_from(expected).expect("same type");
-        assert!(eval_z3_bool(&same), "{expr:?} must be {expected:?}");
+        assert_same_val(&self.value_of(expr, expected.sql_type()), expected);
     }
 }
 
@@ -120,9 +118,9 @@ const COMPARISONS: [(BinaryOp, OrderingTest); 6] = [
     (BinaryOp::Gte, Ordering::is_ge),
 ];
 
-/// Per type: classes of equal non-NULL operands in ascending order, each led by an operand of
-/// that type, and the NULL columns of that type.
-fn comparable_operands() -> [(SqlType, Vec<Vec<Expr>>, Vec<Expr>); 8] {
+/// Classes of equal non-NULL operands of `ty` in ascending order, each led by an operand of that
+/// type, and the NULL columns of that type.
+fn comparable_operands(ty: SqlType) -> (Vec<Vec<Expr>>, Vec<Expr>) {
     let dates = [Date::NEG_INFINITY, Date::MIN, civil_date(2026, 11, 1), Date::MAX, Date::INFINITY];
     let instants = [
         Timestamp::NEG_INFINITY,
@@ -133,7 +131,32 @@ fn comparable_operands() -> [(SqlType, Vec<Vec<Expr>>, Vec<Expr>); 8] {
     ];
     let ladder = |values: [Literal; 5]| values.map(|value| vec![lit(value)]).to_vec();
     let int_class = |value| vec![lit_int(value)];
-    let numerics = vec![
+    match ty {
+        SqlType::Int => (
+            vec![int_class(0), int_class(3), vec![lit_int(5), col("five")], int_class(6)],
+            vec![col("null_int")],
+        ),
+        SqlType::Bool => (
+            vec![vec![lit_bool(false), col("no")], vec![lit_bool(true), col("yes")]],
+            vec![col("null_false"), col("null_true")],
+        ),
+        SqlType::Text => (
+            vec![vec![lit_text("alpha"), col("alpha")], vec![lit_text("beta")]],
+            vec![col("null_text")],
+        ),
+        SqlType::Date => (ladder(dates.map(Literal::Date)), vec![col("d")]),
+        SqlType::Timestamp => (ladder(instants.map(Literal::Timestamp)), vec![col("ts")]),
+        SqlType::TimestampTz => (ladder(instants.map(Literal::TimestampTz)), vec![col("tz")]),
+        SqlType::Numeric => (numeric_classes(), Vec::new()),
+        SqlType::Opaque => (
+            vec![vec![col("token"), col("same_token")], vec![col("other_token")]],
+            vec![col("null_token")],
+        ),
+    }
+}
+
+fn numeric_classes() -> Vec<Vec<Expr>> {
+    vec![
         vec![lit_numeric("-Infinity")],
         vec![lit_numeric("-1000000")],
         vec![lit_numeric("-2.5")],
@@ -146,44 +169,19 @@ fn comparable_operands() -> [(SqlType, Vec<Vec<Expr>>, Vec<Expr>); 8] {
         vec![lit_numeric("9223372036854775807"), lit_int(i64::MAX)],
         vec![lit_numeric("Infinity")],
         vec![lit_numeric("NaN")],
-    ];
-    [
-        (
-            SqlType::Int,
-            vec![int_class(0), int_class(3), vec![lit_int(5), col("five")], int_class(6)],
-            vec![col("null_int")],
-        ),
-        (
-            SqlType::Bool,
-            vec![vec![lit_bool(false), col("no")], vec![lit_bool(true), col("yes")]],
-            vec![col("null_false"), col("null_true")],
-        ),
-        (
-            SqlType::Text,
-            vec![vec![lit_text("alpha"), col("alpha")], vec![lit_text("beta")]],
-            vec![col("null_text")],
-        ),
-        (
-            SqlType::Opaque,
-            vec![vec![col("token"), col("same_token")], vec![col("other_token")]],
-            vec![col("null_token")],
-        ),
-        (SqlType::Date, ladder(dates.map(Literal::Date)), vec![col("d")]),
-        (SqlType::Timestamp, ladder(instants.map(Literal::Timestamp)), vec![col("ts")]),
-        (SqlType::TimestampTz, ladder(instants.map(Literal::TimestampTz)), vec![col("tz")]),
-        (SqlType::Numeric, numerics, Vec::new()),
     ]
 }
 
 /// `NULL::type` keeps its type, equal operands compare equal and the others by class order,
 /// ordering comparisons only for orderable types; every comparison with a NULL is unknown.
-fn assert_comparisons(env: &Env, ty: SqlType, classes: &[Vec<Expr>], null_columns: &[Expr]) {
+fn assert_comparisons(env: &Env, ty: SqlType) {
+    let (classes, null_columns) = comparable_operands(ty);
     let comparisons = if ty.is_orderable() { &COMPARISONS[..] } else { &COMPARISONS[..2] };
-    for class in classes {
+    for class in &classes {
         assert_eq!(env.type_of(&class[0]), Ok(Some(ty)), "{class:?}");
     }
     let ranked: Vec<(usize, &Expr)> = (0..)
-        .zip(classes)
+        .zip(&classes)
         .flat_map(|(rank, class)| class.iter().map(move |operand| (rank, operand)))
         .collect();
     for &(lhs_rank, lhs) in &ranked {
@@ -198,7 +196,7 @@ fn assert_comparisons(env: &Env, ty: SqlType, classes: &[Vec<Expr>], null_column
     }
     let typed_null = lit_typed_null(ty);
     assert_same_val(&env.value_of(&typed_null, ty), &SymVal::null_of_type(ty));
-    let nulls = [[lit_null(), typed_null].as_slice(), null_columns].concat();
+    let nulls = [[lit_null(), typed_null].as_slice(), &null_columns].concat();
     for null in &nulls {
         env.assert_truth(&un(UnaryOp::IsNull, null.clone()), True);
         env.assert_truth(&un(UnaryOp::IsNotNull, null.clone()), False);
@@ -214,8 +212,8 @@ fn assert_comparisons(env: &Env, ty: SqlType, classes: &[Vec<Expr>], null_column
 #[test]
 fn comparisons_order_equal_operands_and_nulls_are_unknown_and_typed_nulls_keep_their_type() {
     let env = sample_row();
-    for (ty, classes, null_columns) in comparable_operands() {
-        assert_comparisons(&env, ty, &classes, &null_columns);
+    for ty in ALL_SQL_TYPES {
+        assert_comparisons(&env, ty);
     }
     assert_eq!(env.type_of(&lit_null()), Ok(None));
     assert!(env.eval(&lit_null()).expect("untyped NULL evaluates").is_none());

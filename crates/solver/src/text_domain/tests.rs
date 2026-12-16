@@ -36,6 +36,7 @@ fn build_composite_plan() -> Plan {
 type LiteralIds<'a> = &'a [(&'a str, Option<i64>)];
 type Decodings<'a> = &'a [(i128, &'a str)];
 
+/// Checks the literal ids, then decodes `sequence` twice: repeated ids must keep their names.
 fn assert_decodes(domain: &TextDomain, ids: LiteralIds<'_>, sequence: Decodings<'_>) {
     for &(literal, id) in ids {
         assert_eq!(domain.id_for_literal(literal), id, "id of {literal:?}");

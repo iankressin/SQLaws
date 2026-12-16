@@ -29,8 +29,11 @@ fn admits(constraints: &[Bool], term: &Int, value: i128) -> bool {
 }
 
 fn int_payload(val: &SymVal) -> &Int {
-    use SymVal::{Date, Opaque, Timestamp, TimestampTz};
-    let (Date(sym) | Timestamp(sym) | TimestampTz(sym) | Opaque(sym)) = val else {
+    let (SymVal::Date(sym)
+    | SymVal::Timestamp(sym)
+    | SymVal::TimestampTz(sym)
+    | SymVal::Opaque(sym)) = val
+    else {
         panic!("expected a temporal or opaque value, got {}", val.sql_type());
     };
     &sym.val
@@ -43,9 +46,8 @@ fn domain_edges([neg_infinity, min, max, infinity]: [i128; 4]) -> Vec<(i128, boo
 }
 
 fn timestamp_edges(min: Timestamp, max: Timestamp) -> Vec<(i128, bool)> {
-    domain_edges(
-        [Timestamp::NEG_INFINITY, min, max, Timestamp::INFINITY].map(|ts| ts.micros().into()),
-    )
+    let bounds = [Timestamp::NEG_INFINITY, min, max, Timestamp::INFINITY];
+    domain_edges(bounds.map(|ts| ts.micros().into()))
 }
 
 fn assert_temporal_domain(domain: InputDomain, timestamp_cases: &[(i128, bool)]) {
@@ -186,11 +188,12 @@ fn scale_refinement_bounds_fractional_digits_and_magnitude_refinement_also_integ
     let constraints = decimal_refinement_constraints(&cells, DecimalRefinement::Scale);
     assert_eq!(constraints.len(), 1);
     let power_of_ten = |zeros: usize| format!("1{}", "0".repeat(zeros));
-    let tenth_power = |zeros| Real::from_rational_str("1", &power_of_ten(zeros)).expect("rational");
+    let one_over_power_of_ten =
+        |zeros| Real::from_rational_str("1", &power_of_ten(zeros)).expect("rational");
     for (value, expected) in [
         (Real::from_rational(1, 2), true),
-        (tenth_power(16_383), true),
-        (tenth_power(16_384), false),
+        (one_over_power_of_ten(16_383), true),
+        (one_over_power_of_ten(16_384), false),
         (Real::from_rational_str(&power_of_ten(1_000), "1").expect("rational"), true),
         (Real::from_rational(1, 3), false),
     ] {

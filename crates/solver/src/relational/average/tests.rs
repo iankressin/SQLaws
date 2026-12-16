@@ -5,8 +5,9 @@ fn simplifies_equal(actual: &Real, expected: &Real) -> bool {
     actual.eq(expected).simplify().as_bool() == Some(true)
 }
 
-fn assert_mean(average: Average, rows: &[SymRow], members: &[bool], expected: Option<&str>) {
-    let ty = if let Source::Integer = average.source { SqlType::Int } else { SqlType::Numeric };
+fn assert_mean(source: Source, rows: &[SymRow], members: &[bool], expected: Option<&str>) {
+    let average = Average { column: 0, source };
+    let ty = if let Source::Integer = source { SqlType::Int } else { SqlType::Numeric };
     let schema = [col_meta(None, "v", ty)];
     let members = members.iter().map(|&member| Bool::from_bool(member)).collect();
     let mean = average.mean(&GroupView::new(&schema, rows, members)).unwrap();
@@ -80,18 +81,15 @@ fn average_division_rounding_and_count_cutoffs_match_postgresql() {
 
 #[test]
 fn average_skips_nulls_nonmembers_and_null_keys_and_rounds_to_the_declared_scale() {
-    let integer = Average { column: 0, source: Source::Integer };
     let rows = [Some(1), None, Some(2), Some(8)].map(|n| sym_row(true, vec![int_val(n)]));
-    assert_mean(integer, &rows, &[true, true, true, false], Some("1.5"));
-    assert_mean(integer, &rows, &[false, true, false, false], None);
-    let key = Average { column: 0, source: Source::GroupingKey };
+    assert_mean(Source::Integer, &rows, &[true, true, true, false], Some("1.5"));
+    assert_mean(Source::Integer, &rows, &[false, true, false, false], None);
     let rows = [None, Some("5")].map(|n| sym_row(true, vec![numeric_val(n)]));
-    assert_mean(key, &rows, &[true, false], None);
+    assert_mean(Source::GroupingKey, &rows, &[true, false], None);
     let decimal = |digits, scale| Source::Decimal(NumericTypmod::new(digits, scale).unwrap());
-    let thousands = Average { column: 0, source: decimal(2, -3) };
     let rows = ["-1000", "0", "0"].map(|n| sym_row(true, vec![numeric_val(Some(n))]));
-    assert_mean(thousands, &rows, &[true; 3], Some("-333.3333333333333333"));
-    let cents = Average { column: 0, source: decimal(22, 2) };
+    assert_mean(decimal(2, -3), &rows, &[true; 3], Some("-333.3333333333333333"));
+    let cents = decimal(22, 2);
     let rows = [Some("100000000000000000.00"), Some("100000000000000000.01"), None, Some("NaN")]
         .map(|v| sym_row(true, vec![numeric_val(v)]));
     for (mask, expected) in [

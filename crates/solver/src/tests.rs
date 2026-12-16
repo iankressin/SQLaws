@@ -21,9 +21,10 @@ fn spec(axioms: Vec<Claim>, laws: Vec<Claim>) -> VerificationSpec {
 
 #[test]
 fn verify_returns_one_result_per_law_in_order_after_axioms_and_dump_smt2_validates_claims() {
+    let never = bin(BinaryOp::And, is_null("a"), un(UnaryOp::IsNotNull, col("a")));
     let laws = vec![
         claim("first", "t", is_null("a")),
-        claim("second", "t", bin(BinaryOp::And, is_null("a"), un(UnaryOp::IsNotNull, col("a")))),
+        claim("second", "t", never),
         claim("third", "t", is_null("a")),
     ];
     let results = verify(&scan("t"), &spec(vec![], laws)).expect("verifies");

@@ -200,7 +200,8 @@ fn projected_typed_nulls_keep_their_types_and_collapse_into_one_distinct_or_grou
     let mut items: Vec<_> = typed.iter().map(|&(alias, ty)| (lit_typed_null(ty), alias)).collect();
     items.push((lit_null(), "untyped"));
     let plan = project(scan("t"), items);
-    let output = columns(None, &[typed.as_slice(), &[("untyped", SqlType::Text)]].concat());
+    let output_columns = [typed.as_slice(), &[("untyped", SqlType::Text)]].concat();
+    let output = columns(None, &output_columns);
     let nulls: Vec<_> = output.iter().map(|column| SymVal::null_of_type(column.ty.sql)).collect();
     for presences in [&[][..], &[true, true, false][..]] {
         let out = encode(&plan, &single_column_inputs(presences)).expect("project");
