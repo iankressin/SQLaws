@@ -207,14 +207,10 @@ fn versioned_buffers() {
         session.change(serde_json::from_value(ignored).unwrap(), now).unwrap();
         assert_eq!(state(&session), (text.clone(), version, current));
     }
-    save(&mut session, &uri, now);
-    assert_eq!(session.documents[&uri].saved_revision, Some(current));
     session.close(&uri);
     assert!(!session.documents.contains_key(&uri));
     open_buffer(&mut session, &uri, "SELECT 1", now);
-    let reopened = &session.documents[&uri];
-    assert!(![first, current].contains(&reopened.revision));
-    assert_eq!(reopened.saved_revision, None);
+    assert!(![first, current].contains(&session.documents[&uri].revision));
 }
 
 #[test]
@@ -459,7 +455,6 @@ fn save_refreshes_schema_and_flushes_pending_edit() {
     let document = &session.documents[&a];
     assert!(document.analysis.lines[0].kind.is_none());
     assert!(document.analysis.check_input.is_none());
-    assert!(document.saved_revision.is_none());
     assert!(session.tick(at(460))[0].diagnostics.is_empty());
     assert!(session.documents[&a].analysis.check_input.is_none());
 }

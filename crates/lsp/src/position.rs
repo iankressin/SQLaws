@@ -1,8 +1,7 @@
 use ls_types::{Position, Range};
 use sqlws_frontend::TextSpan;
 
-#[must_use]
-pub fn range(text: &str, span: TextSpan) -> Option<Range> {
+pub(crate) fn range(text: &str, span: TextSpan) -> Option<Range> {
     Cursor::default().range(text, span)
 }
 
@@ -37,8 +36,7 @@ impl Cursor {
     }
 }
 
-#[must_use]
-pub fn offset(text: &str, position: Position) -> Option<usize> {
+pub(crate) fn offset(text: &str, position: Position) -> Option<usize> {
     let (start, line) = lines(text).nth(usize::try_from(position.line).ok()?)?;
     let mut units = usize::try_from(position.character).ok()?;
     for (byte, ch) in line.char_indices() {

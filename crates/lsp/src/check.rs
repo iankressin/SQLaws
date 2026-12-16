@@ -31,9 +31,8 @@ pub(crate) enum CheckError {
 
 impl CheckError {
     pub(crate) fn warning(&self, job: &CheckJob) -> String {
-        let message = format!("Check unavailable: {self}");
         if !matches!(self, Self::Failed(_) | Self::Io) {
-            return message;
+            return self.to_string();
         }
         let quote = |path: &Path| {
             let escape = if cfg!(windows) { "''" } else { "'\\''" };
@@ -45,9 +44,7 @@ impl CheckError {
             None => "sqlws".to_owned(),
         };
         let (schema, query) = (quote(&job.schema_path), quote(&job.query_path));
-        format!(
-            "{message}. Run {checker} check --schema '{schema}' --format json '{query}' manually"
-        )
+        format!("{self}. Run {checker} check --schema '{schema}' --format json '{query}' manually")
     }
 }
 
