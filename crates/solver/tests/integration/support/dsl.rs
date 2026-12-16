@@ -40,10 +40,6 @@ pub(crate) fn opaque_cell(label: &str) -> CellValue {
     CellValue::Opaque(label.to_owned())
 }
 
-pub(crate) fn typed_null_lit(ty: SqlType) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::TypedNull(ty))
-}
-
 pub(crate) fn bound(value: usize) -> VerificationBound {
     VerificationBound::new(value).expect("test bound must be non-zero")
 }
@@ -91,21 +87,16 @@ pub(crate) fn ucol(column: &str) -> ScalarExpression {
     ScalarExpression::Column(uref(column))
 }
 
-pub(crate) fn int_lit(value: i64) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Int(value))
+macro_rules! literals {
+    ($($name:ident($ty:ty) => $variant:ident),*) => {$(
+        pub(crate) fn $name(value: $ty) -> ScalarExpression {
+            ScalarExpression::Literal(Literal::$variant(value))
+        }
+    )*};
 }
 
-pub(crate) fn date_lit(value: Date) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Date(value))
-}
-
-pub(crate) fn timestamp_lit(value: Timestamp) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::Timestamp(value))
-}
-
-pub(crate) fn timestamptz_lit(value: Timestamp) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::TimestampTz(value))
-}
+literals!(int_lit(i64) => Int, date_lit(Date) => Date, timestamp_lit(Timestamp) => Timestamp,
+    timestamptz_lit(Timestamp) => TimestampTz, typed_null_lit(SqlType) => TypedNull);
 
 pub(crate) fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
     ScalarExpression::Unary { op, expr: Box::new(expr) }
@@ -292,41 +283,16 @@ pub(crate) fn null_lit() -> ScalarExpression {
     ScalarExpression::Literal(Literal::Null)
 }
 
-pub(crate) fn and(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    bin(BinaryOp::And, left, right)
+macro_rules! binary_operators {
+    ($($name:ident => $op:ident),*) => {$(
+        pub(crate) fn $name(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+            bin(BinaryOp::$op, left, right)
+        }
+    )*};
 }
 
-pub(crate) fn or(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    bin(BinaryOp::Or, left, right)
-}
-
-pub(crate) fn eq(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    bin(BinaryOp::Eq, left, right)
-}
-
-pub(crate) fn neq(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    bin(BinaryOp::Neq, left, right)
-}
-
-pub(crate) fn gt(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    bin(BinaryOp::Gt, left, right)
-}
-
-pub(crate) fn gte(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    bin(BinaryOp::Gte, left, right)
-}
-
-pub(crate) fn lt(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    bin(BinaryOp::Lt, left, right)
-}
-
-pub(crate) fn lte(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    bin(BinaryOp::Lte, left, right)
-}
-
-pub(crate) fn add(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    bin(BinaryOp::Add, left, right)
-}
+binary_operators!(and => And, or => Or, eq => Eq, neq => Neq, gt => Gt, gte => Gte, lt => Lt,
+    lte => Lte, add => Add);
 
 pub(crate) fn is_null(expr: ScalarExpression) -> ScalarExpression {
     unary(UnaryOp::IsNull, expr)

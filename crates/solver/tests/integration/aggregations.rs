@@ -19,22 +19,18 @@ const UNGROUPED_COUNT_DIVERGENCE_SQL: &str = concat!(
 
 const GROUPED_COUNT_DIVERGENCE_SQL: &str = concat!(
     "SELECT customer_id, COUNT(*) AS all_rows, COUNT(note) AS non_null_rows, NULL AS diff_marker ",
-    "FROM orders ",
-    "GROUP BY customer_id ",
-    "HAVING COUNT(*) > COUNT(note)",
+    "FROM orders GROUP BY customer_id HAVING COUNT(*) > COUNT(note)",
 );
 
 const CHAINED_LEFT_JOIN_GROUP_BY_SUM_SQL: &str = concat!(
     "SELECT o.order_id AS order_id, SUM(o.amount) AS total_amount ",
-    "FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id ",
-    "GROUP BY o.order_id",
+    "FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id",
 );
 
 const GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL: &str = concat!(
     "SELECT o.id AS order_id, c.id AS customer_id, ",
     "COUNT(*) AS row_count, SUM(o.amount) AS total_amount ",
-    "FROM orders o LEFT JOIN customers c ON o.customer_id = c.id ",
-    "GROUP BY o.id, c.id",
+    "FROM orders o LEFT JOIN customers c ON o.customer_id = c.id GROUP BY o.id, c.id",
 );
 
 fn orders_payments() -> Verifier {
@@ -61,12 +57,6 @@ fn orders_customers(customer_id_type: &str) -> Verifier {
     verifier(tables(&[("orders", &order_columns), ("customers", "customer_id int not null")]), 3)
 }
 
-fn inner_join_orders_customers_amount_plan() -> RelationalExpression {
-    let on = eq(qcol("o", "customer_id"), qcol("c", "customer_id"));
-    let joined = join(JoinKind::Inner, scan("orders", Some("o")), scan("customers", Some("c")), on);
-    amounts_by_order(joined)
-}
-
 fn order_amounts() -> Verifier {
     verifier(tables(&[("orders", "order_id int not null, amount int not null")]), 3)
 }
@@ -89,39 +79,12 @@ fn count_aggregate(group_by: Vec<ColumnRef>) -> RelationalExpression {
     aggregate(scan("orders", None), group_by, counts)
 }
 
-fn ungrouped_count_divergence_plan() -> RelationalExpression {
-    let diff = bin(BinaryOp::Sub, ucol("all_rows"), ucol("non_null_rows"));
-    let filtered = filter(count_aggregate(Vec::new()), gt(diff, int_lit(0)));
-    let items = vec![
-        (null_lit(), "diff_marker"),
-        (ucol("all_rows"), "all_rows"),
-        (ucol("non_null_rows"), "non_null_rows"),
-    ];
-    project(filtered, items)
-}
-
-fn grouped_count_divergence_plan() -> RelationalExpression {
-    let diverging = gt(ucol("all_rows"), ucol("non_null_rows"));
-    let filtered = filter(count_aggregate(vec![uref("customer_id")]), diverging);
-    let items = vec![
-        (ucol("customer_id"), "customer_id"),
-        (ucol("all_rows"), "all_rows"),
-        (ucol("non_null_rows"), "non_null_rows"),
-        (null_lit(), "diff_marker"),
-    ];
-    project(filtered, items)
-}
-
 fn assert_count_divergence(plan: &RelationalExpression, sql: &str) {
     let law = not_null_law("diff_marker");
     let cx = orders_with_nullable_note().violates(plan, &law, sql);
-    let orders = input_table(&cx, "orders");
-    assert_eq!(orders.rows.len(), 1);
-    assert_eq!(cell(orders, 0, "note"), &CellValue::Null);
-    assert_eq!(cx.output.rows.len(), 1);
-    assert_eq!(cell(&cx.output, 0, "all_rows"), &CellValue::Int(1));
-    assert_eq!(cell(&cx.output, 0, "non_null_rows"), &CellValue::Int(0));
-
+    assert_eq!(column_cells(input_table(&cx, "orders"), "note"), [CellValue::Null]);
+    assert_eq!(column_cells(&cx.output, "all_rows"), [CellValue::Int(1)]);
+    assert_eq!(column_cells(&cx.output, "non_null_rows"), [CellValue::Int(0)]);
     orders_with_nullable_note().with(vec![not_null_axiom("orders", "note")]).proves(plan, &law);
 }
 
@@ -147,7 +110,9 @@ fn left_join_fan_out_breaks_preserves_sum_until_payments_are_unique() {
 
 #[test]
 fn inner_join_preserves_sum_only_with_a_not_null_foreign_key_onto_a_unique_parent() {
-    let plan = inner_join_orders_customers_amount_plan();
+    let on = eq(qcol("o", "customer_id"), qcol("c", "customer_id"));
+    let joined = join(JoinKind::Inner, scan("orders", Some("o")), scan("customers", Some("c")), on);
+    let plan = amounts_by_order(joined);
     let customers_key = unique_axiom("customers", &["customer_id"], false);
     let unkeyed = orders_customers("int not null").with(vec![customers_key.clone()]);
     let cx = unkeyed.violates(&plan, &amount_sum(), INNER_JOIN_ORDERS_CUSTOMERS_AMOUNT_SQL);
@@ -183,14 +148,10 @@ fn ungrouped_sum_on_empty_table_fails_not_null_while_preserving_sum() {
     let totals = vec![agg_sum(uref("amount"), "total"), agg_count_star("cnt")];
     let plan = aggregate(scan("orders", None), Vec::new(), totals);
     let order_amounts = order_amounts();
-
     let sql = "SELECT SUM(amount) AS total, COUNT(*) AS cnt FROM orders";
     let cx = order_amounts.violates(&plan, &not_null_law("total"), sql);
     assert!(input_table(&cx, "orders").rows.is_empty());
-    assert_eq!(cx.output.rows.len(), 1);
-    assert_eq!(cell(&cx.output, 0, "total"), &CellValue::Null);
-    assert_eq!(cell(&cx.output, 0, "cnt"), &CellValue::Int(0));
-
+    assert_eq!(cx.output.rows, [row([CellValue::Null, CellValue::Int(0)])]);
     order_amounts.proves(&plan, &not_null_law("cnt"));
     order_amounts.proves(&plan, &preserves_sum_law("orders", "amount", "total"));
 }
@@ -201,8 +162,21 @@ fn count_star_versus_count_nullable_column() {
     orders_with_nullable_note().proves(&raw_plan, &not_null_law("all_rows"));
     orders_with_nullable_note().proves(&raw_plan, &not_null_law("non_null_rows"));
 
-    assert_count_divergence(&ungrouped_count_divergence_plan(), UNGROUPED_COUNT_DIVERGENCE_SQL);
-    assert_count_divergence(&grouped_count_divergence_plan(), GROUPED_COUNT_DIVERGENCE_SQL);
+    let col = |name| (ucol(name), name);
+    let diff = bin(BinaryOp::Sub, ucol("all_rows"), ucol("non_null_rows"));
+    let ungrouped = filter(count_aggregate(Vec::new()), gt(diff, int_lit(0)));
+    let items = vec![(null_lit(), "diff_marker"), col("all_rows"), col("non_null_rows")];
+    assert_count_divergence(&project(ungrouped, items), UNGROUPED_COUNT_DIVERGENCE_SQL);
+
+    let diverging = gt(ucol("all_rows"), ucol("non_null_rows"));
+    let grouped = filter(count_aggregate(vec![uref("customer_id")]), diverging);
+    let items = vec![
+        col("customer_id"),
+        col("all_rows"),
+        col("non_null_rows"),
+        (null_lit(), "diff_marker"),
+    ];
+    assert_count_divergence(&project(grouped, items), GROUPED_COUNT_DIVERGENCE_SQL);
 }
 
 #[test]
