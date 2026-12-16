@@ -191,7 +191,7 @@ mod tests {
 
     use super::*;
     use crate::shared::logic::always;
-    use crate::testing::{scan, schema_catalog, table_instance, table_relation};
+    use crate::testing::{name, names, scan, schema_catalog, table_instance, table_relation};
 
     fn catalog() -> Catalog {
         schema_catalog(&[
@@ -207,14 +207,6 @@ mod tests {
 
     fn law() -> LawName {
         LawName::new("preserves_count")
-    }
-
-    fn name(text: &str) -> ColumnName {
-        ColumnName::new(text)
-    }
-
-    fn names(list: &[&str]) -> Vec<ColumnName> {
-        list.iter().map(|column| name(column)).collect()
     }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(ColumnName, ColumnName)> {

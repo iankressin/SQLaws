@@ -113,11 +113,7 @@ mod tests {
 
     use super::*;
     use crate::shared::logic::lt;
-    use crate::testing::{schema_catalog, table_relation};
-
-    fn name(text: &str) -> ColumnName {
-        ColumnName::new(text)
-    }
+    use crate::testing::{name, schema_catalog, table_relation};
 
     fn below(column: &str) -> impl Fn(&Relation<'_>, &Relation<'_>) -> Result<TwoValued, IrError> {
         let column = name(column);

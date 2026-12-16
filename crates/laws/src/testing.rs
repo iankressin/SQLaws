@@ -145,6 +145,14 @@ fn cell(token: &str) -> CellValue {
     CellValue::Text(token.to_owned())
 }
 
+pub(crate) fn name(text: &str) -> ColumnName {
+    ColumnName::new(text)
+}
+
+pub(crate) fn names(list: &[&str]) -> Vec<ColumnName> {
+    list.iter().copied().map(ColumnName::new).collect()
+}
+
 pub(crate) fn table_relation<'c>(catalog: &'c Catalog, table: &str) -> Relation<'c> {
     Relation::from_table(catalog, &TableName::public(table)).unwrap()
 }

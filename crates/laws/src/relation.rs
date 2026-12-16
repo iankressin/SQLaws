@@ -175,17 +175,13 @@ mod tests {
 
     use super::Relation;
     use crate::shared::logic::{always, is_null};
-    use crate::testing::{schema_catalog, table_relation};
+    use crate::testing::{name, names, schema_catalog, table_relation};
 
     fn catalog() -> Catalog {
         schema_catalog(&["t: a int, b int", "u: a int"])
     }
 
-    fn name(text: &str) -> ColumnName {
-        ColumnName::new(text)
-    }
-
-    fn names(relation: &Relation<'_>) -> Vec<ColumnName> {
+    fn output_names(relation: &Relation<'_>) -> Vec<ColumnName> {
         relation.columns().columns.iter().map(|column| column.name.clone()).collect()
     }
 
@@ -198,7 +194,7 @@ mod tests {
         let unknown = Relation::from_table(&catalog, &TableName::public("nope")).err();
         let unknown_table = IrError::UnknownTable(TableName::public("nope").qualifier());
         assert_eq!(t.plan(), &scan_of_t);
-        assert_eq!(names(&t), [name("a"), name("b")]);
+        assert_eq!(output_names(&t), names(&["a", "b"]));
         assert_eq!(t.table(), Some(&TableName::public("t")));
         assert_eq!(from_plan.table(), None);
         assert_eq!(from_plan.columns(), t.columns());
@@ -220,7 +216,7 @@ mod tests {
         let k = OutputColumn { qualifier: None, name: name("k"), ty, nullable: true };
         assert_eq!(projected.columns().columns, [k]);
         assert_eq!(projected.table(), None);
-        assert_eq!(names(&grouped), [name("a"), name("copies")]);
+        assert_eq!(output_names(&grouped), names(&["a", "copies"]));
         assert_eq!(grouped.column_type(&name("copies")), Ok(SqlType::Int));
         assert!(!grouped.columns().columns[1].nullable);
         assert_eq!(grouped.table(), None);
@@ -234,7 +230,7 @@ mod tests {
         let kept = t.clone().keep(&[name("b"), name("a")]).unwrap();
         let unknown = t.keep(&[name("a"), name("zz")]).unwrap_err();
         let unknown_in_a_plan = derived.keep(&[name("zz")]).unwrap_err();
-        assert_eq!(names(&kept), [name("b"), name("a")]);
+        assert_eq!(output_names(&kept), names(&["b", "a"]));
         assert!(matches!(unknown, IrError::UnknownColumn(_)));
         assert_eq!(unknown.to_string(), "unknown column `public.t.zz`");
         assert_eq!(unknown_in_a_plan.to_string(), "unknown column `zz`");
@@ -251,7 +247,7 @@ mod tests {
         let joined = left.join(JoinKind::Inner, right, always());
         assert!(matches!(same_scope, Err(IrError::DuplicateTableScope(_))));
         assert_eq!(left_b, ColumnRef::qualified(RelationName::new("l"), name("b")));
-        assert_eq!(names(&joined.unwrap()), [name("a"), name("b"), name("a"), name("b")]);
+        assert_eq!(output_names(&joined.unwrap()), names(&["a", "b", "a", "b"]));
     }
 
     #[test]
