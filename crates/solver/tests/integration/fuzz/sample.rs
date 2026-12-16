@@ -173,23 +173,17 @@ fn build_sampling_plan(spec: &CallSpec, bound: usize) -> SamplingPlan {
     let mut foreign_keys: ForeignKeys = BTreeMap::new();
 
     for axiom in &spec.axioms {
-        match axiom.law().as_str() {
-            "not_null" => {
-                if let Some((table, column)) = not_null_hint(axiom) {
-                    not_null_columns.entry(table).or_default().insert(column);
-                }
-            }
-            "foreign_key" => {
-                if let Some((child_table, child_column, target)) = foreign_key_hint(axiom) {
-                    foreign_keys
-                        .entry(child_table)
-                        .or_default()
-                        .entry(child_column)
-                        .or_default()
-                        .insert(target);
-                }
-            }
-            _ => {}
+        let law = axiom.law().as_str();
+        if law == "not_null"
+            && let Some((table, column)) = not_null_hint(axiom)
+        {
+            not_null_columns.entry(table).or_default().insert(column);
+        }
+        if law == "foreign_key"
+            && let Some((child_table, child_column, target)) = foreign_key_hint(axiom)
+        {
+            let child_columns = foreign_keys.entry(child_table).or_default();
+            child_columns.entry(child_column).or_default().insert(target);
         }
     }
 
@@ -203,10 +197,8 @@ fn not_null_hint(axiom: &Call) -> Option<(TableName, ColumnName)> {
 
 fn foreign_key_hint(axiom: &Call) -> Option<(TableName, ColumnName, ForeignKeyTarget)> {
     let child_table = subject_table(axiom).ok()?;
-    let Some(Value::Table(parent_name)) = axiom.get("parent_table") else {
-        return None;
-    };
-    let Some(Value::Schema(parent_schema)) = axiom.get("parent_schema") else {
+    let parent = (axiom.get("parent_table"), axiom.get("parent_schema"));
+    let (Some(Value::Table(parent_name)), Some(Value::Schema(parent_schema))) = parent else {
         return None;
     };
     let parent_table = TableName::new(parent_schema.clone(), parent_name.clone());
@@ -279,32 +271,20 @@ fn generate_table_instance(
     generated: &BTreeMap<TableName, TableInstance>,
     rng: &mut SplitMix64,
 ) -> TableInstance {
-    let columns = schema_column_names(schema);
     let row_count = rng.gen_inclusive_usize(plan.bound);
-    if row_count == 0 {
-        return TableInstance { columns, rows: Vec::new() };
-    }
-    let Some(sources) = build_column_sources(table_name, schema, plan, generated) else {
-        return TableInstance { columns, rows: Vec::new() };
+    let sources: Option<Vec<ColumnSource>> = match row_count {
+        0 => None,
+        _ => schema
+            .columns
+            .iter()
+            .map(|column| resolve_column_source(table_name, column, plan, generated))
+            .collect(),
     };
-    let mut rows = Vec::with_capacity(row_count);
-    for _ in 0..row_count {
-        rows.push(generate_row(&sources, rng));
-    }
-    TableInstance { columns, rows }
-}
-
-fn build_column_sources(
-    table_name: &TableName,
-    schema: &TableSchema,
-    plan: &SamplingPlan,
-    generated: &BTreeMap<TableName, TableInstance>,
-) -> Option<Vec<ColumnSource>> {
-    let mut sources = Vec::with_capacity(schema.columns.len());
-    for column in &schema.columns {
-        sources.push(resolve_column_source(table_name, column, plan, generated)?);
-    }
-    Some(sources)
+    let rows = match sources {
+        Some(sources) => (0..row_count).map(|_| generate_row(&sources, rng)).collect(),
+        None => Vec::new(),
+    };
+    TableInstance { columns: schema_column_names(schema), rows }
 }
 
 fn resolve_column_source(
@@ -352,21 +332,14 @@ fn collect_non_null_column_values(
     target: &ForeignKeyTarget,
     generated: &BTreeMap<TableName, TableInstance>,
 ) -> BTreeSet<CellValue> {
-    let mut values = BTreeSet::new();
     let Some(parent_instance) = generated.get(&target.parent_table) else {
-        return values;
+        return BTreeSet::new();
     };
     let Some(col_idx) = parent_instance.column_index(&target.parent_column) else {
-        return values;
+        return BTreeSet::new();
     };
-    for row in &parent_instance.rows {
-        if let Some(cell) = row.cells.get(col_idx)
-            && !cell.is_null()
-        {
-            values.insert(cell.clone());
-        }
-    }
-    values
+    let cells = parent_instance.rows.iter().filter_map(|row| row.cells.get(col_idx));
+    cells.filter(|cell| !cell.is_null()).cloned().collect()
 }
 
 fn generate_row(sources: &[ColumnSource], rng: &mut SplitMix64) -> Row {

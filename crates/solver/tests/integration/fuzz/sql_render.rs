@@ -37,6 +37,12 @@ impl SelectDistinct {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FromPosition {
+    Select,
+    JoinOperand,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ColumnScope<'a> {
     Qualified(&'a QualifierRewrites),
     Unqualified,
@@ -130,7 +136,7 @@ impl SqlRenderer<'_> {
         limit: Option<&OrderedLimit>,
     ) -> String {
         let (base, predicates) = collect_filters(source);
-        let RenderedFrom { sql: from_sql, rewrites } = self.render_from_source(base);
+        let RenderedFrom { sql: from_sql, rewrites } = self.render_from(base, FromPosition::Select);
         let scope = column_scope_for_source(base, &rewrites);
         let projection = match select_list {
             SelectList::Star => String::from("*"),
@@ -151,16 +157,29 @@ impl SqlRenderer<'_> {
         )
     }
 
-    fn render_from_source(&mut self, source: &RelationalExpression) -> RenderedFrom {
+    fn render_from(
+        &mut self,
+        source: &RelationalExpression,
+        position: FromPosition,
+    ) -> RenderedFrom {
         match source {
             RelationalExpression::Scan { table, alias } => {
                 RenderedFrom::plain(render_scan(table, alias.as_ref()))
             }
-            RelationalExpression::Join { kind, left, right, on } => {
-                self.render_join(*kind, left, right, on)
-            }
             RelationalExpression::Rename { input, alias } => {
                 RenderedFrom::plain(self.render_subquery(input, alias.as_str()))
+            }
+            RelationalExpression::Join { kind, left, right, on } => {
+                let joined = self.render_join(*kind, left, right, on);
+                match position {
+                    FromPosition::Select => joined,
+                    FromPosition::JoinOperand => {
+                        RenderedFrom { sql: format!("({})", joined.sql), rewrites: joined.rewrites }
+                    }
+                }
+            }
+            RelationalExpression::Filter { .. } if position == FromPosition::JoinOperand => {
+                self.render_filtered_join_operand(source)
             }
             RelationalExpression::Filter { .. }
             | RelationalExpression::Project { .. }
@@ -168,28 +187,6 @@ impl SqlRenderer<'_> {
             | RelationalExpression::Limit { .. }
             | RelationalExpression::Distinct { .. } => {
                 RenderedFrom::plain(self.render_auto_subquery(source))
-            }
-        }
-    }
-
-    fn render_join_operand(&mut self, operand: &RelationalExpression) -> RenderedFrom {
-        match operand {
-            RelationalExpression::Scan { table, alias } => {
-                RenderedFrom::plain(render_scan(table, alias.as_ref()))
-            }
-            RelationalExpression::Join { kind, left, right, on } => {
-                let inner = self.render_join(*kind, left, right, on);
-                RenderedFrom { sql: format!("({})", inner.sql), rewrites: inner.rewrites }
-            }
-            RelationalExpression::Rename { input, alias } => {
-                RenderedFrom::plain(self.render_subquery(input, alias.as_str()))
-            }
-            RelationalExpression::Filter { .. } => self.render_filtered_join_operand(operand),
-            RelationalExpression::Project { .. }
-            | RelationalExpression::Aggregate { .. }
-            | RelationalExpression::Limit { .. }
-            | RelationalExpression::Distinct { .. } => {
-                RenderedFrom::plain(self.render_auto_subquery(operand))
             }
         }
     }
@@ -235,8 +232,8 @@ impl SqlRenderer<'_> {
         right: &RelationalExpression,
         on: &ScalarExpression,
     ) -> RenderedFrom {
-        let left_rendered = self.render_join_operand(left);
-        let right_rendered = self.render_join_operand(right);
+        let left_rendered = self.render_from(left, FromPosition::JoinOperand);
+        let right_rendered = self.render_from(right, FromPosition::JoinOperand);
         let mut rewrites = left_rendered.rewrites;
         rewrites.extend(right_rendered.rewrites);
         let kind_sql = match kind {
@@ -256,15 +253,14 @@ fn render_aggregate_select_list(
     aggregates: &[AggregateExpression],
     scope: ColumnScope<'_>,
 ) -> String {
-    let mut items = Vec::with_capacity(group_by.len() + aggregates.len());
-    for col_ref in group_by {
-        let expr_sql = render_column_ref(col_ref, scope);
-        let bare_name = quote_ident(col_ref.column.as_str());
-        items.push(format!("{expr_sql} AS {bare_name}"));
-    }
-    for agg in aggregates {
-        items.push(render_aggregate_expr(agg, scope));
-    }
+    let groups = group_by.iter().map(|col_ref| {
+        format!("{} AS {}", render_column_ref(col_ref, scope), quote_ident(col_ref.column.as_str()))
+    });
+    let aggregates = aggregates.iter().map(|agg| render_aggregate_expr(agg, scope));
+    select_list(&groups.chain(aggregates).collect::<Vec<_>>())
+}
+
+fn select_list(items: &[String]) -> String {
     if items.is_empty() {
         return String::from("*");
     }
@@ -333,16 +329,10 @@ fn render_scan(table: &TableName, alias: Option<&RelationName>) -> String {
 }
 
 fn render_projection_items(items: &[ProjectionItem], scope: ColumnScope<'_>) -> String {
-    if items.is_empty() {
-        return String::from("*");
-    }
-    items
-        .iter()
-        .map(|item| {
-            format!("{} AS {}", render_scalar(&item.expr, scope), quote_ident(item.alias.as_str()))
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+    let rendered = items.iter().map(|item| {
+        format!("{} AS {}", render_scalar(&item.expr, scope), quote_ident(item.alias.as_str()))
+    });
+    select_list(&rendered.collect::<Vec<_>>())
 }
 
 fn render_limit(limit: &OrderedLimit, scope: ColumnScope<'_>) -> String {
@@ -381,24 +371,16 @@ fn render_scalar(expr: &ScalarExpression, scope: ColumnScope<'_>) -> String {
 
 fn render_column_ref(col_ref: &ColumnRef, scope: ColumnScope<'_>) -> String {
     let column = quote_ident(col_ref.column.as_str());
-    match scope {
-        ColumnScope::Qualified(rewrites) => match &col_ref.table {
-            Some(table) => {
-                if let Some(alias) = resolve_rewrite(table, rewrites) {
-                    return format!("{}.{column}", quote_ident(alias.as_str()));
-                }
-                match table.schema() {
-                    Some(schema) => format!(
-                        "{}.{}.{column}",
-                        quote_ident(schema.as_str()),
-                        quote_ident(table.name().as_str())
-                    ),
-                    None => format!("{}.{column}", quote_ident(table.name().as_str())),
-                }
-            }
-            None => column,
-        },
-        ColumnScope::Unqualified => column,
+    let (ColumnScope::Qualified(rewrites), Some(table)) = (scope, &col_ref.table) else {
+        return column;
+    };
+    if let Some(alias) = resolve_rewrite(table, rewrites) {
+        return format!("{}.{column}", quote_ident(alias.as_str()));
+    }
+    let table_name = quote_ident(table.name().as_str());
+    match table.schema() {
+        Some(schema) => format!("{}.{table_name}.{column}", quote_ident(schema.as_str())),
+        None => format!("{table_name}.{column}"),
     }
 }
 
