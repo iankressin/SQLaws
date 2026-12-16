@@ -50,7 +50,7 @@ fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &m
                     "proven bound mismatch:\n{}\nlaw: {law:#?}",
                     case.fmt_context(),
                 );
-                proven.push((law, claim));
+                proven.push((law.clone(), claim));
             }
         }
     }
@@ -94,12 +94,7 @@ fn assert_violated(
     assert_eq!(verdict, Ok(false), "holds must reject the counterexample\n{}", context());
 }
 
-fn assert_proven(
-    case: &FuzzCase,
-    laws: &[(&Call, &Claim)],
-    seed: u64,
-    session: &mut DuckDbSession,
-) {
+fn assert_proven(case: &FuzzCase, laws: &[(Call, &Claim)], seed: u64, session: &mut DuckDbSession) {
     let spec = &case.spec;
     let sql = case.sql.as_str();
     let bound = spec.max_bound.get();
