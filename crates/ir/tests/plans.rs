@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
-use sqlws_ir::BinaryOp::{Add, Gt, Gte, ILike, Like, Lt, Lte, Sub, TextBefore};
+use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
 use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{ArithmeticOperand, EqualityComparison, OrderingComparison};
@@ -917,9 +917,8 @@ mod traversal {
 
     #[test]
     fn scalar_helpers_split_conjuncts_and_map_columns() {
-        let not_b = Expr::unary(Not, col("b"));
-        let rest = bin(BinaryOp::And, not_b, bin(BinaryOp::Or, col("c"), col("a")));
-        let predicate = bin(BinaryOp::And, eq(col("a"), int(1)), rest);
+        let rest = bin(And, Expr::unary(Not, col("b")), bin(Or, col("c"), col("a")));
+        let predicate = bin(And, eq(col("a"), int(1)), rest);
         let parts: Vec<_> = predicate.conjuncts().into_iter().map(ToString::to_string).collect();
         assert_eq!(parts, ["a = 1", "NOT b", "c OR a"]);
         let columns: Vec<_> = predicate.columns().into_iter().map(|c| c.column.as_str()).collect();
@@ -967,7 +966,7 @@ mod display {
     fn dialects_spell_columns_literals_and_pattern_escapes() {
         let like = Expr::binary(Like, col("o.note"), lit(Literal::Text("a%".into())));
         let neg = |value| Expr::unary(Neg, int(value));
-        let conjunction = Expr::binary(BinaryOp::And, like, eq(col("a"), neg(-5)));
+        let conjunction = Expr::binary(And, like, eq(col("a"), neg(-5)));
         let cases = [
             (conjunction, "([o.note] LIKE <'a%'> ESCAPE '!') AND ([a] = (-(<-5>)))"),
             (neg(5), "-<5>"),
@@ -1000,14 +999,12 @@ mod display {
         let orders = || scan("orders");
         let positive = Expr::binary(Gt, col("amount"), int(0));
         let counts = [(AggOp::count_star(), "n"), (agg(Count, "id"), "non_null_n")];
+        let counts_text = "Aggregate [aggs: COUNT(*) AS n, COUNT(id) AS non_null_n]";
         let cases = [
             (rename(orders(), "recent"), "Rename AS recent"),
             (filter(orders(), positive), "Filter [amount > 0]"),
             (Plan::Distinct { input: Box::new(orders()) }, "Distinct"),
-            (
-                aggregate(orders(), &[], counts),
-                "Aggregate [aggs: COUNT(*) AS n, COUNT(id) AS non_null_n]",
-            ),
+            (aggregate(orders(), &[], counts), counts_text),
             (aggregate(orders(), &[], []), "Aggregate []"),
         ];
         for (plan, header) in cases {
@@ -1035,10 +1032,7 @@ mod display {
         assert_eq!(joined(&[Inner, Left]), "INNER | LEFT");
         let unary = [Not, Neg, IsNull, IsNotNull];
         assert_eq!(joined(&unary), "NOT | - | IS NULL | IS NOT NULL");
-        let binary = {
-            use BinaryOp::{And, Eq, Neq, Or};
-            [Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub]
-        };
+        let binary = [BinaryOp::Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub];
         assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | -");
         assert_eq!(joined(&[cref("o.order_id"), cref("total")]), "o.order_id | total");
 
@@ -1058,6 +1052,20 @@ mod display {
         assert_eq!(total.to_string(), "SUM(p.amount) AS total");
         let order_id = ProjectionItem { expr: col("o.id"), alias: ColumnName::new("order_id") };
         assert_eq!(order_id.to_string(), "o.id AS order_id");
+    }
+
+    #[test]
+    fn type_context_display_matches_expected_labels() {
+        assert_eq!(TypeContext::NotOperand.to_string(), "NOT operand");
+        assert_eq!(TypeContext::UnaryNegationOperand.to_string(), "unary negation operand");
+        assert_eq!(EqualityComparison.to_string(), "equality comparison");
+        assert_eq!(OrderingComparison.to_string(), "ordering comparison");
+        assert_eq!(ArithmeticOperand.to_string(), "arithmetic operand");
+        assert_eq!(TypeContext::LogicalOperand.to_string(), "logical operand");
+        assert_eq!(TypeContext::PreservesSumInputColumn.to_string(), "PreservesSum input column");
+        assert_eq!(TypeContext::PreservesSumOutputColumn.to_string(), "PreservesSum output column");
+        let message = "type mismatch in arithmetic operand: expected INT, found TEXT";
+        assert_eq!(mismatch(ArithmeticOperand, Int, Text).unwrap_err().to_string(), message);
     }
 
     #[test]
@@ -1099,7 +1107,6 @@ mod display {
 
     #[test]
     fn formats_scalar_expressions_with_explicit_compound_parens() {
-        use BinaryOp::{And, Or};
         let (un, bin) = (Expr::unary, Expr::binary);
         let cases = [
             (eq(col("o.order_id"), col("p.order_id")), "o.order_id = p.order_id"),
