@@ -24,15 +24,6 @@ enum SelectDistinct {
     Distinct,
 }
 
-impl SelectDistinct {
-    fn keyword(self) -> &'static str {
-        match self {
-            Self::All => "SELECT",
-            Self::Distinct => "SELECT DISTINCT",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FromPosition {
     Select,
@@ -128,9 +119,17 @@ impl SqlRenderer<'_> {
         let scope = column_scope_for_source(base, &rewrites);
         let projection = match select_list {
             SelectList::Star => String::from("*"),
-            SelectList::Projection(items) => render_projection_items(items, scope),
+            SelectList::Projection(items) => star_or_list(items.iter().map(|item| {
+                let alias = quote_ident(item.alias.as_str());
+                format!("{} AS {alias}", render_scalar(&item.expr, scope))
+            })),
             SelectList::Aggregate { group_by, aggregates } => {
-                render_aggregate_select_list(group_by, aggregates, scope)
+                let groups = group_by.iter().map(|col_ref| {
+                    let name = quote_ident(col_ref.column.as_str());
+                    format!("{} AS {name}", render_column_ref(col_ref, scope))
+                });
+                let aggregates = aggregates.iter().map(|agg| render_aggregate_expr(agg, scope));
+                star_or_list(groups.chain(aggregates))
             }
         };
         let where_sql = render_where_clause(&predicates, scope);
@@ -139,13 +138,20 @@ impl SqlRenderer<'_> {
             SelectList::Star | SelectList::Projection(_) => String::new(),
         };
         let suffix = limit.map(|limit| render_limit(limit, scope)).unwrap_or_default();
-        let keyword = distinct.keyword();
+        let keyword = match distinct {
+            SelectDistinct::All => "SELECT",
+            SelectDistinct::Distinct => "SELECT DISTINCT",
+        };
         format!("{keyword} {projection} FROM {from_sql}{where_sql}{group_by_sql}{suffix}")
     }
 
     fn render_from(&mut self, source: &Rel, position: FromPosition) -> RenderedFrom {
         match source {
-            Rel::Scan { table, alias } => RenderedFrom::plain(render_scan(table, alias.as_ref())),
+            Rel::Scan { table, alias } => {
+                let alias =
+                    alias.as_ref().map(|alias| format!(" AS {}", quote_ident(alias.as_str())));
+                RenderedFrom::plain(format!("{}{}", quote_table(table), alias.unwrap_or_default()))
+            }
             Rel::Rename { input, alias } => {
                 RenderedFrom::plain(self.render_subquery(input, alias.as_str()))
             }
@@ -223,19 +229,7 @@ impl SqlRenderer<'_> {
     }
 }
 
-fn render_aggregate_select_list(
-    group_by: &[ColumnRef],
-    aggregates: &[AggregateExpression],
-    scope: ColumnScope<'_>,
-) -> String {
-    let groups = group_by.iter().map(|col_ref| {
-        format!("{} AS {}", render_column_ref(col_ref, scope), quote_ident(col_ref.column.as_str()))
-    });
-    let aggregates = aggregates.iter().map(|agg| render_aggregate_expr(agg, scope));
-    select_list(groups.chain(aggregates))
-}
-
-fn select_list(items: impl Iterator<Item = String>) -> String {
+fn star_or_list(items: impl Iterator<Item = String>) -> String {
     let items = comma_separated(items);
     if items.is_empty() { String::from("*") } else { items }
 }
@@ -286,20 +280,6 @@ fn column_scope_for_source<'a>(source: &Rel, rewrites: &'a Rewrites) -> ColumnSc
         | Rel::Limit { .. }
         | Rel::Distinct { .. } => ColumnScope::Unqualified,
     }
-}
-
-fn render_scan(table: &TableName, alias: Option<&RelationName>) -> String {
-    let quoted_table = quote_table(table);
-    match alias {
-        Some(table_alias) => format!("{quoted_table} AS {}", quote_ident(table_alias.as_str())),
-        None => quoted_table,
-    }
-}
-
-fn render_projection_items(items: &[ProjectionItem], scope: ColumnScope<'_>) -> String {
-    select_list(items.iter().map(|item| {
-        format!("{} AS {}", render_scalar(&item.expr, scope), quote_ident(item.alias.as_str()))
-    }))
 }
 
 fn render_limit(limit: &OrderedLimit, scope: ColumnScope<'_>) -> String {

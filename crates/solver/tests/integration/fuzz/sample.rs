@@ -116,7 +116,8 @@ fn build_sampling_plan(spec: &CallSpec, bound: usize) -> SamplingPlan {
     for axiom in &spec.axioms {
         let law = axiom.law().as_str();
         if law == "not_null"
-            && let Some((table, column)) = not_null_hint(axiom)
+            && let Ok(table) = subject_table(axiom)
+            && let Some(column) = column_value(axiom, "column")
         {
             not_null_columns.entry(table).or_default().insert(column);
         }
@@ -129,10 +130,6 @@ fn build_sampling_plan(spec: &CallSpec, bound: usize) -> SamplingPlan {
     }
     let table_order = topological_table_order(&spec.catalog, &foreign_keys);
     SamplingPlan { bound, table_order, not_null_columns, foreign_keys }
-}
-
-fn not_null_hint(axiom: &Call) -> Option<(TableName, ColumnName)> {
-    Some((subject_table(axiom).ok()?, column_value(axiom, "column")?))
 }
 
 fn foreign_key_hint(axiom: &Call) -> Option<(TableName, ColumnName, ForeignKeyTarget)> {
@@ -158,27 +155,20 @@ fn column_value(axiom: &Call, field: &str) -> Option<ColumnName> {
 }
 
 fn topological_table_order(catalog: &Catalog, foreign_keys: &ForeignKeys) -> Vec<TableName> {
+    let known_parents = |table: &TableName| -> BTreeSet<TableName> {
+        let targets = foreign_keys.get(table).into_iter().flat_map(|cols| cols.values().flatten());
+        let known = targets.filter(|target| catalog.tables.contains_key(&target.parent_table));
+        known.map(|target| target.parent_table.clone()).collect()
+    };
     let mut parents_of: BTreeMap<TableName, BTreeSet<TableName>> =
-        catalog.tables.keys().map(|table| (table.clone(), BTreeSet::new())).collect();
-    for (child, cols) in foreign_keys {
-        let Some(parents) = parents_of.get_mut(child) else {
-            continue;
-        };
-        let valid_parents = cols
-            .values()
-            .flatten()
-            .filter(|target| catalog.tables.contains_key(&target.parent_table))
-            .map(|target| target.parent_table.clone());
-        parents.extend(valid_parents);
-    }
+        catalog.tables.keys().map(|table| (table.clone(), known_parents(table))).collect();
     let mut ordered = Vec::with_capacity(parents_of.len());
-    while !parents_of.is_empty() {
-        let next = parents_of
-            .iter()
-            .find(|(_, parents)| parents.is_empty())
-            .or_else(|| parents_of.iter().next())
-            .map(|(table, _)| table.clone());
-        let Some(table) = next else { break };
+    while let Some(table) = parents_of
+        .iter()
+        .find(|(_, parents)| parents.is_empty())
+        .or_else(|| parents_of.iter().next())
+        .map(|(table, _)| table.clone())
+    {
         parents_of.remove(&table);
         for parents in parents_of.values_mut() {
             parents.remove(&table);
@@ -242,19 +232,12 @@ fn intersect_parent_pools(
     targets: &BTreeSet<ForeignKeyTarget>,
     generated: &Dataset,
 ) -> Vec<CellValue> {
-    let mut iter = targets.iter();
-    let Some(first) = iter.next() else {
+    let mut pools = targets.iter().map(|target| collect_non_null_column_values(target, generated));
+    let Some(first) = pools.next() else {
         return Vec::new();
     };
-    let mut pool = collect_non_null_column_values(first, generated);
-    for target in iter {
-        if pool.is_empty() {
-            break;
-        }
-        let next_values = collect_non_null_column_values(target, generated);
-        pool.retain(|value| next_values.contains(value));
-    }
-    pool.into_iter().collect()
+    let shared = pools.fold(first, |pool, next| pool.intersection(&next).cloned().collect());
+    shared.into_iter().collect()
 }
 
 fn collect_non_null_column_values(
