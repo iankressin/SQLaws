@@ -47,10 +47,8 @@ impl Decoder {
         if point.is_some() && !has_date {
             return self.date_string(text, self.seen);
         }
-        if point.is_some_and(|index| index > 2) {
-            return self.concatenated(text, self.seen);
-        }
-        if text.len() >= 6 && (!has_date || !self.seen.intersects(FieldMask::TIME)) {
+        let run_together = text.len() >= 6 && (!has_date || !self.seen.intersects(FieldMask::TIME));
+        if point.is_some_and(|index| index > 2) || run_together {
             return self.concatenated(text, self.seen);
         }
         self.date_number(text, self.text_month, self.seen)

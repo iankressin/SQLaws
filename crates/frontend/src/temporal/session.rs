@@ -105,13 +105,11 @@ impl SessionSettings {
             Some(schema) => std::slice::from_ref(schema),
             None => self.search_path.as_slice(),
         };
-        for schema in schemas {
-            let candidate = TableName::new(schema.clone(), qualifier.name().clone());
-            if catalog.table(&candidate).is_some() {
-                return Ok(candidate);
-            }
-        }
-        Err(IrError::UnknownTable(qualifier.clone()))
+        schemas
+            .iter()
+            .map(|schema| TableName::new(schema.clone(), qualifier.name().clone()))
+            .find(|candidate| catalog.table(candidate).is_some())
+            .ok_or_else(|| IrError::UnknownTable(qualifier.clone()))
     }
 
     pub(crate) fn local_to_instant(&self, local: Timestamp) -> Result<Timestamp, TemporalError> {
