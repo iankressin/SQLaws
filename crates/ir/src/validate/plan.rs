@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::aggregate::AggregateExpression;
+use crate::aggregate::{AggResult, AggregateExpression};
 use crate::error::{IrError, TypeContext};
 use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
 use crate::names::{ColumnRef, RelationName, TableName, TableQualifier};
@@ -197,19 +197,13 @@ fn aggregate_column(
     agg: &AggregateExpression,
 ) -> Result<OutputColumn, IrError> {
     let argument = agg.op.column().map(|column| input.resolve(column)).transpose()?;
-    let result =
-        agg.op.func.result(argument.map(|column| column.ty), agg.op.distinct).ok_or_else(|| {
-            IrError::UnsupportedAggregateArgument {
-                op: agg.op.clone(),
-                ty: argument.map(|column| column.ty.sql),
-            }
-        })?;
-    Ok(OutputColumn {
-        qualifier: None,
-        name: agg.alias.clone(),
-        ty: result.ty,
-        nullable: result.nullable,
-    })
+    let argument_type = argument.map(|column| column.ty);
+    let Some(AggResult { ty, nullable }) = agg.op.func.result(argument_type, agg.op.distinct)
+    else {
+        let ty = argument_type.map(|argument_type| argument_type.sql);
+        return Err(IrError::UnsupportedAggregateArgument { op: agg.op.clone(), ty });
+    };
+    Ok(OutputColumn { qualifier: None, name: agg.alias.clone(), ty, nullable })
 }
 
 fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<(), IrError> {
@@ -273,43 +267,23 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
 }
 
 fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, IrError> {
+    use BinaryOp::{Add, And, Eq, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
+    use SqlType::{Bool, Text};
+    use TypeContext::{ArithmeticOperand, EqualityComparison, LogicalOperand, OrderingComparison};
     let nullable = left.nullable || right.nullable;
     let promoted = promotes_to_numeric(left.sql(), right.sql());
     let (operand_ty, result_ty, context) = match op {
-        BinaryOp::Eq
-        | BinaryOp::Neq
-        | BinaryOp::Lt
-        | BinaryOp::Lte
-        | BinaryOp::Gt
-        | BinaryOp::Gte
-            if promoted =>
-        {
-            return Ok(Typed::known(SqlType::Bool, nullable));
-        }
-        BinaryOp::Add | BinaryOp::Sub if promoted => {
-            return Ok(Typed::known(SqlType::Numeric, nullable));
-        }
-        BinaryOp::Eq | BinaryOp::Neq => {
-            (left.sql(), SqlType::Bool, TypeContext::EqualityComparison)
-        }
-        BinaryOp::Like | BinaryOp::ILike => {
-            (Some(SqlType::Text), SqlType::Bool, TypeContext::TextPattern)
-        }
-        BinaryOp::TextBefore => {
-            (Some(SqlType::Text), SqlType::Bool, TypeContext::OrderingComparison)
-        }
-        BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => (
-            Some(ordering_operand_type(left, right)),
-            SqlType::Bool,
-            TypeContext::OrderingComparison,
-        ),
-        BinaryOp::Add | BinaryOp::Sub => {
+        Eq | Neq | Lt | Lte | Gt | Gte if promoted => return Ok(Typed::known(Bool, nullable)),
+        Add | Sub if promoted => return Ok(Typed::known(SqlType::Numeric, nullable)),
+        Eq | Neq => (left.sql(), Bool, EqualityComparison),
+        Like | ILike => (Some(Text), Bool, TypeContext::TextPattern),
+        TextBefore => (Some(Text), Bool, OrderingComparison),
+        Lt | Lte | Gt | Gte => (Some(ordering_operand_type(left, right)), Bool, OrderingComparison),
+        Add | Sub => {
             let ty = arithmetic_operand_type(left, right);
-            (Some(ty), ty, TypeContext::ArithmeticOperand)
+            (Some(ty), ty, ArithmeticOperand)
         }
-        BinaryOp::And | BinaryOp::Or => {
-            (Some(SqlType::Bool), SqlType::Bool, TypeContext::LogicalOperand)
-        }
+        And | Or => (Some(Bool), Bool, LogicalOperand),
     };
     require_operand_type(left, operand_ty, context)?;
     require_operand_type(right, operand_ty, context)?;

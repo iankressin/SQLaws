@@ -257,17 +257,16 @@ fn write_node(
 }
 
 fn write_node_header(expr: &RelationalExpression, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    use RelationalExpression::{Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan};
     match expr {
-        RelationalExpression::Scan { table, alias: Some(alias) } => {
+        Scan { table, alias: Some(alias) } => {
             write!(f, "Scan {table} AS {}", SqlIdent(alias.as_str()))
         }
-        RelationalExpression::Scan { table, alias: None } => write!(f, "Scan {table}"),
-        RelationalExpression::Filter { predicate, .. } => write!(f, "Filter [{predicate}]"),
-        RelationalExpression::Project { items, .. } => {
-            write!(f, "Project [{}]", CommaSeparated(items))
-        }
-        RelationalExpression::Join { kind, on, .. } => write!(f, "Join [{kind} ON {on}]"),
-        RelationalExpression::Aggregate { group_by, aggregates, .. } => {
+        Scan { table, alias: None } => write!(f, "Scan {table}"),
+        Filter { predicate, .. } => write!(f, "Filter [{predicate}]"),
+        Project { items, .. } => write!(f, "Project [{}]", CommaSeparated(items)),
+        Join { kind, on, .. } => write!(f, "Join [{kind} ON {on}]"),
+        Aggregate { group_by, aggregates, .. } => {
             let mut sections = Vec::new();
             if !group_by.is_empty() {
                 sections.push(format!("group_by: {}", CommaSeparated(group_by)));
@@ -277,12 +276,8 @@ fn write_node_header(expr: &RelationalExpression, f: &mut fmt::Formatter<'_>) ->
             }
             write!(f, "Aggregate [{}]", sections.join("; "))
         }
-        RelationalExpression::Distinct { .. } => f.write_str("Distinct"),
-        RelationalExpression::Limit { limit, .. } => {
-            write!(f, "Limit {} [{}]", limit.count, CommaSeparated(&limit.keys))
-        }
-        RelationalExpression::Rename { alias, .. } => {
-            write!(f, "Rename AS {}", SqlIdent(alias.as_str()))
-        }
+        Distinct { .. } => f.write_str("Distinct"),
+        Limit { limit, .. } => write!(f, "Limit {} [{}]", limit.count, CommaSeparated(&limit.keys)),
+        Rename { alias, .. } => write!(f, "Rename AS {}", SqlIdent(alias.as_str())),
     }
 }
