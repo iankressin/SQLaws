@@ -72,7 +72,8 @@ fn assert_matches_postgres(table: &str, sessions: &[Session], min_checks: usize)
     for [input, names, date, timestamp, timestamptz] in
         tsv::rows(table, ["input", "sessions", "date", "timestamp", "timestamptz"])
     {
-        let (input, expected) = (tsv::unescape(input), [date, timestamp, timestamptz].map(outcome));
+        let input = tsv::unescape(input);
+        let expected = [date, timestamp, timestamptz].map(outcome);
         for session in parse_sessions(names, sessions) {
             cases.push((input.clone(), session, expected.clone()));
         }
@@ -251,6 +252,8 @@ fn session_settings_read_time_zones_numbers_posix_specs_and_date_orders() {
     assert_named(&["UTC+05", "UTC+167:59:60", "EST5EDT4:30:30", "<+05>-5:00:00"]);
     assert_rejected(&["UTC+05:30:30", "UTC+167:59:59", "<+05>-0:00:30", "EST5:00:01EDT"]);
     assert_rejected(&["168", "167.99999999999999", "0530", "5:30", "1e1", "UTC+168", "abc25def"]);
-    let orders = [" dmy ", "YMD", "MDY", "ISO"].map(DateOrder::from_setting);
-    assert_eq!(orders, [Some(DateOrder::Dmy), Some(DateOrder::Ymd), Some(DateOrder::Mdy), None]);
+    assert_eq!(DateOrder::from_setting(" dmy "), Some(DateOrder::Dmy));
+    assert_eq!(DateOrder::from_setting("YMD"), Some(DateOrder::Ymd));
+    assert_eq!(DateOrder::from_setting("MDY"), Some(DateOrder::Mdy));
+    assert_eq!(DateOrder::from_setting("ISO"), None);
 }
