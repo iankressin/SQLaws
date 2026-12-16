@@ -164,3 +164,56 @@ pub(crate) fn assert_invariant_err<T>(result: &Result<T, SolverError>) {
         ) => panic!("expected InternalInvariant, got {other:?}"),
     }
 }
+
+pub(crate) const ALL_SQL_TYPES: [SqlType; 8] = [
+    SqlType::Int,
+    SqlType::Bool,
+    SqlType::Text,
+    SqlType::Date,
+    SqlType::Timestamp,
+    SqlType::TimestampTz,
+    SqlType::Numeric,
+    SqlType::Opaque,
+];
+
+/// SQL three-valued truth, ordered `False < Unknown < True` so that Kleene `AND` is the minimum
+/// of its operands and `OR` the maximum.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum TriBool {
+    False,
+    Unknown,
+    True,
+}
+
+impl From<bool> for TriBool {
+    fn from(value: bool) -> Self {
+        if value { Self::True } else { Self::False }
+    }
+}
+
+pub(crate) fn assert_sym_bool(actual: &SymBool, expected: TriBool, row: &dyn std::fmt::Debug) {
+    assert_eq!(eval_z3_bool(&actual.is_null), expected == TriBool::Unknown, "is_null: {row:?}");
+    assert_eq!(eval_z3_bool(&actual.is_true()), expected == TriBool::True, "is_true: {row:?}");
+    assert_eq!(eval_z3_bool(&actual.is_false()), expected == TriBool::False, "is_false: {row:?}");
+    if expected != TriBool::Unknown {
+        assert_eq!(eval_z3_bool(&actual.val), expected == TriBool::True, "val: {row:?}");
+    }
+}
+
+pub(crate) fn assert_unsat(constraints: &[&Bool]) {
+    let solver = Solver::new();
+    for constraint in constraints {
+        solver.assert(*constraint);
+    }
+    assert_eq!(solver.check(), SatResult::Unsat);
+}
+
+pub(crate) fn with_empty_extractor<R>(
+    check: impl FnOnce(&mut crate::extract::Extractor<'_>) -> R,
+) -> R {
+    let solver = Solver::new();
+    assert_eq!(solver.check(), SatResult::Sat);
+    let model = solver.get_model().expect("empty solver must produce a model");
+    let text_domain = crate::text_domain::TextDomain::from_plans([]);
+    check(&mut crate::extract::Extractor::new(&model, &text_domain))
+}
