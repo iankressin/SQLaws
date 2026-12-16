@@ -39,17 +39,14 @@ impl CheckError {
             let escape = if cfg!(windows) { "''" } else { "'\\''" };
             path.to_string_lossy().replace('\'', escape)
         };
-        let checker = job.sqlws_path.as_deref().map_or_else(
-            || "sqlws".to_owned(),
-            |path| {
-                let prefix = if cfg!(windows) { "& " } else { "" };
-                format!("{prefix}'{}'", quote(path))
-            },
-        );
+        let prefix = if cfg!(windows) { "& " } else { "" };
+        let checker = match &job.sqlws_path {
+            Some(path) => format!("{prefix}'{}'", quote(path)),
+            None => "sqlws".to_owned(),
+        };
+        let (schema, query) = (quote(&job.schema_path), quote(&job.query_path));
         format!(
-            "{message}. Run {checker} check --schema '{}' --format json '{}' manually",
-            quote(&job.schema_path),
-            quote(&job.query_path)
+            "{message}. Run {checker} check --schema '{schema}' --format json '{query}' manually"
         )
     }
 }

@@ -2,15 +2,21 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, bounded};
-use ls_types::{Diagnostic, DiagnosticSeverity, Position, PublishDiagnosticsParams, Range, Uri};
-use lsp_server::{Message, Notification, Request, Response};
-use serde_json::{Value, json};
+use crossbeam_channel::{RecvTimeoutError, unbounded};
+use lsp_server::{Connection, Message, Notification, Request};
+use serde_json::json;
+
+#[path = "../src/tests/support.rs"]
+mod support;
+
+use support::{
+    Project, SCHEMA, assert_errors, assert_unavailable, at, change_params, document, editor_open,
+    exit, initialize, notify, published, range_of,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -31,6 +37,21 @@ impl Server {
             assert!(Instant::now() < deadline, "{hung}");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn connect(&mut self) -> (Connection, JoinHandle<()>) {
+        let mut input = self.0.stdin.take().unwrap();
+        let mut output = BufReader::new(self.0.stdout.take().unwrap());
+        let (sender, outgoing) = unbounded::<Message>();
+        let (incoming, receiver) = unbounded();
+        thread::spawn(move || outgoing.iter().for_each(|message| send(&mut input, message)));
+        let reader = thread::spawn(move || {
+            while !output.fill_buf().unwrap().is_empty() {
+                let frame = Message::read(&mut output).unwrap().expect("incomplete LSP frame");
+                incoming.send(frame).unwrap();
+            }
+        });
+        (Connection { sender, receiver }, reader)
     }
 }
 
@@ -57,132 +78,44 @@ fn broken_stdout_exits_with_stdin_open() {
     assert_eq!(server.wait(Duration::from_secs(2), hung).code(), Some(1));
 }
 
-struct Project(PathBuf);
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-struct Client {
-    server: Server,
-    input: ChildStdin,
-    output: Receiver<Option<Message>>,
-}
-
-impl Client {
-    fn start(project: &Project) -> Self {
-        let mut server = Server::spawn(Stdio::inherit());
-        let input = server.0.stdin.take().unwrap();
-        let mut stdout = BufReader::new(server.0.stdout.take().unwrap());
-        let (sender, output) = bounded(1);
-        thread::spawn(move || {
-            while !stdout.fill_buf().unwrap().is_empty() {
-                let frame = Message::read(&mut stdout).unwrap().expect("incomplete LSP frame");
-                sender.send(Some(frame))?;
-            }
-            sender.send(None)
-        });
-        let mut client = Self { server, input, output };
-        let init = json!({
-            "capabilities": {"workspace": {"inlayHint": {"refreshSupport": true}}},
-            "initializationOptions": {"sqlwsPath": project.0.join("missing-sqlws")}
-        });
-        let result = client.request(1, "initialize", init);
-        assert_eq!(result["capabilities"]["positionEncoding"], "utf-16");
-        client.notify("initialized", json!({}));
-        client
-    }
-
-    fn receive(&mut self) -> Message {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let message = self.output.recv_deadline(deadline).unwrap().expect("unexpected EOF");
-            let Message::Request(request) = message else { return message };
-            assert_eq!(request.method, "workspace/inlayHint/refresh");
-            send(&mut self.input, Response::new_ok(request.id, ()));
-        }
-    }
-
-    fn request(&mut self, id: i32, method: &str, params: Value) -> Value {
-        send(&mut self.input, Request::new(id.into(), method.to_owned(), params));
-        let Message::Response(response) = self.receive() else { panic!("expected {method} reply") };
-        assert_eq!(response.id, id.into());
-        assert!(response.error.is_none(), "{response:?}");
-        response.result.unwrap_or_default()
-    }
-
-    fn notify(&mut self, method: &str, params: Value) {
-        send(&mut self.input, Notification::new(method.to_owned(), params));
-    }
-
-    fn diagnostics(&mut self, uri: &Uri, version: i32) -> Vec<Diagnostic> {
-        let Message::Notification(note) = self.receive() else { panic!("expected diagnostics") };
-        assert_eq!(note.method, "textDocument/publishDiagnostics");
-        let params: PublishDiagnosticsParams = serde_json::from_value(note.params).unwrap();
-        assert_eq!(params.uri, *uri);
-        assert_eq!(params.version, Some(version));
-        params.diagnostics
-    }
-
-    fn shutdown(mut self) {
-        assert_eq!(self.request(5, "shutdown", Value::Null), Value::Null);
-        self.notify("exit", Value::Null);
-        drop(self.input);
-        assert!(self.output.recv_timeout(TIMEOUT).unwrap().is_none(), "stray stdout");
-        let status = self.server.wait(TIMEOUT, "server hung after exit");
-        assert!(status.success(), "{status}");
-    }
-}
-
 #[test]
 fn standalone_stdio() {
-    let temp = std::path::absolute(std::env::temp_dir()).unwrap();
-    let dir = temp.join(format!("sqlws stdio {}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let project = Project(dir);
-    let query = project.0.join("query.sql");
-    let uri = Uri::from_file_path(&query).unwrap();
-    let schema = r#"[[tables]]
-name = "orders"
-columns = [{ name = "order_id", type = "int", nullable = false }]
-"#;
-    fs::write(project.0.join("schema.toml"), schema).unwrap();
+    let project = Project::new("stdio");
+    project.write("schema.toml", SCHEMA);
     let invalid = "-- @law unique(order_id)\r\nSELECT 'é🦀', ) FROM orders";
-    fs::write(&query, invalid).unwrap();
+    let query = project.write("query.sql", invalid);
+    let uri = project.uri("query.sql");
 
-    let mut client = Client::start(&project);
-    let item = json!({"uri": uri, "languageId": "sql", "version": 1, "text": invalid});
-    client.notify("textDocument/didOpen", json!({"textDocument": item}));
-    let errors = client.diagnostics(&uri, 1);
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].severity, Some(DiagnosticSeverity::ERROR));
-    assert_eq!(errors[0].range, Range::new(Position::new(1, 14), Position::new(1, 15)));
-    assert!(errors[0].message.contains("SQL parse error"));
-    let law = json!({"textDocument": {"uri": uri}, "position": Position::new(0, 11)});
-    let items = client.request(2, "textDocument/completion", law.clone());
+    let mut server = Server::spawn(Stdio::inherit());
+    let init = json!({
+        "capabilities": {"workspace": {"inlayHint": {"refreshSupport": true}}},
+        "initializationOptions": {"sqlwsPath": project.0.join("missing-sqlws")}
+    });
+    let (client, reader) = server.connect();
+    assert_eq!(initialize(&client, init)["capabilities"]["positionEncoding"], "utf-16");
+    editor_open(&client, &uri, invalid);
+    assert_errors(&published(&client, &uri, 1), &[(range_of((1, 14), (1, 15)), "SQL parse error")]);
+    let items = at(&client, &uri, "textDocument/completion", 0, 11);
     assert_eq!(items[0]["label"], "unique");
 
     let valid = "-- @law unique(order_id)\r\nSELECT order_id FROM orders";
-    let change =
-        json!({"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": valid}]});
-    client.notify("textDocument/didChange", change);
-    assert!(client.diagnostics(&uri, 2).is_empty());
+    notify(&client, "textDocument/didChange", change_params(&uri, 2, valid));
+    assert!(published(&client, &uri, 2).is_empty());
     fs::write(&query, valid).unwrap();
-    let document = json!({"textDocument": {"uri": uri}});
-    client.notify("textDocument/didSave", document.clone());
-    assert!(client.diagnostics(&uri, 2).is_empty());
-    let warnings = client.diagnostics(&uri, 2);
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0].severity, Some(DiagnosticSeverity::WARNING));
-    assert!(warnings[0].message.starts_with("Check unavailable:"));
-    assert!(warnings[0].message.contains("sqlwsPath"));
+    notify(&client, "textDocument/didSave", document(&uri));
+    assert!(published(&client, &uri, 2).is_empty());
+    assert_unavailable(&published(&client, &uri, 2), "sqlwsPath");
 
-    assert_eq!(client.request(3, "textDocument/completion", law.clone()), items);
-    let hover = client.request(4, "textDocument/hover", law);
+    assert_eq!(at(&client, &uri, "textDocument/completion", 0, 11), items);
+    let hover = at(&client, &uri, "textDocument/hover", 0, 11);
     assert!(hover["contents"]["value"].as_str().unwrap().contains("-- @law unique(order_id)"));
-    client.notify("textDocument/didClose", document);
-    assert!(client.diagnostics(&uri, 2).is_empty());
-    client.shutdown();
+    notify(&client, "textDocument/didClose", document(&uri));
+    assert!(published(&client, &uri, 2).is_empty());
+    exit(&client);
+    drop(client.sender);
+    let stray = client.receiver.recv_timeout(TIMEOUT);
+    assert!(matches!(stray, Err(RecvTimeoutError::Disconnected)), "stray stdout");
+    reader.join().unwrap();
+    let status = server.wait(TIMEOUT, "server hung after exit");
+    assert!(status.success(), "{status}");
 }

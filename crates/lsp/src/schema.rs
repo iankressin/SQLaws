@@ -74,13 +74,8 @@ pub(crate) fn file_path(uri: &Uri) -> Option<PathBuf> {
 
 impl Workspace {
     pub(crate) fn new(init: Initialization) -> Self {
-        let folders = init
-            .params
-            .workspace_folders
-            .into_iter()
-            .flatten()
-            .filter_map(|folder| file_path(&folder.uri))
-            .collect();
+        let workspace_folders = init.params.workspace_folders.into_iter().flatten();
+        let folders = workspace_folders.filter_map(|folder| file_path(&folder.uri)).collect();
         let root = init.root_uri.as_ref().and_then(file_path);
         Self { folders, root, options: init.options.unwrap_or_default() }
     }

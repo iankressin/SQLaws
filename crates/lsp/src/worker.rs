@@ -37,15 +37,9 @@ pub(crate) fn command(job: &CheckJob, path: Option<&OsStr>) -> Result<Command, C
             .ok_or(CheckError::Launch)?,
     };
     let mut command = Command::new(program);
-    command
-        .arg("check")
-        .arg("--schema")
-        .arg(&job.schema_path)
-        .args(["--format", "json"])
-        .arg(&job.query_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.args(["check", "--schema"]).arg(&job.schema_path);
+    command.args(["--format", "json"]).arg(&job.query_path);
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     Ok(command)
 }
 

@@ -32,12 +32,8 @@ pub(crate) fn analyze(text: &str, schema: &SchemaState) -> Analysis {
     if let Some(first) = analysis.first_marker()
         && let Err(error) = analysis.validate(text, first, schema)
     {
-        analysis.issue(
-            text,
-            diagnostic_span(text, &error),
-            DiagnosticSeverity::ERROR,
-            error.to_string(),
-        );
+        let span = diagnostic_span(text, &error);
+        analysis.issue(text, span, DiagnosticSeverity::ERROR, error.to_string());
     }
     analysis
 }
@@ -83,13 +79,8 @@ impl Analysis {
         directives: &QueryDirectives,
         spec: VerificationSpec,
     ) {
-        if directives.laws.len() != spec.laws.len()
-            || directives
-                .laws
-                .iter()
-                .zip(&spec.laws)
-                .any(|(directive, claim)| directive.call.law() != &claim.label.law)
-        {
+        let directive_laws = directives.laws.iter().map(|directive| directive.call.law());
+        if !directive_laws.eq(spec.laws.iter().map(|claim| &claim.label.law)) {
             self.warn(text, "Check unavailable: prepared laws do not match the query directives");
             return;
         }
