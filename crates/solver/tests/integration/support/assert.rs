@@ -144,7 +144,7 @@ pub(crate) fn pinned_outcome(
 }
 
 /// Whether `law` holds on `dataset` as the output of scanning `table`, asserting that the solver
-/// agrees once `dataset` is pinned and that its counterexample is then exactly `dataset`.
+/// agrees up to bound 2 once `dataset` is pinned and that its counterexample is then `dataset`.
 pub(crate) fn holds_on_scan(catalog: &Catalog, table: &str, law: &Call, dataset: &Dataset) -> bool {
     let plan = scan(table, None);
     let rows = &dataset[&TableName::public(table)];
