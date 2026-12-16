@@ -349,17 +349,25 @@ fn render_literal(literal: &Literal) -> String {
     }
 }
 
-// DuckDB writes and parses astronomical year 0 as `0001-..-.. (BC)`, with the era right after the
-// date part even in a timestamp, where PostgreSQL writes ` BC` at the very end.
 fn duckdb_date_text(date: Date) -> String {
-    date.to_string().replace(" BC", " (BC)")
+    date.civil().map_or_else(|| date.to_string(), duckdb_civil_date_text)
 }
 
 fn duckdb_timestamp_text(timestamp: Timestamp, utc_offset: &str) -> String {
-    let (Some(date), Some((_, time))) = (timestamp.date(), timestamp.civil()) else {
+    let Some((date, CivilTime { hour, minute, second, microsecond })) = timestamp.civil() else {
         return timestamp.to_string();
     };
-    let CivilTime { hour, minute, second, microsecond } = time;
-    let date = duckdb_date_text(date);
+    let date = duckdb_civil_date_text(date);
     format!("{date} {hour:02}:{minute:02}:{second:02}.{microsecond:06}{utc_offset}")
+}
+
+// DuckDB writes and parses astronomical year 0 as `0001-..-.. (BC)` with the era right after the
+// date part, where PostgreSQL appends ` BC` after the time and offset.
+fn duckdb_civil_date_text(date: CivilDate) -> String {
+    let (year, era) = if date.year > 0 {
+        (i64::from(date.year), "")
+    } else {
+        (1 - i64::from(date.year), " (BC)")
+    };
+    format!("{year:04}-{:02}-{:02}{era}", date.month, date.day)
 }
