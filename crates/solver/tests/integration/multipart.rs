@@ -8,20 +8,8 @@ fn qscan(table: &TableName) -> RelationalExpression {
     RelationalExpression::Scan { table: table.clone(), alias: None }
 }
 
-type Dataset = BTreeMap<TableName, TableInstance>;
-
 fn ids(id: i128) -> TableInstance {
     table_rows(&["id"], vec![row([CellValue::Int(id)])])
-}
-
-fn cross_schema_orders_catalog() -> (TableName, TableName, Catalog) {
-    let s1 = TableName::qualified("s1", "orders");
-    let s2 = TableName::qualified("s2", "orders");
-    let cat = catalog(vec![
-        qtable("s1", "orders", "id int not null, tag text"),
-        qtable("s2", "orders", "id int not null, note text not null"),
-    ]);
-    (s1, s2, cat)
 }
 
 fn s1_join_s2(s1: &TableName, s2: &TableName, kind: JoinKind) -> RelationalExpression {
@@ -32,14 +20,20 @@ fn s1_join_s2(s1: &TableName, s2: &TableName, kind: JoinKind) -> RelationalExpre
 }
 
 #[test]
-fn cross_schema_unaliased_inner_and_left_join_verify_and_replay() {
-    let (s1, s2, cat) = cross_schema_orders_catalog();
-    let orders = verifier(cat, 3);
+fn cross_schema_unaliased_joins_verify_replay_and_keep_duplicates_and_null_padding_in_duckdb() {
+    let s1 = TableName::qualified("s1", "orders");
+    let s2 = TableName::qualified("s2", "orders");
+    let cat = catalog(vec![
+        qtable("s1", "orders", "id int not null, tag text"),
+        qtable("s2", "orders", "id int not null, note text not null"),
+    ]);
+    let orders = verifier(cat.clone(), 3);
     let not_null_note = not_null_law("note");
     let unique_order = unique_law(&["order_id"], false);
     let inner_plan = s1_join_s2(&s1, &s2, JoinKind::Inner);
+    let inner_sql = render_sql(&inner_plan);
     orders.proves(&inner_plan, &not_null_note);
-    let inner_cx = orders.violates(&inner_plan, &unique_order, &render_sql(&inner_plan));
+    let inner_cx = orders.violates(&inner_plan, &unique_order, &inner_sql);
     assert!(inner_cx.output.rows.len() >= 2);
     let left_plan = s1_join_s2(&s1, &s2, JoinKind::Left);
     let left_sql = render_sql(&left_plan);
@@ -48,13 +42,7 @@ fn cross_schema_unaliased_inner_and_left_join_verify_and_replay() {
     assert!(column_cells(&left_cx.output, "note").contains(&CellValue::Null));
     let dup_cx = orders.violates(&left_plan, &unique_order, &left_sql);
     assert!(dup_cx.output.rows.len() >= 2);
-}
 
-#[test]
-fn cross_schema_join_duckdb_handles_empty_nulls_duplicates_and_left_padding() {
-    let (s1, s2, cat) = cross_schema_orders_catalog();
-    let inner_sql = render_sql(&s1_join_s2(&s1, &s2, JoinKind::Inner));
-    let left_sql = render_sql(&s1_join_s2(&s1, &s2, JoinKind::Left));
     let out_cols = &["order_id", "tag", "note"];
     let empty = BTreeMap::from([
         (s1.clone(), table_rows(&["id", "tag"], Vec::new())),
@@ -142,8 +130,7 @@ fn pathological_dotted_and_delimiter_names_keep_z3_symbols_independent() {
     let items = vec![(q3col(&left_table, "v"), "left_v"), (q3col(&right_table, "v"), "right_v")];
     let plan = project(joined, items);
     let law = unique_law(&["left_v"], false);
-    let test_spec = verifier(cat.clone(), 2).spec(&law);
-    let smt2 = law_smt2(&plan, &test_spec, &law, 2).expect("dump_smt2 must succeed");
+    let smt2 = verifier(cat.clone(), 2).smt2(&plan, &law).expect("dump_smt2 must succeed");
     assert!(smt2.contains("t0_a.\"b.c\""), "expected indexed t0 symbol in:\n{smt2}");
     assert!(smt2.contains("t1_\"a.b\".c"), "expected indexed t1 symbol in:\n{smt2}");
     let left_only = project(qscan(&left_table), vec![(q3col(&left_table, "v"), "left_v")]);

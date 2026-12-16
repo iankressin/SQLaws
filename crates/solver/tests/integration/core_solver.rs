@@ -1,34 +1,17 @@
 use crate::support::prelude::*;
 
-const LEFT_JOIN_ORDERS_PAYMENTS_SQL: &str = concat!(
-    "SELECT o.order_id AS order_id, p.payment_id AS payment_id ",
-    "FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id",
-);
+const LEFT_JOIN_ORDERS_PAYMENTS_SQL: &str = "SELECT o.order_id AS order_id, \
+    p.payment_id AS payment_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id";
 
-const INNER_JOIN_ORDERS_PAYMENTS_SQL: &str = concat!(
-    "SELECT o.order_id AS order_id, p.payment_id AS payment_id ",
-    "FROM orders o INNER JOIN payments p ON o.order_id = p.order_id",
-);
-
-const LEFT_JOIN_ORDERS_CUSTOMERS_SQL: &str = concat!(
-    "SELECT o.order_id AS order_id, c.name AS name ",
-    "FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id",
-);
-
-const SELF_JOIN_ORDERS_SQL: &str = concat!(
-    "SELECT o1.order_id AS order_id, o2.order_id AS parent_order_id ",
-    "FROM orders o1 LEFT JOIN orders o2 ON o1.parent_id = o2.order_id",
-);
-
-fn orders_payments_catalog() -> Catalog {
-    tables(&[
-        ("orders", "order_id int not null"),
-        ("payments", "payment_id int not null, order_id int not null"),
-    ])
-}
+const INNER_JOIN_ORDERS_PAYMENTS_SQL: &str = "SELECT o.order_id AS order_id, \
+    p.payment_id AS payment_id FROM orders o INNER JOIN payments p ON o.order_id = p.order_id";
 
 fn orders_payments(max_bound: usize) -> Verifier {
-    verifier(orders_payments_catalog(), max_bound)
+    let catalog = tables(&[
+        ("orders", "order_id int not null"),
+        ("payments", "payment_id int not null, order_id int not null"),
+    ]);
+    verifier(catalog, max_bound)
 }
 
 fn orders_key() -> Call {
@@ -46,55 +29,35 @@ fn orders_payments_join_plan(kind: JoinKind) -> RelationalExpression {
     project(joined, items)
 }
 
-fn orders_customers(customer_id_type: &str) -> Verifier {
-    let order_columns = format!("order_id int not null, customer_id {customer_id_type}");
-    let customer_columns = "customer_id int not null, name text not null";
-    verifier(tables(&[("orders", &order_columns), ("customers", customer_columns)]), 3)
-}
-
-fn status_filter_plan(op: BinaryOp) -> RelationalExpression {
-    let cancelled = bin(op, ucol("status"), text_lit("cancelled"));
-    project_columns(scan_where("orders", cancelled), &["id", "status"])
-}
-
-fn self_join_orders_catalog() -> Catalog {
-    tables(&[("orders", "order_id int not null, parent_id int")])
-}
-
-fn id_amount_orders() -> Verifier {
-    verifier(tables(&[("orders", "id int not null, amount int not null")]), 2)
-}
-
 #[test]
-fn left_join_fan_out_breaks_unique_order_id_until_payments_are_unique() {
-    let plan = orders_payments_join_plan(JoinKind::Left);
-    let law = unique_law(&["order_id"], false);
+fn left_join_fans_out_until_payments_are_unique_and_null_pads_while_inner_join_only_fans_out() {
+    let left = orders_payments_join_plan(JoinKind::Left);
+    let unique_order = unique_law(&["order_id"], false);
     let keyed = orders_payments(3).with(vec![orders_key()]);
-    let cx = keyed.violates(&plan, &law, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
-    let order_ids = column_cells(input_table(&cx, "orders"), "order_id");
-    let paid_ids = column_cells(input_table(&cx, "payments"), "order_id");
+    let cx = keyed.violates(&left, &unique_order, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
+    let order_ids = input_cells(&cx, "orders", "order_id");
+    let paid_ids = input_cells(&cx, "payments", "order_id");
     assert!((1..=2).contains(&order_ids.len()));
     assert_eq!(paid_ids.len(), 2);
     assert!(paid_ids[0] == paid_ids[1] && order_ids.contains(&paid_ids[0]), "{cx:?}");
-    orders_payments(3).with(vec![orders_key(), payments_key()]).proves(&plan, &law);
-}
-
-#[test]
-fn left_join_pads_unmatched_payments_with_null_while_inner_join_keeps_them_but_fans_out() {
-    let keyed = orders_payments(3).with(vec![orders_key()]);
+    orders_payments(3).with(vec![orders_key(), payments_key()]).proves(&left, &unique_order);
     let not_null_payment = not_null_law("payment_id");
-    let left = orders_payments_join_plan(JoinKind::Left);
     let cx = keyed.violates(&left, &not_null_payment, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
     assert_eq!(input_table(&cx, "orders").rows.len(), 1);
     assert!(input_table(&cx, "payments").rows.is_empty());
     assert_eq!(column_cells(&cx.output, "payment_id"), [CellValue::Null]);
     let inner = orders_payments_join_plan(JoinKind::Inner);
     keyed.proves(&inner, &not_null_payment);
-    keyed.violates(&inner, &unique_law(&["order_id"], false), INNER_JOIN_ORDERS_PAYMENTS_SQL);
+    keyed.violates(&inner, &unique_order, INNER_JOIN_ORDERS_PAYMENTS_SQL);
 }
 
 #[test]
 fn foreign_key_proves_left_join_right_column_not_null_unless_the_child_may_be_null() {
+    let orders_customers = |customer_id_type: &str| {
+        let order_columns = format!("order_id int not null, customer_id {customer_id_type}");
+        let customer_columns = "customer_id int not null, name text not null";
+        verifier(tables(&[("orders", &order_columns), ("customers", customer_columns)]), 3)
+    };
     let on = eq(qcol("o", "customer_id"), qcol("c", "customer_id"));
     let joined = join(JoinKind::Left, scan("orders", Some("o")), scan("customers", Some("c")), on);
     let plan =
@@ -102,18 +65,22 @@ fn foreign_key_proves_left_join_right_column_not_null_unless_the_child_may_be_nu
     let law = not_null_law("name");
     let fk = fk_axiom("orders", "customer_id", "customers", "customer_id");
     orders_customers("int not null").with(vec![fk.clone()]).proves(&plan, &law);
-    let nullable_child = orders_customers("int").with(vec![fk.clone()]);
-    nullable_child.violates(&plan, &law, LEFT_JOIN_ORDERS_CUSTOMERS_SQL);
-    let constrained =
-        orders_customers("int").with(vec![fk, not_null_axiom("orders", "customer_id")]);
-    constrained.proves(&plan, &law);
+    let sql = "SELECT o.order_id AS order_id, c.name AS name \
+        FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id";
+    let nullable_child = orders_customers("int");
+    nullable_child.with(vec![fk.clone()]).violates(&plan, &law, sql);
+    nullable_child.with(vec![fk, not_null_axiom("orders", "customer_id")]).proves(&plan, &law);
 }
 
 #[test]
 fn text_literal_filters_drop_nulls_and_emit_the_exact_domain_literal() {
     let orders = verifier(tables(&[("orders", "id int not null, status text")]), 3);
+    let status_filter = |op| {
+        let cancelled = bin(op, ucol("status"), text_lit("cancelled"));
+        project_columns(scan_where("orders", cancelled), &["id", "status"])
+    };
     let unique_id = unique_law(&["id"], false);
-    let neq_plan = status_filter_plan(BinaryOp::Neq);
+    let neq_plan = status_filter(BinaryOp::Neq);
     orders.proves(&neq_plan, &not_null_law("status"));
     let sql = "SELECT id, status FROM orders WHERE status != 'cancelled'";
     let cx = orders.violates(&neq_plan, &unique_id, sql);
@@ -121,7 +88,7 @@ fn text_literal_filters_drop_nulls_and_emit_the_exact_domain_literal() {
         assert!(status != CellValue::Null && status != text_cell("cancelled"), "{status:?}");
     }
     let sql = "SELECT id, status FROM orders WHERE status = 'cancelled'";
-    let eq_cx = orders.violates(&status_filter_plan(BinaryOp::Eq), &unique_id, sql);
+    let eq_cx = orders.violates(&status_filter(BinaryOp::Eq), &unique_id, sql);
     assert!(column_cells(&eq_cx.output, "status").iter().all(|s| *s == text_cell("cancelled")));
 }
 
@@ -129,11 +96,10 @@ fn text_literal_filters_drop_nulls_and_emit_the_exact_domain_literal() {
 fn where_amount_equals_null_versus_is_null() {
     let orders = verifier(tables(&[("orders", "id int, amount int")]), 3);
     let law = not_null_law("id");
-    let eq_null_plan =
-        project_columns(scan_where("orders", eq(ucol("amount"), null_lit())), &["id"]);
-    orders.proves(&eq_null_plan, &law);
-    let is_null_plan = project_columns(scan_where("orders", is_null(ucol("amount"))), &["id"]);
-    orders.violates(&is_null_plan, &law, "SELECT id FROM orders WHERE amount IS NULL");
+    let ids_where = |predicate| project_columns(scan_where("orders", predicate), &["id"]);
+    orders.proves(&ids_where(eq(ucol("amount"), null_lit())), &law);
+    let sql = "SELECT id FROM orders WHERE amount IS NULL";
+    orders.violates(&ids_where(is_null(ucol("amount"))), &law, sql);
 }
 
 #[test]
@@ -149,16 +115,20 @@ fn composite_unique_nulls_distinct_false_vs_true() {
 
 #[test]
 fn self_joins_resolve_qualified_columns_and_one_renamed_subplan_under_two_aliases() {
+    let orders = verifier(tables(&[("orders", "order_id int not null, parent_id int")]), 3);
+    let keyed = orders.with(vec![orders_key()]);
+    let unique_order = unique_law(&["order_id"], false);
+    let not_null_parent = not_null_law("parent_order_id");
     let on = eq(qcol("o1", "parent_id"), qcol("o2", "order_id"));
     let joined = join(JoinKind::Left, scan("orders", Some("o1")), scan("orders", Some("o2")), on);
     let items =
         vec![(qcol("o1", "order_id"), "order_id"), (qcol("o2", "order_id"), "parent_order_id")];
     let plan = project(joined, items);
-    let orders = verifier(self_join_orders_catalog(), 3);
-    let law_not_null = not_null_law("parent_order_id");
-    let cx = orders.with(vec![orders_key()]).violates(&plan, &law_not_null, SELF_JOIN_ORDERS_SQL);
+    let sql = "SELECT o1.order_id AS order_id, o2.order_id AS parent_order_id \
+        FROM orders o1 LEFT JOIN orders o2 ON o1.parent_id = o2.order_id";
+    let cx = keyed.violates(&plan, &not_null_parent, sql);
     assert_eq!(input_table(&cx, "orders").rows.len(), 1);
-    orders.violates(&plan, &unique_law(&["order_id"], false), SELF_JOIN_ORDERS_SQL);
+    orders.violates(&plan, &unique_order, sql);
 
     let kept = scan_where("orders", gt(ucol("order_id"), int_lit(0)));
     let on = eq(qcol("k1", "parent_id"), qcol("k2", "order_id"));
@@ -166,40 +136,29 @@ fn self_joins_resolve_qualified_columns_and_one_renamed_subplan_under_two_aliase
     let items =
         vec![(qcol("k1", "order_id"), "order_id"), (qcol("k2", "order_id"), "parent_order_id")];
     let plan = project(joined, items);
-    let sql = concat!(
-        "WITH kept AS (SELECT * FROM orders WHERE order_id > 0) ",
-        "SELECT k1.order_id AS order_id, k2.order_id AS parent_order_id ",
-        "FROM kept k1 LEFT JOIN kept k2 ON k1.parent_id = k2.order_id",
-    );
-    let keyed = verifier(self_join_orders_catalog(), 3).with(vec![orders_key()]);
-    keyed.proves(&plan, &unique_law(&["order_id"], false));
-    keyed.violates(&plan, &not_null_law("parent_order_id"), sql);
+    let sql = "WITH kept AS (SELECT * FROM orders WHERE order_id > 0) \
+        SELECT k1.order_id AS order_id, k2.order_id AS parent_order_id \
+        FROM kept k1 LEFT JOIN kept k2 ON k1.parent_id = k2.order_id";
+    keyed.proves(&plan, &unique_order);
+    keyed.violates(&plan, &not_null_parent, sql);
 }
 
 #[test]
-fn distinct_and_aggregate_verify_unique_id() {
+fn distinct_and_aggregate_verify_unique_id_and_preserves_sum_proves_beside_not_null() {
+    let orders = verifier(tables(&[("orders", "id int not null, amount int not null")]), 2);
     let unique_id = unique_law(&["id"], false);
-    let distinct_plan = distinct(project_columns(scan("orders", None), &["id", "amount"]));
+    let projected = project_columns(scan("orders", None), &["id", "amount"]);
     let sql = "SELECT DISTINCT id, amount FROM orders";
-    id_amount_orders().violates(&distinct_plan, &unique_id, sql);
+    orders.violates(&distinct(projected.clone()), &unique_id, sql);
     let agg_plan =
         aggregate(scan("orders", None), vec![uref("id")], vec![agg_sum(uref("amount"), "total")]);
-    id_amount_orders().proves(&agg_plan, &unique_id);
-}
-
-#[test]
-fn preserves_sum_and_not_null_prove_together_on_projection() {
-    let base_project = project_columns(scan("orders", None), &["id", "amount"]);
+    orders.proves(&agg_plan, &unique_id);
     let preserves_sum = preserves_sum_law("orders", "amount", "amount");
-    let mut mixed_spec = id_amount_orders().spec(&not_null_law("id"));
+    let mut mixed_spec = orders.spec(&not_null_law("id"));
     mixed_spec.laws.push(preserves_sum.clone());
-    let mixed = verified(&base_project, &mixed_spec);
-    let proven_at_2 = |at: usize| match mixed[at].1.outcome {
-        Outcome::Proven { bound: proven, .. } => proven == bound(2),
-        Outcome::Violated { .. } => false,
-    };
+    let mixed = verified(&projected, &mixed_spec);
     assert_eq!(mixed.len(), 2);
-    assert!(proven_at_2(0) && proven_at_2(1), "{mixed:?}");
+    assert!(mixed.iter().all(|(_, result)| is_proven_up_to(&result.outcome, 2)), "{mixed:?}");
     assert_eq!(mixed[1].0, preserves_sum);
 }
 
@@ -222,24 +181,25 @@ fn bag_semantics_keep_duplicate_bool_and_text_rows_even_through_a_rename() {
 }
 
 #[test]
-fn dump_smt2_rejects_invalid_ir_inputs_and_zero_bound_is_unrepresentable() {
-    assert_eq!(VerificationBound::new(0), None);
+fn dump_smt2_is_deterministic_ignores_a_rename_matches_snapshot_and_rejects_invalid_ir() {
     let plan = orders_payments_join_plan(JoinKind::Left);
-    let valid_spec = orders_payments(2)
-        .with(vec![orders_key()])
-        .spec(&unique_law(&["order_id"], false))
-        .bind(&plan)
-        .expect("the valid law must bind at the valid plan")
-        .spec;
+    let law = unique_law(&["order_id"], false);
+    let keyed = orders_payments(2).with(vec![orders_key()]);
+    let smt2 = keyed.assert_smt2_snapshot(&plan, &law, "core_solver__left_join_unique_bound2");
+    let renamed = keyed.smt2(&rename(plan.clone(), "renamed"), &law);
+    assert_eq!(renamed, Ok(smt2), "a rename adds no SMT constraints");
+
+    assert_eq!(VerificationBound::new(0), None);
+    let valid_spec =
+        keyed.spec(&law).bind(&plan).expect("the valid law must bind at the valid plan").spec;
     let valid_claim = &valid_spec.laws[0];
     let bad_plan = scan("nonexistent", None);
     assert_eq!(
         dump_smt2(&bad_plan, &valid_spec, valid_claim, bound(2)),
         Err(SolverError::Ir(IrError::UnknownTable(TableName::public("nonexistent").qualifier()))),
     );
-    let mut dup_catalog = orders_payments_catalog();
-    let duplicate_x = columns("x int not null, x int not null");
-    dup_catalog.tables.insert(TableName::public("extra"), TableSchema { columns: duplicate_x });
+    let mut dup_catalog = valid_spec.catalog.clone();
+    dup_catalog.tables.extend(tables(&[("extra", "x int not null, x int not null")]).tables);
     let dup_col_spec = VerificationSpec {
         catalog: dup_catalog,
         axioms: Vec::new(),
@@ -253,19 +213,6 @@ fn dump_smt2_rejects_invalid_ir_inputs_and_zero_bound_is_unrepresentable() {
 }
 
 #[test]
-fn dump_smt2_left_join_unique_is_deterministic_ignores_a_rename_and_matches_snapshot() {
-    let plan = orders_payments_join_plan(JoinKind::Left);
-    let law = unique_law(&["order_id"], false);
-    let test_spec = orders_payments(2).with(vec![orders_key()]).spec(&law);
-    let first = law_smt2(&plan, &test_spec, &law, 2).expect("dump_smt2 must succeed");
-    let second = law_smt2(&plan, &test_spec, &law, 2).expect("second dump_smt2 must succeed");
-    assert_eq!(first, second);
-    let renamed = law_smt2(&rename(plan, "renamed"), &test_spec, &law, 2);
-    assert_eq!(renamed, Ok(first.clone()), "a rename adds no SMT constraints");
-    assert_smt2_snapshot("core_solver__left_join_unique_bound2", &first);
-}
-
-#[test]
 fn renamed_subplans_pad_left_joins_keep_unique_keys_and_sum_to_null_on_empty_input() {
     let paid = rename(project_columns(scan("payments", None), &["order_id", "payment_id"]), "paid");
     let on = eq(qcol("o", "order_id"), qcol("paid", "order_id"));
@@ -273,11 +220,9 @@ fn renamed_subplans_pad_left_joins_keep_unique_keys_and_sum_to_null_on_empty_inp
     let items =
         vec![(qcol("o", "order_id"), "order_id"), (qcol("paid", "payment_id"), "payment_id")];
     let plan = project(joined, items);
-    let sql = concat!(
-        "WITH paid AS (SELECT order_id, payment_id FROM payments) ",
-        "SELECT o.order_id AS order_id, paid.payment_id AS payment_id ",
-        "FROM orders o LEFT JOIN paid ON o.order_id = paid.order_id",
-    );
+    let sql = "WITH paid AS (SELECT order_id, payment_id FROM payments) \
+        SELECT o.order_id AS order_id, paid.payment_id AS payment_id \
+        FROM orders o LEFT JOIN paid ON o.order_id = paid.order_id";
     let cx = orders_payments(2).violates(&plan, &not_null_law("payment_id"), sql);
     assert!(column_cells(&cx.output, "payment_id").contains(&CellValue::Null));
     let keyed = orders_payments(3).with(vec![orders_key(), payments_key()]);

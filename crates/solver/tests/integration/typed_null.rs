@@ -21,7 +21,7 @@ fn all_null(rows: &[Row]) -> bool {
 }
 
 #[test]
-fn projected_date_null_violates_not_null_with_a_date_typed_column() {
+fn projected_typed_nulls_keep_their_type_and_stay_duplicate_rows_until_distinct_collapses_them() {
     let plan = project_t(vec![(typed_null_lit(SqlType::Date), "d")]);
     let output = validate_plan(&tables(&[("t", "id int not null")]), &plan).expect("validates");
     let column = output.columns.first().expect("one output column");
@@ -35,10 +35,7 @@ fn projected_date_null_violates_not_null_with_a_date_typed_column() {
     assert!(
         cx.output.rows.iter().flat_map(|row| &row.cells).all(|c| c.matches_type(SqlType::Date))
     );
-}
 
-#[test]
-fn typed_null_rows_are_duplicates_until_distinct_collapses_them() {
     let projected = project_t(vec![(typed_null_lit(SqlType::TimestampTz), "at")]);
     let nulls_equal = unique_law(&["at"], false);
     let sql = r#"SELECT CAST(NULL AS TIMESTAMPTZ) AS "at" FROM "t""#;

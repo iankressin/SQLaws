@@ -198,12 +198,8 @@ pub(crate) fn input_table<'a>(cx: &'a Counterexample, table: &str) -> &'a TableI
         .unwrap_or_else(|| panic!("the counterexample has no `{table}` table: {cx:#?}"))
 }
 
-pub(crate) fn column(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable }
-}
-
-pub(crate) fn table_catalog(table: &str, columns: Vec<ColumnDef>) -> Catalog {
-    catalog(vec![table_schema(table, columns)])
+pub(crate) fn input_cells(cx: &Counterexample, table: &str, column: &str) -> Vec<CellValue> {
+    column_cells(input_table(cx, table), column)
 }
 
 /// Public tables, each with DDL-like columns as in [`columns`].
@@ -212,7 +208,8 @@ pub(crate) fn tables(tables: &[(&str, &str)]) -> Catalog {
 }
 
 /// Columns written like SQL DDL and separated by `", "`, as in `"id int not null, amount
-/// numeric(10,2)"`: a column is nullable unless it says `not null`, as in SQL.
+/// numeric(10,2)"`: a column is nullable unless it says `not null`, and type names ignore case,
+/// as in SQL.
 pub(crate) fn columns(ddl: &str) -> Vec<ColumnDef> {
     let definition = |text: &str| {
         let words: Vec<&str> = text.split_whitespace().collect();
@@ -237,7 +234,7 @@ fn column_type(name: &str) -> ColumnType {
 }
 
 fn sql_type(name: &str) -> SqlType {
-    match name {
+    match name.to_ascii_lowercase().as_str() {
         "int" => SqlType::Int,
         "bool" => SqlType::Bool,
         "text" => SqlType::Text,
