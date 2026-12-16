@@ -30,12 +30,7 @@ pub(super) fn next_segment(sql: &str, start: usize) -> Option<(Segment<'_>, usiz
 }
 
 fn line_comment(sql: &str, body_start: usize) -> (Segment<'_>, usize) {
-    let body = sql.get(body_start..).unwrap_or("");
-    let (line, next_pos) = match body.split_once('\n') {
-        Some((line, _)) => (line, body_start + line.len() + 1),
-        None => (body, sql.len()),
-    };
-    let line = line.strip_suffix('\r').unwrap_or(line);
+    let (line, next_pos) = comment_line(sql, body_start);
     let text = line.trim_start_matches(SPACE_OR_TAB);
     if !text.starts_with('@') {
         return (Segment::Blank, next_pos);
@@ -45,30 +40,33 @@ fn line_comment(sql: &str, body_start: usize) -> (Segment<'_>, usize) {
     (Segment::LineDirective(text, TextSpan { offset, len: text.len() }), next_pos)
 }
 
+fn comment_line(sql: &str, body_start: usize) -> (&str, usize) {
+    let body = sql.get(body_start..).unwrap_or("");
+    let (line, next_pos) = match body.split_once('\n') {
+        Some((line, _)) => (line, body_start + line.len() + 1),
+        None => (body, sql.len()),
+    };
+    (line.strip_suffix('\r').unwrap_or(line), next_pos)
+}
+
 pub(super) fn collect_law_tail<'a>(
     sql: &'a str,
     first_tail: &'a str,
     first_span: TextSpan,
     mut next_pos: usize,
 ) -> (Cow<'a, str>, TextSpan, usize) {
-    if !first_tail.starts_with(SPACE_OR_TAB) {
-        return (Cow::Borrowed(first_tail), first_span, next_pos);
-    }
     let mut state = ParenState::BeforeOpen.advance(first_tail);
-    if !state.is_open() {
+    if !first_tail.starts_with(SPACE_OR_TAB) || !state.is_open() {
         return (Cow::Borrowed(first_tail), first_span, next_pos);
     }
     let mut combined = first_tail.to_owned();
     let mut span_end = first_span.offset + first_span.len;
-    while state.is_open() {
-        let Some(line) = next_continuation_line(sql, next_pos) else {
-            break;
-        };
+    while state.is_open()
+        && let Some(line) = next_continuation_line(sql, next_pos)
+    {
         combined.push('\n');
         combined.push_str(line.body);
-        if let Some(end) = line.content_end {
-            span_end = end;
-        }
+        span_end = line.content_end.unwrap_or(span_end);
         next_pos = line.next_pos;
         state = state.advance(line.body);
     }
@@ -83,14 +81,9 @@ struct ContinuationLine<'a> {
 
 fn next_continuation_line(sql: &str, pos: usize) -> Option<ContinuationLine<'_>> {
     let rest = sql.get(pos..)?;
-    let after_indent = rest.trim_start_matches(SPACE_OR_TAB);
-    let after_dashes = after_indent.strip_prefix("--")?;
-    let body_start = pos + (rest.len() - after_indent.len()) + 2;
-    let (raw_line, next_pos) = match after_dashes.split_once('\n') {
-        Some((line, _)) => (line, body_start + line.len() + 1),
-        None => (after_dashes, sql.len()),
-    };
-    let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+    let after_dashes = rest.trim_start_matches(SPACE_OR_TAB).strip_prefix("--")?;
+    let body_start = pos + rest.len() - after_dashes.len();
+    let (line, next_pos) = comment_line(sql, body_start);
     if line.trim_start_matches(SPACE_OR_TAB).starts_with('@') {
         return None;
     }
@@ -113,12 +106,11 @@ impl ParenState {
 
     fn advance(mut self, line: &str) -> Self {
         let mut rest = line;
-        while let Some((next_state, next_rest)) = self.step(rest) {
+        while self != Self::Done
+            && let Some((next_state, next_rest)) = self.step(rest)
+        {
             self = next_state;
             rest = next_rest;
-            if self == Self::Done {
-                return Self::Done;
-            }
         }
         self
     }
@@ -126,7 +118,7 @@ impl ParenState {
     fn step(self, rest: &str) -> Option<(Self, &str)> {
         let ch = rest.chars().next()?;
         let next = rest.get(ch.len_utf8()..).unwrap_or_default();
-        let stepped = match ch {
+        Some(match ch {
             '"' => match closing_quote(next, '"') {
                 Some(close) => (self, next.get(close + 1..).unwrap_or_default()),
                 None => (Self::Done, ""),
@@ -134,8 +126,7 @@ impl ParenState {
             '(' => (self.open(), next),
             ')' => (self.close(), next),
             _ => (self, next),
-        };
-        Some(stepped)
+        })
     }
 
     const fn open(self) -> Self {
@@ -156,10 +147,8 @@ impl ParenState {
 
 fn block_comment(sql: &str, start: usize) -> (Segment<'_>, usize) {
     let interior_start = start + 2;
-    let (interior_end, end) = match block_comment_end(sql, interior_start) {
-        Some(end) => (end - 2, end),
-        None => (sql.len(), sql.len()),
-    };
+    let (interior_end, end) =
+        block_comment_end(sql, interior_start).map_or((sql.len(), sql.len()), |end| (end - 2, end));
     let interior = sql.get(interior_start..interior_end).unwrap_or("").trim();
     (Segment::BlockComment(interior, from_byte_range(start..end)), end)
 }
@@ -185,11 +174,7 @@ fn block_comment_end(sql: &str, interior_start: usize) -> Option<usize> {
 
 fn quoted_end(sql: &str, body_start: usize, quote: char) -> usize {
     let body = sql.get(body_start..).unwrap_or_default();
-    let Some(close) = closing_quote(body, quote) else {
-        return sql.len();
-    };
-    let closing_quote_start = body_start + close;
-    closing_quote_start + quote.len_utf8()
+    closing_quote(body, quote).map_or(sql.len(), |close| body_start + close + quote.len_utf8())
 }
 
 // SQL string literals and delimited identifiers escape quotes by doubling ('' and "").
@@ -219,25 +204,20 @@ fn escape_quoted_end(sql: &str, mut body_start: usize) -> usize {
 
 fn escape_fragment_end(sql: &str, body_start: usize) -> usize {
     let mut cursor = body_start;
-    while let Some(ch) = sql.get(cursor..).and_then(|rest| rest.chars().next()) {
+    while let Some(ch) = char_at(sql, cursor) {
         cursor += ch.len_utf8();
         match ch {
-            '\\' => {
-                if let Some(escaped) = sql.get(cursor..).and_then(|rest| rest.chars().next()) {
-                    cursor += escaped.len_utf8();
-                }
-            }
-            '\'' => {
-                if sql.get(cursor..).is_some_and(|rest| rest.starts_with('\'')) {
-                    cursor += 1;
-                } else {
-                    return cursor;
-                }
-            }
+            '\\' => cursor += char_at(sql, cursor).map_or(0, char::len_utf8),
+            '\'' if char_at(sql, cursor) == Some('\'') => cursor += 1,
+            '\'' => return cursor,
             _ => {}
         }
     }
     sql.len()
+}
+
+fn char_at(sql: &str, pos: usize) -> Option<char> {
+    sql.get(pos..)?.chars().next()
 }
 
 fn next_escape_continuation(sql: &str, mut cursor: usize) -> Option<usize> {
@@ -266,10 +246,9 @@ fn plain_line_comment_end(sql: &str, start: usize) -> Option<usize> {
     let (segment, next_pos) = line_comment(sql, start + 2);
     match segment {
         Segment::LineDirective(text, _) if super::is_known_directive(text) => None,
-        Segment::Blank
-        | Segment::LineDirective(_, _)
-        | Segment::Code
-        | Segment::BlockComment(_, _) => Some(next_pos),
+        Segment::Blank | Segment::LineDirective(..) | Segment::Code | Segment::BlockComment(..) => {
+            Some(next_pos)
+        }
     }
 }
 
@@ -287,17 +266,12 @@ fn dollar_quoted_end(sql: &str, start: usize) -> Option<usize> {
     let delimiter = rest.get(..delimiter_len)?;
     let body_start = start + delimiter_len;
     let body = sql.get(body_start..).unwrap_or_default();
-    Some(match body.find(delimiter) {
-        Some(offset) => body_start + offset + delimiter_len,
-        None => sql.len(),
-    })
+    Some(body.find(delimiter).map_or(sql.len(), |offset| body_start + offset + delimiter_len))
 }
 
 fn is_valid_dollar_tag(tag: &str) -> bool {
     let mut chars = tag.chars();
-    let Some(first) = chars.next() else {
-        return true;
-    };
+    let Some(first) = chars.next() else { return true };
     is_ident_start(first) && chars.all(is_dollar_tag_continue)
 }
 
@@ -311,7 +285,5 @@ fn is_dollar_tag_continue(ch: char) -> bool {
 
 fn ident_end(sql: &str, start: usize) -> usize {
     let rest = sql.get(start..).unwrap_or_default();
-    let len =
-        rest.find(|ch: char| !(is_dollar_tag_continue(ch) || ch == '$')).unwrap_or(rest.len());
-    start + len
+    start + rest.find(|ch: char| !(is_dollar_tag_continue(ch) || ch == '$')).unwrap_or(rest.len())
 }

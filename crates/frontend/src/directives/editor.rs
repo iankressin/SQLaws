@@ -58,9 +58,7 @@ pub fn scan_directives(sql: &str) -> Vec<DirectiveLine> {
             }
             Segment::Blank | Segment::BlockComment(_, _) => continue,
         };
-        if let Some(line) = scan_line(sql, start, next_pos, site) {
-            lines.push(line);
-        }
+        lines.extend(scan_line(sql, start, next_pos, site));
     }
     lines
 }
@@ -77,7 +75,6 @@ fn scan_line(
         text = text.strip_suffix("*/").unwrap_or(text);
     }
     let text = text.lines().next()?.trim_end_matches('\r');
-    let span = TextSpan { offset, len: text.len() };
     let header = placement == DirectivePlacement::Header;
     let (kind, len) = match parse_directive_head(text)? {
         DirectiveHead::Known(kind, tail) => (Some(kind), text.len() - tail.len()),
@@ -91,39 +88,31 @@ fn scan_line(
         }
         DirectiveHead::Unknown(_) | DirectiveHead::MissingName => return None,
     };
-    let mut tokens = vec![DirectiveToken {
-        kind: DirectiveTokenKind::Directive,
-        span: TextSpan { offset, len },
-    }];
+    let mut tokens = vec![token(DirectiveTokenKind::Directive, offset, len)];
     if let Some(directive) = kind {
         scan_tail(text.get(len..)?, offset + text.len(), directive, &mut tokens);
     }
-    Some(DirectiveLine { span, placement, kind, tokens })
+    Some(DirectiveLine { span: TextSpan { offset, len: text.len() }, placement, kind, tokens })
 }
 
-fn scan_tail(
-    mut rest: &str,
-    end: usize,
-    directive: DirectiveKind,
-    tokens: &mut Vec<DirectiveToken>,
-) {
-    rest = rest.trim_start_matches(SPACE_OR_TAB);
+const fn token(kind: DirectiveTokenKind, offset: usize, len: usize) -> DirectiveToken {
+    DirectiveToken { kind, span: TextSpan { offset, len } }
+}
+
+fn scan_tail(rest: &str, end: usize, directive: DirectiveKind, tokens: &mut Vec<DirectiveToken>) {
+    let mut rest = rest.trim_start_matches(SPACE_OR_TAB);
     let mut options: &[Param] = &[];
     if directive == DirectiveKind::Law
         && let Some((name, tail)) = split_bare_word(rest)
     {
-        tokens.push(DirectiveToken {
-            kind: DirectiveTokenKind::LawName,
-            span: TextSpan { offset: end - rest.len(), len: name.len() },
-        });
+        tokens.push(token(DirectiveTokenKind::LawName, end - rest.len(), name.len()));
         options = params(&LawName::new(name)).map(|params| params.options).unwrap_or_default();
         rest = tail;
     }
     let mut option_key = None;
     while let Some(first) = rest.chars().next() {
         let len = if let Some((kind, len)) = argument_token(rest, first, options, option_key) {
-            let span = TextSpan { offset: end - rest.len(), len };
-            tokens.push(DirectiveToken { kind, span });
+            tokens.push(token(kind, end - rest.len(), len));
             if kind == DirectiveTokenKind::Option {
                 option_key = rest.get(..len);
             }

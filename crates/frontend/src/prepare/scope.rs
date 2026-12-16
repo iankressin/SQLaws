@@ -6,15 +6,7 @@ pub(super) fn split_laws(
     plan: &RelationalExpression,
     spec: VerificationSpec,
 ) -> Vec<VerificationSpec> {
-    if spec.laws.len() <= 1 {
-        return vec![spec];
-    }
-    let mut tables: BTreeSet<_> = plan.scanned_tables().into_iter().collect();
-    let query_table_count = tables.len();
-    for law in &spec.laws {
-        collect_claim_tables(law, &mut tables);
-    }
-    if tables.len() == query_table_count {
+    if spec.laws.len() <= 1 || scope_tables(plan, &spec.laws) == scope_tables(plan, &[]) {
         return vec![spec];
     }
     spec.laws
@@ -33,10 +25,7 @@ pub(super) fn inputs(
     catalog: &Catalog,
     claims: &[Claim],
 ) -> (Catalog, Vec<Claim>) {
-    let mut pending: BTreeSet<_> = plan.scanned_tables().into_iter().collect();
-    for law in laws {
-        collect_claim_tables(law, &mut pending);
-    }
+    let mut pending = scope_tables(plan, laws);
 
     let dependencies = axioms_by_table(claims);
     let mut tables = BTreeSet::new();
@@ -45,9 +34,7 @@ pub(super) fn inputs(
         if !tables.insert(table) {
             continue;
         }
-        let Some(dependent) = dependencies.get(table) else {
-            continue;
-        };
+        let Some(dependent) = dependencies.get(table) else { continue };
         for &(index, claim) in dependent {
             if axioms.insert(index, claim).is_none() {
                 collect_claim_tables(claim, &mut pending);
@@ -61,6 +48,12 @@ pub(super) fn inputs(
         .map(|(name, table)| (name.clone(), table.clone()))
         .collect();
     (Catalog { tables }, axioms.into_values().cloned().collect())
+}
+
+fn scope_tables<'a>(plan: &'a RelationalExpression, laws: &'a [Claim]) -> BTreeSet<&'a TableName> {
+    let law_probes = laws.iter().flat_map(|law| &law.probes);
+    let law_tables = law_probes.flat_map(|probe| probe.rows.scanned_tables());
+    plan.scanned_tables().into_iter().chain(law_tables).collect()
 }
 
 fn axioms_by_table(axioms: &[Claim]) -> BTreeMap<&TableName, Vec<(usize, &Claim)>> {

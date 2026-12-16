@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fmt;
 
 use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName};
 use sqlws_laws::{Call, Param, Params, TableRef, Value};
@@ -33,12 +32,6 @@ impl Token {
     }
 }
 
-impl fmt::Display for Token {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.text())
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum GrammarError {
     #[error("unknown law `{law}`; expected {laws}", laws = law_list())]
@@ -51,7 +44,7 @@ pub(crate) enum GrammarError {
     EmptyQuotedIdentifier,
     #[error("unterminated quoted identifier")]
     UnterminatedQuotedIdentifier,
-    #[error("expected `{0}`")]
+    #[error("expected `{}`", .0.text())]
     Expected(Token),
     #[error("invalid `{field}` value `{value}`; expected `true` or `false`")]
     InvalidFlag { field: &'static str, value: String },
@@ -117,15 +110,11 @@ impl Reader<'_> {
         if self.cursor.eat(Token::Close) {
             return Ok(());
         }
-        loop {
+        self.argument()?;
+        while self.cursor.list_continues()? {
             self.argument()?;
-            if self.cursor.eat(Token::Close) {
-                return Ok(());
-            }
-            if !self.cursor.eat(Token::Comma) {
-                return Err(GrammarError::Expected(Token::Close));
-            }
         }
+        Ok(())
     }
 
     fn argument(&mut self) -> Result<(), GrammarError> {
@@ -170,57 +159,45 @@ impl Reader<'_> {
     }
 
     fn value(&mut self, param: &Param) -> Result<(), GrammarError> {
-        match *param {
-            Param::Column(field) => {
-                self.values.insert(field, Value::Column(self.cursor.column()?));
-            }
-            Param::Columns(field) => {
-                self.values.insert(field, Value::Columns(self.cursor.column_list()?));
-            }
-            Param::Flag(field) => {
-                self.values.insert(field, Value::Flag(self.cursor.flag(field)?));
-            }
-            Param::KeyMap(field) => {
-                self.values.insert(field, Value::Pairs(self.cursor.key_map()?));
-            }
+        let (field, value) = match *param {
+            Param::Column(field) => (field, Value::Column(self.cursor.column()?)),
+            Param::Columns(field) => (field, Value::Columns(self.cursor.column_list()?)),
+            Param::Flag(field) => (field, Value::Flag(self.cursor.flag(field)?)),
+            Param::KeyMap(field) => (field, Value::Pairs(self.cursor.key_map()?)),
             Param::Table { table, schema } => {
                 let reference = self.cursor.table()?;
                 self.put_table(table, schema, reference);
+                return Ok(());
             }
             Param::TableColumn { table, schema, column } => {
                 let (reference, name) = self.cursor.table_column()?;
                 self.put_table(table, schema, reference);
-                self.put(column, Value::Column(name));
+                (column, Value::Column(name))
             }
             Param::Arrow(from, to) => {
                 self.value(from)?;
                 self.cursor.token(Token::Arrow)?;
-                self.value(to)?;
+                return self.value(to);
             }
             Param::OptionalArrow(from, to) => {
                 self.value(from)?;
-                if self.cursor.eat(Token::Arrow) {
-                    self.value(to)?;
-                }
+                return if self.cursor.eat(Token::Arrow) { self.value(to) } else { Ok(()) };
             }
-        }
+        };
+        self.values.insert(field, value);
         Ok(())
     }
 
-    fn put(&mut self, field: &'static str, value: Value) {
-        self.values.insert(field, value);
-    }
-
     fn put_table(&mut self, table: &'static str, schema: &'static str, reference: TableRef) {
-        self.put(table, Value::Table(reference.name));
+        self.values.insert(table, Value::Table(reference.name));
         if let Some(name) = reference.schema {
-            self.put(schema, Value::Schema(name));
+            self.values.insert(schema, Value::Schema(name));
         }
     }
 
     fn finish(mut self) -> Result<Call, GrammarError> {
         if let Some((field, columns)) = self.remaining_columns.take() {
-            self.put(field, Value::Columns(columns));
+            self.values.insert(field, Value::Columns(columns));
         }
         if let Some(missing) = self.params.positional.get(self.filled) {
             return Err(GrammarError::MissingArgument {
@@ -339,9 +316,7 @@ impl<'a> Cursor<'a> {
     fn dotted_name(&mut self, max_parts: usize) -> Result<Vec<String>, GrammarError> {
         let mut parts = vec![self.ident()?];
         while parts.len() <= max_parts {
-            let Some(rest) = self.rest.strip_prefix(Token::Dot.text()) else {
-                break;
-            };
+            let Some(rest) = self.rest.strip_prefix(Token::Dot.text()) else { break };
             self.rest = rest;
             parts.push(self.adjacent_ident()?);
         }
