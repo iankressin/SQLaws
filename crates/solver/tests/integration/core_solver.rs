@@ -20,7 +20,7 @@ fn orders_join(kind: JoinKind, paid: RelationalExpression, alias: &str) -> Relat
 }
 
 #[test]
-fn left_joins_fan_out_until_payments_are_unique_and_null_pad_through_renames_and_smt2_snapshots() {
+fn left_join_fans_out_until_payments_are_unique_null_pads_and_dumps_a_rename_free_smt2_snapshot() {
     let left = orders_join(JoinKind::Left, scan("payments", Some("p")), "p");
     let left_sql = "SELECT o.order_id AS order_id, \
         p.payment_id AS payment_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id";
@@ -32,8 +32,7 @@ fn left_joins_fan_out_until_payments_are_unique_and_null_pad_through_renames_and
     assert!((1..=2).contains(&order_ids.len()));
     assert_eq!(paid_ids.len(), 2);
     assert!(paid_ids[0] == paid_ids[1] && order_ids.contains(&paid_ids[0]), "{cx:?}");
-    let both_keyed = keyed.with(vec![order_id_key("orders"), order_id_key("payments")]);
-    both_keyed.proves(&left, &unique_order);
+    keyed.with(vec![order_id_key("orders"), order_id_key("payments")]).proves(&left, &unique_order);
     let not_null_payment = not_null_law("payment_id");
     let cx = keyed.violates(&left, &not_null_payment, left_sql);
     assert_eq!(input_table(&cx, "orders").rows.len(), 1);
@@ -50,26 +49,6 @@ fn left_joins_fan_out_until_payments_are_unique_and_null_pad_through_renames_and
     let smt2 = bound_two.assert_smt2_snapshot(&left, &unique_order, snapshot);
     let renamed = bound_two.smt2(&rename(left.clone(), "renamed"), &unique_order);
     assert_eq!(renamed, Ok(smt2), "a rename adds no SMT constraints");
-
-    let paid = rename(project_columns(scan("payments", None), &["order_id", "payment_id"]), "paid");
-    let plan = orders_join(JoinKind::Left, paid, "paid");
-    let sql = "WITH paid AS (SELECT order_id, payment_id FROM payments) \
-        SELECT o.order_id AS order_id, paid.payment_id AS payment_id \
-        FROM orders o LEFT JOIN paid ON o.order_id = paid.order_id";
-    let cx = orders_payments(2).violates(&plan, &not_null_law("payment_id"), sql);
-    assert!(column_cells(&cx.output, "payment_id").contains(&CellValue::Null));
-    both_keyed.proves(&plan, &unique_order);
-
-    let totals =
-        aggregate(scan("orders", None), Vec::new(), vec![agg_sum(uref("amount"), "total")]);
-    let plan = project(rename(totals, "t"), vec![(qcol("t", "total"), "total")]);
-    let sql = "WITH t AS (SELECT SUM(amount) AS total FROM orders) SELECT t.total AS total FROM t";
-    let columns = "order_id int not null, customer_id int, amount int not null";
-    let orders = verifier(tables(&[("orders", columns)]), 2);
-    let cx = orders.violates(&plan, &not_null_law("total"), sql);
-    assert!(input_table(&cx, "orders").rows.is_empty());
-    assert_eq!(cell(&cx.output, 0, "total"), &CellValue::Null);
-    orders.proves(&plan, &preserves_sum_law("orders", "amount", "total"));
 }
 
 #[test]
@@ -171,4 +150,28 @@ fn duplicate_rows_survive_renames_and_composite_unique_nulls_distinct_false_vs_t
     assert_eq!(column_cells(&cx.output, "a"), [CellValue::Null, CellValue::Null]);
     assert_eq!(cell(&cx.output, 0, "b"), cell(&cx.output, 1, "b"));
     pairs.proves(&plan, &unique_law(&["a", "b"], true));
+}
+
+#[test]
+fn renamed_subplans_pad_left_joins_keep_unique_keys_and_sum_to_null_on_empty_input() {
+    let paid = rename(project_columns(scan("payments", None), &["order_id", "payment_id"]), "paid");
+    let plan = orders_join(JoinKind::Left, paid, "paid");
+    let sql = "WITH paid AS (SELECT order_id, payment_id FROM payments) \
+        SELECT o.order_id AS order_id, paid.payment_id AS payment_id \
+        FROM orders o LEFT JOIN paid ON o.order_id = paid.order_id";
+    let cx = orders_payments(2).violates(&plan, &not_null_law("payment_id"), sql);
+    assert!(column_cells(&cx.output, "payment_id").contains(&CellValue::Null));
+    let keyed = orders_payments(3).with(vec![order_id_key("orders"), order_id_key("payments")]);
+    keyed.proves(&plan, &unique_law(&["order_id"], false));
+
+    let totals =
+        aggregate(scan("orders", None), Vec::new(), vec![agg_sum(uref("amount"), "total")]);
+    let plan = project(rename(totals, "t"), vec![(qcol("t", "total"), "total")]);
+    let sql = "WITH t AS (SELECT SUM(amount) AS total FROM orders) SELECT t.total AS total FROM t";
+    let columns = "order_id int not null, customer_id int, amount int not null";
+    let orders = verifier(tables(&[("orders", columns)]), 2);
+    let cx = orders.violates(&plan, &not_null_law("total"), sql);
+    assert!(input_table(&cx, "orders").rows.is_empty());
+    assert_eq!(cell(&cx.output, 0, "total"), &CellValue::Null);
+    orders.proves(&plan, &preserves_sum_law("orders", "amount", "total"));
 }

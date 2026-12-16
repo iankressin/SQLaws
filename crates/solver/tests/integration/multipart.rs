@@ -8,25 +8,25 @@ fn s1_join_s2(s1: &TableName, s2: &TableName, kind: JoinKind) -> RelationalExpre
 }
 
 #[test]
-fn tables_outside_public_join_constrain_and_sum_like_public_ones_and_replay_in_duckdb() {
+fn cross_schema_unaliased_joins_verify_replay_and_keep_duplicates_and_null_padding_in_duckdb() {
     let (s1, s2) = (table_name("s1.orders"), table_name("s2.orders"));
     let data = db(&[
         ("s1.orders", "id int not null, tag text", "1 NULL; 1 NULL; 2 'unmatched'"),
         ("s2.orders", "id int not null, note text not null", "1 'paid'"),
     ]);
-    let cross_schema = verifier(data.catalog.clone(), 3);
+    let orders = verifier(data.catalog.clone(), 3);
     let not_null_note = not_null_law("note");
     let unique_order = unique_law(&["order_id"], false);
     let inner_plan = s1_join_s2(&s1, &s2, JoinKind::Inner);
-    cross_schema.proves(&inner_plan, &not_null_note);
-    let inner_cx = cross_schema.violates(&inner_plan, &unique_order, &render_sql(&inner_plan));
+    orders.proves(&inner_plan, &not_null_note);
+    let inner_cx = orders.violates(&inner_plan, &unique_order, &render_sql(&inner_plan));
     assert!(inner_cx.output.rows.len() >= 2);
     let left_plan = s1_join_s2(&s1, &s2, JoinKind::Left);
     let left_sql = render_sql(&left_plan);
-    let left_cx = cross_schema.violates(&left_plan, &not_null_note, &left_sql);
+    let left_cx = orders.violates(&left_plan, &not_null_note, &left_sql);
     assert_eq!(left_cx.inputs[&s1].rows.len(), 1);
     assert!(column_cells(&left_cx.output, "note").contains(&CellValue::Null));
-    let dup_cx = cross_schema.violates(&left_plan, &unique_order, &left_sql);
+    let dup_cx = orders.violates(&left_plan, &unique_order, &left_sql);
     assert!(dup_cx.output.rows.len() >= 2);
 
     let out_cols = "order_id tag note";
@@ -35,7 +35,10 @@ fn tables_outside_public_join_constrain_and_sum_like_public_ones_and_replay_in_d
     }
     data.assert_replays(&inner_plan, out_cols, "1 NULL 'paid'; 1 NULL 'paid'");
     data.assert_replays(&left_plan, out_cols, "1 NULL 'paid'; 1 NULL 'paid'; 2 'unmatched' NULL");
+}
 
+#[test]
+fn cross_schema_foreign_key_proves_when_non_null_and_allows_null_child() {
     let invoices = table_name("billing.invoices");
     let orders = TableName::public("orders");
     let invoices_and_orders = |child_order_id_type: &str| {
@@ -58,7 +61,10 @@ fn tables_outside_public_join_constrain_and_sum_like_public_ones_and_replay_in_d
     assert_eq!(cell(&cx.output, 0, "customer"), &CellValue::Null);
     let not_null_child = axiom_on(&not_null_law("order_id"), &invoices);
     invoices_and_orders("int").with(vec![fk, not_null_child]).proves(&plan, &law);
+}
 
+#[test]
+fn preserves_sum_on_non_public_schema_table_proves_and_violates_with_oracle() {
     let orders = table_name("analytics.orders");
     let analytics = verifier(tables(&[("analytics.orders", "region text, amount int")]), 3);
     let law = preserves_sum_law("orders", "amount", "total")

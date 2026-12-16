@@ -1,7 +1,7 @@
 use std::slice;
 
 use super::duck::{duckdb_judges, probe_row_counts};
-use super::pin::{count_rows, label, largest_table, pin_dataset};
+use crate::support::pin::{count_rows, label, largest_table, pin_dataset};
 use crate::support::prelude::*;
 
 type TableColumn = (TableName, ColumnName);
@@ -25,6 +25,22 @@ fn every_example_agrees_in_holds_duckdb_and_solver() {
         for example in law_examples(&law) {
             check_example(&mut session, entry_forms, &example);
         }
+    }
+}
+
+#[test]
+fn duckdb_judges_every_law_but_finite_and_cannot_load_some_violation_of_finite() {
+    let unjudged: Vec<LawName> = names().into_iter().filter(|law| !duckdb_judges(law)).collect();
+    assert_eq!(unjudged, [LawName::new("finite")]);
+    let mut session = DuckDbSession::open().expect("DuckDB must open in memory");
+    for law in unjudged {
+        let mut violations = law_examples(&law).into_iter().filter(|example| !example.holds);
+        let refused = violations.any(|example| {
+            let loaded =
+                session.execute_one("SELECT 1 AS one", &example.catalog(), &example.dataset());
+            matches!(loaded, Err(OracleError::UnrepresentableInDuckDb { .. }))
+        });
+        assert!(refused, "DuckDB loads every violation of `{law}`, so it can judge the law");
     }
 }
 
@@ -135,7 +151,7 @@ fn assert_inputs_are_the_dataset(outcome: Outcome, dataset: &Dataset, example: &
 }
 
 #[test]
-fn every_law_has_the_three_kinds_of_example_sets_every_option_and_duckdb_judges_all_but_finite() {
+fn every_law_has_the_three_kinds_of_example_and_sets_every_option() {
     for law in names() {
         let law_params = params(&law).unwrap_or_else(|err| panic!("`{law}` has params: {err:?}"));
         let examples = law_examples(&law);
@@ -149,19 +165,6 @@ fn every_law_has_the_three_kinds_of_example_sets_every_option_and_duckdb_judges_
         assert!(tables().any(|table| duplicated(&table.rows)), "`{law}` needs duplicate rows");
         let reads_null = examples.iter().any(|example| reads_a_null_cell(&law_params, example));
         assert!(reads_null, "`{law}` needs a NULL in a column it reads");
-    }
-
-    let unjudged: Vec<LawName> = names().into_iter().filter(|law| !duckdb_judges(law)).collect();
-    assert_eq!(unjudged, [LawName::new("finite")]);
-    let mut session = DuckDbSession::open().expect("DuckDB must open in memory");
-    for law in unjudged {
-        let mut violations = law_examples(&law).into_iter().filter(|example| !example.holds);
-        let refused = violations.any(|example| {
-            let loaded =
-                session.execute_one("SELECT 1 AS one", &example.catalog(), &example.dataset());
-            matches!(loaded, Err(OracleError::UnrepresentableInDuckDb { .. }))
-        });
-        assert!(refused, "DuckDB loads every violation of `{law}`, so it can judge the law");
     }
 }
 
@@ -223,39 +226,6 @@ fn has_a_null(example: &Example, table: &TableName, column: &ColumnName) -> bool
     instance.rows.iter().any(|row| row.cells.get(index).is_some_and(CellValue::is_null))
 }
 
-pub(crate) fn sets(call: &Call, param: &Param) -> bool {
-    match param {
-        Param::Flag(field) => call.get(field) == Some(&Value::Flag(true)),
-        Param::Column(field) => matches!(call.get(field), Some(Value::Column(_))),
-        Param::Columns(field) => {
-            matches!(call.get(field), Some(Value::Columns(columns)) if !columns.is_empty())
-        }
-        Param::KeyMap(field) => {
-            matches!(call.get(field), Some(Value::Pairs(pairs)) if !pairs.is_empty())
-        }
-        Param::Table { table, .. } => call.get(table).is_some(),
-        Param::TableColumn { table, column, .. } => {
-            call.get(table).is_some() && call.get(column).is_some()
-        }
-        Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
-            sets(call, left) && sets(call, right)
-        }
-    }
-}
-
-pub(crate) const fn option_field(param: &Param) -> Option<&'static str> {
-    match *param {
-        Param::Column(field)
-        | Param::Columns(field)
-        | Param::Flag(field)
-        | Param::KeyMap(field) => Some(field),
-        Param::Table { .. }
-        | Param::TableColumn { .. }
-        | Param::Arrow(..)
-        | Param::OptionalArrow(..) => None,
-    }
-}
-
 /// An example whose `t` and `out` rows are written as in [`rows`].
 pub(super) fn query_example(
     t_rows: &str,
@@ -264,11 +234,8 @@ pub(super) fn query_example(
     holds: bool,
 ) -> Example {
     let cells = |columns, data| rows(columns, data).rows.into_iter().map(|row| row.cells).collect();
-    let t = ExampleTable::public(
-        "t",
-        &[("a", SqlType::Int), ("b", SqlType::Int)],
-        cells("a b", t_rows),
-    );
+    let t_columns = [("a", SqlType::Int), ("b", SqlType::Int)];
+    let t = ExampleTable::public("t", &t_columns, cells("a b", t_rows));
     let out = ExampleTable::public("out", &[("a", SqlType::Int)], cells("a", out_rows));
     let query = project(filter(scan("t", Some("t")), condition), vec![(ucol("a"), "a")]);
     Example {

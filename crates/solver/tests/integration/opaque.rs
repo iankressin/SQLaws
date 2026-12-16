@@ -40,7 +40,7 @@ fn is_synthetic_token(value: &CellValue) -> bool {
 }
 
 #[test]
-fn opaque_comparisons_and_null_checks_are_two_valued_and_column_axioms_prove_their_laws() {
+fn opaque_comparisons_drop_null_operands_and_keep_rows_by_token_equality() {
     let law = not_null_law("owner");
     let negated = unary(UnaryOp::Not, id_versus_owner(BinaryOp::Eq));
     for predicate in [id_versus_owner(BinaryOp::Eq), id_versus_owner(BinaryOp::Neq), negated] {
@@ -66,7 +66,11 @@ fn opaque_comparisons_and_null_checks_are_two_valued_and_column_axioms_prove_the
         assert!(is_synthetic_token(id) && is_synthetic_token(owner), "{cx:?}");
         assert_ne!(id, owner, "{cx:?}");
     }
+}
 
+#[test]
+fn opaque_null_checks_are_two_valued_and_column_axioms_prove_not_null_and_unique_by_nulls_mode() {
+    let law = not_null_law("owner");
     let missing = accounts_where(is_null(ucol("owner")), &["owner"]);
     let sql = "SELECT owner FROM accounts WHERE owner IS NULL";
     let cx = accounts().violates(&missing, &law, sql);

@@ -81,7 +81,7 @@ fn joins_keep_sums_only_onto_unique_rows_and_inner_joins_only_behind_a_not_null_
 }
 
 #[test]
-fn distinct_breaks_preserves_sum_count_star_counts_null_rows_and_an_empty_sum_is_null() {
+fn distinct_breaks_preserves_sum_and_proves_unique_while_an_empty_ungrouped_sum_is_null() {
     let order_amounts =
         verifier(tables(&[("orders", "order_id int not null, amount int not null")]), 3);
     let amounts = distinct(project(scan("orders", None), vec![(ucol("amount"), "total_amount")]));
@@ -101,25 +101,29 @@ fn distinct_breaks_preserves_sum_count_star_counts_null_rows_and_an_empty_sum_is
     assert_eq!(cx.output.rows, [row([CellValue::Null, CellValue::Int(0)])]);
     order_amounts.proves(&plan, &not_null_law("cnt"));
     order_amounts.proves(&plan, &preserves_sum_law("orders", "amount", "total"));
+}
 
+#[test]
+fn count_star_versus_count_nullable_column() {
     let ungrouped = count_aggregate(Vec::new());
     orders_with_nullable_note().proves(&ungrouped, &not_null_law("all_rows"));
     orders_with_nullable_note().proves(&ungrouped, &not_null_law("non_null_rows"));
-    let col = |name| (ucol(name), name);
+    let unchanged = |name| (ucol(name), name);
     let diff = sub(ucol("all_rows"), ucol("non_null_rows"));
     let diverging = filter(ungrouped, gt(diff, int_lit(0)));
-    let items = vec![(null_lit(), "diff_marker"), col("all_rows"), col("non_null_rows")];
+    let items =
+        vec![(null_lit(), "diff_marker"), unchanged("all_rows"), unchanged("non_null_rows")];
     let sql = "SELECT NULL AS diff_marker, agg.all_rows AS all_rows, \
         agg.non_null_rows AS non_null_rows \
         FROM (SELECT COUNT(*) AS all_rows, COUNT(note) AS non_null_rows FROM orders) AS agg \
         WHERE agg.all_rows - agg.non_null_rows > 0";
     assert_count_divergence(&project(diverging, items), sql);
-    let diverging = gt(ucol("all_rows"), ucol("non_null_rows"));
-    let grouped = filter(count_aggregate(vec![uref("customer_id")]), diverging);
+    let more_rows_than_notes = gt(ucol("all_rows"), ucol("non_null_rows"));
+    let grouped = filter(count_aggregate(vec![uref("customer_id")]), more_rows_than_notes);
     let items = vec![
-        col("customer_id"),
-        col("all_rows"),
-        col("non_null_rows"),
+        unchanged("customer_id"),
+        unchanged("all_rows"),
+        unchanged("non_null_rows"),
         (null_lit(), "diff_marker"),
     ];
     let sql = "SELECT customer_id, COUNT(*) AS all_rows, COUNT(note) AS non_null_rows, \

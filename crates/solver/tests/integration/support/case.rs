@@ -94,6 +94,41 @@ pub(crate) fn verified_in_domain(
     bound.law_calls.into_iter().zip(results).collect()
 }
 
+/// Whether `call` sets the law parameter `param`.
+pub(crate) fn sets(call: &Call, param: &Param) -> bool {
+    match param {
+        Param::Flag(field) => call.get(field) == Some(&Value::Flag(true)),
+        Param::Column(field) => call.get(field).is_some(),
+        Param::Columns(field) => {
+            matches!(call.get(field), Some(Value::Columns(columns)) if !columns.is_empty())
+        }
+        Param::KeyMap(field) => {
+            matches!(call.get(field), Some(Value::Pairs(pairs)) if !pairs.is_empty())
+        }
+        Param::Table { table, .. } => call.get(table).is_some(),
+        Param::TableColumn { table, column, .. } => {
+            call.get(table).is_some() && call.get(column).is_some()
+        }
+        Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
+            sets(call, left) && sets(call, right)
+        }
+    }
+}
+
+/// The field an option `param` sets, or `None` for a parameter that is not an option.
+pub(crate) const fn option_field(param: &Param) -> Option<&'static str> {
+    match *param {
+        Param::Column(field)
+        | Param::Columns(field)
+        | Param::Flag(field)
+        | Param::KeyMap(field) => Some(field),
+        Param::Table { .. }
+        | Param::TableColumn { .. }
+        | Param::Arrow(..)
+        | Param::OptionalArrow(..) => None,
+    }
+}
+
 #[test]
 fn bind_pairs_each_claim_with_its_call() {
     let catalog = tables(&[("t", "a int")]);

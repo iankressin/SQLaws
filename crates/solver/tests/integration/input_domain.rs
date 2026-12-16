@@ -42,8 +42,9 @@ fn assert_broken_only_outside(
 
 #[test]
 fn narrowed_timestamps_prove_laws_broken_outside_them_keep_infinities_and_leave_dates_alone() {
+    let law = not_null_law("note");
     let plan = notes_where(gt(ucol("at"), timestamp_lit(Timestamp::MAX)));
-    let (verification, _) = events("timestamp", 2).spec(&not_null_law("note")).bind_one(&plan);
+    let (verification, _) = events("timestamp", 2).spec(&law).bind_one(&plan);
     assert_eq!(
         verify_in_domain(&plan, &verification, InputDomain::POSTGRES),
         verify(&plan, &verification)
@@ -57,10 +58,6 @@ fn narrowed_timestamps_prove_laws_broken_outside_them_keep_infinities_and_leave_
         let neg_infinity = literal(Timestamp::NEG_INFINITY);
         let below_min = and(lt(ucol("at"), literal(min)), gt(ucol("at"), neg_infinity));
         assert_broken_only_outside(ty, below_min, |at| at < min, "below the narrowed min");
-    }
-
-    let law = not_null_law("note");
-    for (ty, literal) in TIMESTAMP_TYPES {
         let typed_events = events(ty, 3);
         let after_max = notes_where(gt(ucol("at"), literal(max)));
         let (cx, _) = violated(typed_events.outcome_in(&after_max, &law, domain));

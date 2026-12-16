@@ -4,7 +4,6 @@ use proptest::prop_oneof;
 use sqlws_ir::RelationalExpression as Rel;
 
 use crate::law_checks::duck::duckdb_judges;
-use crate::law_checks::examples::{option_field, sets};
 use crate::support::prelude::*;
 
 const MAX_FUZZ_NUMERIC_PRECISION: i16 = 12;
@@ -132,9 +131,19 @@ fn site_candidates(catalog: &Catalog, site: &Site<'_>, place: impl Fn(&Call) -> 
 
 fn flag_copies(law: &LawName, call: &Call) -> Vec<Call> {
     let law_params = params(law).unwrap_or_else(|err| panic!("`{law}` has params: {err:?}"));
-    let flagged = law_params.options.iter().filter_map(|option| {
-        let copy = call.clone().with(option_field(option)?, Value::Flag(true));
-        sets(&copy, option).then_some(copy)
-    });
-    flagged.collect()
+    let flag_fields = law_params.options.iter().filter_map(flag_field);
+    flag_fields.map(|field| call.clone().with(field, Value::Flag(true))).collect()
+}
+
+const fn flag_field(param: &Param) -> Option<&'static str> {
+    match *param {
+        Param::Flag(field) => Some(field),
+        Param::Table { .. }
+        | Param::TableColumn { .. }
+        | Param::Column(_)
+        | Param::Columns(_)
+        | Param::KeyMap(_)
+        | Param::Arrow(..)
+        | Param::OptionalArrow(..) => None,
+    }
 }
