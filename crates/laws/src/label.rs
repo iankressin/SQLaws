@@ -132,12 +132,10 @@ fn key(input: &ColumnName, output: &ColumnName) -> String {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::LawName;
-
     use super::label;
     use crate::call::{Call, Value};
     use crate::params::{Form, Param, Params, SubjectFields};
-    use crate::testing::{fixture, law_params};
+    use crate::testing::{fixture, law, law_params};
 
     const LAW: Form = Form::Law;
     const AXIOM: Form = Form::Axiom;
@@ -148,9 +146,8 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
-    fn two_columns(law: &str, first: &str, second: &str) -> Call {
-        let call = Call::new(LawName::new(law)).with(first, Value::column("a"));
-        call.with(second, Value::column("b"))
+    fn two_columns(law_name: &str, first: &str, second: &str) -> Call {
+        Call::new(law(law_name)).with(first, Value::column("a")).with(second, Value::column("b"))
     }
 
     fn flagged(call: &Call, field: &str) -> Call {
@@ -186,7 +183,7 @@ mod tests {
 
     #[test]
     fn label_prints_an_optional_arrow_with_and_without_its_target() {
-        let counted = Call::new(LawName::new("law")).with("input_table", Value::table("t"));
+        let counted = Call::new(law("law")).with("input_table", Value::table("t"));
         let target = counted.clone().with("output_column", Value::column("b"));
         let cases = [
             (LAW, &counted, "law(public.t)"),

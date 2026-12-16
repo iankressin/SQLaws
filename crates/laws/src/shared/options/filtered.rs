@@ -248,6 +248,7 @@ mod tests {
         let either = binary(BinaryOp::Or, eq(t("status"), int(1)), eq(b("number"), int(1)));
         let positive_status = filter(scan("transactions", None), gt(column("status"), int(0)));
         let grouped = Box::new(status_counts(positive_status, None));
+        let distinct = RelationalExpression::Distinct { input: grouped };
         let derived = RelationalExpression::Rename {
             input: Box::new(status_counts(scan("transactions", Some("t")), Some("t"))),
             alias: RelationName::new("t"),
@@ -259,10 +260,7 @@ mod tests {
             (where_on_join(JoinKind::Inner, both_and_present), vec![input_is_one(), present]),
             (where_on_join(JoinKind::Left, unqualified), vec![input_is_one()]),
             (where_on_join(JoinKind::Inner, either), vec![]),
-            (
-                RelationalExpression::Distinct { input: grouped },
-                vec![gt(input_column("status"), int(0))],
-            ),
+            (distinct, vec![gt(input_column("status"), int(0))]),
             (project(filter(derived, eq(t("status"), int(1))), &[(t("n"), "n")]), vec![]),
             (select_hash(filter(scan("transactions", None), never.clone()), None), vec![never]),
             (select_hash(scan("transactions", None), None), vec![]),

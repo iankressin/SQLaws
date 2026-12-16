@@ -141,19 +141,6 @@ mod tests {
     use super::{Form, Forms, Param, Params, SubjectFields};
     use crate::testing::law_params;
 
-    const PRESERVES_SUM: Params = Params {
-        positional: &[Param::Arrow(
-            &Param::TableColumn {
-                table: "input_table",
-                schema: "input_schema",
-                column: "input_column",
-            },
-            &Param::Column("output_column"),
-        )],
-        options: &[],
-        subject: SubjectFields::OUTPUT,
-    };
-
     const TABLE_AND_KEY_MAP: Params = Params {
         positional: &[Param::Table { table: "other_table", schema: "other_schema" }],
         options: &[Param::KeyMap("by"), Param::Flag("filtered")],
@@ -177,10 +164,11 @@ mod tests {
 
     #[test]
     fn syntax_prints_each_kind() {
+        let preserves_sum = Params { options: &[], ..law_params("preserves_sum") };
         assert_eq!(syntax("unique"), "unique(columns[, nulls_distinct = true])");
         assert_eq!(syntax("not_null"), "not_null(column)");
         assert_eq!(
-            PRESERVES_SUM.syntax("preserves_sum"),
+            preserves_sum.syntax("preserves_sum"),
             "preserves_sum([input_schema.]input_table.input_column -> output_column)"
         );
         assert_eq!(
@@ -206,6 +194,7 @@ mod tests {
 
     #[test]
     fn fields_follow_declared_order() {
+        let preserves_sum = Params { options: &[], ..law_params("preserves_sum") };
         let unique = law_params("unique");
         assert_eq!(unique.fields(Form::Law), ["columns", "nulls_distinct"]);
         assert_eq!(unique.fields(Form::Axiom), ["columns", "nulls_distinct", "table", "schema"]);
@@ -221,7 +210,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            PRESERVES_SUM.fields(Form::Law),
+            preserves_sum.fields(Form::Law),
             ["input_table", "input_schema", "input_column", "output_column"]
         );
         assert_eq!(

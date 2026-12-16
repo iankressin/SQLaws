@@ -350,8 +350,9 @@ fn breaks_zero(compare: Compare, o: ScalarExpression) -> TwoValued {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::validate_plan;
-    use sqlws_ir::{BinaryOp, Catalog, LawName, ProjectionItem, RelationalExpression};
+    use sqlws_ir::{
+        BinaryOp, Catalog, LawName, ProjectionItem, RelationalExpression, validate_plan,
+    };
 
     use super::*;
     use crate::host::Host;
@@ -362,7 +363,6 @@ mod tests {
     };
 
     type KeyPairs<'k> = &'k [(&'k str, &'k str)];
-    type Holds<'a> = &'a [(&'a str, &'a str, bool)];
 
     const HASH: KeyPairs<'static> = &[("block_hash", "hash")];
     const HASH_ROWS: (&str, &str) = ("block_hash", "hash tx_count");
@@ -437,7 +437,7 @@ mod tests {
         totals.holds(&World::new(&subject, &tables)).unwrap()
     }
 
-    fn assert_holds(totals: &Totals, columns: (&str, &str), cases: Holds<'_>) {
+    fn assert_holds(totals: &Totals, columns: (&str, &str), cases: &[(&str, &str, bool)]) {
         for (input, output, expected) in cases {
             assert_eq!(holds(totals, columns, input, output), *expected, "{input:?} -> {output:?}");
         }
