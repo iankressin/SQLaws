@@ -767,18 +767,13 @@ mod names {
     #[test]
     fn string_names_expose_inner_text() {
         let schema = SchemaName::public();
+        assert_eq!([schema.as_str(), schema.as_ref(), &format!("{schema}")], ["public"; 3]);
         let relation = RelationName::new("orders");
+        assert_eq!([relation.as_str(), relation.as_ref(), &format!("{relation}")], ["orders"; 3]);
         let column = ColumnName::new("customer_id");
+        assert_eq!([column.as_str(), column.as_ref(), &format!("{column}")], ["customer_id"; 3]);
         let law = LawName::new("preserves_sum");
-        let cases = [
-            (schema.as_str(), schema.as_ref(), schema.to_string(), "public"),
-            (relation.as_str(), relation.as_ref(), relation.to_string(), "orders"),
-            (column.as_str(), column.as_ref(), column.to_string(), "customer_id"),
-            (law.as_str(), law.as_ref(), law.to_string(), "preserves_sum"),
-        ];
-        for (as_str, as_ref, display, expected) in cases {
-            assert_eq!([as_str, as_ref, display.as_str()], [expected; 3]);
-        }
+        assert_eq!([law.as_str(), law.as_ref(), &format!("{law}")], ["preserves_sum"; 3]);
     }
 
     #[test]
