@@ -769,14 +769,10 @@ mod tests {
     #[test]
     fn preserves_sum_prints_its_keys_in_both_forms() {
         let sum = by(amount_to_total(), &[("a", "x"), ("b", "b")]);
-        let keys = "by = (a -> x, b))";
+        let (amount, keys) = ("preserves_sum(public.orders.amount ->", "by = (a -> x, b))");
         keyed_chain().assert_labels(&[
-            (LAW, &sum, format!("preserves_sum(public.orders.amount -> total, {keys}")),
-            (
-                AXIOM,
-                &sum,
-                format!("preserves_sum(public.orders.amount -> public.blocks.total, {keys}"),
-            ),
+            (LAW, &sum, format!("{amount} total, {keys}")),
+            (AXIOM, &sum, format!("{amount} public.blocks.total, {keys}")),
         ]);
     }
 
@@ -818,19 +814,16 @@ mod tests {
     #[test]
     fn no_overlap_labels() {
         let unkeyed = no_overlap("open_time", "close_time", None);
-        let two_keys = open_to_close(&["token", "interval"]);
+        let (one_key, two_keys) =
+            (open_to_close(&["token"]), open_to_close(&["token", "interval"]));
         let bounds = "public.candles.open_time, public.candles.close_time";
         candles().assert_labels(&[
             (LAW, &unkeyed, "no_overlap(open_time, close_time)".into()),
-            (
-                LAW,
-                &open_to_close(&["token"]),
-                "no_overlap(open_time, close_time, by = token)".into(),
-            ),
+            (LAW, &one_key, "no_overlap(open_time, close_time, by = token)".into()),
             (LAW, &two_keys, "no_overlap(open_time, close_time, by = (token, interval))".into()),
             (AXIOM, &unkeyed, format!("no_overlap({bounds})")),
             (AXIOM, &open_to_close(&[]), format!("no_overlap({bounds})")),
-            (AXIOM, &open_to_close(&["token"]), format!("no_overlap({bounds}, by = token)")),
+            (AXIOM, &one_key, format!("no_overlap({bounds}, by = token)")),
         ]);
         let analytics = TableName::qualified("analytics", "candles");
         let expected = "no_overlap(analytics.candles.open_time, analytics.candles.close_time, \

@@ -238,30 +238,22 @@ mod tests {
     #[test]
     fn bind_rejects_duplicates_missing_columns_and_type_mismatches() {
         let duplicate = |column| LawError::Ir(IrError::DuplicateColumnName(name(column)));
-        let mismatch = |input, input_type, output, output_type| LawError::KeyTypeMismatch {
-            law: law(),
-            input: name(input),
-            input_type,
-            output: name(output),
-            output_type,
+        let mismatch = |input_name, input_type, output_name, output_type| {
+            let (law, input, output) = (law(), name(input_name), name(output_name));
+            let error = LawError::KeyTypeMismatch { law, input, input_type, output, output_type };
+            (vec![(input_name, output_name)], error)
         };
         let unknown = LawError::Ir(IrError::UnknownColumn(ColumnRef::unqualified(name("zz"))));
-        let cases: [(&[(&str, &str)], LawError); 5] = [
-            (&[("a", "x"), ("a", "y")], duplicate("a")),
-            (&[("a", "x"), ("b", "x")], duplicate("x")),
-            (&[("a", "zz")], unknown),
-            (
-                &[("text_col", "int_col")],
-                mismatch("text_col", SqlType::Text, "int_col", SqlType::Int),
-            ),
-            (
-                &[("date_col", "ts_col")],
-                mismatch("date_col", SqlType::Date, "ts_col", SqlType::Timestamp),
-            ),
+        let cases = [
+            (vec![("a", "x"), ("a", "y")], duplicate("a")),
+            (vec![("a", "x"), ("b", "x")], duplicate("x")),
+            (vec![("a", "zz")], unknown),
+            mismatch("text_col", SqlType::Text, "int_col", SqlType::Int),
+            mismatch("date_col", SqlType::Date, "ts_col", SqlType::Timestamp),
         ];
 
         for (list, expected) in cases {
-            assert_eq!(bind(list), Err(expected));
+            assert_eq!(bind(&list), Err(expected));
         }
         assert_eq!(bind(&[("zz", "x")]).unwrap_err().to_string(), "unknown column `public.t.zz`");
     }

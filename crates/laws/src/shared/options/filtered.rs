@@ -68,9 +68,6 @@ impl Filtered {
     }
 
     pub(crate) fn keep(&self, rows: &TableInstance) -> Result<TableInstance, WorldError> {
-        if self.kept.is_empty() {
-            return Ok(rows.clone());
-        }
         let mut kept_rows = Vec::new();
         for row in &rows.rows {
             if self.passes_every(&rows.columns, row)? {
