@@ -111,6 +111,7 @@ fn parse_positive_bound(raw: &str) -> Result<VerificationBound, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::path::PathBuf;
 
     use clap::{CommandFactory, Parser};
@@ -120,6 +121,18 @@ mod tests {
 
     const TABLE_T_SCHEMA: &str = r#"tables = [{ name = "t", columns = [
   { name = "a", type = "int", nullable = true }, { name = "b", type = "text", nullable = true }] }]"#;
+
+    pub(crate) struct BrokenPipe;
+
+    impl io::Write for BrokenPipe {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     pub(crate) fn law_claims(sql: &str) -> (Catalog, Vec<Claim>) {
         let schema = sqlws_frontend::parse_schema_toml(TABLE_T_SCHEMA).unwrap();
@@ -161,6 +174,10 @@ mod tests {
         assert_eq!(run(["sqlws", "--help"], &mut full_buffer, &mut err), ExitStatus::Error);
         let failed_write = "failed to write output: failed to write whole buffer\n";
         assert_eq!(String::from_utf8(err).unwrap(), failed_write);
+
+        let mut err = Vec::new();
+        assert_eq!(run(["sqlws", "--help"], &mut BrokenPipe, &mut err), ExitStatus::Error);
+        assert_eq!(err, b"failed to write output: broken pipe\n");
     }
 
     #[test]

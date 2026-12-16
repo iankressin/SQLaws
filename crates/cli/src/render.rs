@@ -79,16 +79,21 @@ struct FrontendDiagnostic(
     #[label] Option<SourceSpan>,
 );
 
-fn write_frontend_error(error: &FrontendError, source: &SourceFile, err_out: &mut dyn Write) {
+fn frontend_diagnostic(error: &FrontendError, source: &SourceFile) -> FrontendDiagnostic {
     let span = error.span().map(|span| SourceSpan::from((span.offset, span.len)));
-    let named = NamedSource::new(source.display_path.clone(), source.text.clone());
-    let diagnostic = FrontendDiagnostic(error.clone(), named, span);
+    let file = NamedSource::new(source.display_path.clone(), source.text.clone());
+    FrontendDiagnostic(error.clone(), file, span)
+}
+
+fn write_frontend_error(error: &FrontendError, source: &SourceFile, err_out: &mut dyn Write) {
+    let diagnostic = frontend_diagnostic(error, source);
     let handler =
         GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor()).with_width(100);
     let mut rendered = String::new();
     if handler.render_report(&mut rendered, &diagnostic).is_err() {
         rendered = format!("{diagnostic}\n");
     }
+    let FrontendDiagnostic(_, _, span) = diagnostic;
     let location =
         span.map_or_else(|| format!("source: {}\n", source.display_path), |_| String::new());
     let _ = write!(err_out, "{location}{rendered}");
@@ -164,6 +169,7 @@ fn row_word(count: usize) -> &'static str {
 mod tests {
     use std::io::{self, Write};
 
+    use miette::{Diagnostic, NarratableReportHandler};
     use serde_json::{Value, json};
     use sqlws_frontend::{FrontendError, TextSpan};
     use sqlws_ir::{
@@ -172,9 +178,11 @@ mod tests {
     };
     use sqlws_solver::SolverError;
 
-    use super::{FileReport, Report, ReportedResult, format_cell, write_error};
+    use super::{
+        FileReport, Report, ReportedResult, format_cell, frontend_diagnostic, write_error,
+    };
     use crate::runner::{CliError, SourceFile, SourceKind};
-    use crate::tests::{text, witness};
+    use crate::tests::{BrokenPipe, text, witness};
     use crate::violation::ViolationError;
     use crate::{ExitStatus, OutputFormat};
 
@@ -405,6 +413,28 @@ mod tests {
     }
 
     #[test]
+    fn frontend_diagnostic_labels_only_spanned_errors_without_repeating_the_cause() {
+        let source =
+            SourceFile { display_path: "query.sql".into(), text: "-- @bogus\nSELECT 1".into() };
+        let span = TextSpan { offset: 3, len: 6 };
+        let error = FrontendError::UnknownDirective { name: "bogus".into(), span };
+        let diagnostic = frontend_diagnostic(&error, &source);
+        assert_eq!(diagnostic.to_string(), "unknown directive `@bogus`");
+        assert!(diagnostic.source_code().is_some());
+        let labels = diagnostic.labels().unwrap().map(|label| (label.offset(), label.len()));
+        assert_eq!(labels.collect::<Vec<_>>(), [(span.offset, span.len)]);
+
+        let mut rendered = String::new();
+        NarratableReportHandler::new().render_report(&mut rendered, &diagnostic).unwrap();
+        assert!(rendered.contains("Begin snippet for query.sql"), "{rendered}");
+        assert!(!rendered.contains("Caused by:"), "{rendered}");
+
+        let empty = SourceFile { display_path: "empty.sql".into(), text: String::new() };
+        let unspanned = frontend_diagnostic(&FrontendError::EmptyQuery, &empty);
+        assert_eq!(unspanned.labels().map_or(0, Iterator::count), 0);
+    }
+
+    #[test]
     fn write_error_renders_every_cli_error_deterministically_as_plain_text() {
         let query = || String::from("queries/a.sql");
         let source_error = io::Error::new(io::ErrorKind::NotFound, "not found");
@@ -439,6 +469,11 @@ mod tests {
             write_error(error, &mut buf);
             String::from_utf8(buf).unwrap()
         };
+        let broken_pipe = report.write(OutputFormat::Text, &mut BrokenPipe).unwrap_err();
+        assert_eq!(
+            stderr_of(&CliError::WriteOutput(broken_pipe)),
+            "failed to write output: broken pipe\n"
+        );
         let mut reports = Vec::new();
         for (case, error) in cases {
             let rendered = stderr_of(&error);
