@@ -1,16 +1,8 @@
-use std::collections::BTreeMap;
-
-use sqlws_ir::{
-    Catalog, Claim, ClaimResult, RelationalExpression, SchemaName, TableInstance, TableName,
-    VerificationBound, VerificationSpec,
-};
 use sqlws_laws::{
-    Call, Form, Host, LawError, Relation, Site, TableRef, World, WorldError, axiom_subject, bind,
-    holds,
+    Form, Host, LawError, Relation, Site, TableRef, World, WorldError, axiom_subject, bind, holds,
 };
-use sqlws_solver::{InputDomain, verify_in_domain};
 
-use crate::support::host::CatalogHost;
+use crate::support::prelude::*;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CallSpec {
@@ -111,8 +103,6 @@ pub(crate) fn verified_in_domain(
 
 #[test]
 fn bind_pairs_each_claim_with_its_call() {
-    use crate::support::dsl::{not_null_law, scan, spec, tables, unique_axiom, unique_law};
-
     let catalog = tables(&[("t", "a int")]);
     let laws = vec![unique_law(&["a"], true), not_null_law("a")];
     let axioms = vec![unique_axiom("t", &["a"], false)];

@@ -1,14 +1,5 @@
-use sqlws_ir::{BinaryOp, Catalog, CellValue, ColumnRef, JoinKind, RelationalExpression};
-use sqlws_laws::Call;
-
 use crate::oracle::{assert_bag_eq, execute_in_duckdb};
-use crate::support::assert::{Verifier, assert_smt2_snapshot, law_smt2, verifier};
-use crate::support::dsl::{
-    agg_count, agg_count_star, agg_sum, aggregate, bin, cell, column_cells, distinct, eq, filter,
-    fk_axiom, gt, input_table, inputs, int_lit, join, not_null_axiom, not_null_law, null_lit,
-    preserves_sum_law, project, project_columns, qcol, qref, row, scan, table_rows, tables, ucol,
-    unique_axiom, unique_law, uref,
-};
+use crate::support::prelude::*;
 
 const LEFT_JOIN_ORDERS_AMOUNT_SQL: &str = concat!(
     "SELECT o.order_id AS order_id, o.amount AS total_amount ",

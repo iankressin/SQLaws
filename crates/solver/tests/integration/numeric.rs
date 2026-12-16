@@ -1,15 +1,4 @@
-use sqlws_ir::{
-    BinaryOp, CellValue, Counterexample, JoinKind, RelationalExpression, ScalarExpression, SqlType,
-    UnaryOp, validate_plan,
-};
-
-use crate::support::assert::{Verifier, assert_smt2_snapshot, law_smt2, verifier};
-use crate::support::dsl::{
-    add, agg_count_star, agg_sum, aggregate, and, bin, column_cells, distinct, eq, filter,
-    fk_axiom, gt, gte, input_table, int_lit, is_not_null, join, lt, neq, not_null_law,
-    numeric_cell, numeric_lit, or, preserves_sum_law, project, project_columns, qcol, rename, scan,
-    scan_where, tables, typed_null_lit, ucol, unary, unique_axiom, unique_law, uref,
-};
+use crate::support::prelude::*;
 
 fn t(columns: &str, max_bound: usize) -> Verifier {
     verifier(tables(&[("t", columns)]), max_bound)

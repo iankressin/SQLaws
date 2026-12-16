@@ -1,21 +1,8 @@
-use std::collections::BTreeSet;
-
-use sqlws_ir::{
-    BinaryOp, Catalog, CellValue, ColumnName, JoinKind, RelationalExpression, Row,
-    ScalarExpression, SqlType, TableInstance, TableName, UnaryOp, validate_plan,
-};
-
 use crate::oracle::{
     DuckDbSession, OracleError, OutputTypeHints, assert_bag_eq, check_schema_and_axioms,
     execute_in_duckdb,
 };
-use crate::support::assert::{Verifier, verifier};
-use crate::support::dsl::{
-    agg_count, agg_count_star, agg_sum, aggregate, bin, cell, column_cells, distinct, eq, fk_axiom,
-    input_table, inputs, is_not_null, is_null, join, not_null_axiom, not_null_law, opaque_cell,
-    project, project_columns, qcol, row, scan, scan_where, table_rows, tables, text_cell,
-    typed_null_lit, ucol, unary, unique_axiom, unique_law, uref,
-};
+use crate::support::prelude::*;
 
 const SESSIONS_LEFT_JOIN_SQL: &str = concat!(
     "SELECT s.sid AS sid, a.id AS account, a.owner AS owner ",

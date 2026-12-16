@@ -1,13 +1,4 @@
-use std::collections::BTreeSet;
-
-use sqlws_ir::{Catalog, CellValue, Counterexample, Date, SqlType, Timestamp};
-
-use crate::support::assert::verifier;
-use crate::support::dsl::{
-    agg_count_star, agg_sum, aggregate, and, column, column_cells, date_lit, gt, gte, input_table,
-    lt, lte, midnight, not_null_col, not_null_law, preserves_sum_law, project_columns, scan,
-    scan_where, table_catalog, tables, timestamp_lit, timestamptz_lit, ucol, unique_law, uref,
-};
+use crate::support::prelude::*;
 
 fn events_catalog(at_type: SqlType, at_nullable: bool) -> Catalog {
     let seen_at = column("seen_at", at_type, at_nullable);

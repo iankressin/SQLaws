@@ -1,5 +1,3 @@
-use sqlws_solver::{SolverError, dump_smt2};
-
 use crate::support::prelude::*;
 
 const LEFT_JOIN_ORDERS_PAYMENTS_SQL: &str = concat!(

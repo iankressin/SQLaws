@@ -1,20 +1,7 @@
-use std::collections::BTreeMap;
-
-use sqlws_ir::{
-    Catalog, CellValue, Claim, ClaimLabel, ClaimResult, ColumnName, Counterexample, IrError,
-    LawName, Message, Outcome, Piece, Probe, RelationalExpression, Row, ScalarExpression, SqlType,
-    TableName, Timestamp, VerificationSpec, Witness,
-};
-use sqlws_laws::{Call, Form, Relation, Site, Value, World, bind, holds};
-use sqlws_solver::{SolverError, verify};
+use sqlws_laws::{Form, Relation, Site, Value, World, bind, holds};
 
 use crate::law_checks::pin::pin_dataset;
-use crate::support::dsl::{
-    add, agg_count_star, agg_sum, aggregate, bound, eq, filter, gt, input_table, inputs, int_lit,
-    is_null, null_col, numeric_cell, project_columns, row, scan, table_catalog, table_rows, tables,
-    text_cell, text_lit, ucol, uref,
-};
-use crate::support::host::CatalogHost;
+use crate::support::prelude::*;
 
 fn orders_catalog() -> Catalog {
     tables(&[("orders", "id int not null, amount int")])

@@ -1,20 +1,6 @@
-use std::collections::BTreeMap;
-
-use sqlws_ir::{
-    BinaryOp, Catalog, CellValue, ClaimResult, Counterexample, Outcome, RelationalExpression, Row,
-    TableInstance, TableName, Witness,
-};
-use sqlws_laws::Call;
-use sqlws_solver::{InputDomain, verify};
-
 use crate::law_checks::pin::pin_dataset;
 use crate::oracle::assert_bag_eq;
-use crate::support::assert::{Verifier, verifier};
-use crate::support::dsl::{
-    agg_sum, aggregate, and, bin, bound, finite_axiom, finite_law, gt, inputs, neq, not_null_axiom,
-    numeric_cell, numeric_lit, project, row, scan, scan_where, spec, table_rows, tables, ucol,
-    uref,
-};
+use crate::support::prelude::*;
 
 type Dataset = BTreeMap<TableName, TableInstance>;
 

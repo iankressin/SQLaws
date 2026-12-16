@@ -1,10 +1,5 @@
-use sqlws_ir::{Catalog, ClaimResult, Counterexample, Outcome, RelationalExpression};
-use sqlws_laws::Call;
-use sqlws_solver::{InputDomain, SolverError, dump_smt2};
-
 use crate::oracle::{duckdb_input_domain, verify_counterexample};
-use crate::support::case::{CallSpec, verified_in_domain};
-use crate::support::dsl::{bound, spec};
+use crate::support::prelude::*;
 
 /// One catalog, axiom set and bound, checked against one law at a time.
 #[derive(Debug, Clone)]

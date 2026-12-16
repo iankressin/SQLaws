@@ -1,14 +1,4 @@
-use sqlws_ir::{
-    CellValue, CivilDate, Counterexample, Date, RelationalExpression, Row, ScalarExpression,
-    SqlType, TableName, UnaryOp, validate_plan,
-};
-
-use crate::support::assert::{Verifier, verifier};
-use crate::support::dsl::{
-    agg_count, agg_count_star, agg_sum, aggregate, and, date_lit, distinct, eq, gt, gte, int_lit,
-    is_not_null, is_null, lt, neq, not_null_law, notes_where, or, project, row, scan, scan_where,
-    tables, typed_null_lit, ucol, unary, unique_law, uref,
-};
+use crate::support::prelude::*;
 
 fn ids(max_bound: usize) -> Verifier {
     verifier(tables(&[("t", "id int not null")]), max_bound)

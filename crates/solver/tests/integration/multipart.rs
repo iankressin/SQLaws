@@ -1,19 +1,8 @@
-use std::collections::BTreeMap;
-
-use sqlws_ir::{
-    Catalog, CellValue, JoinKind, RelationalExpression, SchemaName, TableInstance, TableName,
-    TableSchema,
-};
 use sqlws_laws::{Value, as_axiom};
 
 use crate::fuzz::sql_render::render_sql;
 use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
-use crate::support::assert::{law_smt2, verifier};
-use crate::support::dsl::{
-    agg_sum, aggregate, and, catalog, cell, column_cells, columns, distinct, eq, fk_axiom,
-    is_not_null, is_null, join, neq, not_null_law, preserves_sum_law, project, q3col, q3ref, row,
-    table_rows, text_cell, unique_law,
-};
+use crate::support::prelude::*;
 
 fn qtable(schema: &str, name: &str, ddl: &str) -> (TableName, TableSchema) {
     (TableName::qualified(schema, name), TableSchema { columns: columns(ddl) })
