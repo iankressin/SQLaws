@@ -102,10 +102,8 @@ impl<'c> Relation<'c> {
     /// # Errors
     /// Returns [`IrError`] when a column is unknown or the plan fails validation.
     pub fn keep(self, columns: &[ColumnName]) -> Result<Self, IrError> {
-        let items = columns
-            .iter()
-            .map(|name| Ok((self.col(name)?, name.clone())))
-            .collect::<Result<Vec<_>, IrError>>()?;
+        let items = columns.iter().map(|name| Ok((self.col(name)?, name.clone())));
+        let items = items.collect::<Result<Vec<_>, IrError>>()?;
         self.project(items)
     }
 
@@ -168,12 +166,7 @@ impl<'c> Relation<'c> {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{
-        AggOp, Catalog, ColumnName, ColumnRef, IrError, JoinKind, OutputColumn, RelationName,
-        RelationalExpression, SqlType, TableName,
-    };
-
-    use super::Relation;
+    use super::*;
     use crate::shared::logic::{always, is_null};
     use crate::testing::{name, names, schema_catalog, table_relation};
 

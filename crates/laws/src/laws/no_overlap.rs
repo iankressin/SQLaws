@@ -5,7 +5,7 @@ use sqlws_ir::{
 };
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
+use crate::example::{Example, ExampleTable, column, int_table, select_where, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::relation::Relation;
@@ -221,25 +221,24 @@ fn table_example(name: &'static str, table: ExampleTable, call: Call, holds: boo
 }
 
 fn unkeyed_examples() -> Vec<Example> {
-    let example = |name, rows: &[(Option<i128>, Option<i128>)], holds| {
-        let rows = rows.iter().map(|(start, end)| vec![int_cell(*start), int_cell(*end)]).collect();
-        let columns = [("open_time", SqlType::Int), ("close_time", SqlType::Int)];
-        table_example(name, ExampleTable::public("ranges", &columns, rows), ranges_call(), holds)
+    let example = |name, rows: &[[Option<i128>; 2]], holds| {
+        let ranges = int_table("ranges", ["open_time", "close_time"], rows);
+        table_example(name, ranges, ranges_call(), holds)
     };
     let (one, two, three, five) = (Some(1), Some(2), Some(3), Some(5));
     vec![
         example("empty_table", &[], true),
-        example("adjacent_half_open", &[(one, three), (three, five)], true),
-        example("empty_range_inside", &[(one, five), (two, two)], true),
-        example("inverted_range_inside", &[(Some(0), Some(10)), (five, one)], true),
+        example("adjacent_half_open", &[[one, three], [three, five]], true),
+        example("empty_range_inside", &[[one, five], [two, two]], true),
+        example("inverted_range_inside", &[[Some(0), Some(10)], [five, one]], true),
         example(
             "null_bounds_ignored",
-            &[(one, five), (None, five), (one, None), (None, None)],
+            &[[one, five], [None, five], [one, None], [None, None]],
             true,
         ),
-        example("duplicate_empty_ranges", &[(two, two), (two, two)], true),
-        example("duplicate_non_empty_ranges", &[(one, five), (one, five)], false),
-        example("overlapping_distinct_ranges", &[(one, five), (three, Some(7))], false),
+        example("duplicate_empty_ranges", &[[two, two], [two, two]], true),
+        example("duplicate_non_empty_ranges", &[[one, five], [one, five]], false),
+        example("overlapping_distinct_ranges", &[[one, five], [three, Some(7)]], false),
     ]
 }
 
@@ -306,16 +305,10 @@ fn query_example() -> Example {
     let int_row = |values: &[i128]| values.iter().copied().map(CellValue::Int).collect();
     let columns =
         [("interval", SqlType::Int), ("open_time", SqlType::Int), ("close_time", SqlType::Int)];
-    let candles = ExampleTable::public(
-        "candles",
-        &columns,
-        vec![int_row(&[60, 1, 3]), int_row(&[300, 1, 5]), int_row(&[60, 3, 5])],
-    );
-    let out = ExampleTable::public(
-        "out",
-        &[("open_time", SqlType::Int), ("close_time", SqlType::Int)],
-        vec![int_row(&[1, 3]), int_row(&[3, 5])],
-    );
+    let candle_rows = vec![int_row(&[60, 1, 3]), int_row(&[300, 1, 5]), int_row(&[60, 3, 5])];
+    let candles = ExampleTable::public("candles", &columns, candle_rows);
+    let out_columns = [("open_time", SqlType::Int), ("close_time", SqlType::Int)];
+    let out = ExampleTable::public("out", &out_columns, vec![int_row(&[1, 3]), int_row(&[3, 5])]);
     let query =
         select_where("candles", "c", &["open_time", "close_time"], eq(column("interval"), int(60)));
     let name = "query_where_isolates_non_overlapping_interval";

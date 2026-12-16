@@ -1,13 +1,13 @@
 use sqlws_ir::{
-    BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, Message, Numeric, Piece, ProjectionItem,
-    RelationName, RelationalExpression, Row, ScalarExpression, SchemaName, SqlType, TableInstance,
-    TableName, TableSchema, UnaryOp,
+    BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, LawName, Message, Numeric, Piece,
+    ProjectionItem, RelationName, RelationalExpression, Row, ScalarExpression, SchemaName, SqlType,
+    TableInstance, TableName, TableSchema, UnaryOp,
 };
 
 pub(crate) use crate::example::column;
 use crate::example::nullable_column;
 use crate::host::{Host, HostError, TableRef};
-use crate::params::Form;
+use crate::params::{Form, Params};
 use crate::relation::Relation;
 use crate::site::Site;
 
@@ -124,12 +124,9 @@ fn sql_type(name: &str) -> SqlType {
 /// with a `.` or `NaN`, or else text; an empty string is no rows.
 pub(crate) fn table_instance(columns: &str, rows: &str) -> TableInstance {
     let columns = columns.split_whitespace().map(ColumnName::new).collect();
-    let rows = rows
-        .split(',')
-        .filter(|row| !row.trim().is_empty())
-        .map(|row| Row { cells: row.split_whitespace().map(cell).collect() })
-        .collect();
-    TableInstance { columns, rows }
+    let rows = rows.split(',').filter(|row| !row.trim().is_empty());
+    let rows = rows.map(|row| Row { cells: row.split_whitespace().map(cell).collect() });
+    TableInstance { columns, rows: rows.collect() }
 }
 
 fn cell(token: &str) -> CellValue {
@@ -143,6 +140,14 @@ fn cell(token: &str) -> CellValue {
         return CellValue::Numeric(Numeric::parse_output(token).unwrap());
     }
     CellValue::Text(token.to_owned())
+}
+
+pub(crate) fn law(name: &str) -> LawName {
+    LawName::new(name)
+}
+
+pub(crate) fn law_params(name: &str) -> Params {
+    crate::laws::params(&law(name)).unwrap()
 }
 
 pub(crate) fn name(text: &str) -> ColumnName {

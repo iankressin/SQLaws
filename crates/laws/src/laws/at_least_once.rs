@@ -57,21 +57,16 @@ const FILTERED: &[QueryCase] = &[
     ("filtered_empty_table", &[], &[], true),
     (
         "filtered_skips_null_and_false",
-        &[(Some(1), Some(1)), (Some(2), None), (Some(3), Some(0))],
+        &[[Some(1), Some(1)], [Some(2), None], [Some(3), Some(0)]],
         &[Some(1)],
         true,
     ),
-    (
-        "filtered_keeps_duplicates",
-        &[(Some(1), Some(1)), (Some(1), Some(1))],
-        &[Some(1), Some(1)],
-        true,
-    ),
+    ("filtered_keeps_duplicates", &[[Some(1), Some(1)]; 2], &[Some(1); 2], true),
 ];
 
 const WHERE_WITHOUT_FILTERED: &[QueryCase] = &[(
     "where_without_filtered_fails",
-    &[(Some(1), Some(1)), (Some(2), Some(0))],
+    &[[Some(1), Some(1)], [Some(2), Some(0)]],
     &[Some(1)],
     false,
 )];

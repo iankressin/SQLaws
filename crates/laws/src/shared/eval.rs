@@ -80,17 +80,13 @@ fn binary(op: BinaryOp, left: CellValue, right: CellValue) -> Result<CellValue, 
         BinaryOp::Gt => Ok(truth_cell(order(&left, &right)?.map(Ordering::is_gt))),
         BinaryOp::Gte => Ok(truth_cell(order(&left, &right)?.map(Ordering::is_ge))),
         BinaryOp::TextBefore => text_before(&left, &right),
-        BinaryOp::Like | BinaryOp::ILike => match_pattern(op, &left, &right),
+        BinaryOp::Like | BinaryOp::ILike => like(op, &left, &right),
         BinaryOp::Add => arithmetic(&left, &right, i128::checked_add, numeric_sum),
         BinaryOp::Sub => arithmetic(&left, &right, i128::checked_sub, numeric_difference),
     }
 }
 
-fn match_pattern(
-    op: BinaryOp,
-    left: &CellValue,
-    right: &CellValue,
-) -> Result<CellValue, WorldError> {
+fn like(op: BinaryOp, left: &CellValue, right: &CellValue) -> Result<CellValue, WorldError> {
     let Some((value, source)) = text_operands(left, right)? else {
         return Ok(CellValue::Null);
     };
@@ -312,14 +308,10 @@ fn numeric_sum(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
 mod tests {
     use sqlws_ir::BinaryOp::{Add, And, Gte, Lte, Or, Sub, TextBefore};
     use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
-    use sqlws_ir::{
-        CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, Row, ScalarExpression,
-        TableName, Timestamp,
-    };
+    use sqlws_ir::{CivilDate, Date, TableName, Timestamp};
 
-    use super::{passes, strictly_less};
+    use super::*;
     use crate::shared::logic::{eq, gt, int, lt, neq};
-    use crate::shared::world::WorldError;
     use crate::testing::{binary, column, unary};
 
     type Case = (ScalarExpression, Result<bool, WorldError>);

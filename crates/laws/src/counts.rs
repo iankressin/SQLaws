@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 use sqlws_ir::{CellValue, ColumnName, LawName, Numeric, Probe, SqlType, TableName};
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
+use crate::example::{Example, ExampleTable, column, int_cell, int_table, select_where, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::logic::{eq, int};
@@ -84,11 +84,8 @@ impl<K: CountKind> Law for Count<K> {
 }
 
 impl<K: CountKind> Count<K> {
-    fn output_measure(
-        site: &Site<'_>,
-        output_column: Option<ColumnName>,
-    ) -> Result<Measure, LawError> {
-        let Some(column) = output_column else {
+    fn output_measure(site: &Site<'_>, column: Option<ColumnName>) -> Result<Measure, LawError> {
+        let Some(column) = column else {
             return Ok(Measure::Rows);
         };
         let not_summable =
@@ -127,18 +124,15 @@ pub(crate) type TableCase = (&'static str, &'static [i128], &'static [Option<i12
 /// An example's name, the input's `(key, flag)` rows, the keys the query returns, and whether it
 /// holds.
 pub(crate) type QueryCase =
-    (&'static str, &'static [(Option<i128>, Option<i128>)], &'static [Option<i128>], bool);
+    (&'static str, &'static [[Option<i128>; 2]], &'static [Option<i128>], bool);
 
 /// An example's name, the input table's flags, and whether it holds.
 pub(crate) type NumericCase = (&'static str, &'static [i128], bool);
 
 /// An example's name, the input's and the output's `(text key, int)` rows, and whether it holds.
-pub(crate) type KeyedCase = (
-    &'static str,
-    &'static [(Option<&'static str>, i128)],
-    &'static [(Option<&'static str>, i128)],
-    bool,
-);
+pub(crate) type KeyedCase = (&'static str, KeyedRows, KeyedRows, bool);
+
+pub(crate) type KeyedRows = &'static [(Option<&'static str>, i128)];
 
 pub(crate) const BTC: Option<&str> = Some("btc");
 pub(crate) const ETH: Option<&str> = Some("eth");
@@ -147,7 +141,7 @@ pub(crate) const SOL: Option<&str> = Some("sol");
 /// The example of `filtered = true` with `by` that every count law gives.
 pub(crate) const BY_FILTERED: QueryCase = (
     "by_filtered_skips_null_and_false",
-    &[(Some(1), Some(1)), (Some(1), None), (Some(2), Some(0)), (None, Some(1))],
+    &[[Some(1), Some(1)], [Some(1), None], [Some(2), Some(0)], [None, Some(1)]],
     &[Some(1), None],
     true,
 );
@@ -204,11 +198,9 @@ impl Tables {
         call: &Call,
         cases: &[QueryCase],
     ) -> Vec<Example> {
-        let columns = [(key, SqlType::Int), (self.flag, SqlType::Int)];
         let query = select_where(self.input, "t", &[key], eq(column(self.flag), int(1)));
         let examples = cases.iter().map(|&(name, rows, keys, holds)| {
-            let rows = rows.iter().map(|&(key, flag)| vec![int_cell(key), int_cell(flag)]);
-            let input = ExampleTable::public(self.input, &columns, rows.collect());
+            let input = int_table(self.input, [key, self.flag], rows);
             let keys = keys.iter().map(|&key| vec![int_cell(key)]).collect();
             let out = ExampleTable::public("out", &[(key, SqlType::Int)], keys);
             Example::new(name, vec![input], out, call.clone(), holds).with_query(query.clone())

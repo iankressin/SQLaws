@@ -47,10 +47,7 @@ pub trait Host: fmt::Debug {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{RelationName, SchemaName, TableName};
-
-    use super::{Host, HostError, TableRef};
-    use crate::relation::Relation;
+    use super::*;
     use crate::testing::{PublicHost, schema_catalog};
 
     #[test]

@@ -70,14 +70,11 @@ impl Law for ForeignKey {
 
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError> {
         let parent_rows = world.table(&self.parent_table)?;
-        let parent_keys: BTreeSet<&CellValue> = cells(parent_rows, &self.parent_column)?
-            .into_iter()
-            .filter(|cell| !cell.is_null())
-            .collect();
-        Ok(cells(world.subject(), &self.child_column)?
-            .into_iter()
-            .filter(|cell| !cell.is_null())
-            .all(|cell| parent_keys.contains(cell)))
+        let parent_cells = cells(parent_rows, &self.parent_column)?.into_iter();
+        let parent_keys: BTreeSet<&CellValue> =
+            parent_cells.filter(|cell| !cell.is_null()).collect();
+        let child_cells = cells(world.subject(), &self.child_column)?.into_iter();
+        Ok(child_cells.filter(|cell| !cell.is_null()).all(|cell| parent_keys.contains(cell)))
     }
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {

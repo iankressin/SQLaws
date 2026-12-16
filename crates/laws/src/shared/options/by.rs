@@ -4,6 +4,7 @@ use sqlws_ir::{
     CellValue, ColumnName, Date, IrError, LawName, Numeric, SqlType, TableInstance, Timestamp,
 };
 
+use crate::call::KeyPairs;
 use crate::law::LawError;
 use crate::relation::Relation;
 use crate::shared::logic::{TwoValued, all, same};
@@ -14,7 +15,7 @@ const MOST_CANDIDATE_KEYS: usize = 2;
 
 #[derive(Debug, Clone, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct By {
-    pairs: Vec<(ColumnName, ColumnName)>,
+    pairs: KeyPairs,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -34,7 +35,7 @@ impl By {
         law: &LawName,
         input: &Relation<'_>,
         output: &Relation<'_>,
-        pairs: Vec<(ColumnName, ColumnName)>,
+        pairs: KeyPairs,
     ) -> Result<Self, LawError> {
         if pairs.is_empty() {
             return Ok(Self::default());
@@ -144,10 +145,7 @@ pub(crate) fn row_keys(
     Ok(keys.into_iter().map(|key| key.into_iter().map(key_cell).collect()).collect())
 }
 
-pub(crate) fn candidate_keys(
-    input: &Relation<'_>,
-    output: &Relation<'_>,
-) -> Vec<Vec<(ColumnName, ColumnName)>> {
+pub(crate) fn candidate_keys(input: &Relation<'_>, output: &Relation<'_>) -> Vec<KeyPairs> {
     let inputs = unique_columns(input);
     let outputs = unique_columns(output);
     let same_name = outputs.iter().filter_map(|output_column| {
@@ -157,7 +155,7 @@ pub(crate) fn candidate_keys(
     let any_name = outputs.iter().flat_map(|output_column| {
         inputs.iter().map(move |input_column| (input_column, output_column))
     });
-    let mut chosen: Vec<(ColumnName, ColumnName)> = Vec::new();
+    let mut chosen = KeyPairs::new();
     for ((input_name, input_type), (output_name, output_type)) in same_name.chain(any_name) {
         let taken = chosen.iter().any(|(input_taken, output_taken)| {
             input_taken == input_name || output_taken == output_name
@@ -178,11 +176,8 @@ pub(crate) fn unique_columns(relation: &Relation<'_>) -> Vec<(ColumnName, SqlTyp
     for column in columns {
         uses.entry(&column.name).and_modify(|count| *count = count.saturating_add(1)).or_insert(1);
     }
-    columns
-        .iter()
-        .filter(|column| uses.get(&column.name) == Some(&1))
-        .map(|column| (column.name.clone(), column.ty.sql))
-        .collect()
+    let unique = columns.iter().filter(|column| uses.get(&column.name) == Some(&1));
+    unique.map(|column| (column.name.clone(), column.ty.sql)).collect()
 }
 
 #[cfg(test)]
@@ -191,7 +186,7 @@ mod tests {
 
     use super::*;
     use crate::shared::logic::always;
-    use crate::testing::{name, names, scan, schema_catalog, table_instance, table_relation};
+    use crate::testing::{law, name, names, scan, schema_catalog, table_instance, table_relation};
 
     fn catalog() -> Catalog {
         schema_catalog(&[
@@ -205,18 +200,14 @@ mod tests {
         ])
     }
 
-    fn law() -> LawName {
-        LawName::new("preserves_count")
-    }
-
-    fn pairs(list: &[(&str, &str)]) -> Vec<(ColumnName, ColumnName)> {
+    fn pairs(list: &[(&str, &str)]) -> KeyPairs {
         list.iter().map(|(input, output)| (name(input), name(output))).collect()
     }
 
     fn bind(list: &[(&str, &str)]) -> Result<By, LawError> {
         let catalog = catalog();
         let subject = Relation::from_plan(&catalog, scan("u", None)).unwrap();
-        By::bind(&law(), &table_relation(&catalog, "t"), &subject, pairs(list))
+        By::bind(&law("preserves_count"), &table_relation(&catalog, "t"), &subject, pairs(list))
     }
 
     #[test]
@@ -239,7 +230,7 @@ mod tests {
     fn bind_rejects_duplicates_missing_columns_and_type_mismatches() {
         let duplicate = |column| LawError::Ir(IrError::DuplicateColumnName(name(column)));
         let mismatch = |input, input_type, output, output_type| LawError::KeyTypeMismatch {
-            law: law(),
+            law: law("preserves_count"),
             input: name(input),
             input_type,
             output: name(output),
@@ -270,7 +261,7 @@ mod tests {
     fn same_keys_joins_null_groups() {
         let catalog = catalog();
         let t = table_relation(&catalog, "t");
-        let by = By::bind(&law(), &t, &t, pairs(&[("a", "a")])).unwrap();
+        let by = By::bind(&law("preserves_count"), &t, &t, pairs(&[("a", "a")])).unwrap();
         let side = |alias| {
             let key = t.col(&name("a")).unwrap();
             t.clone().project(vec![(key, name("k0"))]).unwrap().rename(&RelationName::new(alias))

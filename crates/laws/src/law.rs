@@ -103,14 +103,11 @@ mod tests {
     use std::error::Error as _;
 
     use sqlws_ir::SqlType::{Date, Int, Text, Timestamp};
-    use sqlws_ir::{LawName, TableName};
 
-    use super::FilterRefusal;
     use super::LawError::{
-        self, BoundTypeMismatch, FilteredRefused, KeyTypeMismatch, NotNumeric, NotOrderable,
-        NotSummable,
+        BoundTypeMismatch, FilteredRefused, KeyTypeMismatch, NotNumeric, NotOrderable, NotSummable,
     };
-    use crate::shared::world::WorldError;
+    use super::*;
     use crate::testing::name;
 
     #[test]

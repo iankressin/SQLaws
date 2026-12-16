@@ -62,10 +62,8 @@ pub(crate) fn key_rows<'a>(
     rows: &'a TableInstance,
     columns: &[ColumnName],
 ) -> Result<Vec<Vec<&'a CellValue>>, WorldError> {
-    let indexes = columns
-        .iter()
-        .map(|column| Ok((column_index(rows, column)?, column)))
-        .collect::<Result<Vec<_>, WorldError>>()?;
+    let indexes = columns.iter().map(|column| Ok((column_index(rows, column)?, column)));
+    let indexes = indexes.collect::<Result<Vec<_>, WorldError>>()?;
     rows.rows
         .iter()
         .map(|row| indexes.iter().map(|&(index, column)| cell(row, index, column)).collect())
@@ -179,10 +177,7 @@ mod tests {
         let (a, zz) = (ColumnName::new("a"), ColumnName::new("zz"));
         let empty = table_instance("a", "");
         let addends = summands(&table_instance("a", "2, NULL, -1"), &a).unwrap();
-        let decimals: Vec<Option<Decimal>> = addends
-            .into_iter()
-            .map(|addend| addend.map(|addend| addend.to_decimal().unwrap()))
-            .collect();
+        let decimals: Vec<_> = addends.iter().map(|addend| addend.map(Total::to_decimal)).collect();
 
         for (rows, expected) in [("1, NULL, 1", "3"), ("", "0")] {
             let counted = count(&table_instance("a", rows)).unwrap();
@@ -190,7 +185,7 @@ mod tests {
         }
         assert_eq!(summands(&empty, &zz).err(), Some(WorldError::MissingColumn(zz.clone())));
         assert_eq!(summands(&empty, &a).unwrap().len(), 0);
-        assert_eq!(decimals, [Some(decimal("2")), None, Some(decimal("-1"))]);
+        assert_eq!(decimals, [Some(Ok(decimal("2"))), None, Some(Ok(decimal("-1")))]);
     }
 
     #[test]

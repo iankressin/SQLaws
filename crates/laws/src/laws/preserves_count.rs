@@ -60,21 +60,16 @@ const NUMERIC: &[NumericCase] = &[("numeric_sum", &[1, 1, 1], true)];
 const FILTERED: &[QueryCase] = &[
     (
         "filtered_skips_null_and_false",
-        &[(Some(1), Some(1)), (Some(2), None), (Some(3), Some(0))],
+        &[[Some(1), Some(1)], [Some(2), None], [Some(3), Some(0)]],
         &[Some(1)],
         true,
     ),
-    (
-        "filtered_keeps_duplicates",
-        &[(Some(1), Some(1)), (Some(1), Some(1))],
-        &[Some(1), Some(1)],
-        true,
-    ),
+    ("filtered_keeps_duplicates", &[[Some(1), Some(1)]; 2], &[Some(1); 2], true),
     ("filtered_empty_table", &[], &[], true),
 ];
 
 const WHERE_WITHOUT_FILTERED: &[QueryCase] =
-    &[("where_without_filtered", &[(Some(1), Some(1)), (Some(2), Some(0))], &[Some(1)], false)];
+    &[("where_without_filtered", &[[Some(1), Some(1)], [Some(2), Some(0)]], &[Some(1)], false)];
 
 const BY_FILTERED_CASES: &[QueryCase] = &[BY_FILTERED, ("by_filtered_empty", &[], &[], true)];
 
@@ -93,14 +88,10 @@ const BY_BLOCK: &[KeyedCase] = &[
 
 const TOKEN_A: Option<&str> = Some("a");
 const TOKEN_B: Option<&str> = Some("b");
+const MATCHING_ROWS: &[(Option<&str>, i128)] = &[(TOKEN_A, 1), (TOKEN_A, 1), (None, 1)];
 
 const BY_TWO_KEYS: &[KeyedCase] = &[
-    (
-        "by_two_keys_match",
-        &[(TOKEN_A, 1), (TOKEN_A, 1), (None, 1)],
-        &[(TOKEN_A, 1), (TOKEN_A, 1), (None, 1)],
-        true,
-    ),
+    ("by_two_keys_match", MATCHING_ROWS, MATCHING_ROWS, true),
     ("by_two_keys_swapped", &[(TOKEN_A, 1), (TOKEN_B, 2)], &[(TOKEN_A, 2), (TOKEN_B, 1)], false),
 ];
 

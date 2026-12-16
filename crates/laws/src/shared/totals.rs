@@ -31,10 +31,7 @@ impl Measure {
         not_summable: impl FnOnce(SqlType) -> LawError,
     ) -> Result<Self, LawError> {
         let actual = rows.column_type(&column)?;
-        if summable(actual) {
-            return Ok(Self::Sum(column));
-        }
-        Err(not_summable(actual))
+        if summable(actual) { Ok(Self::Sum(column)) } else { Err(not_summable(actual)) }
     }
 }
 
@@ -144,10 +141,8 @@ impl Totals {
         let (i, o) = (input.col(&total)?, output.col(&total)?);
         let on = self.by.same_slots(&input, &output)?;
         let mut items = key_items(&input, &self.slot_keys())?;
-        items.extend([
-            (i.clone(), ColumnName::new("input")),
-            (o.clone(), ColumnName::new("output")),
-        ]);
+        items.push((i.clone(), ColumnName::new("input")));
+        items.push((o.clone(), ColumnName::new("output")));
         input.join(JoinKind::Left, output, on)?.filter(breaks(self.compare, i, o))?.project(items)
     }
 
@@ -219,11 +214,8 @@ fn key_items(
     rows: &Relation<'_>,
     keys: &Keys,
 ) -> Result<Vec<(ScalarExpression, ColumnName)>, IrError> {
-    keys.columns
-        .iter()
-        .zip(&keys.slots)
-        .map(|(column, slot)| Ok((rows.col(column)?, slot.clone())))
-        .collect()
+    let named_slots = keys.columns.iter().zip(&keys.slots);
+    named_slots.map(|(column, slot)| Ok((rows.col(column)?, slot.clone()))).collect()
 }
 
 // An ungrouped aggregate returns one row even over no rows, so the join ON TRUE yields one row.
@@ -350,8 +342,9 @@ fn breaks_zero(compare: Compare, o: ScalarExpression) -> TwoValued {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::validate_plan;
-    use sqlws_ir::{BinaryOp, Catalog, LawName, ProjectionItem, RelationalExpression};
+    use sqlws_ir::{
+        BinaryOp, Catalog, LawName, ProjectionItem, RelationalExpression, validate_plan,
+    };
 
     use super::*;
     use crate::host::Host;
@@ -362,7 +355,6 @@ mod tests {
     };
 
     type KeyPairs<'k> = &'k [(&'k str, &'k str)];
-    type Holds<'a> = &'a [(&'a str, &'a str, bool)];
 
     const HASH: KeyPairs<'static> = &[("block_hash", "hash")];
     const HASH_ROWS: (&str, &str) = ("block_hash", "hash tx_count");
@@ -437,7 +429,7 @@ mod tests {
         totals.holds(&World::new(&subject, &tables)).unwrap()
     }
 
-    fn assert_holds(totals: &Totals, columns: (&str, &str), cases: Holds<'_>) {
+    fn assert_holds(totals: &Totals, columns: (&str, &str), cases: &[(&str, &str, bool)]) {
         for (input, output, expected) in cases {
             assert_eq!(holds(totals, columns, input, output), *expected, "{input:?} -> {output:?}");
         }
