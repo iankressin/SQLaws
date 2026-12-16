@@ -1,11 +1,12 @@
 use sqlws_frontend::{
-    FrontendError, LoweredQuery, PreparedQuery, TextSpan, parse_sql_directives, prepare_query,
+    FrontendError, LoweredQuery, PreparedQuery, parse_sql_directives, prepare_query,
 };
 use sqlws_ir::{AggFunc, ColumnName, IrError, TableName, VerificationBound};
 
 use crate::common::{
-    self, assert_ir_error_rows, assert_plan_report, assert_unsupported_rows, columns, ir_source,
-    parse_schema, rows, span_slice, span_text,
+    self, assert_ir_error_rows, assert_outcome, assert_outcomes, assert_plan_report,
+    assert_unsupported_rows, ir_source, join_wrapped_cells, parse_schema, rows, span_slice,
+    span_text,
 };
 
 const SAMPLE_SCHEMA_TOML: &str = r#"
@@ -31,47 +32,8 @@ fn lower_err(sql: &str) -> FrontendError {
     common::lower_err(SAMPLE_SCHEMA_TOML, sql)
 }
 
-fn unsupported_span(sql: &str) -> TextSpan {
-    assert_outcome(SAMPLE_SCHEMA_TOML, sql, "unsupported");
-    lower_err(sql).span().expect("an unsupported construct has a span")
-}
-
 fn collated(schema: &str) -> String {
     format!("{schema}\n[session]\ntext_collation = \"builtin_c_utf8\"")
-}
-
-/// Asserts that lowering `sql` gives `outcome`: `unsupported` (a spanned unsupported construct),
-/// `unknown column` or `ambiguous column` (a spanned IR error), `rejected` (any error), or else the
-/// output columns of the lowered query.
-fn assert_outcome(schema: &str, sql: &str, outcome: &str) {
-    let err = match (common::lower(schema, sql), outcome) {
-        (Ok(_), "rejected" | "unsupported" | "unknown column" | "ambiguous column") => {
-            panic!("`{sql}` should be {outcome}, but it lowered")
-        }
-        (Ok(lowered), expected_columns) => {
-            assert_eq!(columns(&lowered.output_schema.columns), expected_columns, "`{sql}`");
-            return;
-        }
-        (Err(_), "rejected") => return,
-        (Err(err), _) => err,
-    };
-    let is_expected_error = match outcome {
-        "unsupported" => matches!(err, FrontendError::UnsupportedConstruct { .. }),
-        "unknown column" => matches!(ir_source(&err), IrError::UnknownColumn(_)),
-        "ambiguous column" => matches!(ir_source(&err), IrError::AmbiguousColumn(_)),
-        expected_columns => panic!("`{sql}` should lower to `{expected_columns}`, got {err:?}"),
-    };
-    assert!(is_expected_error, "`{sql}` should be {outcome}, got {err:?}");
-    span_text(sql, &err);
-}
-
-/// Asserts every `sql | outcome` row of `table` with [`assert_outcome`], skipping `## ` headings.
-fn assert_outcomes(schema: &str, table: &str) {
-    let without_headings: Vec<&str> =
-        table.lines().filter(|line| !line.starts_with("## ")).collect();
-    for [sql, outcome] in rows(&without_headings.join("\n")) {
-        assert_outcome(schema, sql, outcome);
-    }
 }
 
 const SAMPLE_PLANS: &str = "
@@ -443,17 +405,6 @@ fn lowers_out_of_range_integer_literals_as_numeric_and_keeps_quoted_identifiers(
     assert_outcome("Orders(OrderId int not null)", quoted, "OrderId int not null");
 }
 
-#[test]
-fn cte_materialized_hints_do_not_change_the_plan() {
-    let sql =
-        "WITH big AS (SELECT order_id FROM orders WHERE amount > 100) SELECT order_id FROM big";
-    for hint in ["MATERIALIZED", "NOT MATERIALIZED"] {
-        let hinted = sql.replace("big AS", &format!("big AS {hint}"));
-        assert_ne!(hinted, sql);
-        assert_eq!(lower_ok(&hinted), lower_ok(sql), "{hint}");
-    }
-}
-
 const SHARED_ID_PLANS: &str = "
 WITH r AS (SELECT id, customer_id FROM orders WHERE amount > 0)
 SELECT r.id AS cte_id, o.id AS base_id, o.amount FROM r INNER JOIN orders o ON r.id = o.id
@@ -503,6 +454,10 @@ SELECT o.*, SUM(p.amount) AS total FROM orders o LEFT JOIN payments p ON o.order
 SELECT ghost.*, COUNT(*) AS cnt FROM orders | wildcard in aggregate query | ghost.*
 SELECT a.b.c.d FROM orders | multi-part identifier with more than three parts | a.b.c.d
 SELECT order_id FROM db.public.orders | catalog-qualified table name | db.public.orders
+WITH r AS (SELECT order_id FROM orders ORDER BY random()) SELECT order_id FROM r | function `random` (only COUNT, SUM, AVG, MIN and MAX are supported) | random
+WITH r AS (SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1) SELECT customer_id FROM r | HAVING | COUNT(*) > 1
+WITH r AS (SELECT order_id FROM orders UNION SELECT order_id FROM payments) SELECT order_id FROM r | set operation (UNION/INTERSECT/EXCEPT) | SELECT order_id FROM orders UNION SELECT order_id FROM payments
+WITH r AS (SELECT o.order_id FROM orders o, payments p) SELECT order_id FROM r | comma-separated FROM (implicit cross join) | payments p
 ";
 
 const OUTCOMES: &str = "
@@ -633,6 +588,7 @@ SELECT DISTINCT customer_id, COUNT(amount) AS n FROM orders GROUP BY customer_id
 SELECT DISTINCT COUNT(DISTINCT customer_id) AS n FROM orders | COUNT(DISTINCT orders.customer_id)
 ";
 
+/// Each `sql | equivalent` row, where a long row wraps onto an indented `=> ` line, lowers alike.
 const EQUIVALENT_QUERIES: &str = "
 SELECT COUNT(((amount))) AS v FROM orders | SELECT COUNT(amount) AS v FROM orders
 SELECT SUM(((amount))) AS v FROM orders | SELECT SUM(amount) AS v FROM orders
@@ -647,11 +603,17 @@ SELECT order_id IN (1) AS test FROM orders | SELECT order_id = 1 AS test FROM or
 SELECT amount IN (-5, 0) AS test FROM orders | SELECT amount = -5 OR amount = 0 AS test FROM orders
 SELECT -5 NOT IN (amount, -1) AS test FROM orders | SELECT NOT (-5 = amount OR -5 = -1) AS test FROM orders
 WITH r AS (SELECT order_id FROM orders ORDER BY order_id) SELECT order_id FROM r | WITH r AS (SELECT order_id FROM orders) SELECT order_id FROM r
+WITH big AS MATERIALIZED (SELECT order_id FROM orders WHERE amount > 100) SELECT order_id FROM big
+  => WITH big AS (SELECT order_id FROM orders WHERE amount > 100) SELECT order_id FROM big
+WITH big AS NOT MATERIALIZED (SELECT order_id FROM orders WHERE amount > 100) SELECT order_id FROM big
+  => WITH big AS (SELECT order_id FROM orders WHERE amount > 100) SELECT order_id FROM big
+SELECT o.order_id FROM orders o JOIN payments p ON o.order_id IN (p.order_id, p.payment_id)
+  => SELECT o.order_id FROM orders o JOIN payments p ON o.order_id = p.order_id OR o.order_id = p.payment_id
 ";
 
 #[test]
 fn equivalent_spellings_and_unlimited_sort_keys_lower_identically() {
-    for [sql, equivalent] in rows(EQUIVALENT_QUERIES) {
+    for [sql, equivalent] in rows(&join_wrapped_cells(EQUIVALENT_QUERIES)) {
         assert_eq!(lower_ok(sql), lower_ok(equivalent), "`{sql}`");
     }
     for [sql, keys] in rows(UNLIMITED_SORT_KEYS) {
@@ -676,27 +638,6 @@ fn rejects_unknown_duplicate_and_ambiguous_names_with_spans() {
                      SELECT order_id FROM r";
     let duplicate_offset = lower_err(duplicate).span().map(|span| span.offset);
     assert_eq!(duplicate_offset, duplicate.find("r AS (SELECT order_id FROM ghost"));
-}
-
-#[test]
-fn rejects_unsupported_clause_inside_cte_body_with_span() {
-    let cases = [
-        "WITH r AS (SELECT order_id FROM orders ORDER BY random()) SELECT order_id FROM r",
-        "WITH r AS (SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id \
-         HAVING COUNT(*) > 1) SELECT customer_id FROM r",
-        "WITH r AS (SELECT order_id FROM orders UNION SELECT order_id FROM payments) \
-         SELECT order_id FROM r",
-        "WITH r AS (SELECT o.order_id FROM orders o, payments p) SELECT order_id FROM r",
-    ];
-    for sql in cases {
-        let span = unsupported_span(sql);
-        let body_start = sql.find('(').expect("CTE body opens a parenthesis");
-        let body_end = sql.find(") SELECT").expect("CTE body closes before outer SELECT");
-        assert!(
-            span.offset > body_start && span.offset + span.len <= body_end,
-            "span {span:?} outside CTE body for `{sql}`"
-        );
-    }
 }
 
 #[test]
@@ -833,18 +774,13 @@ fn ordered_limit_rejects_transitive_inlining_of_tied_choices() {
         let sql = format!(
             "WITH {a}, {definition} SELECT NULL AS marker FROM b x JOIN b y ON x.order_id <> y.order_id"
         );
-        unsupported_span(&sql);
+        assert_outcome(SAMPLE_SCHEMA_TOML, &sql, "unsupported");
         lower_ok(&sql.replace("NOT MATERIALIZED", "MATERIALIZED"));
     }
 }
 
 #[test]
-fn in_list_expands_inside_join_conditions_and_has_bounded_depth_for_long_lists() {
-    let sql = "SELECT o.order_id FROM orders o JOIN payments p ON ";
-    assert_eq!(
-        lower_ok(&format!("{sql}o.order_id IN (p.order_id, p.payment_id)")),
-        lower_ok(&format!("{sql}o.order_id = p.order_id OR o.order_id = p.payment_id"))
-    );
+fn in_list_has_bounded_depth_for_long_lists() {
     let items = (0..4096).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
     lower_ok(&format!("SELECT order_id FROM orders WHERE order_id IN ({items})"));
 }
@@ -970,8 +906,8 @@ fn extrema_distinct_sort_keys_match_duplicate_treatment_before_folding() {
             let sql = format!(
                 "SELECT DISTINCT customer_id, {op}({projected}) AS n FROM orders GROUP BY customer_id ORDER BY {op}({sorted})"
             );
-            unsupported_span(&sql);
-            unsupported_span(&format!("{sql} LIMIT 1"));
+            assert_outcome(SAMPLE_SCHEMA_TOML, &sql, "unsupported");
+            assert_outcome(SAMPLE_SCHEMA_TOML, &format!("{sql} LIMIT 1"), "unsupported");
             lower_ok(&sql.replacen("SELECT DISTINCT", "SELECT", 1));
         }
         for (projected, sorted) in [
@@ -1024,8 +960,8 @@ fn extrema_do_not_capture_session_role_as_a_bare_column() {
 fn extrema_require_postgresql_null_test_syntax() {
     for arg in ["MIN(amount)", "order_id", "(MAX(amount))"] {
         let select = |suffix: &str| format!("SELECT {arg} {suffix} AS known FROM orders");
-        unsupported_span(&select("NOT NULL"));
-        unsupported_span(&select("NOT /* testing */ NULL"));
+        assert_outcome(SAMPLE_SCHEMA_TOML, &select("NOT NULL"), "unsupported");
+        assert_outcome(SAMPLE_SCHEMA_TOML, &select("NOT /* testing */ NULL"), "unsupported");
         lower_ok(&select("IS /* testing */ NOT NULL"));
         lower_ok(&select("NOTNULL"));
     }

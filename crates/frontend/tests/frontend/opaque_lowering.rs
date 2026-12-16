@@ -1,8 +1,8 @@
 use sqlws_ir::{IrError, SqlType, TypeContext};
 
 use crate::common::{
-    assert_unsupported, assert_unsupported_rows, assert_where_rows, columns, ir_source, lower_err,
-    lower_ok, rows, span_text,
+    assert_outcomes, assert_unsupported, assert_unsupported_rows, assert_where_rows, ir_source,
+    lower_err, lower_ok, rows, span_text,
 };
 
 const ACCOUNTS: &str = r#"
@@ -72,9 +72,7 @@ SELECT DISTINCT other_id FROM accounts | other_id opaque
 
 #[test]
 fn opaque_columns_join_group_deduplicate_and_count() {
-    for [sql, expected] in rows(OPAQUE_OUTPUT_COLUMNS) {
-        assert_eq!(columns(&lower_ok(ACCOUNTS, sql).output_schema.columns), expected, "`{sql}`");
-    }
+    assert_outcomes(ACCOUNTS, OPAQUE_OUTPUT_COLUMNS);
 }
 
 #[test]

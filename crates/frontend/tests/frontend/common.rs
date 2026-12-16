@@ -55,9 +55,11 @@ pub(crate) fn columns(columns: &[OutputColumn]) -> String {
     columns.iter().map(column).collect::<Vec<_>>().join(", ")
 }
 
-/// Splits every non-blank line of a text table into its `N` cells, separated by ` | `.
+/// Splits every non-blank line of a text table, other than `## heading` lines, into its `N` cells,
+/// separated by ` | `.
 pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
-    let lines = table.lines().map(str::trim).filter(|line| !line.is_empty());
+    let is_row = |line: &&str| !line.is_empty() && !line.starts_with("## ");
+    let lines = table.lines().map(str::trim).filter(is_row);
     let rows: Vec<[&str; N]> = lines
         .map(|line| {
             let cells: Vec<&str> = line.split(" | ").collect();
@@ -94,28 +96,9 @@ pub(crate) fn join_wrapped_cells(table: &str) -> String {
     table.replace("\n  => ", " | ")
 }
 
-/// Joins named report sections into the body of one batched snapshot.
-pub(crate) fn sections<'a>(parts: impl IntoIterator<Item = (&'a str, String)>) -> String {
-    let parts: Vec<String> =
-        parts.into_iter().map(|(name, body)| format!("## {name}\n{body}")).collect();
-    parts.join("\n")
-}
-
-/// Lists each query with its indented plan and its output columns.
-pub(crate) fn plan_report(schema: &str, queries: &[&str]) -> String {
-    let mut report = String::new();
-    for sql in queries {
-        let lowered = lower_ok(schema, sql);
-        let plan = lowered.plan.to_string().replace('\n', "\n  ");
-        let columns = columns(&lowered.output_schema.columns);
-        writeln!(report, "{sql}\n  {plan}\n  columns: {columns}")
-            .expect("writing to a String succeeds");
-    }
-    report
-}
-
-/// Asserts an inline [`plan_report`]: every query, on one or more unindented lines, is followed by
-/// the indented plan and `columns:` line it lowers to. Lines starting with `## ` are headings.
+/// Asserts an inline plan report: every query, on one or more unindented lines, is followed by
+/// its indented plan and the `columns:` line of its output columns. Lines starting with `## ` are
+/// headings.
 pub(crate) fn assert_plan_report(schema: &str, report: &str) {
     let mut entries: Vec<String> = Vec::new();
     let mut previous_indented = true;
@@ -131,7 +114,11 @@ pub(crate) fn assert_plan_report(schema: &str, report: &str) {
     assert!(!entries.is_empty(), "a plan report lists at least one query");
     for entry in entries {
         let query: Vec<&str> = entry.lines().take_while(|line| !line.starts_with(' ')).collect();
-        assert_eq!(plan_report(schema, &[&query.join("\n")]), entry);
+        let sql = query.join("\n");
+        let lowered = lower_ok(schema, &sql);
+        let plan = lowered.plan.to_string().replace('\n', "\n  ");
+        let columns = columns(&lowered.output_schema.columns);
+        assert_eq!(format!("{sql}\n  {plan}\n  columns: {columns}\n"), entry);
     }
 }
 
@@ -168,11 +155,52 @@ pub(crate) fn assert_where_rows(schema_toml: &str, select_from: &str, table: &st
     }
 }
 
-/// Asserts the `condition | predicate` rows of every `## heading` section of `table` with
-/// [`assert_where_rows`].
-pub(crate) fn assert_where_sections(schema_toml: &str, select_from: &str, table: &str) {
-    for (_, rows) in split_sections(table) {
-        assert_where_rows(schema_toml, select_from, rows);
+/// Asserts that lowering `sql` gives `outcome`: `unsupported` (a spanned unsupported construct),
+/// `unknown column` or `ambiguous column` (a spanned IR error), `rejected` (any error), or else the
+/// output columns of the lowered query.
+pub(crate) fn assert_outcome(schema_toml: &str, sql: &str, outcome: &str) {
+    let err = match (lower(schema_toml, sql), outcome) {
+        (Ok(_), "rejected" | "unsupported" | "unknown column" | "ambiguous column") => {
+            panic!("`{sql}` should be {outcome}, but it lowered")
+        }
+        (Ok(lowered), expected_columns) => {
+            assert_eq!(columns(&lowered.output_schema.columns), expected_columns, "`{sql}`");
+            return;
+        }
+        (Err(_), "rejected") => return,
+        (Err(err), _) => err,
+    };
+    let is_expected_error = match outcome {
+        "unsupported" => matches!(err, FrontendError::UnsupportedConstruct { .. }),
+        "unknown column" => matches!(ir_source(&err), IrError::UnknownColumn(_)),
+        "ambiguous column" => matches!(ir_source(&err), IrError::AmbiguousColumn(_)),
+        expected_columns => panic!("`{sql}` should lower to `{expected_columns}`, got {err:?}"),
+    };
+    assert!(is_expected_error, "`{sql}` should be {outcome}, got {err:?}");
+    span_text(sql, &err);
+}
+
+/// Asserts every `sql | outcome` row of `table` with [`assert_outcome`].
+pub(crate) fn assert_outcomes(schema_toml: &str, table: &str) {
+    for [sql, outcome] in rows(table) {
+        assert_outcome(schema_toml, sql, outcome);
+    }
+}
+
+/// Asserts that lowering `{select}{sql}` for every `sql | spanned | message` row of `table` fails
+/// with an error that `is_kind` accepts, displayed as `message` and spanning `spanned`.
+pub(crate) fn assert_error_rows(
+    schema_toml: &str,
+    select: &str,
+    table: &str,
+    is_kind: fn(&FrontendError) -> bool,
+) {
+    for [row, spanned, message] in rows(table) {
+        let sql = format!("{select}{row}");
+        let err = lower_err(schema_toml, &sql);
+        assert!(is_kind(&err), "`{sql}`: {err:?}");
+        assert_eq!(err.to_string(), message, "`{sql}`");
+        assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
     }
 }
 
@@ -254,11 +282,4 @@ pub(crate) fn assert_ir_error_rows(schema_toml: &str, table: &str) {
     for [sql, error, spanned] in rows(table) {
         assert_ir_error(sql, &lower_err(schema_toml, sql), &described_ir_error(error), spanned);
     }
-}
-
-/// Asserts that `sql` is rejected as an unsupported construct spanning `spanned`.
-pub(crate) fn assert_unsupported_span(schema_toml: &str, sql: &str, spanned: &str) {
-    let err = lower_err(schema_toml, sql);
-    assert!(matches!(err, FrontendError::UnsupportedConstruct { .. }), "`{sql}`: {err:?}");
-    assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
 }
