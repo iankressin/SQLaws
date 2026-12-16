@@ -49,6 +49,8 @@ Lower new syntax into existing IR unless its Z3 encoding has to differ ([ADR 001
 
 Then add a fixture `crates/cli/tests/fixtures/<feature>.sql` whose `-- check: <schema> => Outcome, ...` header lines declare each CLI run, and a row in `SQL_FEATURES` (`crates/frontend/src/reference.rs`) copied into the README between `<!-- sql:begin -->` and `<!-- sql:end -->`.
 
+Number a new ADR when its PR merges, not when it opens, so that reordering a PR stack never renumbers ADRs.
+
 ---
 
 ## 2. Mandatory Workflow

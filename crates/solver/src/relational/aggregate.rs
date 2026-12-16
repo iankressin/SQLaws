@@ -19,18 +19,25 @@ pub(super) trait AggEncoder {
     fn finalize(&self, group: &GroupView<'_>) -> Result<SymVal>;
 }
 
+/// A subset of a group's members that aggregates over one column read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum Members {
+    NonNull,
+    Distinct,
+}
+
 /// The candidate rows of one group, starting with its representative, and whether each row
 /// belongs to the group. Derived member sets are computed once per column.
 pub(super) struct GroupView<'a> {
     schema: &'a [OutputColumn],
     rows: &'a [SymRow],
     members: Vec<Bool>,
-    non_null: RefCell<BTreeMap<usize, Vec<Bool>>>,
+    derived: RefCell<BTreeMap<(usize, Members), Vec<Bool>>>,
 }
 
 impl<'a> GroupView<'a> {
     pub(super) fn new(schema: &'a [OutputColumn], rows: &'a [SymRow], members: Vec<Bool>) -> Self {
-        Self { schema, rows, members, non_null: RefCell::default() }
+        Self { schema, rows, members, derived: RefCell::default() }
     }
 
     fn column_type(&self, column: usize) -> Result<SqlType> {
@@ -51,23 +58,33 @@ impl<'a> GroupView<'a> {
         self.rows.iter().map(|row| row.val(column)).collect()
     }
 
-    /// Members whose value in `column` is not NULL.
-    pub(super) fn non_null(&self, column: usize) -> Result<Vec<Bool>> {
-        if let Some(cached) = self.non_null.borrow().get(&column) {
+    fn derived(
+        &self,
+        key: (usize, Members),
+        compute: impl FnOnce() -> Result<Vec<Bool>>,
+    ) -> Result<Vec<Bool>> {
+        if let Some(cached) = self.derived.borrow().get(&key) {
             return Ok(cached.clone());
         }
-        let flags = self
-            .values(column)?
-            .into_iter()
-            .zip(&self.members)
-            .map(|(value, member)| Bool::and(&[member, &value.is_null().not()]))
-            .collect::<Vec<_>>();
-        self.non_null.borrow_mut().insert(column, flags.clone());
+        let flags = compute()?;
+        self.derived.borrow_mut().insert(key, flags.clone());
         Ok(flags)
+    }
+
+    /// Members whose value in `column` is not NULL.
+    pub(super) fn non_null(&self, column: usize) -> Result<Vec<Bool>> {
+        self.derived((column, Members::NonNull), || {
+            let values = self.values(column)?.into_iter().zip(&self.members);
+            Ok(values.map(|(value, member)| Bool::and(&[member, &value.is_null().not()])).collect())
+        })
     }
 
     /// Non-NULL members whose value in `column` differs from every earlier non-NULL member's.
     fn distinct(&self, column: usize) -> Result<Vec<Bool>> {
+        self.derived((column, Members::Distinct), || self.first_occurrences(column))
+    }
+
+    fn first_occurrences(&self, column: usize) -> Result<Vec<Bool>> {
         let values = self.values(column)?;
         let non_null = self.non_null(column)?;
         let mut flags = Vec::with_capacity(values.len());
