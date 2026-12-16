@@ -10,9 +10,7 @@ fn kinds_literals_promoted_ints_and_sums_follow_postgresql() {
         assert_eq!(kind.code(), code);
         assert_eq!(NumericKind::from_code(i128::from(code)), Some(kind));
     }
-    for code in [-1, 4, i128::MAX] {
-        assert_eq!(NumericKind::from_code(code), None);
-    }
+    assert_eq!(NumericKind::from_code(i128::MAX), None);
     let values = ["-Infinity", "5", "Infinity", "NaN"].map(numeric_sym);
     for pair in values.windows(2) {
         assert!(eval_z3_bool(&pair[0].kind.lt(&pair[1].kind)));

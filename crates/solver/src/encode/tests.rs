@@ -59,7 +59,7 @@ fn assert_temporal_domain(domain: InputDomain, timestamp_cases: &[(i128, bool)])
 }
 
 #[test]
-fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_constraints() {
+fn alloc_input_tables_add_symmetry_not_null_and_full_or_narrowed_temporal_but_no_opaque_bounds() {
     let children =
         vec![column_def("code", SqlType::Text, true), column_def("flag", SqlType::Bool, false)];
     let parents = vec![column_def("code", SqlType::Text, false)];
@@ -91,10 +91,6 @@ fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_const
         assert!(admits(&constraints, int_payload(&rows[0].vals[0]), value), "{value}");
         assert!(admits(&constraints, int_payload(&rows[1].vals[1]), value), "{value}");
     }
-}
-
-#[test]
-fn temporal_columns_admit_their_finite_range_and_both_infinities_in_full_and_narrowed_domains() {
     assert_temporal_domain(InputDomain::POSTGRES, &timestamp_edges(Timestamp::MIN, Timestamp::MAX));
     let (min, max) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
     let domain = InputDomain::with_finite_timestamp_range(min, max).expect("valid range");
