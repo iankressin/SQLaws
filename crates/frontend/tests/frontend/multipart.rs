@@ -12,7 +12,6 @@ s1.orders(id int not null, amount int not null, only_s1 int not null)
 s2.orders(id int not null, amount int not null, only_s2 int not null)
 MySchema.Orders(OrderId int not null)
 a.b(id int not null)
-analytics.int_binance_token_prices(token text not null, open_time timestamptz not null, close_time timestamptz not null, open int not null, high int not null, low int not null, close int not null)
 [[tables]]
 schema = "a.b"
 name = "c.d"
@@ -57,6 +56,10 @@ fn schema_qualified_alias_cte_and_quoted_references_resolve_to_the_expected_colu
     }
 }
 
+const PRICES: &str = "analytics.int_binance_token_prices(token text not null, \
+                      open_time timestamptz not null, close_time timestamptz not null, \
+                      open int not null, high int not null, low int not null, close int not null)";
+
 const PLANS: &str = r#"
 SELECT analytics.orders.id, orders.amount FROM analytics.orders
   Project [analytics.orders.id AS id, orders.amount AS amount]
@@ -84,6 +87,7 @@ SELECT public."a.b".id FROM "a.b"
   Project [public."a.b".id AS id]
     Scan public."a.b"
   columns: id int not null
+## ADR-0004 motivating analytics query
 SELECT token, open_time, close_time, open, high, low, close
 FROM analytics.int_binance_token_prices
 WHERE token = 'BTC'
@@ -96,7 +100,7 @@ AND open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')
 
 #[test]
 fn multi_part_references_lower_to_schema_qualified_plans() {
-    assert_plan_report(SCHEMA, PLANS);
+    assert_plan_report(&format!("{SCHEMA}{PRICES}"), PLANS);
 }
 
 const UNKNOWN_COLUMNS: &str = r#"
