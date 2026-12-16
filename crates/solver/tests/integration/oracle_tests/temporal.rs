@@ -23,35 +23,29 @@ fn load(db: &mut DuckDbSession, sql: &str, rows: Vec<Row>) -> Result<TableInstan
 }
 
 #[test]
-fn duckdb_round_trips_temporal_cells_with_infinities_nulls_duplicates_extremes_and_empty_tables() {
+fn duckdb_round_trips_temporal_cells_and_orders_both_infinities_around_finite_values() {
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
-    let max = duckdb_max_timestamp();
-    for rows in [
-        pool_rows(),
-        Vec::new(),
-        [(Date::MIN, Timestamp::MIN), (Date::MAX, Timestamp::MIN)].map(temporal_row).to_vec(),
-        vec![temporal_row((Date::MAX, max))],
-    ] {
-        let actual = load(&mut session, SELECT_ALL, rows.clone());
-        let actual =
-            actual.unwrap_or_else(|err| panic!("{rows:?} must load as parameters: {err:?}"));
-        assert_eq!(assert_bag_eq(&temporal_table(rows), &actual), Ok(()));
-    }
-}
-
-#[test]
-fn duckdb_orders_both_infinities_around_every_finite_pool_value() {
-    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
-    let sql = concat!(
+    let finite = |(date, timestamp): &(Date, Timestamp)| date.is_finite() && timestamp.is_finite();
+    let pool = date_pool().into_iter().zip(timestamp_pool());
+    let finite_rows = pool.filter(finite).map(temporal_row).collect();
+    let between_infinities = concat!(
         "SELECT * FROM t WHERE d > DATE '-infinity' AND d < DATE 'infinity' ",
         "AND ts > TIMESTAMP '-infinity' AND ts < TIMESTAMP 'infinity' ",
         "AND tz > TIMESTAMPTZ '-infinity' AND tz < TIMESTAMPTZ 'infinity'",
     );
-    let actual = load(&mut session, sql, pool_rows()).expect("infinity comparisons must run");
-    let finite = |(date, timestamp): &(Date, Timestamp)| date.is_finite() && timestamp.is_finite();
-    let pool = date_pool().into_iter().zip(timestamp_pool());
-    let finite_rows = pool.filter(finite).map(temporal_row).collect();
-    assert_eq!(assert_bag_eq(&temporal_table(finite_rows), &actual), Ok(()));
+    let round_trip = |rows: Vec<Row>| (SELECT_ALL, rows.clone(), rows);
+    let extremes = [(Date::MIN, Timestamp::MIN), (Date::MAX, Timestamp::MIN)].map(temporal_row);
+    for (sql, rows, expected) in [
+        round_trip(pool_rows()),
+        round_trip(Vec::new()),
+        round_trip(extremes.to_vec()),
+        round_trip(vec![temporal_row((Date::MAX, duckdb_max_timestamp()))]),
+        (between_infinities, pool_rows(), finite_rows),
+    ] {
+        let actual = load(&mut session, sql, rows.clone());
+        let actual = actual.unwrap_or_else(|err| panic!("{sql} must load {rows:?}: {err:?}"));
+        assert_eq!(assert_bag_eq(&temporal_table(expected), &actual), Ok(()), "{sql}");
+    }
 }
 
 #[test]

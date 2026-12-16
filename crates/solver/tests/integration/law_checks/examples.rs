@@ -89,17 +89,14 @@ fn claim_in_every_form(entry_forms: Forms, example: &Example) -> Claim {
         panic!("{}: the subject must validate over the catalog: {err:?}", example.name)
     });
     let world = World::new(&dataset[&example.subject], &dataset);
-    let claims: Vec<Claim> = example
-        .forms(entry_forms)
-        .into_iter()
-        .map(|form| {
-            let site = Site { subject: &subject, host: &host, form };
-            let call = call_in(form, &example.call, &example.subject);
-            let verdict = holds(&call, &site, &world);
-            assert_eq!(verdict, Ok(example.holds), "{}: holds in {form} form", example.name);
-            bound_claim(&call, &site, example)
-        })
-        .collect();
+    let claim_in = |form: Form| {
+        let site = Site { subject: &subject, host: &host, form };
+        let call = call_in(form, &example.call, &example.subject);
+        let verdict = holds(&call, &site, &world);
+        assert_eq!(verdict, Ok(example.holds), "{}: holds in {form} form", example.name);
+        bound_claim(&call, &site, example)
+    };
+    let claims: Vec<Claim> = example.forms(entry_forms).into_iter().map(claim_in).collect();
     let [first, others @ ..] = claims.as_slice() else {
         panic!("{}: the law must have a form", example.name);
     };
@@ -182,12 +179,9 @@ fn every_law_has_the_three_kinds_of_example_and_sets_every_option() {
 }
 
 fn reads_a_null_cell(law_params: &Params, example: &Example) -> bool {
-    law_params
-        .positional
-        .iter()
-        .chain(law_params.options)
-        .flat_map(|param| read_columns(param, example))
-        .any(|(table, column)| has_a_null(example, &table, &column))
+    let params = law_params.positional.iter().chain(law_params.options);
+    let mut read = params.flat_map(|param| read_columns(param, example));
+    read.any(|(table, column)| has_a_null(example, &table, &column))
 }
 
 fn read_columns(param: &Param, example: &Example) -> Vec<TableColumn> {
@@ -308,10 +302,9 @@ fn query_rows_must_match_duckdb_and_a_failing_query_example_gives_its_dataset() 
     for (t_rows, out_rows, matches) in cases {
         let example = query_example(t_rows, eq(ucol("a"), int_lit(1)), out_rows, true);
         let checked = subject_is_query_output(&mut session, &example);
-        let dataset = example.dataset();
         let mismatch = matches!(checked, Err(OracleError::OutputBagMismatch { .. }));
         let as_expected = if matches { checked.is_ok() } else { mismatch };
-        assert!(as_expected, "{dataset:?}: {checked:?}");
+        assert!(as_expected, "{:?}: {checked:?}", example.dataset());
         if matches {
             check_example(&mut session, Forms::Both, &example);
         }
