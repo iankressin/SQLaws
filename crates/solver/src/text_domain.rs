@@ -184,7 +184,7 @@ mod tests {
     };
 
     use super::TextDomain;
-    use crate::test_support::{bin, col, eq, filter, join, lit, lit_int, lit_text, scan, un, uref};
+    use crate::test_support::test_prelude::*;
 
     fn text_eq(name: &str, value: &str) -> ScalarExpression {
         eq(col(name), lit_text(value))
@@ -248,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn assigns_deterministic_sorted_ids_across_all_plan_nodes_and_round_trips() {
+    fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_ids_freshly() {
         let plan = build_composite_plan();
         let domain = TextDomain::from_plan(&plan);
         assert_eq!(domain, TextDomain::from_plan(&plan));
@@ -258,13 +258,6 @@ mod tests {
         ids.push(("missing", None));
         let decodes: Vec<_> = (0..).zip(literals).collect();
         assert_decodes(&domain, &ids, &decodes);
-    }
-
-    const MAX: i128 = i128::MAX;
-    const MIN: i128 = i128::MIN;
-
-    #[test]
-    fn decodes_unknown_ids_stably_to_fresh_names_that_avoid_every_literal() {
         let cases: [(&[&str], LiteralIds<'_>, Decodings<'_>); 3] = [
             (
                 &["beta", "alpha"],
@@ -293,10 +286,6 @@ mod tests {
             let domain = TextDomain::from_plan(&project_texts(scan("items"), literals));
             assert_decodes(&domain, ids, sequence);
         }
-    }
-
-    #[test]
-    fn empty_plans_allocate_from_s0_and_from_plans_collects_sorted_deduplicated_literals() {
         let scan_only = TextDomain::from_plan(&scan("empty"));
         let non_text_plan = filter(scan("empty"), eq(col("id"), lit_int(42)));
         assert_eq!(scan_only, TextDomain::from_plan(&non_text_plan));
@@ -311,4 +300,7 @@ mod tests {
         let none: [&RelationalExpression; 0] = [];
         assert_eq!(TextDomain::from_plans(none).id_for_literal("a"), None);
     }
+
+    const MAX: i128 = i128::MAX;
+    const MIN: i128 = i128::MIN;
 }

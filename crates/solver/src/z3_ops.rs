@@ -52,7 +52,7 @@ pub(crate) fn try_and(terms: impl IntoIterator<Item = Result<Bool>>) -> Result<B
 mod tests {
     use z3::ast::{Bool, Int, Real};
 
-    use crate::test_support::{assert_unsat, eval_z3_bool, eval_z3_int};
+    use crate::test_support::test_prelude::*;
 
     use super::{pow10_int, real_zero, z3_and, z3_or, z3_sum_ints, z3_sum_reals};
 
@@ -67,7 +67,7 @@ mod tests {
     const INT_SUMS: [(&[i64], i64); 3] = [(&[], 0), (&[4, -9], -5), (&[1, 2, 7], 10)];
 
     #[test]
-    fn folds_handle_empty_singleton_and_multiple_terms() {
+    fn folds_handle_empty_singleton_and_multiple_terms_and_pow10_is_one_numeral() {
         for (bits, all, any) in BOOL_FOLDS {
             let terms: Vec<_> = bits.iter().map(|&bit| Bool::from_bool(bit)).collect();
             assert_eq!(eval_z3_bool(&z3_and(&terms)), all, "AND {bits:?}");
@@ -91,10 +91,6 @@ mod tests {
         let halves =
             [Real::from_rational(1, 2), Real::from_rational(-3, 2), Real::from_rational(5, 4)];
         assert_unsat(&[&z3_sum_reals(&halves).eq(Real::from_rational(1, 4)).not()]);
-    }
-
-    #[test]
-    fn pow10_int_folds_to_a_single_numeral_for_every_exponent() {
         for exponent in [0_u32, 1, 2, 17, 18, 38] {
             let expected = format!("1{}", "0".repeat(usize::try_from(exponent).expect("small")));
             assert_eq!(pow10_int(exponent).to_string(), expected);

@@ -93,7 +93,7 @@ mod tests {
         ScalarExpression, SqlType, UnaryOp, VerificationBound, VerificationSpec,
     };
 
-    use crate::test_support::{bin, catalog, col, column_def, filter, scan, un};
+    use crate::test_support::test_prelude::*;
     use crate::{SolverError, dump_smt2, verify};
 
     fn is_null(name: &str) -> ScalarExpression {
@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn verify_returns_one_result_per_law_in_order() {
+    fn verify_returns_one_result_per_law_in_order_after_axioms_and_dump_smt2_validates_claims() {
         let never = bin(BinaryOp::And, is_null("a"), un(UnaryOp::IsNotNull, col("a")));
         let laws = vec![
             claim("first", "t", is_null("a")),
@@ -136,10 +136,6 @@ mod tests {
         };
         let cells: Vec<_> = results.iter().map(|result| witness_cells(&result.outcome)).collect();
         assert_eq!(cells, [Some(vec![CellValue::Null]), None, Some(vec![CellValue::Null])]);
-    }
-
-    #[test]
-    fn verify_checks_axioms_before_laws_and_dump_smt2_validates_the_claim() {
         let ghost = claim("ghost", "ghost", is_null("a"));
         let missing_column_law = claim("missing", "t", is_null("missing"));
         let axiom_first = spec(vec![ghost.clone()], vec![missing_column_law]);

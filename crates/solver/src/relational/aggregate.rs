@@ -242,10 +242,7 @@ mod tests {
 
     use super::GroupView;
     use crate::sym::SymVal;
-    use crate::test_support::{
-        col_meta, date_val, eval_z3_bool, int_val, numeric_val, sym_row, timestamp_val,
-        timestamptz_val,
-    };
+    use crate::test_support::test_prelude::*;
 
     #[test]
     fn extrema_skip_nulls_and_nonmembers_and_preserve_special_values() {

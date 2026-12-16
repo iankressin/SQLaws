@@ -1,15 +1,12 @@
 use z3::ast::{Bool, Int};
 
 use crate::sym::SymInt;
-use crate::test_support::{
-    assert_invariant_err, assert_numeric_eq, eval_z3_bool, int_val, numeric_sym, numeric_val,
-    sym_row,
-};
+use crate::test_support::test_prelude::*;
 
 use super::{NumericKind, SymNumeric, promote_int_to_numeric, sum_numerics};
 
 #[test]
-fn kinds_follow_postgresql_order_and_literals_and_promoted_ints_encode_exact_values() {
+fn kinds_literals_promoted_ints_and_sums_follow_postgresql() {
     let kinds =
         [NumericKind::NegInfinity, NumericKind::Finite, NumericKind::Infinity, NumericKind::NaN];
     for (code, kind) in (0..).zip(kinds) {
@@ -33,6 +30,19 @@ fn kinds_follow_postgresql_order_and_literals_and_promoted_ints_encode_exact_val
     assert_numeric_eq(&promoted.val, "-42");
     assert!(eval_z3_bool(&promote_int_to_numeric(&SymInt::null()).is_null));
     assert!(eval_z3_bool(&SymNumeric::null().is_null));
+    for (rows, expected) in SUMS {
+        let rows: Vec<_> =
+            rows.iter().map(|&(present, text)| sym_row(present, vec![numeric_val(text)])).collect();
+        let counted: Vec<_> = rows
+            .iter()
+            .map(|row| Bool::and(&[&row.present, &row.vals[0].is_null().not()]))
+            .collect();
+        let total = sum_numerics(rows.iter().map(|row| &row.vals[0]).zip(&counted)).expect("sums");
+        assert_eq!(eval_z3_bool(&total.is_null), expected.is_none(), "{rows:?}");
+        assert_numeric_eq(&total.val, expected.unwrap_or("0"));
+    }
+    let rows = [sym_row(true, vec![int_val(Some(1))])];
+    assert_invariant_err(&sum_numerics(rows.iter().map(|row| (&row.vals[0], &row.present))));
 }
 
 #[test]
@@ -99,20 +109,3 @@ const SUMS: [(&[SumRow<'_>], Option<&str>); 8] = [
     (&[(true, Some("NaN")), (true, Some("Infinity"))], Some("NaN")),
     (&[(true, Some("1")), (false, Some("NaN"))], Some("1")),
 ];
-
-#[test]
-fn sum_ignores_nulls_and_absent_rows_follows_postgresql_and_rejects_non_numeric_cells() {
-    for (rows, expected) in SUMS {
-        let rows: Vec<_> =
-            rows.iter().map(|&(present, text)| sym_row(present, vec![numeric_val(text)])).collect();
-        let counted: Vec<_> = rows
-            .iter()
-            .map(|row| Bool::and(&[&row.present, &row.vals[0].is_null().not()]))
-            .collect();
-        let total = sum_numerics(rows.iter().map(|row| &row.vals[0]).zip(&counted)).expect("sums");
-        assert_eq!(eval_z3_bool(&total.is_null), expected.is_none(), "{rows:?}");
-        assert_numeric_eq(&total.val, expected.unwrap_or("0"));
-    }
-    let rows = [sym_row(true, vec![int_val(Some(1))])];
-    assert_invariant_err(&sum_numerics(rows.iter().map(|row| (&row.vals[0], &row.present))));
-}

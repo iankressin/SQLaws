@@ -154,7 +154,7 @@ mod tests {
         NumericScaleExceedsPrecision,
     };
     use super::{InputDomain, NumericDomain};
-    use crate::test_support::civil_timestamp;
+    use crate::test_support::test_prelude::*;
 
     fn bounds(domain: InputDomain) -> (Timestamp, Timestamp) {
         (domain.finite_timestamp_min(), domain.finite_timestamp_max())

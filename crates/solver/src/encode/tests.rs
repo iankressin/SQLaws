@@ -7,7 +7,7 @@ use z3::ast::{Bool, Int, Real};
 
 use crate::domain::{DecimalRefinement, InputDomain};
 use crate::sym::{NumericKind, SymNumericVal, SymVal};
-use crate::test_support::{catalog, check, civil_timestamp, column_def, numeric_sym};
+use crate::test_support::test_prelude::*;
 use crate::z3_ops::pow10_int;
 
 use super::{alloc_input_tables, decimal_refinement_constraints, unconstrained_numeric_cells};
@@ -73,7 +73,7 @@ fn assert_temporal_domain(domain: InputDomain, timestamp_cases: &[(i128, bool)])
 }
 
 #[test]
-fn alloc_input_tables_enforces_prefix_packed_symmetry_and_not_null() {
+fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_constraints() {
     let (inputs, constraints) = alloc_input_tables(&sample_catalog(), 2, InputDomain::POSTGRES);
     let parents = &inputs[&TableName::public("parents")];
     assert_eq!(parents.rows.len(), 2);
@@ -81,6 +81,30 @@ fn alloc_input_tables_enforces_prefix_packed_symmetry_and_not_null() {
     assert_eq!(check(&constraints, gap_before_row_1), SatResult::Unsat);
     let null_code = [parents.rows[0].present.clone(), parents.rows[0].vals[0].is_null().clone()];
     assert_eq!(check(&constraints, null_code), SatResult::Unsat);
+    let (inputs, constraints) = alloc_input_tables(&temporal_catalog(), 2, InputDomain::POSTGRES);
+    let (symmetry, tz_not_null, temporal_cells) = (1, 2, 3 * 2);
+    assert_eq!(constraints.len(), symmetry + tz_not_null + temporal_cells);
+
+    let (_, int_bool_text_constraints) =
+        alloc_input_tables(&sample_catalog(), 2, InputDomain::POSTGRES);
+    let (symmetry_per_table, not_null_cells) = (2, 2 * 2);
+    assert_eq!(int_bool_text_constraints.len(), symmetry_per_table + not_null_cells);
+
+    let date = &inputs[&TableName::public("t")].rows[0].vals[0];
+    let out_of_range = temporal_term(date).eq(Int::from_i64(i64::from(i32::MAX) - 1));
+    assert_eq!(check(&constraints, [date.is_null().clone(), out_of_range]), SatResult::Unsat);
+    let columns =
+        vec![column_def("id", SqlType::Opaque, false), column_def("ref", SqlType::Opaque, true)];
+    let (inputs, constraints) = alloc_input_tables(&table_t(columns), 2, InputDomain::POSTGRES);
+    let (symmetry, id_not_null) = (1, 2);
+    assert_eq!(constraints.len(), symmetry + id_not_null);
+
+    let rows = &inputs[&TableName::public("t")].rows;
+    assert!(rows.iter().flat_map(|row| &row.vals).all(|val| val.sql_type() == SqlType::Opaque));
+    for value in [i128::from(i64::MIN) - 1, -1, 0, 7, i128::from(i64::MAX) + 1] {
+        assert!(admits(&constraints, opaque_term(&rows[0].vals[0]), value), "{value}");
+        assert!(admits(&constraints, opaque_term(&rows[1].vals[1]), value), "{value}");
+    }
 }
 
 #[test]
@@ -95,43 +119,11 @@ fn temporal_columns_admit_their_finite_range_and_both_infinities_in_full_and_nar
     assert_temporal_domain(domain, &cases);
 }
 
-#[test]
-fn domain_constraints_are_added_once_per_temporal_cell_and_hold_for_null_cells() {
-    let (inputs, constraints) = alloc_input_tables(&temporal_catalog(), 2, InputDomain::POSTGRES);
-    let (symmetry, tz_not_null, temporal_cells) = (1, 2, 3 * 2);
-    assert_eq!(constraints.len(), symmetry + tz_not_null + temporal_cells);
-
-    let (_, int_bool_text_constraints) =
-        alloc_input_tables(&sample_catalog(), 2, InputDomain::POSTGRES);
-    let (symmetry_per_table, not_null_cells) = (2, 2 * 2);
-    assert_eq!(int_bool_text_constraints.len(), symmetry_per_table + not_null_cells);
-
-    let date = &inputs[&TableName::public("t")].rows[0].vals[0];
-    let out_of_range = temporal_term(date).eq(Int::from_i64(i64::from(i32::MAX) - 1));
-    assert_eq!(check(&constraints, [date.is_null().clone(), out_of_range]), SatResult::Unsat);
-}
-
 fn opaque_term(val: &SymVal) -> &Int {
     let SymVal::Opaque(sym) = val else {
         panic!("expected an opaque value, got {}", val.sql_type());
     };
     &sym.val
-}
-
-#[test]
-fn opaque_columns_allocate_unconstrained_integer_ids() {
-    let columns =
-        vec![column_def("id", SqlType::Opaque, false), column_def("ref", SqlType::Opaque, true)];
-    let (inputs, constraints) = alloc_input_tables(&table_t(columns), 2, InputDomain::POSTGRES);
-    let (symmetry, id_not_null) = (1, 2);
-    assert_eq!(constraints.len(), symmetry + id_not_null);
-
-    let rows = &inputs[&TableName::public("t")].rows;
-    assert!(rows.iter().flat_map(|row| &row.vals).all(|val| val.sql_type() == SqlType::Opaque));
-    for value in [i128::from(i64::MIN) - 1, -1, 0, 7, i128::from(i64::MAX) + 1] {
-        assert!(admits(&constraints, opaque_term(&rows[0].vals[0]), value), "{value}");
-        assert!(admits(&constraints, opaque_term(&rows[1].vals[1]), value), "{value}");
-    }
 }
 
 fn numeric_catalog() -> Catalog {

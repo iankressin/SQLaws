@@ -5,12 +5,7 @@ use z3::ast::{Bool, Int};
 
 use crate::error::SolverError;
 use crate::test_support::TriBool::{False, True, Unknown};
-use crate::test_support::{
-    ALL_SQL_TYPES, TriBool, assert_invariant_err, assert_numeric_eq, assert_sym_bool, assert_unsat,
-    bool_val, civil_date, civil_timestamp, col_meta, col_meta_qualified, date_val, eval_z3_bool,
-    eval_z3_int, int_val, mk_bool, mk_int, opaque_val, qref, qref_in, sym_row, sym_table,
-    sym_table_with_scopes, text_val, timestamp_val, timestamptz_val, uref,
-};
+use crate::test_support::test_prelude::*;
 
 use super::{SymBool, SymInt, SymTable, SymVal};
 

@@ -310,3 +310,8 @@ pub(crate) fn with_empty_extractor<R>(check: impl FnOnce(&mut Extractor<'_>) -> 
     let text_domain = TextDomain::from_plans([]);
     check(&mut Extractor::new(&model, &text_domain))
 }
+
+/// Every helper above, for `use crate::test_support::test_prelude::*;` in unit tests.
+pub(crate) mod test_prelude {
+    pub(crate) use super::*;
+}

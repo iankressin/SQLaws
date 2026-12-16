@@ -207,7 +207,7 @@ mod tests {
 
     use crate::domain::{DecimalRefinement, InputDomain};
     use crate::sym::{NumericKind, SymInputs, SymNumeric, SymNumericVal, SymVal};
-    use crate::test_support::{check, col_meta, scan, sym_row, sym_table};
+    use crate::test_support::test_prelude::*;
     use crate::z3_ops::pow10_int;
 
     use super::{Encoded, Engine};

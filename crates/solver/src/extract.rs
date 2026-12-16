@@ -406,25 +406,9 @@ mod tests {
 
     use crate::error::SolverError;
     use crate::sym::{SymInt, SymVal};
-    use crate::test_support::{
-        assert_invariant_err, civil_date, civil_timestamp, col_meta, date_val, int_val, opaque_val,
-        sym_row, sym_table, text_val, timestamp_val, timestamptz_val, with_empty_extractor,
-    };
+    use crate::test_support::test_prelude::*;
 
     use super::{OpaqueDecoder, eval_int, parse_smt_int};
-
-    #[test]
-    fn opaque_decoder_mints_stable_labels_in_first_seen_order() {
-        let mut decoder = OpaqueDecoder::default();
-        assert_eq!(decoder.decode(42), "v0");
-        assert_eq!(decoder.decode(-7), "v1");
-        assert_eq!(decoder.decode(i128::MAX), "v2");
-        assert_eq!(decoder.decode(i128::MIN), "v3");
-        assert_eq!(decoder.decode(0), "v4");
-        assert_eq!(decoder.decode(-7), "v1");
-        assert_eq!(decoder.decode(42), "v0");
-        assert_eq!(decoder.labels.len(), 5);
-    }
 
     fn decoded_cells() -> [(SymVal, CellValue); 14] {
         let opaque = |label: &str| CellValue::Opaque(String::from(label));
@@ -465,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn cell_decodes_opaque_text_and_temporal_values_and_rejects_values_outside_their_domain() {
+    fn cells_and_tables_decode_by_type_and_position_and_reject_out_of_domain_or_misaligned_input() {
         with_empty_extractor(|extractor| {
             for (val, expected) in decoded_cells() {
                 assert_eq!(extractor.cell(&val, "t[0].c"), Ok(expected));
@@ -476,10 +460,15 @@ mod tests {
                 assert_eq!(extractor.cell(&val, "t[0].c"), Err(out_of_domain));
             }
         });
-    }
-
-    #[test]
-    fn table_extracts_duplicate_column_names_positionally_and_rejects_misaligned_schemas() {
+        let mut decoder = OpaqueDecoder::default();
+        assert_eq!(decoder.decode(42), "v0");
+        assert_eq!(decoder.decode(-7), "v1");
+        assert_eq!(decoder.decode(i128::MAX), "v2");
+        assert_eq!(decoder.decode(i128::MIN), "v3");
+        assert_eq!(decoder.decode(0), "v4");
+        assert_eq!(decoder.decode(-7), "v1");
+        assert_eq!(decoder.decode(42), "v0");
+        assert_eq!(decoder.labels.len(), 5);
         with_empty_extractor(|extractor| {
             let table = sym_table(
                 vec![col_meta(Some("t"), "a", SqlType::Int)],

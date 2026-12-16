@@ -179,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn text_patterns_keep_exactly_the_available_case_variants_and_never_truncate_a_domain() {
+    fn text_patterns_keep_case_variants_and_ordered_triples_and_never_truncate_a_domain() {
         for (pattern, expected) in [("a", 2), ("k", 3), ("jfk", 12), ("", 1)] {
             let rule = ilike(pattern);
             let words = representatives(vec![rule.clone()], 13).unwrap();
@@ -199,6 +199,19 @@ mod tests {
             .map(|letter| TextPattern::literal(&letter.to_string()))
             .collect();
         assert_eq!(representatives(wide, 1), Err(SolverError::PatternLimit));
+        let actual = short_words();
+        let starts = [like("a%"), ilike("_a"), like("%b%"), ilike("%a_b%"), like("_%_b")];
+        let ends = [like("b%"), like("a_"), ilike("%A%"), like("%_a%"), like("____")];
+        for first in starts {
+            for last in &ends {
+                let patterns = vec![first.clone(), last.clone(), TextPattern::literal("a\u{1}")];
+                let words = representatives(patterns.clone(), 3).unwrap();
+                assert!(words.is_sorted_by(|a, b| a < b));
+                let possible = sequences(&actual, &patterns);
+                let represented = sequences(&words, &patterns);
+                assert!(possible.is_subset(&represented), "{patterns:?}");
+            }
+        }
     }
 
     #[test]
@@ -240,22 +253,5 @@ mod tests {
             all.extend(next);
         }
         all.into_iter().collect()
-    }
-
-    #[test]
-    fn text_patterns_represent_every_ordered_triple_from_a_small_alphabet() {
-        let actual = short_words();
-        let starts = [like("a%"), ilike("_a"), like("%b%"), ilike("%a_b%"), like("_%_b")];
-        let ends = [like("b%"), like("a_"), ilike("%A%"), like("%_a%"), like("____")];
-        for first in starts {
-            for last in &ends {
-                let patterns = vec![first.clone(), last.clone(), TextPattern::literal("a\u{1}")];
-                let words = representatives(patterns.clone(), 3).unwrap();
-                assert!(words.is_sorted_by(|a, b| a < b));
-                let possible = sequences(&actual, &patterns);
-                let represented = sequences(&words, &patterns);
-                assert!(possible.is_subset(&represented), "{patterns:?}");
-            }
-        }
     }
 }

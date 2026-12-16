@@ -178,9 +178,7 @@ mod tests {
 
     use super::{Average, GroupView, Source, divide, leading_cutoff, pow10_int, rounded_multiple};
     use crate::sym::SymRow;
-    use crate::test_support::{
-        assert_numeric_sym, col_meta, int_val, numeric_sym, numeric_val, sym_row,
-    };
+    use crate::test_support::test_prelude::*;
 
     fn simplifies_equal(actual: &Real, expected: &Real) -> bool {
         actual.eq(expected).simplify().as_bool() == Some(true)
@@ -206,16 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn average_uses_the_same_half_up_rule_for_every_remainder() {
-        for count in [1, 2, 3, 4, 5, 6, 7, 11] {
-            for places in [0, 1, 2, 20] {
-                assert_rounding(count, places);
-            }
-        }
-    }
-
-    #[test]
-    fn average_matches_postgresql_at_decimal_and_weight_boundaries_and_under_precision_bounds() {
+    fn average_division_rounding_and_count_cutoffs_match_postgresql() {
         for (sum, count, scale, expected) in [
             ("1", 3, 0, "0.33333333333333333333"),
             ("4", 3, 0, "1.3333333333333333"),
@@ -250,10 +239,11 @@ mod tests {
             let expected = divide(&total, &count, 3, wide);
             assert!(simplifies_equal(&divide(&total, &count, 3, narrow), &expected));
         }
-    }
-
-    #[test]
-    fn average_uses_the_first_base_10000_digit_of_the_actual_count() {
+        for count in [1, 2, 3, 4, 5, 6, 7, 11] {
+            for places in [0, 1, 2, 20] {
+                assert_rounding(count, places);
+            }
+        }
         for (count, threshold) in [
             (1, 2),
             (9999, 10000),

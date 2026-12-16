@@ -9,13 +9,7 @@ use z3::ast::{Bool, Int};
 use crate::error::{Result, SolverError};
 use crate::sym::{SymInt, SymVal};
 use crate::test_support::TriBool::{False, True, Unknown};
-use crate::test_support::{
-    ALL_SQL_TYPES, TriBool, assert_int_sym, assert_invariant_err, assert_numeric_sym,
-    assert_sym_bool, assert_unsat, bin, civil_date, civil_timestamp, col, col_meta, date_val, eq,
-    eval_z3_bool, filter, lit, lit_bool, lit_int, lit_null, lit_numeric, lit_text, lit_typed_null,
-    mk_bool, mk_int, numeric_val, opaque_val, qcol, scan, text_val, timestamp_val, timestamptz_val,
-    un,
-};
+use crate::test_support::test_prelude::*;
 use crate::text_domain::TextDomain;
 
 struct Env {
@@ -233,22 +227,16 @@ fn columns_resolve_by_qualified_or_bare_name_and_symbolic_equality_excludes_null
     let hello = domain.id_for_literal("hello").expect("hello must be interned");
     let x = SymInt { is_null: Bool::new_const("x_null"), val: Int::new_const("x_val") };
     let y = SymInt { is_null: Bool::new_const("y_null"), val: Int::new_const("y_val") };
-    let schema = vec![
-        col_meta(Some("orders"), "amount", SqlType::Int),
-        col_meta(Some("orders"), "paid", SqlType::Bool),
-        col_meta(Some("orders"), "label", SqlType::Text),
-        col_meta(None, "x", SqlType::Int),
-        col_meta(None, "y", SqlType::Int),
-    ];
-    let vals = vec![
-        SymVal::Int(mk_int(false, 25)),
-        SymVal::Bool(mk_bool(false, true)),
-        SymVal::Text(mk_int(false, hello)),
-        SymVal::Int(x.clone()),
-        SymVal::Int(y.clone()),
-    ];
+    let (schema, vals) = [
+        (col_meta(Some("orders"), "amount", SqlType::Int), SymVal::Int(mk_int(false, 25))),
+        (col_meta(Some("orders"), "paid", SqlType::Bool), SymVal::Bool(mk_bool(false, true))),
+        (col_meta(Some("orders"), "label", SqlType::Text), SymVal::Text(mk_int(false, hello))),
+        (col_meta(None, "x", SqlType::Int), SymVal::Int(x.clone())),
+        (col_meta(None, "y", SqlType::Int), SymVal::Int(y.clone())),
+    ]
+    .into_iter()
+    .unzip();
     let env = Env::new(domain, schema, vals);
-
     env.assert_int(&qcol("orders", "amount"), Some(25));
     env.assert_truth(&col("paid"), True);
     let Ok(Some(SymVal::Text(label))) = env.eval(&col("label")) else { panic!("label is text") };
@@ -293,16 +281,12 @@ fn assert_ladder_is_strictly_increasing(env: &Env, ladder: &[ScalarExpression]) 
 }
 
 #[test]
-fn temporal_ordering_places_infinities_around_every_finite_value() {
+fn temporal_ordering_places_infinities_around_finite_values_and_null_operands_are_unknown() {
     let env = sample_row();
     for (ty, ladder) in temporal_ladders() {
         assert_eq!(env.type_of(&ladder[2]), Ok(Some(ty)));
         assert_ladder_is_strictly_increasing(&env, &ladder);
     }
-}
-
-#[test]
-fn temporal_comparisons_with_null_operands_are_unknown() {
     let env = sample_row();
     for ((_, ladder), column) in temporal_ladders().into_iter().zip(["d", "ts", "tz"]) {
         for value in ladder {
@@ -362,12 +346,33 @@ fn is_equality(expr: &ScalarExpression) -> bool {
 }
 
 #[test]
-fn comparisons_with_typed_nulls_of_every_type_are_unknown() {
+fn typed_null_comparisons_are_unknown_and_numerics_order_minus_infinity_finite_infinity_nan() {
     let env = sample_row();
     for ty in ALL_SQL_TYPES {
         for expr in typed_null_comparisons(ty) {
             env.assert_truth(&expr, Unknown);
         }
+    }
+    let env = sample_row();
+    for (op, left, right, expected) in [
+        (BinaryOp::Gt, lit_int(3), lit_numeric("2.5"), True),
+        (BinaryOp::Eq, lit_numeric("1.0"), lit_int(1), True),
+        (BinaryOp::Eq, lit_numeric("NaN"), lit_numeric("NaN"), True),
+        (BinaryOp::Neq, lit_numeric("Infinity"), lit_numeric("Infinity"), False),
+        (BinaryOp::Eq, lit_numeric("0"), lit_numeric("NaN"), False),
+        (BinaryOp::Gt, lit_numeric("NaN"), lit_numeric("Infinity"), True),
+        (BinaryOp::Lte, lit_numeric("NaN"), lit_numeric("NaN"), True),
+        (BinaryOp::Lt, lit_numeric("NaN"), lit_numeric("NaN"), False),
+        (BinaryOp::Lt, lit_numeric("-Infinity"), lit_numeric("-1000000"), True),
+        (BinaryOp::Gte, lit_numeric("Infinity"), lit_int(i64::MAX), True),
+        (BinaryOp::Lte, lit_numeric("2.5"), lit_numeric("2.50"), True),
+        (BinaryOp::Lt, lit_numeric("-2.5"), lit_numeric("-2.4"), True),
+        (BinaryOp::Gt, lit_numeric("-Infinity"), lit_numeric("-Infinity"), False),
+        (BinaryOp::Lt, lit_null(), lit_numeric("1.5"), Unknown),
+        (BinaryOp::Eq, lit_numeric("NaN"), lit_null(), Unknown),
+        (BinaryOp::Gte, lit_typed_null(SqlType::Numeric), lit_int(1), Unknown),
+    ] {
+        env.assert_truth(&bin(op, left, right), expected);
     }
 }
 
@@ -421,31 +426,6 @@ fn arithmetic_stays_int_or_promotes_to_numeric_follows_postgresql_and_propagates
         (bin(BinaryOp::Add, un(UnaryOp::Neg, col("amount")), lit_int(1)), SqlType::Numeric),
     ] {
         assert_eq!(env.type_of(&expr), Ok(Some(expected)), "{expr:?}");
-    }
-}
-
-#[test]
-fn numeric_comparisons_order_minus_infinity_finite_infinity_nan() {
-    let env = sample_row();
-    for (op, left, right, expected) in [
-        (BinaryOp::Gt, lit_int(3), lit_numeric("2.5"), True),
-        (BinaryOp::Eq, lit_numeric("1.0"), lit_int(1), True),
-        (BinaryOp::Eq, lit_numeric("NaN"), lit_numeric("NaN"), True),
-        (BinaryOp::Neq, lit_numeric("Infinity"), lit_numeric("Infinity"), False),
-        (BinaryOp::Eq, lit_numeric("0"), lit_numeric("NaN"), False),
-        (BinaryOp::Gt, lit_numeric("NaN"), lit_numeric("Infinity"), True),
-        (BinaryOp::Lte, lit_numeric("NaN"), lit_numeric("NaN"), True),
-        (BinaryOp::Lt, lit_numeric("NaN"), lit_numeric("NaN"), False),
-        (BinaryOp::Lt, lit_numeric("-Infinity"), lit_numeric("-1000000"), True),
-        (BinaryOp::Gte, lit_numeric("Infinity"), lit_int(i64::MAX), True),
-        (BinaryOp::Lte, lit_numeric("2.5"), lit_numeric("2.50"), True),
-        (BinaryOp::Lt, lit_numeric("-2.5"), lit_numeric("-2.4"), True),
-        (BinaryOp::Gt, lit_numeric("-Infinity"), lit_numeric("-Infinity"), False),
-        (BinaryOp::Lt, lit_null(), lit_numeric("1.5"), Unknown),
-        (BinaryOp::Eq, lit_numeric("NaN"), lit_null(), Unknown),
-        (BinaryOp::Gte, lit_typed_null(SqlType::Numeric), lit_int(1), Unknown),
-    ] {
-        env.assert_truth(&bin(op, left, right), expected);
     }
 }
 

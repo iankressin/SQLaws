@@ -8,7 +8,7 @@ use z3::{SatResult, Solver};
 use crate::domain::DecimalRefinement;
 use crate::error::SolverError;
 use crate::sym::{NumericKind, SymNumeric, SymNumericVal, SymVal};
-use crate::test_support::{numeric, numeric_val, with_empty_extractor};
+use crate::test_support::test_prelude::*;
 use crate::z3_ops::{pow10_int, real_zero};
 
 use super::{DecimalReading, SmtReal, parse_smt_real, read_plain_decimal, terminating_scale};
@@ -23,7 +23,7 @@ fn model_value(value: &Real) -> Real {
 }
 
 #[test]
-fn z3_prints_model_reals_as_smt_rationals_and_approx_truncates_to_the_requested_digits() {
+fn z3_prints_reals_as_smt_rationals_and_decides_the_postgresql_scale_grid_quickly() {
     let big = Real::from_rational_str("123456789012345678901234567890123456789012345", "1000")
         .expect("big rational");
     for (value, smt, approx) in [
@@ -44,10 +44,6 @@ fn z3_prints_model_reals_as_smt_rationals_and_approx_truncates_to_the_requested_
         assert_eq!(evaluated.approx(5), approx, "{smt}");
     }
     assert_eq!(model_value(&Real::from_rational(1, 8)).approx(2), "0.12");
-}
-
-#[test]
-fn postgresql_scale_grid_decides_non_terminating_fractions_in_milliseconds() {
     let shift = Real::from_int(&pow10_int(MAX_FRACTIONAL_DIGITS));
     for (copies, expected) in [(3, None), (2, Some("(/ 1.0 2.0)"))] {
         let solver = Solver::new();
