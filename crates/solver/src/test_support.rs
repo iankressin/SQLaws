@@ -29,14 +29,6 @@ pub(crate) fn eval_z3_bool(ast: &Bool) -> bool {
     })
 }
 
-pub(crate) fn eval_z3_int(ast: &Int) -> i64 {
-    ast.simplify().as_i64().unwrap_or_else(|| {
-        let value = empty_model().eval(ast, true).and_then(|value| value.as_i64()).expect("int");
-        assert_unsat([ast.eq(Int::from_i64(value)).not()]);
-        value
-    })
-}
-
 pub(crate) fn check(constraints: &[Bool], extra: impl IntoIterator<Item = Bool>) -> SatResult {
     let solver = Solver::new();
     for constraint in constraints.iter().cloned().chain(extra) {

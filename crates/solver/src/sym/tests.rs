@@ -10,7 +10,7 @@ fn assert_zero_payload(null: &SymVal) {
         | SymVal::Date(sym)
         | SymVal::Timestamp(sym)
         | SymVal::TimestampTz(sym)
-        | SymVal::Opaque(sym) => assert_eq!(eval_z3_int(&sym.val), 0),
+        | SymVal::Opaque(sym) => assert!(eval_z3_bool(&sym.val.eq(0))),
         SymVal::Bool(sym) => assert!(!eval_z3_bool(&sym.val)),
         SymVal::Numeric(sym) => assert_numeric_eq(&sym.val, "0"),
     }
