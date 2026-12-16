@@ -1,11 +1,12 @@
 use sqlws_ir::{Claim, OutputSchema, RelationalExpression, VerificationBound, VerificationSpec};
-use sqlws_laws::{Form, Relation, Site, bind};
+use sqlws_laws::{Call, Form, Relation, Site, bind};
 
-use crate::directives::{SpannedLaw, parse_sql_directives};
+use crate::directives::{QueryDirectives, SpannedLaw, parse_sql_directives};
 use crate::error::{FrontendError, law_error};
 use crate::host::SessionHost;
 use crate::lower::{LoweredQuery, parse_and_lower_sql};
 use crate::schema::SchemaSpec;
+use crate::span::TextSpan;
 
 mod scope;
 
@@ -24,6 +25,12 @@ impl PreparedQuery {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DeclaredLaw<'a> {
+    pub(crate) call: &'a Call,
+    pub(crate) span: Option<TextSpan>,
+}
+
 /// Parses query directives and SQL, resolves verification bounds, binds each declared law at the
 /// query through the law registry, and returns a ready-to-verify [`PreparedQuery`].
 ///
@@ -35,23 +42,38 @@ pub fn prepare_query(
     schema: &SchemaSpec,
     cli_bound_override: Option<VerificationBound>,
 ) -> Result<PreparedQuery, FrontendError> {
-    let directives = parse_sql_directives(sql)?;
-    if directives.laws.is_empty() {
+    let QueryDirectives { bound_override, laws } = parse_sql_directives(sql)?;
+    if laws.is_empty() {
         return Err(FrontendError::NoLawsDeclared);
     }
-    let max_bound = cli_bound_override
-        .or_else(|| directives.bound_override.map(|(bound, _)| bound))
-        .unwrap_or_else(|| schema.default_max_bound());
-    let LoweredQuery { plan, output_schema } =
-        parse_and_lower_sql(sql, schema.catalog(), schema.session())?;
-    let laws = bind_laws(&directives.laws, &plan, schema)?;
+    let laws: Vec<DeclaredLaw<'_>> = laws
+        .iter()
+        .map(|SpannedLaw { call, span }| DeclaredLaw { call, span: Some(*span) })
+        .collect();
+    let bound = cli_bound_override.or_else(|| bound_override.map(|(bound, _)| bound));
+    let query = parse_and_lower_sql(sql, schema.catalog(), schema.session())?;
+    prepare_laws(query, schema, &laws, bound)
+}
+
+pub(crate) fn prepare_laws(
+    query: LoweredQuery,
+    schema: &SchemaSpec,
+    laws: &[DeclaredLaw<'_>],
+    bound: Option<VerificationBound>,
+) -> Result<PreparedQuery, FrontendError> {
+    if laws.is_empty() {
+        return Err(FrontendError::NoLawsDeclared);
+    }
+    let max_bound = bound.unwrap_or_else(|| schema.default_max_bound());
+    let LoweredQuery { plan, output_schema } = query;
+    let laws = bind_laws(laws, &plan, schema)?;
     let (catalog, axioms) = scope::inputs(&plan, &laws, schema.catalog(), schema.axioms());
     let spec = VerificationSpec { catalog, axioms, laws, max_bound };
     Ok(PreparedQuery { plan, output_schema, spec })
 }
 
 fn bind_laws(
-    laws: &[SpannedLaw],
+    laws: &[DeclaredLaw<'_>],
     plan: &RelationalExpression,
     schema: &SchemaSpec,
 ) -> Result<Vec<Claim>, FrontendError> {
@@ -61,8 +83,8 @@ fn bind_laws(
     let host = SessionHost { catalog, session: schema.session() };
     let site = Site { subject: &subject, host: &host, form: Form::Law };
     let mut claims = Vec::with_capacity(laws.len());
-    for SpannedLaw { call, span } in laws {
-        claims.extend(bind(call, &site).map_err(|error| law_error(error, Some(*span)))?);
+    for DeclaredLaw { call, span } in laws {
+        claims.extend(bind(call, &site).map_err(|error| law_error(error, *span))?);
     }
     Ok(claims)
 }

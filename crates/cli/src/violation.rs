@@ -6,7 +6,7 @@ use sqlws_ir::{
 use crate::render::format_cell;
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
-pub(crate) enum ViolationError {
+pub enum ViolationError {
     #[error("the witness names probe {probe}, which the claim lacks")]
     MissingProbe { probe: usize },
     #[error("the witness row has no cell for `{column}`")]

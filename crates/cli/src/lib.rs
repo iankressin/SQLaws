@@ -1,8 +1,23 @@
-//! Command-line shell wiring the frontend and solver together.
+#![doc = "Check application queries and annotated SQL using the same bounded verifier."]
 
+mod application;
 mod render;
 mod runner;
 mod violation;
+
+pub use application::{
+    Assumption, CheckError, Error, Field, InputColumn, Law, Projection, Query, QuerySpec, RawSql,
+    Report, Result, RowType, Source, SqlNames, SqlRow, Statement, Table, UnmappedQuery, Verifier,
+    axioms, laws, sql,
+};
+pub use render::ReportedResult;
+pub use runner::SolveError;
+pub use sqlws_frontend::SchemaSpec;
+pub use sqlws_frontend::application::SchemaInput;
+pub use sqlws_ir::{
+    CellValue, ClaimLabel, ColumnName, Outcome, RelationName, SchemaName, VerificationBound,
+};
+pub use violation::ViolationError;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -11,7 +26,6 @@ use std::process::ExitCode;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{ArgGroup, Args, Parser, ValueEnum};
-use sqlws_ir::VerificationBound;
 
 use crate::runner::CliError;
 

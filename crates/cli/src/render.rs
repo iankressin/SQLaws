@@ -10,10 +10,10 @@ use crate::runner::{CliError, SourceFile};
 use crate::{ExitStatus, OutputFormat};
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ReportedResult {
-    pub(crate) label: ClaimLabel,
-    pub(crate) outcome: Outcome,
-    pub(crate) violation: Option<String>,
+pub struct ReportedResult {
+    pub label: ClaimLabel,
+    pub outcome: Outcome,
+    pub violation: Option<String>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
