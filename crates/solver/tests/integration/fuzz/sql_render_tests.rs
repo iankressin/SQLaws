@@ -120,10 +120,10 @@ fn renders_literals_escaping_and_operators() {
         ],
     );
     let expected = concat!(
-        r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", "#,
-        r#"(NOT ("t""1"."f")) AS "un", (- ("t""1"."x")) AS "ug", "#,
-        r#"(("t""1"."x") IS NULL) AS "in", (("t""1"."x") IS NOT NULL) AS "inn", "#,
-        r#"(("t""1"."x") + ("t""1"."y")) AS "sum_xy" FROM "public"."a""b" AS "t""1""#,
+        r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", NOT "#,
+        r#""t""1"."f" AS "un", -"t""1"."x" AS "ug", "t""1"."x" IS NULL AS "in", "t""1"."x" IS "#,
+        r#"NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy" FROM "public"."a""b" AS "#,
+        r#""t""1""#,
     );
     db(&[("a\"b", "f bool, x int, y int", "")]).assert_renders(&plan, expected);
 }
@@ -142,10 +142,9 @@ fn renders_distinct_flat_project_stacked_filters_and_nested_joins() {
     let positive = filter(outer_join, gt(qcol("a", "x"), int_lit(0)));
     let filtered = filter(positive, lte(qcol("a", "x"), int_lit(10)));
     let expected = concat!(
-        r#"SELECT DISTINCT "a"."id" AS "id" FROM "#,
-        r#"("public"."a" INNER JOIN "public"."b" ON ((("a"."id") = ("b"."a_id")))) "#,
-        r#"LEFT JOIN "public"."c" AS "c1" ON ((("b"."id") != ("c1"."b_id"))) "#,
-        r#"WHERE (((("a"."x") > (0))) AND ((("a"."x") <= (10))))"#,
+        r#"SELECT DISTINCT "a"."id" AS "id" FROM ("public"."a" INNER JOIN "public"."b" ON "#,
+        r#"("a"."id" = "b"."a_id")) LEFT JOIN "public"."c" AS "c1" ON ("b"."id" != "#,
+        r#""c1"."b_id") WHERE (("a"."x" > 0) AND ("a"."x" <= 10))"#,
     );
     db.assert_renders(&distinct(project(filtered, vec![(qcol("a", "id"), "id")])), expected);
 }
@@ -160,11 +159,10 @@ fn renders_project_over_grouped_and_global_aggregates() {
     );
     let items = vec![(qcol("orders", "cust"), "customer"), (sub(ucol("total"), int_lit(1)), "adj")];
     let grouped_sql = concat!(
-        r#"SELECT "cust" AS "customer", (("total") - (1)) AS "adj" FROM ("#,
-        r#"SELECT "orders"."cust" AS "cust", COUNT(*) AS "cnt", "#,
-        r#"COUNT("orders"."amt") AS "nn", SUM("orders"."amt") AS "total" "#,
-        r#"FROM "public"."orders" WHERE (("orders"."amt") >= (0)) GROUP BY "orders"."cust""#,
-        r#") AS "__sub0""#,
+        r#"SELECT "cust" AS "customer", "total" - 1 AS "adj" FROM (SELECT "orders"."cust" AS "#,
+        r#""cust", COUNT(*) AS "cnt", COUNT("orders"."amt") AS "nn", SUM("orders"."amt") AS "#,
+        r#""total" FROM "public"."orders" WHERE "orders"."amt" >= 0 GROUP BY "orders"."cust") "#,
+        r#"AS "__sub0""#,
     );
     let grouped_plan = project(grouped_agg, items);
     db(&[("orders", "cust int not null, amt int", "")]).assert_renders(&grouped_plan, grouped_sql);
@@ -186,8 +184,8 @@ fn renders_non_canonical_nesting_via_subquery_alias() {
     let predicate = or(lt(ucol("x"), int_lit(0)), above_ten);
     let outer_proj = project(filter(inner_proj, predicate), vec![(ucol("x"), "y")]);
     let expected = concat!(
-        r#"SELECT "x" AS "y" FROM (SELECT "t"."x" AS "x" FROM "public"."t") AS "__sub0" "#,
-        r#"WHERE (((("x") < (0))) OR ((((("x") > (10))) AND (TRUE))))"#,
+        r#"SELECT "x" AS "y" FROM (SELECT "t"."x" AS "x" FROM "public"."t") AS "__sub0" WHERE "#,
+        r#"("x" < 0) OR (("x" > 10) AND TRUE)"#,
     );
     db(&[("t", "x int not null", "")]).assert_renders(&outer_proj, expected);
 }
@@ -283,9 +281,9 @@ fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
     let plan = project(joined, vec![(qcol("c", "id"), "id"), (qcol("t", "total"), "total")]);
     let expected = concat!(
         r#"SELECT "c"."id" AS "id", "t"."total" AS "total" FROM "public"."customers" AS "c" "#,
-        r#"LEFT JOIN (SELECT "orders"."customer_id" AS "customer_id", "#,
-        r#"SUM("orders"."amount") AS "total" FROM "public"."orders" "#,
-        r#"GROUP BY "orders"."customer_id") AS "t" ON ((("c"."id") = ("t"."customer_id")))"#,
+        r#"LEFT JOIN (SELECT "orders"."customer_id" AS "customer_id", SUM("orders"."amount") "#,
+        r#"AS "total" FROM "public"."orders" GROUP BY "orders"."customer_id") AS "t" ON "#,
+        r#"("c"."id" = "t"."customer_id")"#,
     );
     db.assert_renders(&plan, expected);
     db.assert_replays(&plan, "id total", "10 10; 20 7; 30 NULL");
@@ -412,9 +410,8 @@ fn renders_three_part_column_refs_for_cross_schema_same_name_join() {
     let joined = join(JoinKind::Left, scan_table(&s1), scan_table(&s2), on);
     let plan = project(joined, vec![(q3col(&s1, "id"), "order_id"), (q3col(&s2, "note"), "note")]);
     let expected = concat!(
-        r#"SELECT "s1"."orders"."id" AS "order_id", "s2"."orders"."note" AS "note" "#,
-        r#"FROM "s1"."orders" LEFT JOIN "s2"."orders" "#,
-        r#"ON ((("s1"."orders"."id") = ("s2"."orders"."id")))"#,
+        r#"SELECT "s1"."orders"."id" AS "order_id", "s2"."orders"."note" AS "note" FROM "#,
+        r#""s1"."orders" LEFT JOIN "s2"."orders" ON ("s1"."orders"."id" = "s2"."orders"."id")"#,
     );
     db.assert_renders(&plan, expected);
     db.assert_replays(&plan, "order_id note", "1 'ok'; 2 NULL");
@@ -440,11 +437,10 @@ fn renders_and_replays_filtered_unaliased_cross_schema_same_name_joins() {
     ];
     let plan = project(filter(joined.clone(), lt(q3col(&s1, "id"), int_lit(10))), items);
     let expected = concat!(
-        r#"SELECT "__sub0"."id" AS "order_id", "__sub0"."amt" AS "amt", "__sub1"."note" AS "note" "#,
-        r#"FROM (SELECT * FROM "s1"."orders" WHERE (("s1"."orders"."id") > (0))) AS "__sub0" "#,
-        r#"LEFT JOIN (SELECT * FROM "s2"."orders" WHERE (("s2"."orders"."note") IS NOT NULL)) AS "__sub1" "#,
-        r#"ON ((("__sub0"."id") = ("__sub1"."id"))) "#,
-        r#"WHERE (("__sub0"."id") < (10))"#,
+        r#"SELECT "__sub0"."id" AS "order_id", "__sub0"."amt" AS "amt", "__sub1"."note" AS "#,
+        r#""note" FROM (SELECT * FROM "s1"."orders" WHERE "s1"."orders"."id" > 0) AS "__sub0" "#,
+        r#"LEFT JOIN (SELECT * FROM "s2"."orders" WHERE "s2"."orders"."note" IS NOT NULL) AS "#,
+        r#""__sub1" ON ("__sub0"."id" = "__sub1"."id") WHERE "__sub0"."id" < 10"#,
     );
     db.assert_renders(&plan, expected);
     db.assert_replays(&plan, "order_id amt note", "1 5 'paid'; 1 5 'paid'; 2 NULL NULL");
