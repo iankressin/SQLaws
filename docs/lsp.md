@@ -2,7 +2,29 @@
 
 ## VS Code and Cursor
 
-Both editors use the [same SQLWS extension](../editors/vscode/README.md).
+Search for `@id:IanGuimaraes.sqlws` in the Extensions view. The [SQLWS extension](../editors/vscode/README.md)
+is available on [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=IanGuimaraes.sqlws)
+for VS Code and [Open VSX](https://open-vsx.org/extension/IanGuimaraes/sqlws)
+for Cursor. If Cursor doesn't list the version you need yet, download the VSIX
+from Open VSX and run **Extensions: Install from VSIX...**.
+
+If you installed `iankressin.sqlws` from the website, uninstall it before
+installing `IanGuimaraes.sqlws` so that only one language client starts.
+
+The Apple silicon Mac package includes both tools. With the portable package,
+install the language server and checker with `cargo install --locked sqlws-lsp sqlws`.
+
+Open a trusted folder and a file in **SQL** language mode. Try the
+[sample query](#try-a-check). Type `-- @` for directives and `-- @law ` for law
+snippets. Hover over a law for examples and results. Run **SQLWS: Check Saved
+Query** to repeat a check. Editing clears the previous results.
+
+Set `sqlws.schemaPath` to override schema discovery. Use **User** settings
+for `sqlws.serverPath` and `sqlws.checkerPath` to override either executable
+with an absolute path. Check **Output → SQLWS** for startup errors.
+
+### Build and install a VSIX
+
 From the repository root, build a VSIX for your machine with Node.js 22+
 and the [Rust toolchain](../CONTRIBUTING.md#toolchain).
 
@@ -15,15 +37,6 @@ npm run package:native
 Run **Extensions: Install from VSIX...** and select the generated
 platform-specific file in `editors/vscode`. It includes both tools. For a
 portable VSIX, use `npm run package` and [install the tools separately](#install-the-tools-separately).
-
-Open a trusted folder and a file in **SQL** language mode. Try the
-[sample query](#try-a-check). Type `-- @` for directives and `-- @law ` for law
-snippets. Hover over a law for examples and results. Run **SQLWS: Check Saved
-Query** to repeat a check. Editing clears the previous results.
-
-Set `sqlws.schemaPath` to override schema discovery. Use **User** settings
-for `sqlws.serverPath` and `sqlws.checkerPath` to override either executable
-with an absolute path. Check **Output → SQLWS** for startup errors.
 
 ### Test the extension from a checkout
 

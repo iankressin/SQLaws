@@ -281,7 +281,7 @@ Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) inc
 
 ### Check on save
 
-For **VS Code or Cursor**, [set up the SQLWS extension](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md#vs-code-and-cursor). The platform-specific VSIX includes the language server and checker.
+Install SQLWS for [VS Code](https://marketplace.visualstudio.com/items?itemName=IanGuimaraes.sqlws) or [Cursor](https://open-vsx.org/extension/IanGuimaraes/sqlws). The Apple silicon Mac package includes the language server and checker. For the portable package, install both with `cargo install --locked sqlws-lsp sqlws`. See the [editor setup guide](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md#vs-code-and-cursor) for configuration.
 
 For [Neovim 0.11+](https://github.com/iankressin/sqlws/blob/main/editors/nvim/sqlws.lua) or [another LSP editor](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md), install the language server alongside the CLI and make sure your editor can find both on `PATH`.
 
