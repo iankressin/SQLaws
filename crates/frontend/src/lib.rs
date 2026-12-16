@@ -10,6 +10,7 @@ mod host;
 mod lower;
 mod numeric;
 mod prepare;
+mod reference;
 mod schema;
 mod span;
 mod temporal;
@@ -28,6 +29,7 @@ pub use lower::{
 };
 pub use numeric::{IntegerTarget, NumericError};
 pub use prepare::{PreparedQuery, prepare_query};
+pub use reference::{SQL_FEATURES, SqlFeature, sql_reference_table};
 pub use schema::{SchemaSpec, parse_schema_toml};
 pub use span::{TextSpan, diagnostic_span};
 pub use temporal::{
