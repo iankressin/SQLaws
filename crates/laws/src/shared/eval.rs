@@ -324,32 +324,39 @@ fn numeric_sum(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
 
 #[cfg(test)]
 mod tests {
+    use sqlws_ir::BinaryOp::{Add, And, Gte, Lte, Or, Sub, TextBefore};
+    use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
     use sqlws_ir::{
-        BinaryOp, CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, Row,
-        ScalarExpression, TableName, Timestamp, UnaryOp,
+        CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, Row, ScalarExpression,
+        TableName, Timestamp,
     };
 
     use super::{passes, strictly_less};
+    use crate::shared::logic::{eq, gt, int, lt, neq};
     use crate::shared::world::WorldError;
+    use crate::testing::plans::{binary, column, unary};
 
-    fn column(name: &str) -> ScalarExpression {
-        ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new(name)))
+    type Case = (ScalarExpression, Result<bool, WorldError>);
+
+    const NULL: ScalarExpression = ScalarExpression::Literal(Literal::Null);
+    const TRUE: ScalarExpression = ScalarExpression::Literal(Literal::Bool(true));
+    const FALSE: ScalarExpression = ScalarExpression::Literal(Literal::Bool(false));
+
+    struct OnRow<'a>(&'a [(&'a str, CellValue)]);
+
+    impl OnRow<'_> {
+        fn check(&self, cases: impl IntoIterator<Item = Case>) {
+            let columns: Vec<ColumnName> =
+                self.0.iter().map(|(name, _)| ColumnName::new(*name)).collect();
+            let row = Row { cells: self.0.iter().map(|(_, cell)| cell.clone()).collect() };
+            for (condition, expected) in cases {
+                assert_eq!(passes(&condition, &columns, &row), expected, "{condition}");
+            }
+        }
     }
 
     fn literal(value: Literal) -> ScalarExpression {
         ScalarExpression::Literal(value)
-    }
-
-    fn null() -> ScalarExpression {
-        literal(Literal::Null)
-    }
-
-    fn int(value: i64) -> ScalarExpression {
-        literal(Literal::Int(value))
-    }
-
-    fn boolean(value: bool) -> ScalarExpression {
-        literal(Literal::Bool(value))
     }
 
     fn text(value: &str) -> ScalarExpression {
@@ -364,282 +371,160 @@ mod tests {
         literal(Literal::Numeric(numeric(text)))
     }
 
-    fn date(day: u8) -> ScalarExpression {
-        literal(Literal::Date(Date::from_civil(CivilDate::new(2024, 1, day)).unwrap()))
+    fn text_cell(value: &str) -> CellValue {
+        CellValue::Text(value.to_owned())
     }
 
-    fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
-        ScalarExpression::Unary { op, expr: Box::new(expr) }
-    }
-
-    fn binary(op: BinaryOp, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-        ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) }
-    }
-
-    fn passes_on(
-        condition: &ScalarExpression,
-        cells: &[(&str, CellValue)],
-    ) -> Result<bool, WorldError> {
-        let columns: Vec<ColumnName> =
-            cells.iter().map(|(name, _)| ColumnName::new(*name)).collect();
-        let row = Row { cells: cells.iter().map(|(_, cell)| cell.clone()).collect() };
-        passes(condition, &columns, &row)
-    }
-
-    fn passes_alone(condition: &ScalarExpression) -> Result<bool, WorldError> {
-        passes_on(condition, &[])
+    fn not_comparable(left: CellValue, right: CellValue) -> Result<bool, WorldError> {
+        Err(WorldError::NotComparable { left, right })
     }
 
     #[test]
-    fn kleene_logic() {
-        let not = |expr| unary(UnaryOp::Not, expr);
-        let and = |left, right| binary(BinaryOp::And, left, right);
-        let or = |left, right| binary(BinaryOp::Or, left, right);
-        assert_eq!(passes_alone(&not(and(null(), boolean(false)))), Ok(true));
-        assert_eq!(passes_alone(&not(and(null(), boolean(true)))), Ok(false));
-        assert_eq!(passes_alone(&or(null(), boolean(true))), Ok(true));
-        assert_eq!(passes_alone(&not(or(null(), boolean(false)))), Ok(false));
-        assert_eq!(passes_alone(&and(boolean(false), null())), Ok(false));
-        assert_eq!(passes_alone(&or(boolean(true), null())), Ok(true));
-        assert_eq!(passes_alone(&not(null())), Ok(false));
-        let flag = [("f", CellValue::Null)];
-        assert_eq!(passes_on(&not(and(column("f"), boolean(false))), &flag), Ok(true));
-        assert_eq!(passes_on(&or(column("f"), boolean(false)), &flag), Ok(false));
+    fn kleene_logic_null_comparisons_and_text_order_follow_postgres() {
+        let and = |left, right| binary(And, left, right);
+        let or = |left, right| binary(Or, left, right);
+        let not = |expr| unary(Not, expr);
+        let a = || column("a");
+        let before = |a, b| binary(TextBefore, text(a), text(b));
+        let unknown = binary(TextBefore, NULL, text("end"));
+        OnRow(&[]).check([
+            (not(and(NULL, FALSE)), Ok(true)),
+            (not(and(NULL, TRUE)), Ok(false)),
+            (or(NULL, TRUE), Ok(true)),
+            (not(or(NULL, FALSE)), Ok(false)),
+            (and(FALSE, NULL), Ok(false)),
+            (or(TRUE, NULL), Ok(true)),
+            (not(NULL), Ok(false)),
+            (before("", "a"), Ok(true)),
+            (before("Z", "a"), Ok(true)),
+            (before("é", "😀"), Ok(true)),
+            (before("é", "z"), Ok(false)),
+            (before("aa", "a"), Ok(false)),
+            (before("a", "a"), Ok(false)),
+            (unknown.clone(), Ok(false)),
+            (unary(Not, unknown), Ok(false)),
+        ]);
+        OnRow(&[("f", CellValue::Null)])
+            .check([(not(and(column("f"), FALSE)), Ok(true)), (or(column("f"), FALSE), Ok(false))]);
+        OnRow(&[("a", CellValue::Null)]).check([
+            (eq(a(), int(1)), Ok(false)),
+            (not(eq(a(), int(1))), Ok(false)),
+            (unary(IsNull, a()), Ok(true)),
+            (unary(IsNotNull, a()), Ok(false)),
+            (unary(IsNull, binary(Add, a(), int(1))), Ok(true)),
+            (not(lt(a(), int(1))), Ok(false)),
+            (not(neq(a(), int(1))), Ok(false)),
+            (unary(IsNull, unary(Neg, a())), Ok(true)),
+            (unary(IsNull, eq(NULL, a())), Ok(true)),
+        ]);
     }
 
     #[test]
-    fn null_comparisons_are_unknown() {
-        let row = [("a", CellValue::Null)];
-        let a_is_one = binary(BinaryOp::Eq, column("a"), int(1));
-        assert_eq!(passes_on(&a_is_one, &row), Ok(false));
-        assert_eq!(passes_on(&unary(UnaryOp::Not, a_is_one), &row), Ok(false));
-        assert_eq!(passes_on(&unary(UnaryOp::IsNull, column("a")), &row), Ok(true));
-        assert_eq!(passes_on(&unary(UnaryOp::IsNotNull, column("a")), &row), Ok(false));
-        let a_plus_one = binary(BinaryOp::Add, column("a"), int(1));
-        assert_eq!(passes_on(&unary(UnaryOp::IsNull, a_plus_one), &row), Ok(true));
-        let not_a_below_one = unary(UnaryOp::Not, binary(BinaryOp::Lt, column("a"), int(1)));
-        assert_eq!(passes_on(&not_a_below_one, &row), Ok(false));
-        let a_differs = binary(BinaryOp::Neq, column("a"), int(1));
-        assert_eq!(passes_on(&unary(UnaryOp::Not, a_differs), &row), Ok(false));
-        let minus_a = unary(UnaryOp::Neg, column("a"));
-        assert_eq!(passes_on(&unary(UnaryOp::IsNull, minus_a), &row), Ok(true));
-        let both_null = binary(BinaryOp::Eq, null(), column("a"));
-        assert_eq!(passes_on(&unary(UnaryOp::IsNull, both_null), &row), Ok(true));
-    }
-
-    #[test]
-    fn numbers_promote_and_order_like_postgres() {
-        let cases = [
-            (BinaryOp::Eq, int(2), number("2.0")),
-            (BinaryOp::Lt, number("-Infinity"), int(-5)),
-            (BinaryOp::Lt, number("Infinity"), number("NaN")),
-            (BinaryOp::Eq, number("NaN"), number("NaN")),
-            (BinaryOp::Gt, number("NaN"), number("Infinity")),
-            (BinaryOp::Lt, int(1), number("1.5")),
-            (BinaryOp::Gte, number("Infinity"), number("Infinity")),
-            (BinaryOp::Lte, number("0.10"), number("0.1")),
-            (BinaryOp::Neq, number("NaN"), number("Infinity")),
+    fn numbers_promote_order_and_compute_like_postgres() {
+        OnRow(&[]).check([
+            (eq(int(2), number("2.0")), Ok(true)),
+            (lt(number("-Infinity"), int(-5)), Ok(true)),
+            (lt(number("Infinity"), number("NaN")), Ok(true)),
+            (eq(number("NaN"), number("NaN")), Ok(true)),
+            (gt(number("NaN"), number("Infinity")), Ok(true)),
+            (lt(int(1), number("1.5")), Ok(true)),
+            (binary(Gte, number("Infinity"), number("Infinity")), Ok(true)),
+            (binary(Lte, number("0.10"), number("0.1")), Ok(true)),
+            (neq(number("NaN"), number("Infinity")), Ok(true)),
+            (eq(number("NaN"), int(0)), Ok(false)),
+        ]);
+        let results = [
+            (binary(Add, number("Infinity"), unary(Neg, number("Infinity"))), "NaN"),
+            (binary(Sub, number("Infinity"), int(1)), "Infinity"),
+            (binary(Add, number("1.5"), int(1)), "2.5"),
+            (binary(Sub, number("Infinity"), number("Infinity")), "NaN"),
+            (binary(Sub, int(1), number("-Infinity")), "Infinity"),
+            (binary(Add, number("NaN"), number("-Infinity")), "NaN"),
+            (binary(Sub, number("0.3"), number("0.75")), "-0.45"),
         ];
-        for (op, left, right) in cases {
-            let condition = binary(op, left, right);
-            assert_eq!(passes_alone(&condition), Ok(true), "{condition:?}");
-        }
-        assert_eq!(passes_alone(&binary(BinaryOp::Eq, number("NaN"), int(0))), Ok(false));
+        OnRow(&[])
+            .check(results.map(|(result, expected)| (eq(result, number(expected)), Ok(true))));
+        let minus_a = || unary(Neg, column("a"));
+        OnRow(&[("a", CellValue::Int(3))]).check([(eq(minus_a(), int(-3)), Ok(true))]);
+        let overflow = Err(WorldError::Overflow);
+        let a_plus_one = eq(binary(Add, column("a"), int(1)), int(0));
+        OnRow(&[("a", CellValue::Int(i128::MAX))]).check([(a_plus_one, overflow.clone())]);
+        OnRow(&[("a", CellValue::Int(i128::MIN))]).check([
+            (eq(minus_a(), int(0)), overflow.clone()),
+            (lt(binary(Sub, column("a"), int(1)), int(0)), overflow),
+        ]);
     }
 
     #[test]
-    fn numeric_arithmetic_keeps_specials() {
-        let minus_infinity = unary(UnaryOp::Neg, number("Infinity"));
-        let cases = [
-            (binary(BinaryOp::Add, number("Infinity"), minus_infinity), number("NaN")),
-            (binary(BinaryOp::Sub, number("Infinity"), int(1)), number("Infinity")),
-            (binary(BinaryOp::Add, number("1.5"), int(1)), number("2.5")),
-            (binary(BinaryOp::Sub, number("Infinity"), number("Infinity")), number("NaN")),
-            (binary(BinaryOp::Sub, int(1), number("-Infinity")), number("Infinity")),
-            (binary(BinaryOp::Add, number("NaN"), number("-Infinity")), number("NaN")),
-            (binary(BinaryOp::Sub, number("0.3"), number("0.75")), number("-0.45")),
-        ];
-        for (expression, expected) in cases {
-            let condition = binary(BinaryOp::Eq, expression, expected);
-            assert_eq!(passes_alone(&condition), Ok(true), "{condition:?}");
-        }
-        let minus_a = binary(BinaryOp::Eq, unary(UnaryOp::Neg, column("a")), int(-3));
-        assert_eq!(passes_on(&minus_a, &[("a", CellValue::Int(3))]), Ok(true));
-    }
-
-    #[test]
-    fn int_arithmetic_reports_overflow() {
-        let largest = [("a", CellValue::Int(i128::MAX))];
-        let a_plus_one = binary(BinaryOp::Eq, binary(BinaryOp::Add, column("a"), int(1)), int(0));
-        assert_eq!(passes_on(&a_plus_one, &largest), Err(WorldError::Overflow));
-        let smallest = [("a", CellValue::Int(i128::MIN))];
-        let minus_a = binary(BinaryOp::Eq, unary(UnaryOp::Neg, column("a")), int(0));
-        assert_eq!(passes_on(&minus_a, &smallest), Err(WorldError::Overflow));
-        let a_minus_one = binary(BinaryOp::Lt, binary(BinaryOp::Sub, column("a"), int(1)), int(0));
-        assert_eq!(passes_on(&a_minus_one, &smallest), Err(WorldError::Overflow));
-    }
-
-    #[test]
-    fn temporal_values_compare_within_their_type() {
-        assert_eq!(passes_alone(&binary(BinaryOp::Lt, date(1), date(2))), Ok(true));
-        assert_eq!(passes_alone(&binary(BinaryOp::Gte, date(1), date(2))), Ok(false));
-        let at = Timestamp::from_micros(0).unwrap();
-        let mixed = binary(
-            BinaryOp::Lt,
-            literal(Literal::Timestamp(at)),
-            literal(Literal::TimestampTz(at)),
-        );
-        assert_eq!(
-            passes_alone(&mixed),
-            Err(WorldError::NotComparable {
-                left: CellValue::Timestamp(at),
-                right: CellValue::TimestampTz(at),
-            })
-        );
-        let later = Timestamp::from_micros(1).unwrap();
-        let ordered = binary(
-            BinaryOp::Lt,
-            literal(Literal::TimestampTz(at)),
-            literal(Literal::TimestampTz(later)),
-        );
-        assert_eq!(passes_alone(&ordered), Ok(true));
-    }
-
-    #[test]
-    fn text_bool_and_opaque_compare_for_equality_only() {
-        assert_eq!(passes_alone(&binary(BinaryOp::Eq, text("a"), text("a"))), Ok(true));
-        assert_eq!(
-            passes_alone(&binary(BinaryOp::Lt, text("a"), text("b"))),
-            Err(WorldError::NotComparable {
-                left: CellValue::Text("a".to_owned()),
-                right: CellValue::Text("b".to_owned()),
-            })
-        );
-        assert_eq!(passes_alone(&binary(BinaryOp::Neq, boolean(true), boolean(false))), Ok(true));
-        let opaque =
-            [("v", CellValue::Opaque("v0".to_owned())), ("w", CellValue::Opaque("v0".to_owned()))];
-        assert_eq!(passes_on(&binary(BinaryOp::Eq, column("v"), column("w")), &opaque), Ok(true));
-        assert!(matches!(
-            passes_on(&binary(BinaryOp::Gt, column("v"), column("w")), &opaque),
-            Err(WorldError::NotComparable { .. })
-        ));
-    }
-
-    #[test]
-    fn mixed_types_do_not_compare() {
-        assert_eq!(
-            passes_alone(&binary(BinaryOp::Eq, int(1), text("1"))),
-            Err(WorldError::NotComparable {
-                left: CellValue::Int(1),
-                right: CellValue::Text("1".to_owned()),
-            })
-        );
-        assert_eq!(
-            passes_alone(&binary(BinaryOp::Lt, number("1.5"), boolean(true))),
-            Err(WorldError::NotComparable {
-                left: CellValue::Numeric(numeric("1.5")),
-                right: CellValue::Bool(true),
-            })
-        );
-    }
-
-    #[test]
-    fn arithmetic_and_logic_reject_wrong_operands() {
-        let text_plus_one = binary(BinaryOp::Eq, binary(BinaryOp::Add, text("a"), int(1)), int(1));
-        assert_eq!(
-            passes_alone(&text_plus_one),
-            Err(WorldError::NotArithmetic { value: CellValue::Text("a".to_owned()) })
-        );
-        let one_minus_true =
-            binary(BinaryOp::Eq, binary(BinaryOp::Sub, number("1"), boolean(true)), int(1));
-        assert_eq!(
-            passes_alone(&one_minus_true),
-            Err(WorldError::NotArithmetic { value: CellValue::Bool(true) })
-        );
-        assert_eq!(
-            passes_alone(&unary(UnaryOp::Not, int(1))),
-            Err(WorldError::NotBoolean { value: CellValue::Int(1) })
-        );
-        assert_eq!(
-            passes_alone(&binary(BinaryOp::Add, int(1), int(1))),
-            Err(WorldError::NotBoolean { value: CellValue::Int(2) })
-        );
-        assert_eq!(
-            passes_alone(&binary(BinaryOp::Or, boolean(true), number("2.5"))),
-            Err(WorldError::NotBoolean { value: CellValue::Numeric(numeric("2.5")) })
-        );
-    }
-
-    #[test]
-    fn missing_column_is_an_error() {
-        let condition = binary(BinaryOp::Eq, column("zz"), int(1));
-        assert_eq!(
-            passes_on(&condition, &[("a", CellValue::Int(1))]),
-            Err(WorldError::MissingColumn(ColumnName::new("zz")))
-        );
-    }
-
-    #[test]
-    fn a_qualified_column_reads_the_cell_of_its_name() {
+    fn values_compare_and_compute_only_within_their_types_and_columns() {
+        let (at, later) = (Timestamp::from_micros(0).unwrap(), Timestamp::from_micros(1).unwrap());
+        let date =
+            |day| literal(Literal::Date(Date::from_civil(CivilDate::new(2024, 1, day)).unwrap()));
+        let (timestamp, timestamptz) = (Literal::Timestamp, Literal::TimestampTz);
+        let opaque = || CellValue::Opaque("v0".to_owned());
+        let not_arithmetic = |value| Err(WorldError::NotArithmetic { value });
+        let not_boolean = |value| Err(WorldError::NotBoolean { value });
+        OnRow(&[]).check([
+            (lt(date(1), date(2)), Ok(true)),
+            (binary(Gte, date(1), date(2)), Ok(false)),
+            (
+                lt(literal(timestamp(at)), literal(timestamptz(at))),
+                not_comparable(CellValue::Timestamp(at), CellValue::TimestampTz(at)),
+            ),
+            (lt(literal(timestamptz(at)), literal(timestamptz(later))), Ok(true)),
+            (eq(text("a"), text("a")), Ok(true)),
+            (lt(text("a"), text("b")), not_comparable(text_cell("a"), text_cell("b"))),
+            (neq(TRUE, FALSE), Ok(true)),
+            (eq(int(1), text("1")), not_comparable(CellValue::Int(1), text_cell("1"))),
+            (
+                lt(number("1.5"), TRUE),
+                not_comparable(CellValue::Numeric(numeric("1.5")), CellValue::Bool(true)),
+            ),
+            (eq(binary(Add, text("a"), int(1)), int(1)), not_arithmetic(text_cell("a"))),
+            (eq(binary(Sub, number("1"), TRUE), int(1)), not_arithmetic(CellValue::Bool(true))),
+            (unary(Not, int(1)), not_boolean(CellValue::Int(1))),
+            (binary(Add, int(1), int(1)), not_boolean(CellValue::Int(2))),
+            (binary(Or, TRUE, number("2.5")), not_boolean(CellValue::Numeric(numeric("2.5")))),
+        ]);
+        OnRow(&[("v", opaque()), ("w", opaque())]).check([
+            (eq(column("v"), column("w")), Ok(true)),
+            (gt(column("v"), column("w")), not_comparable(opaque(), opaque())),
+        ]);
         let qualified = ColumnRef::qualified(TableName::public("t"), ColumnName::new("a"));
-        let condition = binary(BinaryOp::Eq, ScalarExpression::Column(qualified), int(1));
-        assert_eq!(
-            passes_on(&condition, &[("b", CellValue::Int(2)), ("a", CellValue::Int(1))]),
-            Ok(true)
-        );
+        let missing = Err(WorldError::MissingColumn(ColumnName::new("zz")));
+        OnRow(&[("a", CellValue::Int(1))]).check([(eq(column("zz"), int(1)), missing)]);
+        OnRow(&[("b", CellValue::Int(2)), ("a", CellValue::Int(1))])
+            .check([(eq(ScalarExpression::Column(qualified), int(1)), Ok(true))]);
     }
 
     #[test]
     fn strictly_less_handles_nulls_and_all_orderable_types() {
-        let cell = |text: &str| CellValue::Numeric(numeric(text));
-        let day =
-            |day: u8| CellValue::Date(Date::from_civil(CivilDate::new(2026, 11, day)).unwrap());
+        let decimal = |text| CellValue::Numeric(numeric(text));
+        let day = |day| CellValue::Date(Date::from_civil(CivilDate::new(2026, 11, day)).unwrap());
         let (at, later) = (Timestamp::from_micros(0).unwrap(), Timestamp::from_micros(1).unwrap());
-        let (null, two) = (CellValue::Null, CellValue::Int(2));
         let cases = [
-            (null.clone(), two.clone(), false),
-            (two.clone(), null.clone(), false),
-            (null.clone(), null.clone(), false),
-            (two.clone(), two.clone(), false),
-            (CellValue::Int(3), two.clone(), false),
-            (CellValue::Int(1), two.clone(), true),
-            (two.clone(), cell("2.5"), true),
-            (two.clone(), cell("2.0"), false),
-            (cell("1.5"), two, true),
-            (CellValue::Int(10), cell("NaN"), true),
-            (cell("NaN"), cell("NaN"), false),
-            (cell("-Infinity"), cell("Infinity"), true),
-            (day(1), day(5), true),
-            (day(5), day(5), false),
-            (CellValue::Timestamp(at), CellValue::Timestamp(later), true),
-            (CellValue::Timestamp(later), CellValue::Timestamp(at), false),
-            (CellValue::TimestampTz(Timestamp::NEG_INFINITY), CellValue::TimestampTz(at), true),
-            (null, CellValue::Text("a".to_owned()), false),
+            (CellValue::Null, CellValue::Int(2), Ok(false)),
+            (CellValue::Int(2), CellValue::Null, Ok(false)),
+            (CellValue::Null, CellValue::Null, Ok(false)),
+            (CellValue::Int(2), CellValue::Int(2), Ok(false)),
+            (CellValue::Int(3), CellValue::Int(2), Ok(false)),
+            (CellValue::Int(1), CellValue::Int(2), Ok(true)),
+            (CellValue::Int(2), decimal("2.5"), Ok(true)),
+            (CellValue::Int(2), decimal("2.0"), Ok(false)),
+            (decimal("1.5"), CellValue::Int(2), Ok(true)),
+            (CellValue::Int(10), decimal("NaN"), Ok(true)),
+            (decimal("NaN"), decimal("NaN"), Ok(false)),
+            (decimal("-Infinity"), decimal("Infinity"), Ok(true)),
+            (day(1), day(5), Ok(true)),
+            (day(5), day(5), Ok(false)),
+            (CellValue::Timestamp(at), CellValue::Timestamp(later), Ok(true)),
+            (CellValue::Timestamp(later), CellValue::Timestamp(at), Ok(false)),
+            (CellValue::TimestampTz(Timestamp::NEG_INFINITY), CellValue::TimestampTz(at), Ok(true)),
+            (CellValue::Null, text_cell("a"), Ok(false)),
+            (text_cell("a"), text_cell("b"), not_comparable(text_cell("a"), text_cell("b"))),
         ];
         for (left, right, expected) in cases {
-            assert_eq!(strictly_less(&left, &right), Ok(expected), "{left:?} < {right:?}");
+            assert_eq!(strictly_less(&left, &right), expected, "{left:?} < {right:?}");
         }
-        let (a, b) = (CellValue::Text("a".to_owned()), CellValue::Text("b".to_owned()));
-        assert_eq!(
-            strictly_less(&a, &b),
-            Err(WorldError::NotComparable { left: a.clone(), right: b.clone() })
-        );
-    }
-
-    #[test]
-    fn text_order_replays_code_points_and_unknown_predicates() {
-        for (a, b, expected) in [
-            ("", "a", true),
-            ("Z", "a", true),
-            ("é", "😀", true),
-            ("é", "z", false),
-            ("aa", "a", false),
-            ("a", "a", false),
-        ] {
-            assert_eq!(passes_alone(&binary(BinaryOp::TextBefore, text(a), text(b))), Ok(expected));
-        }
-        let cmp = binary(BinaryOp::TextBefore, null(), text("end"));
-        assert_eq!(passes_alone(&cmp), Ok(false));
-        assert_eq!(passes_alone(&unary(UnaryOp::Not, cmp)), Ok(false));
     }
 }

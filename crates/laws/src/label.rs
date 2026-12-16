@@ -137,14 +137,12 @@ fn key(input: &ColumnName, output: &ColumnName) -> String {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{LawName, SqlType, TableName};
+    use sqlws_ir::LawName;
 
     use super::label;
     use crate::call::{Call, Value};
-    use crate::host::{Host, TableRef};
     use crate::params::{Form, Param, Params, SubjectFields};
-    use crate::site::Site;
-    use crate::testing::{PublicHost, public_catalog};
+    use crate::testing::fixture;
 
     const MAPPED: Params = Params {
         positional: &[Param::Arrow(&Param::Column("from"), &Param::Column("to"))],
@@ -167,10 +165,10 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
-    fn ranges(by: Option<Value>) -> Call {
-        let call = Call::new(LawName::new("no_overlap"))
-            .with("start", Value::column("a"))
-            .with("end", Value::column("b"));
+    fn two_columns(law: &str, first: &str, second: &str, by: Option<Value>) -> Call {
+        let call = Call::new(LawName::new(law))
+            .with(first, Value::column("a"))
+            .with(second, Value::column("b"));
         match by {
             Some(by) => call.with("by", by),
             None => call,
@@ -178,68 +176,70 @@ mod tests {
     }
 
     fn mapped(by: Option<Value>) -> Call {
-        let call = Call::new(LawName::new("mapped"))
-            .with("from", Value::column("a"))
-            .with("to", Value::column("b"));
-        match by {
-            Some(by) => call.with("by", by),
-            None => call,
+        two_columns("mapped", "from", "to", by)
+    }
+
+    fn ranges(by: Option<Value>) -> Call {
+        two_columns("no_overlap", "start", "end", by)
+    }
+
+    fn flagged(call: Call, field: &str) -> Call {
+        call.with(field, Value::Flag(true))
+    }
+
+    fn assert_printed(params: &Params, cases: &[(Form, &Call, &str)]) {
+        let t = fixture(&["t: a int, b int"], "t");
+        for &(form, call, expected) in cases {
+            let printed = t.site(form, |site| label(params, call, site).unwrap().text);
+            assert_eq!(printed, expected, "{form}: {call:?}");
         }
-    }
-
-    fn counted() -> Call {
-        Call::new(LawName::new("law")).with("input_table", Value::table("t"))
-    }
-
-    fn text_at(params: &Params, form: Form, call: &Call) -> String {
-        let catalog = public_catalog(&[("t", &[("a", SqlType::Int), ("b", SqlType::Int)])]);
-        let host = PublicHost { catalog: &catalog };
-        let subject = host.relation(&TableRef::of(&TableName::public("t"))).unwrap();
-        label(params, call, &Site { subject: &subject, host: &host, form }).unwrap().text
     }
 
     #[test]
     fn label_prints_arrows_flags_and_key_maps() {
         let by = Value::pairs(&[("a", "x"), ("b", "b")]);
-        let cases = [
-            (mapped(None), "mapped(a -> b)"),
-            (mapped(Some(Value::pairs(&[]))), "mapped(a -> b)"),
-            (mapped(Some(by.clone())), "mapped(a -> b, by = (a -> x, b))"),
-            (mapped(Some(Value::pairs(&[("a", "x")]))), "mapped(a -> b, by = (a -> x))"),
-            (mapped(Some(Value::pairs(&[("b", "b")]))), "mapped(a -> b, by = b)"),
-            (mapped(None).with("flag", Value::Flag(true)), "mapped(a -> b, flag = true)"),
-            (
-                mapped(Some(by)).with("flag", Value::Flag(true)),
-                "mapped(a -> b, flag = true, by = (a -> x, b))",
-            ),
-        ];
-        for (call, expected) in &cases {
-            assert_eq!(text_at(&MAPPED, Form::Law, call), *expected);
-        }
-    }
-
-    #[test]
-    fn axiom_labels_qualify_columns_but_not_keys() {
-        let call = mapped(Some(Value::pairs(&[("a", "x")]))).with("flag", Value::Flag(true));
-        assert_eq!(
-            text_at(&MAPPED, Form::Axiom, &call),
-            "mapped(public.t.a -> public.t.b, flag = true, by = (a -> x))"
+        let one_pair = Some(Value::pairs(&[("a", "x")]));
+        assert_printed(
+            &MAPPED,
+            &[
+                (Form::Law, &mapped(None), "mapped(a -> b)"),
+                (Form::Law, &mapped(Some(Value::pairs(&[]))), "mapped(a -> b)"),
+                (Form::Law, &mapped(Some(by.clone())), "mapped(a -> b, by = (a -> x, b))"),
+                (Form::Law, &mapped(one_pair.clone()), "mapped(a -> b, by = (a -> x))"),
+                (Form::Law, &mapped(Some(Value::pairs(&[("b", "b")]))), "mapped(a -> b, by = b)"),
+                (Form::Law, &flagged(mapped(None), "flag"), "mapped(a -> b, flag = true)"),
+                (
+                    Form::Law,
+                    &flagged(mapped(Some(by)), "flag"),
+                    "mapped(a -> b, flag = true, by = (a -> x, b))",
+                ),
+                (
+                    Form::Axiom,
+                    &flagged(mapped(one_pair), "flag"),
+                    "mapped(public.t.a -> public.t.b, flag = true, by = (a -> x))",
+                ),
+            ],
         );
     }
 
     #[test]
     fn label_prints_an_optional_arrow_with_and_without_its_target() {
-        let target = counted().with("output_column", Value::column("b"));
-        let cases = [
-            (counted(), "law(public.t)"),
-            (target.clone(), "law(public.t -> b)"),
-            (counted().with("filtered", Value::Flag(true)), "law(public.t, filtered = true)"),
-        ];
-        for (call, expected) in &cases {
-            assert_eq!(text_at(&COUNTED, Form::Law, call), *expected);
-        }
-        assert_eq!(text_at(&COUNTED, Form::Axiom, &target), "law(public.t -> public.t.b)");
-        assert_eq!(text_at(&COUNTED, Form::Axiom, &counted()), "law(public.t)");
+        let counted = Call::new(LawName::new("law")).with("input_table", Value::table("t"));
+        let target = counted.clone().with("output_column", Value::column("b"));
+        assert_printed(
+            &COUNTED,
+            &[
+                (Form::Law, &counted, "law(public.t)"),
+                (Form::Law, &target, "law(public.t -> b)"),
+                (
+                    Form::Law,
+                    &flagged(counted.clone(), "filtered"),
+                    "law(public.t, filtered = true)",
+                ),
+                (Form::Axiom, &target, "law(public.t -> public.t.b)"),
+                (Form::Axiom, &counted, "law(public.t)"),
+            ],
+        );
     }
 
     #[test]
@@ -260,8 +260,7 @@ mod tests {
         ];
         for (by, law, axiom) in cases {
             let call = ranges(by);
-            assert_eq!(text_at(&RANGES, Form::Law, &call), law);
-            assert_eq!(text_at(&RANGES, Form::Axiom, &call), axiom);
+            assert_printed(&RANGES, &[(Form::Law, &call, law), (Form::Axiom, &call, axiom)]);
         }
     }
 }

@@ -106,23 +106,20 @@ pub(crate) fn column(name: &str) -> ScalarExpression {
 #[cfg(test)]
 mod tests {
     use sqlws_ir::{
-        BinaryOp, CellValue, ColumnDef, ColumnName, ColumnRef, LawName, Literal, ProjectionItem,
-        RelationName, RelationalExpression, Row, ScalarExpression, SqlType, TableInstance,
-        TableName,
+        BinaryOp, CellValue, ColumnDef, ColumnName, LawName, Literal, Row, ScalarExpression,
+        SqlType, TableInstance, TableName,
     };
 
     use super::{Example, ExampleTable, column, select_where};
     use crate::call::{Call, Value};
     use crate::params::{Form, Forms};
+    use crate::testing::plans::{binary, filter, project, scan};
 
     fn null_cell() -> Example {
+        let cells = vec![vec![CellValue::Int(1)], vec![CellValue::Null]];
         Example {
             name: "null_cell",
-            tables: vec![ExampleTable::public(
-                "t",
-                &[("a", SqlType::Int)],
-                vec![vec![CellValue::Int(1)], vec![CellValue::Null]],
-            )],
+            tables: vec![ExampleTable::public("t", &[("a", SqlType::Int)], cells)],
             subject: TableName::public("t"),
             query: None,
             call: Call::new(LawName::new("not_null")).with("column", Value::column("a")),
@@ -134,23 +131,14 @@ mod tests {
     fn example_builds_its_catalog_and_dataset() {
         let example = null_cell();
         let a = ColumnName::new("a");
-
         let catalog = example.catalog();
         let schema = catalog.table(&TableName::public("t"));
-        assert_eq!(
-            schema.and_then(|schema| schema.column(&a)),
-            Some(&ColumnDef { name: a.clone(), ty: SqlType::Int.into(), nullable: true })
-        );
+        let expected = ColumnDef { name: a.clone(), ty: SqlType::Int.into(), nullable: true };
+        assert_eq!(schema.and_then(|schema| schema.column(&a)), Some(&expected));
         assert_eq!(catalog.tables.len(), 1);
-
         let dataset = example.dataset();
-        let expected = TableInstance {
-            columns: vec![a],
-            rows: vec![
-                Row { cells: vec![CellValue::Int(1)] },
-                Row { cells: vec![CellValue::Null] },
-            ],
-        };
+        let rows = [CellValue::Int(1), CellValue::Null].map(|cell| Row { cells: vec![cell] });
+        let expected = TableInstance { columns: vec![a], rows: rows.to_vec() };
         assert_eq!(dataset.get(&TableName::public("t")), Some(&expected));
         assert_eq!(dataset.len(), 1);
     }
@@ -169,7 +157,6 @@ mod tests {
             ],
             ..null_cell()
         };
-
         let dataset = example.dataset();
         let rows = |name: &str| dataset.get(&TableName::public(name)).map(|table| table.rows.len());
         assert_eq!(rows("empty"), Some(0));
@@ -178,28 +165,19 @@ mod tests {
     }
 
     fn a_is_one() -> ScalarExpression {
-        ScalarExpression::Binary {
-            op: BinaryOp::Eq,
-            left: Box::new(column("a")),
-            right: Box::new(ScalarExpression::Literal(Literal::Int(1))),
-        }
+        binary(BinaryOp::Eq, column("a"), ScalarExpression::Literal(Literal::Int(1)))
     }
 
     fn ones_of_t() -> Example {
-        let t = ExampleTable::public(
-            "t",
-            &[("a", SqlType::Int), ("b", SqlType::Text)],
-            vec![
-                vec![CellValue::Int(1), CellValue::Text(String::from("x"))],
-                vec![CellValue::Int(1), CellValue::Text(String::from("x"))],
-                vec![CellValue::Null, CellValue::Text(String::from("y"))],
-            ],
-        );
-        let out = ExampleTable::public(
-            "out",
-            &[("a", SqlType::Int)],
-            vec![vec![CellValue::Int(1)], vec![CellValue::Int(1)]],
-        );
+        let row = |a, b: &str| vec![a, CellValue::Text(b.to_owned())];
+        let t_rows = vec![
+            row(CellValue::Int(1), "x"),
+            row(CellValue::Int(1), "x"),
+            row(CellValue::Null, "y"),
+        ];
+        let t = ExampleTable::public("t", &[("a", SqlType::Int), ("b", SqlType::Text)], t_rows);
+        let out_rows = vec![vec![CellValue::Int(1)], vec![CellValue::Int(1)]];
+        let out = ExampleTable::public("out", &[("a", SqlType::Int)], out_rows);
         Example {
             name: "ones_of_t",
             subject: out.name.clone(),
@@ -212,21 +190,9 @@ mod tests {
     #[test]
     fn select_where_builds_a_filtered_scan() {
         let a = ColumnName::new("a");
-        let scan = RelationalExpression::Scan {
-            table: TableName::public("t"),
-            alias: Some(RelationName::new("t")),
-        };
-        let unqualified_a = ScalarExpression::Column(ColumnRef { table: None, column: a.clone() });
-        let expected = RelationalExpression::Project {
-            input: Box::new(RelationalExpression::Filter {
-                input: Box::new(scan),
-                predicate: a_is_one(),
-            }),
-            items: vec![ProjectionItem { expr: unqualified_a, alias: a.clone() }],
-        };
+        let expected = project(filter(scan("t", Some("t")), a_is_one()), &[(column("a"), "a")]);
         let example = ones_of_t();
         assert_eq!(example.query.as_ref(), Some(&expected));
-
         let catalog = example.catalog();
         let subject = example.site_subject(&catalog).unwrap();
         assert_eq!(subject.plan(), &expected);
@@ -237,23 +203,15 @@ mod tests {
     }
 
     #[test]
-    fn site_subject_of_a_table_example_is_the_table() {
+    fn site_subject_reads_the_table_or_validates_the_query() {
         let example = null_cell();
         let catalog = example.catalog();
         let subject = example.site_subject(&catalog).unwrap();
         assert_eq!(subject.table(), Some(&TableName::public("t")));
-        assert_eq!(
-            subject.plan(),
-            &RelationalExpression::Scan { table: TableName::public("t"), alias: None }
-        );
-    }
-
-    #[test]
-    fn site_subject_rejects_a_query_over_a_missing_column() {
+        assert_eq!(subject.plan(), &scan("t", None));
         let example =
             Example { query: Some(select_where("t", "t", &["nope"], a_is_one())), ..ones_of_t() };
-        let catalog = example.catalog();
-        assert!(example.site_subject(&catalog).is_err());
+        assert!(example.site_subject(&example.catalog()).is_err());
     }
 
     #[test]
@@ -262,7 +220,6 @@ mod tests {
         assert_eq!(query.forms(Forms::Both), [Form::Law]);
         assert_eq!(query.forms(Forms::Law), [Form::Law]);
         assert_eq!(query.forms(Forms::Axiom), []);
-
         let table = null_cell();
         assert_eq!(table.forms(Forms::Both), [Form::Law, Form::Axiom]);
         assert_eq!(table.forms(Forms::Law), [Form::Law]);

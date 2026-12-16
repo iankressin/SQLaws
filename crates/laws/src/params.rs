@@ -261,15 +261,11 @@ mod tests {
     }
 
     #[test]
-    fn forms_has() {
+    fn forms_has_and_form_prints_its_name() {
         assert!(Forms::Both.has(Form::Axiom));
         assert!(Forms::Both.has(Form::Law));
         assert!(!Forms::Law.has(Form::Axiom));
         assert!(!Forms::Axiom.has(Form::Law));
-    }
-
-    #[test]
-    fn form_prints_its_name() {
         assert_eq!(Form::Law.to_string(), "law");
         assert_eq!(Form::Axiom.to_string(), "axiom");
     }

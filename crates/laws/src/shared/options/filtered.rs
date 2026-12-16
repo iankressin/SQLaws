@@ -139,28 +139,19 @@ fn reads_only(schema: &OutputSchema, conjunct: &ScalarExpression, scope: &TableQ
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{
-        AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, JoinKind,
-        LawName, Literal, ProjectionItem, RelationName, RelationalExpression, Row,
-        ScalarExpression, SqlType, TableInstance, TableName, UnaryOp,
-    };
+    use sqlws_ir::UnaryOp;
+    use sqlws_ir::{AggOp, AggregateExpression, BinaryOp, Catalog, ColumnRef, JoinKind, Literal};
 
-    use super::Filtered;
-    use crate::host::{Host, TableRef};
-    use crate::law::{FilterRefusal, LawError};
-    use crate::params::Form;
-    use crate::relation::Relation;
-    use crate::shared::logic::{all, is_true};
-    use crate::site::Site;
-    use crate::testing::{PublicHost, public_catalog};
+    use super::*;
+    use crate::shared::logic::{eq, gt, int};
+    use crate::testing::PublicHost;
+    use crate::testing::fixtures::{schema_catalog, table_instance, table_relation};
+    use crate::testing::plans::{binary, column, filter, project, qualified, scan, unary};
 
     fn catalog() -> Catalog {
-        public_catalog(&[
-            (
-                "transactions",
-                &[("hash", SqlType::Text), ("block_hash", SqlType::Text), ("status", SqlType::Int)],
-            ),
-            ("blocks", &[("hash", SqlType::Text), ("number", SqlType::Int)]),
+        schema_catalog(&[
+            "transactions: hash text, block_hash text, status int",
+            "blocks: hash text, number int",
         ])
     }
 
@@ -168,299 +159,144 @@ mod tests {
         LawName::new("preserves_count")
     }
 
-    fn transactions<'h>(host: &'h PublicHost<'_>) -> Relation<'h> {
-        host.relation(&TableRef { schema: None, name: RelationName::new("transactions") }).unwrap()
-    }
-
     fn bind(plan: RelationalExpression, form: Form, wanted: bool) -> Result<Filtered, LawError> {
         let catalog = catalog();
         let host = PublicHost { catalog: &catalog };
         let subject = Relation::from_plan(&catalog, plan).unwrap();
         let site = Site { subject: &subject, host: &host, form };
-        Filtered::bind(&law(), &site, &transactions(&host), wanted)
-    }
-
-    fn kept(plan: RelationalExpression) -> Filtered {
-        bind(plan, Form::Law, true).unwrap()
-    }
-
-    fn applied(filtered: &Filtered) -> RelationalExpression {
-        let catalog = catalog();
-        let host = PublicHost { catalog: &catalog };
-        filtered.apply(transactions(&host)).unwrap().into_plan()
+        Filtered::bind(&law(), &site, &table_relation(&catalog, "transactions"), wanted)
     }
 
     fn input_filtered_by(conditions: Vec<ScalarExpression>) -> RelationalExpression {
         let catalog = catalog();
-        let host = PublicHost { catalog: &catalog };
-        transactions(&host).filter(all(conditions.into_iter().map(is_true))).unwrap().into_plan()
-    }
-
-    fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
-        RelationalExpression::Scan {
-            table: TableName::public(table),
-            alias: alias.map(RelationName::new),
+        let input = table_relation(&catalog, "transactions");
+        if conditions.is_empty() {
+            return input.into_plan();
         }
-    }
-
-    fn column(scope: Option<&str>, name: &str) -> ScalarExpression {
-        let name = ColumnName::new(name);
-        ScalarExpression::Column(scope.map_or_else(
-            || ColumnRef::unqualified(name.clone()),
-            |scope| ColumnRef::qualified(RelationName::new(scope), name.clone()),
-        ))
+        input.filter(all(conditions.into_iter().map(is_true))).unwrap().into_plan()
     }
 
     fn input_column(name: &str) -> ScalarExpression {
-        ScalarExpression::Column(ColumnRef::qualified(
-            TableName::public("transactions"),
-            ColumnName::new(name),
-        ))
-    }
-
-    fn int(value: i64) -> ScalarExpression {
-        ScalarExpression::Literal(Literal::Int(value))
-    }
-
-    fn binary(op: BinaryOp, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-        ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) }
-    }
-
-    fn is_not_null(expr: ScalarExpression) -> ScalarExpression {
-        ScalarExpression::Unary { op: UnaryOp::IsNotNull, expr: Box::new(expr) }
-    }
-
-    fn filter(input: RelationalExpression, predicate: ScalarExpression) -> RelationalExpression {
-        RelationalExpression::Filter { input: Box::new(input), predicate }
-    }
-
-    fn project(
-        input: RelationalExpression,
-        items: &[(ScalarExpression, &str)],
-    ) -> RelationalExpression {
-        let items = items
-            .iter()
-            .map(|(expr, alias)| ProjectionItem {
-                expr: expr.clone(),
-                alias: ColumnName::new(*alias),
-            })
-            .collect();
-        RelationalExpression::Project { input: Box::new(input), items }
+        let table = TableName::public("transactions");
+        ScalarExpression::Column(ColumnRef::qualified(table, ColumnName::new(name)))
     }
 
     fn select_hash(input: RelationalExpression, scope: Option<&str>) -> RelationalExpression {
-        project(input, &[(column(scope, "hash"), "hash")])
+        let hash = scope.map_or_else(|| column("hash"), |scope| qualified(scope, "hash"));
+        project(input, &[(hash, "hash")])
     }
 
-    fn transactions_join_blocks(kind: JoinKind) -> RelationalExpression {
-        RelationalExpression::Join {
+    fn where_on_join(kind: JoinKind, predicate: ScalarExpression) -> RelationalExpression {
+        let join = RelationalExpression::Join {
             kind,
             left: Box::new(scan("transactions", Some("t"))),
             right: Box::new(scan("blocks", Some("b"))),
-            on: binary(BinaryOp::Eq, column(Some("t"), "block_hash"), column(Some("b"), "hash")),
-        }
+            on: eq(qualified("t", "block_hash"), qualified("b", "hash")),
+        };
+        select_hash(filter(join, predicate), Some("t"))
     }
 
     fn status_counts(input: RelationalExpression, scope: Option<&str>) -> RelationalExpression {
+        let status = ColumnName::new("status");
         let status = match scope {
-            Some(alias) => {
-                ColumnRef::qualified(RelationName::new(alias), ColumnName::new("status"))
-            }
-            None => {
-                ColumnRef::qualified(TableName::public("transactions"), ColumnName::new("status"))
-            }
+            Some(alias) => ColumnRef::qualified(RelationName::new(alias), status),
+            None => ColumnRef::qualified(TableName::public("transactions"), status),
         };
+        let count = AggregateExpression { op: AggOp::count_star(), alias: ColumnName::new("n") };
         let counted = RelationalExpression::Aggregate {
             input: Box::new(input),
             group_by: vec![status.clone()],
-            aggregates: vec![AggregateExpression {
-                op: AggOp::count_star(),
-                alias: ColumnName::new("n"),
-            }],
+            aggregates: vec![count],
         };
-        project(counted, &[(ScalarExpression::Column(status), "status"), (column(None, "n"), "n")])
+        project(counted, &[(ScalarExpression::Column(status), "status"), (column("n"), "n")])
     }
 
     fn where_status_is_one() -> RelationalExpression {
-        let status_is_one = binary(BinaryOp::Eq, column(None, "status"), int(1));
-        select_hash(filter(scan("transactions", None), status_is_one), None)
+        select_hash(filter(scan("transactions", None), eq(column("status"), int(1))), None)
     }
 
     #[test]
-    fn not_wanted_keeps_nothing() {
-        let filtered = bind(where_status_is_one(), Form::Law, false).unwrap();
-
-        assert!(!filtered.keeps_any());
-        assert_eq!(filtered, Filtered::default());
-    }
-
-    #[test]
-    fn refuses_an_axiom() {
-        assert_eq!(
-            bind(scan("blocks", None), Form::Axiom, true),
-            Err(LawError::FilteredRefused { law: law(), reason: FilterRefusal::InAxiom })
-        );
-        assert_eq!(bind(scan("blocks", None), Form::Axiom, false), Ok(Filtered::default()));
-    }
-
-    #[test]
-    fn refuses_a_query_that_reads_the_table_twice() {
+    fn binds_only_when_wanted_and_refuses_axioms_and_double_reads() {
+        let refusal = |reason| Err(LawError::FilteredRefused { law: law(), reason });
+        let reads_twice =
+            FilterRefusal::ReadsTableTwice { table: TableName::public("transactions"), scans: 2 };
         let self_join = RelationalExpression::Join {
             kind: JoinKind::Inner,
             left: Box::new(scan("transactions", Some("a"))),
             right: Box::new(scan("transactions", Some("b"))),
-            on: binary(BinaryOp::Eq, column(Some("a"), "hash"), column(Some("b"), "hash")),
+            on: eq(qualified("a", "hash"), qualified("b", "hash")),
         };
-        let refusal =
-            FilterRefusal::ReadsTableTwice { table: TableName::public("transactions"), scans: 2 };
+        let cases = [
+            (where_status_is_one(), Form::Law, false, Ok(Filtered::default())),
+            (scan("blocks", None), Form::Axiom, true, refusal(FilterRefusal::InAxiom)),
+            (scan("blocks", None), Form::Axiom, false, Ok(Filtered::default())),
+            (select_hash(self_join, Some("a")), Form::Law, true, refusal(reads_twice.clone())),
+        ];
 
-        let refused = bind(select_hash(self_join, Some("a")), Form::Law, true);
-
-        assert_eq!(refused, Err(LawError::FilteredRefused { law: law(), reason: refusal.clone() }));
+        for (query, form, wanted, expected) in cases {
+            let bound = bind(query, form, wanted);
+            assert!(!bound.as_ref().is_ok_and(Filtered::keeps_any), "{bound:?}");
+            assert_eq!(bound, expected);
+        }
         assert_eq!(
-            LawError::FilteredRefused { law: law(), reason: refusal }.to_string(),
+            LawError::FilteredRefused { law: law(), reason: reads_twice }.to_string(),
             "`preserves_count`: `filtered = true` needs a query that reads `public.transactions` \
              once, and this query reads it 2 times"
         );
     }
 
     #[test]
-    fn keeps_conditions_on_the_input_table_only() {
-        let status_is_one = binary(BinaryOp::Eq, column(Some("t"), "status"), int(1));
-        let number_is_positive = binary(BinaryOp::Gt, column(Some("b"), "number"), int(0));
-        let block_hash_present = is_not_null(column(Some("t"), "block_hash"));
-        let predicate = binary(
-            BinaryOp::And,
-            binary(BinaryOp::And, status_is_one, number_is_positive),
-            block_hash_present,
-        );
-        let query =
-            select_hash(filter(transactions_join_blocks(JoinKind::Inner), predicate), Some("t"));
-
-        let filtered = kept(query);
-
-        assert!(filtered.keeps_any());
-        assert_eq!(
-            applied(&filtered),
-            input_filtered_by(vec![
-                binary(BinaryOp::Eq, input_column("status"), int(1)),
-                is_not_null(input_column("block_hash")),
-            ])
-        );
-    }
-
-    #[test]
-    fn kept_conditions_resolve_unqualified_names() {
-        let status_is_one = binary(BinaryOp::Eq, column(None, "status"), int(1));
-        let number_is_positive = binary(BinaryOp::Gt, column(None, "number"), int(0));
-        let predicate = binary(BinaryOp::And, status_is_one, number_is_positive);
-        let query =
-            select_hash(filter(transactions_join_blocks(JoinKind::Left), predicate), Some("t"));
-
-        let filtered = kept(query);
-
-        assert_eq!(
-            applied(&filtered),
-            input_filtered_by(vec![binary(BinaryOp::Eq, input_column("status"), int(1))])
-        );
-    }
-
-    #[test]
-    fn or_across_tables_is_not_split() {
-        let status_is_one = binary(BinaryOp::Eq, column(Some("t"), "status"), int(1));
-        let number_is_one = binary(BinaryOp::Eq, column(Some("b"), "number"), int(1));
-        let predicate = binary(BinaryOp::Or, status_is_one, number_is_one);
-        let query =
-            select_hash(filter(transactions_join_blocks(JoinKind::Inner), predicate), Some("t"));
-
-        assert!(!kept(query).keeps_any());
-    }
-
-    #[test]
-    fn where_under_group_by_and_distinct_is_found() {
-        let status_is_positive = binary(BinaryOp::Gt, column(None, "status"), int(0));
-        let grouped = status_counts(filter(scan("transactions", None), status_is_positive), None);
-        let query = RelationalExpression::Distinct { input: Box::new(grouped) };
-
-        let filtered = kept(query);
-
-        assert_eq!(
-            applied(&filtered),
-            input_filtered_by(vec![binary(BinaryOp::Gt, input_column("status"), int(0))])
-        );
-    }
-
-    #[test]
-    fn derived_table_with_the_same_alias_keeps_nothing() {
-        let inner = status_counts(scan("transactions", Some("t")), Some("t"));
-        let derived =
-            RelationalExpression::Rename { input: Box::new(inner), alias: RelationName::new("t") };
-        let status_is_one = binary(BinaryOp::Eq, column(Some("t"), "status"), int(1));
-        let query = project(filter(derived, status_is_one), &[(column(Some("t"), "n"), "n")]);
-
-        assert!(!kept(query).keeps_any());
-    }
-
-    #[test]
-    fn constant_condition_is_kept() {
+    fn keeps_the_where_conditions_that_read_only_the_input_table() {
+        let (t, b) = (|name| qualified("t", name), |name| qualified("b", name));
+        let and = |left, right| binary(BinaryOp::And, left, right);
+        let is_not_null = |expr| unary(UnaryOp::IsNotNull, expr);
         let never = ScalarExpression::Literal(Literal::Bool(false));
-        let query = select_hash(filter(scan("transactions", None), never.clone()), None);
-
-        let filtered = kept(query);
-
-        assert!(filtered.keeps_any());
-        assert_eq!(applied(&filtered), input_filtered_by(vec![never]));
-    }
-
-    #[test]
-    fn no_where_keeps_nothing() {
-        assert!(!kept(select_hash(scan("transactions", None), None)).keeps_any());
-    }
-
-    #[test]
-    fn a_where_away_from_the_input_table_keeps_nothing() {
-        let number_is_positive = binary(BinaryOp::Gt, column(None, "number"), int(0));
-        let query = select_hash(filter(scan("blocks", None), number_is_positive), None);
-
-        assert!(!kept(query).keeps_any());
-    }
-
-    #[test]
-    fn apply_without_kept_conditions_adds_no_node() {
+        let both = and(eq(t("status"), int(1)), gt(b("number"), int(0)));
+        let both_and_present = and(both, is_not_null(t("block_hash")));
+        let unqualified = and(eq(column("status"), int(1)), gt(column("number"), int(0)));
+        let either = binary(BinaryOp::Or, eq(t("status"), int(1)), eq(b("number"), int(1)));
+        let positive_status = filter(scan("transactions", None), gt(column("status"), int(0)));
+        let grouped = Box::new(status_counts(positive_status, None));
+        let derived = RelationalExpression::Rename {
+            input: Box::new(status_counts(scan("transactions", Some("t")), Some("t"))),
+            alias: RelationName::new("t"),
+        };
+        let input_is_one = || eq(input_column("status"), int(1));
+        let present = is_not_null(input_column("block_hash"));
         let catalog = catalog();
-        let host = PublicHost { catalog: &catalog };
-        let filtered = kept(select_hash(scan("transactions", None), None));
+        let cases = [
+            (where_on_join(JoinKind::Inner, both_and_present), vec![input_is_one(), present]),
+            (where_on_join(JoinKind::Left, unqualified), vec![input_is_one()]),
+            (where_on_join(JoinKind::Inner, either), vec![]),
+            (
+                RelationalExpression::Distinct { input: grouped },
+                vec![gt(input_column("status"), int(0))],
+            ),
+            (project(filter(derived, eq(t("status"), int(1))), &[(t("n"), "n")]), vec![]),
+            (select_hash(filter(scan("transactions", None), never.clone()), None), vec![never]),
+            (select_hash(scan("transactions", None), None), vec![]),
+            (select_hash(filter(scan("blocks", None), gt(column("number"), int(0))), None), vec![]),
+        ];
 
-        let rows = filtered.apply(transactions(&host)).unwrap();
-
-        assert_eq!(rows.plan(), transactions(&host).plan());
-        assert_eq!(rows.table(), Some(&TableName::public("transactions")));
-    }
-
-    fn statuses(values: &[Option<i128>]) -> TableInstance {
-        let rows = values
-            .iter()
-            .map(|status| Row {
-                cells: vec![
-                    CellValue::Text("h".to_owned()),
-                    CellValue::Null,
-                    status.map_or(CellValue::Null, CellValue::Int),
-                ],
-            })
-            .collect();
-        let columns = ["hash", "block_hash", "status"].map(ColumnName::new).to_vec();
-        TableInstance { columns, rows }
+        for (query, expected) in cases {
+            let filtered = bind(query, Form::Law, true).unwrap();
+            let rows = filtered.apply(table_relation(&catalog, "transactions")).unwrap();
+            assert_eq!(filtered.keeps_any(), !expected.is_empty(), "{expected:?}");
+            if expected.is_empty() {
+                assert_eq!(rows.table(), Some(&TableName::public("transactions")));
+            }
+            assert_eq!(rows.into_plan(), input_filtered_by(expected));
+        }
     }
 
     #[test]
     fn keep_drops_null_and_false_rows() {
-        let filtered = kept(where_status_is_one());
-        let rows = statuses(&[Some(1), None, Some(0), Some(1)]);
+        let filtered = bind(where_status_is_one(), Form::Law, true).unwrap();
+        let statuses = |rows| table_instance("hash block_hash status", rows);
+        let rows = statuses("h NULL 1, h NULL NULL, h NULL 0, h NULL 1");
 
-        let kept_rows = filtered.keep(&rows).unwrap();
-
-        assert_eq!(kept_rows, statuses(&[Some(1), Some(1)]));
-        assert_eq!(filtered.keep(&statuses(&[])).unwrap(), statuses(&[]));
+        assert_eq!(filtered.keep(&rows).unwrap(), statuses("h NULL 1, h NULL 1"));
+        assert_eq!(filtered.keep(&statuses("")).unwrap(), statuses(""));
         assert_eq!(Filtered::default().keep(&rows).unwrap(), rows);
     }
 }

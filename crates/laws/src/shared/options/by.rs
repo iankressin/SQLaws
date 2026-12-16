@@ -201,59 +201,22 @@ pub(crate) fn unique_columns(relation: &Relation<'_>) -> Vec<(ColumnName, SqlTyp
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{
-        Catalog, CellValue, ColumnName, ColumnRef, Decimal, IrError, JoinKind, LawName, Numeric,
-        RelationName, RelationalExpression, Row, SqlType, TableInstance, TableName,
-    };
+    use sqlws_ir::{Catalog, ColumnRef, JoinKind, RelationName, TableName};
 
-    use super::{By, KeyCell, bind_columns, candidate_keys, key_cell, row_keys, same_columns};
-    use crate::law::LawError;
-    use crate::relation::Relation;
+    use super::*;
     use crate::shared::logic::always;
-    use crate::shared::world::WorldError;
-    use crate::testing::public_catalog;
+    use crate::testing::fixtures::{schema_catalog, table_instance, table_relation};
+    use crate::testing::plans::scan;
 
     fn catalog() -> Catalog {
-        public_catalog(&[
-            (
-                "t",
-                &[
-                    ("a", SqlType::Int),
-                    ("b", SqlType::Int),
-                    ("id_int", SqlType::Int),
-                    ("id_num", SqlType::Numeric),
-                    ("text_col", SqlType::Text),
-                    ("date_col", SqlType::Date),
-                ],
-            ),
-            (
-                "u",
-                &[
-                    ("a", SqlType::Int),
-                    ("b", SqlType::Int),
-                    ("x", SqlType::Int),
-                    ("y", SqlType::Int),
-                    ("id_int", SqlType::Int),
-                    ("id_num", SqlType::Numeric),
-                    ("int_col", SqlType::Int),
-                    ("ts_col", SqlType::Timestamp),
-                ],
-            ),
-            (
-                "parent",
-                &[("id", SqlType::Int), ("amount", SqlType::Numeric), ("label", SqlType::Text)],
-            ),
-            (
-                "child",
-                &[
-                    ("id", SqlType::Int),
-                    ("parent_id", SqlType::Int),
-                    ("amount", SqlType::Int),
-                    ("note", SqlType::Text),
-                ],
-            ),
-            ("extra", &[("id", SqlType::Int)]),
-            ("flags", &[("on", SqlType::Bool)]),
+        schema_catalog(&[
+            "t: a int, b int, id_int int, id_num numeric, text_col text, date_col date",
+            "u: a int, b int, x int, y int, id_int int, id_num numeric, int_col int, \
+             ts_col timestamp",
+            "parent: id int, amount numeric, label text",
+            "child: id int, parent_id int, amount int, note text",
+            "extra: id int",
+            "flags: on bool",
         ])
     }
 
@@ -265,13 +228,8 @@ mod tests {
         ColumnName::new(text)
     }
 
-    fn scan<'c>(catalog: &'c Catalog, table: &str) -> Relation<'c> {
-        Relation::from_table(catalog, &TableName::public(table)).unwrap()
-    }
-
-    fn subject<'c>(catalog: &'c Catalog, table: &str) -> Relation<'c> {
-        let plan = RelationalExpression::Scan { table: TableName::public(table), alias: None };
-        Relation::from_plan(catalog, plan).unwrap()
+    fn names(list: &[&str]) -> Vec<ColumnName> {
+        list.iter().map(|column| name(column)).collect()
     }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(ColumnName, ColumnName)> {
@@ -280,90 +238,81 @@ mod tests {
 
     fn bind(list: &[(&str, &str)]) -> Result<By, LawError> {
         let catalog = catalog();
-        By::bind(&law(), &scan(&catalog, "t"), &subject(&catalog, "u"), pairs(list))
-    }
-
-    fn numeric(text: &str) -> CellValue {
-        CellValue::Numeric(Numeric::Finite(Decimal::from_plain_str(text).unwrap()))
+        let subject = Relation::from_plan(&catalog, scan("u", None)).unwrap();
+        By::bind(&law(), &table_relation(&catalog, "t"), &subject, pairs(list))
     }
 
     #[test]
-    fn empty_pairs_binds_as_empty() {
-        let by = bind(&[]).unwrap();
-
-        assert!(by.is_empty());
-        assert!(by.slots().is_empty());
-        assert_eq!(by, By::default());
-    }
-
-    #[test]
-    fn bind_accepts_same_types_swapped_names_and_int_against_numeric() {
+    fn bind_accepts_no_pairs_same_types_swapped_names_and_int_against_numeric() {
+        let empty = bind(&[]).unwrap();
         let swapped = bind(&[("a", "b"), ("b", "a")]).unwrap();
 
+        assert!(empty.is_empty());
+        assert!(empty.slots().is_empty());
+        assert_eq!(empty, By::default());
         assert!(!swapped.is_empty());
-        assert_eq!(swapped.input_columns(), [name("a"), name("b")]);
-        assert_eq!(swapped.output_columns(), [name("b"), name("a")]);
-        assert_eq!(swapped.slots(), [name("k0"), name("k1")]);
+        assert_eq!(swapped.input_columns(), names(&["a", "b"]));
+        assert_eq!(swapped.output_columns(), names(&["b", "a"]));
+        assert_eq!(swapped.slots(), names(&["k0", "k1"]));
         assert!(bind(&[("id_int", "id_num")]).is_ok());
         assert!(bind(&[("id_num", "id_int")]).is_ok());
     }
 
     #[test]
     fn bind_rejects_duplicates_missing_columns_and_type_mismatches() {
-        let duplicate =
-            |column: &str| Err(LawError::Ir(IrError::DuplicateColumnName(name(column))));
-        let mismatch = |input: &str, input_type, output: &str, output_type| {
-            Err(LawError::KeyTypeMismatch {
-                law: law(),
-                input: name(input),
-                input_type,
-                output: name(output),
-                output_type,
-            })
+        let duplicate = |column| LawError::Ir(IrError::DuplicateColumnName(name(column)));
+        let mismatch = |input, input_type, output, output_type| LawError::KeyTypeMismatch {
+            law: law(),
+            input: name(input),
+            input_type,
+            output: name(output),
+            output_type,
         };
+        let unknown = LawError::Ir(IrError::UnknownColumn(ColumnRef::unqualified(name("zz"))));
+        let cases: [(&[(&str, &str)], LawError); 5] = [
+            (&[("a", "x"), ("a", "y")], duplicate("a")),
+            (&[("a", "x"), ("b", "x")], duplicate("x")),
+            (&[("a", "zz")], unknown),
+            (
+                &[("text_col", "int_col")],
+                mismatch("text_col", SqlType::Text, "int_col", SqlType::Int),
+            ),
+            (
+                &[("date_col", "ts_col")],
+                mismatch("date_col", SqlType::Date, "ts_col", SqlType::Timestamp),
+            ),
+        ];
 
-        assert_eq!(bind(&[("a", "x"), ("a", "y")]), duplicate("a"));
-        assert_eq!(bind(&[("a", "x"), ("b", "x")]), duplicate("x"));
+        for (list, expected) in cases {
+            assert_eq!(bind(list), Err(expected));
+        }
         assert_eq!(bind(&[("zz", "x")]).unwrap_err().to_string(), "unknown column `public.t.zz`");
-        assert_eq!(
-            bind(&[("a", "zz")]),
-            Err(LawError::Ir(IrError::UnknownColumn(ColumnRef::unqualified(name("zz")))))
-        );
-        assert_eq!(
-            bind(&[("text_col", "int_col")]),
-            mismatch("text_col", SqlType::Text, "int_col", SqlType::Int)
-        );
-        assert_eq!(
-            bind(&[("date_col", "ts_col")]),
-            mismatch("date_col", SqlType::Date, "ts_col", SqlType::Timestamp)
-        );
     }
 
     #[test]
     fn same_keys_joins_null_groups() {
         let catalog = catalog();
-        let t = scan(&catalog, "t");
+        let t = table_relation(&catalog, "t");
         let by = By::bind(&law(), &t, &t, pairs(&[("a", "a")])).unwrap();
-        let side = |alias: &str| {
+        let side = |alias| {
             let key = t.col(&name("a")).unwrap();
             t.clone().project(vec![(key, name("k0"))]).unwrap().rename(&RelationName::new(alias))
         };
         let (left, right) = (side("l").unwrap(), side("r").unwrap());
 
         let on = by.same_slots(&left, &right).unwrap();
-        let shape = on.clone().into_expression().to_string();
-        let joined = left.join(JoinKind::Left, right, on);
 
-        assert!(joined.is_ok());
         assert_eq!(
-            shape,
+            on.clone().into_expression().to_string(),
             "(((l.k0 IS NOT NULL) AND (r.k0 IS NOT NULL)) AND (l.k0 = r.k0)) \
              OR ((l.k0 IS NULL) AND (r.k0 IS NULL))"
         );
+        assert!(left.join(JoinKind::Left, right, on).is_ok());
     }
 
     #[test]
-    fn key_cell_promotes_int_to_numeric() {
+    fn key_cells_promote_int_to_numeric_and_row_keys_keep_null_and_duplicate_keys() {
+        let numeric = |text| CellValue::Numeric(Numeric::parse_output(text).unwrap());
         let nan = CellValue::Numeric(Numeric::NaN);
 
         assert_eq!(key_cell(&CellValue::Int(2)), key_cell(&numeric("2.0")));
@@ -372,42 +321,30 @@ mod tests {
         assert_eq!(key_cell(&CellValue::Null), KeyCell::Null);
         assert_eq!(key_cell(&nan), key_cell(&nan));
         assert_ne!(key_cell(&CellValue::Text("2".to_owned())), key_cell(&CellValue::Int(2)));
-    }
 
-    #[test]
-    fn row_keys_keep_null_and_duplicate_keys_and_check_columns_on_empty_rows() {
-        let columns = vec![name("k"), name("n")];
-        let row = |key: CellValue, n: CellValue| Row { cells: vec![key, n] };
-        let rows = TableInstance {
-            columns: columns.clone(),
-            rows: vec![
-                row(CellValue::Null, CellValue::Int(2)),
-                row(CellValue::Null, CellValue::Int(2)),
-                row(CellValue::Text("a".to_owned()), CellValue::Null),
-            ],
-        };
-        let empty = TableInstance { columns, rows: Vec::new() };
-        let two = KeyCell::Numeric(Numeric::from_i128(2));
+        let rows = table_instance("k n", "NULL 2, NULL 2, a NULL");
+        let empty = table_instance("k n", "");
+        let (two, a) = (KeyCell::Numeric(Numeric::from_i128(2)), KeyCell::Text("a".to_owned()));
 
         assert_eq!(
-            row_keys(&rows, &[name("k"), name("n")]),
+            row_keys(&rows, &names(&["k", "n"])),
             Ok(vec![
                 vec![KeyCell::Null, two.clone()],
                 vec![KeyCell::Null, two],
-                vec![KeyCell::Text("a".to_owned()), KeyCell::Null],
+                vec![a, KeyCell::Null]
             ])
         );
-        assert_eq!(row_keys(&empty, &[name("n")]), Ok(Vec::new()));
-        assert_eq!(row_keys(&empty, &[name("zz")]), Err(WorldError::MissingColumn(name("zz"))));
+        assert_eq!(row_keys(&empty, &names(&["n"])), Ok(Vec::new()));
+        assert_eq!(row_keys(&empty, &names(&["zz"])), Err(WorldError::MissingColumn(name("zz"))));
     }
 
     #[test]
     fn candidate_keys_prefers_same_name_and_caps_at_two() {
         let catalog = catalog();
-        let parent = scan(&catalog, "parent");
-        let child = scan(&catalog, "child");
-        let child_with_extra =
-            child.clone().join(JoinKind::Inner, scan(&catalog, "extra"), always()).unwrap();
+        let parent = table_relation(&catalog, "parent");
+        let child = table_relation(&catalog, "child");
+        let extra = table_relation(&catalog, "extra");
+        let child_with_extra = child.clone().join(JoinKind::Inner, extra, always()).unwrap();
 
         assert_eq!(
             candidate_keys(&parent, &child),
@@ -417,39 +354,28 @@ mod tests {
             candidate_keys(&parent, &child_with_extra),
             [pairs(&[("amount", "amount")]), pairs(&[("amount", "amount"), ("id", "parent_id")])]
         );
-        assert!(candidate_keys(&scan(&catalog, "flags"), &parent).is_empty());
+        assert!(candidate_keys(&table_relation(&catalog, "flags"), &parent).is_empty());
     }
 
     #[test]
     fn bind_columns_and_same_columns_validate_single_table_keys() {
-        let catalog = public_catalog(&[(
-            "t",
-            &[("a", SqlType::Int), ("b", SqlType::Text), ("blob", SqlType::Opaque)],
-        )]);
-        let t = scan(&catalog, "t");
-        let columns = |names: &[&str]| names.iter().map(|column| name(column)).collect::<Vec<_>>();
+        let catalog = schema_catalog(&["t: a int, b text, blob opaque"]);
+        let t = table_relation(&catalog, "t");
+        let unknown = ColumnRef::qualified(TableName::public("t").qualifier(), name("zz"));
+        let cases = [
+            (&[][..], Ok(Vec::new())),
+            (&["b", "blob", "a"], Ok(names(&["b", "blob", "a"]))),
+            (&["a", "b", "a"], Err(IrError::DuplicateColumnName(name("a")))),
+            (&["a", "zz"], Err(IrError::UnknownColumn(unknown))),
+        ];
+        for (columns, expected) in cases {
+            assert_eq!(bind_columns(&t, names(columns)), expected, "{columns:?}");
+        }
 
-        assert_eq!(bind_columns(&t, Vec::new()), Ok(Vec::new()));
-        assert_eq!(
-            bind_columns(&t, columns(&["b", "blob", "a"])),
-            Ok(columns(&["b", "blob", "a"]))
-        );
-        assert_eq!(
-            bind_columns(&t, columns(&["a", "b", "a"])),
-            Err(IrError::DuplicateColumnName(name("a")))
-        );
-        assert_eq!(
-            bind_columns(&t, columns(&["a", "zz"])),
-            Err(IrError::UnknownColumn(ColumnRef::qualified(
-                TableName::public("t").qualifier(),
-                name("zz")
-            )))
-        );
-
-        let side = |alias: &str| t.clone().rename(&RelationName::new(alias)).unwrap();
+        let side = |alias| t.clone().rename(&RelationName::new(alias)).unwrap();
         let (left, right) = (side("l"), side("r"));
         assert_eq!(same_columns(&left, &right, &[]).unwrap().into_expression().to_string(), "TRUE");
-        let on = same_columns(&left, &right, &columns(&["a", "b"])).unwrap();
+        let on = same_columns(&left, &right, &names(&["a", "b"])).unwrap();
         assert_eq!(
             on.clone().into_expression().to_string(),
             "((((l.a IS NOT NULL) AND (r.a IS NOT NULL)) AND (l.a = r.a)) \

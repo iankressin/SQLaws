@@ -360,234 +360,116 @@ fn breaks_zero(compare: Compare, o: ScalarExpression) -> TwoValued {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use sqlws_ir::validate_plan;
+    use sqlws_ir::{BinaryOp, Catalog, LawName, ProjectionItem, RelationalExpression};
 
-    use sqlws_ir::{
-        BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, Decimal, JoinKind, LawName, Literal,
-        Message, Numeric, Piece, Probe, ProjectionItem, RelationName, RelationalExpression, Row,
-        ScalarExpression, SqlType, TableInstance, TableName, validate_plan,
-    };
-
-    use super::{Compare, InputSide, Measure, Totals};
-    use crate::host::{Host, TableRef};
+    use super::*;
+    use crate::host::Host;
     use crate::params::Form;
-    use crate::relation::Relation;
-    use crate::shared::logic::{all, gt, int, is_null, is_true, lt, neq};
-    use crate::shared::options::by::By;
-    use crate::shared::options::filtered::Filtered;
-    use crate::shared::world::World;
-    use crate::site::Site;
-    use crate::testing::{PublicHost, public_catalog};
+    use crate::testing::PublicHost;
+    use crate::testing::fixtures::{schema_catalog, table_instance, table_relation};
+    use crate::testing::plans::{binary, column, filter, project, qualified, scan};
+
+    type KeyPairs<'k> = &'k [(&'k str, &'k str)];
+    type Holds<'a> = &'a [(&'a str, &'a str, bool)];
+
+    const HASH: KeyPairs<'static> = &[("block_hash", "hash")];
+    const HASH_SAYS: KeyPairs<'static> = &[("key hash = ", "k0")];
+    const HASH_ROWS: (&str, &str) = ("block_hash", "hash tx_count");
+    const FROM_T: &str = ", COUNT(*) FROM public.t = ";
+    const FROM_T_FILTERED: &str = ", COUNT(*) FROM public.t (filtered) = ";
 
     fn catalog() -> Catalog {
-        public_catalog(&[("t", &[("a", SqlType::Int)]), ("u", &[("a", SqlType::Int)])])
+        schema_catalog(&[
+            "t: block_hash text, a int, b int, id_int int, n int",
+            "u: a int",
+            "blocks: hash text, x int, y int, tx_count int, id_num numeric, n int",
+            "c: total int, input int, output int, hit int, k0 int",
+        ])
     }
 
-    fn t() -> TableRef {
-        TableRef { schema: None, name: RelationName::new("t") }
+    #[derive(Clone)]
+    struct Spec<'k> {
+        subject: RelationalExpression,
+        table: &'static str,
+        keys: KeyPairs<'k>,
+        measures: (Measure, Measure),
+        compare: Compare,
     }
 
-    fn rows(values: &[Option<i128>]) -> TableInstance {
-        let rows = values
-            .iter()
-            .map(|value| Row { cells: vec![value.map_or(CellValue::Null, CellValue::Int)] })
-            .collect();
-        TableInstance { columns: vec![ColumnName::new("a")], rows }
+    fn summed(column: &str) -> Measure {
+        Measure::Sum(ColumnName::new(column))
     }
 
-    fn holds(totals: &Totals, input: &[Option<i128>], output: &[Option<i128>]) -> bool {
-        let tables = BTreeMap::from([(TableName::public("t"), rows(input))]);
-        let subject = rows(output);
+    fn sums(column: &str) -> (Measure, Measure) {
+        (summed(column), summed(column))
+    }
+
+    fn counts() -> (Measure, Measure) {
+        (Measure::Rows, Measure::Rows)
+    }
+
+    fn ungrouped(output: Measure, compare: Compare) -> Spec<'static> {
+        let measures = (Measure::Rows, output);
+        Spec { subject: scan("u", None), table: "t", keys: &[], measures, compare }
+    }
+
+    fn by_hash(compare: Compare) -> Spec<'static> {
+        let measures = (Measure::Rows, summed("tx_count"));
+        Spec { subject: scan("blocks", None), table: "t", keys: HASH, measures, compare }
+    }
+
+    /// Binds `filtered = true`, which keeps nothing unless the subject filters the input table.
+    fn bind(spec: Spec<'_>) -> (Totals, Vec<Probe>) {
+        let catalog = catalog();
+        let host = PublicHost { catalog: &catalog };
+        let subject = Relation::from_plan(&catalog, spec.subject).unwrap();
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        let table = TableRef { schema: None, name: RelationName::new(spec.table) };
+        let rows = host.relation(&table).unwrap();
+        let law = LawName::new("preserves_count");
+        let filter = Filtered::bind(&law, &site, &rows, true).unwrap();
+        let pairs = spec.keys.iter().map(|(i, o)| (ColumnName::new(*i), ColumnName::new(*o)));
+        let by = By::bind(&law, &rows, &subject, pairs.collect()).unwrap();
+        let input = InputSide { table, filter, measure: spec.measures.0 };
+        let totals = Totals::bind(&site, input, spec.measures.1, by, spec.compare).unwrap();
+        let probes = totals.probes(&site).unwrap();
+        assert_eq!(probes.len(), if spec.keys.is_empty() { 1 } else { 2 });
+        for probe in &probes {
+            assert!(validate_plan(&catalog, &probe.rows).is_ok(), "{probe:?}");
+        }
+        (totals, probes)
+    }
+
+    fn holds(totals: &Totals, columns: (&str, &str), input: &str, output: &str) -> bool {
+        let tables = BTreeMap::from([(TableName::public("t"), table_instance(columns.0, input))]);
+        let subject = table_instance(columns.1, output);
         totals.holds(&World::new(&subject, &tables)).unwrap()
     }
 
-    fn only_probe(totals: &Totals, site: &Site<'_>, catalog: &Catalog) -> Probe {
-        let mut probes = totals.probes(site).unwrap();
-        assert_eq!(probes.len(), 1);
-        let probe = probes.remove(0);
-        assert!(validate_plan(catalog, &probe.rows).is_ok(), "{probe:?}");
-        probe
+    fn assert_holds(totals: &Totals, columns: (&str, &str), cases: Holds<'_>) {
+        for (input, output, expected) in cases {
+            assert_eq!(holds(totals, columns, input, output), *expected, "{input:?} -> {output:?}");
+        }
     }
 
-    fn counts(input_text: &str) -> Message {
-        Message(vec![
-            Piece::Text("COUNT(*) = ".to_owned()),
+    fn says(keys: KeyPairs<'_>, output_text: &str, input_text: &str) -> Message {
+        let mut pieces = Vec::new();
+        for (text, slot) in keys {
+            pieces.extend([Piece::Text((*text).to_owned()), Piece::Value(ColumnName::new(*slot))]);
+        }
+        pieces.extend([
+            Piece::Text(output_text.to_owned()),
             Piece::Count(ColumnName::new("output")),
             Piece::Text(input_text.to_owned()),
             Piece::Count(ColumnName::new("input")),
-        ])
+        ]);
+        Message(pieces)
     }
 
-    fn rows_against_rows(site: &Site<'_>, filter: Filtered) -> Totals {
-        let input = InputSide { table: t(), filter, measure: Measure::Rows };
-        Totals::bind(site, input, Measure::Rows, By::default(), Compare::Equal).unwrap()
-    }
-
-    #[test]
-    fn rows_measure_counts_and_says_count() {
-        let catalog = catalog();
-        let host = PublicHost { catalog: &catalog };
-        let subject = Relation::from_table(&catalog, &TableName::public("u")).unwrap();
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-
-        let totals = rows_against_rows(&site, Filtered::default());
-        let probe = only_probe(&totals, &site, &catalog);
-
-        assert_eq!(probe.says, counts(", COUNT(*) FROM public.t = "));
-        assert!(holds(&totals, &[Some(1), Some(1)], &[None, Some(7)]));
-        assert!(!holds(&totals, &[Some(1), Some(1)], &[Some(1)]));
-        assert!(holds(&totals, &[], &[]));
-        assert!(!holds(&totals, &[], &[None]));
-    }
-
-    #[test]
-    fn filtered_input_says_filtered() {
-        let catalog = catalog();
-        let host = PublicHost { catalog: &catalog };
-        let a = ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new("a")));
-        let positive = ScalarExpression::Binary {
-            op: BinaryOp::Gt,
-            left: Box::new(a.clone()),
-            right: Box::new(ScalarExpression::Literal(Literal::Int(0))),
-        };
-        let scan = RelationalExpression::Scan { table: TableName::public("t"), alias: None };
-        let query = RelationalExpression::Project {
-            input: Box::new(RelationalExpression::Filter {
-                input: Box::new(scan),
-                predicate: positive,
-            }),
-            items: vec![ProjectionItem { expr: a, alias: ColumnName::new("a") }],
-        };
-        let subject = Relation::from_plan(&catalog, query).unwrap();
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-        let input = host.relation(&t()).unwrap();
-        let filter = Filtered::bind(&LawName::new("preserves_count"), &site, &input, true).unwrap();
-        assert!(filter.keeps_any());
-
-        let totals = rows_against_rows(&site, filter);
-        let probe = only_probe(&totals, &site, &catalog);
-
-        assert_eq!(probe.says, counts(", COUNT(*) FROM public.t (filtered) = "));
-        assert!(holds(&totals, &[Some(1), None, Some(0), Some(1)], &[Some(1), Some(1)]));
-        assert!(!holds(&totals, &[Some(1), None, Some(0)], &[Some(1), Some(0)]));
-    }
-
-    fn keyed_catalog() -> Catalog {
-        public_catalog(&[
-            (
-                "t",
-                &[
-                    ("block_hash", SqlType::Text),
-                    ("a", SqlType::Int),
-                    ("b", SqlType::Int),
-                    ("id_int", SqlType::Int),
-                    ("n", SqlType::Int),
-                ],
-            ),
-            (
-                "blocks",
-                &[
-                    ("hash", SqlType::Text),
-                    ("x", SqlType::Int),
-                    ("y", SqlType::Int),
-                    ("tx_count", SqlType::Int),
-                    ("id_num", SqlType::Numeric),
-                    ("n", SqlType::Int),
-                ],
-            ),
-            (
-                "c",
-                &[
-                    ("total", SqlType::Int),
-                    ("input", SqlType::Int),
-                    ("output", SqlType::Int),
-                    ("hit", SqlType::Int),
-                    ("k0", SqlType::Int),
-                ],
-            ),
-        ])
-    }
-
-    fn name(text: &str) -> ColumnName {
-        ColumnName::new(text)
-    }
-
-    fn text(value: &str) -> CellValue {
-        CellValue::Text(value.to_owned())
-    }
-
-    fn numeric(value: &str) -> CellValue {
-        CellValue::Numeric(Numeric::Finite(Decimal::from_plain_str(value).unwrap()))
-    }
-
-    fn scan_subject<'c>(catalog: &'c Catalog, table: &str) -> Relation<'c> {
-        let plan = RelationalExpression::Scan { table: TableName::public(table), alias: None };
-        Relation::from_plan(catalog, plan).unwrap()
-    }
-
-    fn keyed(
-        site: &Site<'_>,
-        table: &str,
-        keys: &[(&str, &str)],
-        measures: (Measure, Measure),
-        filter: Filtered,
-    ) -> Totals {
-        let table = TableRef { schema: None, name: RelationName::new(table) };
-        let input_rows = site.host.relation(&table).unwrap();
-        let pairs = keys.iter().map(|(input, output)| (name(input), name(output))).collect();
-        let law = LawName::new("preserves_count");
-        let by = By::bind(&law, &input_rows, site.subject, pairs).unwrap();
-        let input = InputSide { table, filter, measure: measures.0 };
-        Totals::bind(site, input, measures.1, by, Compare::Equal).unwrap()
-    }
-
-    fn tx_count() -> (Measure, Measure) {
-        (Measure::Rows, Measure::Sum(name("tx_count")))
-    }
-
-    fn two_probes(totals: &Totals, site: &Site<'_>, catalog: &Catalog) -> Vec<Probe> {
-        let probes = totals.probes(site).unwrap();
-        assert_eq!(probes.len(), 2);
-        for probe in &probes {
-            assert!(validate_plan(catalog, &probe.rows).is_ok(), "{probe:?}");
-        }
-        probes
-    }
-
-    fn output_names(catalog: &Catalog, probe: &Probe) -> Vec<ColumnName> {
-        let schema = validate_plan(catalog, &probe.rows).unwrap();
-        schema.columns.into_iter().map(|column| column.name).collect()
-    }
-
-    fn instance(columns: &[&str], rows: &[&[CellValue]]) -> TableInstance {
-        TableInstance {
-            columns: columns.iter().map(|column| name(column)).collect(),
-            rows: rows.iter().map(|cells| Row { cells: cells.to_vec() }).collect(),
-        }
-    }
-
-    fn hashes(keys: &[CellValue]) -> TableInstance {
-        let rows: Vec<&[CellValue]> = keys.iter().map(std::slice::from_ref).collect();
-        instance(&["block_hash"], &rows)
-    }
-
-    fn blocks(rows: &[[CellValue; 2]]) -> TableInstance {
-        let rows: Vec<&[CellValue]> = rows.iter().map(<[CellValue; 2]>::as_slice).collect();
-        instance(&["hash", "tx_count"], &rows)
-    }
-
-    fn keyed_holds(totals: &Totals, input: TableInstance, output: &TableInstance) -> bool {
-        let tables = BTreeMap::from([(TableName::public("t"), input)]);
-        totals.holds(&World::new(output, &tables)).unwrap()
-    }
-
-    fn measure_pieces(output_text: &str, input_text: &str) -> [Piece; 4] {
-        [
-            Piece::Text(output_text.to_owned()),
-            Piece::Count(name("output")),
-            Piece::Text(input_text.to_owned()),
-            Piece::Count(name("input")),
-        ]
+    fn output_names(probe: &Probe) -> Vec<String> {
+        let schema = validate_plan(&catalog(), &probe.rows).unwrap();
+        schema.columns.into_iter().map(|column| column.name.as_str().to_owned()).collect()
     }
 
     fn joined(probe: &Probe) -> (&ScalarExpression, &RelationalExpression, &[ProjectionItem]) {
@@ -607,371 +489,189 @@ mod tests {
         alias
     }
 
-    fn qualified(relation: &str, column: &str) -> ScalarExpression {
-        ScalarExpression::Column(ColumnRef::qualified(RelationName::new(relation), name(column)))
-    }
+    #[test]
+    fn ungrouped_totals_compare_the_input_count_with_the_output_measure() {
+        let cases = [
+            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "1, 1", "NULL, 7", true),
+            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "1, 1", "1", false),
+            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "", "", true),
+            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "", "NULL", false),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "", "", true),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1, 1", "7", true),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1, 1", "", true),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1, 1", "NULL, 7", true),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1", "7, 7", false),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "", "NULL", false),
+            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "", "NULL", true),
+            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "1", "-3", true),
+            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "", "-2", true),
+            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "1", "2", false),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "", "", true),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "1", "7, 7", true),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "", "NULL", true),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "1, 1", "7", false),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "1", "", false),
+            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "", "NULL", true),
+            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "1", "NULL", false),
+            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "", "-1", false),
+            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "1", "3, NULL", true),
+        ];
 
-    fn count_subplans(plan: &RelationalExpression, wanted: &RelationalExpression) -> usize {
-        plan.nodes().into_iter().filter(|node| *node == wanted).count()
+        for (output, compare, output_text, input_rows, output_rows, expected) in cases {
+            let case = format!("{output:?} {compare:?}: {input_rows:?} -> {output_rows:?}");
+            let (totals, probes) = bind(ungrouped(output, compare));
+            assert_eq!(probes[0].says, says(&[], output_text, FROM_T), "{case}");
+            assert_eq!(holds(&totals, ("a", "a"), input_rows, output_rows), expected, "{case}");
+        }
     }
 
     #[test]
     fn keyed_totals_produce_two_valid_probes_and_keyed_sentence() {
-        let catalog = keyed_catalog();
-        let host = PublicHost { catalog: &catalog };
-        let subject = scan_subject(&catalog, "blocks");
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-        let tail = measure_pieces(": SUM(tx_count) = ", ", COUNT(*) FROM public.t = ");
-
-        let single = keyed(&site, "t", &[("block_hash", "hash")], tx_count(), Filtered::default());
-        let double = keyed(&site, "t", &[("a", "x"), ("b", "y")], tx_count(), Filtered::default());
-
-        let mut single_says = vec![Piece::Text("key hash = ".to_owned()), Piece::Value(name("k0"))];
-        single_says.extend(tail.clone());
-        for probe in two_probes(&single, &site, &catalog) {
-            assert_eq!(output_names(&catalog, &probe), [name("k0"), name("input"), name("output")]);
-            assert_eq!(probe.says, Message(single_says.clone()));
-        }
-        let mut double_says = vec![
-            Piece::Text("key x = ".to_owned()),
-            Piece::Value(name("k0")),
-            Piece::Text(", y = ".to_owned()),
-            Piece::Value(name("k1")),
+        let pair = &[("a", "x"), ("b", "y")];
+        let pair_says = &[("key x = ", "k0"), (", y = ", "k1")];
+        let cases: [(KeyPairs<'_>, &[&str], KeyPairs<'_>); 2] = [
+            (HASH, &["k0", "input", "output"], HASH_SAYS),
+            (pair, &["k0", "k1", "input", "output"], pair_says),
         ];
-        double_says.extend(tail);
-        for probe in two_probes(&double, &site, &catalog) {
-            assert_eq!(
-                output_names(&catalog, &probe),
-                [name("k0"), name("k1"), name("input"), name("output")]
-            );
-            assert_eq!(probe.says, Message(double_says.clone()));
+
+        for (keys, columns, key_says) in cases {
+            for probe in bind(Spec { keys, ..by_hash(Compare::Equal) }).1 {
+                assert_eq!(output_names(&probe), columns);
+                assert_eq!(probe.says, says(key_says, ": SUM(tx_count) = ", FROM_T));
+            }
         }
     }
 
     #[test]
-    fn keyed_totals_match_null_keys_and_catch_one_sided_nulls() {
-        let catalog = keyed_catalog();
-        let host = PublicHost { catalog: &catalog };
-        let subject = scan_subject(&catalog, "blocks");
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-        let totals = keyed(&site, "t", &[("block_hash", "hash")], tx_count(), Filtered::default());
-        let (null, one) = (CellValue::Null, CellValue::Int(1));
-        let same_null_keys = "(((input.k0 IS NOT NULL) AND (output.k0 IS NOT NULL)) AND \
-                              (input.k0 = output.k0)) OR ((input.k0 IS NULL) AND (output.k0 IS NULL))";
+    fn keyed_totals_match_null_keys_and_break_on_lost_or_extra_keys() {
+        let cases = [
+            (Compare::Equal, "NULL, NULL", "NULL 1, NULL 1", true),
+            (Compare::Equal, "", "", true),
+            (Compare::Equal, "NULL, s0", "s0 1", false),
+            (Compare::Equal, "s0", "s0 1, NULL 1", false),
+            (Compare::Equal, "s0, s0", "s0 2, s1 0, s2 NULL", true),
+            (Compare::Equal, "s0, s0", "s0 1", false),
+            (Compare::Equal, "", "s1 1", false),
+            (Compare::Equal, "", "s1 0", true),
+            (Compare::OutputAtMost, "s0, s0", "", true),
+            (Compare::OutputAtMost, "s0, s0", "s0 1", true),
+            (Compare::OutputAtMost, "", "s1 0", true),
+            (Compare::OutputAtMost, "", "s1 NULL", true),
+            (Compare::OutputAtMost, "", "s1 -2", true),
+            (Compare::OutputAtMost, "", "s1 1", false),
+            (Compare::OutputAtMost, "NULL", "", true),
+            (Compare::OutputAtMost, "", "NULL 1", false),
+            (Compare::OutputAtLeast, "s0", "s0 3, s1 1", true),
+            (Compare::OutputAtLeast, "s0", "", false),
+            (Compare::OutputAtLeast, "s0", "s0 NULL", false),
+            (Compare::OutputAtLeast, "", "s1 -1", false),
+            (Compare::OutputAtLeast, "", "NULL 1", true),
+            (Compare::OutputAtLeast, "NULL", "", false),
+        ];
 
-        let probes = two_probes(&totals, &site, &catalog);
-        let (_, lost, _) = joined(&probes[0]);
-        let RelationalExpression::Join { on, .. } = lost else { panic!("{lost:?}") };
-
-        assert_eq!(on.to_string(), same_null_keys);
-        assert!(keyed_holds(
-            &totals,
-            hashes(&[null.clone(), null.clone()]),
-            &blocks(&[[null.clone(), one.clone()], [null.clone(), one.clone()]])
-        ));
-        assert!(keyed_holds(&totals, hashes(&[]), &blocks(&[])));
-        assert!(!keyed_holds(
-            &totals,
-            hashes(&[null.clone(), text("s0")]),
-            &blocks(&[[text("s0"), one.clone()]])
-        ));
-        assert!(!keyed_holds(
-            &totals,
-            hashes(&[text("s0")]),
-            &blocks(&[[text("s0"), one.clone()], [null.clone(), one.clone()]])
-        ));
-        assert!(keyed_holds(
-            &totals,
-            hashes(&[text("s0"), text("s0")]),
-            &blocks(&[
-                [text("s0"), CellValue::Int(2)],
-                [text("s1"), CellValue::Int(0)],
-                [text("s2"), null],
-            ])
-        ));
-        assert!(!keyed_holds(
-            &totals,
-            hashes(&[text("s0"), text("s0")]),
-            &blocks(&[[text("s0"), one]])
-        ));
+        for (compare, input, output, expected) in cases {
+            let (totals, _) = bind(by_hash(compare));
+            let case = format!("{compare:?}: {input:?} -> {output:?}");
+            assert_eq!(holds(&totals, HASH_ROWS, input, output), expected, "{case}");
+        }
     }
 
     #[test]
-    fn keyed_totals_probe_two_catches_extra_output_key() {
-        let catalog = keyed_catalog();
-        let host = PublicHost { catalog: &catalog };
-        let subject = scan_subject(&catalog, "blocks");
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-        let totals = keyed(&site, "t", &[("block_hash", "hash")], tx_count(), Filtered::default());
-        let extra_output_key = all([
-            is_null(qualified("input", "hit")),
-            is_true(neq(qualified("output", "total"), int(0))),
-        ]);
+    fn keyed_probes_join_null_keys_and_catch_extra_output_keys() {
+        let cases = [
+            (Compare::Equal, BinaryOp::Neq),
+            (Compare::OutputAtMost, BinaryOp::Gt),
+            (Compare::OutputAtLeast, BinaryOp::Lt),
+        ];
 
-        let probes = two_probes(&totals, &site, &catalog);
-        let (predicate, join, items) = joined(&probes[1]);
+        for (compare, breaks) in cases {
+            let (_, probes) = bind(by_hash(compare));
+            assert_lost_keys_join_null_keys(&probes[0]);
+            assert_extra_keys_probe(&probes[1], breaks);
+        }
+    }
+
+    fn assert_lost_keys_join_null_keys(probe: &Probe) {
+        let (_, lost, _) = joined(probe);
+        let RelationalExpression::Join { on, .. } = lost else { panic!("{lost:?}") };
+        assert_eq!(
+            on.to_string(),
+            "(((input.k0 IS NOT NULL) AND (output.k0 IS NOT NULL)) AND (input.k0 = output.k0)) \
+             OR ((input.k0 IS NULL) AND (output.k0 IS NULL))"
+        );
+    }
+
+    fn assert_extra_keys_probe(probe: &Probe, breaks: BinaryOp) {
+        let (predicate, join, items) = joined(probe);
         let RelationalExpression::Join { kind, left, right, .. } = join else { panic!("{join:?}") };
-
+        let breaks = is_true(binary(breaks, qualified("output", "total"), int(0)));
+        let extra_output_key = all([is_null(qualified("input", "hit")), breaks]);
+        let zero_input = ProjectionItem { expr: int(0), alias: ColumnName::new("input") };
         assert_eq!(*kind, JoinKind::Left);
         assert_eq!(renamed(left), &RelationName::new("output"));
         assert_eq!(renamed(right), &RelationName::new("input"));
         assert_eq!(predicate, &extra_output_key.into_expression());
-        assert_eq!(
-            items.get(1),
-            Some(&ProjectionItem {
-                expr: ScalarExpression::Literal(Literal::Int(0)),
-                alias: name("input")
-            })
-        );
-        assert!(!keyed_holds(&totals, hashes(&[]), &blocks(&[[text("s1"), CellValue::Int(1)]])));
-        assert!(keyed_holds(&totals, hashes(&[]), &blocks(&[[text("s1"), CellValue::Int(0)]])));
+        assert_eq!(items.get(1), Some(&zero_input));
     }
 
     #[test]
     fn keyed_totals_avoid_internal_column_name_collisions() {
-        let catalog = keyed_catalog();
-        let host = PublicHost { catalog: &catalog };
-        let subject = scan_subject(&catalog, "c");
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-        let every_name = [
-            ("total", "total"),
-            ("input", "input"),
-            ("output", "output"),
-            ("hit", "hit"),
-            ("k0", "k0"),
-        ];
-        let sums = (Measure::Sum(name("total")), Measure::Sum(name("total")));
-        let slots = ["k0", "k1", "k2", "k3", "k4", "input", "output"].map(name);
+        let on_c = Spec { subject: scan("c", None), table: "c", ..by_hash(Compare::Equal) };
+        let every_name = ["total", "input", "output", "hit", "k0"].map(|name| (name, name));
+        let summed = Spec { keys: &every_name, measures: sums("total"), ..on_c.clone() };
+        let counted = Spec { keys: &[("k0", "hit"), ("total", "k0")], measures: counts(), ..on_c };
+        let summed_slots = &["k0", "k1", "k2", "k3", "k4", "input", "output"][..];
 
-        let summed = keyed(&site, "c", &every_name, sums, Filtered::default());
-        let counted = keyed(
-            &site,
-            "c",
-            &[("k0", "hit"), ("total", "k0")],
-            (Measure::Rows, Measure::Rows),
-            Filtered::default(),
-        );
-
-        for probe in two_probes(&summed, &site, &catalog) {
-            assert_eq!(output_names(&catalog, &probe), slots);
-        }
-        for probe in two_probes(&counted, &site, &catalog) {
-            assert_eq!(
-                output_names(&catalog, &probe),
-                [name("k0"), name("k1"), name("input"), name("output")]
-            );
+        for (spec, columns) in [(summed, summed_slots), (counted, &["k0", "k1", "input", "output"])]
+        {
+            for probe in bind(spec).1 {
+                assert_eq!(output_names(&probe), columns);
+            }
         }
     }
 
     #[test]
     fn keyed_totals_promote_int_against_numeric_keys() {
-        let catalog = keyed_catalog();
-        let host = PublicHost { catalog: &catalog };
-        let subject = scan_subject(&catalog, "blocks");
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-        let sums = (Measure::Sum(name("n")), Measure::Sum(name("n")));
-        let totals = keyed(&site, "t", &[("id_int", "id_num")], sums, Filtered::default());
-        let five = CellValue::Int(5);
-        let input = |rows: &[&[CellValue]]| instance(&["id_int", "n"], rows);
-        let output = |rows: &[&[CellValue]]| instance(&["id_num", "n"], rows);
-        let two = [CellValue::Int(2), five.clone()];
+        let keys = &[("id_int", "id_num")];
+        let (totals, _) = bind(Spec { keys, measures: sums("n"), ..by_hash(Compare::Equal) });
 
-        assert_eq!(two_probes(&totals, &site, &catalog).len(), 2);
-        assert!(keyed_holds(&totals, input(&[&two]), &output(&[&[numeric("2.0"), five.clone()]])));
-        assert!(!keyed_holds(&totals, input(&[&two]), &output(&[&[numeric("2.5"), five.clone()]])));
-        assert!(keyed_holds(
-            &totals,
-            input(&[&two, &two, &[CellValue::Null, five.clone()]]),
-            &output(&[&[numeric("2"), CellValue::Int(10)], &[CellValue::Null, five]])
-        ));
+        let cases = [
+            ("2 5", "2.0 5", true),
+            ("2 5", "2.5 5", false),
+            ("2 5, 2 5, NULL 5", "2.0 10, NULL 5", true),
+        ];
+        assert_holds(&totals, ("id_int n", "id_num n"), &cases);
     }
 
     #[test]
-    fn keyed_filtered_totals() {
-        let catalog = keyed_catalog();
-        let host = PublicHost { catalog: &catalog };
-        let a = ScalarExpression::Column(ColumnRef::unqualified(name("a")));
-        let block_hash = ScalarExpression::Column(ColumnRef::unqualified(name("block_hash")));
-        let positive = ScalarExpression::Binary {
-            op: BinaryOp::Gt,
-            left: Box::new(a),
-            right: Box::new(ScalarExpression::Literal(Literal::Int(0))),
-        };
-        let scan = RelationalExpression::Scan { table: TableName::public("t"), alias: None };
-        let query = RelationalExpression::Project {
-            input: Box::new(RelationalExpression::Filter {
-                input: Box::new(scan),
-                predicate: positive,
-            }),
-            items: vec![ProjectionItem { expr: block_hash, alias: name("hash") }],
-        };
-        let subject = Relation::from_plan(&catalog, query).unwrap();
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-        let input = host.relation(&t()).unwrap();
-        let filter = Filtered::bind(&LawName::new("preserves_count"), &site, &input, true).unwrap();
-        let filtered_input = filter.apply(input).unwrap().into_plan();
-        let rows = (Measure::Rows, Measure::Rows);
-        let totals = keyed(&site, "t", &[("block_hash", "hash")], rows, filter);
-        let mut says = vec![Piece::Text("key hash = ".to_owned()), Piece::Value(name("k0"))];
-        says.extend(measure_pieces(": COUNT(*) = ", ", COUNT(*) FROM public.t (filtered) = "));
-        let input_rows = || {
-            let (s0, s1) = (text("s0"), text("s1"));
-            let one = CellValue::Int(1);
-            instance(
-                &["block_hash", "a"],
-                &[&[s0.clone(), one], &[s0, CellValue::Int(0)], &[s1, CellValue::Null]],
-            )
-        };
-        let output = |keys: &[&str]| {
-            let rows: Vec<[CellValue; 1]> = keys.iter().map(|key| [text(key)]).collect();
-            let rows: Vec<&[CellValue]> = rows.iter().map(<[CellValue; 1]>::as_slice).collect();
-            instance(&["hash"], &rows)
-        };
+    fn filtered_inputs_say_filtered_and_drop_rows_the_subject_filters_out() {
+        let positive_a = filter(scan("t", None), gt(column("a"), int(0)));
+        let subject = project(positive_a.clone(), &[(column("a"), "a")]);
+        let (totals, probes) = bind(Spec { subject, ..ungrouped(Measure::Rows, Compare::Equal) });
 
-        for probe in two_probes(&totals, &site, &catalog) {
-            assert_eq!(probe.says, Message(says.clone()));
-            assert_eq!(count_subplans(&probe.rows, &filtered_input), 1);
+        assert!(totals.input.filter.keeps_any());
+        assert_eq!(probes[0].says, says(&[], "COUNT(*) = ", FROM_T_FILTERED));
+        let cases = [("1, NULL, 0, 1", "1, 1", true), ("1, NULL, 0", "1, 0", false)];
+        assert_holds(&totals, ("a", "a"), &cases);
+
+        let subject = project(positive_a, &[(column("block_hash"), "hash")]);
+        let (totals, probes) =
+            bind(Spec { subject, measures: counts(), ..by_hash(Compare::Equal) });
+        let catalog = catalog();
+        let input = totals.input.filter.apply(table_relation(&catalog, "t")).unwrap().into_plan();
+
+        for probe in &probes {
+            let filtered_inputs = probe.rows.nodes().into_iter().filter(|node| **node == input);
+            assert_eq!(probe.says, says(HASH_SAYS, ": COUNT(*) = ", FROM_T_FILTERED));
+            assert_eq!(filtered_inputs.count(), 1);
         }
-        assert!(keyed_holds(&totals, input_rows(), &output(&["s0"])));
-        assert!(!keyed_holds(&totals, input_rows(), &output(&["s0", "s1"])));
-        assert!(!keyed_holds(&totals, input_rows(), &output(&["s0", "s0"])));
-        assert!(keyed_holds(&totals, instance(&["block_hash", "a"], &[]), &output(&[])));
-    }
-
-    fn ungrouped(site: &Site<'_>, output: Measure, compare: Compare) -> Totals {
-        let input = InputSide { table: t(), filter: Filtered::default(), measure: Measure::Rows };
-        Totals::bind(site, input, output, By::default(), compare).unwrap()
-    }
-
-    fn sums_a() -> Message {
-        Message(measure_pieces("SUM(a) = ", ", COUNT(*) FROM public.t = ").to_vec())
-    }
-
-    #[test]
-    fn output_at_most_ungrouped_and_summed() {
-        let catalog = catalog();
-        let host = PublicHost { catalog: &catalog };
-        let subject = Relation::from_table(&catalog, &TableName::public("u")).unwrap();
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-        let rows = ungrouped(&site, Measure::Rows, Compare::OutputAtMost);
-        let summed = ungrouped(&site, Measure::Sum(name("a")), Compare::OutputAtMost);
-
-        assert_eq!(only_probe(&rows, &site, &catalog).says, counts(", COUNT(*) FROM public.t = "));
-        assert_eq!(only_probe(&summed, &site, &catalog).says, sums_a());
-        assert!(holds(&rows, &[], &[]));
-        assert!(holds(&rows, &[Some(1), Some(1)], &[Some(7)]));
-        assert!(holds(&rows, &[Some(1), Some(1)], &[]));
-        assert!(holds(&rows, &[Some(1), Some(1)], &[None, Some(7)]));
-        assert!(!holds(&rows, &[Some(1)], &[Some(7), Some(7)]));
-        assert!(!holds(&rows, &[], &[None]));
-        assert!(holds(&summed, &[], &[None]));
-        assert!(holds(&summed, &[Some(1)], &[Some(-3)]));
-        assert!(holds(&summed, &[], &[Some(-2)]));
-        assert!(!holds(&summed, &[Some(1)], &[Some(2)]));
-    }
-
-    #[test]
-    fn output_at_least_ungrouped_and_summed() {
-        let catalog = catalog();
-        let host = PublicHost { catalog: &catalog };
-        let subject = Relation::from_table(&catalog, &TableName::public("u")).unwrap();
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-        let rows = ungrouped(&site, Measure::Rows, Compare::OutputAtLeast);
-        let summed = ungrouped(&site, Measure::Sum(name("a")), Compare::OutputAtLeast);
-
-        assert_eq!(only_probe(&rows, &site, &catalog).says, counts(", COUNT(*) FROM public.t = "));
-        assert_eq!(only_probe(&summed, &site, &catalog).says, sums_a());
-        assert!(holds(&rows, &[], &[]));
-        assert!(holds(&rows, &[Some(1)], &[Some(7), Some(7)]));
-        assert!(holds(&rows, &[], &[None]));
-        assert!(!holds(&rows, &[Some(1), Some(1)], &[Some(7)]));
-        assert!(!holds(&rows, &[Some(1)], &[]));
-        assert!(holds(&summed, &[], &[None]));
-        assert!(!holds(&summed, &[Some(1)], &[None]));
-        assert!(!holds(&summed, &[], &[Some(-1)]));
-        assert!(holds(&summed, &[Some(1)], &[Some(3), None]));
-    }
-
-    fn hash_totals(site: &Site<'_>, compare: Compare) -> Totals {
-        let input_rows = site.host.relation(&t()).unwrap();
-        let pairs = vec![(name("block_hash"), name("hash"))];
-        let by = By::bind(&LawName::new("at_most_once"), &input_rows, site.subject, pairs).unwrap();
-        let input = InputSide { table: t(), filter: Filtered::default(), measure: Measure::Rows };
-        Totals::bind(site, input, Measure::Sum(name("tx_count")), by, compare).unwrap()
-    }
-
-    fn extra_key_predicate(
-        totals: &Totals,
-        site: &Site<'_>,
-        catalog: &Catalog,
-    ) -> ScalarExpression {
-        let probes = two_probes(totals, site, catalog);
-        let (predicate, _, _) = joined(&probes[1]);
-        predicate.clone()
-    }
-
-    #[test]
-    fn keyed_output_at_most_allows_dropped_keys_and_rejects_excess_or_positive_extra_key() {
-        let catalog = keyed_catalog();
-        let host = PublicHost { catalog: &catalog };
-        let subject = scan_subject(&catalog, "blocks");
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-        let totals = hash_totals(&site, Compare::OutputAtMost);
-        let positive_extra_key = all([
-            is_null(qualified("input", "hit")),
-            is_true(gt(qualified("output", "total"), int(0))),
-        ]);
-        let (s0, s1, null) = (text("s0"), text("s1"), CellValue::Null);
-        let extra = |total: CellValue| blocks(&[[s1.clone(), total]]);
-
-        assert_eq!(
-            extra_key_predicate(&totals, &site, &catalog),
-            positive_extra_key.into_expression()
-        );
-        assert!(keyed_holds(&totals, hashes(&[s0.clone(), s0.clone()]), &blocks(&[])));
-        assert!(keyed_holds(
-            &totals,
-            hashes(&[s0.clone(), s0.clone()]),
-            &blocks(&[[s0, CellValue::Int(1)]])
-        ));
-        assert!(keyed_holds(&totals, hashes(&[]), &extra(CellValue::Int(0))));
-        assert!(keyed_holds(&totals, hashes(&[]), &extra(null.clone())));
-        assert!(keyed_holds(&totals, hashes(&[]), &extra(CellValue::Int(-2))));
-        assert!(!keyed_holds(&totals, hashes(&[]), &extra(CellValue::Int(1))));
-        assert!(keyed_holds(&totals, hashes(std::slice::from_ref(&null)), &blocks(&[])));
-        assert!(!keyed_holds(&totals, hashes(&[]), &blocks(&[[null, CellValue::Int(1)]])));
-    }
-
-    #[test]
-    fn keyed_output_at_least_allows_extra_keys_and_catches_dropped_or_negative_extra_key() {
-        let catalog = keyed_catalog();
-        let host = PublicHost { catalog: &catalog };
-        let subject = scan_subject(&catalog, "blocks");
-        let site = Site { subject: &subject, host: &host, form: Form::Law };
-        let totals = hash_totals(&site, Compare::OutputAtLeast);
-        let negative_extra_key = all([
-            is_null(qualified("input", "hit")),
-            is_true(lt(qualified("output", "total"), int(0))),
-        ]);
-        let (s0, s1, null) = (text("s0"), text("s1"), CellValue::Null);
-
-        assert_eq!(
-            extra_key_predicate(&totals, &site, &catalog),
-            negative_extra_key.into_expression()
-        );
-        assert!(keyed_holds(
-            &totals,
-            hashes(std::slice::from_ref(&s0)),
-            &blocks(&[[s0.clone(), CellValue::Int(3)], [s1.clone(), CellValue::Int(1)]])
-        ));
-        assert!(!keyed_holds(&totals, hashes(std::slice::from_ref(&s0)), &blocks(&[])));
-        assert!(!keyed_holds(
-            &totals,
-            hashes(std::slice::from_ref(&s0)),
-            &blocks(&[[s0, null.clone()]])
-        ));
-        assert!(!keyed_holds(&totals, hashes(&[]), &blocks(&[[s1, CellValue::Int(-1)]])));
-        assert!(keyed_holds(&totals, hashes(&[]), &blocks(&[[null.clone(), CellValue::Int(1)]])));
-        assert!(!keyed_holds(&totals, hashes(&[null]), &blocks(&[])));
+        let input = "s0 1, s0 0, s1 NULL";
+        let cases = [
+            (input, "s0", true),
+            (input, "s0, s1", false),
+            (input, "s0, s0", false),
+            ("", "", true),
+        ];
+        assert_holds(&totals, ("block_hash a", "hash"), &cases);
     }
 }
