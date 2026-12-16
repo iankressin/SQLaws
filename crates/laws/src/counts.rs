@@ -272,8 +272,7 @@ pub(crate) fn filtered(call: Call) -> Call {
 }
 
 fn keyed_counts(rows: &[(Option<&str>, i128)]) -> Vec<Vec<CellValue>> {
-    let row = |&(key, count): &(Option<&str>, i128)| {
-        vec![key.map_or(CellValue::Null, text), CellValue::Int(count)]
-    };
-    rows.iter().map(row).collect()
+    rows.iter()
+        .map(|&(key, count)| vec![key.map_or(CellValue::Null, text), CellValue::Int(count)])
+        .collect()
 }

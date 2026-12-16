@@ -190,7 +190,9 @@ mod tests {
     use crate::counts::filtered;
     use crate::host::HostError;
     use crate::law::FilterRefusal;
+    use crate::params::{Param, SubjectFields};
     use crate::shared::logic::always;
+    use crate::shared::world::WorldError;
     use crate::testing::{
         Fixture, LawSubject, PublicHost, fixture, says, table_instance, table_relation,
     };
@@ -302,10 +304,8 @@ mod tests {
     }
 
     fn table_t() -> Fixture {
-        Fixture {
-            law_subject: LawSubject::Query,
-            ..fixture(&["t: a int, b text, copies int"], "t")
-        }
+        let t = fixture(&["t: a int, b text, copies int"], "t");
+        Fixture { law_subject: LawSubject::Query, ..t }
     }
 
     #[test]
@@ -328,21 +328,26 @@ mod tests {
         let unknown_field =
             |field: &str| LawError::UnknownField { law: law("not_null"), field: field.to_owned() };
         let flag = Value::Flag(true);
-        let mut cases = vec![
+        let column_a = Value::column("a");
+        table_t().assert_refuses(vec![
             (LAW, Call::new(law("nope")), LawError::UnknownLaw { law: law("nope") }),
             (LAW, nulls_distinct(not_null("a")), unknown_field("nulls_distinct")),
             (LAW, not_null("a").with("table", Value::table("t")), unknown_field("table")),
             (LAW, Call::new(law("not_null")), missing("not_null", "column")),
             (LAW, not_null("a").with("column", flag), wrong_kind("not_null", "column", "a column")),
+            (
+                LAW,
+                Call::new(law("unique")).with("columns", column_a.clone()),
+                wrong_kind("unique", "columns", "a column list"),
+            ),
+            (
+                LAW,
+                unique(&["a"]).with("nulls_distinct", column_a),
+                wrong_kind("unique", "nulls_distinct", "true or false"),
+            ),
             (LAW, unique(&[]), LawError::Ir(IrError::EmptyUniqueColumns)),
             (LAW, unique(&["a", "zz", "a"]), duplicate("a")),
-        ];
-        let kinds = [("columns", "a column list"), ("nulls_distinct", "true or false")];
-        cases.extend(kinds.map(|(field, expected)| {
-            let column_a = unique(&["a"]).with(field, Value::column("a"));
-            (LAW, column_a, wrong_kind("unique", field, expected))
-        }));
-        table_t().assert_refuses(cases);
+        ]);
     }
 
     #[test]
@@ -357,13 +362,41 @@ mod tests {
         }
     }
 
-    fn not_null_reading_nothing(forms: Forms) -> LawDef {
-        LawDef { probes: |_, _| Ok(Vec::new()), ..LawDef::of::<not_null::NotNull>(forms) }
+    #[derive(Debug, Clone)]
+    struct ReadsNothing;
+
+    impl Law for ReadsNothing {
+        const DOC: LawDoc = LawDoc { name: "reads_nothing", meaning: "Reads no argument." };
+        const PARAMS: Params = Params {
+            positional: &[Param::Column("column")],
+            options: &[],
+            subject: SubjectFields::TABLE,
+        };
+
+        fn bind(_: &mut Args<'_>, _: &Site<'_>) -> Result<Self, LawError> {
+            Ok(Self)
+        }
+
+        fn probes(&self, _: &Site<'_>) -> Result<Vec<Probe>, LawError> {
+            Ok(Vec::new())
+        }
+
+        fn holds(&self, _: &World<'_>) -> Result<bool, WorldError> {
+            Ok(true)
+        }
+
+        fn candidates(_: &Site<'_>) -> Vec<Call> {
+            Vec::new()
+        }
+
+        fn examples() -> Vec<Example> {
+            Vec::new()
+        }
     }
 
     #[test]
     fn duckdb_judges_a_law_that_does_not_say_otherwise() {
-        assert_eq!(LawDef::of::<not_null::NotNull>(Forms::Both).duckdb, DuckDb::Judges);
+        assert_eq!(LawDef::of::<ReadsNothing>(Forms::Both).duckdb, DuckDb::Judges);
         assert_eq!(duckdb(&law("unique")), Ok(DuckDb::Judges));
         assert_eq!(duckdb(&law("nope")), Err(LawError::UnknownLaw { law: law("nope") }));
     }
@@ -377,7 +410,7 @@ mod tests {
             (Forms::Axiom, "nope", LawError::FormNotOpen { law: reads_nothing, form: LAW }),
         ];
         for (forms, field, expected) in cases {
-            let def = not_null_reading_nothing(forms);
+            let def = LawDef::of::<ReadsNothing>(forms);
             let call = Call::new(law("reads_nothing")).with(field, Value::column("a"));
             let result = table_t()
                 .site(LAW, |site| bound(&def, &call, site, |args| (def.probes)(args, site)));
@@ -769,10 +802,13 @@ mod tests {
     #[test]
     fn preserves_sum_prints_its_keys_in_both_forms() {
         let sum = by(amount_to_total(), &[("a", "x"), ("b", "b")]);
-        let (amount, keys) = ("preserves_sum(public.orders.amount ->", "by = (a -> x, b))");
         keyed_chain().assert_labels(&[
-            (LAW, &sum, format!("{amount} total, {keys}")),
-            (AXIOM, &sum, format!("{amount} public.blocks.total, {keys}")),
+            (LAW, &sum, "preserves_sum(public.orders.amount -> total, by = (a -> x, b))"),
+            (
+                AXIOM,
+                &sum,
+                "preserves_sum(public.orders.amount -> public.blocks.total, by = (a -> x, b))",
+            ),
         ]);
     }
 

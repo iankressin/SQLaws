@@ -219,10 +219,17 @@ mod tests {
         let unique = law_params("unique");
         assert_eq!(unique.fields(Form::Law), ["columns", "nulls_distinct"]);
         assert_eq!(unique.fields(Form::Axiom), ["columns", "nulls_distinct", "table", "schema"]);
-        let foreign_key =
-            "child_column parent_table parent_schema parent_column child_table child_schema";
-        let foreign_key_fields: Vec<&str> = foreign_key.split(' ').collect();
-        assert_eq!(law_params("foreign_key").fields(Form::Axiom), foreign_key_fields);
+        assert_eq!(
+            law_params("foreign_key").fields(Form::Axiom),
+            [
+                "child_column",
+                "parent_table",
+                "parent_schema",
+                "parent_column",
+                "child_table",
+                "child_schema"
+            ]
+        );
         assert_eq!(
             PRESERVES_SUM.fields(Form::Law),
             ["input_table", "input_schema", "input_column", "output_column"]

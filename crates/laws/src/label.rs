@@ -139,9 +139,11 @@ mod tests {
 
     use super::label;
     use crate::call::{Call, Value};
-    use crate::params::Form::{Axiom, Law};
     use crate::params::{Form, Param, Params, SubjectFields};
     use crate::testing::fixture;
+
+    const LAW: Form = Form::Law;
+    const AXIOM: Form = Form::Axiom;
 
     const MAPPED: Params = Params {
         positional: &[Param::Arrow(&Param::Column("from"), &Param::Column("to"))],
@@ -177,14 +179,14 @@ mod tests {
         let (two_pairs, one_pair) = (by(&[("a", "x"), ("b", "b")]), by(&[("a", "x")]));
         let axiom = "mapped(public.t.a -> public.t.b, flag = true, by = (a -> x))";
         let cases = [
-            (Law, &mapped, "mapped(a -> b)"),
-            (Law, &by(&[]), "mapped(a -> b)"),
-            (Law, &two_pairs, "mapped(a -> b, by = (a -> x, b))"),
-            (Law, &one_pair, "mapped(a -> b, by = (a -> x))"),
-            (Law, &by(&[("b", "b")]), "mapped(a -> b, by = b)"),
-            (Law, &flagged(&mapped, "flag"), "mapped(a -> b, flag = true)"),
-            (Law, &flagged(&two_pairs, "flag"), "mapped(a -> b, flag = true, by = (a -> x, b))"),
-            (Axiom, &flagged(&one_pair, "flag"), axiom),
+            (LAW, &mapped, "mapped(a -> b)"),
+            (LAW, &by(&[]), "mapped(a -> b)"),
+            (LAW, &two_pairs, "mapped(a -> b, by = (a -> x, b))"),
+            (LAW, &one_pair, "mapped(a -> b, by = (a -> x))"),
+            (LAW, &by(&[("b", "b")]), "mapped(a -> b, by = b)"),
+            (LAW, &flagged(&mapped, "flag"), "mapped(a -> b, flag = true)"),
+            (LAW, &flagged(&two_pairs, "flag"), "mapped(a -> b, flag = true, by = (a -> x, b))"),
+            (AXIOM, &flagged(&one_pair, "flag"), axiom),
         ];
         assert_printed(&MAPPED, &cases);
     }
@@ -194,11 +196,11 @@ mod tests {
         let counted = Call::new(LawName::new("law")).with("input_table", Value::table("t"));
         let target = counted.clone().with("output_column", Value::column("b"));
         let cases = [
-            (Law, &counted, "law(public.t)"),
-            (Law, &target, "law(public.t -> b)"),
-            (Law, &flagged(&counted, "filtered"), "law(public.t, filtered = true)"),
-            (Axiom, &target, "law(public.t -> public.t.b)"),
-            (Axiom, &counted, "law(public.t)"),
+            (LAW, &counted, "law(public.t)"),
+            (LAW, &target, "law(public.t -> b)"),
+            (LAW, &flagged(&counted, "filtered"), "law(public.t, filtered = true)"),
+            (AXIOM, &target, "law(public.t -> public.t.b)"),
+            (AXIOM, &counted, "law(public.t)"),
         ];
         assert_printed(&law_params("preserves_count"), &cases);
     }
@@ -208,14 +210,14 @@ mod tests {
         let ranges = two_columns("no_overlap", "start", "end");
         let by = |columns: &[&str]| ranges.clone().with("by", Value::columns(columns));
         let cases = [
-            (Law, &ranges, "no_overlap(a, b)"),
-            (Axiom, &ranges, "no_overlap(public.t.a, public.t.b)"),
-            (Law, &by(&[]), "no_overlap(a, b)"),
-            (Axiom, &by(&[]), "no_overlap(public.t.a, public.t.b)"),
-            (Law, &by(&["a"]), "no_overlap(a, b, by = a)"),
-            (Axiom, &by(&["a"]), "no_overlap(public.t.a, public.t.b, by = a)"),
-            (Law, &by(&["a", "b"]), "no_overlap(a, b, by = (a, b))"),
-            (Axiom, &by(&["a", "b"]), "no_overlap(public.t.a, public.t.b, by = (a, b))"),
+            (LAW, &ranges, "no_overlap(a, b)"),
+            (AXIOM, &ranges, "no_overlap(public.t.a, public.t.b)"),
+            (LAW, &by(&[]), "no_overlap(a, b)"),
+            (AXIOM, &by(&[]), "no_overlap(public.t.a, public.t.b)"),
+            (LAW, &by(&["a"]), "no_overlap(a, b, by = a)"),
+            (AXIOM, &by(&["a"]), "no_overlap(public.t.a, public.t.b, by = a)"),
+            (LAW, &by(&["a", "b"]), "no_overlap(a, b, by = (a, b))"),
+            (AXIOM, &by(&["a", "b"]), "no_overlap(public.t.a, public.t.b, by = (a, b))"),
         ];
         assert_printed(&law_params("no_overlap"), &cases);
     }

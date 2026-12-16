@@ -366,8 +366,8 @@ mod tests {
 
     const HASH: KeyPairs<'static> = &[("block_hash", "hash")];
     const HASH_ROWS: (&str, &str) = ("block_hash", "hash tx_count");
-    const FROM_T: &str = "{#output}, COUNT(*) FROM public.t = {#input}";
-    const FROM_T_FILTERED: &str = "{#output}, COUNT(*) FROM public.t (filtered) = {#input}";
+    const INPUT_T: &str = ", COUNT(*) FROM public.t = {#input}";
+    const INPUT_T_FILTERED: &str = ", COUNT(*) FROM public.t (filtered) = {#input}";
 
     fn catalog() -> Catalog {
         schema_catalog(&[
@@ -468,35 +468,35 @@ mod tests {
     #[test]
     fn ungrouped_totals_compare_the_input_count_with_the_output_measure() {
         let cases = [
-            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "1, 1", "NULL, 7", true),
-            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "1, 1", "1", false),
-            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "", "", true),
-            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "", "NULL", false),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "", "", true),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1, 1", "7", true),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1, 1", "", true),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1, 1", "NULL, 7", true),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1", "7, 7", false),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "", "NULL", false),
-            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "", "NULL", true),
-            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "1", "-3", true),
-            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "", "-2", true),
-            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "1", "2", false),
-            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "", "", true),
-            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "1", "7, 7", true),
-            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "", "NULL", true),
-            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "1, 1", "7", false),
-            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "1", "", false),
-            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "", "NULL", true),
-            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "1", "NULL", false),
-            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "", "-1", false),
-            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "1", "3, NULL", true),
+            (Measure::Rows, Compare::Equal, "COUNT(*) = {#output}", "1, 1", "NULL, 7", true),
+            (Measure::Rows, Compare::Equal, "COUNT(*) = {#output}", "1, 1", "1", false),
+            (Measure::Rows, Compare::Equal, "COUNT(*) = {#output}", "", "", true),
+            (Measure::Rows, Compare::Equal, "COUNT(*) = {#output}", "", "NULL", false),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = {#output}", "", "", true),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = {#output}", "1, 1", "7", true),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = {#output}", "1, 1", "", true),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = {#output}", "1, 1", "NULL, 7", true),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = {#output}", "1", "7, 7", false),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = {#output}", "", "NULL", false),
+            (summed("a"), Compare::OutputAtMost, "SUM(a) = {#output}", "", "NULL", true),
+            (summed("a"), Compare::OutputAtMost, "SUM(a) = {#output}", "1", "-3", true),
+            (summed("a"), Compare::OutputAtMost, "SUM(a) = {#output}", "", "-2", true),
+            (summed("a"), Compare::OutputAtMost, "SUM(a) = {#output}", "1", "2", false),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = {#output}", "", "", true),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = {#output}", "1", "7, 7", true),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = {#output}", "", "NULL", true),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = {#output}", "1, 1", "7", false),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = {#output}", "1", "", false),
+            (summed("a"), Compare::OutputAtLeast, "SUM(a) = {#output}", "", "NULL", true),
+            (summed("a"), Compare::OutputAtLeast, "SUM(a) = {#output}", "1", "NULL", false),
+            (summed("a"), Compare::OutputAtLeast, "SUM(a) = {#output}", "", "-1", false),
+            (summed("a"), Compare::OutputAtLeast, "SUM(a) = {#output}", "1", "3, NULL", true),
         ];
 
-        for (output, compare, output_text, input_rows, output_rows, expected) in cases {
+        for (output, compare, output_says, input_rows, output_rows, expected) in cases {
             let case = format!("{output:?} {compare:?}: {input_rows:?} -> {output_rows:?}");
             let (totals, probes) = bind(ungrouped(output, compare));
-            assert_eq!(probes[0].says, says(&format!("{output_text}{FROM_T}")), "{case}");
+            assert_eq!(probes[0].says, says(&format!("{output_says}{INPUT_T}")), "{case}");
             assert_eq!(holds(&totals, ("a", "a"), input_rows, output_rows), expected, "{case}");
         }
     }
@@ -512,7 +512,8 @@ mod tests {
         for (keys, columns, key_says) in cases {
             for probe in bind(Spec { keys, ..by_hash(Compare::Equal) }).1 {
                 assert_eq!(output_names(&probe), columns);
-                assert_eq!(probe.says, says(&format!("{key_says}: SUM(tx_count) = {FROM_T}")));
+                let sentence = format!("{key_says}: SUM(tx_count) = {{#output}}{INPUT_T}");
+                assert_eq!(probe.says, says(&sentence));
             }
         }
     }
@@ -625,7 +626,7 @@ mod tests {
         let (totals, probes) = bind(Spec { subject, ..ungrouped(Measure::Rows, Compare::Equal) });
 
         assert!(totals.input.filter.keeps_any());
-        assert_eq!(probes[0].says, says(&format!("COUNT(*) = {FROM_T_FILTERED}")));
+        assert_eq!(probes[0].says, says(&format!("COUNT(*) = {{#output}}{INPUT_T_FILTERED}")));
         let cases = [("1, NULL, 0, 1", "1, 1", true), ("1, NULL, 0", "1, 0", false)];
         assert_holds(&totals, ("a", "a"), &cases);
 
@@ -637,7 +638,7 @@ mod tests {
 
         for probe in &probes {
             let filtered_inputs = probe.rows.nodes().into_iter().filter(|node| **node == input);
-            let keyed = format!("key hash = {{k0}}: COUNT(*) = {FROM_T_FILTERED}");
+            let keyed = format!("key hash = {{k0}}: COUNT(*) = {{#output}}{INPUT_T_FILTERED}");
             assert_eq!(probe.says, says(&keyed));
             assert_eq!(filtered_inputs.count(), 1);
         }

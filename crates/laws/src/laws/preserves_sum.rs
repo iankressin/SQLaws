@@ -294,7 +294,7 @@ fn by_numeric_key_examples() -> Option<Vec<Example>> {
         keyed_example(name, &BY_NUMERIC_KEY, orders, out, holds)
     };
     Some(vec![
-        example("by_int_and_numeric_keys_match", whole_cell(Some(2)), true),
+        example("by_int_and_numeric_keys_match", CellValue::Numeric(Numeric::from_i64(2)), true),
         example("by_int_and_numeric_keys_differ", two_and_a_half, false),
     ])
 }

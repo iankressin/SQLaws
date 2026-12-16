@@ -136,7 +136,7 @@ mod tests {
         SqlType, TableInstance, TableName,
     };
 
-    use super::{Example, ExampleTable, column, select_where};
+    use super::{Example, ExampleTable, column, int_cell, select_where, text};
     use crate::call::{Call, Value};
     use crate::params::{Form, Forms};
     use crate::testing::{binary, filter, project, scan};
@@ -183,12 +183,8 @@ mod tests {
     }
 
     fn ones_of_t() -> Example {
-        let row = |a, b: &str| vec![a, CellValue::Text(b.to_owned())];
-        let t_rows = vec![
-            row(CellValue::Int(1), "x"),
-            row(CellValue::Int(1), "x"),
-            row(CellValue::Null, "y"),
-        ];
+        let row = |a, b| vec![int_cell(a), text(b)];
+        let t_rows = vec![row(Some(1), "x"), row(Some(1), "x"), row(None, "y")];
         let t = ExampleTable::public("t", &[("a", SqlType::Int), ("b", SqlType::Text)], t_rows);
         let out_rows = vec![vec![CellValue::Int(1)], vec![CellValue::Int(1)]];
         let out = ExampleTable::public("out", &[("a", SqlType::Int)], out_rows);

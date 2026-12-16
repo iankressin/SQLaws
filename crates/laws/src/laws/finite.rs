@@ -66,15 +66,15 @@ impl Law for Finite {
     }
 
     fn examples() -> Vec<Example> {
-        let nan = || special(Numeric::NaN);
+        let nan = || CellValue::Numeric(Numeric::NaN);
         vec![
             example("empty_table", vec![], true),
             example("finite_rows", vec![finite(0), finite(-1)], true),
             example("duplicate_rows", vec![finite(2), finite(2)], true),
             example("null_cell", vec![finite(1), CellValue::Null], false),
             example("nan", vec![finite(1), nan()], false),
-            example("infinity", vec![special(Numeric::Infinity)], false),
-            example("negative_infinity", vec![special(Numeric::NegInfinity)], false),
+            example("infinity", vec![CellValue::Numeric(Numeric::Infinity)], false),
+            example("negative_infinity", vec![CellValue::Numeric(Numeric::NegInfinity)], false),
             example("duplicate_nan", vec![nan(), nan()], false),
         ]
     }
@@ -89,8 +89,9 @@ fn not_finite(cell: &ScalarExpression) -> TwoValued {
 
 const fn is_finite(cell: &CellValue) -> bool {
     match cell {
-        CellValue::Numeric(number) => is_finite_number(number),
-        CellValue::Null
+        CellValue::Numeric(Numeric::Finite(_)) => true,
+        CellValue::Numeric(Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN)
+        | CellValue::Null
         | CellValue::Int(_)
         | CellValue::Bool(_)
         | CellValue::Text(_)
@@ -98,13 +99,6 @@ const fn is_finite(cell: &CellValue) -> bool {
         | CellValue::Timestamp(_)
         | CellValue::TimestampTz(_)
         | CellValue::Opaque(_) => false,
-    }
-}
-
-const fn is_finite_number(number: &Numeric) -> bool {
-    match number {
-        Numeric::Finite(_) => true,
-        Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN => false,
     }
 }
 
@@ -117,8 +111,4 @@ fn example(name: &'static str, cells: Vec<CellValue>, holds: bool) -> Example {
 
 fn finite(value: i64) -> CellValue {
     CellValue::Numeric(Numeric::from_i64(value))
-}
-
-const fn special(value: Numeric) -> CellValue {
-    CellValue::Numeric(value)
 }
