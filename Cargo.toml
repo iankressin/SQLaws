@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ir", "crates/laws", "crates/frontend", "crates/solver", "crates/cli", "crates/lsp"]
+members = ["crates/ir", "crates/laws", "crates/frontend", "crates/solver", "crates/cli", "crates/lsp", "crates/macros"]
 
 [workspace.package]
 version = "0.8.4"
@@ -15,10 +15,13 @@ sqlws-ir = { path = "crates/ir", version = "0.8.4" }
 sqlws-laws = { path = "crates/laws", version = "0.8.4" }
 sqlws-frontend = { path = "crates/frontend", version = "0.8.4" }
 sqlws-solver = { path = "crates/solver", version = "0.8.4" }
+sqlws-macros = { path = "crates/macros", version = "0.8.4" }
 
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
+syn = "2.0"
+quote = "1.0"
 sqlparser = "0.64.0"
 toml = "1.2.3"
 miette = "7.6.0"

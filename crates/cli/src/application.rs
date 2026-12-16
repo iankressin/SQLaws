@@ -116,6 +116,33 @@ impl fmt::Display for Report {
 #[derive(Debug)]
 pub struct RawSql;
 
+#[derive(Clone, Copy, Debug)]
+pub struct Schema<'a, I = SqlNames> {
+    toml: &'a str,
+    inputs: PhantomData<fn(I)>,
+}
+
+impl<'a> Schema<'a> {
+    #[must_use]
+    pub const fn toml(toml: &'a str) -> Self {
+        Self::generated(toml)
+    }
+}
+
+impl<'a> From<&'a str> for Schema<'a> {
+    fn from(toml: &'a str) -> Self {
+        Self::toml(toml)
+    }
+}
+
+impl<'a, I> Schema<'a, I> {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn generated(toml: &'a str) -> Self {
+        Self { toml, inputs: PhantomData }
+    }
+}
+
 #[derive(Debug)]
 pub struct Statement {
     pub sql: String,
@@ -197,6 +224,11 @@ pub struct Verifier<A = RawSql, I = SqlNames> {
 }
 
 impl Verifier {
+    #[doc = "# Errors\nReturns a diagnostic for invalid schema contents or assumptions."]
+    pub fn from_schema<I>(schema: Schema<'_, I>) -> Result<Verifier<RawSql, I>, CheckError> {
+        Verifier::from_toml_for_adapter(schema.toml)
+    }
+
     #[doc = "# Errors\nReturns a schema diagnostic for invalid TOML or assumptions."]
     pub fn from_toml(toml: &str) -> Result<Self, CheckError> {
         Self::from_toml_for_adapter(toml)
