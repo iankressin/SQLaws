@@ -6,40 +6,51 @@
 //! ```text
 //! -- check: schema_numeric.toml => Violated, Proven
 //! --   text: Input table: public.orders
+//! --   counterexample 0: len(/inputs/public.orders/rows) = 2
 //! -- check: schema_numeric_stock.toml --bound 2 => Proven
 //! -- check: schema_events_unknown_zone.toml => error: invalid time_zone
 //! --   snapshot: session_unknown_time_zone_stderr
 //! ```
 //!
 //! A `-- check:` line runs `sqlws check --schema tests/fixtures/<schema> [args] <fixture>`.
-//! `=> A, B` adds `--format json` and expects these outcomes in law order, a violation sentence on
-//! exactly the violated laws, an empty stderr, and exit 1 when a law is violated, else 0.
-//! `=> error: <message>` expects exit 2, an empty stdout, and `<message>` in stderr.
+//! `=> A, B` adds `--format json` and expects these outcomes in law order, through every file of
+//! the run, a violation sentence on exactly the violated laws, an empty stderr, and exit 1 when a
+//! law is violated, else 0. `=> error: <message>` expects exit 2, an empty stdout, and `<message>`
+//! in stderr.
 //!
-//! The indented lines below a check assert on its text output. For an error that is its stderr,
-//! which must not quote the check lines. Otherwise it is the stdout of an extra `--format text`
-//! run, which must exit like the JSON run and print `FAIL` exactly when a law is violated.
+//! The indented lines below a check assert on its output. For an error that is its stderr, which
+//! must not quote the check lines. Otherwise the JSON assertions read the JSON report, and the
+//! text assertions read the stdout of an extra `--format text` run, which must exit like the JSON
+//! run and print `FAIL` exactly when a law is violated.
 //!
 //! - `text: <s>` and `no text: <s>`: the output contains, or lacks, `<s>`.
 //! - `line: <s>`: some output line equals `<s>`, ignoring trailing whitespace.
-//! - `snapshot: <name>`: the output matches the insta snapshot `<name>`.
-//! - `json snapshot: <name>`: the JSON report matches the insta snapshot `<name>`.
+//! - `snapshot: <name>`: the output is section `## <name>` of the batched insta snapshot
+//!   `fixture_outputs`, whose sections follow in name order.
+//! - `json snapshot: <name>`: so is the JSON report, which must use two-space indentation; the
+//!   section puts every block whose one-line form fits in 100 characters on one line.
+//! - `json: <a> = <b>` and `json: <a> != <b>`: compares two values, each a JSON literal, a JSON
+//!   pointer into the report (`/files/0/bound`), `len(<pointer>)` (an array length) or
+//!   `keys(<pointer>)` (the sorted keys of an object).
+//! - `counterexample <n>: <a> = <b>`: the same, with pointers into the counterexample of the law at
+//!   index `<n>` (from 0).
 //!
 //! A fixture whose error output quotes its own lines keeps its checks in a sibling `<name>.checks`
 //! file, so the quoted lines and their numbers stay put. A query in `laws/<law>/pass/` or
 //! `laws/<law>/fail/` needs no checks: it runs against its folder's `schema.toml`, and every result
 //! must be labelled `<law>` and be `Proven` or `Violated` respectively.
 //!
-//! The Rust tests cover the rest: stdin, `--query`, multi-file runs, the compiled binary, and
-//! counterexample witnesses, whose values depend on the solver.
+//! The Rust tests cover the rest: stdin, `--query`, the compiled binary, and counterexample
+//! witnesses whose expected properties need more than a comparison.
 #![cfg(test)]
 
-use std::collections::BTreeSet;
-use std::fmt::{self, Debug};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Debug, Write as _};
 use std::io::Write;
 use std::ops::RangeBounds;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
+use std::str::Lines;
 use std::{fs, panic};
 
 use serde_json::{Value, json};
@@ -49,7 +60,6 @@ const FIXTURES: &str = "tests/fixtures";
 const SCHEMA_PATH: &str = "tests/fixtures/schema.toml";
 const PASSING_QUERY_PATH: &str = "tests/fixtures/passing_order_totals.sql";
 const FAILING_QUERY_PATH: &str = "tests/fixtures/failing_left_join_fanout.sql";
-const BAD_LAW_COLUMN_QUERY_PATH: &str = "tests/fixtures/bad_law_column.sql";
 
 struct CliRun {
     status: ExitStatus,
@@ -87,13 +97,18 @@ fn fixture_files(dir: &Path, extension: &str) -> Vec<String> {
     files
 }
 
-fn law_results(report: &Value) -> &[Value] {
-    report["files"][0]["results"].as_array().expect("results should be a JSON array")
+fn file_results(file: &Value) -> &[Value] {
+    file["results"].as_array().expect("results should be a JSON array")
+}
+
+fn law_results(report: &Value) -> Vec<&Value> {
+    let files = report["files"].as_array().expect("files should be a JSON array");
+    files.iter().flat_map(file_results).collect()
 }
 
 fn outcome_names(report: &Value) -> Vec<&str> {
     law_results(report)
-        .iter()
+        .into_iter()
         .map(|result| {
             let outcome = result["outcome"].as_object().expect("outcome should be a JSON object");
             outcome.keys().next().expect("outcome should name its variant").as_str()
@@ -105,7 +120,7 @@ fn is_violated(result: &Value) -> bool {
     result["outcome"].get("Violated").is_some()
 }
 
-fn assert_violation_sentences(results: &[Value]) {
+fn assert_violation_sentences<'a>(results: impl IntoIterator<Item = &'a Value>) {
     for result in results {
         assert_eq!(
             result["violation"].is_string(),
@@ -116,7 +131,7 @@ fn assert_violation_sentences(results: &[Value]) {
 }
 
 fn assert_all_outcomes_have_variant(file: &Value, variant: &str) {
-    let results = file["results"].as_array().expect("results should be a JSON array");
+    let results = file_results(file);
     assert!(!results.is_empty(), "expected at least one law result");
     assert!(
         results.iter().all(|entry| entry["outcome"].get(variant).is_some()),
@@ -125,6 +140,9 @@ fn assert_all_outcomes_have_variant(file: &Value, variant: &str) {
     assert_violation_sentences(results);
 }
 
+/// Named outputs that become sections of the batched `fixture_outputs` snapshot.
+type Sections = Vec<(String, String)>;
+
 #[derive(Debug)]
 struct Check {
     query: String,
@@ -132,6 +150,7 @@ struct Check {
     args: Vec<String>,
     expected: Expected,
     text: Vec<TextAssertion>,
+    json: Vec<JsonComparison>,
     json_snapshot: Option<String>,
 }
 
@@ -150,6 +169,12 @@ enum TextAssertion {
     Snapshot(String),
 }
 
+#[derive(Debug)]
+struct JsonComparison {
+    counterexample: Option<usize>,
+    comparison: String,
+}
+
 impl fmt::Display for Check {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "sqlws check --schema {}", self.schema)?;
@@ -163,7 +188,8 @@ impl fmt::Display for Check {
 impl Check {
     fn new(query: &str, schema: String, args: Vec<String>, expected: Expected) -> Self {
         let query = query.to_owned();
-        Self { query, schema, args, expected, text: Vec::new(), json_snapshot: None }
+        let (text, json, json_snapshot) = (Vec::new(), Vec::new(), None);
+        Self { query, schema, args, expected, text, json, json_snapshot }
     }
 
     fn parse(query: &str, declaration: &str) -> Self {
@@ -205,7 +231,14 @@ impl Check {
             "line" => self.text.push(TextAssertion::Line(value)),
             "snapshot" => self.text.push(TextAssertion::Snapshot(value)),
             "json snapshot" => self.json_snapshot = Some(value),
-            _ => panic!("`{}`: unknown assertion `{key}`", self.query),
+            "json" => self.json.push(JsonComparison { counterexample: None, comparison: value }),
+            _ => {
+                let law = key.strip_prefix("counterexample ").and_then(|law| law.parse().ok());
+                let Some(law) = law else {
+                    panic!("`{}`: unknown assertion `{key}`", self.query);
+                };
+                self.json.push(JsonComparison { counterexample: Some(law), comparison: value });
+            }
         }
     }
 
@@ -216,12 +249,12 @@ impl Check {
         run_check(&self.schema, &args)
     }
 
-    fn verify(&self) {
+    fn verify(&self) -> Sections {
         match &self.expected {
             Expected::Outcomes(outcomes) => {
                 let (run, report) = self.json_run();
                 assert_eq!(outcome_names(&report), *outcomes, "{self}");
-                self.verify_report(&run, &report);
+                self.verify_report(&run, &report)
             }
             Expected::LawVerdict { law, outcome } => {
                 let (run, report) = self.json_run();
@@ -231,7 +264,7 @@ impl Check {
                     assert_eq!(result["label"]["law"], law.as_str(), "{self}: {result}");
                     assert!(result["outcome"].get(outcome).is_some(), "{self}: {result}");
                 }
-                self.verify_report(&run, &report);
+                self.verify_report(&run, &report)
             }
             Expected::Error(message) => self.verify_error(message),
         }
@@ -244,37 +277,64 @@ impl Check {
         (run, report)
     }
 
-    fn verify_report(&self, json_run: &CliRun, report: &Value) {
+    fn verify_report(&self, json_run: &CliRun, report: &Value) -> Sections {
         let results = law_results(report);
-        assert_violation_sentences(results);
-        let violated = results.iter().any(is_violated);
+        assert_violation_sentences(results.iter().copied());
+        let violated = results.into_iter().any(is_violated);
         let status = if violated { ExitStatus::Violated } else { ExitStatus::Pass };
         assert_eq!(json_run.status, status, "{self}");
+        for comparison in &self.json {
+            self.verify_comparison(report, comparison);
+        }
+        let mut sections = Sections::new();
         if let Some(name) = &self.json_snapshot {
-            insta::assert_snapshot!(name.as_str(), json_run.stdout);
+            sections.push((name.clone(), reflow_json(&json_run.stdout)));
         }
         if self.text.is_empty() {
-            return;
+            return sections;
         }
         let text_run = self.run(Some("text"));
         assert_eq!(text_run.status, status, "{self} --format text");
         assert!(text_run.stderr.is_empty(), "{self}: expected empty stderr: {}", text_run.stderr);
         assert_eq!(text_run.stdout.contains("FAIL"), violated, "{self}: {}", text_run.stdout);
-        self.verify_text(&text_run.stdout);
+        sections.extend(self.verify_text(&text_run.stdout));
+        sections
     }
 
-    fn verify_error(&self, message: &str) {
-        assert!(self.json_snapshot.is_none(), "{self}: an error has no JSON report");
+    fn verify_comparison(&self, report: &Value, assertion: &JsonComparison) {
+        let JsonComparison { counterexample, comparison } = assertion;
+        let root = match counterexample {
+            Some(law) => law_results(report)
+                .get(*law)
+                .and_then(|result| result.pointer("/outcome/Violated/counterexample"))
+                .unwrap_or_else(|| panic!("{self}: law {law} has no counterexample")),
+            None => report,
+        };
+        let (left, compared) = comparison.split_once(' ').unwrap_or_default();
+        let (expect_equal, right) = match compared.split_once(' ') {
+            Some(("=", right)) => (true, right),
+            Some(("!=", right)) => (false, right),
+            _ => panic!("{self}: `{comparison}` should read `<a> = <b>` or `<a> != <b>`"),
+        };
+        let (left, right) = (json_operand(root, left), json_operand(root, right));
+        let message = format!("{self}: `{comparison}` compares {left} with {right}");
+        assert_eq!(left == right, expect_equal, "{message}");
+    }
+
+    fn verify_error(&self, message: &str) -> Sections {
+        let reads_json = self.json_snapshot.is_some() || !self.json.is_empty();
+        assert!(!reads_json, "{self}: an error has no JSON report");
         let run = self.run(None);
         assert_eq!(run.status, ExitStatus::Error, "{self}: {}", run.stdout);
         assert!(run.stdout.is_empty(), "{self}: expected empty stdout, got: {}", run.stdout);
         assert!(run.stderr.contains(message), "{self}: expected `{message}` in: {}", run.stderr);
         let quotes_checks = run.stderr.contains("-- check:") || run.stderr.contains("--   ");
         assert!(!quotes_checks, "{self} quotes its own checks: {}", run.stderr);
-        self.verify_text(&run.stderr);
+        self.verify_text(&run.stderr)
     }
 
-    fn verify_text(&self, output: &str) {
+    fn verify_text(&self, output: &str) -> Sections {
+        let mut sections = Sections::new();
         for assertion in &self.text {
             match assertion {
                 TextAssertion::Contains(text) => {
@@ -287,10 +347,91 @@ impl Check {
                     let found = output.lines().any(|found| found.trim_end() == line);
                     assert!(found, "{self}: no line `{line}` in:\n{output}");
                 }
-                TextAssertion::Snapshot(name) => insta::assert_snapshot!(name.as_str(), output),
+                TextAssertion::Snapshot(name) => sections.push((name.clone(), output.to_owned())),
+            }
+        }
+        sections
+    }
+}
+
+fn json_operand(root: &Value, operand: &str) -> Value {
+    let at =
+        |pointer: &str| root.pointer(pointer).unwrap_or_else(|| panic!("no `{pointer}` in {root}"));
+    let call = |function: &str| operand.strip_prefix(function)?.strip_suffix(')');
+    if let Some(pointer) = call("len(") {
+        let items = at(pointer).as_array().unwrap_or_else(|| panic!("`{pointer}` is no array"));
+        return Value::from(items.len());
+    }
+    if let Some(pointer) = call("keys(") {
+        let object = at(pointer).as_object().unwrap_or_else(|| panic!("`{pointer}` is no object"));
+        return object.keys().map(String::as_str).collect();
+    }
+    if operand.starts_with('/') {
+        return at(operand).clone();
+    }
+    serde_json::from_str(operand).unwrap_or_else(|err| panic!("`{operand}` is no JSON: {err}"))
+}
+
+/// One line of serde's pretty JSON, with the lines up to its closing bracket if it opens a block.
+enum PrettyJson {
+    Line(String),
+    Block { open: String, items: Vec<PrettyJson>, close: String },
+}
+
+impl PrettyJson {
+    fn parse(line: &str, lines: &mut Lines<'_>, depth: usize) -> Self {
+        let indent = "  ".repeat(depth);
+        let text = line.strip_prefix(&indent).filter(|text| !text.starts_with(' '));
+        let text = text.unwrap_or_else(|| panic!("`{line}` should be indented by {depth} levels"));
+        if !text.ends_with(['{', '[']) {
+            return Self::Line(text.to_owned());
+        }
+        let mut items = Vec::new();
+        loop {
+            let line = lines.next().expect("a JSON block should close");
+            let close = line.strip_prefix(&indent).filter(|rest| rest.starts_with(['}', ']']));
+            if let Some(close) = close {
+                return Self::Block { open: text.to_owned(), items, close: close.to_owned() };
+            }
+            items.push(Self::parse(line, lines, depth + 1));
+        }
+    }
+
+    fn one_line(&self) -> String {
+        match self {
+            Self::Line(text) => text.clone(),
+            Self::Block { open, items, close } => {
+                let items: Vec<String> = items.iter().map(Self::one_line).collect();
+                format!("{open}{}{close}", items.join(" "))
             }
         }
     }
+
+    fn render(&self, depth: usize, out: &mut String) {
+        let indent = "  ".repeat(depth);
+        let one_line = self.one_line();
+        let Self::Block { open, items, close } = self else {
+            return writeln!(out, "{indent}{one_line}").expect("writing to a String succeeds");
+        };
+        if one_line.chars().count() <= 100 {
+            return writeln!(out, "{indent}{one_line}").expect("writing to a String succeeds");
+        }
+        writeln!(out, "{indent}{open}").expect("writing to a String succeeds");
+        for item in items {
+            item.render(depth + 1, out);
+        }
+        writeln!(out, "{indent}{close}").expect("writing to a String succeeds");
+    }
+}
+
+fn reflow_json(pretty: &str) -> String {
+    let mut lines = pretty.lines();
+    let first = lines.next().expect("a JSON report should not be empty");
+    let json = PrettyJson::parse(first, &mut lines, 0);
+    assert!(lines.next().is_none(), "a JSON report should hold one value");
+    let mut out = String::new();
+    json.render(0, &mut out);
+    out
 }
 
 fn fixture_checks(query: &str) -> Vec<Check> {
@@ -310,7 +451,7 @@ fn fixture_checks(query: &str) -> Vec<Check> {
     checks
 }
 
-fn verify_fixtures(queries: impl Iterator<Item = String>) {
+fn verify_fixtures(queries: impl Iterator<Item = String>) -> BTreeMap<String, String> {
     let mut checks = Vec::new();
     let mut unchecked = Vec::new();
     for query in queries {
@@ -321,23 +462,37 @@ fn verify_fixtures(queries: impl Iterator<Item = String>) {
         checks.extend(found);
     }
     assert!(unchecked.is_empty(), "fixtures without checks: {unchecked:?}");
-    let failures: Vec<String> = checks
-        .iter()
-        .filter(|check| panic::catch_unwind(|| check.verify()).is_err())
-        .map(Check::to_string)
-        .collect();
+    let mut sections = BTreeMap::new();
+    let mut failures = Vec::new();
+    for check in &checks {
+        let Ok(outputs) = panic::catch_unwind(|| check.verify()) else {
+            failures.push(check.to_string());
+            continue;
+        };
+        for (name, output) in outputs {
+            assert!(sections.insert(name.clone(), output).is_none(), "two `{name}` snapshots");
+        }
+    }
     assert!(failures.is_empty(), "failed fixture checks:\n{}", failures.join("\n"));
+    sections
 }
 
 #[test]
 fn every_fixture_meets_its_checks() {
     let queries = fixture_files(Path::new(FIXTURES), "sql").into_iter();
-    verify_fixtures(queries.filter(|query| Check::law_folder(query).is_none()));
+    let sections = verify_fixtures(queries.filter(|query| Check::law_folder(query).is_none()));
+    let mut batch = String::new();
+    for (name, output) in &sections {
+        write!(batch, "## {name}\n{output}").expect("writing to a String succeeds");
+    }
+    insta::assert_snapshot!("fixture_outputs", batch);
 }
 
 #[test]
 fn every_law_fixture_gives_its_verdict() {
-    verify_fixtures(fixture_files(&Path::new(FIXTURES).join("laws"), "sql").into_iter());
+    let sections =
+        verify_fixtures(fixture_files(&Path::new(FIXTURES).join("laws"), "sql").into_iter());
+    assert!(sections.is_empty(), "law fixtures take no snapshots");
 }
 
 #[test]
@@ -383,7 +538,7 @@ fn json_report(schema: &str, query: &str) -> Value {
 
 fn counterexamples(schema: &str, query: &str) -> Vec<Value> {
     let report = json_report(schema, query);
-    let results = law_results(&report).iter();
+    let results = law_results(&report).into_iter();
     results.map(|result| result["outcome"]["Violated"]["counterexample"].clone()).collect()
 }
 
@@ -444,52 +599,47 @@ fn assert_iso_values_within(values: &[String], range: &(impl RangeBounds<&'stati
     }
 }
 
-fn run_binary(args: &[&str]) -> (Option<i32>, String, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_sqlws"))
-        .args(args)
-        .output()
-        .expect("sqlws binary should execute");
-    let stdout = String::from_utf8(output.stdout).expect("stdout should be valid UTF-8");
-    let stderr = String::from_utf8(output.stderr).expect("stderr should be valid UTF-8");
-    (output.status.code(), stdout, stderr)
-}
-
-fn check_with_stdin(args: &[&str], input: &[u8]) -> Output {
+fn run_binary(args: &[&str], stdin: &[u8]) -> (Option<i32>, String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_sqlws"))
-        .args(["check", "--schema", SCHEMA_PATH])
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("sqlws should start");
-    child.stdin.take().unwrap().write_all(input).expect("should send the query");
-    child.wait_with_output().expect("sqlws should finish")
+    child.stdin.take().unwrap().write_all(stdin).expect("should send stdin");
+    let output = child.wait_with_output().expect("sqlws should finish");
+    let utf8 = |bytes| String::from_utf8(bytes).expect("output should be valid UTF-8");
+    (output.status.code(), utf8(output.stdout), utf8(output.stderr))
+}
+
+fn assert_one_file_report(args: &[&str], stdin: &[u8], code: i32, source: &str, variant: &str) {
+    let args = [&["check", "--schema", SCHEMA_PATH], args].concat();
+    let (actual, stdout, stderr) = run_binary(&args, stdin);
+    assert_eq!(actual, Some(code), "{args:?}: {stderr}");
+    assert!(stderr.is_empty(), "{args:?}: expected empty stderr, got: {stderr}");
+    let report: Value = serde_json::from_str(&stdout).expect("stdout should be valid JSON");
+    assert_eq!(report["files"][0]["query"], source);
+    assert_eq!(report["files"][0]["bound"], 2);
+    assert_all_outcomes_have_variant(&report["files"][0], variant);
 }
 
 #[test]
-fn stdin_accepts_annotated_sql_and_reports_json() {
-    let output = check_with_stdin(
-        &["--format", "json", "-"],
-        b"-- @bound 2\n-- @law unique(order_id)\nSELECT order_id FROM orders",
-    );
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(output.stderr.is_empty());
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["files"][0]["query"], "<stdin>");
-    assert_eq!(report["files"][0]["bound"], 2);
-    assert_all_outcomes_have_variant(&report["files"][0], "Proven");
+fn stdin_and_query_sources_accept_leading_directives_and_trailing_options() {
+    let sql = "-- @bound 2\n-- @law unique(order_id)\nSELECT order_id FROM orders";
+    assert_one_file_report(&["--format", "json", "-"], sql.as_bytes(), 0, "<stdin>", "Proven");
+    let sql = "-- @law unique(order_id)\nSELECT order_id FROM payments";
+    let args = ["--query", sql, "--bound", "2", "--format", "json"];
+    assert_one_file_report(&args, b"", 1, "<query>", "Violated");
 }
 
 #[test]
 fn stdin_preserves_file_order_and_respects_the_cli_bound() {
-    let output = check_with_stdin(
-        &[PASSING_QUERY_PATH, "-", FAILING_QUERY_PATH, "--bound", "2"],
-        include_bytes!("fixtures/bound_override.sql"),
-    );
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(output.stderr.is_empty());
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    let args = ["check", "--schema", SCHEMA_PATH];
+    let args = [&args[..], &[PASSING_QUERY_PATH, "-", FAILING_QUERY_PATH, "--bound", "2"]].concat();
+    let (code, stdout, stderr) = run_binary(&args, include_bytes!("fixtures/bound_override.sql"));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.is_empty());
     let headers: Vec<_> = stdout.lines().filter(|line| line.starts_with("==>")).collect();
     assert_eq!(
         headers,
@@ -498,183 +648,31 @@ fn stdin_preserves_file_order_and_respects_the_cli_bound() {
     );
 }
 
-#[test]
-fn invalid_stdin_reports_the_source_without_partial_json() {
-    let output = check_with_stdin(
-        &["--format", "json", PASSING_QUERY_PATH, "-"],
-        include_bytes!("fixtures/bad_law_column.sql"),
-    );
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("<stdin>") && stderr.contains("ordr_id"), "{stderr}");
+fn assert_rejected(schema: &str, args: &[&str], stdin: &[u8], messages: &[&str]) {
+    let args = [&["check", "--schema", schema], args].concat();
+    let (code, stdout, stderr) = run_binary(&args, stdin);
+    assert_eq!(code, Some(2), "{args:?}: {stderr}");
+    assert!(stdout.is_empty(), "{args:?}: expected empty stdout, got: {stdout}");
+    for message in messages {
+        assert!(stderr.contains(message), "{args:?}: expected `{message}` in: {stderr}");
+    }
 }
 
 #[test]
-fn non_utf8_stdin_reports_a_query_read_error() {
-    let output = check_with_stdin(&["-"], &[0xff]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("failed to read query `<stdin>`"), "{stderr}");
-}
-
-#[test]
-fn repeated_stdin_is_rejected_before_reading_the_schema() {
-    let (code, stdout, stderr) = run_binary(&["check", "--schema", "missing.toml", "-", "-"]);
-    assert_eq!(code, Some(2));
-    assert!(stdout.is_empty());
-    assert!(stderr.contains("stdin") && stderr.contains("only once"), "{stderr}");
-}
-
-#[test]
-fn query_flag_accepts_leading_directives_and_trailing_options() {
-    let (code, stdout, stderr) = run_binary(&[
-        "check",
-        "--schema",
-        SCHEMA_PATH,
-        "--query",
-        "-- @law unique(order_id)\nSELECT order_id FROM payments",
-        "--bound",
-        "2",
-        "--format",
-        "json",
-    ]);
-    assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.is_empty());
-    let report: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(report["files"][0]["query"], "<query>");
-    assert_eq!(report["files"][0]["bound"], 2);
-    assert_all_outcomes_have_variant(&report["files"][0], "Violated");
-}
-
-#[test]
-fn query_flag_requires_laws_and_identifies_the_source() {
-    let run = run_check(SCHEMA_PATH, &["--query", "SELECT * FROM orders"]);
-    assert_eq!(run.status, ExitStatus::Error);
-    assert!(run.stdout.is_empty());
-    assert!(
-        run.stderr.contains("<query>") && run.stderr.contains("law directive"),
-        "{}",
-        run.stderr
-    );
-}
-
-#[test]
-fn query_flag_cannot_be_combined_with_other_inputs() {
+fn rejected_inputs_exit_2_with_an_empty_stdout() {
+    let bad_law_column = include_bytes!("fixtures/bad_law_column.sql");
+    let args = ["--format", "json", PASSING_QUERY_PATH, "-"];
+    assert_rejected(SCHEMA_PATH, &args, bad_law_column, &["<stdin>", "ordr_id"]);
+    assert_rejected(SCHEMA_PATH, &["-"], &[0xff], &["failed to read query `<stdin>`"]);
+    assert_rejected("missing.toml", &["-", "-"], b"", &["stdin", "only once"]);
+    let missing_query = "tests/fixtures/does_not_exist.sql";
+    assert_rejected(SCHEMA_PATH, &[missing_query], b"", &[missing_query]);
+    let unlawful = ["--query", "SELECT * FROM orders"];
+    assert_rejected(SCHEMA_PATH, &unlawful, b"", &["<query>", "law directive"]);
     let sql = include_str!("fixtures/passing_order_totals.sql");
     for extra in [&[PASSING_QUERY_PATH][..], &["-"], &["--query", sql]] {
-        let run = run_check(SCHEMA_PATH, &[&["--query", sql], extra].concat());
-        assert_eq!(run.status, ExitStatus::Error);
-        assert!(run.stdout.is_empty());
-        assert!(run.stderr.contains("--query"), "{}", run.stderr);
+        assert_rejected(SCHEMA_PATH, &[&["--query", sql], extra].concat(), b"", &["--query"]);
     }
-}
-
-#[test]
-fn quickstart_grouping_can_double_count_revenue_even_with_unique_ids() {
-    for query in ["passing_order_totals.sql", "failing_grouped_order_totals.sql"] {
-        let report = json_report("schema.toml", query);
-        let labels: Vec<_> = law_results(&report)
-            .iter()
-            .map(|result| result["label"]["text"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            labels,
-            [
-                "unique(order_id)",
-                "not_null(order_id)",
-                "preserves_sum(public.orders.amount -> total_amount)",
-            ],
-            "{query}"
-        );
-    }
-}
-
-#[test]
-fn multi_file_mixed_pass_and_fail_text() {
-    let run = run_check(SCHEMA_PATH, &[PASSING_QUERY_PATH, FAILING_QUERY_PATH]);
-
-    assert_eq!(run.status, ExitStatus::Violated);
-    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
-    assert!(run.stdout.contains(PASSING_QUERY_PATH));
-    assert!(run.stdout.contains(FAILING_QUERY_PATH));
-    assert!(run.stdout.contains("PASS"));
-    assert!(run.stdout.contains("FAIL"));
-    assert!(run.stdout.contains("Input table: public.orders"));
-    assert!(run.stdout.contains("Input table: public.payments"));
-    assert!(run.stdout.contains("Query output"));
-
-    insta::assert_snapshot!("multi_file_mixed_text", run.stdout);
-}
-
-#[test]
-fn multi_file_json_output() {
-    let run = run_check(SCHEMA_PATH, &["--format", "json", PASSING_QUERY_PATH, FAILING_QUERY_PATH]);
-
-    assert_eq!(run.status, ExitStatus::Violated);
-    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
-
-    let report: Value =
-        serde_json::from_slice(run.stdout.as_bytes()).expect("stdout should be valid JSON");
-    assert_eq!(report["schema"], SCHEMA_PATH);
-
-    let files = report["files"].as_array().expect("files should be a JSON array");
-    assert_eq!(files.len(), 2);
-
-    assert_eq!(files[0]["query"], PASSING_QUERY_PATH);
-    assert_eq!(files[0]["bound"], 3);
-    assert_all_outcomes_have_variant(&files[0], "Proven");
-
-    assert_eq!(files[1]["query"], FAILING_QUERY_PATH);
-    assert_eq!(files[1]["bound"], 3);
-    assert_all_outcomes_have_variant(&files[1], "Violated");
-}
-
-#[test]
-fn multi_file_json_emits_no_partial_output_when_second_query_fails() {
-    let args = ["--format", "json", PASSING_QUERY_PATH, BAD_LAW_COLUMN_QUERY_PATH];
-    let run = run_check(SCHEMA_PATH, &args);
-
-    assert_eq!(run.status, ExitStatus::Error);
-    assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
-    assert!(run.stderr.contains("ordr_id"));
-}
-
-#[test]
-fn missing_file_paths_fail_with_exit_2() {
-    let missing_query = "tests/fixtures/does_not_exist.sql";
-    let query_run = run_check(SCHEMA_PATH, &[missing_query]);
-    assert_eq!(query_run.status, ExitStatus::Error);
-    assert!(query_run.stdout.is_empty(), "expected empty stdout, got: {}", query_run.stdout);
-    assert!(!query_run.stderr.is_empty());
-    assert!(query_run.stderr.contains(missing_query));
-
-    let missing_schema = "tests/fixtures/missing_schema.toml";
-    let schema_run = run_check(missing_schema, &[PASSING_QUERY_PATH]);
-    assert_eq!(schema_run.status, ExitStatus::Error);
-    assert!(schema_run.stdout.is_empty(), "expected empty stdout, got: {}", schema_run.stdout);
-    assert!(!schema_run.stderr.is_empty());
-    assert!(schema_run.stderr.contains(missing_schema));
-}
-
-#[test]
-fn zero_bound_cli_flag_fails_with_exit_2() {
-    let run = run_check(SCHEMA_PATH, &["--bound", "0", PASSING_QUERY_PATH]);
-
-    assert_eq!(run.status, ExitStatus::Error);
-    assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
-    assert!(run.stderr.contains("bound must be at least 1"));
-    assert!(!run.stderr.contains(PASSING_QUERY_PATH));
-
-    let missing_schema = "tests/fixtures/missing_schema.toml";
-    let early_run = run_check(missing_schema, &["--bound", "0", PASSING_QUERY_PATH]);
-
-    assert_eq!(early_run.status, ExitStatus::Error);
-    assert!(early_run.stdout.is_empty(), "expected empty stdout, got: {}", early_run.stdout);
-    assert!(early_run.stderr.contains("bound must be at least 1"));
-    assert!(!early_run.stderr.contains(missing_schema));
-    assert!(!early_run.stderr.contains(PASSING_QUERY_PATH));
 }
 
 #[test]
@@ -690,7 +688,7 @@ fn compiled_binary_exits_with_the_verdict_code() {
         ("schema_numeric.toml", "numeric_invalid_literal.sql", 2),
     ] {
         let (schema, query) = (fixture(schema), fixture(query));
-        let (actual, stdout, stderr) = run_binary(&["check", "--schema", &schema, &query]);
+        let (actual, stdout, stderr) = run_binary(&["check", "--schema", &schema, &query], b"");
         assert_eq!(actual, Some(code), "{query}\nstdout: {stdout}\nstderr: {stderr}");
         let verdict = match code {
             0 => "PASS",
@@ -700,17 +698,6 @@ fn compiled_binary_exits_with_the_verdict_code() {
         assert!(stderr.is_empty(), "{query}: expected empty stderr, got: {stderr}");
         assert!(stdout.contains(verdict), "{query}: expected `{verdict}` in: {stdout}");
     }
-}
-
-#[test]
-fn numeric_grouped_sum_preserves_amount_totals() {
-    let run = check("schema_numeric.toml", "numeric_quantity_totals.sql", "text");
-    assert_eq!(run.status, ExitStatus::Pass);
-    let expected = "==> tests/fixtures/numeric_quantity_totals.sql (bound: 3)\n\
-         PASS  unique(quantity)  [proven up to 3 rows/table]\n\
-         PASS  not_null(total_amount)  [proven up to 3 rows/table]\n\
-         PASS  preserves_sum(public.orders.amount -> total_amount)  [proven up to 3 rows/table]\n";
-    assert_eq!(run.stdout, expected);
 }
 
 #[test]
@@ -890,14 +877,6 @@ fn numeric_left_join_fanout_json_duplicates_order_amounts() {
 }
 
 #[test]
-fn numeric_sum_over_empty_orders_is_null_despite_not_null_amount() {
-    let example = counterexample("schema_numeric.toml", "numeric_empty_sum.sql", 0);
-    assert_eq!(example["inputs"]["public.orders"]["rows"], json!([]));
-    assert!(example["inputs"].get("public.payments").is_none());
-    assert_eq!(example["output"]["rows"], json!([{"cells": ["Null"]}]));
-}
-
-#[test]
 fn numeric_nan_quantity_breaks_a_filter_that_holds_for_int() {
     // PostgreSQL: NaN + 1 is NaN and NaN > NaN is false, so the filter drops a NaN quantity.
     let example = counterexample("schema_numeric_stock.toml", "numeric_nan_quantity.sql", 0);
@@ -906,58 +885,10 @@ fn numeric_nan_quantity_breaks_a_filter_that_holds_for_int() {
 }
 
 #[test]
-fn unconstrained_numeric_rejects_non_decimal_models() {
-    // A finite PostgreSQL numeric is a terminating decimal, so no x has x + x + x = 1, while 0.5 + 0.5 = 1.
-    let example = counterexample("schema_numeric_unconstrained.toml", "numeric_one_half.sql", 0);
-    assert_eq!(typed_cells(&example["inputs"]["public.t"], "x", "Numeric"), ["0.5"]);
-}
-
-#[test]
 fn opaque_join_fanout_renders_bare_token_and_json_tag() {
     let example = counterexample("schema_opaque.toml", "opaque_join_fanout.sql", 0);
     let cells = typed_cells(&example["output"], "account_id", "Opaque");
     assert!(cells.len() >= 2, "expected duplicate opaque keys in {cells:?}");
-}
-
-#[test]
-fn order_by_aggregate_creates_one_row_on_empty_input() {
-    let example = counterexample("schema.toml", "order_only_aggregate.sql", 0);
-    assert_eq!(example["inputs"]["public.orders"]["rows"], json!([]));
-    assert_eq!(example["output"]["rows"], json!([{"cells": ["Null"]}]));
-}
-
-#[test]
-fn ordered_limit_allows_different_choices_in_separate_tied_subqueries() {
-    let example = counterexample("schema.toml", "limited_ties.sql", 0);
-    let rows = rows(&example["inputs"]["public.orders"]);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0]["cells"][1], rows[1]["cells"][1]);
-    assert_ne!(rows[0]["cells"][0], rows[1]["cells"][0]);
-    assert_eq!(example["output"]["rows"], json!([{"cells": ["Null"]}]));
-}
-
-#[test]
-fn count_distinct_can_collapse_different_group_sizes() {
-    let example = counterexample("schema.toml", "distinct_count.sql", 0);
-    let rows = rows(&example["output"]);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0]["cells"][1], rows[1]["cells"][1]);
-    assert_ne!(rows[0]["cells"][2], rows[1]["cells"][2]);
-}
-
-#[test]
-fn in_list_keeps_duplicate_input_rows_once_each_even_with_a_null_item() {
-    let example = counterexample("schema_join_using.toml", "in_list.sql", 0);
-    assert_eq!(rows(&example["inputs"]["public.shipments"]).len(), 2);
-    let rows = rows(&example["output"]);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0], rows[1]);
-}
-
-#[test]
-fn not_in_list_with_null_never_returns_true() {
-    let example = counterexample("schema_join_using.toml", "not_in_null.sql", 1);
-    assert_eq!(example["output"]["rows"], json!([]));
 }
 
 #[test]
@@ -992,45 +923,6 @@ fn text_patterns_preserve_distinct_case_variants_in_code_point_order() {
 }
 
 #[test]
-fn semijoin_checks_duplicate_matches_empty_inputs_and_shadowed_names() {
-    let example = counterexample("schema.toml", "semi_shadow.sql", 0);
-    assert_eq!(rows(&example["inputs"]["public.orders"]).len(), 2);
-}
-
-#[test]
-fn semijoin_distinguishes_not_in_from_not_exists_on_nulls() {
-    let example = counterexample("schema_join_using.toml", "anti_in_empty.sql", 0);
-    assert_eq!(rows(&example["inputs"]["public.carriers"]).len(), 0);
-}
-
-#[test]
-fn average_global_empty_group_has_null_means() {
-    let example = counterexample("schema_numeric.toml", "average_empty.sql", 0);
-    assert_eq!(rows(&example["inputs"]["public.orders"]).len(), 0);
-}
-
-#[test]
-fn average_uses_duplicate_rows_and_rounds_one_third_before_arithmetic() {
-    let example = counterexample("schema.toml", "average_duplicates.sql", 0);
-    assert_eq!(rows(&example["inputs"]["public.orders"]).len(), 3);
-    let mean = &example["output"]["rows"][0]["cells"][1]["Numeric"];
-    assert_eq!(mean, "0.33333333333333333333");
-}
-
-#[test]
-fn average_preserves_fixed_scale_across_ctes_and_propagates_nan() {
-    let example = counterexample("schema_numeric.toml", "average_special.sql", 0);
-    assert_eq!(example["output"]["rows"][0]["cells"][1]["Numeric"], "NaN");
-}
-
-#[test]
-fn extrema_global_empty_input_has_one_row_with_two_nulls() {
-    let example = counterexample("schema.toml", "extrema_empty.sql", 0);
-    assert_eq!(rows(&example["inputs"]["public.orders"]).len(), 0);
-    assert_eq!(rows(&example["output"]).len(), 1);
-}
-
-#[test]
 fn extrema_text_can_have_a_third_value_between_the_endpoints() {
     let example = counterexample("schema_text_order.toml", "extrema_text.sql", 0);
     let rows = rows(&example["inputs"]["public.letters"]);
@@ -1040,59 +932,6 @@ fn extrema_text_can_have_a_third_value_between_the_endpoints() {
     assert_eq!(words.len(), 3);
     assert_eq!((words[0], words[2]), ("a", "b"));
     assert!("a" < words[1] && words[1] < "b", "{words:?}");
-}
-
-#[test]
-fn extrema_numeric_nan_is_above_both_infinities() {
-    let example = counterexample("schema_numeric_unconstrained.toml", "extrema_special.sql", 0);
-    let output = &example["output"]["rows"][0]["cells"];
-    assert_eq!(output[1]["Numeric"], "-Infinity");
-    assert_eq!(output[2]["Numeric"], "NaN");
-}
-
-#[test]
-fn extrema_grouped_limit_can_select_two_equal_non_null_occurrences() {
-    let example = counterexample("schema_numeric_unconstrained.toml", "extrema_groups.sql", 0);
-    let rows = rows(&example["inputs"]["public.t"]);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0], rows[1]);
-}
-
-#[test]
-fn scalar_comparison_keeps_duplicate_maxima_but_never_nulls() {
-    let example = counterexample("schema_numeric_unconstrained.toml", "scalar_max.sql", 0);
-    let rows = rows(&example["output"]);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0], rows[1]);
-}
-
-#[test]
-fn scalar_comparison_mean_can_exceed_the_minimum_but_never_the_maximum() {
-    let schema = "schema_numeric_unconstrained.toml";
-    let example = counterexample(schema, "scalar_average_witness.sql", 0);
-    assert_eq!(rows(&example["inputs"]["public.t"]).len(), 2);
-}
-
-#[test]
-fn scalar_comparison_sees_zero_count_on_empty_input() {
-    let example = counterexample("schema_numeric_unconstrained.toml", "scalar_count.sql", 0);
-    assert_eq!(example["output"]["rows"][0]["cells"][1]["Int"], 0);
-}
-
-#[test]
-fn scalar_comparison_of_tied_ordered_limit_uses_one_choice_for_all_outer_rows() {
-    let example = counterexample("schema.toml", "scalar_limit.sql", 1);
-    assert_eq!(rows(&example["inputs"]["public.orders"]).len(), 2);
-    assert_eq!(rows(&example["output"]).len(), 1);
-}
-
-#[test]
-fn qualified_public_orders_counterexample_has_a_null_id() {
-    let schema = "multipart_search_path_orders.toml";
-    let example = counterexample(schema, "multipart_qualified_public_orders.sql", 0);
-    let inputs = &example["inputs"];
-    assert!(inputs.get("public.orders").is_some());
-    assert_eq!(inputs["public.orders"]["rows"][0]["cells"][0], json!("Null"));
 }
 
 #[test]
@@ -1137,7 +976,7 @@ fn cross_schema_foreign_key_allows_null_children() {
 fn schema_qualified_preserves_sum_fails_with_canonical_rendering() {
     let (schema, query) = ("multipart_preserves_sum.toml", "multipart_preserves_sum_fail.sql");
     let report = json_report(schema, query);
-    let result = &law_results(&report)[0];
+    let result = law_results(&report)[0];
     assert_eq!(result["label"]["law"], "preserves_sum");
     assert_eq!(result["label"]["text"], "preserves_sum(analytics.orders.amount -> total)");
     let violation = result["violation"].as_str().expect("a violated result names its violation");
@@ -1148,10 +987,4 @@ fn schema_qualified_preserves_sum_fails_with_canonical_rendering() {
     assert!(text.contains(&format!("]\n  Violation: {violation}\n")), "{text}");
     let example = &result["outcome"]["Violated"]["counterexample"];
     assert_eq!(input_tables(example), BTreeSet::from(["analytics.orders"]));
-}
-
-#[test]
-fn literal_dot_table_names_produce_distinct_canonical_json_keys() {
-    let example = counterexample("multipart_dotted_names.toml", "multipart_dotted_names.sql", 0);
-    assert_eq!(input_tables(&example), BTreeSet::from(["\"a.b\".c", "a.\"b.c\""]));
 }

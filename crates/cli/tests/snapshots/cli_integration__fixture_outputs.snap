@@ -1,0 +1,445 @@
+---
+source: crates/cli/tests/cli_integration.rs
+expression: batch
+---
+## axiom_unknown_field_stderr
+  × TOML parse error: unknown field `extra_axiom_key`, expected one of `columns`,
+  │ `nulls_distinct`, `table`, `schema`
+    ╭─[tests/fixtures/schema_axiom_unknown_field.toml:15:1]
+ 14 │ 
+ 15 │ [[axioms]]
+    · ──────────
+ 16 │ kind = "unique"
+    ╰────
+## axiom_unknown_kind_stderr
+  × TOML parse error: unknown variant `uniq`, expected one of `unique`, `not_null`,
+  │ `preserves_sum`, `preserves_count`, `foreign_key`, `no_overlap`, `at_most_once`,
+  │ `at_least_once`, `finite`
+    ╭─[tests/fixtures/schema_axiom_unknown_kind.toml:15:1]
+ 14 │ 
+ 15 │ [[axioms]]
+    · ──────────
+ 16 │ kind = "uniq"
+    ╰────
+## bad_law_column_stderr
+  × unknown column `ordr_id`
+   ╭─[tests/fixtures/bad_law_column.sql:3:4]
+ 2 │ -- @law unique(order_id)
+ 3 │ -- @law not_null(ordr_id)
+   ·    ──────────────────────
+ 4 │ SELECT o.order_id, o.amount AS total_amount
+   ╰────
+## invalid_schema_legacy_laws_stderr
+  × TOML parse error: unknown field `laws`, expected one of `max_bound`, `session`, `tables`,
+  │ `axioms`
+   ╭─[tests/fixtures/invalid_schema_legacy_laws.toml:8:3]
+ 7 │ 
+ 8 │ [[laws]]
+   ·   ────
+ 9 │ kind = "unique"
+   ╰────
+## law_without_law_form_stderr
+  × `foreign_key` has no law form
+   ╭─[tests/fixtures/law_without_law_form.sql:1:4]
+ 1 │ -- @law foreign_key(order_id -> orders.order_id)
+   ·    ─────────────────────────────────────────────
+ 2 │ SELECT order_id FROM payments
+   ╰────
+## multi_file_mixed_text
+==> tests/fixtures/passing_order_totals.sql (bound: 3)
+PASS  unique(order_id)  [proven up to 3 rows/table]
+PASS  not_null(order_id)  [proven up to 3 rows/table]
+PASS  preserves_sum(public.orders.amount -> total_amount)  [proven up to 3 rows/table]
+
+==> tests/fixtures/failing_left_join_fanout.sql (bound: 3)
+FAIL  unique(order_id)  [counterexample found: 4 input rows]
+  Violation: order_id = 0: 2 rows
+  Input table: public.orders (2 rows)
+  ┌──────────┬────────┐
+  │ order_id ┆ amount │
+  ╞══════════╪════════╡
+  │ -1       ┆ 0      │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┤
+  │ 0        ┆ 0      │
+  └──────────┴────────┘
+  Input table: public.payments (2 rows)
+  ┌────────────┬──────────┐
+  │ payment_id ┆ order_id │
+  ╞════════════╪══════════╡
+  │ 0          ┆ 0        │
+  ├╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┤
+  │ 0          ┆ 0        │
+  └────────────┴──────────┘
+  Query output (3 rows)
+  ┌──────────┬──────────────┐
+  │ order_id ┆ total_amount │
+  ╞══════════╪══════════════╡
+  │ -1       ┆ 0            │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ 0        ┆ 0            │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ 0        ┆ 0            │
+  └──────────┴──────────────┘
+FAIL  preserves_sum(public.orders.amount -> total_amount)  [counterexample found: 4 input rows]
+  Violation: SUM(total_amount) = -3, SUM(public.orders.amount) = -2
+  Input table: public.orders (2 rows)
+  ┌──────────┬────────┐
+  │ order_id ┆ amount │
+  ╞══════════╪════════╡
+  │ 1        ┆ -1     │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┤
+  │ 0        ┆ -1     │
+  └──────────┴────────┘
+  Input table: public.payments (2 rows)
+  ┌────────────┬──────────┐
+  │ payment_id ┆ order_id │
+  ╞════════════╪══════════╡
+  │ 0          ┆ 0        │
+  ├╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┤
+  │ 0          ┆ 0        │
+  └────────────┴──────────┘
+  Query output (3 rows)
+  ┌──────────┬──────────────┐
+  │ order_id ┆ total_amount │
+  ╞══════════╪══════════════╡
+  │ 1        ┆ -1           │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ 0        ┆ -1           │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ 0        ┆ -1           │
+  └──────────┴──────────────┘
+## numeric_cast_to_bool_stderr
+  × cannot cast type NUMERIC to BOOL
+   ╭─[tests/fixtures/numeric_cast_to_bool.sql:4:7]
+ 3 │ FROM orders
+ 4 │ WHERE 1.5::bool
+   ·       ───
+   ╰────
+## numeric_field_overflow_stderr
+  × numeric field overflow: A field with precision 4, scale 2 must round to an absolute value less
+  │ than 10^2.
+   ╭─[tests/fixtures/numeric_field_overflow.sql:4:16]
+ 3 │ FROM orders
+ 4 │ WHERE amount < '123.45'::numeric(4,2)
+   ·                ────────
+   ╰────
+## numeric_invalid_literal_stderr
+  × invalid input syntax for type numeric: "abc"
+   ╭─[tests/fixtures/numeric_invalid_literal.sql:4:16]
+ 3 │ FROM orders
+ 4 │ WHERE amount > 'abc'::numeric
+   ·                ─────
+   ╰────
+## numeric_invalid_typmod_stderr
+  × TOML parse error: invalid type "numeric(0,2)": NUMERIC precision 0 must be between 1 and 1000
+   ╭─[tests/fixtures/schema_numeric_invalid_typmod.toml:5:29]
+ 4 │   { name = "order_id", type = "int", nullable = false },
+ 5 │   { name = "amount", type = "numeric(0,2)", nullable = false },
+   ·                             ──────────────
+ 6 │ ]
+   ╰────
+## numeric_nan_quantity_text
+==> tests/fixtures/numeric_nan_quantity.sql (bound: 3)
+FAIL  preserves_sum(public.stock.quantity -> quantity)  [counterexample found: 1 input row]
+  Violation: SUM(quantity) = NULL, SUM(public.stock.quantity) = NaN
+  Input table: public.stock (1 row)
+  ┌─────────┬──────────┐
+  │ item_id ┆ quantity │
+  ╞═════════╪══════════╡
+  │ 0       ┆ NaN      │
+  └─────────┴──────────┘
+  Query output (0 rows)
+## numeric_quantity_totals_text
+==> tests/fixtures/numeric_quantity_totals.sql (bound: 3)
+PASS  unique(quantity)  [proven up to 3 rows/table]
+PASS  not_null(total_amount)  [proven up to 3 rows/table]
+PASS  preserves_sum(public.orders.amount -> total_amount)  [proven up to 3 rows/table]
+## numeric_violated_json
+{
+  "schema": "tests/fixtures/schema_numeric.toml",
+  "files": [
+    {
+      "query": "tests/fixtures/numeric_left_join_fanout.sql",
+      "bound": 3,
+      "results": [
+        {
+          "label": {
+            "law": "preserves_sum",
+            "text": "preserves_sum(public.orders.amount -> total_amount)",
+            "part_of": null,
+            "on": null
+          },
+          "outcome": {
+            "Violated": {
+              "counterexample": {
+                "inputs": {
+                  "public.orders": {
+                    "columns": ["order_id", "amount", "quantity", "fee_rate", "credit_limit", "list_price"],
+                    "rows": [
+                      {
+                        "cells": [
+                          {"Int": 4},
+                          {"Numeric": "-0.03"},
+                          {"Numeric": "-99999"},
+                          {"Numeric": "-0.00999"},
+                          {"Numeric": "-99000"},
+                          {"Numeric": "-Infinity"}
+                        ]
+                      },
+                      {
+                        "cells": [
+                          {"Int": 5},
+                          {"Numeric": "0.01"},
+                          {"Numeric": "-1"},
+                          {"Numeric": "-0.00999"},
+                          {"Numeric": "-99000"},
+                          {"Numeric": "-Infinity"}
+                        ]
+                      }
+                    ]
+                  },
+                  "public.payments": {
+                    "columns": ["payment_id", "order_id"],
+                    "rows": [{"cells": [{"Int": 0}, {"Int": 5}]}, {"cells": [{"Int": 0}, {"Int": 5}]}]
+                  }
+                },
+                "output": {
+                  "columns": ["order_id", "total_amount"],
+                  "rows": [
+                    {"cells": [{"Int": 4}, {"Numeric": "-0.03"}]},
+                    {"cells": [{"Int": 5}, {"Numeric": "0.01"}]},
+                    {"cells": [{"Int": 5}, {"Numeric": "0.01"}]}
+                  ]
+                }
+              },
+              "witness": {"probe": 0, "row": {"cells": [{"Numeric": "-0.02"}, {"Numeric": "-0.01"}]}}
+            }
+          },
+          "violation": "SUM(total_amount) = -0.01, SUM(public.orders.amount) = -0.02"
+        }
+      ]
+    }
+  ]
+}
+## numeric_violated_text
+==> tests/fixtures/numeric_left_join_fanout.sql (bound: 3)
+FAIL  preserves_sum(public.orders.amount -> total_amount)  [counterexample found: 4 input rows]
+  Violation: SUM(total_amount) = -0.01, SUM(public.orders.amount) = -0.02
+  Input table: public.orders (2 rows)
+  ┌──────────┬────────┬──────────┬──────────┬──────────────┬────────────┐
+  │ order_id ┆ amount ┆ quantity ┆ fee_rate ┆ credit_limit ┆ list_price │
+  ╞══════════╪════════╪══════════╪══════════╪══════════════╪════════════╡
+  │ 4        ┆ -0.03  ┆ -99999   ┆ -0.00999 ┆ -99000       ┆ -Infinity  │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ 5        ┆ 0.01   ┆ -1       ┆ -0.00999 ┆ -99000       ┆ -Infinity  │
+  └──────────┴────────┴──────────┴──────────┴──────────────┴────────────┘
+  Input table: public.payments (2 rows)
+  ┌────────────┬──────────┐
+  │ payment_id ┆ order_id │
+  ╞════════════╪══════════╡
+  │ 0          ┆ 5        │
+  ├╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┤
+  │ 0          ┆ 5        │
+  └────────────┴──────────┘
+  Query output (3 rows)
+  ┌──────────┬──────────────┐
+  │ order_id ┆ total_amount │
+  ╞══════════╪══════════════╡
+  │ 4        ┆ -0.03        │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ 5        ┆ 0.01         │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ 5        ┆ 0.01         │
+  └──────────┴──────────────┘
+## session_unknown_time_zone_stderr
+  × TOML parse error: invalid time_zone "Mars/Olympus_Mons": unknown time zone name; sqlws knows
+  │ the zones of the IANA time zone database release 2026f
+   ╭─[tests/fixtures/schema_events_unknown_zone.toml:2:13]
+ 1 │ [session]
+ 2 │ time_zone = "Mars/Olympus_Mons"
+   ·             ───────────────────
+ 3 │ 
+   ╰────
+## single_file_pass_text
+==> tests/fixtures/passing_order_totals.sql (bound: 3)
+PASS  unique(order_id)  [proven up to 3 rows/table]
+PASS  not_null(order_id)  [proven up to 3 rows/table]
+PASS  preserves_sum(public.orders.amount -> total_amount)  [proven up to 3 rows/table]
+## temporal_btc_week_violated_json
+{
+  "schema": "tests/fixtures/schema_temporal_no_key.toml",
+  "files": [
+    {
+      "query": "tests/fixtures/temporal_btc_week.sql",
+      "bound": 3,
+      "results": [
+        {
+          "label": {"law": "unique", "text": "unique(open_time)", "part_of": null, "on": null},
+          "outcome": {
+            "Violated": {
+              "counterexample": {
+                "inputs": {
+                  "public.int_binance_token_prices": {
+                    "columns": ["token", "open_time", "close_time", "open", "high", "low", "close"],
+                    "rows": [
+                      {
+                        "cells": [
+                          {"Text": "BTC"},
+                          {"TimestampTz": "2026-11-01 00:00:00+00"},
+                          {"TimestampTz": "-infinity"},
+                          {"Text": "BTC"},
+                          {"Text": "BTC"},
+                          {"Text": "BTC"},
+                          {"Text": "BTC"}
+                        ]
+                      },
+                      {
+                        "cells": [
+                          {"Text": "BTC"},
+                          {"TimestampTz": "2026-11-01 00:00:00+00"},
+                          {"TimestampTz": "infinity"},
+                          {"Text": "BTC"},
+                          {"Text": "BTC"},
+                          {"Text": "BTC"},
+                          {"Text": "BTC"}
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "output": {
+                  "columns": ["token", "open_time", "close_time", "open", "high", "low", "close"],
+                  "rows": [
+                    {
+                      "cells": [
+                        {"Text": "BTC"},
+                        {"TimestampTz": "2026-11-01 00:00:00+00"},
+                        {"TimestampTz": "-infinity"},
+                        {"Text": "BTC"},
+                        {"Text": "BTC"},
+                        {"Text": "BTC"},
+                        {"Text": "BTC"}
+                      ]
+                    },
+                    {
+                      "cells": [
+                        {"Text": "BTC"},
+                        {"TimestampTz": "2026-11-01 00:00:00+00"},
+                        {"TimestampTz": "infinity"},
+                        {"Text": "BTC"},
+                        {"Text": "BTC"},
+                        {"Text": "BTC"},
+                        {"Text": "BTC"}
+                      ]
+                    }
+                  ]
+                }
+              },
+              "witness": {"probe": 0, "row": {"cells": [{"TimestampTz": "2026-11-01 00:00:00+00"}, {"Int": 2}]}}
+            }
+          },
+          "violation": "open_time = 2026-11-01 00:00:00+00: 2 rows"
+        },
+        {
+          "label": {"law": "not_null", "text": "not_null(open_time)", "part_of": null, "on": null},
+          "outcome": {"Proven": {"bound": 3, "uses": []}},
+          "violation": null
+        }
+      ]
+    }
+  ]
+}
+## temporal_btc_week_violated_text
+==> tests/fixtures/temporal_btc_week.sql (bound: 3)
+FAIL  unique(open_time)  [counterexample found: 2 input rows]
+  Violation: open_time = 2026-11-01 00:00:00+00: 2 rows
+  Input table: public.int_binance_token_prices (2 rows)
+  ┌───────┬────────────────────────┬────────────┬───────┬───────┬───────┬───────┐
+  │ token ┆ open_time              ┆ close_time ┆ open  ┆ high  ┆ low   ┆ close │
+  ╞═══════╪════════════════════════╪════════════╪═══════╪═══════╪═══════╪═══════╡
+  │ "BTC" ┆ 2026-11-01 00:00:00+00 ┆ -infinity  ┆ "BTC" ┆ "BTC" ┆ "BTC" ┆ "BTC" │
+  ├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┤
+  │ "BTC" ┆ 2026-11-01 00:00:00+00 ┆ infinity   ┆ "BTC" ┆ "BTC" ┆ "BTC" ┆ "BTC" │
+  └───────┴────────────────────────┴────────────┴───────┴───────┴───────┴───────┘
+  Query output (2 rows)
+  ┌───────┬────────────────────────┬────────────┬───────┬───────┬───────┬───────┐
+  │ token ┆ open_time              ┆ close_time ┆ open  ┆ high  ┆ low   ┆ close │
+  ╞═══════╪════════════════════════╪════════════╪═══════╪═══════╪═══════╪═══════╡
+  │ "BTC" ┆ 2026-11-01 00:00:00+00 ┆ -infinity  ┆ "BTC" ┆ "BTC" ┆ "BTC" ┆ "BTC" │
+  ├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┤
+  │ "BTC" ┆ 2026-11-01 00:00:00+00 ┆ infinity   ┆ "BTC" ┆ "BTC" ┆ "BTC" ┆ "BTC" │
+  └───────┴────────────────────────┴────────────┴───────┴───────┴───────┴───────┘
+PASS  not_null(open_time)  [proven up to 3 rows/table]
+## temporal_events_week_text
+==> tests/fixtures/temporal_events_week.sql (bound: 3)
+FAIL  unique(event_day)  [counterexample found: 2 input rows]
+  Violation: event_day = 2026-11-01: 2 rows
+  Input table: public.events (2 rows)
+  ┌──────────┬────────────┬─────────────────────┬────────────────────────┐
+  │ event_id ┆ event_day  ┆ logged_at           ┆ seen_at                │
+  ╞══════════╪════════════╪═════════════════════╪════════════════════════╡
+  │ 0        ┆ 2026-11-01 ┆ 2026-11-01 08:00:00 ┆ 2026-11-01 00:00:00+00 │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ 1        ┆ 2026-11-01 ┆ 2026-11-01 08:00:00 ┆ 2026-11-01 00:00:00+00 │
+  └──────────┴────────────┴─────────────────────┴────────────────────────┘
+  Query output (2 rows)
+  ┌──────────┬────────────┬─────────────────────┬────────────────────────┐
+  │ event_id ┆ event_day  ┆ logged_at           ┆ seen_at                │
+  ╞══════════╪════════════╪═════════════════════╪════════════════════════╡
+  │ 0        ┆ 2026-11-01 ┆ 2026-11-01 08:00:00 ┆ 2026-11-01 00:00:00+00 │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ 1        ┆ 2026-11-01 ┆ 2026-11-01 08:00:00 ┆ 2026-11-01 00:00:00+00 │
+  └──────────┴────────────┴─────────────────────┴────────────────────────┘
+PASS  not_null(seen_at)  [proven up to 3 rows/table]
+## temporal_invalid_timestamp_stderr
+  × date/time field value out of range: "2026-02-30 08:00"
+   ╭─[tests/fixtures/temporal_invalid_timestamp.sql:4:30]
+ 3 │ FROM events
+ 4 │ WHERE logged_at >= TIMESTAMP '2026-02-30 08:00'
+   ·                              ──────────────────
+   ╰────
+## temporal_inverted_range_stderr
+  × range lower bound must be less than or equal to range upper bound
+   ╭─[tests/fixtures/temporal_inverted_range.sql:4:38]
+ 3 │ FROM int_binance_token_prices
+ 4 │ WHERE token = 'BTC' AND open_time <@ tstzrange('2026-11-08+00', '2026-11-01+00')
+   ·                                      ───────────────────────────────────────────
+   ╰────
+## temporal_mixed_column_types_stderr
+  × type mismatch in ordering comparison: expected TIMESTAMP, found TIMESTAMPTZ
+   ╭─[tests/fixtures/temporal_mixed_column_types.sql:2:1]
+ 1 │     -- @law unique(event_id)
+ 2 │ ╭─▶ SELECT event_id, logged_at, seen_at
+ 3 │ │   FROM events
+ 4 │ ╰─▶ WHERE logged_at < seen_at
+   ╰────
+## temporal_now_stderr
+  × unsupported SQL construct: `now`, which depends on the current time
+   ╭─[tests/fixtures/temporal_now.sql:4:38]
+ 3 │ FROM int_binance_token_prices
+ 4 │ WHERE token = 'BTC' AND open_time >= now()
+   ·                                      ───
+   ╰────
+## temporal_unknown_zone_literal_stderr
+  × time zone "mars/olympus_mons" not recognized
+   ╭─[tests/fixtures/temporal_unknown_zone_literal.sql:4:50]
+ 3 │ FROM int_binance_token_prices
+ 4 │ WHERE token = 'BTC' AND open_time >= TIMESTAMPTZ '2026-11-01 00:00 Mars/Olympus_Mons'
+   ·                                                  ────────────────────────────────────
+   ╰────
+## unknown_law_stderr
+  × invalid directive syntax: unknown law `uniq`; expected `unique`, `not_null`, `preserves_sum`,
+  │ `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`
+   ╭─[tests/fixtures/unknown_law.sql:1:4]
+ 1 │ -- @law uniq(order_id)
+   ·    ───────────────────
+ 2 │ SELECT order_id FROM payments
+   ╰────
+## unsupported_cte_stderr
+  × unsupported SQL construct: WITH RECURSIVE
+   ╭─[tests/fixtures/unsupported_cte.sql:2:1]
+ 1 │ -- @law unique(order_id)
+ 2 │ WITH RECURSIVE cte AS (SELECT order_id, amount FROM orders)
+   · ───────────────────────────────────────────────────────────
+ 3 │ SELECT order_id FROM cte
+   ╰────
