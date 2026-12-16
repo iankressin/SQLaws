@@ -4,6 +4,7 @@ use sqlws_ir::{
 };
 
 use crate::call::{Args, Call, Value};
+use crate::counts::filtered;
 use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
@@ -138,44 +139,27 @@ fn int_against_numeric() -> Option<Example> {
 
 fn filtered_examples() -> Vec<Example> {
     let filtered_sum = filtered(amount_call());
+    let status_example = |name, orders: &[[Option<i128>; 2]], out: &[[Option<i128>; 1]]| {
+        let tables = unkeyed_tables(orders, out);
+        query_example(name, tables, status_is_one(), filtered_sum.clone(), true)
+    };
     vec![
-        query_example(
+        status_example(
             "filtered_skips_null_and_false",
-            unkeyed_tables(
-                &[[Some(1), Some(5)], [None, Some(7)], [Some(0), Some(9)]],
-                &[[Some(5)]],
-            ),
-            status_is_one(),
-            filtered_sum.clone(),
-            true,
+            &[[Some(1), Some(5)], [None, Some(7)], [Some(0), Some(9)]],
+            &[[Some(5)]],
         ),
-        query_example(
+        status_example(
             "filtered_keeps_duplicates",
-            unkeyed_tables(
-                &[[Some(1), Some(2)], [Some(1), Some(2)], [Some(0), Some(3)]],
-                &[[Some(2)], [Some(2)]],
-            ),
-            status_is_one(),
-            filtered_sum.clone(),
-            true,
+            &[[Some(1), Some(2)], [Some(1), Some(2)], [Some(0), Some(3)]],
+            &[[Some(2)], [Some(2)]],
         ),
-        query_example(
+        status_example(
             "filtered_skips_null_amounts",
-            unkeyed_tables(
-                &[[Some(1), None], [Some(1), Some(4)], [Some(0), Some(3)]],
-                &[[None], [Some(4)]],
-            ),
-            status_is_one(),
-            filtered_sum.clone(),
-            true,
+            &[[Some(1), None], [Some(1), Some(4)], [Some(0), Some(3)]],
+            &[[None], [Some(4)]],
         ),
-        query_example(
-            "filtered_empty_table",
-            unkeyed_tables(&[], &[]),
-            status_is_one(),
-            filtered_sum.clone(),
-            true,
-        ),
+        status_example("filtered_empty_table", &[], &[]),
         query_example(
             "where_without_filtered",
             unkeyed_tables(&[[Some(1), Some(2)], [Some(0), Some(3)]], &[[Some(2)]]),
@@ -190,7 +174,7 @@ fn filtered_examples() -> Vec<Example> {
                 &[[Some(5)]],
             ),
             gt(column("amount"), literal(0)),
-            filtered_sum,
+            filtered(amount_call()),
             true,
         ),
     ]
@@ -318,29 +302,22 @@ fn by_numeric_key_examples() -> Option<Vec<Example>> {
 fn by_filtered_examples() -> Vec<Example> {
     let per_customer =
         filtered(amount_call()).with("by", Value::pairs(&[("customer_id", "customer_id")]));
+    let status_example = |name, orders: &[[Option<i128>; 3]], out: &[[Option<i128>; 2]]| {
+        query_example(name, keyed_tables(orders, out), status_is_one(), per_customer.clone(), true)
+    };
+    let orders = [
+        [Some(1), Some(1), Some(5)],
+        [Some(1), None, Some(7)],
+        [Some(2), Some(0), Some(9)],
+        [None, Some(1), Some(3)],
+    ];
     vec![
-        query_example(
+        status_example(
             "by_filtered_skips_null_and_false",
-            keyed_tables(
-                &[
-                    [Some(1), Some(1), Some(5)],
-                    [Some(1), None, Some(7)],
-                    [Some(2), Some(0), Some(9)],
-                    [None, Some(1), Some(3)],
-                ],
-                &[[Some(1), Some(5)], [None, Some(3)]],
-            ),
-            status_is_one(),
-            per_customer.clone(),
-            true,
+            &orders,
+            &[[Some(1), Some(5)], [None, Some(3)]],
         ),
-        query_example(
-            "by_filtered_empty",
-            keyed_tables(&[], &[]),
-            status_is_one(),
-            per_customer,
-            true,
-        ),
+        status_example("by_filtered_empty", &[], &[]),
     ]
 }
 
@@ -358,14 +335,7 @@ fn keyed_example(
 }
 
 fn amount_call() -> Call {
-    PreservesSum::call()
-        .with("input_table", Value::table("orders"))
-        .with("input_column", Value::column("amount"))
-        .with("output_column", Value::column("amount"))
-}
-
-fn filtered(call: Call) -> Call {
-    call.with("filtered", Value::Flag(true))
+    amount_to_total().with("output_column", Value::column("amount"))
 }
 
 fn status_is_one() -> ScalarExpression {
