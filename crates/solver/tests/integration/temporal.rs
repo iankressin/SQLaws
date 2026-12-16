@@ -1,12 +1,11 @@
 use crate::support::prelude::*;
 
-fn events_catalog(at_type: SqlType, at_nullable: bool) -> Catalog {
-    let seen_at = column("seen_at", at_type, at_nullable);
-    table_catalog("events", vec![not_null_col("id", SqlType::Int), seen_at])
+fn events(seen_at_type: &str) -> Verifier {
+    verifier(tables(&[("events", &format!("id int not null, seen_at {seen_at_type}"))]), 3)
 }
 
-fn days_catalog() -> Catalog {
-    tables(&[("days", "id int not null, d date not null")])
+fn days(max_bound: usize) -> Verifier {
+    verifier(tables(&[("days", "id int not null, d date not null")]), max_bound)
 }
 
 fn timestamp_of(value: &CellValue) -> Timestamp {
@@ -20,28 +19,22 @@ fn date_of(value: &CellValue) -> Date {
 }
 
 #[test]
-fn timestamptz_filter_proves_not_null_because_null_comparisons_are_unknown() {
-    let events = verifier(events_catalog(SqlType::TimestampTz, true), 3);
+fn timestamp_filters_drop_unknown_null_comparisons_and_keep_duplicate_rows_inside_the_range() {
+    let nullable_events = events("timestamptz");
     let law = not_null_law("seen_at");
     let since = gte(ucol("seen_at"), timestamptz_lit(midnight(2026, 11, 1)));
-    events.proves(&project_columns(scan_where("events", since), &["seen_at"]), &law);
+    nullable_events.proves(&project_columns(scan_where("events", since), &["seen_at"]), &law);
     let unfiltered = project_columns(scan("events", None), &["seen_at"]);
-    let cx = events.violates(&unfiltered, &law, "SELECT seen_at FROM events");
+    let cx = nullable_events.violates(&unfiltered, &law, "SELECT seen_at FROM events");
     assert!(cx.output.rows.iter().any(|row| row.cells == [CellValue::Null]));
-}
 
-#[test]
-fn timestamp_range_filter_violates_unique_with_duplicate_rows_inside_the_range() {
     let (from, until) = (midnight(2026, 11, 1), midnight(2026, 11, 8));
     let in_range =
         and(gte(ucol("seen_at"), timestamp_lit(from)), lt(ucol("seen_at"), timestamp_lit(until)));
     let plan = project_columns(scan_where("events", in_range), &["seen_at"]);
-    let events = verifier(events_catalog(SqlType::Timestamp, false), 3);
-    let sql = concat!(
-        "SELECT seen_at FROM events ",
-        "WHERE seen_at >= TIMESTAMP '2026-11-01 00:00:00' AND seen_at < TIMESTAMP '2026-11-08 00:00:00'",
-    );
-    let cx = events.violates(&plan, &unique_law(&["seen_at"], false), sql);
+    let sql = "SELECT seen_at FROM events WHERE seen_at >= TIMESTAMP '2026-11-01 00:00:00' \
+        AND seen_at < TIMESTAMP '2026-11-08 00:00:00'";
+    let cx = events("timestamp not null").violates(&plan, &unique_law(&["seen_at"], false), sql);
     let output_instants: Vec<Timestamp> =
         column_cells(&cx.output, "seen_at").iter().map(timestamp_of).collect();
     assert!(output_instants.len() >= 2, "a duplicate needs two output rows: {cx:?}");
@@ -51,35 +44,32 @@ fn timestamp_range_filter_violates_unique_with_duplicate_rows_inside_the_range()
 }
 
 #[test]
-fn no_date_or_timestamptz_sorts_beyond_the_infinities() {
-    let days = verifier(days_catalog(), 3);
+fn no_value_sorts_beyond_the_infinities_and_strict_bounds_drop_exactly_the_infinite_dates() {
+    let days_table = days(3);
     let unique_id = unique_law(&["id"], false);
+    let preserves_ids = preserves_sum_law("days", "id", "id");
     let beyond_dates =
         [lt(ucol("d"), date_lit(Date::NEG_INFINITY)), gt(ucol("d"), date_lit(Date::INFINITY))];
     for predicate in beyond_dates {
-        days.proves(&project_columns(scan_where("days", predicate), &["id"]), &unique_id);
+        days_table.proves(&project_columns(scan_where("days", predicate), &["id"]), &unique_id);
     }
     let between_infinities =
         and(gte(ucol("d"), date_lit(Date::NEG_INFINITY)), lte(ucol("d"), date_lit(Date::INFINITY)));
     let keeps_every_row = project_columns(scan_where("days", between_infinities), &["id"]);
-    days.proves(&keeps_every_row, &preserves_sum_law("days", "id", "id"));
+    days_table.proves(&keeps_every_row, &preserves_ids);
     let beyond_timestamptz = gt(ucol("seen_at"), timestamptz_lit(Timestamp::INFINITY));
-    let events = verifier(events_catalog(SqlType::TimestampTz, false), 3);
-    events.proves(&project_columns(scan_where("events", beyond_timestamptz), &["id"]), &unique_id);
-}
+    let no_events = project_columns(scan_where("events", beyond_timestamptz), &["id"]);
+    events("timestamptz not null").proves(&no_events, &unique_id);
 
-#[test]
-fn strict_infinity_bounds_drop_exactly_the_infinite_dates() {
     let strictly_finite =
         and(gt(ucol("d"), date_lit(Date::NEG_INFINITY)), lt(ucol("d"), date_lit(Date::INFINITY)));
     let plan = project_columns(scan_where("days", strictly_finite), &["id", "d"]);
-    let law = preserves_sum_law("days", "id", "id");
     let sql = "SELECT id, d FROM days WHERE d > DATE '-infinity' AND d < DATE 'infinity'";
-    let cx = verifier(days_catalog(), 3).violates(&plan, &law, sql);
-    let days = input_table(&cx, "days");
-    let all_dates: Vec<Date> = column_cells(days, "d").iter().map(date_of).collect();
+    let cx = days_table.violates(&plan, &preserves_ids, sql);
+    let input_days = input_table(&cx, "days");
+    let all_dates: Vec<Date> = column_cells(input_days, "d").iter().map(date_of).collect();
     let dropped_rows =
-        days.rows.iter().zip(all_dates).filter(|(row, _)| !cx.output.rows.contains(row));
+        input_days.rows.iter().zip(all_dates).filter(|(row, _)| !cx.output.rows.contains(row));
     let dropped: Vec<Date> = dropped_rows.map(|(_, date)| date).collect();
     assert!(!dropped.is_empty(), "a violation must drop a row: {cx:?}");
     assert!(dropped.iter().all(|date| !date.is_finite()), "only infinities are dropped: {cx:?}");
@@ -93,7 +83,7 @@ fn date_aggregates_sum_unsatisfiable_filters_to_null_and_group_null_dates_into_o
     let totals = vec![agg_sum(uref("id"), "total"), agg_count_star("n")];
     let plan = aggregate(empty_filter, Vec::new(), totals);
     let sql = "SELECT CAST(SUM(id) AS HUGEINT) AS total, COUNT(*) AS n FROM days WHERE d > DATE 'infinity'";
-    let cx = verifier(days_catalog(), 2).violates(&plan, &not_null_law("total"), sql);
+    let cx = days(2).violates(&plan, &not_null_law("total"), sql);
     assert_eq!(cx.output.rows, [row([CellValue::Null, CellValue::Int(0)])]);
 
     let plan =

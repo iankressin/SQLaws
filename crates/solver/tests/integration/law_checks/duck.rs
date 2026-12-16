@@ -23,6 +23,7 @@ pub(crate) fn probe_row_counts(
     let outputs = session.execute_batch(&sql, catalog, datasets).unwrap_or_else(|err| {
         panic!("DuckDB must run the probes of `{}`: {err:?}\n{sql}", claim.label.text)
     });
+    assert_eq!(outputs.len(), datasets.len(), "one count row per dataset for {}", claim.label.text);
     outputs.iter().map(|output| counts_of(claim, output)).collect()
 }
 

@@ -4,7 +4,7 @@ pub(crate) fn pin_dataset(catalog: &Catalog, dataset: &Dataset) -> Vec<Claim> {
     catalog.tables.keys().map(|table| pin_table(table, dataset.get(table))).collect()
 }
 
-pub(crate) fn largest_table(dataset: &Dataset) -> VerificationBound {
+pub(super) fn largest_table(dataset: &Dataset) -> VerificationBound {
     let largest = dataset.values().map(|instance| instance.rows.len()).max().unwrap_or(1);
     bound(largest.max(1))
 }
@@ -12,7 +12,7 @@ pub(crate) fn largest_table(dataset: &Dataset) -> VerificationBound {
 fn pin_table(table: &TableName, instance: Option<&TableInstance>) -> Claim {
     let filled = instance.filter(|instance| !instance.rows.is_empty());
     let probes = filled.map_or_else(
-        || vec![probe(table, table_scan(table))],
+        || vec![probe(table, scan_table(table))],
         |instance| pinned_rows(table, instance),
     );
     Claim { label: label("pinned", format!("pinned({table})"), Some(table.clone())), probes }
@@ -25,7 +25,7 @@ pub(super) fn label(law: &str, text: String, on: Option<TableName>) -> ClaimLabe
 fn pinned_rows(table: &TableName, instance: &TableInstance) -> Vec<Probe> {
     let copies = multiplicities(&instance.rows);
     let known = disjunction(copies.keys().map(|row| matches(&instance.columns, row)));
-    let stray = filter(table_scan(table), unary(UnaryOp::Not, known));
+    let stray = filter(scan_table(table), unary(UnaryOp::Not, known));
     let miscounted = copies.iter().map(|(row, count)| {
         probe(table, miscounted(table, matches(&instance.columns, row), *count))
     });
@@ -46,7 +46,7 @@ fn miscounted(
     copies: usize,
 ) -> RelationalExpression {
     let copies = i64::try_from(copies).expect("a row count fits in i64");
-    filter(count_rows(filter(table_scan(table), matching)), neq(ucol("n"), int_lit(copies)))
+    filter(count_rows(filter(scan_table(table), matching)), neq(ucol("n"), int_lit(copies)))
 }
 
 fn matches(columns: &[ColumnName], row: &Row) -> ScalarExpression {
@@ -89,10 +89,6 @@ fn disjunction(parts: impl IntoIterator<Item = ScalarExpression>) -> ScalarExpre
 
 pub(super) fn count_rows(input: RelationalExpression) -> RelationalExpression {
     aggregate(input, Vec::new(), vec![agg_count_star("n")])
-}
-
-pub(super) fn table_scan(table: &TableName) -> RelationalExpression {
-    RelationalExpression::Scan { table: table.clone(), alias: None }
 }
 
 fn probe(table: &TableName, rows: RelationalExpression) -> Probe {

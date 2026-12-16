@@ -10,8 +10,7 @@ fn input_checks_judge_axioms_over_nullable_columns() {
     let not_null_k = not_null_axiom("items", "k");
     let nulls_equal = unique_axiom("t", &["a"], false);
     let nulls_distinct = unique_axiom("t", &["a"], true);
-    let violated =
-        |axiom: &Call| Err(OracleError::AxiomViolated { axiom: Box::new(axiom.clone()) });
+    let violated = |axiom: &Call| Err(axiom_violated(axiom));
     let cases = [
         (nullable_int_column("items", "k", &[int(7)]), &not_null_k, Ok(())),
         (nullable_int_column("items", "k", &[NULL]), &not_null_k, violated(&not_null_k)),

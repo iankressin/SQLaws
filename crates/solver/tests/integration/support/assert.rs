@@ -22,19 +22,24 @@ impl Verifier {
         spec(self.catalog.clone(), self.axioms.clone(), vec![law.clone()], self.max_bound)
     }
 
-    /// [`assert_proven`] up to this verifier's bound.
+    /// Asserts that `law` is proven over the `PostgreSQL` input domain up to this verifier's bound.
     pub(crate) fn proves(&self, plan: &RelationalExpression, law: &Call) {
-        assert_proven(plan, &self.spec(law), law, self.max_bound);
+        let violation = self.find_violation(plan, law);
+        assert_eq!(violation, None, "expected Proven {{ bound: {} }}", self.max_bound);
     }
 
-    /// [`expect_violated_oracle_ok`]: the counterexample must replay in `DuckDB` as `sql`.
+    /// The counterexample over the `DuckDB` input domain, which must replay in `DuckDB` as `sql`.
     pub(crate) fn violates(
         &self,
         plan: &RelationalExpression,
         law: &Call,
         sql: &str,
     ) -> Counterexample {
-        expect_violated_oracle_ok(plan, &self.spec(law), law, sql)
+        let (cx, _) = violated(self.outcome_in(plan, law, duckdb_input_domain()));
+        verify_counterexample(sql, plan, &self.spec(law), law, &cx).unwrap_or_else(|err| {
+            panic!("DuckDB oracle rejected counterexample for `{sql}`: {err:?}")
+        });
+        cx
     }
 
     pub(crate) fn outcome_in(
@@ -43,7 +48,10 @@ impl Verifier {
         law: &Call,
         domain: InputDomain,
     ) -> Outcome {
-        result_for(plan, &self.spec(law), law, domain).outcome
+        let pairs = verified_in_domain(plan, &self.spec(law), domain);
+        let [(_, result)] = <[_; 1]>::try_from(pairs)
+            .unwrap_or_else(|pairs| panic!("expected exactly one result for {law:?}: {pairs:#?}"));
+        result.outcome
     }
 
     /// The counterexample over the `PostgreSQL` input domain, or `None` once the law is proven up to
@@ -61,76 +69,50 @@ impl Verifier {
             }
         }
     }
-}
 
-pub(crate) fn assert_proven(
-    plan: &RelationalExpression,
-    spec: &CallSpec,
-    expected_law: &Call,
-    expected_bound: usize,
-) {
-    let result = result_for(plan, spec, expected_law, InputDomain::POSTGRES);
-    match result.outcome {
-        Outcome::Proven { bound: actual, uses: _ } => assert_eq!(actual, bound(expected_bound)),
-        Outcome::Violated { counterexample, witness } => panic!(
-            "expected Proven {{ bound: {expected_bound} }}, got Violated({counterexample:?}, {witness:?})"
-        ),
+    /// The SMT-LIB dump of the claim `law` binds at `plan`, up to this verifier's bound.
+    pub(crate) fn smt2(
+        &self,
+        plan: &RelationalExpression,
+        law: &Call,
+    ) -> Result<String, SolverError> {
+        let bound_spec =
+            self.spec(law).bind(plan).unwrap_or_else(|err| panic!("the spec must bind: {err:?}"));
+        let claim =
+            bound_spec.spec.laws.first().unwrap_or_else(|| panic!("{law:?} binds no claim"));
+        dump_smt2(plan, &bound_spec.spec, claim, bound(self.max_bound))
+    }
+
+    /// [`Self::smt2`], asserting that a second dump is identical and matches the snapshot `name`.
+    pub(crate) fn assert_smt2_snapshot(
+        &self,
+        plan: &RelationalExpression,
+        law: &Call,
+        name: &str,
+    ) -> String {
+        let smt2 = self.smt2(plan, law).expect("dump_smt2 must succeed");
+        assert_eq!(self.smt2(plan, law), Ok(smt2.clone()), "dump_smt2 must be deterministic");
+        let mut settings = insta::Settings::clone_current();
+        settings.set_snapshot_path(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots"));
+        settings.set_prepend_module_to_snapshot(false);
+        settings.bind(|| {
+            insta::assert_snapshot!(name, smt2);
+        });
+        smt2
     }
 }
 
-pub(crate) fn expect_violated_oracle_ok(
-    plan: &RelationalExpression,
-    spec: &CallSpec,
-    expected_law: &Call,
-    sql: &str,
-) -> Counterexample {
-    let result = result_for(plan, spec, expected_law, duckdb_input_domain());
-    let cx = match result.outcome {
-        Outcome::Violated { counterexample, witness: _ } => counterexample,
-        Outcome::Proven { bound, uses: _ } => {
-            panic!("expected Violated, got Proven {{ bound: {bound} }}")
-        }
+pub(crate) fn is_proven_up_to(outcome: &Outcome, max_bound: usize) -> bool {
+    match outcome {
+        Outcome::Proven { bound: proven, uses: _ } => *proven == bound(max_bound),
+        Outcome::Violated { counterexample: _, witness: _ } => false,
+    }
+}
+
+/// The counterexample and witness of a violation; panics on a proof.
+pub(crate) fn violated(outcome: Outcome) -> (Counterexample, Witness) {
+    let Outcome::Violated { counterexample, witness } = outcome else {
+        panic!("expected Violated, got {outcome:#?}")
     };
-    verify_counterexample(sql, plan, spec, expected_law, &cx)
-        .unwrap_or_else(|err| panic!("DuckDB oracle rejected counterexample for `{sql}`: {err:?}"));
-    cx
-}
-
-fn result_for(
-    plan: &RelationalExpression,
-    spec: &CallSpec,
-    expected_law: &Call,
-    domain: InputDomain,
-) -> ClaimResult {
-    let pairs = verified_in_domain(plan, spec, domain);
-    let mut matching = pairs.into_iter().filter(|(call, _)| call == expected_law);
-    let (Some((_, result)), None) = (matching.next(), matching.next()) else {
-        panic!("expected exactly one result for {expected_law:?}, laws: {:#?}", spec.laws);
-    };
-    result
-}
-
-pub(crate) fn law_smt2(
-    plan: &RelationalExpression,
-    spec: &CallSpec,
-    law: &Call,
-    max_bound: usize,
-) -> Result<String, SolverError> {
-    let bound_spec = spec.bind(plan).unwrap_or_else(|err| panic!("the spec must bind: {err:?}"));
-    let claim = bound_spec
-        .law_calls
-        .iter()
-        .zip(&bound_spec.spec.laws)
-        .find_map(|(call, claim)| (call == law).then_some(claim))
-        .unwrap_or_else(|| panic!("{law:?} must be one of the spec's laws"));
-    dump_smt2(plan, &bound_spec.spec, claim, bound(max_bound))
-}
-
-pub(crate) fn assert_smt2_snapshot(name: &str, smt2: &str) {
-    let mut settings = insta::Settings::clone_current();
-    settings.set_snapshot_path(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots"));
-    settings.set_prepend_module_to_snapshot(false);
-    settings.bind(|| {
-        insta::assert_snapshot!(name, smt2);
-    });
+    (counterexample, witness)
 }

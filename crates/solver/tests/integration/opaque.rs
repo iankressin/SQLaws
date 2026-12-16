@@ -1,17 +1,7 @@
 use crate::support::prelude::*;
 
-const SESSIONS_LEFT_JOIN_SQL: &str = concat!(
-    "SELECT s.sid AS sid, a.id AS account, a.owner AS owner ",
-    "FROM sessions s LEFT JOIN accounts a ON s.account_id = a.id",
-);
-
 const OWNER_GROUPS_SQL: &str =
     "SELECT owner, COUNT(*) AS total_rows, COUNT(owner) AS owners FROM accounts GROUP BY owner";
-
-const MATCHED_TOTALS_SQL: &str = concat!(
-    "SELECT SUM(n) AS total, COUNT(owner) AS owners, COUNT(*) AS matched ",
-    "FROM accounts WHERE id = owner",
-);
 
 const ACCOUNTS_COLUMNS: &str = "id opaque not null, owner opaque, n int not null";
 
@@ -45,13 +35,6 @@ fn owner_groups() -> RelationalExpression {
     aggregate(scan("accounts", None), vec![uref("owner")], counts)
 }
 
-fn sessions_left_join_accounts() -> RelationalExpression {
-    let on = eq(qcol("s", "account_id"), qcol("a", "id"));
-    let joined = join(JoinKind::Left, scan("sessions", Some("s")), scan("accounts", Some("a")), on);
-    let a = |column| qcol("a", column);
-    project(joined, vec![(qcol("s", "sid"), "sid"), (a("id"), "account"), (a("owner"), "owner")])
-}
-
 fn is_synthetic_token(value: &CellValue) -> bool {
     matches!(value, CellValue::Opaque(label) if label.starts_with('v'))
 }
@@ -59,11 +42,10 @@ fn is_synthetic_token(value: &CellValue) -> bool {
 #[test]
 fn opaque_comparisons_drop_null_operands_and_keep_rows_by_token_equality() {
     let law = not_null_law("owner");
-    for op in [BinaryOp::Eq, BinaryOp::Neq] {
-        accounts().proves(&accounts_where(id_versus_owner(op), &["owner"]), &law);
-    }
     let negated = unary(UnaryOp::Not, id_versus_owner(BinaryOp::Eq));
-    accounts().proves(&accounts_where(negated, &["owner"]), &law);
+    for predicate in [id_versus_owner(BinaryOp::Eq), id_versus_owner(BinaryOp::Neq), negated] {
+        accounts().proves(&accounts_where(predicate, &["owner"]), &law);
+    }
 
     let plan = accounts_where(id_versus_owner(BinaryOp::Eq), &["id", "owner"]);
     let law = unique_law(&["id"], false);
@@ -79,8 +61,8 @@ fn opaque_comparisons_drop_null_operands_and_keep_rows_by_token_equality() {
     let sql = "SELECT id, owner, n FROM accounts WHERE id <> owner";
     let cx = accounts().violates(&plan, &unique_law(&["n"], false), sql);
     assert!(cx.output.rows.len() >= 2, "{cx:?}");
-    for (id, owner) in column_cells(&cx.output, "id").iter().zip(&column_cells(&cx.output, "owner"))
-    {
+    let owner_cells = column_cells(&cx.output, "owner");
+    for (id, owner) in column_cells(&cx.output, "id").iter().zip(&owner_cells) {
         assert!(is_synthetic_token(id) && is_synthetic_token(owner), "{cx:?}");
         assert_ne!(id, owner, "{cx:?}");
     }
@@ -104,34 +86,40 @@ fn opaque_null_checks_are_two_valued_and_typed_nulls_project_as_null() {
 
 #[test]
 fn left_join_on_an_opaque_key_pads_and_fans_out_until_foreign_and_unique_keys_hold() {
-    let plan = sessions_left_join_accounts();
+    let on = eq(qcol("s", "account_id"), qcol("a", "id"));
+    let joined = join(JoinKind::Left, scan("sessions", Some("s")), scan("accounts", Some("a")), on);
+    let account = |column| qcol("a", column);
+    let items =
+        vec![(qcol("s", "sid"), "sid"), (account("id"), "account"), (account("owner"), "owner")];
+    let plan = project(joined, items);
+    let sql = "SELECT s.sid AS sid, a.id AS account, a.owner AS owner \
+        FROM sessions s LEFT JOIN accounts a ON s.account_id = a.id";
     let law = not_null_law("account");
-    let cx = sessions_and_accounts("opaque not null").violates(&plan, &law, SESSIONS_LEFT_JOIN_SQL);
+    let required = sessions_and_accounts("opaque not null");
+    let cx = required.violates(&plan, &law, sql);
     assert!(column_cells(&cx.output, "account").iter().any(CellValue::is_null), "{cx:?}");
     let fk = fk_axiom("sessions", "account_id", "accounts", "id");
-    sessions_and_accounts("opaque not null").with(vec![fk.clone()]).proves(&plan, &law);
-    let optional = sessions_and_accounts("opaque").with(vec![fk.clone()]);
-    let cx = optional.violates(&plan, &law, SESSIONS_LEFT_JOIN_SQL);
-    let sessions = input_table(&cx, "sessions");
-    assert!(column_cells(sessions, "account_id").iter().any(CellValue::is_null), "{cx:?}");
-    let axioms = vec![fk, not_null_axiom("sessions", "account_id")];
-    sessions_and_accounts("opaque").with(axioms).proves(&plan, &law);
+    required.with(vec![fk.clone()]).proves(&plan, &law);
+    let optional = sessions_and_accounts("opaque");
+    let cx = optional.with(vec![fk.clone()]).violates(&plan, &law, sql);
+    assert!(input_cells(&cx, "sessions", "account_id").iter().any(CellValue::is_null), "{cx:?}");
+    optional.with(vec![fk, not_null_axiom("sessions", "account_id")]).proves(&plan, &law);
 
     let law = unique_law(&["sid"], false);
     let session_key = unique_axiom("sessions", &["sid"], false);
-    let fan_out = sessions_and_accounts("opaque not null").with(vec![session_key.clone()]);
-    let cx = fan_out.violates(&plan, &law, SESSIONS_LEFT_JOIN_SQL);
-    let ids = column_cells(input_table(&cx, "accounts"), "id");
+    let cx = required.with(vec![session_key.clone()]).violates(&plan, &law, sql);
+    let ids = input_cells(&cx, "accounts", "id");
     assert_eq!(ids.len(), 2, "{cx:?}");
     assert!(is_synthetic_token(&ids[0]) && ids[0] == ids[1], "{cx:?}");
     let axioms = vec![session_key, unique_axiom("accounts", &["id"], true)];
-    sessions_and_accounts("opaque not null").with(axioms).proves(&plan, &law);
+    required.with(axioms).proves(&plan, &law);
 }
 
 #[test]
 fn group_by_and_distinct_collapse_opaque_tokens_and_nulls_into_single_rows() {
     for nulls_distinct in [false, true] {
         accounts().proves(&owner_groups(), &unique_law(&["owner"], nulls_distinct));
+        accounts().proves(&distinct(owners()), &unique_law(&["owner"], nulls_distinct));
     }
     let cx = accounts().violates(&owner_groups(), &not_null_law("owner"), OWNER_GROUPS_SQL);
     let owner_cells = column_cells(&cx.output, "owner");
@@ -145,9 +133,6 @@ fn group_by_and_distinct_collapse_opaque_tokens_and_nulls_into_single_rows() {
         column_cells(&cx.output, "owner").into_iter().filter(|value| !value.is_null()).collect();
     assert!(tokens.iter().all(is_synthetic_token), "{cx:?}");
     assert!(tokens.iter().collect::<BTreeSet<_>>().len() < tokens.len(), "{cx:?}");
-    for nulls_distinct in [false, true] {
-        accounts().proves(&distinct(owners()), &unique_law(&["owner"], nulls_distinct));
-    }
     let sql = "SELECT DISTINCT owner FROM accounts";
     let cx = accounts().violates(&distinct(owners()), &not_null_law("owner"), sql);
     assert_eq!(cx.output.rows, vec![row([CellValue::Null])], "{cx:?}");
@@ -180,7 +165,9 @@ fn ungrouped_aggregate_over_no_matching_opaque_rows_sums_to_null_and_counts_zero
         agg_count_star("matched"),
     ];
     let plan = aggregate(scan_where("accounts", id_versus_owner(BinaryOp::Eq)), Vec::new(), totals);
-    let cx = accounts().violates(&plan, &not_null_law("total"), MATCHED_TOTALS_SQL);
+    let sql = "SELECT SUM(n) AS total, COUNT(owner) AS owners, COUNT(*) AS matched \
+        FROM accounts WHERE id = owner";
+    let cx = accounts().violates(&plan, &not_null_law("total"), sql);
     let zero = || CellValue::Int(0);
     assert_eq!(cx.output.rows, vec![row([CellValue::Null, zero(), zero()])], "{cx:?}");
     accounts().proves(&plan, &not_null_law("owners"));
