@@ -1,0 +1,31 @@
+---
+source: crates/frontend/tests/frontend/join_using.rs
+expression: "plan_report(&[\"SELECT ta.id FROM ta JOIN tb USING (event_day) WHERE event_day = '2026-11-01'\",\n\"SELECT ta.id FROM ta JOIN tb USING (event_day) \\\n         WHERE event_day BETWEEN '2026-11-01' AND '2026-11-08'\",\n\"SELECT ta.id FROM ta JOIN tb USING (event_day) \\\n         WHERE event_day <@ daterange('2026-11-01', '2026-11-08')\",\n\"SELECT event_day::date AS d FROM ta JOIN tb USING (event_day)\",])"
+---
+SELECT ta.id FROM ta JOIN tb USING (event_day) WHERE event_day = '2026-11-01'
+  Project [ta.id AS id]
+    Filter [public.ta.event_day = DATE '2026-11-01']
+      Join [INNER ON public.ta.event_day = public.tb.event_day]
+        Scan public.ta
+        Scan public.tb
+  columns: id Int NOT NULL
+SELECT ta.id FROM ta JOIN tb USING (event_day) WHERE event_day BETWEEN '2026-11-01' AND '2026-11-08'
+  Project [ta.id AS id]
+    Filter [(public.ta.event_day >= DATE '2026-11-01') AND (public.ta.event_day <= DATE '2026-11-08')]
+      Join [INNER ON public.ta.event_day = public.tb.event_day]
+        Scan public.ta
+        Scan public.tb
+  columns: id Int NOT NULL
+SELECT ta.id FROM ta JOIN tb USING (event_day) WHERE event_day <@ daterange('2026-11-01', '2026-11-08')
+  Project [ta.id AS id]
+    Filter [(public.ta.event_day >= DATE '2026-11-01') AND (public.ta.event_day < DATE '2026-11-08')]
+      Join [INNER ON public.ta.event_day = public.tb.event_day]
+        Scan public.ta
+        Scan public.tb
+  columns: id Int NOT NULL
+SELECT event_day::date AS d FROM ta JOIN tb USING (event_day)
+  Project [public.ta.event_day AS d]
+    Join [INNER ON public.ta.event_day = public.tb.event_day]
+      Scan public.ta
+      Scan public.tb
+  columns: d Date NOT NULL

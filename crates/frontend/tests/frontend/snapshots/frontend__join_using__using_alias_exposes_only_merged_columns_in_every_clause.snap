@@ -1,0 +1,46 @@
+---
+source: crates/frontend/tests/frontend/join_using.rs
+expression: "plan_report(&[\"SELECT j.x AS jx, a.x AS ax, b.x AS bx, x FROM a LEFT JOIN b USING (x) AS j\",\n\"SELECT j.* FROM a INNER JOIN b USING (y, x) AS j\",\n\"SELECT * FROM a INNER JOIN b USING (x, y) AS j\",\n\"SELECT j.x, COUNT(j.x) AS cnt, SUM(j.x) AS total \\\n         FROM a LEFT JOIN b USING (x) AS j WHERE j.x > 0 GROUP BY j.x\",\n\"SELECT j.x, k.k_only FROM a JOIN d USING (x) AS j INNER JOIN k ON j.x = k.x\",\n\"SELECT j.* FROM a LEFT JOIN b USING (x) AS j INNER JOIN k USING (x)\",])"
+---
+SELECT j.x AS jx, a.x AS ax, b.x AS bx, x FROM a LEFT JOIN b USING (x) AS j
+  Project [public.a.x AS jx, a.x AS ax, b.x AS bx, public.a.x AS x]
+    Join [LEFT ON public.a.x = public.b.x]
+      Scan public.a
+      Scan public.b
+  columns: jx Int NOT NULL, ax Int NOT NULL, bx Int NULL, x Int NOT NULL
+SELECT j.* FROM a INNER JOIN b USING (y, x) AS j
+  Project [public.a.y AS y, public.a.x AS x]
+    Join [INNER ON (public.a.y = public.b.y) AND (public.a.x = public.b.x)]
+      Scan public.a
+      Scan public.b
+  columns: y Int NULL, x Int NOT NULL
+SELECT * FROM a INNER JOIN b USING (x, y) AS j
+  Project [public.a.x AS x, public.a.y AS y, public.a.z AS z, public.a.a_only AS a_only, public.b.b_only AS b_only]
+    Join [INNER ON (public.a.x = public.b.x) AND (public.a.y = public.b.y)]
+      Scan public.a
+      Scan public.b
+  columns: x Int NOT NULL, y Int NULL, z Text NOT NULL, a_only Text NOT NULL, b_only Int NOT NULL
+SELECT j.x, COUNT(j.x) AS cnt, SUM(j.x) AS total FROM a LEFT JOIN b USING (x) AS j WHERE j.x > 0 GROUP BY j.x
+  Project [public.a.x AS x, cnt AS cnt, total AS total]
+    Aggregate [group_by: public.a.x; aggs: COUNT(public.a.x) AS cnt, SUM(public.a.x) AS total]
+      Filter [public.a.x > 0]
+        Join [LEFT ON public.a.x = public.b.x]
+          Scan public.a
+          Scan public.b
+  columns: x Int NOT NULL, cnt Int NOT NULL, total Int NULL
+SELECT j.x, k.k_only FROM a JOIN d USING (x) AS j INNER JOIN k ON j.x = k.x
+  Project [public.a.x AS x, k.k_only AS k_only]
+    Join [INNER ON public.a.x = k.x]
+      Join [INNER ON public.a.x = public.d.x]
+        Scan public.a
+        Scan public.d
+      Scan public.k
+  columns: x Int NOT NULL, k_only Bool NOT NULL
+SELECT j.* FROM a LEFT JOIN b USING (x) AS j INNER JOIN k USING (x)
+  Project [public.a.x AS x]
+    Join [INNER ON public.a.x = public.k.x]
+      Join [LEFT ON public.a.x = public.b.x]
+        Scan public.a
+        Scan public.b
+      Scan public.k
+  columns: x Int NOT NULL
