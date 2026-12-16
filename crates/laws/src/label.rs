@@ -74,9 +74,9 @@ impl Printer<'_, '_> {
             }
             Param::Columns(field) => {
                 let columns = self.args.optional_columns(field)?;
-                let same_names: KeyPairs =
+                let unmapped_keys: KeyPairs =
                     columns.into_iter().map(|column| (column.clone(), column)).collect();
-                Ok(key_list(&same_names).map(|list| format!("{field} = {list}")))
+                Ok(key_list(&unmapped_keys).map(|list| format!("{field} = {list}")))
             }
             Param::Flag(_)
             | Param::KeyMap(_)

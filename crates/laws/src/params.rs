@@ -165,6 +165,10 @@ mod tests {
             "law([other_schema.]other_table[, by = (a -> b)][, filtered = true])"
         );
         assert_eq!(
+            OPTIONAL_ARROW.syntax("law"),
+            "law([input_schema.]input_table[ -> output_column][, filtered = true])"
+        );
+        assert_eq!(
             OPTIONAL_ARROW.fields(Form::Axiom),
             ["input_table", "input_schema", "output_column", "filtered", "table", "schema"]
         );

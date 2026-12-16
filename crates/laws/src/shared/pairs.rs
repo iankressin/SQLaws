@@ -108,8 +108,7 @@ fn right_slot(index: usize) -> ColumnName {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::validate_claim;
-    use sqlws_ir::{Catalog, Claim, ClaimLabel, Piece, RelationalExpression};
+    use sqlws_ir::{Catalog, Claim, ClaimLabel, Piece, RelationalExpression, validate_claim};
 
     use super::*;
     use crate::shared::logic::lt;
