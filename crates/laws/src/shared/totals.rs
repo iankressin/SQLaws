@@ -83,7 +83,8 @@ impl Totals {
         compare: Compare,
     ) -> Result<Self, LawError> {
         let rows = site.host.relation(&input.table)?;
-        let input_table = resolved_table(&rows, &input.table)?;
+        let unknown = || HostError::UnknownTable(input.table.clone());
+        let input_table = rows.table().cloned().ok_or_else(unknown)?;
         Ok(Self { input, input_table, output_measure: output, by, compare })
     }
 
@@ -253,10 +254,6 @@ fn marked_keys<'c>(rows: Relation<'c>, keys: &Keys) -> Result<Relation<'c>, IrEr
     let mut items = key_items(&rows, keys)?;
     items.push((always().into_expression(), ColumnName::new("hit")));
     rows.project(items)
-}
-
-fn resolved_table(rows: &Relation<'_>, input: &TableRef) -> Result<TableName, HostError> {
-    rows.table().cloned().ok_or_else(|| HostError::UnknownTable(input.clone()))
 }
 
 pub(crate) fn summable_columns(rows: &Relation<'_>) -> Vec<ColumnName> {

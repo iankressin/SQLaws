@@ -42,7 +42,10 @@ impl Printer<'_, '_> {
                 Ok(Some(printed.join(", ")))
             }
             Param::Flag(field) => Ok(self.args.flag(field)?.then(|| format!("{field} = true"))),
-            Param::KeyMap(field) => self.key_map(field),
+            Param::KeyMap(field) => {
+                let pairs = self.args.key_map(field)?;
+                Ok(key_list(&pairs).map(|keys| format!("{field} = {keys}")))
+            }
             Param::Table { table, schema } => self.table(table, schema).map(Some),
             Param::TableColumn { table, schema, column } => {
                 let table = self.table(table, schema)?;
@@ -93,11 +96,6 @@ impl Printer<'_, '_> {
         let reference = self.args.table(table, schema)?;
         let relation = self.site.host.relation(&reference)?;
         Ok(relation.table().map_or_else(|| reference.to_string(), ToString::to_string))
-    }
-
-    fn key_map(&mut self, field: &'static str) -> Result<Option<String>, LawError> {
-        let pairs = self.args.key_map(field)?;
-        Ok(key_list(&pairs).map(|keys| format!("{field} = {keys}")))
     }
 
     fn on(&self) -> Option<&TableName> {
@@ -151,20 +149,9 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
-    const COUNTED: Params = Params {
-        positional: &[Param::OptionalArrow(
-            &Param::Table { table: "input_table", schema: "input_schema" },
-            &Param::Column("output_column"),
-        )],
-        options: &[Param::Flag("filtered")],
-        subject: SubjectFields::OUTPUT,
-    };
-
-    const RANGES: Params = Params {
-        positional: &[Param::Column("start"), Param::Column("end")],
-        options: &[Param::Columns("by")],
-        subject: SubjectFields::TABLE,
-    };
+    fn law_params(law: &str) -> Params {
+        crate::laws::params(&LawName::new(law)).unwrap()
+    }
 
     fn two_columns(law: &str, first: &str, second: &str) -> Call {
         let call = Call::new(LawName::new(law)).with(first, Value::column("a"));
@@ -213,7 +200,7 @@ mod tests {
             (Axiom, &target, "law(public.t -> public.t.b)"),
             (Axiom, &counted, "law(public.t)"),
         ];
-        assert_printed(&COUNTED, &cases);
+        assert_printed(&law_params("preserves_count"), &cases);
     }
 
     #[test]
@@ -230,6 +217,6 @@ mod tests {
             (Law, &by(&["a", "b"]), "no_overlap(a, b, by = (a, b))"),
             (Axiom, &by(&["a", "b"]), "no_overlap(public.t.a, public.t.b, by = (a, b))"),
         ];
-        assert_printed(&RANGES, &cases);
+        assert_printed(&law_params("no_overlap"), &cases);
     }
 }
