@@ -3,12 +3,10 @@ use sqlws_frontend::{
     check_sql_syntax, diagnostic_span, parse_sql_directives, scan_directives,
 };
 
-fn slice(sql: &str, span: TextSpan) -> &str {
-    &sql[span.offset..span.offset + span.len]
-}
+use crate::common::span_slice;
 
 fn tokens<'a>(sql: &'a str, line: &DirectiveLine) -> Vec<(DirectiveTokenKind, &'a str)> {
-    line.tokens.iter().map(|token| (token.kind, slice(sql, token.span))).collect()
+    line.tokens.iter().map(|token| (token.kind, span_slice(sql, token.span))).collect()
 }
 
 #[test]
@@ -19,7 +17,7 @@ fn incomplete_header_preserves_spaces_and_quoted_identifiers() {
     let lines = scan_directives(sql);
     let [first, second] = lines.as_slice() else { panic!("{lines:?}") };
     assert_eq!(first.placement, DirectivePlacement::Header);
-    assert_eq!(slice(sql, first.span), "@law pre  ");
+    assert_eq!(span_slice(sql, first.span), "@law pre  ");
     assert_eq!(tokens(sql, first), [(Directive, "@law"), (LawName, "pre")]);
     assert_eq!(
         tokens(sql, second),
@@ -32,7 +30,7 @@ fn incomplete_header_preserves_spaces_and_quoted_identifiers() {
 fn partial_headers_are_distinct_from_complete_directives() {
     let sql = "-- @\n-- @la\n-- @boun\n-- @law\n-- @bound 12\t";
     let lines = scan_directives(sql);
-    let heads: Vec<_> = lines.iter().map(|line| (line.kind, slice(sql, line.span))).collect();
+    let heads: Vec<_> = lines.iter().map(|line| (line.kind, span_slice(sql, line.span))).collect();
     assert_eq!(
         heads,
         [
@@ -123,10 +121,10 @@ fn misplaced_directives_retain_their_placement() {
     assert_eq!(header.placement, DirectivePlacement::Header);
     assert_eq!(block.placement, DirectivePlacement::Block);
     assert_eq!(block.kind, Some(DirectiveKind::Bound));
-    assert_eq!(slice(sql, block.tokens[0].span), "@bound");
+    assert_eq!(span_slice(sql, block.tokens[0].span), "@bound");
     assert_eq!(body.placement, DirectivePlacement::Body);
     assert_eq!(body.kind, Some(DirectiveKind::Law));
-    assert_eq!(slice(sql, body.span), "@law not_null(x)");
+    assert_eq!(span_slice(sql, body.span), "@law not_null(x)");
 }
 
 #[test]
@@ -149,7 +147,7 @@ fn parser_locations() {
     let error = check_sql_syntax(sql).unwrap_err();
     assert_eq!(error.span(), None);
     assert_eq!(diagnostic_span(sql, &error), Some(TextSpan { offset: 32, len: 1 }));
-    assert_eq!(slice(sql, diagnostic_span(sql, &error).unwrap()), ")");
+    assert_eq!(span_slice(sql, diagnostic_span(sql, &error).unwrap()), ")");
 
     let sql = "SELECT order_id FROM";
     let error = check_sql_syntax(sql).unwrap_err();
@@ -157,7 +155,7 @@ fn parser_locations() {
 
     let sql = "-- 🦀\r\n-- @law unique(order_id)\r\nSELECT ) FROM orders";
     let error = check_sql_syntax(sql).unwrap_err();
-    assert_eq!(slice(sql, diagnostic_span(sql, &error).unwrap()), ")");
+    assert_eq!(span_slice(sql, diagnostic_span(sql, &error).unwrap()), ")");
 
     for message in [
         "unrecognized parser message",
