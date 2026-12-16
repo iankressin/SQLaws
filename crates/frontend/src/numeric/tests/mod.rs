@@ -5,94 +5,28 @@ use sqlws_ir::NumericTypmod;
 use super::{IntegerTarget, NumericError, apply_typmod, cast_numeric_to_integer, parse_numeric};
 use crate::tsv;
 
-/// Outcome `PostgreSQL` 16 recorded for one input.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum Expect {
-    /// Canonical text of the value, as `trim_scale(...)::text` prints it.
-    V(&'static str),
-    /// Length and FNV-1a hash of the canonical text of a value too long to spell out.
-    Digest(usize, u64),
-    Syntax,
-    Overflow,
-    /// Any other error, as `PostgreSQL`'s message and detail joined by `": "`.
-    Error(&'static str),
-}
-
-type Case = (String, Expect);
-
-/// Input `prefix + fill.repeat(count) + suffix`.
-type LongCase = (String, String, usize, String, Expect);
-
-type TypmodCase = (String, u16, i16, Expect);
-
-type IntegerCase = (String, IntegerTarget, Expect);
+/// An input and the outcome `PostgreSQL` 16 recorded for it: the canonical value text (as
+/// `trim_scale(...)::text` prints it), `syntax`, `overflow`, `error <message>: <detail>`, or
+/// `digest <len> <hash>`, the length and FNV-1a hash of a value text too long to spell out.
+type Case = (String, &'static str);
 
 const INTEGER_TARGETS: [IntegerTarget; 3] =
     [IntegerTarget::SmallInt, IntegerTarget::Int, IntegerTarget::BigInt];
 
-impl Expect {
-    fn parse(token: &'static str) -> Self {
-        if let Some(message) = token.strip_prefix("error ") {
-            return Self::Error(message);
-        }
-        if let Some(digest) = token.strip_prefix("digest ") {
-            let (len, hash) =
-                digest.split_once(' ').unwrap_or_else(|| panic!("bad digest {token:?}"));
-            let hash = hash.strip_prefix("0x").unwrap_or_else(|| panic!("bad hash {hash:?}"));
-            return Self::Digest(tsv::number(len), hex_number(hash));
-        }
-        match token {
-            "syntax" => Self::Syntax,
-            "overflow" => Self::Overflow,
-            text => Self::V(text),
-        }
-    }
-}
-
-fn hex_number(digits: &str) -> u64 {
-    u64::from_str_radix(&digits.replace('_', ""), 16)
-        .unwrap_or_else(|_| panic!("bad hexadecimal {digits:?}"))
-}
-
-fn integer_target(name: &str) -> IntegerTarget {
-    let target = INTEGER_TARGETS.into_iter().find(|target| target.to_string() == name);
-    target.unwrap_or_else(|| panic!("unknown integer target {name:?}"))
-}
-
 fn recorded_cases() -> Vec<Case> {
     tsv::rows(include_str!("pg16_cases.tsv"), ["input", "expected"])
         .into_iter()
-        .map(|[input, expected]| (tsv::unescape(input), Expect::parse(expected)))
+        .map(|[input, expected]| (tsv::unescape(input), expected))
         .collect()
 }
 
-fn long_cases(table: &'static str) -> Vec<LongCase> {
+/// Cases whose input is `prefix + fill.repeat(count) + suffix`.
+fn long_cases(table: &'static str) -> Vec<Case> {
     tsv::rows(table, ["prefix", "fill", "count", "suffix", "expected"])
         .into_iter()
         .map(|[prefix, fill, count, suffix, expected]| {
-            let (prefix, fill, suffix) =
-                (tsv::unescape(prefix), tsv::unescape(fill), tsv::unescape(suffix));
-            (prefix, fill, tsv::number(count), suffix, Expect::parse(expected))
-        })
-        .collect()
-}
-
-fn typmod_cases() -> Vec<TypmodCase> {
-    let table = include_str!("pg16_typmod_cases.tsv");
-    tsv::rows(table, ["input", "precision", "scale", "expected"])
-        .into_iter()
-        .map(|[input, precision, scale, expected]| {
-            let expected = Expect::parse(expected);
-            (tsv::unescape(input), tsv::number(precision), tsv::number(scale), expected)
-        })
-        .collect()
-}
-
-fn integer_cases() -> Vec<IntegerCase> {
-    tsv::rows(include_str!("pg16_integer_cases.tsv"), ["input", "target", "expected"])
-        .into_iter()
-        .map(|[input, target, expected]| {
-            (tsv::unescape(input), integer_target(target), Expect::parse(expected))
+            let fill = tsv::unescape(fill).repeat(tsv::number(count));
+            (format!("{}{fill}{}", tsv::unescape(prefix), tsv::unescape(suffix)), expected)
         })
         .collect()
 }
@@ -103,24 +37,24 @@ fn fnv1a(text: &str) -> u64 {
     })
 }
 
-fn expected_text(input: &str, expected: Expect) -> String {
-    match expected {
-        Expect::V(text) => format!("value {text}"),
-        Expect::Digest(len, hash) => format!("value of {len} bytes hashing to {hash:#018x}"),
-        Expect::Syntax => format!("error invalid input syntax for type numeric: \"{input}\""),
-        Expect::Overflow => String::from("error value overflows numeric format"),
-        Expect::Error(message) => format!("error {message}"),
+fn expected_text(input: &str, token: &str) -> String {
+    match token {
+        "syntax" => format!("error invalid input syntax for type numeric: \"{input}\""),
+        "overflow" => String::from("error value overflows numeric format"),
+        _ if token.starts_with("error ") => token.to_owned(),
+        _ if token.starts_with("digest ") => token.replace('_', ""),
+        value => format!("value {value}"),
     }
 }
 
-fn observed_text<T: Display>(result: Result<T, NumericError>, expected: Expect) -> String {
-    match (result, expected) {
-        (Ok(value), Expect::Digest(..)) => {
+fn observed_text<T: Display>(result: Result<T, NumericError>, token: &str) -> String {
+    match result {
+        Ok(value) if token.starts_with("digest ") => {
             let text = value.to_string();
-            format!("value of {} bytes hashing to {:#018x}", text.len(), fnv1a(&text))
+            format!("digest {} {:#018x}", text.len(), fnv1a(&text))
         }
-        (Ok(value), _) => format!("value {value}"),
-        (Err(error), _) => format!("error {error}"),
+        Ok(value) => format!("value {value}"),
+        Err(error) => format!("error {error}"),
     }
 }
 
@@ -137,115 +71,88 @@ fn mismatch<T: Display>(
     label: &str,
     input: &str,
     result: Result<T, NumericError>,
-    expected: Expect,
+    token: &str,
 ) -> Option<String> {
-    let want = expected_text(input, expected);
-    let got = observed_text(result, expected);
+    let (want, got) = (expected_text(input, token), observed_text(result, token));
     (got != want).then(|| {
-        format!(
-            "{} {label}: expected {}, got {}",
-            abbreviate(input),
-            abbreviate(&want),
-            abbreviate(&got)
-        )
+        let [input, want, got] = [input, &want, &got].map(abbreviate);
+        format!("{input} {label}: expected {want}, got {got}")
     })
 }
 
-fn assert_no_mismatches(mismatches: &[String]) {
+fn assert_no_mismatches<C>(cases: &[C], mismatch_of: impl Fn(&C) -> Option<String>) {
+    let mismatches: Vec<String> = cases.iter().filter_map(mismatch_of).collect();
     assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
 }
 
-fn check_long_cases(table: &'static str) {
-    let mismatches: Vec<String> = long_cases(table)
-        .iter()
-        .filter_map(|(prefix, fill, count, suffix, expected)| {
-            let input = format!("{prefix}{}{suffix}", fill.repeat(*count));
-            mismatch("as numeric", &input, parse_numeric(&input), *expected)
-        })
-        .collect();
-    assert_no_mismatches(&mismatches);
+fn as_numeric((input, token): &Case) -> Option<String> {
+    mismatch("as numeric", input, parse_numeric(input), token)
 }
 
 #[test]
 fn parses_like_postgres_16() {
-    let mismatches: Vec<String> = recorded_cases()
-        .iter()
-        .filter_map(|(input, expected)| {
-            mismatch("as numeric", input, parse_numeric(input), *expected)
-        })
-        .collect();
-    assert_no_mismatches(&mismatches);
+    assert_no_mismatches(&recorded_cases(), as_numeric);
 }
 
 #[test]
 fn long_decimal_inputs_hit_postgres_16_digit_limits() {
-    check_long_cases(include_str!("pg16_long_decimal_cases.tsv"));
+    assert_no_mismatches(&long_cases(include_str!("pg16_long_decimal_cases.tsv")), as_numeric);
 }
 
 #[test]
 fn long_hexadecimal_inputs_hit_postgres_16_digit_limits() {
-    check_long_cases(include_str!("pg16_long_hexadecimal_cases.tsv"));
+    assert_no_mismatches(&long_cases(include_str!("pg16_long_hexadecimal_cases.tsv")), as_numeric);
 }
 
 #[test]
 fn long_octal_inputs_hit_postgres_16_digit_limits() {
-    check_long_cases(include_str!("pg16_long_octal_cases.tsv"));
+    assert_no_mismatches(&long_cases(include_str!("pg16_long_octal_cases.tsv")), as_numeric);
 }
 
 #[test]
 fn long_binary_inputs_hit_postgres_16_digit_limits() {
-    check_long_cases(include_str!("pg16_long_binary_cases.tsv"));
+    assert_no_mismatches(&long_cases(include_str!("pg16_long_binary_cases.tsv")), as_numeric);
 }
 
 #[test]
 fn typmods_round_and_overflow_like_postgres_16() {
-    let mismatches: Vec<String> = typmod_cases()
-        .iter()
-        .filter_map(|(input, precision, scale, expected)| {
-            let typmod = NumericTypmod::new(*precision, *scale).expect("a valid typmod");
-            let result = parse_numeric(input).and_then(|value| apply_typmod(&value, typmod));
-            mismatch(&format!("as numeric({precision},{scale})"), input, result, *expected)
-        })
-        .collect();
-    assert_no_mismatches(&mismatches);
+    let header = ["input", "precision", "scale", "expected"];
+    let rows = tsv::rows(include_str!("pg16_typmod_cases.tsv"), header);
+    assert!(rows.iter().any(|row| row[3] == "NaN"));
+    assert_no_mismatches(&rows, |[input, precision, scale, expected]| {
+        let (input, precision, scale) =
+            (tsv::unescape(input), tsv::number(precision), tsv::number(scale));
+        let typmod = NumericTypmod::new(precision, scale).expect("a valid typmod");
+        let result = parse_numeric(&input).and_then(|value| apply_typmod(&value, typmod));
+        mismatch(&format!("as numeric({precision},{scale})"), &input, result, expected)
+    });
 }
 
 #[test]
 fn integer_casts_round_and_overflow_like_postgres_16() {
-    let mismatches: Vec<String> = integer_cases()
-        .iter()
-        .filter_map(|(input, target, expected)| {
-            let result =
-                parse_numeric(input).and_then(|value| cast_numeric_to_integer(&value, *target));
-            mismatch(&format!("as numeric::{target}"), input, result, *expected)
-        })
-        .collect();
-    assert_no_mismatches(&mismatches);
+    let rows = tsv::rows(include_str!("pg16_integer_cases.tsv"), ["input", "target", "expected"]);
+    for target in INTEGER_TARGETS {
+        assert!(rows.iter().any(|row| row[1] == target.to_string()), "no {target} case");
+    }
+    assert_no_mismatches(&rows, |[input, name, expected]| {
+        let target = INTEGER_TARGETS.into_iter().find(|target| target.to_string() == *name);
+        let target = target.unwrap_or_else(|| panic!("unknown integer target {name:?}"));
+        let input = tsv::unescape(input);
+        let result =
+            parse_numeric(&input).and_then(|value| cast_numeric_to_integer(&value, target));
+        mismatch(&format!("as numeric::{target}"), &input, result, expected)
+    });
 }
 
 #[test]
 fn recorded_cases_cover_every_outcome() {
-    let kinds = |expected: &Expect| match expected {
-        Expect::V(_) => 0,
-        Expect::Digest(..) => 1,
-        Expect::Syntax => 2,
-        Expect::Overflow => 3,
-        Expect::Error(_) => 4,
-    };
     let cases = recorded_cases();
-    let main: Vec<usize> = cases.iter().map(|(_, expected)| kinds(expected)).collect();
-    assert!(main.len() >= 200);
-    for kind in 0..4 {
-        assert!(main.contains(&kind), "no main case of kind {kind}");
+    assert!(cases.len() >= 200);
+    let tokens: Vec<&str> = cases.iter().map(|(_, token)| *token).collect();
+    for outcome in ["syntax", "overflow", "NaN", "Infinity", "-Infinity"] {
+        assert!(tokens.contains(&outcome), "no {outcome} case");
     }
-    for special in ["NaN", "Infinity", "-Infinity"] {
-        assert!(cases.iter().any(|(_, expected)| *expected == Expect::V(special)));
-    }
-    assert!(typmod_cases().iter().any(|case| case.3 == Expect::V("NaN")));
-    let integer_cases = integer_cases();
-    for target in INTEGER_TARGETS {
-        assert!(integer_cases.iter().any(|case| case.1 == target));
-    }
+    assert!(tokens.iter().any(|token| token.starts_with("digest ")), "no digest case");
 }
 
 #[test]

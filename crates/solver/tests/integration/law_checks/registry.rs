@@ -1,14 +1,9 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sqlws_ir::{LawName, SqlType, TableName};
-use sqlws_laws::{Relation, Site, bind, candidates, forms, names, readme_table};
-
 use super::duck::duckdb_judges;
 use super::examples::{call_in, forms_of};
-use crate::support::dsl::{catalog, null_col, table_schema};
-use crate::support::host::CatalogHost;
+use crate::support::prelude::*;
 
 const LAW_FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../laws/src/laws");
 const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md");
@@ -20,24 +15,9 @@ const MODULE_PATHS: [&str; 2] = ["super::", "laws::"];
 
 #[test]
 fn every_law_offers_candidates_that_bind() {
-    let catalog = catalog(vec![
-        table_schema(
-            "parent",
-            vec![
-                null_col("id", SqlType::Int),
-                null_col("amount", SqlType::Numeric),
-                null_col("label", SqlType::Text),
-            ],
-        ),
-        table_schema(
-            "child",
-            vec![
-                null_col("id", SqlType::Int),
-                null_col("parent_id", SqlType::Int),
-                null_col("amount", SqlType::Int),
-                null_col("rate", SqlType::Numeric),
-            ],
-        ),
+    let catalog = tables(&[
+        ("parent", "id int, amount numeric, label text"),
+        ("child", "id int, parent_id int, amount int, rate numeric"),
     ]);
     let child = TableName::public("child");
     let host = CatalogHost { catalog: &catalog };
@@ -71,26 +51,19 @@ fn duckdb_judges_every_law_but_finite() {
 }
 
 #[test]
-fn every_law_file_is_in_the_registry() {
-    let files: BTreeSet<String> = law_files().iter().map(|path| stem(path)).collect();
-    let registry: BTreeSet<String> = names().iter().map(|law| law.as_str().to_owned()).collect();
-    assert_eq!(files, registry, "the law files and the registry must list the same laws");
-}
-
-#[test]
 fn readme_law_table_equals_the_registry_table() {
     let readme = fs::read_to_string(README).expect("README.md must be readable");
-    let (_, from_begin) =
-        readme.split_once(README_BEGIN).expect("README.md must mark the law table's start");
-    let (table, _) =
-        from_begin.split_once(README_END).expect("README.md must mark the law table's end");
+    let (_, from_begin) = readme.split_once(README_BEGIN).expect("README.md marks the table start");
+    let (table, _) = from_begin.split_once(README_END).expect("README.md marks the table end");
     assert_eq!(table, readme_table(), "README.md's law table must be `readme_table()`");
 }
 
 #[test]
-fn law_files_use_shared_and_not_each_other() {
+fn law_files_are_the_registry_and_use_shared_not_each_other() {
     let files = law_files();
     let laws: BTreeSet<String> = files.iter().map(|path| stem(path)).collect();
+    let registry: BTreeSet<String> = names().iter().map(|law| law.as_str().to_owned()).collect();
+    assert_eq!(laws, registry, "the law files and the registry must list the same laws");
     for path in &files {
         let source = fs::read_to_string(path).expect("a law file must be readable");
         let own = stem(path);
@@ -98,11 +71,7 @@ fn law_files_use_shared_and_not_each_other() {
             assert!(!source.contains(word), "{} names `{word}`", path.display());
         }
         for other in laws.iter().filter(|law| **law != own) {
-            assert!(
-                !reaches_module(&source, other),
-                "{} reaches the law `{other}`",
-                path.display()
-            );
+            assert!(!reaches_module(&source, other), "{} reaches `{other}`", path.display());
         }
     }
 }
@@ -126,10 +95,9 @@ fn stem(path: &Path) -> String {
 fn reaches_module(source: &str, law: &str) -> bool {
     MODULE_PATHS.iter().any(|prefix| {
         let path = format!("{prefix}{law}");
+        let continues_identifier = |rest: &str| {
+            rest.chars().next().is_some_and(|next| next.is_alphanumeric() || next == '_')
+        };
         source.match_indices(&path).any(|(at, _)| !continues_identifier(&source[at + path.len()..]))
     })
-}
-
-fn continues_identifier(rest: &str) -> bool {
-    rest.chars().next().is_some_and(|next| next.is_alphanumeric() || next == '_')
 }

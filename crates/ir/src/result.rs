@@ -104,61 +104,38 @@ pub struct Witness {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::{CellValue, Row, TableInstance};
     use crate::names::ColumnName;
     use crate::numeric::Numeric;
     use crate::schema::SqlType;
     use crate::temporal::{Date, Timestamp};
 
-    const ALL_TYPES: [SqlType; 8] = [
-        SqlType::Int,
-        SqlType::Bool,
-        SqlType::Text,
-        SqlType::Date,
-        SqlType::Timestamp,
-        SqlType::TimestampTz,
-        SqlType::Numeric,
-        SqlType::Opaque,
-    ];
-
     #[test]
-    fn cell_value_is_null_and_sql_type_cover_all_variants() {
+    fn cell_value_is_null_sql_type_and_matches_type_cover_all_variants() {
         let cases = [
             (CellValue::Null, true, None),
             (CellValue::Int(42), false, Some(SqlType::Int)),
             (CellValue::Bool(true), false, Some(SqlType::Bool)),
             (CellValue::Text(String::from("ok")), false, Some(SqlType::Text)),
             (CellValue::Date(Date::INFINITY), false, Some(SqlType::Date)),
+            (CellValue::Date(Date::MIN), false, Some(SqlType::Date)),
             (CellValue::Timestamp(Timestamp::MIN), false, Some(SqlType::Timestamp)),
             (CellValue::TimestampTz(Timestamp::MAX), false, Some(SqlType::TimestampTz)),
+            (CellValue::TimestampTz(Timestamp::MIN), false, Some(SqlType::TimestampTz)),
             (CellValue::Numeric(Numeric::NaN), false, Some(SqlType::Numeric)),
+            (CellValue::Numeric(Numeric::Infinity), false, Some(SqlType::Numeric)),
             (CellValue::Opaque(String::from("v0")), false, Some(SqlType::Opaque)),
         ];
+        let all_types: BTreeSet<SqlType> = cases.iter().filter_map(|(_, _, ty)| *ty).collect();
+        assert_eq!(all_types.len(), 8, "the cases cover every SqlType");
         for (value, is_null, ty) in cases {
             assert_eq!(value.is_null(), is_null);
             assert_eq!(value.sql_type(), ty);
-        }
-    }
-
-    #[test]
-    fn cell_value_matches_type_accepts_null_and_matching_values() {
-        for expected in ALL_TYPES {
-            assert!(CellValue::Null.matches_type(expected));
-        }
-
-        let cases = [
-            (CellValue::Int(42), SqlType::Int),
-            (CellValue::Bool(true), SqlType::Bool),
-            (CellValue::Text(String::from("ok")), SqlType::Text),
-            (CellValue::Date(Date::MIN), SqlType::Date),
-            (CellValue::Timestamp(Timestamp::MIN), SqlType::Timestamp),
-            (CellValue::TimestampTz(Timestamp::MIN), SqlType::TimestampTz),
-            (CellValue::Numeric(Numeric::Infinity), SqlType::Numeric),
-            (CellValue::Opaque(String::from("v0")), SqlType::Opaque),
-        ];
-        for (value, own_type) in cases {
-            for candidate in ALL_TYPES {
-                assert_eq!(value.matches_type(candidate), candidate == own_type);
+            for &candidate in &all_types {
+                let expected = ty.is_none_or(|own| own == candidate);
+                assert_eq!(value.matches_type(candidate), expected, "{value:?} as {candidate:?}");
             }
         }
     }
@@ -169,10 +146,8 @@ mod tests {
             columns: vec![ColumnName::new("id"), ColumnName::new("amount")],
             rows: vec![Row { cells: vec![CellValue::Int(1), CellValue::Null] }],
         };
-
-        assert_eq!(table.column_index(&ColumnName::new("id")), Some(0));
-        assert_eq!(table.column_index(&ColumnName::new("amount")), Some(1));
-        assert_eq!(table.column_index(&ColumnName::new("missing")), None);
+        let index = |name| table.column_index(&ColumnName::new(name));
+        assert_eq!([index("id"), index("amount"), index("missing")], [Some(0), Some(1), None]);
         assert_eq!(table.rows[0].cells[1], CellValue::Null);
     }
 }

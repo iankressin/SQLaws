@@ -111,22 +111,15 @@ fn right_slot(index: usize) -> ColumnName {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{
-        Catalog, Claim, ClaimLabel, ColumnName, ColumnRef, IrError, JoinKind, LawName, Message,
-        Piece, RelationalExpression, SqlType, TableName, validate_claim, validate_plan,
-    };
+    use sqlws_ir::{Catalog, Claim, ClaimLabel, LawName, Piece, RelationalExpression};
+    use sqlws_ir::{validate_claim, validate_plan};
 
-    use super::two_rows;
-    use crate::relation::Relation;
-    use crate::shared::logic::{TwoValued, is_true, lt};
-    use crate::testing::public_catalog;
+    use super::*;
+    use crate::shared::logic::lt;
+    use crate::testing::fixtures::{schema_catalog, table_relation};
 
     fn name(text: &str) -> ColumnName {
         ColumnName::new(text)
-    }
-
-    fn scan<'c>(catalog: &'c Catalog, table: &str) -> Relation<'c> {
-        Relation::from_table(catalog, &TableName::public(table)).unwrap()
     }
 
     fn below(column: &str) -> impl Fn(&Relation<'_>, &Relation<'_>) -> Result<TwoValued, IrError> {
@@ -134,13 +127,13 @@ mod tests {
         move |a, b| Ok(is_true(lt(a.col(&column)?, b.col(&column)?)))
     }
 
-    fn claim_of(catalog: &Catalog, rows: Relation<'_>, says: &[ColumnName]) -> Claim {
-        let pairs = two_rows(rows, below("lo")).unwrap();
-        let pieces = says.iter().map(|column| Piece::Value(pairs.left(column).unwrap()));
+    fn claim_of(catalog: &Catalog, says: &[&str]) -> Claim {
+        let pairs = two_rows(table_relation(catalog, "t"), below("lo")).unwrap();
+        let pieces = says.iter().map(|column| Piece::Value(pairs.left(&name(column)).unwrap()));
         let message = Message(pieces.collect());
         let label = ClaimLabel {
             law: LawName::new("pairs"),
-            text: String::from("pairs"),
+            text: "pairs".to_owned(),
             part_of: None,
             on: None,
         };
@@ -149,36 +142,42 @@ mod tests {
         claim
     }
 
-    fn output_names(catalog: &Catalog, plan: &RelationalExpression) -> Vec<String> {
-        let output = validate_plan(catalog, plan).unwrap();
-        output.columns.iter().map(|column| column.name.as_str().to_owned()).collect()
+    fn assert_output_names(catalog: &Catalog, claim: &Claim, expected: &[&str]) {
+        for probe in &claim.probes {
+            let output = validate_plan(catalog, &probe.rows).unwrap();
+            let names: Vec<&str> =
+                output.columns.iter().map(|column| column.name.as_str()).collect();
+            assert_eq!(names, expected);
+        }
     }
 
-    #[test]
-    fn two_rows_separates_single_rows_duplicate_rows_and_distinct_rows() {
-        let catalog = public_catalog(&[("t", &[("lo", SqlType::Int), ("hi", SqlType::Numeric)])]);
-        let pairs = two_rows(scan(&catalog, "t"), below("lo")).unwrap();
-
-        assert_eq!(pairs.left(&name("lo")), Ok(name("a0")));
-        assert_eq!(pairs.right(&name("lo")), Ok(name("b0")));
-        assert_eq!(pairs.left(&name("hi")), Ok(name("a1")));
-        assert_eq!(pairs.right(&name("hi")), Ok(name("b1")));
-        let unknown = IrError::UnknownColumn(ColumnRef::unqualified(name("zz")));
-        assert_eq!(pairs.left(&name("zz")), Err(unknown.clone()));
-        assert_eq!(pairs.right(&name("zz")), Err(unknown));
-
-        let RelationalExpression::Project { input, .. } = pairs.equal.plan() else {
-            panic!("the equal probe projects its slots: {:?}", pairs.equal.plan());
+    fn equal_groups(plan: &RelationalExpression) -> (&RelationalExpression, &ScalarExpression) {
+        let RelationalExpression::Project { input, .. } = plan else {
+            panic!("the equal probe projects its slots: {plan:?}");
         };
         let RelationalExpression::Filter { input, predicate } = input.as_ref() else {
             panic!("the equal probe filters its groups: {input:?}");
         };
-        assert!(matches!(input.as_ref(), RelationalExpression::Aggregate { .. }), "{input:?}");
+        (input, predicate)
+    }
+
+    #[test]
+    fn two_rows_separates_single_rows_duplicate_rows_and_distinct_rows() {
+        let catalog = schema_catalog(&["t: lo int, hi numeric"]);
+        let pairs = two_rows(table_relation(&catalog, "t"), below("lo")).unwrap();
+        let slots = |column| (pairs.left(&name(column)), pairs.right(&name(column)));
+        let unknown = || Err(IrError::UnknownColumn(ColumnRef::unqualified(name("zz"))));
+
+        assert_eq!(slots("lo"), (Ok(name("a0")), Ok(name("b0"))));
+        assert_eq!(slots("hi"), (Ok(name("a1")), Ok(name("b1"))));
+        assert_eq!(slots("zz"), (unknown(), unknown()));
+        let (groups, predicate) = equal_groups(pairs.equal.plan());
+        assert!(matches!(groups, RelationalExpression::Aggregate { .. }), "{groups:?}");
         assert_eq!(
             predicate.to_string(),
-            "(((copies > 1) IS NOT NULL) AND (copies > 1)) AND (((public.t.lo < public.t.lo) IS NOT NULL) AND (public.t.lo < public.t.lo))"
+            "(((copies > 1) IS NOT NULL) AND (copies > 1)) AND \
+             (((public.t.lo < public.t.lo) IS NOT NULL) AND (public.t.lo < public.t.lo))"
         );
-
         let RelationalExpression::Project { input, .. } = pairs.distinct.plan() else {
             panic!("the distinct probe projects its slots: {:?}", pairs.distinct.plan());
         };
@@ -188,37 +187,22 @@ mod tests {
         assert_eq!(*kind, JoinKind::Inner);
         assert!(on.to_string().starts_with("(NOT ("), "{on}");
         assert!(on.to_string().contains("left.hi"), "{on}");
-
-        let claim = claim_of(&catalog, scan(&catalog, "t"), &[name("lo"), name("hi")]);
-        for probe in &claim.probes {
-            assert_eq!(output_names(&catalog, &probe.rows), ["a0", "a1", "b0", "b1"]);
-        }
+        let claim = claim_of(&catalog, &["lo", "hi"]);
+        assert_output_names(&catalog, &claim, &["a0", "a1", "b0", "b1"]);
     }
 
     #[test]
     fn two_rows_avoids_internal_column_name_collisions() {
-        let names = ["copies", "copies_1", "a0", "b0", "left", "right", "lo"];
-        let columns: Vec<(&str, SqlType)> = names.iter().map(|n| (*n, SqlType::Int)).collect();
-        let catalog = public_catalog(&[("t", &columns)]);
-        let all_columns: Vec<ColumnName> = names.iter().map(|n| name(n)).collect();
+        let catalog = schema_catalog(&[
+            "t: copies int, copies_1 int, a0 int, b0 int, left int, right int, lo int",
+        ]);
 
-        let claim = claim_of(&catalog, scan(&catalog, "t"), &all_columns);
+        let claim = claim_of(&catalog, &["copies", "copies_1", "a0", "b0", "left", "right", "lo"]);
 
-        let RelationalExpression::Project { input, .. } = &claim.probes[0].rows else {
-            panic!("the equal probe projects its slots");
-        };
-        let RelationalExpression::Filter { predicate, .. } = input.as_ref() else {
-            panic!("the equal probe filters its groups");
-        };
+        let (_, predicate) = equal_groups(&claim.probes[0].rows);
         assert!(predicate.to_string().contains("copies_2 > 1"), "{predicate}");
-        for probe in &claim.probes {
-            assert_eq!(
-                output_names(&catalog, &probe.rows),
-                [
-                    "a0", "a1", "a2", "a3", "a4", "a5", "a6", "b0", "b1", "b2", "b3", "b4", "b5",
-                    "b6"
-                ]
-            );
-        }
+        let slots =
+            ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "b0", "b1", "b2", "b3", "b4", "b5", "b6"];
+        assert_output_names(&catalog, &claim, &slots);
     }
 }

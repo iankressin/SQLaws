@@ -245,274 +245,204 @@ fn write_node(
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Display;
+
     use crate::aggregate::{AggFunc, AggOp, AggregateExpression};
     use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
     use crate::names::{ColumnName, ColumnRef, RelationName, TableName};
+    use crate::numeric::{Decimal, Numeric};
     use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
     use crate::schema::SqlType;
     use crate::temporal::{CivilDate, CivilTime, Date, Timestamp};
 
-    fn uref(column: &str) -> ColumnRef {
-        ColumnRef::unqualified(ColumnName::new(column))
+    type Plan = RelationalExpression;
+    type Expr = ScalarExpression;
+
+    fn cref(path: &str) -> ColumnRef {
+        match path.split_once('.') {
+            Some((table, column)) => {
+                ColumnRef::qualified(RelationName::new(table), ColumnName::new(column))
+            }
+            None => ColumnRef::unqualified(ColumnName::new(path)),
+        }
     }
 
-    fn qref(table: &str, column: &str) -> ColumnRef {
-        ColumnRef::qualified(RelationName::new(table), ColumnName::new(column))
+    fn col(path: &str) -> Expr {
+        Expr::Column(cref(path))
     }
 
-    fn col(name: &str) -> ScalarExpression {
-        ScalarExpression::Column(uref(name))
+    fn eq(left: Expr, right: Expr) -> Expr {
+        Expr::binary(BinaryOp::Eq, left, right)
     }
 
-    fn qcol(table: &str, column: &str) -> ScalarExpression {
-        ScalarExpression::Column(qref(table, column))
+    fn scan(from: &str) -> Plan {
+        let (table, alias) = from.split_once(' ').map_or((from, None), |(t, a)| (t, Some(a)));
+        Plan::Scan { table: TableName::public(table), alias: alias.map(RelationName::new) }
     }
 
-    fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
-        ScalarExpression::Unary { op, expr: Box::new(expr) }
+    fn orders_join_payments(kind: JoinKind, on: Expr) -> Plan {
+        let (left, right) = (Box::new(scan("orders o")), Box::new(scan("payments p")));
+        Plan::Join { kind, left, right, on }
     }
 
-    fn binary(op: BinaryOp, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-        ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) }
-    }
-
-    fn proj(expr: ScalarExpression, alias: &str) -> ProjectionItem {
-        ProjectionItem { expr, alias: ColumnName::new(alias) }
+    fn aggregate(input: Plan, group_by: &[&str], aggregates: Vec<AggregateExpression>) -> Plan {
+        let group_by = group_by.iter().map(|path| cref(path)).collect();
+        Plan::Aggregate { input: Box::new(input), group_by, aggregates }
     }
 
     fn agg(op: AggOp, alias: &str) -> AggregateExpression {
         AggregateExpression { op, alias: ColumnName::new(alias) }
     }
 
-    fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
-        RelationalExpression::Scan {
-            table: TableName::public(table),
-            alias: alias.map(RelationName::new),
-        }
+    fn proj(expr: Expr, alias: &str) -> ProjectionItem {
+        ProjectionItem { expr, alias: ColumnName::new(alias) }
+    }
+
+    fn joined<T: Display>(items: &[T]) -> String {
+        items.iter().map(ToString::to_string).collect::<Vec<_>>().join(" | ")
     }
 
     #[test]
     fn formats_canonical_plan_tree() {
-        let join = RelationalExpression::Join {
-            kind: JoinKind::Left,
-            left: Box::new(scan("orders", Some("o"))),
-            right: Box::new(scan("payments", Some("p"))),
-            on: binary(BinaryOp::Eq, qcol("o", "order_id"), qcol("p", "order_id")),
+        let join = orders_join_payments(JoinKind::Left, eq(col("o.order_id"), col("p.order_id")));
+        let total = agg(AggOp::of(AggFunc::Sum, cref("p.amount")), "total");
+        let project = Plan::Project {
+            input: Box::new(aggregate(join, &["o.order_id"], vec![total])),
+            items: vec![proj(col("o.order_id"), "order_id"), proj(col("total"), "total")],
         };
-        let aggregate = RelationalExpression::Aggregate {
-            input: Box::new(join),
-            group_by: vec![qref("o", "order_id")],
-            aggregates: vec![agg(AggOp::of(AggFunc::Sum, qref("p", "amount")), "total")],
-        };
-        let project = RelationalExpression::Project {
-            input: Box::new(aggregate),
-            items: vec![proj(qcol("o", "order_id"), "order_id"), proj(col("total"), "total")],
-        };
-
         let expected = [
             "Project [o.order_id AS order_id, total AS total]",
             "  Aggregate [group_by: o.order_id; aggs: SUM(p.amount) AS total]",
             "    Join [LEFT ON o.order_id = p.order_id]",
             "      Scan public.orders AS o",
             "      Scan public.payments AS p",
-        ]
-        .join("\n");
-
-        assert_eq!(project.to_string(), expected);
+        ];
+        assert_eq!(project.to_string(), expected.join("\n"));
     }
 
     #[test]
-    fn formats_rename_above_its_input() {
-        let rename = RelationalExpression::Rename {
-            input: Box::new(scan("orders", None)),
-            alias: RelationName::new("recent"),
-        };
-        assert_eq!(rename.to_string(), "Rename AS recent\n  Scan public.orders");
-    }
-
-    #[test]
-    fn formats_filter_distinct_inner_join_and_unaliased_scan() {
-        assert_eq!(scan("orders", None).to_string(), "Scan public.orders");
-
-        let filter = RelationalExpression::Filter {
-            input: Box::new(scan("orders", None)),
-            predicate: binary(
-                BinaryOp::Gt,
-                col("amount"),
-                ScalarExpression::Literal(Literal::Int(0)),
+    fn formats_each_plan_node_above_its_indented_input() {
+        let orders = || Box::new(scan("orders"));
+        let positive = Expr::binary(BinaryOp::Gt, col("amount"), Expr::Literal(Literal::Int(0)));
+        let non_null_n = agg(AggOp::of(AggFunc::Count, cref("id")), "non_null_n");
+        let counts =
+            aggregate(scan("orders"), &[], vec![agg(AggOp::count_star(), "n"), non_null_n]);
+        let cases = [
+            (
+                Plan::Rename { input: orders(), alias: RelationName::new("recent") },
+                "Rename AS recent",
             ),
-        };
-        assert_eq!(filter.to_string(), "Filter [amount > 0]\n  Scan public.orders");
-
-        let distinct = RelationalExpression::Distinct { input: Box::new(scan("orders", None)) };
-        assert_eq!(distinct.to_string(), "Distinct\n  Scan public.orders");
-
-        let inner_join = RelationalExpression::Join {
-            kind: JoinKind::Inner,
-            left: Box::new(scan("orders", Some("o"))),
-            right: Box::new(scan("payments", Some("p"))),
-            on: binary(BinaryOp::Eq, qcol("o", "id"), qcol("p", "order_id")),
-        };
-        assert_eq!(
-            inner_join.to_string(),
-            "Join [INNER ON o.id = p.order_id]\n  Scan public.orders AS o\n  Scan public.payments AS p"
-        );
-    }
-
-    #[test]
-    fn formats_aggregate_with_omitted_sections() {
-        let aggs_only = RelationalExpression::Aggregate {
-            input: Box::new(scan("orders", None)),
-            group_by: Vec::new(),
-            aggregates: vec![
-                agg(AggOp::count_star(), "n"),
-                agg(AggOp::of(AggFunc::Count, uref("id")), "non_null_n"),
-            ],
-        };
-        assert_eq!(
-            aggs_only.to_string(),
-            "Aggregate [aggs: COUNT(*) AS n, COUNT(id) AS non_null_n]\n  Scan public.orders"
-        );
-
-        let group_only = RelationalExpression::Aggregate {
-            input: Box::new(scan("orders", Some("o"))),
-            group_by: vec![qref("o", "customer_id"), qref("o", "status")],
-            aggregates: Vec::new(),
-        };
-        assert_eq!(
-            group_only.to_string(),
-            "Aggregate [group_by: o.customer_id, o.status]\n  Scan public.orders AS o"
-        );
-
-        let empty = RelationalExpression::Aggregate {
-            input: Box::new(scan("orders", None)),
-            group_by: Vec::new(),
-            aggregates: Vec::new(),
-        };
-        assert_eq!(empty.to_string(), "Aggregate []\n  Scan public.orders");
-    }
-
-    #[test]
-    fn formats_sql_types_column_refs_and_aggregates() {
-        assert_eq!(SqlType::Int.to_string(), "INT");
-        assert_eq!(SqlType::Bool.to_string(), "BOOL");
-        assert_eq!(SqlType::Text.to_string(), "TEXT");
-
-        assert_eq!(qref("o", "order_id").to_string(), "o.order_id");
-        assert_eq!(uref("total").to_string(), "total");
-
-        assert_eq!(AggOp::count_star().to_string(), "COUNT(*)");
-        assert_eq!(AggOp::of(AggFunc::Count, qref("o", "id")).to_string(), "COUNT(o.id)");
-        assert_eq!(AggOp::of(AggFunc::Sum, qref("p", "amount")).to_string(), "SUM(p.amount)");
-        for (op, text) in [
-            (AggOp::distinct(AggFunc::Count, uref("v")), "COUNT(DISTINCT v)"),
-            (AggOp::of(AggFunc::Avg, uref("v")), "AVG(v)"),
-            (AggOp::of(AggFunc::Max, uref("v")), "MAX(v)"),
-        ] {
-            assert_eq!(op.to_string(), text);
+            (Plan::Filter { input: orders(), predicate: positive }, "Filter [amount > 0]"),
+            (Plan::Distinct { input: orders() }, "Distinct"),
+            (counts, "Aggregate [aggs: COUNT(*) AS n, COUNT(id) AS non_null_n]"),
+            (aggregate(scan("orders"), &[], vec![]), "Aggregate []"),
+        ];
+        for (plan, header) in cases {
+            assert_eq!(plan.to_string(), format!("{header}\n  Scan public.orders"));
         }
-        let sum_agg = agg(AggOp::of(AggFunc::Sum, qref("p", "amount")), "total");
-        assert_eq!(sum_agg.to_string(), "SUM(p.amount) AS total");
-
-        assert_eq!(JoinKind::Inner.to_string(), "INNER");
-        assert_eq!(JoinKind::Left.to_string(), "LEFT");
-        assert_eq!(proj(qcol("o", "id"), "order_id").to_string(), "o.id AS order_id");
+        assert_eq!(scan("orders").to_string(), "Scan public.orders");
+        let grouped = aggregate(scan("orders o"), &["o.customer_id", "o.status"], vec![]);
+        let grouped_text =
+            "Aggregate [group_by: o.customer_id, o.status]\n  Scan public.orders AS o";
+        assert_eq!(grouped.to_string(), grouped_text);
+        let inner = orders_join_payments(JoinKind::Inner, eq(col("o.id"), col("p.order_id")));
+        let inner_text = [
+            "Join [INNER ON o.id = p.order_id]",
+            "  Scan public.orders AS o",
+            "  Scan public.payments AS p",
+        ];
+        assert_eq!(inner.to_string(), inner_text.join("\n"));
     }
 
     #[test]
-    fn formats_unary_and_binary_operators() {
-        assert_eq!(UnaryOp::Not.to_string(), "NOT");
-        assert_eq!(UnaryOp::Neg.to_string(), "-");
-        assert_eq!(UnaryOp::IsNull.to_string(), "IS NULL");
-        assert_eq!(UnaryOp::IsNotNull.to_string(), "IS NOT NULL");
+    fn formats_types_join_kinds_operators_column_refs_and_aggregates() {
+        use SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
+        let types = [Int, Bool, Text, Date, Timestamp, TimestampTz, Numeric, Opaque];
+        let type_names = "INT | BOOL | TEXT | DATE | TIMESTAMP | TIMESTAMPTZ | NUMERIC | OPAQUE";
+        assert_eq!(joined(&types), type_names);
+        assert_eq!(joined(&[JoinKind::Inner, JoinKind::Left]), "INNER | LEFT");
+        let unary = [UnaryOp::Not, UnaryOp::Neg, UnaryOp::IsNull, UnaryOp::IsNotNull];
+        assert_eq!(joined(&unary), "NOT | - | IS NULL | IS NOT NULL");
+        let binary = {
+            use BinaryOp::{Add, And, Eq, Gt, Gte, Lt, Lte, Neq, Or, Sub};
+            [Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub]
+        };
+        assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | -");
+        assert_eq!(joined(&[cref("o.order_id"), cref("total")]), "o.order_id | total");
 
-        assert_eq!(BinaryOp::Eq.to_string(), "=");
-        assert_eq!(BinaryOp::Neq.to_string(), "!=");
-        assert_eq!(BinaryOp::Lt.to_string(), "<");
-        assert_eq!(BinaryOp::Lte.to_string(), "<=");
-        assert_eq!(BinaryOp::Gt.to_string(), ">");
-        assert_eq!(BinaryOp::Gte.to_string(), ">=");
-        assert_eq!(BinaryOp::And.to_string(), "AND");
-        assert_eq!(BinaryOp::Or.to_string(), "OR");
-        assert_eq!(BinaryOp::Add.to_string(), "+");
-        assert_eq!(BinaryOp::Sub.to_string(), "-");
+        let sum = AggOp::of(AggFunc::Sum, cref("p.amount"));
+        let ops = [
+            AggOp::count_star(),
+            AggOp::of(AggFunc::Count, cref("o.id")),
+            sum.clone(),
+            AggOp::distinct(AggFunc::Count, cref("v")),
+            AggOp::of(AggFunc::Avg, cref("v")),
+            AggOp::of(AggFunc::Max, cref("v")),
+        ];
+        let op_texts =
+            "COUNT(*) | COUNT(o.id) | SUM(p.amount) | COUNT(DISTINCT v) | AVG(v) | MAX(v)";
+        assert_eq!(joined(&ops), op_texts);
+        assert_eq!(agg(sum, "total").to_string(), "SUM(p.amount) AS total");
+        assert_eq!(proj(col("o.id"), "order_id").to_string(), "o.id AS order_id");
     }
 
     #[test]
-    fn formats_literals_and_escapes_sql_strings() {
-        assert_eq!(Literal::Null.to_string(), "NULL");
-        assert_eq!(Literal::TypedNull(SqlType::Date).to_string(), "NULL::DATE");
-        assert_eq!(Literal::TypedNull(SqlType::Int).to_string(), "NULL::INT");
-        assert_eq!(Literal::Int(0).to_string(), "0");
-        assert_eq!(Literal::Int(-42).to_string(), "-42");
-        assert_eq!(Literal::Bool(true).to_string(), "TRUE");
-        assert_eq!(Literal::Bool(false).to_string(), "FALSE");
-        assert_eq!(Literal::Text(String::new()).to_string(), "''");
-        assert_eq!(Literal::Text(String::from("hello")).to_string(), "'hello'");
-        assert_eq!(Literal::Text(String::from("it's")).to_string(), "'it''s'");
-        assert_eq!(Literal::Text(String::from("'a''b'")).to_string(), "'''a''''b'''");
-    }
-
-    #[test]
-    fn formats_temporal_types_and_literals_as_typed_postgres_literals() {
-        assert_eq!(SqlType::Date.to_string(), "DATE");
-        assert_eq!(SqlType::Timestamp.to_string(), "TIMESTAMP");
-        assert_eq!(SqlType::TimestampTz.to_string(), "TIMESTAMPTZ");
-        let date = Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date");
+    fn formats_literals_as_typed_postgres_literals_and_escapes_sql_strings() {
+        let day = CivilDate::new(2026, 11, 1);
+        let date = Date::from_civil(day).expect("valid date");
         let noon = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 250_000 };
-        let timestamp = Timestamp::from_civil(CivilDate::new(2026, 11, 1), noon).expect("valid");
-        assert_eq!(Literal::Date(date).to_string(), "DATE '2026-11-01'");
-        assert_eq!(Literal::Date(Date::NEG_INFINITY).to_string(), "DATE '-infinity'");
-        assert_eq!(Literal::Timestamp(timestamp).to_string(), "TIMESTAMP '2026-11-01 12:00:00.25'");
-        assert_eq!(
-            Literal::TimestampTz(timestamp).to_string(),
-            "TIMESTAMPTZ '2026-11-01 12:00:00.25+00'"
-        );
-        assert_eq!(Literal::TimestampTz(Timestamp::INFINITY).to_string(), "TIMESTAMPTZ 'infinity'");
-    }
-
-    #[test]
-    fn formats_numeric_type_and_literals() {
-        use crate::numeric::{Decimal, Numeric};
-
-        assert_eq!(SqlType::Numeric.to_string(), "NUMERIC");
-        assert_eq!(Literal::TypedNull(SqlType::Numeric).to_string(), "NULL::NUMERIC");
-        let val = Decimal::from_plain_str("12.5").expect("valid");
-        assert_eq!(Literal::Numeric(Numeric::Finite(val)).to_string(), "NUMERIC '12.5'");
-        assert_eq!(Literal::Numeric(Numeric::NaN).to_string(), "NUMERIC 'NaN'");
-        assert_eq!(Literal::Numeric(Numeric::Infinity).to_string(), "NUMERIC 'Infinity'");
-        assert_eq!(Literal::Numeric(Numeric::NegInfinity).to_string(), "NUMERIC '-Infinity'");
-        assert_eq!(SqlType::Opaque.to_string(), "OPAQUE");
-        assert_eq!(Literal::TypedNull(SqlType::Opaque).to_string(), "NULL::OPAQUE");
+        let timestamp = Timestamp::from_civil(day, noon).expect("valid");
+        let decimal = Decimal::from_plain_str("12.5").expect("valid");
+        let text = |value: &str| Literal::Text(value.to_owned());
+        let cases = [
+            (Literal::Null, "NULL"),
+            (Literal::TypedNull(SqlType::Date), "NULL::DATE"),
+            (Literal::TypedNull(SqlType::Int), "NULL::INT"),
+            (Literal::TypedNull(SqlType::Numeric), "NULL::NUMERIC"),
+            (Literal::TypedNull(SqlType::Opaque), "NULL::OPAQUE"),
+            (Literal::Int(0), "0"),
+            (Literal::Int(-42), "-42"),
+            (Literal::Bool(true), "TRUE"),
+            (Literal::Bool(false), "FALSE"),
+            (text(""), "''"),
+            (text("hello"), "'hello'"),
+            (text("it's"), "'it''s'"),
+            (text("'a''b'"), "'''a''''b'''"),
+            (Literal::Date(date), "DATE '2026-11-01'"),
+            (Literal::Date(Date::NEG_INFINITY), "DATE '-infinity'"),
+            (Literal::Timestamp(timestamp), "TIMESTAMP '2026-11-01 12:00:00.25'"),
+            (Literal::TimestampTz(timestamp), "TIMESTAMPTZ '2026-11-01 12:00:00.25+00'"),
+            (Literal::TimestampTz(Timestamp::INFINITY), "TIMESTAMPTZ 'infinity'"),
+            (Literal::Numeric(Numeric::Finite(decimal)), "NUMERIC '12.5'"),
+            (Literal::Numeric(Numeric::NaN), "NUMERIC 'NaN'"),
+            (Literal::Numeric(Numeric::Infinity), "NUMERIC 'Infinity'"),
+            (Literal::Numeric(Numeric::NegInfinity), "NUMERIC '-Infinity'"),
+        ];
+        for (literal, expected) in cases {
+            assert_eq!(literal.to_string(), expected);
+        }
     }
 
     #[test]
     fn formats_scalar_expressions_with_explicit_compound_parens() {
-        assert_eq!(
-            binary(BinaryOp::Eq, qcol("o", "order_id"), qcol("p", "order_id")).to_string(),
-            "o.order_id = p.order_id"
-        );
-        assert_eq!(unary(UnaryOp::Not, col("flag")).to_string(), "NOT flag");
-        assert_eq!(unary(UnaryOp::Neg, col("x")).to_string(), "-x");
-        assert_eq!(unary(UnaryOp::IsNull, col("x")).to_string(), "x IS NULL");
-        assert_eq!(unary(UnaryOp::IsNotNull, col("x")).to_string(), "x IS NOT NULL");
-
-        let not_and = unary(UnaryOp::Not, binary(BinaryOp::And, col("a"), col("b")));
-        assert_eq!(not_and.to_string(), "NOT (a AND b)");
-
-        let or_and = binary(BinaryOp::And, binary(BinaryOp::Or, col("a"), col("b")), col("c"));
-        assert_eq!(or_and.to_string(), "(a OR b) AND c");
-
-        let right_sub = binary(BinaryOp::Sub, col("a"), binary(BinaryOp::Sub, col("b"), col("c")));
-        assert_eq!(right_sub.to_string(), "a - (b - c)");
-
-        let neg_add = unary(UnaryOp::Neg, binary(BinaryOp::Add, col("a"), col("b")));
-        assert_eq!(neg_add.to_string(), "-(a + b)");
-
-        let double_neg = unary(UnaryOp::Neg, unary(UnaryOp::Neg, col("x")));
-        assert_eq!(double_neg.to_string(), "-(-x)");
-
-        let eq_is_null = unary(UnaryOp::IsNull, binary(BinaryOp::Eq, col("a"), col("b")));
-        assert_eq!(eq_is_null.to_string(), "(a = b) IS NULL");
+        use BinaryOp::{Add, And, Or, Sub};
+        use UnaryOp::{IsNotNull, IsNull, Neg, Not};
+        let (un, bin) = (Expr::unary, Expr::binary);
+        let cases = [
+            (eq(col("o.order_id"), col("p.order_id")), "o.order_id = p.order_id"),
+            (un(Not, col("flag")), "NOT flag"),
+            (un(Neg, col("x")), "-x"),
+            (un(IsNull, col("x")), "x IS NULL"),
+            (un(IsNotNull, col("x")), "x IS NOT NULL"),
+            (un(Not, bin(And, col("a"), col("b"))), "NOT (a AND b)"),
+            (bin(And, bin(Or, col("a"), col("b")), col("c")), "(a OR b) AND c"),
+            (bin(Sub, col("a"), bin(Sub, col("b"), col("c"))), "a - (b - c)"),
+            (un(Neg, bin(Add, col("a"), col("b"))), "-(a + b)"),
+            (un(Neg, un(Neg, col("x"))), "-(-x)"),
+            (un(IsNull, eq(col("a"), col("b"))), "(a = b) IS NULL"),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
     }
 }

@@ -208,6 +208,27 @@ mod tests {
     use crate::error::IrError;
     use crate::names::{ColumnName, ColumnRef, RelationName, TableName, TableQualifier};
 
+    fn qualifier(path: &str) -> TableQualifier {
+        match path.split_once('.') {
+            Some((schema, name)) => TableName::qualified(schema, name).qualifier(),
+            None => TableQualifier::unqualified(RelationName::new(path)),
+        }
+    }
+
+    fn cref(path: &str) -> ColumnRef {
+        match path.rsplit_once('.') {
+            Some((table, column)) => {
+                ColumnRef::qualified(qualifier(table), ColumnName::new(column))
+            }
+            None => ColumnRef::unqualified(ColumnName::new(path)),
+        }
+    }
+
+    fn int_column(path: &str, nullable: bool) -> OutputColumn {
+        let ColumnRef { table, column } = cref(path);
+        OutputColumn { qualifier: table, name: column, ty: SqlType::Int.into(), nullable }
+    }
+
     #[test]
     fn table_schema_and_catalog_lookups_return_expected_entries() {
         let id =
@@ -215,120 +236,51 @@ mod tests {
         let note =
             ColumnDef { name: ColumnName::new("note"), ty: SqlType::Text.into(), nullable: true };
         let users = TableSchema { columns: vec![id.clone(), note.clone()] };
+        let column = |name| users.column(&ColumnName::new(name));
+        assert_eq!(
+            [column("id"), column("note"), column("missing")],
+            [Some(&id), Some(&note), None]
+        );
 
-        assert_eq!(users.column(&ColumnName::new("id")), Some(&id));
-        assert_eq!(users.column(&ColumnName::new("note")), Some(&note));
-        assert_eq!(users.column(&ColumnName::new("missing")), None);
-
-        let mut tables = BTreeMap::new();
-        tables.insert(TableName::public("users"), users.clone());
-        let catalog = Catalog { tables };
-
+        let catalog =
+            Catalog { tables: BTreeMap::from([(TableName::public("users"), users.clone())]) };
         assert_eq!(catalog.table(&TableName::public("users")), Some(&users));
         assert_eq!(catalog.table(&TableName::public("orders")), None);
         assert!(Catalog::default().tables.is_empty());
     }
 
-    fn sample_col(qualifier: Option<TableQualifier>, name: &str, nullable: bool) -> OutputColumn {
-        OutputColumn { qualifier, name: ColumnName::new(name), ty: SqlType::Int.into(), nullable }
-    }
-
     #[test]
-    fn output_schema_resolve_handles_unique_qualified_unknown_and_ambiguous() {
-        let public_orders = Some(TableName::public("orders").qualifier());
-        let billing_orders = Some(TableName::qualified("billing", "orders").qualifier());
-        let order_id = sample_col(public_orders.clone(), "id", false);
-        let billing_order_id = sample_col(billing_orders, "id", true);
-        let only_public = sample_col(public_orders, "only_public", false);
-        let total = sample_col(None, "total", true);
-        let schema = OutputSchema::from_columns(vec![
-            order_id.clone(),
-            only_public.clone(),
-            billing_order_id.clone(),
-            total.clone(),
-        ]);
-
-        assert_eq!(
-            schema
-                .resolve(&ColumnRef::qualified(TableName::public("orders"), ColumnName::new("id"))),
-            Ok(&order_id)
-        );
-        assert_eq!(
-            schema.resolve(&ColumnRef::qualified(
-                TableName::qualified("billing", "orders"),
-                ColumnName::new("id"),
-            )),
-            Ok(&billing_order_id)
-        );
-        assert_eq!(
-            schema.resolve(&ColumnRef::unqualified(ColumnName::new("only_public"))),
-            Ok(&only_public)
-        );
-        assert_eq!(schema.resolve(&ColumnRef::unqualified(ColumnName::new("total"))), Ok(&total));
-        assert_eq!(
-            schema.resolve(&ColumnRef::unqualified(ColumnName::new("id"))),
-            Err(IrError::AmbiguousColumn(ColumnName::new("id")))
-        );
-        let missing = ColumnRef::qualified(TableName::public("orders"), ColumnName::new("missing"));
-        assert_eq!(schema.resolve(&missing), Err(IrError::UnknownColumn(missing)));
-        assert_eq!(schema.resolve_unqualified(&ColumnName::new("total")), Ok(&total));
-        assert_eq!(
-            schema.resolve_unqualified(&ColumnName::new("id")),
-            Err(IrError::AmbiguousColumn(ColumnName::new("id")))
-        );
-        assert_eq!(
-            schema.resolve_unqualified(&ColumnName::new("missing")),
-            Err(IrError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("missing"))))
-        );
-    }
-
-    #[test]
-    fn output_schema_resolve_detects_ambiguous_table_before_column_lookup() {
-        let order_id = OutputColumn {
-            qualifier: Some(TableName::public("orders").qualifier()),
-            name: ColumnName::new("id"),
-            ty: SqlType::Int.into(),
-            nullable: false,
-        };
-        let only_public = OutputColumn {
-            qualifier: Some(TableName::public("orders").qualifier()),
-            name: ColumnName::new("only_public"),
-            ty: SqlType::Int.into(),
-            nullable: false,
-        };
-        let billing_order_id = OutputColumn {
-            qualifier: Some(TableName::qualified("billing", "orders").qualifier()),
-            name: ColumnName::new("id"),
-            ty: SqlType::Int.into(),
-            nullable: true,
-        };
-        let both =
-            OutputSchema::from_columns(vec![order_id.clone(), only_public, billing_order_id]);
-
-        assert_eq!(
-            both.resolve(&ColumnRef::qualified(RelationName::new("orders"), ColumnName::new("id"))),
-            Err(IrError::AmbiguousTable(RelationName::new("orders")))
-        );
-        assert_eq!(
-            both.resolve(&ColumnRef::qualified(
-                RelationName::new("orders"),
-                ColumnName::new("only_public"),
-            )),
-            Err(IrError::AmbiguousTable(RelationName::new("orders")))
-        );
-        let ghost = ColumnRef::qualified(RelationName::new("ghost"), ColumnName::new("id"));
-        assert_eq!(both.resolve(&ghost), Err(IrError::UnknownColumn(ghost)));
-
+    fn output_schema_resolves_unique_columns_and_detects_ambiguous_tables_before_columns() {
+        let order_id = int_column("public.orders.id", false);
+        let only_public = int_column("public.orders.only_public", false);
+        let billing_order_id = int_column("billing.orders.id", true);
+        let total = int_column("total", true);
+        let columns = vec![order_id.clone(), only_public.clone(), billing_order_id.clone()];
+        let both = OutputSchema::from_columns(columns.clone());
+        let with_total = OutputSchema::from_columns([columns, vec![total.clone()]].concat());
         let single = OutputSchema::from_columns(vec![order_id.clone()]);
-        assert_eq!(
-            single
-                .resolve(&ColumnRef::qualified(RelationName::new("orders"), ColumnName::new("id"))),
-            Ok(&order_id)
-        );
-        let wrong_schema = ColumnRef::qualified(
-            TableQualifier::from_table(&TableName::qualified("billing", "orders")),
-            ColumnName::new("id"),
-        );
-        assert_eq!(single.resolve(&wrong_schema), Err(IrError::UnknownColumn(wrong_schema)));
+        let unknown = |path| Err(IrError::UnknownColumn(cref(path)));
+        let ambiguous_id = Err(IrError::AmbiguousColumn(ColumnName::new("id")));
+        let ambiguous_orders = Err(IrError::AmbiguousTable(RelationName::new("orders")));
+        let cases = [
+            (&with_total, "public.orders.id", Ok(&order_id)),
+            (&with_total, "billing.orders.id", Ok(&billing_order_id)),
+            (&with_total, "only_public", Ok(&only_public)),
+            (&with_total, "total", Ok(&total)),
+            (&with_total, "id", ambiguous_id.clone()),
+            (&with_total, "public.orders.missing", unknown("public.orders.missing")),
+            (&both, "orders.id", ambiguous_orders.clone()),
+            (&both, "orders.only_public", ambiguous_orders),
+            (&both, "ghost.id", unknown("ghost.id")),
+            (&single, "orders.id", Ok(&order_id)),
+            (&single, "billing.orders.id", unknown("billing.orders.id")),
+        ];
+        for (schema, path, expected) in cases {
+            assert_eq!(schema.resolve(&cref(path)), expected, "{path}");
+        }
+        let unqualified = |name| with_total.resolve_unqualified(&ColumnName::new(name));
+        assert_eq!(unqualified("total"), Ok(&total));
+        assert_eq!(unqualified("id"), ambiguous_id);
+        assert_eq!(unqualified("missing"), unknown("missing"));
     }
 }

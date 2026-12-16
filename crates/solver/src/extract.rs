@@ -400,24 +400,61 @@ mod numeric_tests;
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{
-        CellValue, ColumnName, Date, RelationalExpression, SqlType, TableName, Timestamp,
-    };
-    use z3::ast::Int;
-    use z3::{Config, SatResult, Solver};
 
-    use crate::error::SolverError;
-    use crate::sym::{SymInt, SymVal};
-    use crate::test_support::{
-        assert_invariant_err, civil_date, civil_timestamp, col_meta, date_val, int_val, opaque_val,
-        sym_row, sym_table, text_val, timestamp_val, timestamptz_val,
-    };
-    use crate::text_domain::TextDomain;
+    use crate::test_support::test_prelude::*;
 
-    use super::{Extractor, OpaqueDecoder, eval_int, parse_smt_int};
+    use super::{OpaqueDecoder, eval_int, parse_smt_int};
+
+    fn decoded_cells() -> [(SymVal, CellValue); 14] {
+        let opaque = |label: &str| CellValue::Opaque(String::from(label));
+        let text = |label: &str| CellValue::Text(String::from(label));
+        let day = civil_date(2026, 11, 1);
+        let (noon, infinity) = (civil_timestamp(-4713, 11, 24, 12), Timestamp::INFINITY);
+        [
+            (opaque_val(Some(9)), opaque("v0")),
+            (text_val(Some(9)), text("s0")),
+            (opaque_val(Some(-3)), opaque("v1")),
+            (opaque_val(None), CellValue::Null),
+            (opaque_val(Some(9)), opaque("v0")),
+            (text_val(Some(-3)), text("s1")),
+            (opaque_val(Some(-3)), opaque("v1")),
+            (date_val(Some(day)), CellValue::Date(day)),
+            (date_val(Some(Date::NEG_INFINITY)), CellValue::Date(Date::NEG_INFINITY)),
+            (date_val(Some(Date::MAX)), CellValue::Date(Date::MAX)),
+            (timestamp_val(Some(noon)), CellValue::Timestamp(noon)),
+            (timestamp_val(Some(Timestamp::MAX)), CellValue::Timestamp(Timestamp::MAX)),
+            (timestamptz_val(Some(infinity)), CellValue::TimestampTz(infinity)),
+            (timestamptz_val(None), CellValue::Null),
+        ]
+    }
+
+    fn out_of_domain_values() -> [(SymVal, SqlType, i128); 6] {
+        let raw_cell = |wrap: fn(SymInt) -> SymVal, ty, raw: i128| {
+            (wrap(SymInt::non_null(Int::from_i128(raw))), ty, raw)
+        };
+        let (date_min, timestamp_min) = (Date::MIN.days(), Timestamp::MIN.micros());
+        [
+            raw_cell(SymVal::Date, SqlType::Date, i128::from(i32::MAX) - 1),
+            raw_cell(SymVal::Date, SqlType::Date, i128::from(i32::MIN) - 1),
+            raw_cell(SymVal::Date, SqlType::Date, i128::from(date_min) - 1),
+            raw_cell(SymVal::Timestamp, SqlType::Timestamp, i128::from(i64::MAX) - 1),
+            raw_cell(SymVal::TimestampTz, SqlType::TimestampTz, i128::from(timestamp_min) - 1),
+            raw_cell(SymVal::TimestampTz, SqlType::TimestampTz, i128::from(i64::MAX) + 1),
+        ]
+    }
 
     #[test]
-    fn opaque_decoder_mints_stable_labels_in_first_seen_order() {
+    fn cells_and_tables_decode_by_type_and_position_and_reject_out_of_domain_or_misaligned_input() {
+        with_empty_extractor(|extractor| {
+            for (val, expected) in decoded_cells() {
+                assert_eq!(extractor.cell(&val, "t[0].c"), Ok(expected));
+            }
+            for (val, ty, raw) in out_of_domain_values() {
+                let symbol = String::from("t[0].c.val");
+                let out_of_domain = SolverError::ValueOutOfDomain { symbol, ty, raw };
+                assert_eq!(extractor.cell(&val, "t[0].c"), Err(out_of_domain));
+            }
+        });
         let mut decoder = OpaqueDecoder::default();
         assert_eq!(decoder.decode(42), "v0");
         assert_eq!(decoder.decode(-7), "v1");
@@ -427,209 +464,64 @@ mod tests {
         assert_eq!(decoder.decode(-7), "v1");
         assert_eq!(decoder.decode(42), "v0");
         assert_eq!(decoder.labels.len(), 5);
-    }
-
-    #[test]
-    fn cell_decodes_opaque_ids_separately_from_text_ids() {
-        z3::with_z3_config(&Config::new(), || {
-            let solver = Solver::new();
-            assert_eq!(solver.check(), SatResult::Sat);
-            let model = solver.get_model().expect("empty solver must produce a model");
-            let plan = RelationalExpression::Scan { table: TableName::public("t"), alias: None };
-            let text_domain = TextDomain::from_plan(&plan);
-            let mut extractor = Extractor::new(&model, &text_domain);
-            let opaque = |label: &str| CellValue::Opaque(String::from(label));
-            for (val, expected) in [
-                (opaque_val(Some(9)), opaque("v0")),
-                (text_val(Some(9)), CellValue::Text(String::from("s0"))),
-                (opaque_val(Some(-3)), opaque("v1")),
-                (opaque_val(None), CellValue::Null),
-                (opaque_val(Some(9)), opaque("v0")),
-                (text_val(Some(-3)), CellValue::Text(String::from("s1"))),
-                (opaque_val(Some(-3)), opaque("v1")),
-            ] {
-                assert_eq!(extractor.cell(&val, "t[0].c"), Ok(expected));
-            }
-        });
-    }
-
-    #[test]
-    fn table_rejects_rows_that_disagree_with_schema_columns() {
-        z3::with_z3_config(&Config::new(), || {
-            let solver = Solver::new();
-            assert_eq!(solver.check(), SatResult::Sat);
-            let model = solver.get_model().expect("empty solver must produce a model");
-            let plan = RelationalExpression::Scan { table: TableName::public("t"), alias: None };
-            let text_domain = TextDomain::from_plan(&plan);
-            let mut extractor = Extractor::new(&model, &text_domain);
+        with_empty_extractor(|extractor| {
             let table = sym_table(
                 vec![col_meta(Some("t"), "a", SqlType::Int)],
                 vec![sym_row(true, vec![SymVal::null_of_type(SqlType::Int)])],
             );
-
-            assert_invariant_err(&extractor.table(
-                &table,
-                "t",
-                vec![ColumnName::new("a"), ColumnName::new("b")],
-            ));
-            assert_invariant_err(&extractor.table(&table, "t", vec![ColumnName::new("z")]));
-
-            let matching = extractor
-                .table(&table, "t", vec![ColumnName::new("a")])
-                .expect("schema-aligned row must extract");
+            let names = |names: &[&str]| names.iter().copied().map(ColumnName::new).collect();
+            assert_invariant_err(&extractor.table(&table, "t", names(&["a", "b"])));
+            assert_invariant_err(&extractor.table(&table, "t", names(&["z"])));
+            let matching = extractor.table(&table, "t", names(&["a"])).expect("aligned row");
             assert_eq!(matching.rows.len(), 1);
             assert_eq!(matching.rows[0].cells, vec![CellValue::Null]);
-        });
-    }
-
-    #[test]
-    fn table_preserves_duplicate_column_names_positionally() {
-        z3::with_z3_config(&Config::new(), || {
-            let solver = Solver::new();
-            assert_eq!(solver.check(), SatResult::Sat);
-            let model = solver.get_model().expect("empty solver must produce a model");
-            let plan =
-                RelationalExpression::Scan { table: TableName::public("orders"), alias: None };
-            let text_domain = TextDomain::from_plan(&plan);
-            let mut extractor = Extractor::new(&model, &text_domain);
-            let table = sym_table(
+            let joined = sym_table(
                 vec![
                     col_meta(Some("orders"), "id", SqlType::Int),
                     col_meta(Some("customers"), "id", SqlType::Int),
                 ],
                 vec![sym_row(true, vec![int_val(Some(10)), int_val(Some(20))])],
             );
-
-            let columns = vec![ColumnName::new("id"), ColumnName::new("id")];
-            let extracted = extractor
-                .table(&table, "output", columns.clone())
-                .expect("join output with duplicate column names must extract");
-            assert_eq!(extracted.columns, columns);
+            let extracted = extractor.table(&joined, "output", names(&["id", "id"]));
+            let extracted = extracted.expect("join output with duplicate column names extracts");
+            assert_eq!(extracted.columns, names(&["id", "id"]));
             assert_eq!(extracted.rows.len(), 1);
             assert_eq!(extracted.rows[0].cells, vec![CellValue::Int(10), CellValue::Int(20)]);
         });
     }
 
     #[test]
-    fn parse_smt_int_handles_positive_negative_and_i128_extremes() {
-        assert_eq!(parse_smt_int("0"), Ok(0));
-        assert_eq!(
-            parse_smt_int("123456789012345678901234567890"),
-            Ok(123_456_789_012_345_678_901_234_567_890)
-        );
-        assert_eq!(parse_smt_int("(- 42)"), Ok(-42));
-        assert_eq!(
-            parse_smt_int("(- 123456789012345678901234567890)"),
-            Ok(-123_456_789_012_345_678_901_234_567_890)
-        );
-        assert_eq!(parse_smt_int("(- 170141183460469231731687303715884105728)"), Ok(i128::MIN));
-        assert_eq!(parse_smt_int("170141183460469231731687303715884105727"), Ok(i128::MAX));
-        assert_eq!(parse_smt_int("-99"), Ok(-99));
-    }
-
-    #[test]
-    fn parse_smt_int_rejects_malformed_or_overflowing_inputs() {
-        for bad in [
-            "",
-            "abc",
-            "(- )",
-            "(- -5)",
-            "(-42)",
-            "+5",
-            "170141183460469231731687303715884105728",
-            "(- 170141183460469231731687303715884105729)",
+    fn smt_integers_parse_as_i128_reject_malformed_numerals_and_evaluate_beyond_i64() {
+        for (raw, expected) in [
+            ("0", Some(0)),
+            ("123456789012345678901234567890", Some(123_456_789_012_345_678_901_234_567_890)),
+            ("(- 42)", Some(-42)),
+            ("(- 123456789012345678901234567890)", Some(-123_456_789_012_345_678_901_234_567_890)),
+            ("(- 170141183460469231731687303715884105728)", Some(i128::MIN)),
+            ("170141183460469231731687303715884105727", Some(i128::MAX)),
+            ("-99", Some(-99)),
+            ("", None),
+            ("abc", None),
+            ("(- )", None),
+            ("(- -5)", None),
+            ("(-42)", None),
+            ("+5", None),
+            ("170141183460469231731687303715884105728", None),
+            ("(- 170141183460469231731687303715884105729)", None),
         ] {
-            assert_eq!(
-                parse_smt_int(bad),
-                Err(SolverError::IntegerParseFailed { raw: bad.to_owned() })
-            );
+            let expected =
+                expected.ok_or_else(|| SolverError::IntegerParseFailed { raw: raw.to_owned() });
+            assert_eq!(parse_smt_int(raw), expected, "{raw}");
         }
-    }
-
-    #[test]
-    fn eval_int_extracts_values_outside_i64_range_from_z3_model() {
-        z3::with_z3_config(&Config::new(), || {
-            let big_pos: i128 = i128::from(i64::MAX) + 1_000_000;
-            let big_neg: i128 = i128::from(i64::MIN) - 1_000_000;
-            let x = Int::new_const("x");
-            let y = Int::new_const("y");
-            let solver = Solver::new();
-            solver.assert(x.eq(Int::from_i128(big_pos)));
-            solver.assert(y.eq(Int::from_i128(big_neg)));
-            assert_eq!(solver.check(), SatResult::Sat);
-            let model = solver.get_model().expect("model must exist");
-            assert_eq!(eval_int(&model, &x, "x"), Ok(big_pos));
-            assert_eq!(eval_int(&model, &y, "y"), Ok(big_neg));
-        });
-    }
-
-    fn out_of_domain_values() -> [(SymVal, SqlType, i128); 6] {
-        let raw_int = |raw: i128| SymInt::non_null(Int::from_i128(raw));
-        let date_above_max = i128::from(i32::MAX) - 1;
-        let date_below_neg_infinity = i128::from(i32::MIN) - 1;
-        let date_below_min = i128::from(Date::MIN.days()) - 1;
-        let timestamp_above_max = i128::from(i64::MAX) - 1;
-        let timestamp_below_min = i128::from(Timestamp::MIN.micros()) - 1;
-        let timestamp_above_infinity = i128::from(i64::MAX) + 1;
-        [
-            (SymVal::Date(raw_int(date_above_max)), SqlType::Date, date_above_max),
-            (
-                SymVal::Date(raw_int(date_below_neg_infinity)),
-                SqlType::Date,
-                date_below_neg_infinity,
-            ),
-            (SymVal::Date(raw_int(date_below_min)), SqlType::Date, date_below_min),
-            (
-                SymVal::Timestamp(raw_int(timestamp_above_max)),
-                SqlType::Timestamp,
-                timestamp_above_max,
-            ),
-            (
-                SymVal::TimestampTz(raw_int(timestamp_below_min)),
-                SqlType::TimestampTz,
-                timestamp_below_min,
-            ),
-            (
-                SymVal::TimestampTz(raw_int(timestamp_above_infinity)),
-                SqlType::TimestampTz,
-                timestamp_above_infinity,
-            ),
-        ]
-    }
-
-    #[test]
-    fn cell_decodes_temporal_values_and_rejects_values_outside_their_domain() {
-        z3::with_z3_config(&Config::new(), || {
-            let solver = Solver::new();
-            assert_eq!(solver.check(), SatResult::Sat);
-            let model = solver.get_model().expect("empty solver must produce a model");
-            let plan = RelationalExpression::Scan { table: TableName::public("t"), alias: None };
-            let text_domain = TextDomain::from_plan(&plan);
-            let mut extractor = Extractor::new(&model, &text_domain);
-            let day = civil_date(2026, 11, 1);
-            let noon = civil_timestamp(-4713, 11, 24, 12);
-            for (val, expected) in [
-                (date_val(Some(day)), CellValue::Date(day)),
-                (date_val(Some(Date::NEG_INFINITY)), CellValue::Date(Date::NEG_INFINITY)),
-                (date_val(Some(Date::MAX)), CellValue::Date(Date::MAX)),
-                (timestamp_val(Some(noon)), CellValue::Timestamp(noon)),
-                (timestamp_val(Some(Timestamp::MAX)), CellValue::Timestamp(Timestamp::MAX)),
-                (
-                    timestamptz_val(Some(Timestamp::INFINITY)),
-                    CellValue::TimestampTz(Timestamp::INFINITY),
-                ),
-                (timestamptz_val(None), CellValue::Null),
-            ] {
-                assert_eq!(extractor.cell(&val, "t[0].c"), Ok(expected));
-            }
-
-            for (val, ty, raw) in out_of_domain_values() {
-                let symbol = String::from("t[0].c.val");
-                assert_eq!(
-                    extractor.cell(&val, "t[0].c"),
-                    Err(SolverError::ValueOutOfDomain { symbol, ty, raw })
-                );
-            }
-        });
+        let big_pos = i128::from(i64::MAX) + 1_000_000;
+        let big_neg = i128::from(i64::MIN) - 1_000_000;
+        let (x, y) = (Int::new_const("x"), Int::new_const("y"));
+        let solver = Solver::new();
+        solver.assert(x.eq(Int::from_i128(big_pos)));
+        solver.assert(y.eq(Int::from_i128(big_neg)));
+        assert_eq!(solver.check(), SatResult::Sat);
+        let model = solver.get_model().expect("model must exist");
+        assert_eq!(eval_int(&model, &x, "x"), Ok(big_pos));
+        assert_eq!(eval_int(&model, &y, "y"), Ok(big_neg));
     }
 }

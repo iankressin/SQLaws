@@ -145,56 +145,41 @@ fn binary(op: BinaryOp, left: ScalarExpression, right: ScalarExpression) -> Scal
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{ColumnName, ColumnRef, Literal, ScalarExpression, SqlType, TableName};
+    use sqlws_ir::ColumnName;
 
-    use super::{all, always, any, eq, gt, int, is_false, is_not_null, is_null, is_true, lt, neq};
-    use super::{not, same};
-    use crate::relation::Relation;
-    use crate::testing::public_catalog;
-
-    fn column(name: &str) -> ScalarExpression {
-        ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new(name)))
-    }
+    use super::*;
+    use crate::testing::fixtures::{schema_catalog, table_relation};
+    use crate::testing::plans::column;
 
     #[test]
-    fn all_of_nothing_is_true_and_any_of_nothing_is_false() {
+    fn predicates_have_the_shapes_the_rules_name_and_still_validate() {
+        let (a, b) = (|| column("a"), || column("b"));
+        let cases: [(TwoValued, &str); 9] = [
+            (
+                same(a(), b()),
+                "(((a IS NOT NULL) AND (b IS NOT NULL)) AND (a = b)) \
+                 OR ((a IS NULL) AND (b IS NULL))",
+            ),
+            (is_true(eq(a(), b())), "((a = b) IS NOT NULL) AND (a = b)"),
+            (is_false(lt(a(), b())), "((a < b) IS NOT NULL) AND (NOT (a < b))"),
+            (is_true(neq(a(), int(1))), "((a != 1) IS NOT NULL) AND (a != 1)"),
+            (is_true(gt(a(), int(1))), "((a > 1) IS NOT NULL) AND (a > 1)"),
+            (is_not_null(a()), "a IS NOT NULL"),
+            (not(is_null(a())), "NOT (a IS NULL)"),
+            (all([is_null(a())]), "a IS NULL"),
+            (any([is_null(a()), is_null(b()), always()]), "((a IS NULL) OR (b IS NULL)) OR TRUE"),
+        ];
+        let catalog = schema_catalog(&["t: a int, b int"]);
+        let r = table_relation(&catalog, "t");
+        let (ra, rb) =
+            (r.col(&ColumnName::new("a")).unwrap(), r.col(&ColumnName::new("b")).unwrap());
+
+        for (predicate, shape) in cases {
+            assert_eq!(predicate.into_expression().to_string(), shape);
+        }
         assert_eq!(all([]).into_expression(), ScalarExpression::Literal(Literal::Bool(true)));
         assert_eq!(any([]).into_expression(), ScalarExpression::Literal(Literal::Bool(false)));
-    }
-
-    #[test]
-    fn not_of_a_comparison_still_validates() {
-        let catalog = public_catalog(&[("t", &[("a", SqlType::Int), ("b", SqlType::Int)])]);
-        let r = Relation::from_table(&catalog, &TableName::public("t")).unwrap();
-        let (a, b) = (r.col(&ColumnName::new("a")).unwrap(), r.col(&ColumnName::new("b")).unwrap());
-
-        let kept = r.clone().filter(not(is_true(eq(a, b)))).unwrap();
-
+        let kept = r.clone().filter(not(is_true(eq(ra, rb)))).unwrap();
         assert_eq!(kept.columns(), r.columns());
-    }
-
-    #[test]
-    fn predicates_have_the_shapes_the_rules_name() {
-        let (a, b) = (column("a"), column("b"));
-        let shape = |predicate: super::TwoValued| predicate.into_expression().to_string();
-
-        assert_eq!(
-            shape(same(a.clone(), b.clone())),
-            "(((a IS NOT NULL) AND (b IS NOT NULL)) AND (a = b)) OR ((a IS NULL) AND (b IS NULL))"
-        );
-        assert_eq!(shape(is_true(eq(a.clone(), b.clone()))), "((a = b) IS NOT NULL) AND (a = b)");
-        assert_eq!(
-            shape(is_false(lt(a.clone(), b.clone()))),
-            "((a < b) IS NOT NULL) AND (NOT (a < b))"
-        );
-        assert_eq!(shape(is_true(neq(a.clone(), int(1)))), "((a != 1) IS NOT NULL) AND (a != 1)");
-        assert_eq!(shape(is_true(gt(a.clone(), int(1)))), "((a > 1) IS NOT NULL) AND (a > 1)");
-        assert_eq!(shape(is_not_null(a.clone())), "a IS NOT NULL");
-        assert_eq!(shape(not(is_null(a.clone()))), "NOT (a IS NULL)");
-        assert_eq!(shape(all([is_null(a.clone())])), "a IS NULL");
-        assert_eq!(
-            shape(any([is_null(a.clone()), is_null(b.clone()), always()])),
-            "((a IS NULL) OR (b IS NULL)) OR TRUE"
-        );
     }
 }

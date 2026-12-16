@@ -411,10 +411,10 @@ fn table_ref(schema: Option<&str>, table: &str) -> TableRef {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{ColumnName, LawName};
-    use sqlws_laws::{Call, Param, Params, SubjectFields, Value, names, params};
+    use sqlws_laws::{Param, Params, SubjectFields, Value, names, params};
 
     use super::{GrammarError, Token, parse_args};
+    use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
 
     const SPREAD: Params = Params {
         positional: &[Param::Column("a"), Param::Columns("rest")],
@@ -422,149 +422,78 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
-    const KEYED: Params =
-        Params { positional: &[], options: &[Param::KeyMap("by")], subject: SubjectFields::TABLE };
-
-    const INTERVAL: Params = Params {
-        positional: &[Param::Column("start"), Param::Column("end")],
-        options: &[Param::Columns("by")],
-        subject: SubjectFields::TABLE,
-    };
-
     const TABLED: Params = Params {
-        positional: &[Param::Table { table: "t", schema: "s" }],
+        positional: &[Param::Table { table: "input_table", schema: "input_schema" }],
         options: &[],
         subject: SubjectFields::TABLE,
     };
 
-    const COUNTED: Params = Params {
-        positional: &[Param::OptionalArrow(
-            &Param::Table { table: "t", schema: "s" },
-            &Param::Column("c"),
-        )],
-        options: &[Param::Flag("filtered")],
-        subject: SubjectFields::OUTPUT,
-    };
-
-    fn law() -> LawName {
-        LawName::new("law")
-    }
-
-    fn pairs(names: &[(&str, &str)]) -> Value {
-        Value::Pairs(names.iter().map(|&(a, b)| (ColumnName::new(a), ColumnName::new(b))).collect())
+    #[test]
+    fn parses_arguments_for_every_param_kind_across_lines() {
+        use GrammarError::{
+            CatalogQualifiedTable, Expected, ExpectedIdentifier, UnterminatedQuotedIdentifier,
+        };
+        let missing = |field| Err(GrammarError::MissingArgument { law: law(), field });
+        let (table, column, columns) = (Value::table, Value::column, Value::columns);
+        let (start, end) = (("start", column("a")), ("end", column("b")));
+        let by = |names: &[&str]| ("by", columns(names));
+        let mapped = ("by", Value::pairs(&[("a", "x"), ("b", "b")]));
+        let (orders, quoted) = (("input_table", table("orders")), ("input_table", table("Orders")));
+        let billing = ("input_schema", Value::schema("billing"));
+        let (n, filtered) = (("output_column", column("n")), ("filtered", Value::Flag(true)));
+        let cases = [
+            (
+                &SPREAD,
+                "(x, y, z)",
+                Ok(call(&[&("a", column("x")), &("rest", columns(&["y", "z"]))])),
+            ),
+            (&SPREAD, "(x)", missing("rest")),
+            (&KEYED, "(by = (a -> x, b))", Ok(call(&[&mapped]))),
+            (&KEYED, "(by = a)", Ok(call(&[&("by", Value::pairs(&[("a", "a")]))]))),
+            (&KEYED, "()", Ok(call(&[]))),
+            (&KEYED, "(\n  by = (\n    a -> x,\n    b\n  )\n)", Ok(call(&[&mapped]))),
+            (&INTERVAL, "(a, b)", Ok(call(&[&start, &end]))),
+            (&INTERVAL, "(a, b, by = token)", Ok(call(&[&start, &end, &by(&["token"])]))),
+            (
+                &INTERVAL,
+                "(a, b, by = (\"Token\", interval))",
+                Ok(call(&[&start, &end, &by(&["Token", "interval"])])),
+            ),
+            (&INTERVAL, "(a, b, by = ())", Err(ExpectedIdentifier)),
+            (&INTERVAL, "(a, b, by = (x -> y))", Err(Expected(Token::Close))),
+            (&INTERVAL, "(\n  \"a\n  b\", c\n)", Err(UnterminatedQuotedIdentifier)),
+            (&TABLED, "(orders)", Ok(call(&[&orders]))),
+            (&TABLED, "(Billing.\"Orders\")", Ok(call(&[&quoted, &billing]))),
+            (&TABLED, "(a.b.c)", Err(CatalogQualifiedTable)),
+            (&COUNTED, "(orders)", Ok(call(&[&orders]))),
+            (&COUNTED, "(billing.orders -> n)", Ok(call(&[&orders, &billing, &n]))),
+            (&COUNTED, "(orders ->)", Err(ExpectedIdentifier)),
+            (&COUNTED, "(orders -> n, filtered = true)", Ok(call(&[&orders, &n, &filtered]))),
+            (&COUNTED, "()", missing("input_table")),
+            (
+                &COUNTED,
+                "(\n    billing.orders\n    -> n,\n    filtered = true\n )",
+                Ok(call(&[&orders, &billing, &n, &filtered])),
+            ),
+        ];
+        for (params, text, expected) in cases {
+            assert_eq!(parse_args(&law(), params, text), expected, "{text:?}");
+        }
     }
 
     #[test]
-    fn columns_takes_the_remaining_positionals() {
-        let call = parse_args(&law(), &SPREAD, "(x, y, z)").unwrap();
-        let expected = Call::new(law())
-            .with("a", Value::column("x"))
-            .with("rest", Value::columns(&["y", "z"]));
-        assert_eq!(call, expected);
-
-        let err = parse_args(&law(), &SPREAD, "(x)").unwrap_err();
-        assert_eq!(err, GrammarError::MissingArgument { law: law(), field: "rest" });
-        assert_eq!(err.to_string(), "`law` needs `rest`");
-    }
-
-    #[test]
-    fn key_map_option_reads_pairs() {
-        let mapped = parse_args(&law(), &KEYED, "(by = (a -> x, b))").unwrap();
-        assert_eq!(mapped, Call::new(law()).with("by", pairs(&[("a", "x"), ("b", "b")])));
-
-        let single = parse_args(&law(), &KEYED, "(by = a)").unwrap();
-        assert_eq!(single, Call::new(law()).with("by", pairs(&[("a", "a")])));
-
-        let absent = parse_args(&law(), &KEYED, "()").unwrap();
-        assert_eq!(absent, Call::new(law()));
-    }
-
-    #[test]
-    fn columns_option_reads_one_or_many() {
-        let bounds =
-            Call::new(law()).with("start", Value::column("a")).with("end", Value::column("b"));
-
-        let absent = parse_args(&law(), &INTERVAL, "(a, b)").unwrap();
-        assert_eq!(absent, bounds);
-
-        let one = parse_args(&law(), &INTERVAL, "(a, b, by = token)").unwrap();
-        assert_eq!(one, bounds.clone().with("by", Value::columns(&["token"])));
-
-        let many = parse_args(&law(), &INTERVAL, "(a, b, by = (\"Token\", interval))").unwrap();
-        assert_eq!(many, bounds.with("by", Value::columns(&["Token", "interval"])));
-
-        let err = parse_args(&law(), &INTERVAL, "(a, b, by = ())").unwrap_err();
-        assert_eq!(err, GrammarError::ExpectedIdentifier);
-
-        let err = parse_args(&law(), &INTERVAL, "(a, b, by = (x -> y))").unwrap_err();
-        assert_eq!(err, GrammarError::Expected(Token::Close));
-    }
-
-    #[test]
-    fn table_reads_one_or_two_parts() {
-        let bare = parse_args(&law(), &TABLED, "(orders)").unwrap();
-        assert_eq!(bare, Call::new(law()).with("t", Value::table("orders")));
-
-        let qualified = parse_args(&law(), &TABLED, "(Billing.\"Orders\")").unwrap();
-        let expected =
-            Call::new(law()).with("t", Value::table("Orders")).with("s", Value::schema("billing"));
-        assert_eq!(qualified, expected);
-
-        let err = parse_args(&law(), &TABLED, "(a.b.c)").unwrap_err();
-        assert_eq!(err, GrammarError::CatalogQualifiedTable);
-        assert_eq!(
-            err.to_string(),
-            "catalog-qualified table name is not supported; expected table or schema.table"
-        );
-    }
-
-    #[test]
-    fn optional_arrow_reads_with_and_without_a_target() {
-        let bare = parse_args(&law(), &COUNTED, "(orders)").unwrap();
-        assert_eq!(bare, Call::new(law()).with("t", Value::table("orders")));
-
-        let target = parse_args(&law(), &COUNTED, "(billing.orders -> n)").unwrap();
-        let expected = Call::new(law())
-            .with("t", Value::table("orders"))
-            .with("s", Value::schema("billing"))
-            .with("c", Value::column("n"));
-        assert_eq!(target, expected);
-
-        let err = parse_args(&law(), &COUNTED, "(orders ->)").unwrap_err();
-        assert_eq!(err, GrammarError::ExpectedIdentifier);
-        assert_eq!(err.to_string(), "expected identifier");
-
-        let filtered = parse_args(&law(), &COUNTED, "(orders -> n, filtered = true)").unwrap();
-        let expected = Call::new(law())
-            .with("t", Value::table("orders"))
-            .with("c", Value::column("n"))
-            .with("filtered", Value::Flag(true));
-        assert_eq!(filtered, expected);
-
-        let err = parse_args(&law(), &COUNTED, "()").unwrap_err();
-        assert_eq!(err, GrammarError::MissingArgument { law: law(), field: "t" });
-    }
-
-    #[test]
-    fn parses_arguments_with_newlines_and_rejects_multiline_quotes() {
-        let call = parse_args(
-            &law(),
-            &COUNTED,
-            "(\n    billing.orders\n    -> n,\n    filtered = true\n )",
-        )
-        .unwrap();
-        let expected = Call::new(law())
-            .with("t", Value::table("orders"))
-            .with("s", Value::schema("billing"))
-            .with("c", Value::column("n"))
-            .with("filtered", Value::Flag(true));
-        assert_eq!(call, expected);
-
-        let mapped = parse_args(&law(), &KEYED, "(\n  by = (\n    a -> x,\n    b\n  )\n)").unwrap();
-        assert_eq!(mapped, Call::new(law()).with("by", pairs(&[("a", "x"), ("b", "b")])));
-
-        let err = parse_args(&law(), &INTERVAL, "(\n  \"a\n  b\", c\n)").unwrap_err();
-        assert_eq!(err, GrammarError::UnterminatedQuotedIdentifier);
+    fn errors_read_as_sentences() {
+        let cases = [
+            (GrammarError::MissingArgument { law: law(), field: "rest" }, "`law` needs `rest`"),
+            (GrammarError::ExpectedIdentifier, "expected identifier"),
+            (
+                GrammarError::CatalogQualifiedTable,
+                "catalog-qualified table name is not supported; expected table or schema.table",
+            ),
+        ];
+        for (error, message) in cases {
+            assert_eq!(error.to_string(), message);
+        }
     }
 
     #[test]

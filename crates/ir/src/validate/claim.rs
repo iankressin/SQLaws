@@ -42,100 +42,72 @@ mod tests {
     use crate::relational::{JoinKind, RelationalExpression};
     use crate::schema::{Catalog, ColumnDef, SqlType, TableSchema};
 
-    fn column_def(name: &str, nullable: bool) -> ColumnDef {
-        ColumnDef { name: ColumnName::new(name), ty: SqlType::Int.into(), nullable }
-    }
-
     fn catalog() -> Catalog {
-        let orders =
-            TableSchema { columns: vec![column_def("id", false), column_def("amount", true)] };
+        let column = |name: &str, nullable| ColumnDef {
+            name: ColumnName::new(name),
+            ty: SqlType::Int.into(),
+            nullable,
+        };
+        let orders = TableSchema { columns: vec![column("id", false), column("amount", true)] };
         Catalog { tables: BTreeMap::from([(TableName::public("orders"), orders)]) }
     }
 
     fn scan(name: &str, alias: Option<&str>) -> RelationalExpression {
-        RelationalExpression::Scan {
-            table: TableName::public(name),
-            alias: alias.map(RelationName::new),
-        }
+        let table = TableName::public(name);
+        RelationalExpression::Scan { table, alias: alias.map(RelationName::new) }
     }
 
     fn null_amount(says: Vec<Piece>) -> Probe {
         let amount = ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new("amount")));
-        let rows = RelationalExpression::Filter {
-            input: Box::new(scan("orders", None)),
-            predicate: ScalarExpression::Unary { op: UnaryOp::IsNull, expr: Box::new(amount) },
-        };
+        let predicate = ScalarExpression::unary(UnaryOp::IsNull, amount);
+        let rows =
+            RelationalExpression::Filter { input: Box::new(scan("orders", None)), predicate };
         Probe { rows, says: Message(says) }
-    }
-
-    fn claim(probes: Vec<Probe>) -> Claim {
-        let label = ClaimLabel {
-            law: LawName::new("not_null"),
-            text: String::from("not_null(amount)"),
-            part_of: None,
-            on: None,
-        };
-        Claim { label, probes }
     }
 
     fn value(name: &str) -> Piece {
         Piece::Value(ColumnName::new(name))
     }
 
-    fn unknown_ghost() -> Result<(), IrError> {
-        Err(IrError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("ghost"))))
+    fn count(name: &str) -> Piece {
+        Piece::Count(ColumnName::new(name))
     }
 
     #[test]
-    fn accepts_a_probe_whose_pieces_name_returned_columns() {
-        let says = vec![
-            Piece::Text(String::from("amount is NULL, id = ")),
-            value("id"),
-            Piece::Count(ColumnName::new("amount")),
-        ];
-        assert_eq!(validate_claim(&catalog(), &claim(vec![null_amount(says)])), Ok(()));
-    }
-
-    #[test]
-    fn rejects_a_claim_without_probes() {
-        assert_eq!(
-            validate_claim(&catalog(), &claim(Vec::new())),
-            Err(IrError::ClaimWithoutProbes { claim: String::from("not_null(amount)") })
-        );
-    }
-
-    #[test]
-    fn rejects_a_probe_that_fails_plan_validation() {
-        let ghost = Probe { rows: scan("ghost", None), says: Message(Vec::new()) };
-        assert_eq!(
-            validate_claim(&catalog(), &claim(vec![ghost])),
-            Err(IrError::UnknownTable(TableName::public("ghost").qualifier()))
-        );
-    }
-
-    #[test]
-    fn rejects_a_piece_that_names_a_missing_or_ambiguous_column() {
-        let missing_value = null_amount(vec![value("ghost")]);
-        let missing_count = null_amount(vec![Piece::Count(ColumnName::new("ghost"))]);
-        assert_eq!(validate_claim(&catalog(), &claim(vec![missing_value])), unknown_ghost());
-        assert_eq!(validate_claim(&catalog(), &claim(vec![missing_count])), unknown_ghost());
-
+    fn validates_every_probe_and_every_piece_against_the_columns_it_returns() {
         let self_join = RelationalExpression::Join {
             kind: JoinKind::Inner,
             left: Box::new(scan("orders", Some("a"))),
             right: Box::new(scan("orders", Some("b"))),
             on: ScalarExpression::Literal(Literal::Bool(true)),
         };
-        let ambiguous = Probe { rows: self_join, says: Message(vec![value("id")]) };
-        assert_eq!(
-            validate_claim(&catalog(), &claim(vec![ambiguous])),
-            Err(IrError::AmbiguousColumn(ColumnName::new("id")))
-        );
-    }
-
-    #[test]
-    fn checks_every_probe_not_only_the_first() {
-        let probes = vec![null_amount(Vec::new()), null_amount(vec![value("ghost")])];
-        assert_eq!(validate_claim(&catalog(), &claim(probes)), unknown_ghost());
+        let returned =
+            vec![Piece::Text(String::from("amount is NULL, id = ")), value("id"), count("amount")];
+        let unknown_ghost =
+            Err(IrError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("ghost"))));
+        let cases = [
+            (vec![null_amount(returned)], Ok(())),
+            (vec![], Err(IrError::ClaimWithoutProbes { claim: String::from("not_null(amount)") })),
+            (
+                vec![Probe { rows: scan("ghost", None), says: Message(Vec::new()) }],
+                Err(IrError::UnknownTable(TableName::public("ghost").qualifier())),
+            ),
+            (vec![null_amount(vec![value("ghost")])], unknown_ghost.clone()),
+            (vec![null_amount(vec![count("ghost")])], unknown_ghost.clone()),
+            (
+                vec![Probe { rows: self_join, says: Message(vec![value("id")]) }],
+                Err(IrError::AmbiguousColumn(ColumnName::new("id"))),
+            ),
+            (vec![null_amount(Vec::new()), null_amount(vec![value("ghost")])], unknown_ghost),
+        ];
+        for (probes, expected) in cases {
+            let label = ClaimLabel {
+                law: LawName::new("not_null"),
+                text: String::from("not_null(amount)"),
+                part_of: None,
+                on: None,
+            };
+            assert_eq!(validate_claim(&catalog(), &Claim { label, probes }), expected);
+        }
     }
 }

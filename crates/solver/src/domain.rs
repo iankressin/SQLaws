@@ -147,22 +147,16 @@ impl Default for InputDomain {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::Timestamp;
 
-    use super::{InputDomain, InputDomainError, NumericDomain};
-    use crate::test_support::civil_timestamp;
+    use super::InputDomainError::{
+        EmptyTimestampRange, InfiniteTimestampBound, NumericPrecisionOutOfRange,
+        NumericScaleExceedsPrecision,
+    };
+    use super::{InputDomain, NumericDomain};
+    use crate::test_support::test_prelude::*;
 
-    #[test]
-    fn default_is_postgresql_full_finite_timestamp_range() {
-        let domain = InputDomain::default();
-        assert_eq!(domain, InputDomain::POSTGRES);
-        assert_eq!(domain.finite_timestamp_min(), Timestamp::MIN);
-        assert_eq!(domain.finite_timestamp_max(), Timestamp::MAX);
-        assert_eq!(domain.numeric_domain(), NumericDomain::Postgres);
-        assert_eq!(
-            InputDomain::with_finite_timestamp_range(Timestamp::MIN, Timestamp::MAX),
-            Ok(InputDomain::POSTGRES)
-        );
+    fn bounds(domain: InputDomain) -> (Timestamp, Timestamp) {
+        (domain.finite_timestamp_min(), domain.finite_timestamp_max())
     }
 
     #[test]
@@ -170,81 +164,64 @@ mod tests {
         let (from, until) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
         let narrowed = InputDomain::with_finite_timestamp_range(from, until).expect("valid range");
         for (max_precision, unconstrained_scale) in [(1, 0), (1, 1), (18, 6), (38, 38)] {
-            let domain = narrowed
-                .with_bounded_numeric(max_precision, unconstrained_scale)
-                .expect("valid bounded numeric domain");
-            assert_eq!(
-                (domain.finite_timestamp_min(), domain.finite_timestamp_max()),
-                (from, until)
-            );
-            assert_eq!(
-                domain.numeric_domain(),
-                NumericDomain::BoundedDecimal { max_precision, unconstrained_scale }
-            );
+            let domain = narrowed.with_bounded_numeric(max_precision, unconstrained_scale);
+            let numeric = NumericDomain::BoundedDecimal { max_precision, unconstrained_scale };
+            let observed = domain.map(|domain| (bounds(domain), domain.numeric_domain()));
+            assert_eq!(observed, Ok(((from, until), numeric)));
         }
-        for max_precision in [0, 39, u16::MAX] {
-            assert_eq!(
-                InputDomain::POSTGRES.with_bounded_numeric(max_precision, 0),
-                Err(InputDomainError::NumericPrecisionOutOfRange { max_precision })
-            );
-        }
-        assert_eq!(
-            InputDomain::POSTGRES.with_bounded_numeric(18, 19),
-            Err(InputDomainError::NumericScaleExceedsPrecision {
-                max_precision: 18,
-                unconstrained_scale: 19
-            })
-        );
-    }
-
-    #[test]
-    fn narrowing_accepts_any_finite_non_empty_range() {
-        let (from, until) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
-        for (min, max) in [(from, until), (from, from), (Timestamp::MAX, Timestamp::MAX)] {
-            let domain = InputDomain::with_finite_timestamp_range(min, max).expect("valid range");
-            assert_eq!((domain.finite_timestamp_min(), domain.finite_timestamp_max()), (min, max));
-        }
-    }
-
-    #[test]
-    fn narrowing_rejects_infinite_bounds_and_empty_ranges() {
-        let midday = civil_timestamp(2026, 11, 1, 12);
-        for (min, max, bound) in [
-            (Timestamp::NEG_INFINITY, midday, Timestamp::NEG_INFINITY),
-            (midday, Timestamp::INFINITY, Timestamp::INFINITY),
-            (Timestamp::INFINITY, Timestamp::NEG_INFINITY, Timestamp::INFINITY),
+        for (max_precision, unconstrained_scale, error) in [
+            (0, 0, NumericPrecisionOutOfRange { max_precision: 0 }),
+            (39, 0, NumericPrecisionOutOfRange { max_precision: 39 }),
+            (u16::MAX, 0, NumericPrecisionOutOfRange { max_precision: u16::MAX }),
+            (18, 19, NumericScaleExceedsPrecision { max_precision: 18, unconstrained_scale: 19 }),
         ] {
-            assert_eq!(
-                InputDomain::with_finite_timestamp_range(min, max),
-                Err(InputDomainError::InfiniteTimestampBound { bound })
-            );
+            let domain =
+                InputDomain::POSTGRES.with_bounded_numeric(max_precision, unconstrained_scale);
+            assert_eq!(domain, Err(error));
         }
-        let earlier = civil_timestamp(2026, 11, 1, 11);
-        let empty = InputDomain::with_finite_timestamp_range(midday, earlier);
-        assert_eq!(empty, Err(InputDomainError::EmptyTimestampRange { min: midday, max: earlier }));
     }
 
     #[test]
-    fn errors_name_the_offending_bounds() {
-        let infinite = InputDomainError::InfiniteTimestampBound { bound: Timestamp::INFINITY };
-        assert_eq!(
-            infinite.to_string(),
-            "timestamp range bound infinity must be finite; -infinity and infinity stay allowed in every input domain"
-        );
-        let empty = InputDomainError::EmptyTimestampRange {
-            min: civil_timestamp(2026, 11, 1, 12),
-            max: civil_timestamp(2026, 11, 1, 11),
-        };
-        assert_eq!(
-            empty.to_string(),
-            "timestamp range is empty: its minimum 2026-11-01 12:00:00 is after its maximum 2026-11-01 11:00:00"
-        );
-        let precision = InputDomainError::NumericPrecisionOutOfRange { max_precision: 39 };
-        assert_eq!(precision.to_string(), "bounded numeric precision 39 must be between 1 and 38");
-        let scale = InputDomainError::NumericScaleExceedsPrecision {
-            max_precision: 18,
-            unconstrained_scale: 19,
-        };
-        assert_eq!(scale.to_string(), "bounded numeric scale 19 exceeds its precision 18");
+    fn default_is_postgresql_and_narrowing_rejects_infinite_bounds_and_empty_ranges_readably() {
+        let domain = InputDomain::default();
+        assert_eq!(domain, InputDomain::POSTGRES);
+        assert_eq!(bounds(domain), (Timestamp::MIN, Timestamp::MAX));
+        assert_eq!(domain.numeric_domain(), NumericDomain::Postgres);
+        let full = InputDomain::with_finite_timestamp_range(Timestamp::MIN, Timestamp::MAX);
+        assert_eq!(full, Ok(InputDomain::POSTGRES));
+        let (from, until) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
+        let (earlier, noon) = (civil_timestamp(2026, 11, 1, 11), civil_timestamp(2026, 11, 1, 12));
+        let (neg_inf, inf, latest) = (Timestamp::NEG_INFINITY, Timestamp::INFINITY, Timestamp::MAX);
+        for (min, max, expected) in [
+            (from, until, Ok((from, until))),
+            (from, from, Ok((from, from))),
+            (latest, latest, Ok((latest, latest))),
+            (neg_inf, noon, Err(InfiniteTimestampBound { bound: neg_inf })),
+            (noon, inf, Err(InfiniteTimestampBound { bound: inf })),
+            (inf, neg_inf, Err(InfiniteTimestampBound { bound: inf })),
+            (noon, earlier, Err(EmptyTimestampRange { min: noon, max: earlier })),
+        ] {
+            assert_eq!(InputDomain::with_finite_timestamp_range(min, max).map(bounds), expected);
+        }
+        for (error, message) in [
+            (
+                InfiniteTimestampBound { bound: Timestamp::INFINITY },
+                "timestamp range bound infinity must be finite; -infinity and infinity stay allowed in every input domain",
+            ),
+            (
+                EmptyTimestampRange { min: noon, max: earlier },
+                "timestamp range is empty: its minimum 2026-11-01 12:00:00 is after its maximum 2026-11-01 11:00:00",
+            ),
+            (
+                NumericPrecisionOutOfRange { max_precision: 39 },
+                "bounded numeric precision 39 must be between 1 and 38",
+            ),
+            (
+                NumericScaleExceedsPrecision { max_precision: 18, unconstrained_scale: 19 },
+                "bounded numeric scale 19 exceeds its precision 18",
+            ),
+        ] {
+            assert_eq!(error.to_string(), message);
+        }
     }
 }

@@ -126,62 +126,66 @@ fn parse_positive_bound(raw: &str) -> Result<VerificationBound, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
     use std::path::PathBuf;
 
     use clap::{CommandFactory, Parser};
-    use sqlws_ir::VerificationBound;
+    use sqlws_ir::{Catalog, CellValue, Claim, Row, VerificationBound, Witness};
 
-    use super::{Cli, ExitStatus, OutputFormat, QueryInput, run};
+    use super::{CheckArgs, Cli, ExitStatus, OutputFormat, QueryInput, run};
 
-    struct FailingWriter;
+    const TABLE_T_SCHEMA: &str = r#"[[tables]]
+name = "t"
+columns = [{ name = "a", type = "int", nullable = true },
+  { name = "b", type = "text", nullable = true }]"#;
 
-    impl io::Write for FailingWriter {
-        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-            Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
-        }
+    pub(crate) fn law_claims(sql: &str) -> (Catalog, Vec<Claim>) {
+        let schema = sqlws_frontend::parse_schema_toml(TABLE_T_SCHEMA).unwrap();
+        let prepared = sqlws_frontend::prepare_query(sql, &schema, None).unwrap();
+        (prepared.spec.catalog, prepared.spec.laws)
+    }
 
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
+    pub(crate) fn text(value: &str) -> CellValue {
+        CellValue::Text(String::from(value))
+    }
+
+    pub(crate) fn witness(probe: usize, cells: Vec<CellValue>) -> Witness {
+        Witness { probe, row: Row { cells } }
+    }
+
+    const REJECTED_CHECKS: &[(&[&str], &str)] = &[
+        (&["--schema", "s.toml", "q.sql", "--format", "yaml"], "invalid value 'yaml'"),
+        (&["--schema", "s.toml"], "the following required arguments were not provided"),
+        (&["--schema", "s.toml", "--bound", "0", "q.sql"], "bound must be at least 1"),
+        (&["--schema", "s.toml", "--bound", "abc", "q.sql"], "invalid verification bound `abc`"),
+        (&["--schema", "s.toml", ""], "a value is required for '[QUERIES]...'"),
+    ];
+
+    fn run_captured(args: &[&str]) -> (ExitStatus, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = run(args, &mut out, &mut err);
+        (status, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    fn parse_check(args: &[&str]) -> Result<CheckArgs, clap::Error> {
+        let Cli::Check(check) = Cli::try_parse_from(["sqlws", "check"].iter().chain(args))?;
+        Ok(check)
     }
 
     #[test]
-    fn help_and_version_write_to_stdout_with_pass_status() {
-        let mut help_out = Vec::new();
-        let mut help_err = Vec::new();
-        let help_status = run(["sqlws", "--help"], &mut help_out, &mut help_err);
-        assert_eq!(help_status, ExitStatus::Pass);
-        assert!(!help_out.is_empty());
-        assert!(help_err.is_empty());
+    fn run_writes_help_and_version_to_stdout_and_usage_errors_to_stderr() {
+        let (status, out, err) = run_captured(&["sqlws", "--help"]);
+        assert_eq!((status, out.is_empty(), err.as_str()), (ExitStatus::Pass, false, ""));
+        let (status, out, err) = run_captured(&["sqlws", "--version"]);
+        let names_version = out.contains(env!("CARGO_PKG_VERSION"));
+        assert_eq!((status, names_version, err.as_str()), (ExitStatus::Pass, true, ""), "{out}");
+        let (status, out, err) = run_captured(&["sqlws"]);
+        assert_eq!((status, out.as_str(), err.is_empty()), (ExitStatus::Error, "", false));
 
-        let mut ver_out = Vec::new();
-        let mut ver_err = Vec::new();
-        let ver_status = run(["sqlws", "--version"], &mut ver_out, &mut ver_err);
-        assert_eq!(ver_status, ExitStatus::Pass);
-        let ver_text = String::from_utf8(ver_out).unwrap();
-        assert!(ver_text.contains(env!("CARGO_PKG_VERSION")));
-        assert!(ver_err.is_empty());
-    }
-
-    #[test]
-    fn help_stdout_write_error_returns_error_status() {
-        let mut out = FailingWriter;
+        let mut full_buffer: &mut [u8] = &mut [];
         let mut err = Vec::new();
-        let status = run(["sqlws", "--help"], &mut out, &mut err);
-        assert_eq!(status, ExitStatus::Error);
-        let stderr = String::from_utf8(err).unwrap();
-        assert!(stderr.contains("failed to write output"));
-    }
-
-    #[test]
-    fn missing_subcommand_writes_to_stderr_with_error_status() {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let status = run(["sqlws"], &mut out, &mut err);
-        assert_eq!(status, ExitStatus::Error);
-        assert!(out.is_empty());
-        assert!(!err.is_empty());
+        assert_eq!(run(["sqlws", "--help"], &mut full_buffer, &mut err), ExitStatus::Error);
+        let failed_write = "failed to write output: failed to write whole buffer\n";
+        assert_eq!(String::from_utf8(err).unwrap(), failed_write);
     }
 
     #[test]
@@ -190,74 +194,32 @@ mod tests {
     }
 
     #[test]
-    fn parses_trailing_flags_after_queries() {
-        let cli = Cli::try_parse_from([
-            "sqlws",
-            "check",
-            "--schema",
-            "schema.toml",
-            "a.sql",
-            "b.sql",
-            "--bound",
-            "2",
-            "--format",
-            "json",
-        ])
-        .unwrap();
-        let Cli::Check(args) = cli;
-        assert_eq!(args.schema, PathBuf::from("schema.toml"));
-        assert_eq!(args.bound, VerificationBound::new(2));
-        assert_eq!(args.format, OutputFormat::Json);
-        assert_eq!(args.queries, ["a.sql", "b.sql"].map(|path| QueryInput::File(path.into())));
+    fn check_accepts_flags_anywhere_with_defaults_and_a_bare_dash_for_stdin() {
+        use OutputFormat::{Json, Text};
+        let cases = [
+            ("--schema s.toml a.sql b.sql --bound 2 --format json", Some(2), Json, "a.sql b.sql"),
+            ("--schema s.toml q.sql", None, Text, "q.sql"),
+            ("a.sql --schema s.toml b.sql --bound 2", Some(2), Text, "a.sql b.sql"),
+        ];
+        let file_inputs = |paths: &str| -> Vec<QueryInput> {
+            paths.split_whitespace().map(|path| QueryInput::File(path.into())).collect()
+        };
+        for (args, bound, format, files) in cases {
+            let check = parse_check(&args.split_whitespace().collect::<Vec<_>>()).unwrap();
+            let bound = bound.and_then(VerificationBound::new);
+            let expected = (PathBuf::from("s.toml"), bound, format, file_inputs(files));
+            let parsed = (check.schema, check.bound, check.format, check.queries);
+            assert_eq!(parsed, expected, "{args}");
+        }
+        let stdin = parse_check(&["--schema", "s.toml", "-", "./-"]).unwrap();
+        assert_eq!(stdin.queries, [QueryInput::Stdin, QueryInput::File("./-".into())]);
     }
 
     #[test]
-    fn defaults_format_to_text_and_bound_to_none() {
-        let cli = Cli::try_parse_from(["sqlws", "check", "--schema", "s.toml", "q.sql"]).unwrap();
-        let Cli::Check(args) = cli;
-        assert_eq!(args.bound, None);
-        assert_eq!(args.format, OutputFormat::Text);
-        assert_eq!(args.queries, [QueryInput::File("q.sql".into())]);
-    }
-
-    #[test]
-    fn only_a_bare_dash_selects_stdin_and_empty_paths_still_fail() {
-        let check = ["sqlws", "check", "--schema", "s.toml"];
-        let cli = Cli::try_parse_from(check.into_iter().chain(["-", "./-"])).unwrap();
-        let Cli::Check(args) = cli;
-        assert_eq!(args.queries, [QueryInput::Stdin, QueryInput::File("./-".into())]);
-        assert!(Cli::try_parse_from(check.into_iter().chain([""])).is_err());
-    }
-
-    #[test]
-    fn rejects_invalid_format_zero_bound_and_missing_queries() {
-        assert!(
-            Cli::try_parse_from([
-                "sqlws", "check", "--schema", "s.toml", "q.sql", "--format", "yaml",
-            ])
-            .is_err()
-        );
-        assert!(Cli::try_parse_from(["sqlws", "check", "--schema", "s.toml"]).is_err());
-        let zero_err =
-            Cli::try_parse_from(["sqlws", "check", "--schema", "s.toml", "--bound", "0", "q.sql"])
-                .unwrap_err();
-        assert!(zero_err.to_string().contains("bound must be at least 1"));
-        let non_numeric_err = Cli::try_parse_from([
-            "sqlws", "check", "--schema", "s.toml", "--bound", "abc", "q.sql",
-        ])
-        .unwrap_err();
-        assert!(non_numeric_err.to_string().contains("invalid verification bound `abc`"));
-    }
-
-    #[test]
-    fn parses_interleaved_flags_between_positional_queries() {
-        let cli = Cli::try_parse_from([
-            "sqlws", "check", "a.sql", "--schema", "s.toml", "b.sql", "--bound", "2",
-        ])
-        .unwrap();
-        let Cli::Check(args) = cli;
-        assert_eq!(args.schema, PathBuf::from("s.toml"));
-        assert_eq!(args.bound, VerificationBound::new(2));
-        assert_eq!(args.queries, ["a.sql", "b.sql"].map(|path| QueryInput::File(path.into())));
+    fn check_rejects_unknown_formats_bad_bounds_and_missing_or_empty_queries() {
+        for (args, message) in REJECTED_CHECKS {
+            let error = parse_check(args).unwrap_err().to_string();
+            assert!(error.contains(message), "{args:?}: {error}");
+        }
     }
 }

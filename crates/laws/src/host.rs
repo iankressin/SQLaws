@@ -57,7 +57,6 @@ mod tests {
     fn table_ref_prints_with_and_without_a_schema() {
         let bare = TableRef { schema: None, name: RelationName::new("orders") };
         let qualified = TableRef::of(&TableName::qualified("billing", "orders"));
-
         assert_eq!(bare.to_string(), "orders");
         assert_eq!(qualified.to_string(), "billing.orders");
         assert_eq!(qualified.schema, Some(SchemaName::new("billing")));
@@ -68,14 +67,12 @@ mod tests {
     fn host_reads_a_missing_schema_as_public() {
         let catalog = public_catalog(&[("t", &[("a", SqlType::Int), ("b", SqlType::Int)])]);
         let host = PublicHost { catalog: &catalog };
-        let t = TableRef { schema: None, name: RelationName::new("t") };
-        let nope = TableRef { schema: None, name: RelationName::new("nope") };
-
-        let relation = host.relation(&t).unwrap();
-
+        let relation = host.relation(&TableRef { schema: None, name: RelationName::new("t") });
+        let relation = relation.unwrap();
         let expected = Relation::from_table(&catalog, &TableName::public("t")).unwrap();
         assert_eq!(relation.plan(), expected.plan());
         assert_eq!(relation.table(), Some(&TableName::public("t")));
+        let nope = TableRef { schema: None, name: RelationName::new("nope") };
         assert_eq!(host.relation(&nope).err(), Some(HostError::UnknownTable(nope)));
     }
 }

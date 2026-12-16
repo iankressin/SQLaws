@@ -5,11 +5,6 @@ mod eval;
 mod numeric;
 mod temporal;
 
-use std::collections::BTreeMap;
-
-use sqlws_ir::{Catalog, Counterexample, RelationalExpression, TableInstance, TableName};
-use sqlws_laws::Call;
-
 pub(crate) use bag::assert_bag_eq;
 pub(crate) use db::{
     DuckDbSession, OutputTypeHints, execute_in_duckdb, quote_ident, quote_table, sql_type_name,
@@ -19,7 +14,9 @@ pub(crate) use eval::check_schema_and_axioms;
 pub(crate) use numeric::duckdb_decimal_type_name;
 pub(crate) use temporal::{duckdb_input_domain, duckdb_max_timestamp};
 
-use crate::support::case::CallSpec;
+use crate::support::prelude::*;
+
+pub(crate) type Dataset = BTreeMap<TableName, TableInstance>;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Query<'a> {
@@ -57,10 +54,7 @@ pub(crate) fn verify_counterexample_with(
     Ok(())
 }
 
-pub(crate) fn normalize_inputs(
-    catalog: &Catalog,
-    inputs: &BTreeMap<TableName, TableInstance>,
-) -> BTreeMap<TableName, TableInstance> {
+pub(crate) fn normalize_inputs(catalog: &Catalog, inputs: &Dataset) -> Dataset {
     let mut normalized = inputs.clone();
     for (table_name, schema) in &catalog.tables {
         normalized.entry(table_name.clone()).or_insert_with(|| TableInstance {

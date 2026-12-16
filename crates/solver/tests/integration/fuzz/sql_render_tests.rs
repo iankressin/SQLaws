@@ -1,619 +1,375 @@
-use std::collections::BTreeMap;
-
-use sqlws_ir::{
-    AggFunc, AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, ColumnName, ColumnRef,
-    Date, JoinKind, Literal, RelationalExpression, Row, ScalarExpression, SqlType, TableInstance,
-    TableName, TableSchema, Timestamp, UnaryOp, validate_plan,
-};
+use sqlws_ir::CellValue::{Bool, Int, Null};
 
 use super::sql_render::render_sql;
 use super::temporal_pool::{date_pool, timestamp_pool};
-use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
-use crate::support::dsl::{
-    agg_item, bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_cell, numeric_col,
-    numeric_lit, numeric_typmod_col, proj_item, qcol, qref, rename, row, scan, table_rows,
-    table_schema, ucol, unary, uref,
-};
+use crate::support::prelude::*;
 
-fn assert_rendered_sql_matches_bag(
-    cat: &Catalog,
-    plan: &RelationalExpression,
-    input_tables: &BTreeMap<TableName, TableInstance>,
-    expected: &TableInstance,
-) {
-    validate_plan(cat, plan).expect("unit-test IR plan must be valid");
-    let sql = render_sql(plan);
-    let actual = execute_in_duckdb(&sql, cat, input_tables)
-        .unwrap_or_else(|err| panic!("DuckDB failed for rendered SQL `{sql}`: {err:?}"));
-    assert_bag_eq(expected, &actual).unwrap_or_else(|err| {
-        panic!(
-            "rendered SQL bag mismatch:\nsql: {sql}\nexpected: {expected:#?}\nactual: {actual:#?}\nerror: {err:?}"
-        )
-    });
-    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
-    let batch_outputs = session
-        .execute_batch(&sql, cat, std::slice::from_ref(input_tables))
-        .unwrap_or_else(|err| panic!("pooled DuckDB failed for rendered SQL `{sql}`: {err:?}"));
-    let batch_actual = batch_outputs.first().expect("batch execution must return one output");
-    assert_bag_eq(&actual, batch_actual).unwrap_or_else(|err| {
-        panic!(
-            "pooled DuckDB diverged from oracle::execute_in_duckdb:\nsql: {sql}\noracle: {actual:#?}\npooled: {batch_actual:#?}\nerror: {err:?}"
-        )
-    });
+fn scan_table(table: &TableName) -> RelationalExpression {
+    RelationalExpression::Scan { table: table.clone(), alias: None }
+}
+
+fn lit(literal: Literal) -> ScalarExpression {
+    ScalarExpression::Literal(literal)
+}
+
+fn sub(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    bin(BinaryOp::Sub, left, right)
+}
+
+fn token_cell(token: &str) -> CellValue {
+    match token {
+        "NULL" => Null,
+        "true" => Bool(true),
+        "false" => Bool(false),
+        _ if token.starts_with('\'') => text_cell(token.trim_matches('\'')),
+        _ if token.contains('.') => numeric_cell(token),
+        _ => Int(token.parse().unwrap_or_else(|err| panic!("bad integer cell `{token}`: {err}"))),
+    }
+}
+
+/// Builds a table from space-separated column names and `;`-separated rows of space-separated
+/// cells: `NULL`, `true`, `false`, `'text'`, a NUMERIC with a decimal point, or an INT.
+fn rows(columns: &str, data: &str) -> TableInstance {
+    let names: Vec<&str> = columns.split_whitespace().collect();
+    let rows = data
+        .split(';')
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| Row { cells: line.split_whitespace().map(token_cell).collect() })
+        .collect();
+    table_rows(&names, rows)
+}
+
+struct Db {
+    catalog: Catalog,
+    tables: BTreeMap<TableName, TableInstance>,
+}
+
+/// Tables as `(name, columns as in [`columns`], rows as in [`rows`])`, where `schema.table` names
+/// a table outside `public`.
+fn db(specs: &[(&str, &str, &str)]) -> Db {
+    let mut catalog = Catalog { tables: BTreeMap::new() };
+    let mut tables = BTreeMap::new();
+    for &(name, ddl, data) in specs {
+        let table = name.split_once('.').map_or_else(
+            || TableName::public(name),
+            |(schema, table)| TableName::qualified(schema, table),
+        );
+        let columns = columns(ddl);
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        tables.insert(table.clone(), rows(&names.join(" "), data));
+        catalog.tables.insert(table, TableSchema { columns });
+    }
+    Db { catalog, tables }
+}
+
+impl Db {
+    fn emptied(&self) -> Self {
+        let empty = |table: &TableInstance| TableInstance { rows: Vec::new(), ..table.clone() };
+        let tables = self.tables.iter().map(|(name, table)| (name.clone(), empty(table))).collect();
+        Self { catalog: self.catalog.clone(), tables }
+    }
+
+    fn assert_renders(&self, plan: &RelationalExpression, expected: &str) {
+        validate_plan(&self.catalog, plan).expect("unit-test IR plan must be valid");
+        assert_eq!(render_sql(plan), expected);
+    }
+
+    fn assert_replays(&self, plan: &RelationalExpression, columns: &str, data: &str) {
+        self.assert_replays_to(plan, &rows(columns, data));
+    }
+
+    fn assert_replays_to(&self, plan: &RelationalExpression, expected: &TableInstance) {
+        validate_plan(&self.catalog, plan).expect("unit-test IR plan must be valid");
+        let sql = render_sql(plan);
+        let actual = execute_in_duckdb(&sql, &self.catalog, &self.tables)
+            .unwrap_or_else(|err| panic!("DuckDB failed for rendered SQL `{sql}`: {err:?}"));
+        assert_bag_eq(expected, &actual).unwrap_or_else(|err| {
+            panic!(
+                "rendered SQL bag mismatch:\nsql: {sql}\nexpected: {expected:#?}\nactual: {actual:#?}\nerror: {err:?}"
+            )
+        });
+        let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
+        let batch_outputs = session
+            .execute_batch(&sql, &self.catalog, std::slice::from_ref(&self.tables))
+            .unwrap_or_else(|err| panic!("pooled DuckDB failed for rendered SQL `{sql}`: {err:?}"));
+        let batch_actual = batch_outputs.first().expect("batch execution must return one output");
+        assert_bag_eq(&actual, batch_actual).unwrap_or_else(|err| {
+            panic!(
+                "pooled DuckDB diverged from oracle::execute_in_duckdb:\nsql: {sql}\noracle: {actual:#?}\npooled: {batch_actual:#?}\nerror: {err:?}"
+            )
+        });
+    }
 }
 
 #[test]
 fn renders_literals_escaping_and_operators() {
-    let cat = catalog(vec![table_schema(
-        "a\"b",
+    let col = |name| qcol("t\"1", name);
+    let plan = project(
+        scan("a\"b", Some("t\"1")),
         vec![
-            null_col("f", SqlType::Bool),
-            null_col("x", SqlType::Int),
-            null_col("y", SqlType::Int),
+            (null_lit(), "n"),
+            (int_lit(-7), "i"),
+            (lit(Literal::Bool(true)), "bt"),
+            (lit(Literal::Bool(false)), "bf"),
+            (text_lit("it's"), "s"),
+            (unary(UnaryOp::Not, col("f")), "un"),
+            (unary(UnaryOp::Neg, col("x")), "ug"),
+            (is_null(col("x")), "in"),
+            (is_not_null(col("x")), "inn"),
+            (add(col("x"), col("y")), "sum_xy"),
         ],
-    )]);
-    let plan = RelationalExpression::Project {
-        input: Box::new(scan("a\"b", Some("t\"1"))),
-        items: vec![
-            proj_item(ScalarExpression::Literal(Literal::Null), "n"),
-            proj_item(int_lit(-7), "i"),
-            proj_item(ScalarExpression::Literal(Literal::Bool(true)), "bt"),
-            proj_item(ScalarExpression::Literal(Literal::Bool(false)), "bf"),
-            proj_item(ScalarExpression::Literal(Literal::Text(String::from("it's"))), "s"),
-            proj_item(unary(UnaryOp::Not, qcol("t\"1", "f")), "un"),
-            proj_item(unary(UnaryOp::Neg, qcol("t\"1", "x")), "ug"),
-            proj_item(unary(UnaryOp::IsNull, qcol("t\"1", "x")), "in"),
-            proj_item(unary(UnaryOp::IsNotNull, qcol("t\"1", "x")), "inn"),
-            proj_item(bin(BinaryOp::Add, qcol("t\"1", "x"), qcol("t\"1", "y")), "sum_xy"),
-        ],
-    };
-    validate_plan(&cat, &plan).expect("plan must validate");
-    assert_eq!(
-        render_sql(&plan),
-        concat!(
-            r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", "#,
-            r#"(NOT ("t""1"."f")) AS "un", (- ("t""1"."x")) AS "ug", "#,
-            r#"(("t""1"."x") IS NULL) AS "in", (("t""1"."x") IS NOT NULL) AS "inn", "#,
-            r#"(("t""1"."x") + ("t""1"."y")) AS "sum_xy" FROM "public"."a""b" AS "t""1""#,
-        )
     );
+    let expected = concat!(
+        r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", "#,
+        r#"(NOT ("t""1"."f")) AS "un", (- ("t""1"."x")) AS "ug", "#,
+        r#"(("t""1"."x") IS NULL) AS "in", (("t""1"."x") IS NOT NULL) AS "inn", "#,
+        r#"(("t""1"."x") + ("t""1"."y")) AS "sum_xy" FROM "public"."a""b" AS "t""1""#,
+    );
+    db(&[("a\"b", "f bool, x int, y int", "")]).assert_renders(&plan, expected);
 }
 
 #[test]
 fn renders_distinct_flat_project_stacked_filters_and_nested_joins() {
-    let cat = catalog(vec![
-        table_schema("a", vec![not_null_col("id", SqlType::Int), null_col("x", SqlType::Int)]),
-        table_schema(
-            "b",
-            vec![not_null_col("id", SqlType::Int), not_null_col("a_id", SqlType::Int)],
-        ),
-        table_schema("c", vec![not_null_col("b_id", SqlType::Int)]),
+    let db = db(&[
+        ("a", "id int not null, x int", ""),
+        ("b", "id int not null, a_id int not null", ""),
+        ("c", "b_id int not null", ""),
     ]);
-    let inner_join = RelationalExpression::Join {
-        kind: JoinKind::Inner,
-        left: Box::new(scan("a", None)),
-        right: Box::new(scan("b", None)),
-        on: bin(BinaryOp::Eq, qcol("a", "id"), qcol("b", "a_id")),
-    };
-    let outer_join = RelationalExpression::Join {
-        kind: JoinKind::Left,
-        left: Box::new(inner_join),
-        right: Box::new(scan("c", Some("c1"))),
-        on: bin(BinaryOp::Neq, qcol("b", "id"), qcol("c1", "b_id")),
-    };
-    let filter1 = RelationalExpression::Filter {
-        input: Box::new(outer_join),
-        predicate: bin(BinaryOp::Gt, qcol("a", "x"), int_lit(0)),
-    };
-    let filter2 = RelationalExpression::Filter {
-        input: Box::new(filter1),
-        predicate: bin(BinaryOp::Lte, qcol("a", "x"), int_lit(10)),
-    };
-    let plan = RelationalExpression::Distinct {
-        input: Box::new(RelationalExpression::Project {
-            input: Box::new(filter2),
-            items: vec![proj_item(qcol("a", "id"), "id")],
-        }),
-    };
-    validate_plan(&cat, &plan).expect("plan must validate");
-    assert_eq!(
-        render_sql(&plan),
-        concat!(
-            r#"SELECT DISTINCT "a"."id" AS "id" FROM "#,
-            r#"("public"."a" INNER JOIN "public"."b" ON ((("a"."id") = ("b"."a_id")))) "#,
-            r#"LEFT JOIN "public"."c" AS "c1" ON ((("b"."id") != ("c1"."b_id"))) "#,
-            r#"WHERE (((("a"."x") > (0))) AND ((("a"."x") <= (10))))"#,
-        )
+    let a_to_b = eq(qcol("a", "id"), qcol("b", "a_id"));
+    let inner_join = join(JoinKind::Inner, scan("a", None), scan("b", None), a_to_b);
+    let b_to_c = neq(qcol("b", "id"), qcol("c1", "b_id"));
+    let outer_join = join(JoinKind::Left, inner_join, scan("c", Some("c1")), b_to_c);
+    let positive = filter(outer_join, gt(qcol("a", "x"), int_lit(0)));
+    let filtered = filter(positive, lte(qcol("a", "x"), int_lit(10)));
+    let expected = concat!(
+        r#"SELECT DISTINCT "a"."id" AS "id" FROM "#,
+        r#"("public"."a" INNER JOIN "public"."b" ON ((("a"."id") = ("b"."a_id")))) "#,
+        r#"LEFT JOIN "public"."c" AS "c1" ON ((("b"."id") != ("c1"."b_id"))) "#,
+        r#"WHERE (((("a"."x") > (0))) AND ((("a"."x") <= (10))))"#,
     );
+    db.assert_renders(&distinct(project(filtered, vec![(qcol("a", "id"), "id")])), expected);
 }
 
 #[test]
-fn renders_project_over_grouped_aggregate() {
-    let cat = catalog(vec![table_schema(
-        "orders",
-        vec![not_null_col("cust", SqlType::Int), null_col("amt", SqlType::Int)],
-    )]);
-    let grouped_agg = RelationalExpression::Aggregate {
-        input: Box::new(RelationalExpression::Filter {
-            input: Box::new(scan("orders", None)),
-            predicate: bin(BinaryOp::Gte, qcol("orders", "amt"), int_lit(0)),
-        }),
-        group_by: vec![qref("orders", "cust")],
-        aggregates: vec![
-            agg_item(AggOp::count_star(), "cnt"),
-            agg_item(AggOp::of(AggFunc::Count, qref("orders", "amt")), "nn"),
-            agg_item(AggOp::of(AggFunc::Sum, qref("orders", "amt")), "total"),
-        ],
-    };
-    let grouped_plan = RelationalExpression::Project {
-        input: Box::new(grouped_agg),
-        items: vec![
-            proj_item(qcol("orders", "cust"), "customer"),
-            proj_item(bin(BinaryOp::Sub, ucol("total"), int_lit(1)), "adj"),
-        ],
-    };
-    validate_plan(&cat, &grouped_plan).expect("grouped plan must validate");
-    assert_eq!(
-        render_sql(&grouped_plan),
-        concat!(
-            r#"SELECT "cust" AS "customer", (("total") - (1)) AS "adj" FROM ("#,
-            r#"SELECT "orders"."cust" AS "cust", COUNT(*) AS "cnt", "#,
-            r#"COUNT("orders"."amt") AS "nn", SUM("orders"."amt") AS "total" "#,
-            r#"FROM "public"."orders" WHERE (("orders"."amt") >= (0)) GROUP BY "orders"."cust""#,
-            r#") AS "__sub0""#,
-        )
+fn renders_project_over_grouped_and_global_aggregates() {
+    let amt = || qref("orders", "amt");
+    let grouped_agg = aggregate(
+        filter(scan("orders", None), gte(qcol("orders", "amt"), int_lit(0))),
+        vec![qref("orders", "cust")],
+        vec![agg_count_star("cnt"), agg_count(amt(), "nn"), agg_sum(amt(), "total")],
     );
-}
+    let items = vec![(qcol("orders", "cust"), "customer"), (sub(ucol("total"), int_lit(1)), "adj")];
+    let grouped_sql = concat!(
+        r#"SELECT "cust" AS "customer", (("total") - (1)) AS "adj" FROM ("#,
+        r#"SELECT "orders"."cust" AS "cust", COUNT(*) AS "cnt", "#,
+        r#"COUNT("orders"."amt") AS "nn", SUM("orders"."amt") AS "total" "#,
+        r#"FROM "public"."orders" WHERE (("orders"."amt") >= (0)) GROUP BY "orders"."cust""#,
+        r#") AS "__sub0""#,
+    );
+    let grouped_plan = project(grouped_agg, items);
+    db(&[("orders", "cust int not null, amt int", "")]).assert_renders(&grouped_plan, grouped_sql);
 
-#[test]
-fn renders_project_over_global_aggregate() {
-    let cat = catalog(vec![table_schema("orders", vec![null_col("amt", SqlType::Int)])]);
-    let global_plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Aggregate {
-            input: Box::new(scan("orders", None)),
-            group_by: Vec::new(),
-            aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, qref("orders", "amt")), "total")],
-        }),
-        items: vec![proj_item(ucol("total"), "total")],
-    };
-    validate_plan(&cat, &global_plan).expect("global plan must validate");
-    assert_eq!(
-        render_sql(&global_plan),
-        concat!(
-            r#"SELECT "total" AS "total" FROM ("#,
-            r#"SELECT SUM("orders"."amt") AS "total" FROM "public"."orders""#,
-            r#") AS "__sub0""#,
-        )
+    let global_agg = aggregate(scan("orders", None), vec![], vec![agg_sum(amt(), "total")]);
+    let global_sql = concat!(
+        r#"SELECT "total" AS "total" FROM ("#,
+        r#"SELECT SUM("orders"."amt") AS "total" FROM "public"."orders""#,
+        r#") AS "__sub0""#,
     );
+    let global_plan = project(global_agg, vec![(ucol("total"), "total")]);
+    db(&[("orders", "amt int", "")]).assert_renders(&global_plan, global_sql);
 }
 
 #[test]
 fn renders_non_canonical_nesting_via_subquery_alias() {
-    let cat = catalog(vec![table_schema("t", vec![not_null_col("x", SqlType::Int)])]);
-    let inner_proj = RelationalExpression::Project {
-        input: Box::new(scan("t", None)),
-        items: vec![proj_item(qcol("t", "x"), "x")],
-    };
-    let outer_proj = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Filter {
-            input: Box::new(inner_proj),
-            predicate: bin(
-                BinaryOp::Or,
-                bin(BinaryOp::Lt, ucol("x"), int_lit(0)),
-                bin(
-                    BinaryOp::And,
-                    bin(BinaryOp::Gt, ucol("x"), int_lit(10)),
-                    ScalarExpression::Literal(Literal::Bool(true)),
-                ),
-            ),
-        }),
-        items: vec![proj_item(ucol("x"), "y")],
-    };
-    validate_plan(&cat, &outer_proj).expect("nested plan must validate");
-    assert_eq!(
-        render_sql(&outer_proj),
-        concat!(
-            r#"SELECT "x" AS "y" FROM (SELECT "t"."x" AS "x" FROM "public"."t") AS "__sub0" "#,
-            r#"WHERE (((("x") < (0))) OR ((((("x") > (10))) AND (TRUE))))"#,
-        )
+    let inner_proj = project(scan("t", None), vec![(qcol("t", "x"), "x")]);
+    let above_ten = and(gt(ucol("x"), int_lit(10)), lit(Literal::Bool(true)));
+    let predicate = or(lt(ucol("x"), int_lit(0)), above_ten);
+    let outer_proj = project(filter(inner_proj, predicate), vec![(ucol("x"), "y")]);
+    let expected = concat!(
+        r#"SELECT "x" AS "y" FROM (SELECT "t"."x" AS "x" FROM "public"."t") AS "__sub0" "#,
+        r#"WHERE (((("x") < (0))) OR ((((("x") > (10))) AND (TRUE))))"#,
     );
+    db(&[("t", "x int not null", "")]).assert_renders(&outer_proj, expected);
 }
 
 #[test]
-fn renders_distinct_aliases_for_multiple_subquery_join_operands() {
-    let cat = catalog(vec![
-        table_schema("t0", vec![not_null_col("x", SqlType::Int)]),
-        table_schema("t1", vec![not_null_col("y", SqlType::Int)]),
-    ]);
-    let left_sub = RelationalExpression::Project {
-        input: Box::new(scan("t0", None)),
-        items: vec![proj_item(ucol("x"), "lx")],
-    };
-    let right_sub = RelationalExpression::Project {
-        input: Box::new(scan("t1", None)),
-        items: vec![proj_item(ucol("y"), "ry")],
-    };
-    let plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Join {
-            kind: JoinKind::Inner,
-            left: Box::new(left_sub),
-            right: Box::new(right_sub),
-            on: bin(BinaryOp::Eq, ucol("lx"), ucol("ry")),
-        }),
-        items: vec![proj_item(ucol("lx"), "lx"), proj_item(ucol("ry"), "ry")],
-    };
-    validate_plan(&cat, &plan).expect("join of subqueries must validate");
+fn subquery_join_operands_get_distinct_aliases_that_skip_scan_aliases() {
+    let db = db(&[("t0", "x int not null", "1; 2"), ("t1", "y int not null", "2; 3")]);
+    let left_sub = project(scan("t0", None), vec![(ucol("x"), "lx")]);
+    let right_sub = project(scan("t1", None), vec![(ucol("y"), "ry")]);
+    let joined = join(JoinKind::Inner, left_sub, right_sub, eq(ucol("lx"), ucol("ry")));
+    let plan = project(joined, vec![(ucol("lx"), "lx"), (ucol("ry"), "ry")]);
+    validate_plan(&db.catalog, &plan).expect("join of subqueries must validate");
     let sql = render_sql(&plan);
     assert!(sql.contains(r#"AS "__sub0""#), "expected __sub0 in `{sql}`");
     assert!(sql.contains(r#"AS "__sub1""#), "expected __sub1 in `{sql}`");
-    let input_tables = inputs([
-        ("t0", table_rows(&["x"], vec![row([CellValue::Int(1)]), row([CellValue::Int(2)])])),
-        ("t1", table_rows(&["y"], vec![row([CellValue::Int(2)]), row([CellValue::Int(3)])])),
-    ]);
-    let expected = table_rows(&["lx", "ry"], vec![row([CellValue::Int(2), CellValue::Int(2)])]);
-    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
-}
+    db.assert_replays(&plan, "lx ry", "2 2");
 
-#[test]
-fn render_sql_handles_compound_and_empty_aggregates() {
-    let cat = catalog(vec![table_schema(
-        "t0",
-        vec![null_col("group_col", SqlType::Int), null_col("x", SqlType::Int)],
-    )]);
-
-    let grouped_plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Aggregate {
-            input: Box::new(scan("t0", None)),
-            group_by: vec![uref("group_col")],
-            aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("x")), "sum_x")],
-        }),
-        items: vec![
-            proj_item(ucol("group_col"), "group_col"),
-            proj_item(bin(BinaryOp::Add, ucol("sum_x"), int_lit(1)), "sum_plus_one"),
-            proj_item(bin(BinaryOp::Add, ucol("sum_x"), ucol("group_col")), "sum_plus_group"),
-        ],
-    };
-    let grouped_inputs = inputs([(
-        "t0",
-        table_rows(
-            &["group_col", "x"],
-            vec![
-                row([CellValue::Int(10), CellValue::Int(5)]),
-                row([CellValue::Int(10), CellValue::Int(7)]),
-                row([CellValue::Int(20), CellValue::Null]),
-                row([CellValue::Null, CellValue::Int(3)]),
-            ],
-        ),
-    )]);
-    let grouped_expected = table_rows(
-        &["group_col", "sum_plus_one", "sum_plus_group"],
-        vec![
-            row([CellValue::Int(10), CellValue::Int(13), CellValue::Int(22)]),
-            row([CellValue::Int(20), CellValue::Null, CellValue::Null]),
-            row([CellValue::Null, CellValue::Int(4), CellValue::Null]),
-        ],
-    );
-    assert_rendered_sql_matches_bag(&cat, &grouped_plan, &grouped_inputs, &grouped_expected);
-
-    let ungrouped_plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Aggregate {
-            input: Box::new(scan("t0", None)),
-            group_by: Vec::new(),
-            aggregates: vec![
-                agg_item(AggOp::of(AggFunc::Sum, uref("x")), "sum_x"),
-                agg_item(AggOp::count_star(), "row_count"),
-            ],
-        }),
-        items: vec![
-            proj_item(bin(BinaryOp::Add, ucol("sum_x"), int_lit(1)), "sum_plus_one"),
-            proj_item(ucol("row_count"), "row_count"),
-        ],
-    };
-    let empty_inputs = inputs([("t0", table_rows(&["group_col", "x"], Vec::new()))]);
-    let ungrouped_expected =
-        table_rows(&["sum_plus_one", "row_count"], vec![row([CellValue::Null, CellValue::Int(0)])]);
-    assert_rendered_sql_matches_bag(&cat, &ungrouped_plan, &empty_inputs, &ungrouped_expected);
-}
-
-#[test]
-fn render_sql_handles_self_join_aliases_and_distinct_nulls() {
-    let cat = catalog(vec![table_schema(
-        "t0",
-        vec![not_null_col("id", SqlType::Int), null_col("parent_id", SqlType::Int)],
-    )]);
-    let input_tables = inputs([(
-        "t0",
-        table_rows(
-            &["id", "parent_id"],
-            vec![
-                row([CellValue::Int(1), CellValue::Null]),
-                row([CellValue::Int(2), CellValue::Int(1)]),
-                row([CellValue::Int(3), CellValue::Null]),
-                row([CellValue::Int(4), CellValue::Int(1)]),
-                row([CellValue::Int(5), CellValue::Int(99)]),
-            ],
-        ),
-    )]);
-    let self_join_plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Join {
-            kind: JoinKind::Left,
-            left: Box::new(scan("t0", Some("a"))),
-            right: Box::new(scan("t0", Some("b"))),
-            on: bin(BinaryOp::Eq, qcol("a", "parent_id"), qcol("b", "id")),
-        }),
-        items: vec![proj_item(qcol("a", "id"), "a_id"), proj_item(qcol("b", "id"), "b_id")],
-    };
-    let self_join_expected = table_rows(
-        &["a_id", "b_id"],
-        vec![
-            row([CellValue::Int(1), CellValue::Null]),
-            row([CellValue::Int(2), CellValue::Int(1)]),
-            row([CellValue::Int(3), CellValue::Null]),
-            row([CellValue::Int(4), CellValue::Int(1)]),
-            row([CellValue::Int(5), CellValue::Null]),
-        ],
-    );
-    assert_rendered_sql_matches_bag(&cat, &self_join_plan, &input_tables, &self_join_expected);
-
-    let distinct_plan = RelationalExpression::Distinct {
-        input: Box::new(RelationalExpression::Project {
-            input: Box::new(scan("t0", None)),
-            items: vec![proj_item(ucol("parent_id"), "parent_id")],
-        }),
-    };
-    let distinct_expected = table_rows(
-        &["parent_id"],
-        vec![row([CellValue::Null]), row([CellValue::Int(1)]), row([CellValue::Int(99)])],
-    );
-    assert_rendered_sql_matches_bag(&cat, &distinct_plan, &input_tables, &distinct_expected);
-}
-
-#[test]
-fn render_sql_preserves_filtered_join_operand_aliases() {
-    let cat = catalog(vec![
-        table_schema("t0", vec![not_null_col("id", SqlType::Int)]),
-        table_schema(
-            "t1",
-            vec![not_null_col("id", SqlType::Int), not_null_col("left_id", SqlType::Int)],
-        ),
-    ]);
-    let input_tables = inputs([
-        ("t0", table_rows(&["id"], vec![row([CellValue::Int(1)]), row([CellValue::Int(2)])])),
-        (
-            "t1",
-            table_rows(
-                &["id", "left_id"],
-                vec![
-                    row([CellValue::Int(10), CellValue::Int(2)]),
-                    row([CellValue::Int(11), CellValue::Int(1)]),
-                ],
-            ),
-        ),
-    ]);
-    let joined = RelationalExpression::Join {
-        kind: JoinKind::Inner,
-        left: Box::new(RelationalExpression::Filter {
-            input: Box::new(scan("t0", Some("a"))),
-            predicate: bin(BinaryOp::Gt, qcol("a", "id"), int_lit(1)),
-        }),
-        right: Box::new(RelationalExpression::Filter {
-            input: Box::new(scan("t1", Some("b"))),
-            predicate: bin(BinaryOp::Gt, qcol("b", "id"), int_lit(0)),
-        }),
-        on: bin(BinaryOp::Eq, qcol("a", "id"), qcol("b", "left_id")),
-    };
-    let plan = RelationalExpression::Project {
-        input: Box::new(joined),
-        items: vec![proj_item(qcol("a", "id"), "a_id"), proj_item(qcol("b", "id"), "b_id")],
-    };
-    let expected =
-        table_rows(&["a_id", "b_id"], vec![row([CellValue::Int(2), CellValue::Int(10)])]);
-    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
-}
-
-#[test]
-fn render_sql_skips_scan_aliases_when_allocating_subquery_aliases() {
-    let cat = catalog(vec![
-        table_schema("t0", vec![not_null_col("x", SqlType::Int)]),
-        table_schema("t1", vec![not_null_col("y", SqlType::Int)]),
-    ]);
-    let right_sub = RelationalExpression::Project {
-        input: Box::new(scan("t1", None)),
-        items: vec![proj_item(qcol("t1", "y"), "ry")],
-    };
-    let plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Join {
-            kind: JoinKind::Inner,
-            left: Box::new(scan("t0", Some("__sub0"))),
-            right: Box::new(right_sub),
-            on: bin(BinaryOp::Eq, qcol("__sub0", "x"), ucol("ry")),
-        }),
-        items: vec![proj_item(qcol("__sub0", "x"), "lx"), proj_item(ucol("ry"), "ry")],
-    };
-    validate_plan(&cat, &plan).expect("join with __sub0 scan alias must validate");
+    let right_sub = project(scan("t1", None), vec![(qcol("t1", "y"), "ry")]);
+    let on = eq(qcol("__sub0", "x"), ucol("ry"));
+    let joined = join(JoinKind::Inner, scan("t0", Some("__sub0")), right_sub, on);
+    let plan = project(joined, vec![(qcol("__sub0", "x"), "lx"), (ucol("ry"), "ry")]);
+    validate_plan(&db.catalog, &plan).expect("join with __sub0 scan alias must validate");
     let sql = render_sql(&plan);
     assert!(sql.contains(r#""public"."t0" AS "__sub0""#), "expected scan alias __sub0 in `{sql}`");
     assert!(sql.contains(r#"AS "__sub1""#), "expected generated subquery alias __sub1 in `{sql}`");
     assert_eq!(sql.matches(r#"AS "__sub0""#).count(), 1, "expected __sub0 only once in `{sql}`");
-    let input_tables = inputs([
-        ("t0", table_rows(&["x"], vec![row([CellValue::Int(1)]), row([CellValue::Int(2)])])),
-        ("t1", table_rows(&["y"], vec![row([CellValue::Int(2)]), row([CellValue::Int(3)])])),
+    db.assert_replays(&plan, "lx ry", "2 2");
+}
+
+#[test]
+fn render_sql_handles_compound_and_empty_aggregates() {
+    let db = db(&[("t0", "group_col int, x int", "10 5; 10 7; 20 NULL; NULL 3")]);
+    let sum_x = || agg_sum(uref("x"), "sum_x");
+    let plus_one = || (add(ucol("sum_x"), int_lit(1)), "sum_plus_one");
+    let grouped_plan = project(
+        aggregate(scan("t0", None), vec![uref("group_col")], vec![sum_x()]),
+        vec![
+            (ucol("group_col"), "group_col"),
+            plus_one(),
+            (add(ucol("sum_x"), ucol("group_col")), "sum_plus_group"),
+        ],
+    );
+    let grouped_columns = "group_col sum_plus_one sum_plus_group";
+    db.assert_replays(&grouped_plan, grouped_columns, "10 13 22; 20 NULL NULL; NULL 4 NULL");
+
+    let ungrouped_plan = project(
+        aggregate(scan("t0", None), Vec::new(), vec![sum_x(), agg_count_star("row_count")]),
+        vec![plus_one(), (ucol("row_count"), "row_count")],
+    );
+    db.emptied().assert_replays(&ungrouped_plan, "sum_plus_one row_count", "NULL 0");
+}
+
+#[test]
+fn render_sql_handles_self_join_aliases_and_distinct_nulls() {
+    let db = db(&[("t0", "id int not null, parent_id int", "1 NULL; 2 1; 3 NULL; 4 1; 5 99")]);
+    let on = eq(qcol("a", "parent_id"), qcol("b", "id"));
+    let self_join = join(JoinKind::Left, scan("t0", Some("a")), scan("t0", Some("b")), on);
+    let plan = project(self_join, vec![(qcol("a", "id"), "a_id"), (qcol("b", "id"), "b_id")]);
+    db.assert_replays(&plan, "a_id b_id", "1 NULL; 2 1; 3 NULL; 4 1; 5 NULL");
+
+    let parent_ids = project(scan("t0", None), vec![(ucol("parent_id"), "parent_id")]);
+    db.assert_replays(&distinct(parent_ids), "parent_id", "NULL; 1; 99");
+}
+
+#[test]
+fn render_sql_preserves_filtered_join_operand_aliases() {
+    let db = db(&[
+        ("t0", "id int not null", "1; 2"),
+        ("t1", "id int not null, left_id int not null", "10 2; 11 1"),
     ]);
-    let expected = table_rows(&["lx", "ry"], vec![row([CellValue::Int(2), CellValue::Int(2)])]);
-    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
-}
-
-const RENAME_ORDER_COLUMNS: [&str; 3] = ["id", "customer_id", "amount"];
-
-fn rename_orders_customers_catalog() -> Catalog {
-    catalog(vec![
-        table_schema(
-            "orders",
-            vec![
-                not_null_col("id", SqlType::Int),
-                null_col("customer_id", SqlType::Int),
-                null_col("amount", SqlType::Int),
-            ],
-        ),
-        table_schema("customers", vec![not_null_col("id", SqlType::Int)]),
-    ])
-}
-
-fn rename_orders_customers_inputs() -> BTreeMap<TableName, TableInstance> {
-    let duplicate_order = row([CellValue::Int(1), CellValue::Int(10), CellValue::Int(5)]);
-    let orders = vec![
-        duplicate_order.clone(),
-        duplicate_order,
-        row([CellValue::Int(2), CellValue::Null, CellValue::Null]),
-        row([CellValue::Int(3), CellValue::Int(20), CellValue::Int(7)]),
-    ];
-    let customers =
-        vec![row([CellValue::Int(10)]), row([CellValue::Int(20)]), row([CellValue::Int(30)])];
-    inputs([
-        ("orders", table_rows(&RENAME_ORDER_COLUMNS, orders)),
-        ("customers", table_rows(&["id"], customers)),
-    ])
+    let joined = join(
+        JoinKind::Inner,
+        filter(scan("t0", Some("a")), gt(qcol("a", "id"), int_lit(1))),
+        filter(scan("t1", Some("b")), gt(qcol("b", "id"), int_lit(0))),
+        eq(qcol("a", "id"), qcol("b", "left_id")),
+    );
+    let plan = project(joined, vec![(qcol("a", "id"), "a_id"), (qcol("b", "id"), "b_id")]);
+    db.assert_replays(&plan, "a_id b_id", "2 10");
 }
 
 #[test]
 fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
-    let totals = RelationalExpression::Aggregate {
-        input: Box::new(scan("orders", None)),
-        group_by: vec![qref("orders", "customer_id")],
-        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, qref("orders", "amount")), "total")],
-    };
-    let plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Join {
-            kind: JoinKind::Left,
-            left: Box::new(scan("customers", Some("c"))),
-            right: Box::new(rename(totals, "t")),
-            on: bin(BinaryOp::Eq, qcol("c", "id"), qcol("t", "customer_id")),
-        }),
-        items: vec![proj_item(qcol("c", "id"), "id"), proj_item(qcol("t", "total"), "total")],
-    };
-    assert_eq!(
-        render_sql(&plan),
-        concat!(
-            r#"SELECT "c"."id" AS "id", "t"."total" AS "total" FROM "public"."customers" AS "c" "#,
-            r#"LEFT JOIN (SELECT "orders"."customer_id" AS "customer_id", "#,
-            r#"SUM("orders"."amount") AS "total" FROM "public"."orders" "#,
-            r#"GROUP BY "orders"."customer_id") AS "t" ON ((("c"."id") = ("t"."customer_id")))"#,
-        )
+    let orders_rows = "1 10 5; 1 10 5; 2 NULL NULL; 3 20 7";
+    let orders = ("orders", "id int not null, customer_id int, amount int", orders_rows);
+    let db = db(&[orders, ("customers", "id int not null", "10; 20; 30")]);
+    let totals = aggregate(
+        scan("orders", None),
+        vec![qref("orders", "customer_id")],
+        vec![agg_sum(qref("orders", "amount"), "total")],
     );
-    let expected = table_rows(
-        &["id", "total"],
-        vec![
-            row([CellValue::Int(10), CellValue::Int(10)]),
-            row([CellValue::Int(20), CellValue::Int(7)]),
-            row([CellValue::Int(30), CellValue::Null]),
-        ],
+    let on = eq(qcol("c", "id"), qcol("t", "customer_id"));
+    let joined = join(JoinKind::Left, scan("customers", Some("c")), rename(totals, "t"), on);
+    let plan = project(joined, vec![(qcol("c", "id"), "id"), (qcol("t", "total"), "total")]);
+    let expected = concat!(
+        r#"SELECT "c"."id" AS "id", "t"."total" AS "total" FROM "public"."customers" AS "c" "#,
+        r#"LEFT JOIN (SELECT "orders"."customer_id" AS "customer_id", "#,
+        r#"SUM("orders"."amount") AS "total" FROM "public"."orders" "#,
+        r#"GROUP BY "orders"."customer_id") AS "t" ON ((("c"."id") = ("t"."customer_id")))"#,
     );
-    let (cat, input_tables) = (rename_orders_customers_catalog(), rename_orders_customers_inputs());
-    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
-}
-
-fn temporal_literal_cases() -> Vec<(Literal, CellValue)> {
-    let dates = date_pool().into_iter().map(|date| (Literal::Date(date), CellValue::Date(date)));
-    let timestamps = timestamp_pool()
-        .into_iter()
-        .map(|timestamp| (Literal::Timestamp(timestamp), CellValue::Timestamp(timestamp)));
-    let instants = timestamp_pool()
-        .into_iter()
-        .map(|timestamp| (Literal::TimestampTz(timestamp), CellValue::TimestampTz(timestamp)));
-    dates.chain(timestamps).chain(instants).collect()
+    db.assert_renders(&plan, expected);
+    db.assert_replays(&plan, "id total", "10 10; 20 7; 30 NULL");
 }
 
 #[test]
-fn renders_temporal_literals_in_duckdb_syntax() {
+fn renders_temporal_and_numeric_literals_in_duckdb_syntax() {
     let bc_date = Date::from_civil(CivilDate::new(0, 12, 31)).expect("valid date");
     let half_second = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 500_000 };
     let instant = Timestamp::from_civil(CivilDate::new(2026, 11, 1), half_second).expect("valid");
-    let plan = RelationalExpression::Project {
-        input: Box::new(scan("t", None)),
-        items: vec![
-            proj_item(ScalarExpression::Literal(Literal::Date(bc_date)), "d"),
-            proj_item(ScalarExpression::Literal(Literal::Timestamp(Timestamp::INFINITY)), "ts"),
-            proj_item(ScalarExpression::Literal(Literal::TimestampTz(instant)), "tz"),
+    let temporal = project(
+        scan("t", None),
+        vec![
+            (date_lit(bc_date), "d"),
+            (timestamp_lit(Timestamp::INFINITY), "ts"),
+            (timestamptz_lit(instant), "tz"),
         ],
-    };
-    assert_eq!(
-        render_sql(&plan),
-        concat!(
-            r#"SELECT DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
-            r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz" FROM "public"."t""#,
-        )
     );
+    let temporal_sql = concat!(
+        r#"SELECT DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
+        r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz" FROM "public"."t""#,
+    );
+    let db = db(&[("t", "x int", "")]);
+    db.assert_renders(&temporal, temporal_sql);
+
+    let numeric = project(
+        scan("t", None),
+        vec![
+            (numeric_lit("12.5"), "a"),
+            (numeric_lit("-0.001"), "b"),
+            (numeric_lit("7"), "c"),
+            (typed_null_lit(SqlType::Numeric), "d"),
+        ],
+    );
+    let numeric_sql = concat!(
+        r#"SELECT CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
+        r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "d" FROM "public"."t""#,
+    );
+    db.assert_renders(&numeric, numeric_sql);
 }
 
 #[test]
 fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
-    let cat = catalog(vec![table_schema("t", vec![not_null_col("x", SqlType::Int)])]);
-    let cases = temporal_literal_cases();
-    let aliases: Vec<String> = (0..cases.len()).map(|idx| format!("v{idx}")).collect();
-    let items = cases
-        .iter()
-        .zip(&aliases)
-        .map(|((literal, _), alias)| proj_item(ScalarExpression::Literal(literal.clone()), alias))
-        .collect();
-    let plan = RelationalExpression::Project { input: Box::new(scan("t", None)), items };
-    let one_row = inputs([("t", table_rows(&["x"], vec![row([CellValue::Int(1)])]))]);
+    let stamps = timestamp_pool();
+    let dates = date_pool().into_iter().map(|at| (Literal::Date(at), CellValue::Date(at)));
+    let timestamps = stamps.iter().map(|&at| (Literal::Timestamp(at), CellValue::Timestamp(at)));
+    let instants = stamps.iter().map(|&at| (Literal::TimestampTz(at), CellValue::TimestampTz(at)));
+    let (literals, cells): (Vec<_>, Vec<_>) = dates.chain(timestamps).chain(instants).unzip();
+    let aliases: Vec<String> = (0..literals.len()).map(|idx| format!("v{idx}")).collect();
     let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
-    let cells = cases.into_iter().map(|(_, cell)| cell).collect();
+    let items = literals.into_iter().map(lit).zip(alias_refs.iter().copied());
+    let plan = project(scan("t", None), items.collect());
     let expected = table_rows(&alias_refs, vec![Row { cells }]);
-    assert_rendered_sql_matches_bag(&cat, &plan, &one_row, &expected);
-}
-
-const ALL_TYPES: [SqlType; 8] = [
-    SqlType::Int,
-    SqlType::Bool,
-    SqlType::Text,
-    SqlType::Date,
-    SqlType::Timestamp,
-    SqlType::TimestampTz,
-    SqlType::Numeric,
-    SqlType::Opaque,
-];
-
-fn typed_null(ty: SqlType) -> ScalarExpression {
-    ScalarExpression::Literal(Literal::TypedNull(ty))
+    db(&[("t", "x int not null", "1")]).assert_replays_to(&plan, &expected);
 }
 
 #[test]
 fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
-    let columns: Vec<String> = (0..ALL_TYPES.len()).map(|idx| format!("c{idx}")).collect();
-    let cat = catalog(vec![table_schema(
-        "t",
-        ALL_TYPES.iter().zip(&columns).map(|(&ty, name)| null_col(name, ty)).collect(),
-    )]);
-    let items = ALL_TYPES
-        .iter()
-        .zip(&columns)
-        .flat_map(|(&ty, name)| {
-            [proj_item(ucol(name), name), proj_item(typed_null(ty), &format!("n{name}"))]
-        })
-        .collect();
-    let plan = RelationalExpression::Project { input: Box::new(scan("t", None)), items };
-    validate_plan(&cat, &plan).expect("typed NULL projection must validate");
+    let ddl =
+        "c0 int, c1 bool, c2 text, c3 date, c4 timestamp, c5 timestamptz, c6 numeric, c7 opaque";
+    let db = db(&[("t", ddl, &["NULL"; 8].join(" "))]);
+    let defs = columns(ddl);
+    let null_names: Vec<String> = defs.iter().map(|def| format!("n{}", def.name)).collect();
+    let items = defs.iter().zip(&null_names).flat_map(|(def, null_name)| {
+        let name = def.name.as_str();
+        [(ucol(name), name), (typed_null_lit(def.ty.sql), null_name.as_str())]
+    });
+    let plan = project(scan("t", None), items.collect());
+    validate_plan(&db.catalog, &plan).expect("typed NULL projection must validate");
     let rendered = render_sql(&plan);
     assert!(rendered.contains(r#"CAST(NULL AS TIMESTAMPTZ) AS "nc5""#), "{rendered}");
     assert!(rendered.contains(r#"CAST(NULL AS DECIMAL(38, 6)) AS "nc6""#), "{rendered}");
     assert!(rendered.contains(r#"CAST(NULL AS VARCHAR) AS "nc7""#), "{rendered}");
 
-    let typeofs = columns
+    let typeofs = defs
         .iter()
-        .map(|name| format!(r#"typeof("{name}") AS "{name}", typeof("n{name}") AS "n{name}""#))
+        .map(|def| format!(r#"typeof("{0}") AS "{0}", typeof("n{0}") AS "n{0}""#, def.name))
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!("SELECT {typeofs} FROM ({rendered})");
-    let nulls = row(ALL_TYPES.map(|_| CellValue::Null));
-    let one_row = inputs([(
-        "t",
-        table_rows(&columns.iter().map(String::as_str).collect::<Vec<_>>(), vec![nulls]),
-    )]);
-    let actual = execute_in_duckdb(&sql, &cat, &one_row)
+    let actual = execute_in_duckdb(&sql, &db.catalog, &db.tables)
         .unwrap_or_else(|err| panic!("DuckDB failed for `{sql}`: {err:?}"));
     let [types] = actual.rows.as_slice() else { panic!("one row expected: {actual:?}") };
-    for (ty, pair) in ALL_TYPES.iter().zip(types.cells.chunks(2)) {
+    for (ty, pair) in defs.iter().map(|def| def.ty.sql).zip(types.cells.chunks(2)) {
         let [column_type, null_type] = pair else { panic!("typeof pairs: {types:?}") };
         assert_eq!(column_type, null_type, "{ty}: a typed NULL must have its column's DuckDB type");
         assert!(matches!(column_type, CellValue::Text(_)), "{ty}: {column_type:?}");
@@ -622,535 +378,169 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
 
 #[test]
 fn rendered_typed_nulls_follow_three_valued_logic_in_duckdb() {
-    let cat = catalog(vec![table_schema(
-        "t",
-        vec![not_null_col("x", SqlType::Int), null_col("d", SqlType::Date)],
-    )]);
-    let null_bool = || typed_null(SqlType::Bool);
-    let plan = RelationalExpression::Project {
-        input: Box::new(scan("t", None)),
-        items: vec![
-            proj_item(bin(BinaryOp::Lt, ucol("d"), typed_null(SqlType::Date)), "d_lt"),
-            proj_item(bin(BinaryOp::Eq, typed_null(SqlType::Int), ucol("x")), "x_eq"),
-            proj_item(
-                bin(BinaryOp::And, null_bool(), ScalarExpression::Literal(Literal::Bool(false))),
-                "and_f",
-            ),
-            proj_item(
-                bin(BinaryOp::Or, null_bool(), ScalarExpression::Literal(Literal::Bool(true))),
-                "or_t",
-            ),
-            proj_item(unary(UnaryOp::Not, null_bool()), "not_n"),
-            proj_item(unary(UnaryOp::IsNull, typed_null(SqlType::Timestamp)), "is_n"),
-            proj_item(bin(BinaryOp::Add, typed_null(SqlType::Int), ucol("x")), "plus"),
-            proj_item(typed_null(SqlType::Text), "s"),
+    let plan = project(
+        scan("t", None),
+        vec![
+            (lt(ucol("d"), typed_null_lit(SqlType::Date)), "d_lt"),
+            (eq(typed_null_lit(SqlType::Int), ucol("x")), "x_eq"),
+            (and(typed_null_lit(SqlType::Bool), lit(Literal::Bool(false))), "and_f"),
+            (or(typed_null_lit(SqlType::Bool), lit(Literal::Bool(true))), "or_t"),
+            (unary(UnaryOp::Not, typed_null_lit(SqlType::Bool)), "not_n"),
+            (is_null(typed_null_lit(SqlType::Timestamp)), "is_n"),
+            (add(typed_null_lit(SqlType::Int), ucol("x")), "plus"),
+            (typed_null_lit(SqlType::Text), "s"),
         ],
-    };
-    let date = Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date");
-    let input_tables = inputs([(
-        "t",
-        table_rows(
-            &["x", "d"],
-            vec![
-                row([CellValue::Int(1), CellValue::Date(date)]),
-                row([CellValue::Int(1), CellValue::Date(date)]),
-                row([CellValue::Int(2), CellValue::Null]),
-            ],
-        ),
-    )]);
-    let expected_row = row([
-        CellValue::Null,
-        CellValue::Null,
-        CellValue::Bool(false),
-        CellValue::Bool(true),
-        CellValue::Null,
-        CellValue::Bool(true),
-        CellValue::Null,
-        CellValue::Null,
-    ]);
-    let expected = table_rows(
-        &["d_lt", "x_eq", "and_f", "or_t", "not_n", "is_n", "plus", "s"],
-        vec![expected_row.clone(), expected_row.clone(), expected_row],
     );
-    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
-
-    let empty = inputs([("t", table_rows(&["x", "d"], Vec::new()))]);
-    let no_rows =
-        table_rows(&["d_lt", "x_eq", "and_f", "or_t", "not_n", "is_n", "plus", "s"], Vec::new());
-    assert_rendered_sql_matches_bag(&cat, &plan, &empty, &no_rows);
+    let date = CellValue::Date(Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date"));
+    let input_rows = vec![row([Int(1), date.clone()]), row([Int(1), date]), row([Int(2), Null])];
+    let catalog = tables(&[("t", "x int not null, d date")]);
+    let db = Db { catalog, tables: inputs([("t", table_rows(&["x", "d"], input_rows))]) };
+    let outputs = "d_lt x_eq and_f or_t not_n is_n plus s";
+    let expected_row = "NULL NULL false true NULL true NULL NULL";
+    db.assert_replays(&plan, outputs, &[expected_row; 3].join(";"));
+    db.emptied().assert_replays(&plan, outputs, "");
 }
 
 #[test]
 fn renders_three_part_column_refs_for_cross_schema_same_name_join() {
-    let s1_orders = TableName::qualified("s1", "orders");
-    let s2_orders = TableName::qualified("s2", "orders");
-    let cat = catalog(vec![
-        (s1_orders.clone(), TableSchema { columns: vec![not_null_col("id", SqlType::Int)] }),
-        (
-            s2_orders.clone(),
-            TableSchema {
-                columns: vec![not_null_col("id", SqlType::Int), null_col("note", SqlType::Text)],
-            },
-        ),
+    let db = db(&[
+        ("s1.orders", "id int not null", "1; 2"),
+        ("s2.orders", "id int not null, note text", "1 'ok'"),
     ]);
-    let s1_id =
-        ScalarExpression::Column(ColumnRef::qualified(s1_orders.clone(), ColumnName::new("id")));
-    let s2_id =
-        ScalarExpression::Column(ColumnRef::qualified(s2_orders.clone(), ColumnName::new("id")));
-    let s2_note =
-        ScalarExpression::Column(ColumnRef::qualified(s2_orders.clone(), ColumnName::new("note")));
-    let plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Join {
-            kind: JoinKind::Left,
-            left: Box::new(RelationalExpression::Scan { table: s1_orders.clone(), alias: None }),
-            right: Box::new(RelationalExpression::Scan { table: s2_orders.clone(), alias: None }),
-            on: bin(BinaryOp::Eq, s1_id.clone(), s2_id),
-        }),
-        items: vec![proj_item(s1_id, "order_id"), proj_item(s2_note, "note")],
-    };
-    assert_eq!(
-        render_sql(&plan),
-        concat!(
-            r#"SELECT "s1"."orders"."id" AS "order_id", "s2"."orders"."note" AS "note" "#,
-            r#"FROM "s1"."orders" LEFT JOIN "s2"."orders" "#,
-            r#"ON ((("s1"."orders"."id") = ("s2"."orders"."id")))"#,
-        )
+    let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
+    let on = eq(q3col(&s1, "id"), q3col(&s2, "id"));
+    let joined = join(JoinKind::Left, scan_table(&s1), scan_table(&s2), on);
+    let plan = project(joined, vec![(q3col(&s1, "id"), "order_id"), (q3col(&s2, "note"), "note")]);
+    let expected = concat!(
+        r#"SELECT "s1"."orders"."id" AS "order_id", "s2"."orders"."note" AS "note" "#,
+        r#"FROM "s1"."orders" LEFT JOIN "s2"."orders" "#,
+        r#"ON ((("s1"."orders"."id") = ("s2"."orders"."id")))"#,
     );
-    let input_tables = BTreeMap::from([
-        (s1_orders, table_rows(&["id"], vec![row([CellValue::Int(1)]), row([CellValue::Int(2)])])),
-        (
-            s2_orders,
-            table_rows(
-                &["id", "note"],
-                vec![row([CellValue::Int(1), CellValue::Text(String::from("ok"))])],
-            ),
-        ),
-    ]);
-    let expected = table_rows(
-        &["order_id", "note"],
-        vec![
-            row([CellValue::Int(1), CellValue::Text(String::from("ok"))]),
-            row([CellValue::Int(2), CellValue::Null]),
-        ],
-    );
-    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
-}
-
-fn q3col(table: &TableName, col: &str) -> ScalarExpression {
-    ScalarExpression::Column(ColumnRef::qualified(table.clone(), ColumnName::new(col)))
-}
-
-fn filtered_cross_schema_orders_fixture()
--> (TableName, TableName, Catalog, RelationalExpression, BTreeMap<TableName, TableInstance>) {
-    let s1 = TableName::qualified("s1", "orders");
-    let s2 = TableName::qualified("s2", "orders");
-    let cat = catalog(vec![
-        (
-            s1.clone(),
-            TableSchema {
-                columns: vec![not_null_col("id", SqlType::Int), null_col("amt", SqlType::Int)],
-            },
-        ),
-        (
-            s2.clone(),
-            TableSchema {
-                columns: vec![not_null_col("id", SqlType::Int), null_col("note", SqlType::Text)],
-            },
-        ),
-    ]);
-    let joined = RelationalExpression::Join {
-        kind: JoinKind::Left,
-        left: Box::new(RelationalExpression::Filter {
-            input: Box::new(RelationalExpression::Scan { table: s1.clone(), alias: None }),
-            predicate: bin(BinaryOp::Gt, q3col(&s1, "id"), int_lit(0)),
-        }),
-        right: Box::new(RelationalExpression::Filter {
-            input: Box::new(RelationalExpression::Scan { table: s2.clone(), alias: None }),
-            predicate: unary(UnaryOp::IsNotNull, q3col(&s2, "note")),
-        }),
-        on: bin(BinaryOp::Eq, q3col(&s1, "id"), q3col(&s2, "id")),
-    };
-    let dup = row([CellValue::Int(1), CellValue::Int(5)]);
-    let input_tables = BTreeMap::from([
-        (
-            s1.clone(),
-            table_rows(
-                &["id", "amt"],
-                vec![
-                    row([CellValue::Int(0), CellValue::Int(1)]),
-                    dup.clone(),
-                    dup,
-                    row([CellValue::Int(2), CellValue::Null]),
-                    row([CellValue::Int(12), CellValue::Int(9)]),
-                ],
-            ),
-        ),
-        (
-            s2.clone(),
-            table_rows(
-                &["id", "note"],
-                vec![
-                    row([CellValue::Int(1), CellValue::Text(String::from("paid"))]),
-                    row([CellValue::Int(2), CellValue::Null]),
-                ],
-            ),
-        ),
-    ]);
-    (s1, s2, cat, joined, input_tables)
+    db.assert_renders(&plan, expected);
+    db.assert_replays(&plan, "order_id note", "1 'ok'; 2 NULL");
 }
 
 #[test]
-fn renders_and_replays_filtered_unaliased_cross_schema_same_name_join() {
-    let (s1, s2, cat, joined, input_tables) = filtered_cross_schema_orders_fixture();
-    let plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Filter {
-            input: Box::new(joined),
-            predicate: bin(BinaryOp::Lt, q3col(&s1, "id"), int_lit(10)),
-        }),
-        items: vec![
-            proj_item(q3col(&s1, "id"), "order_id"),
-            proj_item(q3col(&s1, "amt"), "amt"),
-            proj_item(q3col(&s2, "note"), "note"),
-        ],
-    };
-    assert_eq!(
-        render_sql(&plan),
-        concat!(
-            r#"SELECT "__sub0"."id" AS "order_id", "__sub0"."amt" AS "amt", "__sub1"."note" AS "note" "#,
-            r#"FROM (SELECT * FROM "s1"."orders" WHERE (("s1"."orders"."id") > (0))) AS "__sub0" "#,
-            r#"LEFT JOIN (SELECT * FROM "s2"."orders" WHERE (("s2"."orders"."note") IS NOT NULL)) AS "__sub1" "#,
-            r#"ON ((("__sub0"."id") = ("__sub1"."id"))) "#,
-            r#"WHERE (("__sub0"."id") < (10))"#,
-        )
-    );
-
-    let matched =
-        row([CellValue::Int(1), CellValue::Int(5), CellValue::Text(String::from("paid"))]);
-    let expected = table_rows(
-        &["order_id", "amt", "note"],
-        vec![matched.clone(), matched, row([CellValue::Int(2), CellValue::Null, CellValue::Null])],
-    );
-    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
-
-    let empty_tables = BTreeMap::from([
-        (s1, table_rows(&["id", "amt"], Vec::new())),
-        (s2, table_rows(&["id", "note"], Vec::new())),
+fn renders_and_replays_filtered_unaliased_cross_schema_same_name_joins() {
+    let db = db(&[
+        ("s1.orders", "id int not null, amt int", "0 1; 1 5; 1 5; 2 NULL; 12 9"),
+        ("s2.orders", "id int not null, note text", "1 'paid'; 2 NULL"),
     ]);
-    assert_rendered_sql_matches_bag(
-        &cat,
-        &plan,
-        &empty_tables,
-        &table_rows(&["order_id", "amt", "note"], Vec::new()),
+    let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
+    let joined = join(
+        JoinKind::Left,
+        filter(scan_table(&s1), gt(q3col(&s1, "id"), int_lit(0))),
+        filter(scan_table(&s2), is_not_null(q3col(&s2, "note"))),
+        eq(q3col(&s1, "id"), q3col(&s2, "id")),
     );
-}
+    let items = vec![
+        (q3col(&s1, "id"), "order_id"),
+        (q3col(&s1, "amt"), "amt"),
+        (q3col(&s2, "note"), "note"),
+    ];
+    let plan = project(filter(joined.clone(), lt(q3col(&s1, "id"), int_lit(10))), items);
+    let expected = concat!(
+        r#"SELECT "__sub0"."id" AS "order_id", "__sub0"."amt" AS "amt", "__sub1"."note" AS "note" "#,
+        r#"FROM (SELECT * FROM "s1"."orders" WHERE (("s1"."orders"."id") > (0))) AS "__sub0" "#,
+        r#"LEFT JOIN (SELECT * FROM "s2"."orders" WHERE (("s2"."orders"."note") IS NOT NULL)) AS "__sub1" "#,
+        r#"ON ((("__sub0"."id") = ("__sub1"."id"))) "#,
+        r#"WHERE (("__sub0"."id") < (10))"#,
+    );
+    db.assert_renders(&plan, expected);
+    db.assert_replays(&plan, "order_id amt note", "1 5 'paid'; 1 5 'paid'; 2 NULL NULL");
+    db.emptied().assert_replays(&plan, "order_id amt note", "");
 
-#[test]
-fn renders_and_replays_grouped_filtered_unaliased_cross_schema_join() {
-    let (s1, s2, cat, joined, input_tables) = filtered_cross_schema_orders_fixture();
-    let grouped_plan = RelationalExpression::Aggregate {
-        input: Box::new(joined),
-        group_by: vec![ColumnRef::qualified(s1.clone(), ColumnName::new("id"))],
-        aggregates: vec![
-            agg_item(
-                AggOp::of(AggFunc::Sum, ColumnRef::qualified(s1, ColumnName::new("amt"))),
-                "total",
-            ),
-            agg_item(
-                AggOp::of(AggFunc::Count, ColumnRef::qualified(s2, ColumnName::new("note"))),
-                "notes",
-            ),
-        ],
-    };
-    let grouped_expected = table_rows(
-        &["id", "total", "notes"],
-        vec![
-            row([CellValue::Int(1), CellValue::Int(10), CellValue::Int(2)]),
-            row([CellValue::Int(2), CellValue::Null, CellValue::Int(0)]),
-            row([CellValue::Int(12), CellValue::Int(9), CellValue::Int(0)]),
-        ],
-    );
-    assert_rendered_sql_matches_bag(&cat, &grouped_plan, &input_tables, &grouped_expected);
+    let aggregates =
+        vec![agg_sum(q3ref(&s1, "amt"), "total"), agg_count(q3ref(&s2, "note"), "notes")];
+    let grouped_plan = aggregate(joined, vec![q3ref(&s1, "id")], aggregates);
+    db.assert_replays(&grouped_plan, "id total notes", "1 10 2; 2 NULL 0; 12 9 0");
 }
 
 #[test]
 fn renders_and_replays_nested_filtered_unaliased_join_with_mixed_qualifiers() {
-    let s1 = TableName::qualified("s1", "orders");
-    let s2 = TableName::qualified("s2", "orders");
-    let s3 = TableName::qualified("s3", "items");
-    let cat = catalog(vec![
-        (s1.clone(), TableSchema { columns: vec![not_null_col("id", SqlType::Int)] }),
-        (s2.clone(), TableSchema { columns: vec![not_null_col("id", SqlType::Int)] }),
-        (
-            s3.clone(),
-            TableSchema {
-                columns: vec![
-                    not_null_col("order_id", SqlType::Int),
-                    not_null_col("sku", SqlType::Text),
-                ],
-            },
-        ),
+    let db = db(&[
+        ("s1.orders", "id int not null", "1; 2"),
+        ("s2.orders", "id int not null", "1"),
+        ("s3.items", "order_id int not null, sku text not null", "1 'widget'; 2 'skip'"),
     ]);
-    let inner_join = RelationalExpression::Join {
-        kind: JoinKind::Inner,
-        left: Box::new(RelationalExpression::Filter {
-            input: Box::new(RelationalExpression::Scan { table: s1.clone(), alias: None }),
-            predicate: bin(BinaryOp::Gte, q3col(&s1, "id"), int_lit(1)),
-        }),
-        right: Box::new(RelationalExpression::Scan { table: s2.clone(), alias: None }),
-        on: bin(BinaryOp::Eq, q3col(&s1, "id"), q3col(&s2, "id")),
-    };
-    let outer_join = RelationalExpression::Join {
-        kind: JoinKind::Inner,
-        left: Box::new(inner_join),
-        right: Box::new(RelationalExpression::Filter {
-            input: Box::new(RelationalExpression::Scan { table: s3.clone(), alias: None }),
-            predicate: bin(BinaryOp::Gt, qcol("items", "order_id"), int_lit(0)),
-        }),
-        on: bin(BinaryOp::Eq, q3col(&s1, "id"), qcol("items", "order_id")),
-    };
-    let plan = RelationalExpression::Project {
-        input: Box::new(outer_join),
-        items: vec![proj_item(q3col(&s1, "id"), "id"), proj_item(qcol("items", "sku"), "sku")],
-    };
-    let input_tables = BTreeMap::from([
-        (s1, table_rows(&["id"], vec![row([CellValue::Int(1)]), row([CellValue::Int(2)])])),
-        (s2, table_rows(&["id"], vec![row([CellValue::Int(1)])])),
-        (
-            s3,
-            table_rows(
-                &["order_id", "sku"],
-                vec![
-                    row([CellValue::Int(1), CellValue::Text(String::from("widget"))]),
-                    row([CellValue::Int(2), CellValue::Text(String::from("skip"))]),
-                ],
-            ),
-        ),
-    ]);
-    let expected = table_rows(
-        &["id", "sku"],
-        vec![row([CellValue::Int(1), CellValue::Text(String::from("widget"))])],
+    let [s1, s2, s3] = [("s1", "orders"), ("s2", "orders"), ("s3", "items")]
+        .map(|(schema, table)| TableName::qualified(schema, table));
+    let inner_join = join(
+        JoinKind::Inner,
+        filter(scan_table(&s1), gte(q3col(&s1, "id"), int_lit(1))),
+        scan_table(&s2),
+        eq(q3col(&s1, "id"), q3col(&s2, "id")),
     );
-    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
+    let outer_join = join(
+        JoinKind::Inner,
+        inner_join,
+        filter(scan_table(&s3), gt(qcol("items", "order_id"), int_lit(0))),
+        eq(q3col(&s1, "id"), qcol("items", "order_id")),
+    );
+    let plan = project(outer_join, vec![(q3col(&s1, "id"), "id"), (qcol("items", "sku"), "sku")]);
+    db.assert_replays(&plan, "id sku", "1 'widget'");
 }
 
 #[test]
-fn renders_numeric_literals_and_typed_nulls_with_explicit_decimal_scales() {
-    let plan = RelationalExpression::Project {
-        input: Box::new(scan("t", None)),
-        items: vec![
-            proj_item(numeric_lit("12.5"), "a"),
-            proj_item(numeric_lit("-0.001"), "b"),
-            proj_item(numeric_lit("7"), "c"),
-            proj_item(typed_null(SqlType::Numeric), "d"),
-        ],
-    };
-    assert_eq!(
-        render_sql(&plan),
-        concat!(
-            r#"SELECT CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
-            r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "d" FROM "public"."t""#,
-        )
-    );
-}
-
-fn mixed_numeric_catalog() -> Catalog {
-    catalog(vec![table_schema(
-        "t",
+fn duckdb_evaluates_rendered_mixed_int_numeric_arithmetic_and_sums_exactly() {
+    let data =
+        "2 1.5 -0.000001; 2 1.5 -0.000001; NULL -12345678.99 NULL; -3 NULL 999999999999.999999";
+    let db = db(&[("t", "i int, n numeric(10,2), u numeric", data)]);
+    let arithmetic = project(
+        scan("t", None),
         vec![
-            null_col("i", SqlType::Int),
-            numeric_typmod_col("n", true, 10, 2),
-            numeric_col("u", true),
-        ],
-    )])
-}
-
-fn mixed_numeric_inputs() -> BTreeMap<TableName, TableInstance> {
-    inputs([(
-        "t",
-        table_rows(
-            &["i", "n", "u"],
-            vec![
-                row([CellValue::Int(2), numeric_cell("1.5"), numeric_cell("-0.000001")]),
-                row([CellValue::Int(2), numeric_cell("1.5"), numeric_cell("-0.000001")]),
-                row([CellValue::Null, numeric_cell("-12345678.99"), CellValue::Null]),
-                row([CellValue::Int(-3), CellValue::Null, numeric_cell("999999999999.999999")]),
-            ],
-        ),
-    )])
-}
-
-#[test]
-fn duckdb_evaluates_rendered_mixed_int_numeric_arithmetic_exactly() {
-    let plan = RelationalExpression::Project {
-        input: Box::new(scan("t", None)),
-        items: vec![
-            proj_item(bin(BinaryOp::Add, ucol("i"), ucol("n")), "i_plus_n"),
-            proj_item(bin(BinaryOp::Sub, ucol("u"), ucol("i")), "u_minus_i"),
-            proj_item(bin(BinaryOp::Add, ucol("n"), ucol("u")), "n_plus_u"),
-            proj_item(
-                unary(UnaryOp::Neg, bin(BinaryOp::Sub, ucol("n"), numeric_lit("0.25"))),
-                "neg",
-            ),
-            proj_item(bin(BinaryOp::Eq, ucol("n"), numeric_lit("1.50")), "n_eq"),
-            proj_item(bin(BinaryOp::Lt, ucol("i"), ucol("n")), "i_lt_n"),
-        ],
-    };
-    let expected_duplicate = row([
-        numeric_cell("3.5"),
-        numeric_cell("-2.000001"),
-        numeric_cell("1.499999"),
-        numeric_cell("-1.25"),
-        CellValue::Bool(true),
-        CellValue::Bool(false),
-    ]);
-    let expected = table_rows(
-        &["i_plus_n", "u_minus_i", "n_plus_u", "neg", "n_eq", "i_lt_n"],
-        vec![
-            expected_duplicate.clone(),
-            expected_duplicate,
-            row([
-                CellValue::Null,
-                CellValue::Null,
-                CellValue::Null,
-                numeric_cell("12345679.24"),
-                CellValue::Bool(false),
-                CellValue::Null,
-            ]),
-            row([
-                CellValue::Null,
-                numeric_cell("1000000000002.999999"),
-                CellValue::Null,
-                CellValue::Null,
-                CellValue::Null,
-                CellValue::Null,
-            ]),
+            (add(ucol("i"), ucol("n")), "i_plus_n"),
+            (sub(ucol("u"), ucol("i")), "u_minus_i"),
+            (add(ucol("n"), ucol("u")), "n_plus_u"),
+            (unary(UnaryOp::Neg, sub(ucol("n"), numeric_lit("0.25"))), "neg"),
+            (eq(ucol("n"), numeric_lit("1.50")), "n_eq"),
+            (lt(ucol("i"), ucol("n")), "i_lt_n"),
         ],
     );
-    assert_rendered_sql_matches_bag(
-        &mixed_numeric_catalog(),
-        &plan,
-        &mixed_numeric_inputs(),
-        &expected,
+    let expected = concat!(
+        "3.5 -2.000001 1.499999 -1.25 true false; 3.5 -2.000001 1.499999 -1.25 true false; ",
+        "NULL NULL NULL 12345679.24 false NULL; NULL 1000000000002.999999 NULL NULL NULL NULL",
     );
-}
+    db.assert_replays(&arithmetic, "i_plus_n u_minus_i n_plus_u neg n_eq i_lt_n", expected);
 
-#[test]
-fn duckdb_sums_rendered_numeric_columns_exactly_and_null_over_no_values() {
-    let plan = RelationalExpression::Aggregate {
-        input: Box::new(scan("t", None)),
-        group_by: Vec::new(),
-        aggregates: vec![
-            agg_item(AggOp::of(AggFunc::Sum, uref("n")), "sum_n"),
-            agg_item(AggOp::of(AggFunc::Sum, uref("u")), "sum_u"),
-            agg_item(AggOp::of(AggFunc::Sum, uref("i")), "sum_i"),
-        ],
-    };
-    let cat = mixed_numeric_catalog();
-    let totals = table_rows(
-        &["sum_n", "sum_u", "sum_i"],
-        vec![row([
-            numeric_cell("-12345675.99"),
-            numeric_cell("999999999999.999997"),
-            CellValue::Int(1),
-        ])],
-    );
-    assert_rendered_sql_matches_bag(&cat, &plan, &mixed_numeric_inputs(), &totals);
-
-    let empty = inputs([("t", table_rows(&["i", "n", "u"], Vec::new()))]);
+    let sums = ["n", "u", "i"].map(|column| agg_sum(uref(column), &format!("sum_{column}")));
+    let sums_plan = aggregate(scan("t", None), Vec::new(), sums.into());
+    db.assert_replays(&sums_plan, "sum_n sum_u sum_i", "-12345675.99 999999999999.999997 1");
     // SQL SUM over zero non-NULL rows returns NULL for numeric and int columns alike.
-    let all_null = table_rows(
-        &["sum_n", "sum_u", "sum_i"],
-        vec![row([CellValue::Null, CellValue::Null, CellValue::Null])],
-    );
-    assert_rendered_sql_matches_bag(&cat, &plan, &empty, &all_null);
+    db.emptied().assert_replays(&sums_plan, "sum_n sum_u sum_i", "NULL NULL NULL");
 }
 
 #[test]
 fn renders_ordered_limit_with_hidden_qualified_key_and_explicit_nulls() {
-    use sqlws_ir::{LimitId, NullPlacement, OrderKey, OrderedLimit, SortDirection};
-
-    let cat = catalog(vec![table_schema(
-        "t",
-        vec![not_null_col("x", SqlType::Int), null_col("k", SqlType::Int)],
-    )]);
-    let plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Limit {
-            input: Box::new(scan("t", Some("a"))),
-            limit: OrderedLimit {
-                id: LimitId(1),
-                count: 1,
-                keys: vec![OrderKey {
-                    expr: qcol("a", "k"),
-                    direction: SortDirection::Desc,
-                    nulls: NullPlacement::First,
-                }],
-            },
-        }),
-        items: vec![proj_item(qcol("a", "x"), "x")],
-    };
-    let data = inputs([(
-        "t",
-        table_rows(
-            &["x", "k"],
-            vec![
-                row([CellValue::Int(1), CellValue::Int(9)]),
-                row([CellValue::Int(2), CellValue::Null]),
-            ],
-        ),
-    )]);
-    let expected = table_rows(&["x"], vec![row([CellValue::Int(2)])]);
-    assert_rendered_sql_matches_bag(&cat, &plan, &data, &expected);
+    let (direction, nulls) = (SortDirection::Desc, NullPlacement::First);
+    let key = OrderKey { expr: qcol("a", "k"), direction, nulls };
+    let limit = OrderedLimit { id: LimitId(1), count: 1, keys: vec![key] };
+    let limited = RelationalExpression::Limit { input: Box::new(scan("t", Some("a"))), limit };
+    let plan = project(limited, vec![(qcol("a", "x"), "x")]);
+    db(&[("t", "x int not null, k int", "1 9; 2 NULL")]).assert_replays(&plan, "x", "2");
 }
 
 #[test]
 fn renders_count_distinct_without_changing_other_aggregates() {
-    let cat = catalog(vec![table_schema("t", vec![null_col("v", SqlType::Int)])]);
-    let plan = RelationalExpression::Aggregate {
-        input: Box::new(scan("t", None)),
-        group_by: vec![],
-        aggregates: vec![
-            agg_item(AggOp::distinct(AggFunc::Count, uref("v")), "n"),
-            agg_item(AggOp::of(AggFunc::Count, uref("v")), "all_n"),
-            agg_item(AggOp::of(AggFunc::Sum, uref("v")), "total"),
-        ],
-    };
-    let data = inputs([(
-        "t",
-        table_rows(
-            &["v"],
-            vec![row([CellValue::Int(5)]), row([CellValue::Int(5)]), row([CellValue::Null])],
-        ),
-    )]);
-    let expected = table_rows(
-        &["n", "all_n", "total"],
-        vec![row([CellValue::Int(1), CellValue::Int(2), CellValue::Int(10)])],
-    );
-    assert_rendered_sql_matches_bag(&cat, &plan, &data, &expected);
+    let aggregates = vec![
+        agg_item(AggOp::distinct(AggFunc::Count, uref("v")), "n"),
+        agg_count(uref("v"), "all_n"),
+        agg_sum(uref("v"), "total"),
+    ];
+    let plan = aggregate(scan("t", None), vec![], aggregates);
+    db(&[("t", "v int", "5; 5; NULL")]).assert_replays(&plan, "n all_n total", "1 2 10");
 }
 
 #[test]
 fn semijoin_and_anti_join_preserve_left_duplicates_in_duckdb() {
-    let cat = catalog(vec![
-        table_schema("orders", vec![null_col("id", SqlType::Int)]),
-        table_schema("payments", vec![null_col("id", SqlType::Int)]),
-    ]);
-    let one = row([CellValue::Int(1)]);
-    let null = row([CellValue::Null]);
-    let left = table_rows(&["id"], vec![one.clone(), one.clone(), null.clone()]);
-    let right = left.clone();
-    let db = inputs([("orders", left.clone()), ("payments", right)]);
-    let empty = table_rows(&["id"], vec![]);
-    let without = inputs([("orders", left.clone()), ("payments", empty.clone())]);
-    for (kind, expected, absent) in
-        [(JoinKind::Semi, vec![one.clone(), one], empty), (JoinKind::Anti, vec![null], left)]
+    let paid = db(&[("orders", "id int", "1; 1; NULL"), ("payments", "id int", "1; 1; NULL")]);
+    let unpaid = db(&[("orders", "id int", "1; 1; NULL"), ("payments", "id int", "")]);
+    for (kind, matched, unmatched) in
+        [(JoinKind::Semi, "1; 1", ""), (JoinKind::Anti, "NULL", "1; 1; NULL")]
     {
-        let plan = RelationalExpression::Join {
-            kind,
-            left: Box::new(scan("orders", Some("o"))),
-            right: Box::new(scan("payments", Some("p"))),
-            on: bin(BinaryOp::Eq, qcol("o", "id"), qcol("p", "id")),
-        };
-        assert_rendered_sql_matches_bag(&cat, &plan, &db, &table_rows(&["id"], expected));
-        assert_rendered_sql_matches_bag(&cat, &plan, &without, &absent);
+        let on = eq(qcol("o", "id"), qcol("p", "id"));
+        let plan = join(kind, scan("orders", Some("o")), scan("payments", Some("p")), on);
+        paid.assert_replays(&plan, "id", matched);
+        unpaid.assert_replays(&plan, "id", unmatched);
     }
 }

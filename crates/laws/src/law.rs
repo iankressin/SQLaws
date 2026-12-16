@@ -119,14 +119,12 @@ mod tests {
             not_summable.to_string(),
             "`preserves_count`: `label` is TEXT, but a total needs INT or NUMERIC"
         );
-
         let in_axiom =
             LawError::FilteredRefused { law: law.clone(), reason: FilterRefusal::InAxiom };
         assert_eq!(
             in_axiom.to_string(),
             "`preserves_count`: `filtered = true` cannot be used in an axiom"
         );
-
         let reason =
             FilterRefusal::ReadsTableTwice { table: TableName::public("transactions"), scans: 2 };
         let self_join = LawError::FilteredRefused { law: law.clone(), reason };
@@ -135,7 +133,6 @@ mod tests {
             "`preserves_count`: `filtered = true` needs a query that reads \
              `public.transactions` once, and this query reads it 2 times"
         );
-
         let mismatch = LawError::KeyTypeMismatch {
             law,
             input: ColumnName::new("block_hash"),
@@ -147,7 +144,6 @@ mod tests {
             mismatch.to_string(),
             "`preserves_count`: key `block_hash` is TEXT, but `number` is INT"
         );
-
         let no_overlap = LawName::new("no_overlap");
         let not_orderable = LawError::NotOrderable {
             law: no_overlap.clone(),
@@ -158,7 +154,6 @@ mod tests {
             not_orderable.to_string(),
             "`no_overlap`: `token` is TEXT, which has no ordering"
         );
-
         let bounds = LawError::BoundTypeMismatch {
             law: no_overlap,
             start: ColumnName::new("open_date"),

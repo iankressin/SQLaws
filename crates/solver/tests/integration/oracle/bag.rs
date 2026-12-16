@@ -1,6 +1,5 @@
-use sqlws_ir::{Row, TableInstance};
-
 use super::error::OracleError;
+use crate::support::prelude::*;
 
 pub(crate) fn assert_bag_eq(
     expected: &TableInstance,
@@ -23,12 +22,11 @@ pub(crate) fn assert_bag_eq(
 
 // SQL results use bag (multiset) semantics: row order is ignored and multiplicities must match.
 fn bags_equal(expected: &[Row], actual: &[Row]) -> bool {
-    if expected.len() != actual.len() {
-        return false;
-    }
-    let mut expected_sorted: Vec<&Row> = expected.iter().collect();
-    let mut actual_sorted: Vec<&Row> = actual.iter().collect();
-    expected_sorted.sort_unstable();
-    actual_sorted.sort_unstable();
-    expected_sorted == actual_sorted
+    expected.len() == actual.len() && sorted(expected) == sorted(actual)
+}
+
+fn sorted(rows: &[Row]) -> Vec<&Row> {
+    let mut sorted: Vec<&Row> = rows.iter().collect();
+    sorted.sort_unstable();
+    sorted
 }
