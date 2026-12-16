@@ -89,16 +89,13 @@ fn misplaced_directives_retain_their_placement() {
 
 #[test]
 fn syntax_check_needs_no_schema_or_lowering() {
+    use FrontendError::{EmptyQuery, MultipleStatements, UnsupportedConstruct};
     assert!(check_sql_syntax("SELECT unknown FROM missing ORDER BY unknown").is_ok());
-    assert_eq!(check_sql_syntax("-- @bound 2"), Err(FrontendError::EmptyQuery));
-    assert!(matches!(
-        check_sql_syntax("SELECT 1; SELECT 2"),
-        Err(FrontendError::MultipleStatements { count: 2, span: Some(_) })
-    ));
-    assert!(matches!(
-        check_sql_syntax("DELETE FROM orders"),
-        Err(FrontendError::UnsupportedConstruct { span: Some(_), .. })
-    ));
+    assert_eq!(check_sql_syntax("-- @bound 2"), Err(EmptyQuery));
+    let statements = check_sql_syntax("SELECT 1; SELECT 2");
+    assert!(matches!(statements, Err(MultipleStatements { count: 2, span: Some(_) })));
+    let delete = check_sql_syntax("DELETE FROM orders");
+    assert!(matches!(delete, Err(UnsupportedConstruct { span: Some(_), .. })));
 }
 
 #[test]

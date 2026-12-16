@@ -318,10 +318,7 @@ fn rejects_zero_bounds_empty_catalogs_and_duplicate_names_without_spans() {
     use FrontendError::{DuplicateTableName, EmptyCatalog, InvalidBound};
     let users = table("users", "id", "int");
     let zero_bound = InvalidBound { max_bound: 0, span: None };
-    let duplicate_id = FrontendError::Ir {
-        source: IrError::DuplicateColumnName(ColumnName::new("id")),
-        span: None,
-    };
+    let duplicate_id = IrError::DuplicateColumnName(ColumnName::new("id"));
     let duplicate_public = |name: &str| DuplicateTableName(TableName::public(name));
     let cases = [
         ("max_bound = 0".to_owned(), zero_bound.clone()),
@@ -329,7 +326,7 @@ fn rejects_zero_bounds_empty_catalogs_and_duplicate_names_without_spans() {
         (String::new(), EmptyCatalog),
         ("tables = []".to_owned(), EmptyCatalog),
         (tables("users(id int)\nusers(other text)"), duplicate_public("users")),
-        (tables("users(id int, id text)"), duplicate_id),
+        (tables("users(id int, id text)"), FrontendError::Ir { source: duplicate_id, span: None }),
         (tables("orders(id int)\npublic.orders(id int)"), duplicate_public("orders")),
         (
             tables("billing.orders(id int)\nbilling.orders(id text)"),
@@ -464,32 +461,15 @@ public.orders(order_id int not null)
 billing.invoices(id int not null, order_id int not null)
 ";
 
-const CROSS_SCHEMA_AXIOMS: &str = r#"
-[[axioms]]
-kind = "unique"
-schema = "analytics"
-table = "int_binance_token_prices"
-columns = ["token", "open_time"]
-
-[[axioms]]
-kind = "not_null"
-schema = "billing"
-table = "invoices"
-column = "id"
-
-[[axioms]]
-kind = "foreign_key"
-child_schema = "billing"
-child_table = "invoices"
-child_column = "order_id"
-parent_schema = "public"
-parent_table = "orders"
-parent_column = "order_id"
-"#;
+const CROSS_SCHEMA_AXIOMS: [&str; 3] = [
+    r#"kind = "unique"; schema = "analytics"; table = "int_binance_token_prices"; columns = ["token", "open_time"]"#,
+    r#"kind = "not_null"; schema = "billing"; table = "invoices"; column = "id""#,
+    r#"kind = "foreign_key"; child_schema = "billing"; child_table = "invoices"; child_column = "order_id"; parent_schema = "public"; parent_table = "orders"; parent_column = "order_id""#,
+];
 
 #[test]
 fn parses_explicit_schemas_and_cross_schema_axioms_defaulting_an_omitted_parent_schema() {
-    let explicit = tables(CROSS_SCHEMA_TABLES) + CROSS_SCHEMA_AXIOMS;
+    let explicit = with_axioms(&tables(CROSS_SCHEMA_TABLES), &CROSS_SCHEMA_AXIOMS);
     let omitted_parent_schema = explicit.replace("parent_schema = \"public\"\n", "");
     assert_ne!(omitted_parent_schema, explicit);
     for input in [&explicit, &omitted_parent_schema] {
@@ -592,7 +572,8 @@ analytics.candles(token text, interval int, open_time int, close_time numeric)
 readings(price numeric(10,2), total numeric, units int)
 ";
 
-/// Law axioms over [`LAW_TABLES`] in the format of [`axiom_cases`].
+/// Law axioms over [`LAW_TABLES`]: each line of fields (`; ` stands for a newline) is followed by
+/// the indented label of the axiom.
 const LAW_AXIOMS: &str = r#"
 kind = "preserves_sum"; input_table = "orders"; input_column = "amount"; output_table = "out"; output_column = "total"
   preserves_sum(public.orders.amount -> public.out.total) on public.out

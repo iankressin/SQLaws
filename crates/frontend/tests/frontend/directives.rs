@@ -1,4 +1,4 @@
-use std::fmt::{Display, Write as _};
+use std::fmt::Display;
 
 use sqlws_frontend::{
     FrontendError, PreparedQuery, QueryDirectives, SchemaSpec, TextSpan, directive_laws,
@@ -74,11 +74,8 @@ fn no_overlap(by: Option<&[&str]>) -> Call {
 }
 
 fn header(laws: impl IntoIterator<Item = impl Display>, body: &str) -> String {
-    let mut sql = String::new();
-    for law in laws {
-        writeln!(sql, "-- @law {law}").expect("writing to a String succeeds");
-    }
-    sql + body + "\n"
+    let laws: Vec<String> = laws.into_iter().map(|law| format!("-- @law {law}\n")).collect();
+    laws.concat() + body + "\n"
 }
 
 fn parsed(sql: &str) -> QueryDirectives {
@@ -94,13 +91,11 @@ fn assert_header(sql: &str, bound: Option<(usize, &str)>, laws: &[(&str, Call)])
     let actual =
         directives.bound_override.map(|(bound, span)| (bound.get(), span_slice(sql, span)));
     assert_eq!(actual, bound, "`{sql}`");
-    let actual: Vec<(String, &Call)> = directives
-        .laws
-        .iter()
-        .map(|law| (span_slice(sql, law.span).to_owned(), &law.call))
+    let parsed_laws = directives.laws.iter();
+    let actual: Vec<_> = parsed_laws
+        .map(|law| (span_slice(sql, law.span).strip_prefix("@law "), &law.call))
         .collect();
-    let expected: Vec<(String, &Call)> =
-        laws.iter().map(|(law, call)| (format!("@law {law}"), call)).collect();
+    let expected: Vec<_> = laws.iter().map(|(law, call)| (Some(*law), call)).collect();
     assert_eq!(actual, expected, "`{sql}`");
 }
 
@@ -576,11 +571,6 @@ fn prepare_query_reports_line_three_spanned_ir() {
     assert_eq!(ir_source(&err), &IrError::UnknownColumn(missing));
 }
 
-const MULTILINE_MISSING_TOTAL: &str = "preserves_sum(\n\
-                                       --   orders.amount -> missing_total,\n\
-                                       --   by = id\n\
-                                       -- )";
-
 #[test]
 fn unresolvable_law_arguments_are_ir_errors_at_the_directive() {
     let column = |name: &str| IrError::UnknownColumn(ColumnRef::unqualified(ColumnName::new(name)));
@@ -603,9 +593,10 @@ fn unresolvable_law_arguments_are_ir_errors_at_the_directive() {
         "WITH staging AS (SELECT id, amount FROM orders)\nSELECT id, amount AS total FROM staging";
     let labelled = "SELECT id, 'tag' AS label FROM orders";
     let duplicate_by = "no_overlap(open_time, close_time, by = (token, token))";
+    let multiline = "preserves_sum(\n--   orders.amount -> missing_total,\n--   by = id\n-- )";
     let cases = [
         ("not_null(ordr_id)", "SELECT id FROM orders", column("ordr_id")),
-        (MULTILINE_MISSING_TOTAL, grouped, column("missing_total")),
+        (multiline, grouped, column("missing_total")),
         ("preserves_sum(analytics.orders.amount -> total)", totals, analytics),
         ("preserves_sum(o.amount -> total)", aliased, table("o")),
         ("preserves_sum(staging.amount -> total)", staging, table("staging")),
@@ -724,7 +715,7 @@ fn no_overlap_directives_parse_and_bind() {
     assert_eq!(labels(&prepare(&catalog(), &sql)), forms);
 }
 
-/// Arguments of the bounded laws and their labels, in the order of [`bounded_calls`].
+/// Arguments of the bounded laws and their labels.
 const BOUNDED_FORMS: &str = "
 listed_tokens | public.listed_tokens
 listed_tokens -> match_count | public.listed_tokens -> match_count
@@ -733,26 +724,23 @@ listed_tokens, filtered = false | public.listed_tokens
 listed_tokens -> match_count, by = symbol, filtered = true | public.listed_tokens -> match_count, by = symbol, filtered = true
 ";
 
-fn bounded_calls(law: &str) -> Vec<Call> {
-    let plain = counting(law, "listed_tokens", None);
-    let summing = counting(law, "listed_tokens", Some("match_count"));
-    vec![
-        plain.clone(),
-        summing.clone(),
-        summing.clone().by(&[("symbol", "token")]).filtered(true),
-        plain.filtered(false),
-        summing.by(&[("symbol", "symbol")]).filtered(true),
-    ]
-}
-
 #[test]
 fn at_most_once_and_at_least_once_directives_parse_and_bind() {
     let select =
         "SELECT symbol, symbol AS token, active AS match_count FROM listed_tokens WHERE active = 1";
     let forms = rows::<2>(BOUNDED_FORMS);
     for law in ["at_most_once", "at_least_once"] {
+        let plain = counting(law, "listed_tokens", None);
+        let summing = counting(law, "listed_tokens", Some("match_count"));
+        let expected = [
+            plain.clone(),
+            summing.clone(),
+            summing.clone().by(&[("symbol", "token")]).filtered(true),
+            plain.filtered(false),
+            summing.by(&[("symbol", "symbol")]).filtered(true),
+        ];
         let sql = header(forms.iter().map(|[args, _]| format!("{law}({args})")), select);
-        assert_eq!(calls(&sql), bounded_calls(law));
+        assert_eq!(calls(&sql), expected);
         let expected: Vec<String> =
             forms.iter().map(|[_, label]| format!("{law}({label})")).collect();
         assert_eq!(labels(&prepare(&catalog(), &sql)), expected);
