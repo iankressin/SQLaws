@@ -60,7 +60,7 @@ impl Env {
 fn sample_row() -> Env {
     let predicate = ["alpha", "beta", "2026-11-01"]
         .iter()
-        .fold(lit_bool(true), |all, text| bin(BinaryOp::And, all, eq(col("s"), lit_text(text))));
+        .fold(bool_lit(true), |all, text| and(all, eq(ucol("s"), text_lit(text))));
     let domain = TextDomain::from_plans([&filter(scan("t"), predicate)]);
     let alpha = domain.id_for_literal("alpha").expect("alpha must be interned");
     let columns = [
@@ -92,24 +92,24 @@ fn kleene_logic_and_comparisons_treat_nulls_as_unknown_and_typed_nulls_keep_thei
     for ty in ALL_SQL_TYPES {
         assert_comparisons(&env, ty);
     }
-    assert_eq!(env.type_of(&lit_null()), Ok(None));
-    assert!(env.eval(&lit_null()).expect("untyped NULL evaluates").is_none());
-    let typed_null = lit_typed_null(SqlType::Bool);
-    let literals = [(lit_bool(true), True), (lit_bool(false), False), (typed_null, Unknown)];
+    assert_eq!(env.type_of(&null_lit()), Ok(None));
+    assert!(env.eval(&null_lit()).expect("untyped NULL evaluates").is_none());
+    let typed_null = typed_null_lit(SqlType::Bool);
+    let literals = [(bool_lit(true), True), (bool_lit(false), False), (typed_null, Unknown)];
     let columns = [("yes", True), ("no", False), ("null_false", Unknown), ("null_true", Unknown)]
-        .map(|(name, truth)| (col(name), truth));
+        .map(|(name, truth)| (ucol(name), truth));
     let bools = [literals.as_slice(), &columns].concat();
     for (operand, truth) in &bools {
         env.assert_truth(operand, *truth);
     }
-    env.assert_filter(&lit_null(), false);
-    let operands = [bools.as_slice(), &[(lit_null(), Unknown)]].concat();
+    env.assert_filter(&null_lit(), false);
+    let operands = [bools.as_slice(), &[(null_lit(), Unknown)]].concat();
     for (lhs, lhs_truth) in operands.iter().cloned() {
-        env.assert_truth(&un(UnaryOp::Not, lhs.clone()), lhs_truth.kleene_not());
+        env.assert_truth(&unary(UnaryOp::Not, lhs.clone()), lhs_truth.kleene_not());
         for (rhs, rhs_truth) in operands.iter().cloned() {
-            let and = bin(BinaryOp::And, lhs.clone(), rhs.clone());
+            let and = and(lhs.clone(), rhs.clone());
             env.assert_truth(&and, lhs_truth.min(rhs_truth));
-            env.assert_truth(&bin(BinaryOp::Or, lhs.clone(), rhs), lhs_truth.max(rhs_truth));
+            env.assert_truth(&or(lhs.clone(), rhs), lhs_truth.max(rhs_truth));
         }
     }
 }
@@ -136,44 +136,44 @@ fn comparable_operands(ty: SqlType) -> (Vec<Vec<Expr>>, Vec<Expr>) {
         Timestamp::MAX,
         Timestamp::INFINITY,
     ];
-    let ladder = |values: [Literal; 5]| values.map(|value| vec![lit(value)]).to_vec();
-    let int_class = |value| vec![lit_int(value)];
+    let ladder = |values: [Expr; 5]| values.map(|value| vec![value]).to_vec();
+    let int_class = |value| vec![int_lit(value)];
     match ty {
         SqlType::Int => (
-            vec![int_class(0), int_class(3), vec![lit_int(5), col("five")], int_class(6)],
-            vec![col("null_int")],
+            vec![int_class(0), int_class(3), vec![int_lit(5), ucol("five")], int_class(6)],
+            vec![ucol("null_int")],
         ),
         SqlType::Bool => (
-            vec![vec![lit_bool(false), col("no")], vec![lit_bool(true), col("yes")]],
-            vec![col("null_false"), col("null_true")],
+            vec![vec![bool_lit(false), ucol("no")], vec![bool_lit(true), ucol("yes")]],
+            vec![ucol("null_false"), ucol("null_true")],
         ),
         SqlType::Text => (
-            vec![vec![lit_text("alpha"), col("alpha")], vec![lit_text("beta")]],
-            vec![col("null_text")],
+            vec![vec![text_lit("alpha"), ucol("alpha")], vec![text_lit("beta")]],
+            vec![ucol("null_text")],
         ),
-        SqlType::Date => (ladder(dates.map(Literal::Date)), vec![col("d")]),
-        SqlType::Timestamp => (ladder(instants.map(Literal::Timestamp)), vec![col("ts")]),
-        SqlType::TimestampTz => (ladder(instants.map(Literal::TimestampTz)), vec![col("tz")]),
+        SqlType::Date => (ladder(dates.map(date_lit)), vec![ucol("d")]),
+        SqlType::Timestamp => (ladder(instants.map(timestamp_lit)), vec![ucol("ts")]),
+        SqlType::TimestampTz => (ladder(instants.map(timestamptz_lit)), vec![ucol("tz")]),
         SqlType::Numeric => (
             vec![
-                vec![lit_numeric("-Infinity")],
-                vec![lit_numeric("-1000000")],
-                vec![lit_numeric("-2.5")],
-                vec![lit_numeric("-2.4")],
-                vec![lit_numeric("0")],
-                vec![lit_numeric("1.0"), lit_int(1)],
-                vec![lit_numeric("1.5"), col("amount")],
-                vec![lit_numeric("2.5"), lit_numeric("2.50")],
-                vec![lit_numeric("3"), lit_int(3)],
-                vec![lit_numeric("9223372036854775807"), lit_int(i64::MAX)],
-                vec![lit_numeric("Infinity")],
-                vec![lit_numeric("NaN")],
+                vec![numeric_lit("-Infinity")],
+                vec![numeric_lit("-1000000")],
+                vec![numeric_lit("-2.5")],
+                vec![numeric_lit("-2.4")],
+                vec![numeric_lit("0")],
+                vec![numeric_lit("1.0"), int_lit(1)],
+                vec![numeric_lit("1.5"), ucol("amount")],
+                vec![numeric_lit("2.5"), numeric_lit("2.50")],
+                vec![numeric_lit("3"), int_lit(3)],
+                vec![numeric_lit("9223372036854775807"), int_lit(i64::MAX)],
+                vec![numeric_lit("Infinity")],
+                vec![numeric_lit("NaN")],
             ],
             Vec::new(),
         ),
         SqlType::Opaque => (
-            vec![vec![col("token"), col("same_token")], vec![col("other_token")]],
-            vec![col("null_token")],
+            vec![vec![ucol("token"), ucol("same_token")], vec![ucol("other_token")]],
+            vec![ucol("null_token")],
         ),
     }
 }
@@ -191,8 +191,8 @@ fn assert_comparisons(env: &Env, ty: SqlType) {
         .flat_map(|(rank, class)| class.iter().map(move |operand| (rank, operand)))
         .collect();
     for &(lhs_rank, lhs) in &ranked {
-        env.assert_truth(&un(UnaryOp::IsNull, lhs.clone()), False);
-        env.assert_truth(&un(UnaryOp::IsNotNull, lhs.clone()), True);
+        env.assert_truth(&is_null(lhs.clone()), False);
+        env.assert_truth(&is_not_null(lhs.clone()), True);
         for &(rhs_rank, rhs) in &ranked {
             for (op, holds) in comparisons {
                 let expected = TriBool::from(holds(lhs_rank.cmp(&rhs_rank)));
@@ -200,12 +200,12 @@ fn assert_comparisons(env: &Env, ty: SqlType) {
             }
         }
     }
-    let typed_null = lit_typed_null(ty);
+    let typed_null = typed_null_lit(ty);
     assert_same_val(&env.value_of(&typed_null, ty), &SymVal::null_of_type(ty));
-    let nulls = [[lit_null(), typed_null].as_slice(), &null_columns].concat();
+    let nulls = [[null_lit(), typed_null].as_slice(), &null_columns].concat();
     for null in &nulls {
-        env.assert_truth(&un(UnaryOp::IsNull, null.clone()), True);
-        env.assert_truth(&un(UnaryOp::IsNotNull, null.clone()), False);
+        env.assert_truth(&is_null(null.clone()), True);
+        env.assert_truth(&is_not_null(null.clone()), False);
         for operand in ranked.iter().map(|&(_, operand)| operand).chain(&nulls) {
             for (op, _) in comparisons {
                 env.assert_truth(&bin(*op, null.clone(), operand.clone()), Unknown);
@@ -226,84 +226,81 @@ fn qualified_columns_read_their_value_and_symbolic_equality_excludes_nulls() {
     ];
     let env = Env::new(TextDomain::from_plans([]), columns);
     env.assert_value(&qcol("orders", "amount"), &int_val(Some(25)));
-    let x_eq_y = env.predicate(&bin(BinaryOp::Eq, col("x"), col("y"))).expect("x = y predicate");
+    let x_eq_y = env.predicate(&eq(ucol("x"), ucol("y"))).expect("x = y predicate");
     assert_unsat([x_eq_y, Bool::or(&[&x.is_null, &y.is_null])]);
 }
 
 fn literal_of_another_type(ty: SqlType) -> Expr {
     match ty {
-        SqlType::Int | SqlType::Numeric | SqlType::Opaque => lit_text("alpha"),
+        SqlType::Int | SqlType::Numeric | SqlType::Opaque => text_lit("alpha"),
         SqlType::Bool
         | SqlType::Text
         | SqlType::Date
         | SqlType::Timestamp
-        | SqlType::TimestampTz => lit_int(1),
+        | SqlType::TimestampTz => int_lit(1),
     }
 }
 
 fn uninterned_text_and_ill_typed_operands() -> Vec<Expr> {
-    let date = lit(Literal::Date(civil_date(2026, 11, 1)));
-    let timestamp = lit(Literal::Timestamp(civil_timestamp(2026, 11, 1, 0)));
-    let timestamptz = lit(Literal::TimestampTz(civil_timestamp(2026, 11, 1, 0)));
-    let token = || col("token");
+    let date = date_lit(civil_date(2026, 11, 1));
+    let timestamp = timestamp_lit(midnight(2026, 11, 1));
+    let timestamptz = timestamptz_lit(midnight(2026, 11, 1));
+    let token = || ucol("token");
     vec![
-        lit_text("gamma"),
-        bin(BinaryOp::Eq, lit_text("gamma"), lit_text("alpha")),
-        bin(BinaryOp::Eq, lit_int(1), lit_bool(true)),
-        bin(BinaryOp::Add, lit_null(), lit_bool(true)),
-        bin(BinaryOp::Lt, lit_text("alpha"), lit_null()),
-        bin(BinaryOp::And, lit_null(), lit_int(5)),
-        un(UnaryOp::Neg, lit_bool(true)),
-        un(UnaryOp::Not, lit_int(5)),
-        bin(BinaryOp::Add, date.clone(), lit_int(1)),
-        bin(BinaryOp::Sub, timestamp.clone(), timestamp.clone()),
-        un(UnaryOp::Neg, timestamptz.clone()),
-        bin(BinaryOp::Lt, date.clone(), timestamp.clone()),
-        bin(BinaryOp::Gte, timestamp.clone(), timestamptz.clone()),
-        bin(BinaryOp::Gt, timestamptz.clone(), date.clone()),
-        bin(BinaryOp::Lte, date.clone(), lit_int(0)),
-        bin(BinaryOp::Lt, lit_text("2026-11-01"), date.clone()),
-        bin(BinaryOp::Eq, date.clone(), timestamp.clone()),
-        bin(BinaryOp::Neq, timestamp, timestamptz),
-        bin(BinaryOp::Eq, lit_numeric("1"), lit_text("alpha")),
-        bin(BinaryOp::Lt, date, lit_numeric("1")),
-        bin(BinaryOp::Add, lit_numeric("1"), lit_bool(true)),
-        bin(BinaryOp::Sub, lit_typed_null(SqlType::Timestamp), lit_numeric("1")),
-        un(UnaryOp::Not, lit_numeric("1")),
-        bin(BinaryOp::Lt, token(), col("same_token")),
-        bin(BinaryOp::Gte, token(), lit_typed_null(SqlType::Opaque)),
-        bin(BinaryOp::Lte, token(), lit_null()),
-        bin(BinaryOp::Add, token(), col("same_token")),
-        bin(BinaryOp::Sub, token(), lit_int(1)),
-        bin(BinaryOp::Add, token(), lit_numeric("1")),
-        un(UnaryOp::Neg, token()),
-        un(UnaryOp::Not, token()),
-        bin(BinaryOp::And, token(), lit_bool(true)),
-        bin(BinaryOp::Eq, token(), col("text_id_7")),
-        bin(BinaryOp::Neq, col("text_id_7"), token()),
-        bin(BinaryOp::Eq, token(), lit_text("alpha")),
-        bin(BinaryOp::Eq, token(), lit_int(7)),
-        bin(BinaryOp::Eq, lit_typed_null(SqlType::Opaque), lit_typed_null(SqlType::Text)),
+        text_lit("gamma"),
+        eq(text_lit("gamma"), text_lit("alpha")),
+        eq(int_lit(1), bool_lit(true)),
+        add(null_lit(), bool_lit(true)),
+        lt(text_lit("alpha"), null_lit()),
+        and(null_lit(), int_lit(5)),
+        unary(UnaryOp::Neg, bool_lit(true)),
+        unary(UnaryOp::Not, int_lit(5)),
+        add(date.clone(), int_lit(1)),
+        sub(timestamp.clone(), timestamp.clone()),
+        unary(UnaryOp::Neg, timestamptz.clone()),
+        lt(date.clone(), timestamp.clone()),
+        gte(timestamp.clone(), timestamptz.clone()),
+        gt(timestamptz.clone(), date.clone()),
+        lte(date.clone(), int_lit(0)),
+        lt(text_lit("2026-11-01"), date.clone()),
+        eq(date.clone(), timestamp.clone()),
+        neq(timestamp, timestamptz),
+        eq(numeric_lit("1"), text_lit("alpha")),
+        lt(date, numeric_lit("1")),
+        add(numeric_lit("1"), bool_lit(true)),
+        sub(typed_null_lit(SqlType::Timestamp), numeric_lit("1")),
+        unary(UnaryOp::Not, numeric_lit("1")),
+        lt(token(), ucol("same_token")),
+        gte(token(), typed_null_lit(SqlType::Opaque)),
+        lte(token(), null_lit()),
+        add(token(), ucol("same_token")),
+        sub(token(), int_lit(1)),
+        add(token(), numeric_lit("1")),
+        unary(UnaryOp::Neg, token()),
+        unary(UnaryOp::Not, token()),
+        and(token(), bool_lit(true)),
+        eq(token(), ucol("text_id_7")),
+        neq(ucol("text_id_7"), token()),
+        eq(token(), text_lit("alpha")),
+        eq(token(), int_lit(7)),
+        eq(typed_null_lit(SqlType::Opaque), typed_null_lit(SqlType::Text)),
     ]
 }
 
 fn typed_null_mismatches() -> Vec<Expr> {
     let other_typed = ALL_SQL_TYPES.into_iter().flat_map(|ty| {
         let other = literal_of_another_type(ty);
-        [
-            bin(BinaryOp::Eq, lit_typed_null(ty), other.clone()),
-            bin(BinaryOp::Neq, other, lit_typed_null(ty)),
-        ]
+        [eq(typed_null_lit(ty), other.clone()), neq(other, typed_null_lit(ty))]
     });
     other_typed
         .chain([
-            bin(BinaryOp::Lt, lit_typed_null(SqlType::Text), lit_text("alpha")),
-            bin(BinaryOp::Gte, lit_typed_null(SqlType::Bool), lit_null()),
-            bin(BinaryOp::Lt, lit_typed_null(SqlType::Date), lit_typed_null(SqlType::Timestamp)),
-            bin(BinaryOp::Add, lit_typed_null(SqlType::Date), lit_int(1)),
-            un(UnaryOp::Neg, lit_typed_null(SqlType::TimestampTz)),
-            un(UnaryOp::Not, lit_typed_null(SqlType::Int)),
-            bin(BinaryOp::And, lit_typed_null(SqlType::Text), lit_bool(true)),
+            lt(typed_null_lit(SqlType::Text), text_lit("alpha")),
+            gte(typed_null_lit(SqlType::Bool), null_lit()),
+            lt(typed_null_lit(SqlType::Date), typed_null_lit(SqlType::Timestamp)),
+            add(typed_null_lit(SqlType::Date), int_lit(1)),
+            unary(UnaryOp::Neg, typed_null_lit(SqlType::TimestampTz)),
+            unary(UnaryOp::Not, typed_null_lit(SqlType::Int)),
+            and(typed_null_lit(SqlType::Text), bool_lit(true)),
         ])
         .collect()
 }
@@ -311,41 +308,41 @@ fn typed_null_mismatches() -> Vec<Expr> {
 #[test]
 fn arithmetic_follows_postgresql_and_uninterned_or_ill_typed_operands_are_internal_invariants() {
     let env = sample_row();
-    let null_int = || lit_typed_null(SqlType::Int);
+    let null_int = || typed_null_lit(SqlType::Int);
     for (expr, expected) in [
-        (bin(BinaryOp::Add, lit_int(3), lit_int(4)), Some(7)),
-        (bin(BinaryOp::Add, lit_int(-5), lit_int(2)), Some(-3)),
-        (bin(BinaryOp::Sub, lit_int(3), lit_int(10)), Some(-7)),
-        (bin(BinaryOp::Sub, col("five"), lit_int(1)), Some(4)),
-        (un(UnaryOp::Neg, lit_int(7)), Some(-7)),
-        (un(UnaryOp::Neg, lit_int(-7)), Some(7)),
-        (un(UnaryOp::Neg, col("five")), Some(-5)),
-        (bin(BinaryOp::Add, col("null_int"), lit_int(1)), None),
-        (bin(BinaryOp::Sub, lit_null(), lit_int(1)), None),
-        (un(UnaryOp::Neg, col("null_int")), None),
-        (un(UnaryOp::Neg, lit_null()), None),
-        (bin(BinaryOp::Add, null_int(), lit_int(1)), None),
-        (bin(BinaryOp::Sub, lit_int(1), null_int()), None),
-        (bin(BinaryOp::Add, null_int(), null_int()), None),
-        (bin(BinaryOp::Sub, null_int(), lit_null()), None),
-        (un(UnaryOp::Neg, null_int()), None),
+        (add(int_lit(3), int_lit(4)), Some(7)),
+        (add(int_lit(-5), int_lit(2)), Some(-3)),
+        (sub(int_lit(3), int_lit(10)), Some(-7)),
+        (sub(ucol("five"), int_lit(1)), Some(4)),
+        (unary(UnaryOp::Neg, int_lit(7)), Some(-7)),
+        (unary(UnaryOp::Neg, int_lit(-7)), Some(7)),
+        (unary(UnaryOp::Neg, ucol("five")), Some(-5)),
+        (add(ucol("null_int"), int_lit(1)), None),
+        (sub(null_lit(), int_lit(1)), None),
+        (unary(UnaryOp::Neg, ucol("null_int")), None),
+        (unary(UnaryOp::Neg, null_lit()), None),
+        (add(null_int(), int_lit(1)), None),
+        (sub(int_lit(1), null_int()), None),
+        (add(null_int(), null_int()), None),
+        (sub(null_int(), null_lit()), None),
+        (unary(UnaryOp::Neg, null_int()), None),
     ] {
         env.assert_value(&expr, &int_val(expected));
     }
     for (expr, expected) in [
-        (bin(BinaryOp::Add, lit_numeric("1.5"), lit_int(2)), Some("3.5")),
-        (bin(BinaryOp::Sub, lit_int(2), lit_numeric("0.5")), Some("1.5")),
-        (bin(BinaryOp::Add, col("five"), col("amount")), Some("6.5")),
-        (bin(BinaryOp::Sub, lit_int(1), lit_numeric("Infinity")), Some("-Infinity")),
-        (bin(BinaryOp::Add, lit_numeric("NaN"), lit_int(1)), Some("NaN")),
-        (un(UnaryOp::Neg, col("amount")), Some("-1.5")),
-        (bin(BinaryOp::Add, un(UnaryOp::Neg, col("amount")), lit_int(1)), Some("-0.5")),
-        (bin(BinaryOp::Add, lit_null(), lit_numeric("1.5")), None),
-        (bin(BinaryOp::Sub, lit_numeric("1.5"), lit_null()), None),
-        (bin(BinaryOp::Sub, lit_null(), col("amount")), None),
-        (bin(BinaryOp::Add, lit_typed_null(SqlType::Int), lit_numeric("NaN")), None),
-        (bin(BinaryOp::Sub, lit_int(1), lit_typed_null(SqlType::Numeric)), None),
-        (un(UnaryOp::Neg, lit_typed_null(SqlType::Numeric)), None),
+        (add(numeric_lit("1.5"), int_lit(2)), Some("3.5")),
+        (sub(int_lit(2), numeric_lit("0.5")), Some("1.5")),
+        (add(ucol("five"), ucol("amount")), Some("6.5")),
+        (sub(int_lit(1), numeric_lit("Infinity")), Some("-Infinity")),
+        (add(numeric_lit("NaN"), int_lit(1)), Some("NaN")),
+        (unary(UnaryOp::Neg, ucol("amount")), Some("-1.5")),
+        (add(unary(UnaryOp::Neg, ucol("amount")), int_lit(1)), Some("-0.5")),
+        (add(null_lit(), numeric_lit("1.5")), None),
+        (sub(numeric_lit("1.5"), null_lit()), None),
+        (sub(null_lit(), ucol("amount")), None),
+        (add(typed_null_lit(SqlType::Int), numeric_lit("NaN")), None),
+        (sub(int_lit(1), typed_null_lit(SqlType::Numeric)), None),
+        (unary(UnaryOp::Neg, typed_null_lit(SqlType::Numeric)), None),
     ] {
         env.assert_value(&expr, &numeric_val(expected));
     }
@@ -353,12 +350,12 @@ fn arithmetic_follows_postgresql_and_uninterned_or_ill_typed_operands_are_intern
         assert_invariant_err(&env.eval(&expr));
     }
     for predicate in [
-        lit_int(1),
-        col("five"),
-        lit_text("alpha"),
-        col("alpha"),
-        col("token"),
-        lit_typed_null(SqlType::Int),
+        int_lit(1),
+        ucol("five"),
+        text_lit("alpha"),
+        ucol("alpha"),
+        ucol("token"),
+        typed_null_lit(SqlType::Int),
     ] {
         assert_invariant_err(&env.predicate(&predicate));
     }

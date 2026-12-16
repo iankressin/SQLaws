@@ -11,7 +11,7 @@ fn bounds(domain: InputDomain) -> (Timestamp, Timestamp) {
 
 #[test]
 fn bounded_numeric_keeps_the_timestamp_range_and_validates_precision_and_scale() {
-    let (from, until) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
+    let (from, until) = (midnight(1900, 1, 1), midnight(2100, 1, 1));
     let narrowed = InputDomain::with_finite_timestamp_range(from, until).expect("valid range");
     for (max_precision, unconstrained_scale) in [(1, 0), (1, 1), (18, 6), (38, 38)] {
         let domain = narrowed.with_bounded_numeric(max_precision, unconstrained_scale);
@@ -38,7 +38,7 @@ fn default_is_postgresql_and_narrowing_rejects_infinite_bounds_and_empty_ranges_
     assert_eq!(domain.numeric_domain(), NumericDomain::Postgres);
     let full = InputDomain::with_finite_timestamp_range(Timestamp::MIN, Timestamp::MAX);
     assert_eq!(full, Ok(InputDomain::POSTGRES));
-    let (from, until) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
+    let (from, until) = (midnight(1900, 1, 1), midnight(2100, 1, 1));
     let (earlier, noon) = (civil_timestamp(2026, 11, 1, 11), civil_timestamp(2026, 11, 1, 12));
     let (neg_inf, inf, latest) = (Timestamp::NEG_INFINITY, Timestamp::INFINITY, Timestamp::MAX);
     for (min, max, expected) in [

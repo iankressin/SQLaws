@@ -3,35 +3,27 @@ use super::ranks::Ranks;
 use crate::test_support::*;
 
 fn text_eq(name: &str, value: &str) -> Expr {
-    eq(col(name), lit_text(value))
+    eq(ucol(name), text_lit(value))
 }
 
 fn project_texts(input: Plan, literals: &[&str]) -> Plan {
-    let item = |(idx, literal): (usize, &&str)| (lit_text(literal), format!("c{idx}"));
-    project(input, literals.iter().enumerate().map(item).collect())
+    let aliases: Vec<String> = (0..literals.len()).map(|idx| format!("c{idx}")).collect();
+    let items = literals.iter().zip(&aliases).map(|(text, alias)| (text_lit(text), alias.as_str()));
+    project(input, items.collect())
 }
 
 fn build_composite_plan() -> Plan {
-    let flag_or_note =
-        bin(BinaryOp::Or, eq(col("flag"), lit_bool(true)), eq(col("note"), lit_null()));
-    let non_text_pred = bin(BinaryOp::And, eq(col("count"), lit_int(7)), flag_or_note);
-    let or_text = bin(BinaryOp::Or, text_eq("status", "zebra"), text_eq("kind", "alpha"));
-    let text_pred = un(UnaryOp::Not, or_text);
-    let filtered_left = filter(scan("orders"), bin(BinaryOp::And, non_text_pred, text_pred));
-    let kind_not_alpha = bin(BinaryOp::Neq, col("kind"), lit_text("alpha"));
-    let renamed_right = RelationalExpression::Rename {
-        input: Box::new(filter(scan("customers"), text_eq("tier", "delta"))),
-        alias: RelationName::new("vip"),
-    };
-    let on = bin(BinaryOp::And, text_eq("region", "mango"), kind_not_alpha);
+    let flag_or_note = or(eq(ucol("flag"), bool_lit(true)), eq(ucol("note"), null_lit()));
+    let non_text_pred = and(eq(ucol("count"), int_lit(7)), flag_or_note);
+    let or_text = or(text_eq("status", "zebra"), text_eq("kind", "alpha"));
+    let text_pred = unary(UnaryOp::Not, or_text);
+    let filtered_left = filter(scan("orders"), and(non_text_pred, text_pred));
+    let kind_not_alpha = neq(ucol("kind"), text_lit("alpha"));
+    let renamed_right = rename(filter(scan("customers"), text_eq("tier", "delta")), "vip");
+    let on = and(text_eq("region", "mango"), kind_not_alpha);
     let joined = join(JoinKind::Left, filtered_left, renamed_right, on);
-    let aggregated = RelationalExpression::Aggregate {
-        input: Box::new(joined),
-        group_by: vec![uref("status")],
-        aggregates: vec![count_star("n")],
-    };
-    let projected = project_texts(aggregated, &["beta", "zebra"]);
-    RelationalExpression::Distinct { input: Box::new(projected) }
+    let aggregated = aggregate(joined, vec![uref("status")], vec![agg_count_star("n")]);
+    distinct(project_texts(aggregated, &["beta", "zebra"]))
 }
 
 type LiteralIds<'a> = &'a [(&'a str, Option<i64>)];
@@ -89,7 +81,7 @@ fn text_domains_sort_literals_decode_unknown_ids_freshly_and_order_ranks_round_t
         assert_decodes(&domain, ids, sequence);
     }
     let scan_only = TextDomain::from_plans([&scan("empty")]);
-    let non_text_plan = filter(scan("empty"), eq(col("id"), lit_int(42)));
+    let non_text_plan = filter(scan("empty"), eq(ucol("id"), int_lit(42)));
     assert_eq!(scan_only, TextDomain::from_plans([&non_text_plan]));
     assert_decodes(&scan_only, &[("s0", None), ("", None)], &[(0, "s0"), (-1, "s1"), (99, "s2")]);
     let named = |value: &str| filter(scan("t"), text_eq("name", value));

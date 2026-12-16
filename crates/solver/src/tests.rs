@@ -3,10 +3,6 @@ use std::error::Error as _;
 use crate::test_support::*;
 use crate::{SolverError, dump_smt2, verify};
 
-fn is_null(name: &str) -> ScalarExpression {
-    un(UnaryOp::IsNull, col(name))
-}
-
 fn claim(text: &str, table: &str, predicate: ScalarExpression) -> Claim {
     let rows = filter(scan(table), predicate);
     let says = Message(vec![Piece::Text(text.to_owned())]);
@@ -16,18 +12,17 @@ fn claim(text: &str, table: &str, predicate: ScalarExpression) -> Claim {
 }
 
 fn spec(axioms: Vec<Claim>, laws: Vec<Claim>) -> VerificationSpec {
-    let catalog = catalog([("t", vec![column_def("a", SqlType::Int, true)])]);
-    let max_bound = VerificationBound::new(2).expect("2 is non-zero");
-    VerificationSpec { catalog, axioms, laws, max_bound }
+    let catalog = catalog([("t", columns("a int"))]);
+    VerificationSpec { catalog, axioms, laws, max_bound: bound(2) }
 }
 
 #[test]
 fn verify_returns_one_result_per_law_in_order_after_axioms_and_dump_smt2_validates_claims() {
-    let never = bin(BinaryOp::And, is_null("a"), un(UnaryOp::IsNotNull, col("a")));
+    let never = and(is_null(ucol("a")), is_not_null(ucol("a")));
     let laws = vec![
-        claim("first", "t", is_null("a")),
+        claim("first", "t", is_null(ucol("a"))),
         claim("second", "t", never),
-        claim("third", "t", is_null("a")),
+        claim("third", "t", is_null(ucol("a"))),
     ];
     let results = verify(&scan("t"), &spec(vec![], laws)).expect("verifies");
     let labels: Vec<&str> = results.iter().map(|result| result.label.text.as_str()).collect();
@@ -38,8 +33,9 @@ fn verify_returns_one_result_per_law_in_order_after_axioms_and_dump_smt2_validat
     };
     let cells: Vec<_> = results.iter().map(|result| witness_cells(&result.outcome)).collect();
     assert_eq!(cells, [Some(vec![CellValue::Null]), None, Some(vec![CellValue::Null])]);
-    let ghost = claim("ghost", "ghost", is_null("a"));
-    let axiom_first = spec(vec![ghost.clone()], vec![claim("missing", "t", is_null("missing"))]);
+    let ghost = claim("ghost", "ghost", is_null(ucol("a")));
+    let axiom_first =
+        spec(vec![ghost.clone()], vec![claim("missing", "t", is_null(ucol("missing")))]);
     let checked_axiom = verify(&scan("t"), &axiom_first).map(|_| ());
     let empty = spec(vec![], vec![]);
     let dumped = dump_smt2(&scan("t"), &empty, &ghost, VerificationBound::MIN).map(|_| ());
@@ -47,12 +43,12 @@ fn verify_returns_one_result_per_law_in_order_after_axioms_and_dump_smt2_validat
         let unknown = matches!(result, Err(SolverError::Ir(IrError::UnknownTable(_))));
         assert!(unknown, "unexpected result: {result:?}");
     }
-    let law = claim("law", "t", is_null("a"));
+    let law = claim("law", "t", is_null(ucol("a")));
     let missing_plan = dump_smt2(&scan("nonexistent"), &empty, &law, VerificationBound::MIN);
     let missing = IrError::UnknownTable(TableName::public("nonexistent").qualifier());
     assert_eq!(missing_plan, Err(SolverError::Ir(missing)));
     let mut duplicated = empty;
-    let x_twice = vec![column_def("x", SqlType::Int, false); 2];
+    let x_twice = columns("x int not null, x int not null");
     duplicated.catalog.tables.insert(TableName::public("extra"), TableSchema { columns: x_twice });
     let duplicate_columns = dump_smt2(&scan("t"), &duplicated, &law, VerificationBound::MIN);
     assert_eq!(

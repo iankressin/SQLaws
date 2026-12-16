@@ -3,13 +3,7 @@ use crate::test_support::*;
 use super::{alloc_input_tables, unconstrained_numeric_cells};
 
 fn temporal_catalog() -> Catalog {
-    let columns = vec![
-        column_def("d", SqlType::Date, true),
-        column_def("ts", SqlType::Timestamp, true),
-        column_def("tz", SqlType::TimestampTz, false),
-        column_def("n", SqlType::Int, true),
-    ];
-    catalog([("t", columns)])
+    catalog([("t", columns("d date, ts timestamp, tz timestamptz not null, n int"))])
 }
 
 fn sat(constraints: &[Bool], extra: impl IntoIterator<Item = Bool>) -> bool {
@@ -58,10 +52,8 @@ fn assert_temporal_domain(domain: InputDomain, timestamp_cases: &[(i128, bool)])
 
 #[test]
 fn alloc_input_tables_add_symmetry_not_null_and_full_or_narrowed_temporal_but_no_opaque_bounds() {
-    let children =
-        vec![column_def("code", SqlType::Text, true), column_def("flag", SqlType::Bool, false)];
-    let parents = vec![column_def("code", SqlType::Text, false)];
-    let tables = catalog([("parents", parents), ("children", children)]);
+    let children = columns("code text, flag bool not null");
+    let tables = catalog([("parents", columns("code text not null")), ("children", children)]);
     let (inputs, constraints) = alloc_input_tables(&tables, 2, InputDomain::POSTGRES);
     let (symmetry_per_table, not_null_cells) = (2, 2 * 2);
     assert_eq!(constraints.len(), symmetry_per_table + not_null_cells);
@@ -77,10 +69,8 @@ fn alloc_input_tables_add_symmetry_not_null_and_full_or_narrowed_temporal_but_no
     let date = &inputs[&TableName::public("t")].rows[0].vals[0];
     let out_of_range = int_payload(date).eq(Int::from_i64(i64::from(i32::MAX) - 1));
     assert_eq!(check(&constraints, [date.is_null().clone(), out_of_range]), SatResult::Unsat);
-    let columns =
-        vec![column_def("id", SqlType::Opaque, false), column_def("ref", SqlType::Opaque, true)];
-    let (inputs, constraints) =
-        alloc_input_tables(&catalog([("t", columns)]), 2, InputDomain::POSTGRES);
+    let opaque = catalog([("t", columns("id opaque not null, ref opaque"))]);
+    let (inputs, constraints) = alloc_input_tables(&opaque, 2, InputDomain::POSTGRES);
     let (symmetry, id_not_null) = (1, 2);
     assert_eq!(constraints.len(), symmetry + id_not_null);
     let rows = &inputs[&TableName::public("t")].rows;
@@ -90,7 +80,7 @@ fn alloc_input_tables_add_symmetry_not_null_and_full_or_narrowed_temporal_but_no
         assert!(admits(&constraints, int_payload(&rows[1].vals[1]), value), "{value}");
     }
     assert_temporal_domain(InputDomain::POSTGRES, &timestamp_edges(Timestamp::MIN, Timestamp::MAX));
-    let (min, max) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
+    let (min, max) = (midnight(1900, 1, 1), midnight(2100, 1, 1));
     let domain = InputDomain::with_finite_timestamp_range(min, max).expect("valid range");
     let postgres_extremes = [Timestamp::MIN, Timestamp::MAX].map(|ts| (ts.micros().into(), false));
     let cases = [timestamp_edges(min, max), postgres_extremes.to_vec()].concat();
@@ -98,13 +88,9 @@ fn alloc_input_tables_add_symmetry_not_null_and_full_or_narrowed_temporal_but_no
 }
 
 fn numeric_catalog() -> Catalog {
-    let typmod_col = |(name, precision, scale): (&str, u16, i16)| ColumnDef {
-        ty: ColumnType::numeric(Some(NumericTypmod::new(precision, scale).expect("valid typmod"))),
-        ..column_def(name, SqlType::Numeric, true)
-    };
-    let typmods = [("money", 5, 2), ("thousands", 2, -3), ("tiny", 3, 5), ("wide", 30, 2)];
-    let free = column_def("free", SqlType::Numeric, true);
-    catalog([("t", [free].into_iter().chain(typmods.map(typmod_col)).collect())])
+    let ddl = "free numeric, money numeric(5,2), thousands numeric(2,-3), tiny numeric(3,5), \
+               wide numeric(30,2)";
+    catalog([("t", columns(ddl))])
 }
 
 fn numeric_cell(val: &SymVal) -> &SymNumericVal {

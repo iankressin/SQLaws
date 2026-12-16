@@ -10,18 +10,16 @@ use super::{
 };
 
 fn decoded_cells() -> [(SymVal, CellValue); 14] {
-    let opaque = |label: &str| CellValue::Opaque(String::from(label));
-    let text = |label: &str| CellValue::Text(String::from(label));
     let day = civil_date(2026, 11, 1);
     let (noon, infinity) = (civil_timestamp(-4713, 11, 24, 12), Timestamp::INFINITY);
     [
-        (opaque_val(Some(9)), opaque("v0")),
-        (text_val(Some(9)), text("s0")),
-        (opaque_val(Some(-3)), opaque("v1")),
+        (opaque_val(Some(9)), opaque_cell("v0")),
+        (text_val(Some(9)), text_cell("s0")),
+        (opaque_val(Some(-3)), opaque_cell("v1")),
         (opaque_val(None), CellValue::Null),
-        (opaque_val(Some(9)), opaque("v0")),
-        (text_val(Some(-3)), text("s1")),
-        (opaque_val(Some(-3)), opaque("v1")),
+        (opaque_val(Some(9)), opaque_cell("v0")),
+        (text_val(Some(-3)), text_cell("s1")),
+        (opaque_val(Some(-3)), opaque_cell("v1")),
         (date_val(Some(day)), CellValue::Date(day)),
         (date_val(Some(Date::NEG_INFINITY)), CellValue::Date(Date::NEG_INFINITY)),
         (date_val(Some(Date::MAX)), CellValue::Date(Date::MAX)),
@@ -177,7 +175,7 @@ fn numeric_cells_and_plain_decimals_decode_postgresql_values_and_request_needed_
         let huge = format!("-{}.{}", "9".repeat(45), "0".repeat(20) + "1");
         for text in ["-Infinity", "0", "12.5", "-0.001", "7", "Infinity", "NaN", huge.as_str()] {
             let cell = extractor.cell(&numeric_val(Some(text)), "t[0].n");
-            assert_eq!(cell, Ok(CellValue::Numeric(numeric(text))), "{text}");
+            assert_eq!(cell, Ok(numeric_cell(text)), "{text}");
         }
         assert_eq!(extractor.cell(&numeric_val(None), "t[0].n"), Ok(CellValue::Null));
         assert_eq!(extractor.refinement, None);
