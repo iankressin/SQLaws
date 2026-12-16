@@ -12,11 +12,10 @@ use crate::span::{TextSpan, from_sqlparser_span};
 
 use super::{Lowerer, Result, unsupported_at};
 
-#[doc = "Parses a single `PostgreSQL` query without resolving names or lowering expressions."]
-#[doc = ""]
-#[doc = "# Errors"]
-#[doc = "Returns [`FrontendError`] for invalid SQL, empty input, multiple statements"]
-#[doc = "or a non-query statement."]
+/// Parses a single `PostgreSQL` query without resolving names or lowering expressions.
+///
+/// # Errors
+/// Returns [`FrontendError`] for invalid SQL, empty input, multiple statements or a non-query.
 pub fn check_sql_syntax(sql: &str) -> Result<(), FrontendError> {
     parse_query(sql).map(drop)
 }

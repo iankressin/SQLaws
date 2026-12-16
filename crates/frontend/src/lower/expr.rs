@@ -4,8 +4,6 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, UnaryOp};
 
-use crate::numeric::parse_numeric;
-
 use super::aggregate::SelectAggregates;
 use super::analyze::{ColumnBinding, Names};
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
@@ -184,8 +182,7 @@ impl Lowerer<'_> {
         if integer && let Ok(value) = text.parse::<i64>() {
             return Ok(Literal::Int(value));
         }
-        let value = parse_numeric(&text).map_err(|source| self.numeric_error(source, span))?;
-        Ok(Literal::Numeric(value))
+        self.parse_numeric_text(&text, span).map(Literal::Numeric)
     }
 }
 

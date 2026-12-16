@@ -56,9 +56,7 @@ impl Lowerer<'_> {
         {
             return Ok(Some((range_type, RangeSource::Constructor(func))));
         }
-        let Some(constant) = self.typed_constant(expr)? else {
-            return Ok(None);
-        };
+        let Some(constant) = self.typed_constant(expr)? else { return Ok(None) };
         Ok(range_type_of(constant.data_type).map(|ty| (ty, RangeSource::Literal(constant))))
     }
 

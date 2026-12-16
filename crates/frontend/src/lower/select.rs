@@ -123,7 +123,6 @@ pub(super) fn has_wildcard_modifier(options: &WildcardAdditionalOptions) -> bool
 }
 
 impl Lowerer<'_> {
-    /// Rejects the first clause of `stages` that `node` has.
     pub(super) fn reject_any<T: Spanned>(&self, node: &T, stages: &[&[Clause<T>]]) -> Result<()> {
         let at = node.span();
         let clauses = stages.iter().copied().flatten();
