@@ -173,28 +173,28 @@ fn display_scale(weight: i32, minimum: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::NumericTypmod;
+    use sqlws_ir::{NumericTypmod, SqlType};
     use z3::ast::{Ast, Bool, Int, Real};
 
+    use super::{Average, GroupView, Source, divide, leading_cutoff, pow10_int, rounded_multiple};
+    use crate::sym::SymRow;
     use crate::test_support::{
-        assert_numeric_eq, eval_z3_bool, int_val, numeric_sym, numeric_val, sym_row,
+        assert_numeric_eq, col_meta, eval_z3_bool, int_val, numeric_sym, numeric_val, sym_row,
     };
 
-    use sqlws_ir::{ColumnName, OutputColumn, SqlType};
+    fn simplifies_equal(actual: &Real, expected: &Real) -> bool {
+        actual.eq(expected).simplify().as_bool() == Some(true)
+    }
 
-    use super::{Average, GroupView, Source, divide, leading_cutoff, pow10_int, rounded_multiple};
-    use crate::sym::{SymNumeric, SymRow};
-
-    fn evaluate(average: Average, rows: &[SymRow], members: &[Bool]) -> SymNumeric {
+    fn assert_mean(average: Average, rows: &[SymRow], members: &[bool], expected: Option<&str>) {
         let ty = if let Source::Integer = average.source { SqlType::Int } else { SqlType::Numeric };
-        let meta = OutputColumn {
-            qualifier: None,
-            name: ColumnName::new("v"),
-            ty: ty.into(),
-            nullable: true,
-        };
-        let schema = [meta];
-        average.mean(&GroupView::new(&schema, rows, members.to_vec())).unwrap()
+        let schema = [col_meta(None, "v", ty)];
+        let members = members.iter().map(|&member| Bool::from_bool(member)).collect();
+        let mean = average.mean(&GroupView::new(&schema, rows, members)).unwrap();
+        assert_eq!(eval_z3_bool(&mean.is_null), expected.is_none(), "{expected:?}");
+        if let Some(text) = expected {
+            assert_numeric_eq(&mean.val, text);
+        }
     }
 
     fn assert_rounding(count: u64, places: u32) {
@@ -203,10 +203,8 @@ mod tests {
             let n = Int::from_u64(units).to_real();
             let quotient = &n * factor.to_real() / Int::from_u64(count).to_real();
             let expected = (quotient + Real::from_rational(1, 2)).to_int().to_real();
-            let got = rounded_multiple(&n, &factor, count);
-            assert_eq!(got.eq(&expected).simplify().as_bool(), Some(true));
-            let negative = rounded_multiple(&(-n), &factor, count);
-            assert_eq!(negative.eq(-expected).simplify().as_bool(), Some(true));
+            assert!(simplifies_equal(&rounded_multiple(&n, &factor, count), &expected));
+            assert!(simplifies_equal(&rounded_multiple(&(-n), &factor, count), &-expected));
         }
     }
 
@@ -238,8 +236,8 @@ mod tests {
         ] {
             let typmod = (scale != 0).then(|| NumericTypmod::new(40, scale).unwrap());
             let actual = divide(&numeric_sym(sum).finite, &Int::from_u64(count), 5, typmod);
-            let equal = actual.eq(numeric_sym(expected).finite).simplify();
-            assert_eq!(equal.as_bool(), Some(true), "sum {sum}, count {count}, scale {scale}");
+            let equal = simplifies_equal(&actual, &numeric_sym(expected).finite);
+            assert!(equal, "sum {sum}, count {count}, scale {scale}");
         }
     }
 
@@ -257,10 +255,7 @@ mod tests {
             let narrow = Some(NumericTypmod::new(precision, scale).unwrap());
             let wide = Some(NumericTypmod::new(1000, scale).unwrap());
             let expected = divide(&total, &count, 3, wide);
-            assert_eq!(
-                divide(&total, &count, 3, narrow).eq(expected).simplify().as_bool(),
-                Some(true)
-            );
+            assert!(simplifies_equal(&divide(&total, &count, 3, narrow), &expected));
         }
     }
 
@@ -276,10 +271,7 @@ mod tests {
             (100_000_000, 200_000_000),
         ] {
             let (cutoff, _) = leading_cutoff(count);
-            assert_eq!(
-                cutoff.eq(Int::from_u64(threshold).to_real()).simplify().as_bool(),
-                Some(true)
-            );
+            assert!(simplifies_equal(&cutoff, &Int::from_u64(threshold).to_real()));
         }
     }
 
@@ -287,21 +279,15 @@ mod tests {
     fn average_skips_nulls_and_nonmembers_in_both_sum_and_count() {
         let average = Average { column: 0, source: Source::Integer };
         let rows = [Some(1), None, Some(2), Some(8)].map(|n| sym_row(true, vec![int_val(n)]));
-        let members = [true, true, true, false].map(Bool::from_bool);
-        let mean = evaluate(average, &rows, &members);
-        assert!(!eval_z3_bool(&mean.is_null));
-        assert_numeric_eq(&mean.val, "1.5");
-        let none = [false, true, false, false].map(Bool::from_bool);
-        assert!(eval_z3_bool(&evaluate(average, &rows, &none).is_null));
+        assert_mean(average, &rows, &[true, true, true, false], Some("1.5"));
+        assert_mean(average, &rows, &[false, true, false, false], None);
     }
 
     #[test]
     fn average_of_a_null_group_key_is_null() {
         let key = Average { column: 0, source: Source::GroupingKey };
-        let rows =
-            [sym_row(true, vec![numeric_val(None)]), sym_row(true, vec![numeric_val(Some("5"))])];
-        let mean = evaluate(key, &rows, &[true, false].map(Bool::from_bool));
-        assert!(eval_z3_bool(&mean.is_null));
+        let rows = [None, Some("5")].map(|n| sym_row(true, vec![numeric_val(n)]));
+        assert_mean(key, &rows, &[true, false], None);
     }
 
     #[test]
@@ -309,8 +295,7 @@ mod tests {
         let average =
             Average { column: 0, source: Source::Decimal(NumericTypmod::new(2, -3).unwrap()) };
         let rows = ["-1000", "0", "0"].map(|n| sym_row(true, vec![numeric_val(Some(n))]));
-        let mean = evaluate(average, &rows, &[true; 3].map(Bool::from_bool));
-        assert_numeric_eq(&mean.val, "-333.3333333333333333");
+        assert_mean(average, &rows, &[true; 3], Some("-333.3333333333333333"));
     }
 
     #[test]
@@ -321,15 +306,12 @@ mod tests {
             [Some("100000000000000000.00"), Some("100000000000000000.01"), None, Some("NaN")]
                 .map(|v| sym_row(true, vec![numeric_val(v)]));
         for (mask, expected) in [
-            ([true, true, true, false], "100000000000000000.01"),
-            ([true, false, true, false], "100000000000000000"),
-            ([true, true, true, true], "NaN"),
+            ([true, true, true, false], Some("100000000000000000.01")),
+            ([true, false, true, false], Some("100000000000000000")),
+            ([true, true, true, true], Some("NaN")),
+            ([false, false, true, false], None),
         ] {
-            let result = evaluate(average, &rows, &mask.map(Bool::from_bool));
-            assert!(!eval_z3_bool(&result.is_null));
-            assert_numeric_eq(&result.val, expected);
+            assert_mean(average, &rows, &mask, expected);
         }
-        let mask = [false, false, true, false].map(Bool::from_bool);
-        assert!(eval_z3_bool(&evaluate(average, &rows, &mask).is_null));
     }
 }

@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
-    CivilDate, CivilTime, ColumnName, Date, Numeric, OutputColumn, OutputSchema, SqlType,
-    TableName, TableQualifier, Timestamp,
+    BinaryOp, CivilDate, CivilTime, ColumnName, ColumnRef, Date, Numeric, OutputColumn,
+    OutputSchema, RelationalExpression, ScalarExpression, SqlType, TableName, TableQualifier,
+    Timestamp,
 };
 use z3::ast::{Bool, Int};
 use z3::{SatResult, Solver};
@@ -46,17 +47,11 @@ pub(crate) fn mk_int(is_null: bool, val: i64) -> SymInt {
 }
 
 pub(crate) fn int_val(value: Option<i64>) -> SymVal {
-    SymVal::Int(match value {
-        Some(v) => SymInt::non_null(Int::from_i64(v)),
-        None => SymInt::null(),
-    })
+    SymVal::Int(optional_int(value))
 }
 
 pub(crate) fn bool_val(value: Option<bool>) -> SymVal {
-    SymVal::Bool(match value {
-        Some(v) => SymBool::non_null(Bool::from_bool(v)),
-        None => SymBool::null(),
-    })
+    SymVal::Bool(value.map_or_else(SymBool::null, |v| SymBool::non_null(Bool::from_bool(v))))
 }
 
 pub(crate) fn text_val(id: Option<i64>) -> SymVal {
@@ -104,10 +99,7 @@ pub(crate) fn assert_numeric_eq(actual: &SymNumericVal, expected: &str) {
 }
 
 fn optional_int(value: Option<i64>) -> SymInt {
-    match value {
-        Some(v) => SymInt::non_null(Int::from_i64(v)),
-        None => SymInt::null(),
-    }
+    value.map_or_else(SymInt::null, |v| SymInt::non_null(Int::from_i64(v)))
 }
 
 pub(crate) fn civil_date(year: i32, month: u8, day: u8) -> Date {
@@ -147,22 +139,34 @@ pub(crate) fn sym_table_with_scopes(
     SymTable { schema: OutputSchema::with_scopes(schema, scopes), rows }
 }
 
+pub(crate) fn uref(name: &str) -> ColumnRef {
+    ColumnRef::unqualified(ColumnName::new(name))
+}
+
+pub(crate) fn qref(table: &str, name: &str) -> ColumnRef {
+    ColumnRef::qualified(TableName::public(table), ColumnName::new(name))
+}
+
+pub(crate) fn column(name: &str) -> ScalarExpression {
+    ScalarExpression::Column(uref(name))
+}
+
+pub(crate) fn binary(
+    op: BinaryOp,
+    left: ScalarExpression,
+    right: ScalarExpression,
+) -> ScalarExpression {
+    ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) }
+}
+
+pub(crate) fn scan(table: &str) -> RelationalExpression {
+    RelationalExpression::Scan { table: TableName::public(table), alias: None }
+}
+
 pub(crate) fn assert_invariant_err<T>(result: &Result<T, SolverError>) {
-    match result {
-        Ok(_) => panic!("expected InternalInvariant, got Ok"),
-        Err(SolverError::InternalInvariant { .. }) => {}
-        Err(
-            other @ (SolverError::Ir(_)
-            | SolverError::PatternLimit
-            | SolverError::ModelMissing
-            | SolverError::ModelEvaluationFailed { .. }
-            | SolverError::IntegerParseFailed { .. }
-            | SolverError::ValueOutOfDomain { .. }
-            | SolverError::RealParseFailed { .. }
-            | SolverError::NumericKindOutOfDomain { .. }
-            | SolverError::SolverUnknown { .. }),
-        ) => panic!("expected InternalInvariant, got {other:?}"),
-    }
+    let error = result.as_ref().err();
+    let invariant = matches!(error, Some(SolverError::InternalInvariant { .. }));
+    assert!(invariant, "expected InternalInvariant, got {error:?}");
 }
 
 pub(crate) const ALL_SQL_TYPES: [SqlType; 8] = [

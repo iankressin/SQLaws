@@ -237,15 +237,14 @@ pub(crate) fn encode_aggregate(
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{ColumnName, Date, SortDirection, Timestamp};
+    use sqlws_ir::{Date, SortDirection, Timestamp};
     use z3::ast::Bool;
 
     use super::GroupView;
-    use sqlws_ir::OutputColumn;
-
     use crate::sym::SymVal;
     use crate::test_support::{
-        date_val, eval_z3_bool, int_val, numeric_val, sym_row, timestamp_val, timestamptz_val,
+        col_meta, date_val, eval_z3_bool, int_val, numeric_val, sym_row, timestamp_val,
+        timestamptz_val,
     };
 
     #[test]
@@ -266,12 +265,7 @@ mod tests {
             (numeric_val(Some("Infinity")), numeric_val(Some("NaN"))),
         ] {
             let ty = lo.sql_type();
-            let schema = [OutputColumn {
-                qualifier: None,
-                name: ColumnName::new("v"),
-                ty: ty.into(),
-                nullable: true,
-            }];
+            let schema = [col_meta(None, "v", ty)];
             let rows = [SymVal::null_of_type(ty), hi.clone(), lo.clone(), lo.clone()]
                 .map(|v| sym_row(true, vec![v]));
             let extreme = |direction, members: [bool; 4]| {

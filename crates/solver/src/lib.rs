@@ -87,29 +87,16 @@ pub fn dump_smt2(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::fmt::Debug;
 
     use sqlws_ir::{
-        BinaryOp, Catalog, CellValue, Claim, ClaimLabel, ColumnDef, ColumnName, ColumnRef, IrError,
-        LawName, Message, Outcome, Piece, Probe, RelationalExpression, ScalarExpression, SqlType,
-        TableName, TableSchema, UnaryOp, VerificationBound, VerificationSpec,
+        BinaryOp, Catalog, CellValue, Claim, ClaimLabel, ColumnDef, ColumnName, IrError, LawName,
+        Message, Outcome, Piece, Probe, RelationalExpression, ScalarExpression, SqlType, TableName,
+        TableSchema, UnaryOp, VerificationBound, VerificationSpec,
     };
 
+    use crate::test_support::{binary, column, scan};
     use crate::{SolverError, dump_smt2, verify};
-
-    fn catalog() -> Catalog {
-        let a = ColumnDef { name: ColumnName::new("a"), ty: SqlType::Int.into(), nullable: true };
-        Catalog {
-            tables: BTreeMap::from([(TableName::public("t"), TableSchema { columns: vec![a] })]),
-        }
-    }
-
-    fn scan(table: &str) -> RelationalExpression {
-        RelationalExpression::Scan { table: TableName::public(table), alias: None }
-    }
-
-    fn column(name: &str) -> ScalarExpression {
-        ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new(name)))
-    }
 
     fn test(op: UnaryOp, name: &str) -> ScalarExpression {
         ScalarExpression::Unary { op, expr: Box::new(column(name)) }
@@ -128,17 +115,21 @@ mod tests {
     }
 
     fn spec(axioms: Vec<Claim>, laws: Vec<Claim>) -> VerificationSpec {
+        let a = ColumnDef { name: ColumnName::new("a"), ty: SqlType::Int.into(), nullable: true };
+        let tables = BTreeMap::from([(TableName::public("t"), TableSchema { columns: vec![a] })]);
         let max_bound = VerificationBound::new(2).expect("2 is non-zero");
-        VerificationSpec { catalog: catalog(), axioms, laws, max_bound }
+        VerificationSpec { catalog: Catalog { tables }, axioms, laws, max_bound }
+    }
+
+    fn assert_unknown_table<T: Debug>(result: &Result<T, SolverError>) {
+        let unknown = matches!(result, Err(SolverError::Ir(IrError::UnknownTable(_))));
+        assert!(unknown, "unexpected result: {result:?}");
     }
 
     #[test]
     fn verify_returns_one_result_per_law_in_order() {
-        let never = ScalarExpression::Binary {
-            op: BinaryOp::And,
-            left: Box::new(test(UnaryOp::IsNull, "a")),
-            right: Box::new(test(UnaryOp::IsNotNull, "a")),
-        };
+        let never =
+            binary(BinaryOp::And, test(UnaryOp::IsNull, "a"), test(UnaryOp::IsNotNull, "a"));
         let laws = vec![a_is_null("first"), claim("second", "t", never), a_is_null("third")];
         let results = verify(&scan("t"), &spec(vec![], laws)).expect("verifies");
 
@@ -156,20 +147,16 @@ mod tests {
     fn verify_checks_axioms_before_laws() {
         let ghost_axiom = claim("ghost", "ghost", test(UnaryOp::IsNull, "a"));
         let missing_column_law = claim("missing", "t", test(UnaryOp::IsNull, "missing"));
-        let result = verify(&scan("t"), &spec(vec![ghost_axiom], vec![missing_column_law]));
-        assert!(
-            matches!(result, Err(SolverError::Ir(IrError::UnknownTable(_)))),
-            "unexpected result: {result:?}"
-        );
+        assert_unknown_table(&verify(
+            &scan("t"),
+            &spec(vec![ghost_axiom], vec![missing_column_law]),
+        ));
     }
 
     #[test]
     fn dump_smt2_validates_the_claim() {
         let ghost = claim("ghost", "ghost", test(UnaryOp::IsNull, "a"));
-        let result = dump_smt2(&scan("t"), &spec(vec![], vec![]), &ghost, VerificationBound::MIN);
-        assert!(
-            matches!(result, Err(SolverError::Ir(IrError::UnknownTable(_)))),
-            "unexpected result: {result:?}"
-        );
+        let empty = spec(vec![], vec![]);
+        assert_unknown_table(&dump_smt2(&scan("t"), &empty, &ghost, VerificationBound::MIN));
     }
 }
