@@ -61,7 +61,7 @@ impl Law for Finite {
             .columns()
             .columns
             .iter()
-            .filter(|column| column.ty == SqlType::Numeric)
+            .filter(|column| column.ty.sql == SqlType::Numeric)
             .map(|column| call().with("column", Value::Column(column.name.clone())))
             .collect()
     }

@@ -6,21 +6,25 @@ use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
 use crate::names::{ColumnRef, RelationName, TableName, TableQualifier};
 use crate::pattern::TextPattern;
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
-use crate::schema::{Catalog, OutputColumn, OutputSchema, SqlType};
+use crate::schema::{Catalog, ColumnType, OutputColumn, OutputSchema, SqlType};
 
 use super::{claim_unique_name, lookup_table, require_type, validate_table_columns};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct Typed {
-    ty: Option<SqlType>,
+    ty: Option<ColumnType>,
     nullable: bool,
 }
 
 impl Typed {
     const UNTYPED_NULL: Self = Self { ty: None, nullable: true };
 
-    const fn known(ty: SqlType, nullable: bool) -> Self {
-        Self { ty: Some(ty), nullable }
+    fn known(ty: impl Into<ColumnType>, nullable: bool) -> Self {
+        Self { ty: Some(ty.into()), nullable }
+    }
+
+    fn sql(self) -> Option<SqlType> {
+        self.ty.map(|ty| ty.sql)
     }
 }
 
@@ -40,15 +44,15 @@ pub fn validate_plan(
             Ok(input_schema)
         }
         RelationalExpression::Project { input, items } => {
-            validate_project(&validate_plan(catalog, input)?, items)
+            project_schema(&validate_plan(catalog, input)?, items)
         }
         RelationalExpression::Join { kind, left, right, on } => {
             let left_schema = validate_plan(catalog, left)?;
             let right_schema = validate_plan(catalog, right)?;
-            validate_join(*kind, left_schema, right_schema, on)
+            join_schema(*kind, left_schema, right_schema, on)
         }
         RelationalExpression::Aggregate { input, group_by, aggregates } => {
-            validate_aggregate(&validate_plan(catalog, input)?, group_by, aggregates)
+            aggregate_schema(&validate_plan(catalog, input)?, group_by, aggregates)
         }
         RelationalExpression::Distinct { input } => validate_plan(catalog, input),
         RelationalExpression::Limit { input, limit } => {
@@ -57,7 +61,7 @@ pub fn validate_plan(
                 return Err(IrError::EmptyOrder);
             }
             for key in &limit.keys {
-                let ty = typecheck_expression(&schema, &key.expr)?.ty.unwrap_or(SqlType::Text);
+                let ty = typecheck_expression(&schema, &key.expr)?.sql().unwrap_or(SqlType::Text);
                 if !ty.is_orderable() && !matches!(ty, SqlType::Bool | SqlType::Text) {
                     return Err(IrError::UnorderedLimitKey(ty));
                 }
@@ -65,23 +69,21 @@ pub fn validate_plan(
             Ok(schema)
         }
         RelationalExpression::Rename { input, alias } => {
-            validate_rename(validate_plan(catalog, input)?, alias)
+            rename_schema(validate_plan(catalog, input)?, alias)
         }
     }
 }
 
-fn validate_rename(input: OutputSchema, alias: &RelationName) -> Result<OutputSchema, IrError> {
+/// The schema of a subquery renamed to `alias`.
+///
+/// # Errors
+/// Returns [`IrError::DuplicateColumnName`] when two input columns share a name.
+pub fn rename_schema(input: OutputSchema, alias: &RelationName) -> Result<OutputSchema, IrError> {
     let mut seen_names = BTreeSet::new();
-    let qualifier = TableQualifier::unqualified(alias.clone());
-    let columns = input
-        .columns
-        .into_iter()
-        .map(|col| {
-            claim_unique_name(&mut seen_names, &col.name)?;
-            Ok(OutputColumn { qualifier: Some(qualifier.clone()), ..col })
-        })
-        .collect::<Result<_, IrError>>()?;
-    Ok(OutputSchema::with_scopes(columns, BTreeSet::from([qualifier])))
+    for col in &input.columns {
+        claim_unique_name(&mut seen_names, &col.name)?;
+    }
+    Ok(input.requalified(TableQualifier::unqualified(alias.clone())))
 }
 
 fn validate_scan(
@@ -91,23 +93,20 @@ fn validate_scan(
 ) -> Result<OutputSchema, IrError> {
     let table_schema = lookup_table(catalog, table)?;
     validate_table_columns(table_schema)?;
-    let qualifier =
-        alias.map_or_else(|| table.qualifier(), |name| TableQualifier::unqualified(name.clone()));
-    let columns = table_schema
-        .columns
-        .iter()
-        .map(|col| OutputColumn {
-            qualifier: Some(qualifier.clone()),
-            name: col.name.clone(),
-            ty: col.ty,
-            nullable: col.nullable,
-            numeric_typmod: col.numeric_typmod,
-        })
-        .collect();
-    Ok(OutputSchema::with_scopes(columns, BTreeSet::from([qualifier])))
+    Ok(OutputSchema::of_table(table, table_schema).requalified(scan_qualifier(table, alias)))
 }
 
-fn validate_join(
+/// The name a scan of `table` is visible by: its alias, or else the table name.
+#[must_use]
+pub fn scan_qualifier(table: &TableName, alias: Option<&RelationName>) -> TableQualifier {
+    alias.map_or_else(|| table.qualifier(), |name| TableQualifier::unqualified(name.clone()))
+}
+
+/// The schema of a join, after checking its `ON` predicate.
+///
+/// # Errors
+/// Returns [`IrError`] when both sides expose the same scope or `on` fails type checking.
+pub fn join_schema(
     kind: JoinKind,
     left: OutputSchema,
     right: OutputSchema,
@@ -139,7 +138,11 @@ fn validate_join(
     Ok(left_output.unwrap_or(combined))
 }
 
-fn validate_project(
+/// The schema of a projection of `items` over `input`.
+///
+/// # Errors
+/// Returns [`IrError`] when the projection is empty, repeats an alias or fails type checking.
+pub fn project_schema(
     input: &OutputSchema,
     items: &[ProjectionItem],
 ) -> Result<OutputSchema, IrError> {
@@ -156,21 +159,19 @@ fn validate_project(
                 qualifier: None,
                 name: item.alias.clone(),
                 // Bare untyped NULL in a projection defaults to nullable TEXT.
-                ty: typed.ty.unwrap_or(SqlType::Text),
+                ty: typed.ty.unwrap_or_else(|| SqlType::Text.into()),
                 nullable: typed.nullable,
-                numeric_typmod: match &item.expr {
-                    ScalarExpression::Column(column) => input.resolve(column)?.numeric_typmod,
-                    ScalarExpression::Literal(_)
-                    | ScalarExpression::Unary { .. }
-                    | ScalarExpression::Binary { .. } => None,
-                },
             })
         })
         .collect::<Result<_, IrError>>()?;
     Ok(OutputSchema::with_scopes(columns, BTreeSet::new()))
 }
 
-fn validate_aggregate(
+/// The schema of a grouped or global aggregate over `input`.
+///
+/// # Errors
+/// Returns [`IrError`] when keys or aggregates fail to resolve or an aggregate rejects its argument.
+pub fn aggregate_schema(
     input: &OutputSchema,
     group_by: &[ColumnRef],
     aggregates: &[AggregateExpression],
@@ -205,24 +206,23 @@ fn aggregate_column(
     agg: &AggregateExpression,
 ) -> Result<OutputColumn, IrError> {
     let argument = agg.op.column().map(|column| input.resolve(column)).transpose()?;
-    let typed = argument.map(|column| (column.ty, column.numeric_typmod));
-    let result = agg.op.func.result(typed, agg.op.distinct).ok_or_else(|| {
-        IrError::UnsupportedAggregateArgument {
-            op: agg.op.clone(),
-            ty: argument.map(|column| column.ty),
-        }
-    })?;
+    let result =
+        agg.op.func.result(argument.map(|column| column.ty), agg.op.distinct).ok_or_else(|| {
+            IrError::UnsupportedAggregateArgument {
+                op: agg.op.clone(),
+                ty: argument.map(|column| column.ty.sql),
+            }
+        })?;
     Ok(OutputColumn {
         qualifier: None,
         name: agg.alias.clone(),
         ty: result.ty,
         nullable: result.nullable,
-        numeric_typmod: result.numeric_typmod,
     })
 }
 
 fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<(), IrError> {
-    match typecheck_expression(schema, expr)?.ty {
+    match typecheck_expression(schema, expr)?.sql() {
         Some(SqlType::Bool) | None => Ok(()),
         Some(
             actual @ (SqlType::Int
@@ -236,11 +236,22 @@ fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<
     }
 }
 
+/// The type of `expr` over `schema`, or `None` for an untyped `NULL`.
+///
+/// # Errors
+/// Returns [`IrError`] when a column does not resolve or an operand has the wrong type.
+pub fn expression_type(
+    schema: &OutputSchema,
+    expr: &ScalarExpression,
+) -> Result<Option<ColumnType>, IrError> {
+    typecheck_expression(schema, expr).map(|typed| typed.ty)
+}
+
 fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Result<Typed, IrError> {
     match expr {
         ScalarExpression::Column(col_ref) => {
             let col = schema.resolve(col_ref)?;
-            Ok(Typed::known(col.ty, col.nullable))
+            Ok(Typed { ty: Some(col.ty), nullable: col.nullable })
         }
         ScalarExpression::Literal(lit) => Ok(typecheck_literal(lit)),
         ScalarExpression::Unary { op, expr } => {
@@ -260,7 +271,7 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
     }
 }
 
-const fn typecheck_literal(lit: &Literal) -> Typed {
+fn typecheck_literal(lit: &Literal) -> Typed {
     match lit.sql_type() {
         Some(ty) => Typed::known(ty, lit.is_null()),
         None => Typed::UNTYPED_NULL,
@@ -271,8 +282,11 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
     let (ty, context) = match op {
         UnaryOp::Not => (SqlType::Bool, TypeContext::NotOperand),
         UnaryOp::Neg => {
-            let ty =
-                if operand.ty == Some(SqlType::Numeric) { SqlType::Numeric } else { SqlType::Int };
+            let ty = if operand.sql() == Some(SqlType::Numeric) {
+                SqlType::Numeric
+            } else {
+                SqlType::Int
+            };
             (ty, TypeContext::UnaryNegationOperand)
         }
         // SQL IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
@@ -284,7 +298,7 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
 
 fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, IrError> {
     let nullable = left.nullable || right.nullable;
-    if numeric_promotion(left.ty, right.ty).is_some() {
+    if numeric_promotion(left.sql(), right.sql()).is_some() {
         match op {
             BinaryOp::Eq
             | BinaryOp::Neq
@@ -301,7 +315,9 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
         }
     }
     let (operand_ty, result_ty, context) = match op {
-        BinaryOp::Eq | BinaryOp::Neq => (left.ty, SqlType::Bool, TypeContext::EqualityComparison),
+        BinaryOp::Eq | BinaryOp::Neq => {
+            (left.sql(), SqlType::Bool, TypeContext::EqualityComparison)
+        }
         BinaryOp::Like | BinaryOp::ILike => {
             (Some(SqlType::Text), SqlType::Bool, TypeContext::TextPattern)
         }
@@ -351,7 +367,7 @@ fn numeric_promotion(left: Option<SqlType>, right: Option<SqlType>) -> Option<Sq
 }
 
 fn arithmetic_operand_type(left: Typed, right: Typed) -> SqlType {
-    if left.ty == Some(SqlType::Numeric) || right.ty == Some(SqlType::Numeric) {
+    if left.sql() == Some(SqlType::Numeric) || right.sql() == Some(SqlType::Numeric) {
         SqlType::Numeric
     } else {
         SqlType::Int
@@ -359,7 +375,7 @@ fn arithmetic_operand_type(left: Typed, right: Typed) -> SqlType {
 }
 
 fn ordering_operand_type(left: Typed, right: Typed) -> SqlType {
-    let orderable = [left.ty, right.ty].into_iter().flatten().find(|ty| ty.is_orderable());
+    let orderable = [left.sql(), right.sql()].into_iter().flatten().find(|ty| ty.is_orderable());
     orderable.unwrap_or(SqlType::Int)
 }
 
@@ -368,7 +384,7 @@ fn require_operand_type(
     expected: Option<SqlType>,
     context: TypeContext,
 ) -> Result<(), IrError> {
-    match (operand.ty, expected) {
+    match (operand.sql(), expected) {
         (Some(actual), Some(expected)) => require_type(actual, expected, context),
         (None, _) | (_, None) => Ok(()),
     }

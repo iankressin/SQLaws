@@ -27,12 +27,12 @@ pub(super) struct Average {
 
 impl Average {
     pub(super) fn resolve(table: &SymTable, column: usize, group_keys: &[usize]) -> Result<Self> {
-        let meta =
-            table.schema.get(column).ok_or_else(|| SolverError::invariant("missing AVG column"))?;
-        let source = match meta.ty {
+        let meta = table.schema.columns.get(column);
+        let meta = meta.ok_or_else(|| SolverError::invariant("missing AVG column"))?;
+        let source = match meta.ty.sql {
             SqlType::Int => Source::Integer,
             SqlType::Numeric => Source::Decimal(
-                meta.numeric_typmod.ok_or_else(|| SolverError::invariant("unknown AVG scale"))?,
+                meta.ty.typmod.ok_or_else(|| SolverError::invariant("unknown AVG scale"))?,
             ),
             SqlType::Bool
             | SqlType::Text
@@ -40,7 +40,7 @@ impl Average {
             | SqlType::Timestamp
             | SqlType::TimestampTz
             | SqlType::Opaque => {
-                return Err(SolverError::invariant(format!("AVG over {}", meta.ty)));
+                return Err(SolverError::invariant(format!("AVG over {}", meta.ty.sql)));
             }
         };
         let source = if group_keys.contains(&column) { Source::GroupingKey } else { source };
@@ -180,15 +180,19 @@ mod tests {
         assert_numeric_eq, eval_z3_bool, int_val, numeric_sym, numeric_val, sym_row,
     };
 
-    use sqlws_ir::{ColumnName, SqlType};
+    use sqlws_ir::{ColumnName, OutputColumn, SqlType};
 
     use super::{Average, GroupView, Source, divide, leading_cutoff, pow10_int, rounded_multiple};
-    use crate::sym::{SymColMeta, SymNumeric, SymRow};
+    use crate::sym::{SymNumeric, SymRow};
 
     fn evaluate(average: Average, rows: &[SymRow], members: &[Bool]) -> SymNumeric {
         let ty = if let Source::Integer = average.source { SqlType::Int } else { SqlType::Numeric };
-        let meta =
-            SymColMeta { qualifier: None, name: ColumnName::new("v"), ty, numeric_typmod: None };
+        let meta = OutputColumn {
+            qualifier: None,
+            name: ColumnName::new("v"),
+            ty: ty.into(),
+            nullable: true,
+        };
         let schema = [meta];
         average.mean(&GroupView::new(&schema, rows, members.to_vec())).unwrap()
     }

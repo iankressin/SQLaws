@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::names::{ColumnName, ColumnRef};
-use crate::numeric::NumericTypmod;
-use crate::schema::SqlType;
+use crate::schema::{ColumnType, SqlType};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum AggFunc {
@@ -35,9 +34,8 @@ pub struct AggregateExpression {
 /// The type of an aggregate's result column.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AggResult {
-    pub ty: SqlType,
+    pub ty: ColumnType,
     pub nullable: bool,
-    pub numeric_typmod: Option<NumericTypmod>,
 }
 
 impl AggFunc {
@@ -72,21 +70,18 @@ impl AggFunc {
 
     /// The result column for an argument column, or `None` when the argument is not accepted.
     #[must_use]
-    pub fn result(
-        self,
-        argument: Option<(SqlType, Option<NumericTypmod>)>,
-        distinct: bool,
-    ) -> Option<AggResult> {
-        let Some((ty, typmod)) = argument else {
+    pub fn result(self, argument: Option<ColumnType>, distinct: bool) -> Option<AggResult> {
+        let Some(argument) = argument else {
             return (self.accepts_star() && !distinct).then_some(COUNT);
         };
+        let ty = argument.sql;
         match self {
             Self::Count => (!distinct || ty != SqlType::Opaque).then_some(COUNT),
             // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
-            Self::Sum => is_summable(ty).then_some(nullable(ty, None)),
+            Self::Sum => is_summable(ty).then_some(nullable(ty.into())),
             Self::Avg => match ty {
-                SqlType::Numeric => typmod.map(|_| nullable(SqlType::Numeric, None)),
-                SqlType::Int => Some(nullable(SqlType::Numeric, None)),
+                SqlType::Numeric => argument.typmod.map(|_| nullable(SqlType::Numeric.into())),
+                SqlType::Int => Some(nullable(SqlType::Numeric.into())),
                 SqlType::Bool
                 | SqlType::Text
                 | SqlType::Date
@@ -95,16 +90,19 @@ impl AggFunc {
                 | SqlType::Opaque => None,
             },
             Self::Min | Self::Max => {
-                (ty.is_orderable() || ty == SqlType::Text).then_some(nullable(ty, typmod))
+                (ty.is_orderable() || ty == SqlType::Text).then_some(nullable(argument))
             }
         }
     }
 }
 
-const COUNT: AggResult = AggResult { ty: SqlType::Int, nullable: false, numeric_typmod: None };
+const COUNT: AggResult = AggResult {
+    ty: ColumnType { sql: SqlType::Int, typmod: None, collation: None },
+    nullable: false,
+};
 
-const fn nullable(ty: SqlType, numeric_typmod: Option<NumericTypmod>) -> AggResult {
-    AggResult { ty, nullable: true, numeric_typmod }
+const fn nullable(ty: ColumnType) -> AggResult {
+    AggResult { ty, nullable: true }
 }
 
 const fn is_summable(ty: SqlType) -> bool {
@@ -170,34 +168,39 @@ mod tests {
     use super::{AggFunc, AggOp, AggResult};
     use crate::names::{ColumnName, ColumnRef};
     use crate::numeric::NumericTypmod;
-    use crate::schema::SqlType;
+    use crate::schema::{ColumnType, SqlType};
 
     #[test]
     fn result_types_follow_postgresql_aggregate_signatures() {
         let typmod = NumericTypmod::new(10, 2).ok();
-        let int = Some((SqlType::Int, None));
-        let fixed = Some((SqlType::Numeric, typmod));
-        let count = AggResult { ty: SqlType::Int, nullable: false, numeric_typmod: None };
-        let mean = AggResult { ty: SqlType::Numeric, nullable: true, numeric_typmod: None };
+        let int = Some(SqlType::Int.into());
+        let fixed = Some(ColumnType::numeric(typmod));
+        let count = AggResult { ty: SqlType::Int.into(), nullable: false };
+        let mean = AggResult { ty: SqlType::Numeric.into(), nullable: true };
         let cases = [
             (AggFunc::Count, None, false, Some(count)),
             (AggFunc::Count, None, true, None),
-            (AggFunc::Count, Some((SqlType::Opaque, None)), false, Some(count)),
-            (AggFunc::Count, Some((SqlType::Opaque, None)), true, None),
+            (AggFunc::Count, Some(SqlType::Opaque.into()), false, Some(count)),
+            (AggFunc::Count, Some(SqlType::Opaque.into()), true, None),
             (AggFunc::Sum, None, false, None),
-            (AggFunc::Sum, int, false, Some(AggResult { ty: SqlType::Int, ..mean })),
-            (AggFunc::Sum, Some((SqlType::Date, None)), false, None),
+            (AggFunc::Sum, int, false, Some(AggResult { ty: SqlType::Int.into(), ..mean })),
+            (AggFunc::Sum, Some(SqlType::Date.into()), false, None),
             (AggFunc::Avg, int, false, Some(mean)),
             (AggFunc::Avg, fixed, false, Some(mean)),
-            (AggFunc::Avg, Some((SqlType::Numeric, None)), false, None),
-            (AggFunc::Max, fixed, false, Some(AggResult { numeric_typmod: typmod, ..mean })),
+            (AggFunc::Avg, Some(SqlType::Numeric.into()), false, None),
+            (
+                AggFunc::Max,
+                fixed,
+                false,
+                Some(AggResult { ty: ColumnType::numeric(typmod), ..mean }),
+            ),
             (
                 AggFunc::Min,
-                Some((SqlType::Text, None)),
+                Some(SqlType::Text.into()),
                 false,
-                Some(AggResult { ty: SqlType::Text, ..mean }),
+                Some(AggResult { ty: SqlType::Text.into(), ..mean }),
             ),
-            (AggFunc::Min, Some((SqlType::Bool, None)), false, None),
+            (AggFunc::Min, Some(SqlType::Bool.into()), false, None),
         ];
         for (func, argument, distinct, expected) in cases {
             assert_eq!(func.result(argument, distinct), expected, "{func:?} {argument:?}");

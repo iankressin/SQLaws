@@ -316,13 +316,13 @@ fn resolve_column_source(
     let nullable = column.nullable && !plan.has_not_null_axiom(table, &column.name);
     let Some(targets) = plan.foreign_key_targets(table, &column.name) else {
         return Some(ColumnSource::Unconstrained {
-            ty: column.ty,
-            numeric_typmod: column.numeric_typmod,
+            ty: column.ty.sql,
+            numeric_typmod: column.ty.typmod,
             nullable,
         });
     };
     let mut pool = intersect_parent_pools(targets, generated);
-    pool.retain(|value| fits_column(value, column.numeric_typmod));
+    pool.retain(|value| fits_column(value, column.ty.typmod));
     if pool.is_empty() {
         return nullable.then_some(ColumnSource::AlwaysNull);
     }

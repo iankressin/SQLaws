@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::{
     AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef,
-    Date, LawName, Literal, Numeric, NumericTypmod, ProjectionItem, RelationName,
+    ColumnType, Date, LawName, Literal, Numeric, NumericTypmod, ProjectionItem, RelationName,
     RelationalExpression, Row, ScalarExpression, SchemaName, SqlType, TableInstance, TableName,
     TableSchema, Timestamp, UnaryOp, VerificationBound,
 };
@@ -11,15 +11,15 @@ use sqlws_laws::{Call, Value, as_axiom};
 use crate::support::case::CallSpec;
 
 pub(crate) fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty, nullable: false, numeric_typmod: None }
+    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable: false }
 }
 
 pub(crate) fn null_col(name: &str, ty: SqlType) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty, nullable: true, numeric_typmod: None }
+    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable: true }
 }
 
 pub(crate) fn numeric_col(name: &str, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty: SqlType::Numeric, nullable, numeric_typmod: None }
+    ColumnDef { name: ColumnName::new(name), ty: SqlType::Numeric.into(), nullable }
 }
 
 pub(crate) fn numeric_typmod_col(
@@ -29,7 +29,7 @@ pub(crate) fn numeric_typmod_col(
     scale: i16,
 ) -> ColumnDef {
     let typmod = NumericTypmod::new(precision, scale).expect("test typmod must be valid");
-    ColumnDef { numeric_typmod: Some(typmod), ..numeric_col(name, nullable) }
+    ColumnDef { ty: ColumnType::numeric(Some(typmod)), ..numeric_col(name, nullable) }
 }
 
 pub(crate) fn numeric(text: &str) -> Numeric {

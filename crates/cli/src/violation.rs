@@ -125,8 +125,7 @@ columns = [
     }
 
     fn table_t() -> Catalog {
-        let a =
-            ColumnDef { name: column("a"), ty: SqlType::Int, nullable: true, numeric_typmod: None };
+        let a = ColumnDef { name: column("a"), ty: SqlType::Int.into(), nullable: true };
         Catalog {
             tables: BTreeMap::from([(TableName::public("t"), TableSchema { columns: vec![a] })]),
         }

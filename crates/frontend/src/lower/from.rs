@@ -6,8 +6,8 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    BinaryOp, ColumnName, IrError, JoinKind, OutputSchema, RelationName, RelationalExpression,
-    ScalarExpression, TableQualifier, TypeContext, validate_plan,
+    BinaryOp, ColumnName, ColumnType, IrError, JoinKind, OutputSchema, RelationName,
+    RelationalExpression, ScalarExpression, TableQualifier, TypeContext, validate_plan,
 };
 
 use super::scope::{
@@ -174,10 +174,10 @@ impl Lowerer<'_> {
             .map_err(|source| self.join_using_error(source, span))?;
         let right = resolve_unique_column(&right_table.columns, &name, JoinSide::Right)
             .map_err(|source| self.join_using_error(source, span))?;
-        if left.ty != right.ty {
+        if left.ty.sql != right.ty.sql {
             let source = IrError::TypeMismatch {
-                expected: left.ty,
-                actual: right.ty,
+                expected: left.ty.sql,
+                actual: right.ty.sql,
                 context: TypeContext::EqualityComparison,
             };
             return Err(self.ir_error(source, span));
@@ -189,20 +189,17 @@ impl Lowerer<'_> {
         };
         // PostgreSQL prefers an unmodified input for INNER JOIN USING. Equal numerics
         // can have different display scales, which changes the rounding of AVG.
-        let numeric_typmod = left.numeric_typmod.filter(|m| Some(*m) == right.numeric_typmod);
-        let source = if kind == JoinKind::Inner
-            && left.numeric_typmod.is_some()
-            && right.numeric_typmod.is_none()
-        {
-            right
-        } else {
-            left
-        };
+        let typmod = left.ty.typmod.filter(|m| Some(*m) == right.ty.typmod);
+        let source =
+            if kind == JoinKind::Inner && left.ty.typmod.is_some() && right.ty.typmod.is_none() {
+                right
+            } else {
+                left
+            };
         let merged = BoundColumn {
             name,
             target: source.target.clone(),
-            ty: left.ty,
-            numeric_typmod,
+            ty: ColumnType { typmod, ..left.ty },
             merged: true,
         };
         Ok((merged, eq))

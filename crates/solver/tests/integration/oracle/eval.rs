@@ -87,11 +87,11 @@ fn validate_cell(
     cell: &CellValue,
     policy: NullabilityPolicy,
 ) -> Result<(), OracleError> {
-    if !cell.matches_type(col_def.ty) {
+    if !cell.matches_type(col_def.ty.sql) {
         return Err(OracleError::CellTypeMismatch {
             table: table.clone(),
             column: col_def.name.clone(),
-            expected: col_def.ty,
+            expected: col_def.ty.sql,
             actual: cell.clone(),
         });
     }
@@ -111,7 +111,7 @@ fn validate_numeric_typmod(
     row_index: usize,
     cell: &CellValue,
 ) -> Result<(), OracleError> {
-    let (CellValue::Numeric(numeric), Some(typmod)) = (cell, col_def.numeric_typmod) else {
+    let (CellValue::Numeric(numeric), Some(typmod)) = (cell, col_def.ty.typmod) else {
         return Ok(());
     };
     // PostgreSQL stores a numeric(p,s) value rounded to scale s and rejects magnitudes of

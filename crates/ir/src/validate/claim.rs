@@ -43,7 +43,7 @@ mod tests {
     use crate::schema::{Catalog, ColumnDef, SqlType, TableSchema};
 
     fn column_def(name: &str, nullable: bool) -> ColumnDef {
-        ColumnDef { name: ColumnName::new(name), ty: SqlType::Int, nullable, numeric_typmod: None }
+        ColumnDef { name: ColumnName::new(name), ty: SqlType::Int.into(), nullable }
     }
 
     fn catalog() -> Catalog {

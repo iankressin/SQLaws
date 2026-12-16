@@ -3,8 +3,8 @@ use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::subsequence;
 use sqlws_ir::{
-    Catalog, ColumnDef, ColumnName, LawName, NumericTypmod, RelationalExpression, SqlType,
-    TableName, TableSchema,
+    Catalog, ColumnDef, ColumnName, ColumnType, LawName, NumericTypmod, RelationalExpression,
+    SqlType, TableName, TableSchema,
 };
 use sqlws_laws::{
     Call, Form, Forms, LawError, Param, Relation, Site, Value, as_axiom, bind, candidates, forms,
@@ -65,11 +65,10 @@ fn column_def_strategy(
         None => column_type_strategy(),
     };
     (column_type, any::<bool>())
-        .prop_map(move |((ty, numeric_typmod), nullable)| ColumnDef {
+        .prop_map(move |((sql, typmod), nullable)| ColumnDef {
             name: ColumnName::new(name),
-            ty,
+            ty: ColumnType { sql, typmod, collation: None },
             nullable,
-            numeric_typmod,
         })
         .boxed()
 }

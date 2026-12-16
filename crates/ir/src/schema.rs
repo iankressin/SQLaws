@@ -28,13 +28,38 @@ impl SqlType {
     }
 }
 
+/// A text collation whose ordering the verifier models.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum Collation {
+    BuiltinCUtf8,
+}
+
+/// The type of a column or expression, with the modifiers `PostgreSQL` attaches to it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct ColumnType {
+    pub sql: SqlType,
+    pub typmod: Option<NumericTypmod>,
+    pub collation: Option<Collation>,
+}
+
+impl ColumnType {
+    #[must_use]
+    pub const fn numeric(typmod: Option<NumericTypmod>) -> Self {
+        Self { sql: SqlType::Numeric, typmod, collation: None }
+    }
+}
+
+impl From<SqlType> for ColumnType {
+    fn from(sql: SqlType) -> Self {
+        Self { sql, typmod: None, collation: None }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct ColumnDef {
     pub name: ColumnName,
-    pub ty: SqlType,
+    pub ty: ColumnType,
     pub nullable: bool,
-    #[serde(default)]
-    pub numeric_typmod: Option<NumericTypmod>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -65,10 +90,8 @@ impl Catalog {
 pub struct OutputColumn {
     pub qualifier: Option<TableQualifier>,
     pub name: ColumnName,
-    pub ty: SqlType,
+    pub ty: ColumnType,
     pub nullable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub numeric_typmod: Option<NumericTypmod>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -79,6 +102,33 @@ pub struct OutputSchema {
 }
 
 impl OutputSchema {
+    /// The columns of base table `name`, visible by its table name.
+    #[must_use]
+    pub fn of_table(name: &TableName, table: &TableSchema) -> Self {
+        let columns = table
+            .columns
+            .iter()
+            .map(|col| OutputColumn {
+                qualifier: None,
+                name: col.name.clone(),
+                ty: col.ty,
+                nullable: col.nullable,
+            })
+            .collect();
+        Self::with_scopes(columns, BTreeSet::new()).requalified(name.qualifier())
+    }
+
+    /// The same columns, all visible only through `qualifier`.
+    #[must_use]
+    pub fn requalified(self, qualifier: TableQualifier) -> Self {
+        let columns = self
+            .columns
+            .into_iter()
+            .map(|col| OutputColumn { qualifier: Some(qualifier.clone()), ..col })
+            .collect();
+        Self::with_scopes(columns, BTreeSet::from([qualifier]))
+    }
+
     #[must_use]
     pub fn from_columns(columns: Vec<OutputColumn>) -> Self {
         let scopes = columns.iter().filter_map(|col| col.qualifier.clone()).collect();
@@ -102,6 +152,15 @@ impl OutputSchema {
     /// [`IrError::UnknownColumn`] if no column matches `col_ref`, or [`IrError::AmbiguousColumn`]
     /// if multiple columns match.
     pub fn resolve(&self, col_ref: &ColumnRef) -> Result<&OutputColumn, IrError> {
+        let index = self.position(col_ref)?;
+        self.columns.get(index).ok_or_else(|| IrError::UnknownColumn(col_ref.clone()))
+    }
+
+    /// The index of the column `col_ref` names.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`OutputSchema::resolve`].
+    pub fn position(&self, col_ref: &ColumnRef) -> Result<usize, IrError> {
         if let Some(table) = &col_ref.table {
             // PostgreSQL resolves a qualified table reference before looking up the column name,
             // so `orders.only_s1` is ambiguous whenever both `s1.orders` and `s2.orders` are in scope.
@@ -114,8 +173,9 @@ impl OutputSchema {
                 return Err(IrError::AmbiguousTable(table.name().clone()));
             }
         }
-        let mut matches =
-            self.columns.iter().filter(|col| col_ref.matches(col.qualifier.as_ref(), &col.name));
+        let mut matches = self.columns.iter().enumerate().filter_map(|(index, col)| {
+            col_ref.matches(col.qualifier.as_ref(), &col.name).then_some(index)
+        });
         let Some(first) = matches.next() else {
             return Err(IrError::UnknownColumn(col_ref.clone()));
         };
@@ -150,18 +210,10 @@ mod tests {
 
     #[test]
     fn table_schema_and_catalog_lookups_return_expected_entries() {
-        let id = ColumnDef {
-            name: ColumnName::new("id"),
-            ty: SqlType::Int,
-            nullable: false,
-            numeric_typmod: None,
-        };
-        let note = ColumnDef {
-            name: ColumnName::new("note"),
-            ty: SqlType::Text,
-            nullable: true,
-            numeric_typmod: None,
-        };
+        let id =
+            ColumnDef { name: ColumnName::new("id"), ty: SqlType::Int.into(), nullable: false };
+        let note =
+            ColumnDef { name: ColumnName::new("note"), ty: SqlType::Text.into(), nullable: true };
         let users = TableSchema { columns: vec![id.clone(), note.clone()] };
 
         assert_eq!(users.column(&ColumnName::new("id")), Some(&id));
@@ -178,13 +230,7 @@ mod tests {
     }
 
     fn sample_col(qualifier: Option<TableQualifier>, name: &str, nullable: bool) -> OutputColumn {
-        OutputColumn {
-            qualifier,
-            name: ColumnName::new(name),
-            ty: SqlType::Int,
-            nullable,
-            numeric_typmod: None,
-        }
+        OutputColumn { qualifier, name: ColumnName::new(name), ty: SqlType::Int.into(), nullable }
     }
 
     #[test]
@@ -239,24 +285,21 @@ mod tests {
     #[test]
     fn output_schema_resolve_detects_ambiguous_table_before_column_lookup() {
         let order_id = OutputColumn {
-            numeric_typmod: None,
             qualifier: Some(TableName::public("orders").qualifier()),
             name: ColumnName::new("id"),
-            ty: SqlType::Int,
+            ty: SqlType::Int.into(),
             nullable: false,
         };
         let only_public = OutputColumn {
-            numeric_typmod: None,
             qualifier: Some(TableName::public("orders").qualifier()),
             name: ColumnName::new("only_public"),
-            ty: SqlType::Int,
+            ty: SqlType::Int.into(),
             nullable: false,
         };
         let billing_order_id = OutputColumn {
-            numeric_typmod: None,
             qualifier: Some(TableName::qualified("billing", "orders").qualifier()),
             name: ColumnName::new("id"),
-            ty: SqlType::Int,
+            ty: SqlType::Int.into(),
             nullable: true,
         };
         let both =

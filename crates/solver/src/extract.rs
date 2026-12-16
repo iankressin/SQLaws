@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use sqlws_ir::numeric::{MAX_FRACTIONAL_DIGITS, MAX_INTEGER_DIGITS};
 use sqlws_ir::{
     Catalog, CellValue, ColumnName, Counterexample, Date, Decimal, Numeric, NumericParseError,
-    OutputSchema, Row, SqlType, TableInstance, Timestamp, Witness,
+    OutputColumn, OutputSchema, Row, SqlType, TableInstance, Timestamp, Witness,
 };
 use z3::Model;
 use z3::ast::{Bool, Int, Real};
@@ -11,9 +11,7 @@ use z3::ast::{Bool, Int, Real};
 use crate::domain::DecimalRefinement;
 use crate::engine::Encoded;
 use crate::error::{Result, SolverError};
-use crate::sym::{
-    NumericKind, SymColMeta, SymInputs, SymNumericVal, SymRow, SymTable, SymVal, lookup_table,
-};
+use crate::sym::{NumericKind, SymInputs, SymNumericVal, SymRow, SymTable, SymVal, lookup_table};
 use crate::text_domain::{TextDecoder, TextDomain};
 
 #[derive(Debug)]
@@ -102,7 +100,7 @@ impl<'a> Extractor<'a> {
 
     fn first_present_row(&mut self, sym_table: &SymTable, label: &str) -> Result<Option<Row>> {
         let columns: Vec<ColumnName> =
-            sym_table.schema.iter().map(|meta| meta.name.clone()).collect();
+            sym_table.schema.columns.iter().map(|meta| meta.name.clone()).collect();
         for (row_idx, sym_row) in sym_table.rows.iter().enumerate() {
             let row_label = format!("{label}[{row_idx}]");
             if eval_bool(self.model, &sym_row.present, &format!("{row_label}.present"))? {
@@ -118,7 +116,7 @@ impl<'a> Extractor<'a> {
         label: &str,
         columns: Vec<ColumnName>,
     ) -> Result<TableInstance> {
-        validate_table_schema(&sym_table.schema, &columns, label)?;
+        validate_table_schema(&sym_table.schema.columns, &columns, label)?;
         let mut rows = Vec::new();
         for (row_idx, sym_row) in sym_table.rows.iter().enumerate() {
             let row_label = format!("{label}[{row_idx}]");
@@ -347,7 +345,7 @@ fn out_of_domain(symbol: &str, ty: SqlType, raw: i128) -> SolverError {
 }
 
 fn validate_table_schema(
-    schema: &[SymColMeta],
+    schema: &[OutputColumn],
     expected: &[ColumnName],
     label: &str,
 ) -> Result<()> {

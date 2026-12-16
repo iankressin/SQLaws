@@ -225,7 +225,7 @@ fn agg_op_strategy(schema: &OutputSchema) -> BoxedStrategy<AggOp> {
     let ordered: Vec<_> = schema
         .columns
         .iter()
-        .filter(|col| col.ty.is_orderable() || col.ty == SqlType::Text)
+        .filter(|col| col.ty.sql.is_orderable() || col.ty.sql == SqlType::Text)
         .map(|col| column_ref_for(schema, col, RefStyle::Qualified))
         .collect();
     if !ordered.is_empty() {

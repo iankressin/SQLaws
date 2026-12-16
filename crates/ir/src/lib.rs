@@ -35,6 +35,11 @@ pub use relational::{
     SortDirection,
 };
 pub use result::{CellValue, ClaimResult, Counterexample, Outcome, Row, TableInstance, Witness};
-pub use schema::{Catalog, ColumnDef, OutputColumn, OutputSchema, SqlType, TableSchema};
+pub use schema::{
+    Catalog, Collation, ColumnDef, ColumnType, OutputColumn, OutputSchema, SqlType, TableSchema,
+};
 pub use temporal::{CivilDate, CivilTime, Date, Timestamp, TimestampTzDisplay};
-pub use validate::{validate_catalog, validate_claim, validate_plan, validate_spec};
+pub use validate::{
+    aggregate_schema, expression_type, join_schema, project_schema, rename_schema, scan_qualifier,
+    validate_catalog, validate_claim, validate_plan, validate_spec,
+};

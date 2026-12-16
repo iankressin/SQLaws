@@ -3,8 +3,8 @@ use sqlws_frontend::{
     UtcOffset, parse_schema_toml,
 };
 use sqlws_ir::{
-    Catalog, ColumnDef, ColumnName, ColumnRef, IrError, LawName, NumericTypmod, SchemaName,
-    SqlType, TableName, TableSchema,
+    Catalog, ColumnDef, ColumnName, ColumnRef, ColumnType, IrError, LawName, NumericTypmod,
+    SchemaName, SqlType, TableName, TableSchema,
 };
 use sqlws_laws::{FilterRefusal, LawError};
 
@@ -234,7 +234,10 @@ fn parses_numeric_columns_with_and_without_typmods() {
     for (ty, numeric_typmod) in cases {
         let spec = parse_schema(&table("items", "price", ty));
         let items = spec.catalog().table(&TableName::public("items")).expect("items table");
-        let expected = ColumnDef { numeric_typmod, ..col("price", SqlType::Numeric, true) };
+        let expected = ColumnDef {
+            ty: ColumnType::numeric(numeric_typmod),
+            ..col("price", SqlType::Numeric, true)
+        };
         assert_eq!(items.columns, [expected], "`{ty}`");
     }
 }

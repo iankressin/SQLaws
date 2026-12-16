@@ -90,7 +90,7 @@ impl Law for ForeignKey {
             .flat_map(|child| {
                 parents
                     .iter()
-                    .filter(|(_, parent)| parent.ty == child.ty)
+                    .filter(|(_, parent)| parent.ty.sql == child.ty.sql)
                     .map(|(table, parent)| candidate(&child.name, table, &parent.name))
             })
             .collect()

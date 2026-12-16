@@ -71,7 +71,7 @@ impl<'c> Relation<'c> {
     /// # Errors
     /// Returns [`IrError::UnknownColumn`] or [`IrError::AmbiguousColumn`].
     pub fn column_type(&self, name: &ColumnName) -> Result<SqlType, IrError> {
-        Ok(self.output_column(name)?.ty)
+        Ok(self.output_column(name)?.ty.sql)
     }
 
     #[must_use]
@@ -246,9 +246,8 @@ mod tests {
             [OutputColumn {
                 qualifier: None,
                 name: name("k"),
-                ty: SqlType::Int,
+                ty: SqlType::Int.into(),
                 nullable: true,
-                numeric_typmod: None
             }]
         );
         assert_eq!(projected.table(), None);
