@@ -56,10 +56,8 @@ fn payments_key() -> Call {
 fn orders_payments_join_plan(kind: JoinKind) -> RelationalExpression {
     let on = eq(qcol("o", "order_id"), qcol("p", "order_id"));
     let joined = join(kind, scan("orders", Some("o")), scan("payments", Some("p")), on);
-    project(
-        joined,
-        vec![(qcol("o", "order_id"), "order_id"), (qcol("p", "payment_id"), "payment_id")],
-    )
+    let items = vec![(qcol("o", "order_id"), "order_id"), (qcol("p", "payment_id"), "payment_id")];
+    project(joined, items)
 }
 
 fn orders_customers(customer_id_type: &str) -> Verifier {

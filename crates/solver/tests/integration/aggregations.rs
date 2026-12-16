@@ -60,10 +60,8 @@ fn orders_left_join_payments() -> RelationalExpression {
 }
 
 fn amounts_by_order(joined: RelationalExpression) -> RelationalExpression {
-    project(
-        joined,
-        vec![(qcol("o", "order_id"), "order_id"), (qcol("o", "amount"), "total_amount")],
-    )
+    let items = vec![(qcol("o", "order_id"), "order_id"), (qcol("o", "amount"), "total_amount")];
+    project(joined, items)
 }
 
 fn orders_customers(customer_id_type: &str) -> Verifier {
@@ -74,12 +72,8 @@ fn orders_customers(customer_id_type: &str) -> Verifier {
 
 fn inner_join_orders_customers_amount_plan() -> RelationalExpression {
     let on = eq(qcol("o", "customer_id"), qcol("c", "customer_id"));
-    amounts_by_order(join(
-        JoinKind::Inner,
-        scan("orders", Some("o")),
-        scan("customers", Some("c")),
-        on,
-    ))
+    let joined = join(JoinKind::Inner, scan("orders", Some("o")), scan("customers", Some("c")), on);
+    amounts_by_order(joined)
 }
 
 fn order_amounts() -> Verifier {
@@ -95,11 +89,8 @@ fn orders_with_nullable_note() -> Verifier {
 }
 
 fn group_by_nullable_key_sum_plan() -> RelationalExpression {
-    aggregate(
-        scan("orders", None),
-        vec![uref("customer_id")],
-        vec![agg_sum(uref("amount"), "total")],
-    )
+    let total = vec![agg_sum(uref("amount"), "total")];
+    aggregate(scan("orders", None), vec![uref("customer_id")], total)
 }
 
 fn count_aggregate(group_by: Vec<ColumnRef>) -> RelationalExpression {

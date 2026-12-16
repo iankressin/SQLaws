@@ -173,12 +173,8 @@ fn nan_equals_nan_in_unique_axioms_distinct_group_by_and_join_keys() {
         t("x numeric", 3).proves(&plan, &unique_law(&["x"], false));
     }
 
-    let self_join = join(
-        JoinKind::Left,
-        scan("t", Some("a")),
-        scan("t", Some("b")),
-        eq(qcol("a", "x"), qcol("b", "x")),
-    );
+    let on = eq(qcol("a", "x"), qcol("b", "x"));
+    let self_join = join(JoinKind::Left, scan("t", Some("a")), scan("t", Some("b")), on);
     let matched = filter(self_join, is_not_null(qcol("a", "x")));
     let plan = project(matched, vec![(qcol("a", "x"), "ax"), (qcol("b", "x"), "bx")]);
     t("x numeric", 2).proves(&plan, &not_null_law("bx"));
@@ -247,10 +243,8 @@ fn grouped_numeric_sums_preserve_the_total_even_with_nan_and_infinities() {
     let law = preserves_sum_law("t", "amount", "total");
     t(columns, 3).proves(&grouped, &law);
 
-    let positive = project(
-        scan_where("t", gt(ucol("amount"), numeric_lit("0"))),
-        vec![(ucol("amount"), "total")],
-    );
+    let positive_rows = scan_where("t", gt(ucol("amount"), numeric_lit("0")));
+    let positive = project(positive_rows, vec![(ucol("amount"), "total")]);
     let cx = t(columns, 2).find_violation(&positive, &law).expect("dropping rows changes SUM");
     assert!(!input_table(&cx, "t").rows.is_empty());
 }
@@ -258,11 +252,8 @@ fn grouped_numeric_sums_preserve_the_total_even_with_nan_and_infinities() {
 #[test]
 fn dump_smt2_numeric_grouped_sum_preserves_sum_matches_snapshot() {
     let orders = tables(&[("orders", "customer_id int, amount numeric(10,2), fee numeric")]);
-    let grouped = aggregate(
-        rename(scan("orders", None), "o"),
-        vec![uref("customer_id")],
-        vec![agg_sum(uref("amount"), "total")],
-    );
+    let total = vec![agg_sum(uref("amount"), "total")];
+    let grouped = aggregate(rename(scan("orders", None), "o"), vec![uref("customer_id")], total);
     let law = preserves_sum_law("orders", "amount", "total");
     let verification = verifier(orders, 2).spec(&law);
     let first = law_smt2(&grouped, &verification, &law, 2).expect("dump_smt2 succeeds");

@@ -245,8 +245,8 @@ pub(crate) fn tables(tables: &[(&str, &str)]) -> Catalog {
     catalog(tables.iter().map(|&(table, ddl)| table_schema(table, columns(ddl))).collect())
 }
 
-/// Columns written like SQL DDL, `"id int not null, amount numeric(10,2)"`: a column is nullable
-/// unless it says `not null`, as in SQL.
+/// Columns written like SQL DDL and separated by `", "`, as in `"id int not null, amount
+/// numeric(10,2)"`: a column is nullable unless it says `not null`, as in SQL.
 pub(crate) fn columns(ddl: &str) -> Vec<ColumnDef> {
     let definition = |text: &str| {
         let words: Vec<&str> = text.split_whitespace().collect();

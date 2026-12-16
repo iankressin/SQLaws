@@ -19,6 +19,7 @@ pub(crate) const fn verifier(catalog: Catalog, max_bound: usize) -> Verifier {
 }
 
 impl Verifier {
+    /// The same catalog and bound under `axioms`.
     pub(crate) fn with(&self, axioms: Vec<Call>) -> Self {
         Self { axioms, ..self.clone() }
     }

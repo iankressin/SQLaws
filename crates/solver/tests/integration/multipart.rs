@@ -117,12 +117,9 @@ fn cross_schema_foreign_key_proves_when_non_null_and_allows_null_child() {
     let invoices = TableName::qualified("billing", "invoices");
     let orders = TableName::public("orders");
     let invoices_and_orders = |child_order_id_type: &str| {
+        let invoice_columns = format!("invoice_id int not null, order_id {child_order_id_type}");
         let cat = catalog(vec![
-            qtable(
-                "billing",
-                "invoices",
-                &format!("invoice_id int not null, order_id {child_order_id_type}"),
-            ),
+            qtable("billing", "invoices", &invoice_columns),
             qtable("public", "orders", "order_id int not null, customer text not null"),
         ]);
         verifier(cat, 3)
@@ -186,11 +183,8 @@ fn pathological_dotted_schema_and_table_names_keep_z3_symbols_independent() {
     assert!(smt2.contains("t1_\"a.b\".c"), "expected indexed t1 symbol in:\n{smt2}");
 
     let left_only = project(qscan(&left_table), vec![(q3col(&left_table, "v"), "left_v")]);
-    let cx = verifier(cat.clone(), 1).violates(
-        &left_only,
-        &not_null_law("left_v"),
-        &render_sql(&left_only),
-    );
+    let left_sql = render_sql(&left_only);
+    let cx = verifier(cat.clone(), 1).violates(&left_only, &not_null_law("left_v"), &left_sql);
     assert_eq!(cell(&cx.output, 0, "left_v"), &CellValue::Null);
 
     let neq_cx = verifier(cat, 2).violates(&plan, &law, &render_sql(&plan));
