@@ -303,7 +303,9 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
 fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
     let (ty, context) = match op {
         UnaryOp::Not => (SqlType::Bool, TypeContext::NotOperand),
-        UnaryOp::Neg => (arithmetic_operand_type(&[operand]), TypeContext::UnaryNegationOperand),
+        UnaryOp::Neg => {
+            (arithmetic_operand_type(&[operand.sql()]), TypeContext::UnaryNegationOperand)
+        }
         // SQL IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
         UnaryOp::IsNull | UnaryOp::IsNotNull => return Ok(Typed::known(SqlType::Bool, false)),
     };
@@ -343,7 +345,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
             TypeContext::OrderingComparison,
         ),
         BinaryOp::Add | BinaryOp::Sub => {
-            let ty = arithmetic_operand_type(&[left, right]);
+            let ty = arithmetic_operand_type(&[left.sql(), right.sql()]);
             (Some(ty), ty, TypeContext::ArithmeticOperand)
         }
         BinaryOp::And | BinaryOp::Or => {
@@ -363,9 +365,8 @@ fn promotes_to_numeric(left: Option<SqlType>, right: Option<SqlType>) -> bool {
         && operands.into_iter().all(|ty| ty.is_none_or(SqlType::is_numeric))
 }
 
-fn arithmetic_operand_type(operands: &[Typed]) -> SqlType {
-    let numeric = operands.iter().any(|operand| operand.sql() == Some(SqlType::Numeric));
-    if numeric { SqlType::Numeric } else { SqlType::Int }
+fn arithmetic_operand_type(operands: &[Option<SqlType>]) -> SqlType {
+    if operands.contains(&Some(SqlType::Numeric)) { SqlType::Numeric } else { SqlType::Int }
 }
 
 fn ordering_operand_type(left: Typed, right: Typed) -> SqlType {
