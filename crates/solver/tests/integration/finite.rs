@@ -53,7 +53,7 @@ fn sum_of_x(group_by: &[&str]) -> RelationalExpression {
 }
 
 fn x_minus_x(input: RelationalExpression) -> RelationalExpression {
-    project(input, vec![(bin(BinaryOp::Sub, ucol("x"), ucol("x")), "total")])
+    project(input, vec![(sub(ucol("x"), ucol("x")), "total")])
 }
 
 #[test]

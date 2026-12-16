@@ -70,7 +70,7 @@ fn filtered_join_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
         .prop_flat_map(move |kind| {
             let (left_plan, right_plan) = (left.plan.clone(), right.plan.clone());
             let join_on = move |on| join(kind, left_plan.clone(), right_plan.clone(), on);
-            let placeholder_join = join_on(ScalarExpression::Literal(Literal::Bool(true)));
+            let placeholder_join = join_on(bool_lit(true));
             let combined = PlanState::from_plan(catalog.clone(), placeholder_join).schema;
             let catalog = catalog.clone();
             join_on_strategy(&left.schema, &right.schema, &combined)

@@ -97,7 +97,7 @@ pub(super) fn int_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrateg
     let child = int_expr_strategy(schema, depth - 1);
     let neg = child.clone().prop_map(|expr| unary(UnaryOp::Neg, expr));
     let plus = (child.clone(), child.clone()).prop_map(|(left, right)| add(left, right));
-    let minus = (child.clone(), child).prop_map(|(left, right)| bin(BinaryOp::Sub, left, right));
+    let minus = (child.clone(), child).prop_map(|(left, right)| sub(left, right));
     prop_oneof![4 => leaf, 1 => neg, 1 => plus, 1 => minus].boxed()
 }
 

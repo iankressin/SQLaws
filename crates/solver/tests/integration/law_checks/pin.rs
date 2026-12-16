@@ -80,11 +80,11 @@ fn literal(cell: &CellValue) -> Option<Literal> {
 }
 
 fn conjunction(parts: impl IntoIterator<Item = ScalarExpression>) -> ScalarExpression {
-    parts.into_iter().reduce(and).unwrap_or(ScalarExpression::Literal(Literal::Bool(true)))
+    parts.into_iter().reduce(and).unwrap_or(bool_lit(true))
 }
 
 fn disjunction(parts: impl IntoIterator<Item = ScalarExpression>) -> ScalarExpression {
-    parts.into_iter().reduce(or).unwrap_or(ScalarExpression::Literal(Literal::Bool(false)))
+    parts.into_iter().reduce(or).unwrap_or(bool_lit(false))
 }
 
 pub(super) fn count_rows(input: RelationalExpression) -> RelationalExpression {

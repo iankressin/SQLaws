@@ -1,87 +1,8 @@
-use sqlws_ir::CellValue::{Bool, Int, Null};
+use sqlws_ir::CellValue::{Int, Null};
 
 use super::sql_render::render_sql;
 use super::temporal_pool::{date_pool, timestamp_pool};
 use crate::support::prelude::*;
-
-fn lit(literal: Literal) -> ScalarExpression {
-    ScalarExpression::Literal(literal)
-}
-
-fn sub(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    bin(BinaryOp::Sub, left, right)
-}
-
-fn token_cell(token: &str) -> CellValue {
-    match token {
-        "NULL" => Null,
-        "true" => Bool(true),
-        "false" => Bool(false),
-        _ if token.starts_with('\'') => text_cell(token.trim_matches('\'')),
-        _ if token.contains('.') => numeric_cell(token),
-        _ => Int(token.parse().unwrap_or_else(|err| panic!("bad integer cell `{token}`: {err}"))),
-    }
-}
-
-/// Builds a table from space-separated column names and `;`-separated rows of space-separated
-/// cells: `NULL`, `true`, `false`, `'text'`, a NUMERIC with a decimal point, or an INT.
-fn rows(columns: &str, data: &str) -> TableInstance {
-    let names: Vec<&str> = columns.split_whitespace().collect();
-    let lines = data.split(';').filter(|line| !line.trim().is_empty());
-    let rows = lines.map(|line| Row { cells: line.split_whitespace().map(token_cell).collect() });
-    table_rows(&names, rows.collect())
-}
-
-struct Db {
-    catalog: Catalog,
-    tables: Dataset,
-}
-
-/// Tables as `(name, columns as in [`columns`], rows as in [`rows`])`, where `schema.table` names
-/// a table outside `public`.
-fn db(specs: &[(&str, &str, &str)]) -> Db {
-    let mut catalog = Catalog { tables: BTreeMap::new() };
-    let mut tables = BTreeMap::new();
-    for &(name, ddl, data) in specs {
-        let table = name.split_once('.').map_or_else(
-            || TableName::public(name),
-            |(schema, table)| TableName::qualified(schema, table),
-        );
-        let columns = columns(ddl);
-        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
-        tables.insert(table.clone(), rows(&names.join(" "), data));
-        catalog.tables.insert(table, TableSchema { columns });
-    }
-    Db { catalog, tables }
-}
-
-impl Db {
-    fn emptied(&self) -> Self {
-        let tables = normalize_inputs(&self.catalog, &Dataset::new());
-        Self { catalog: self.catalog.clone(), tables }
-    }
-
-    fn assert_renders(&self, plan: &RelationalExpression, expected: &str) {
-        validate_plan(&self.catalog, plan).expect("unit-test IR plan must be valid");
-        assert_eq!(render_sql(plan), expected);
-    }
-
-    fn assert_replays(&self, plan: &RelationalExpression, columns: &str, data: &str) {
-        self.assert_replays_to(plan, &rows(columns, data));
-    }
-
-    fn assert_replays_to(&self, plan: &RelationalExpression, expected: &TableInstance) {
-        validate_plan(&self.catalog, plan).expect("unit-test IR plan must be valid");
-        let sql = render_sql(plan);
-        let actual = execute_in_duckdb(&sql, &self.catalog, &self.tables)
-            .unwrap_or_else(|err| panic!("DuckDB failed for rendered SQL `{sql}`: {err:?}"));
-        assert_bag_eq(expected, &actual).unwrap_or_else(|err| {
-            panic!(
-                "rendered SQL bag mismatch:\nsql: {sql}\nexpected: {expected:#?}\nactual: {actual:#?}\nerror: {err:?}"
-            )
-        });
-    }
-}
 
 #[test]
 fn renders_literals_escaping_and_operators() {
@@ -91,8 +12,8 @@ fn renders_literals_escaping_and_operators() {
         vec![
             (null_lit(), "n"),
             (int_lit(-7), "i"),
-            (lit(Literal::Bool(true)), "bt"),
-            (lit(Literal::Bool(false)), "bf"),
+            (bool_lit(true), "bt"),
+            (bool_lit(false), "bf"),
             (text_lit("it's"), "s"),
             (unary(UnaryOp::Not, col("f")), "un"),
             (unary(UnaryOp::Neg, col("x")), "ug"),
@@ -161,7 +82,7 @@ fn renders_project_over_grouped_and_global_aggregates() {
 #[test]
 fn renders_non_canonical_nesting_via_subquery_alias() {
     let inner_proj = project(scan("t", None), vec![(qcol("t", "x"), "x")]);
-    let above_ten = and(gt(ucol("x"), int_lit(10)), lit(Literal::Bool(true)));
+    let above_ten = and(gt(ucol("x"), int_lit(10)), bool_lit(true));
     let predicate = or(lt(ucol("x"), int_lit(0)), above_ten);
     let outer_proj = project(filter(inner_proj, predicate), vec![(ucol("x"), "y")]);
     let expected = concat!(
@@ -313,7 +234,7 @@ fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
     let (literals, cells): (Vec<_>, Vec<_>) = dates.chain(timestamps).chain(instants).unzip();
     let aliases: Vec<String> = (0..literals.len()).map(|idx| format!("v{idx}")).collect();
     let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
-    let items = literals.into_iter().map(lit).zip(alias_refs.iter().copied());
+    let items = literals.into_iter().map(ScalarExpression::Literal).zip(alias_refs.iter().copied());
     let plan = project(scan("t", None), items.collect());
     let expected = table_rows(&alias_refs, vec![Row { cells }]);
     db(&[("t", "x int not null", "1")]).assert_replays_to(&plan, &expected);
@@ -360,8 +281,8 @@ fn rendered_typed_nulls_follow_three_valued_logic_in_duckdb() {
         vec![
             (lt(ucol("d"), typed_null_lit(SqlType::Date)), "d_lt"),
             (eq(typed_null_lit(SqlType::Int), ucol("x")), "x_eq"),
-            (and(typed_null_lit(SqlType::Bool), lit(Literal::Bool(false))), "and_f"),
-            (or(typed_null_lit(SqlType::Bool), lit(Literal::Bool(true))), "or_t"),
+            (and(typed_null_lit(SqlType::Bool), bool_lit(false)), "and_f"),
+            (or(typed_null_lit(SqlType::Bool), bool_lit(true)), "or_t"),
             (unary(UnaryOp::Not, typed_null_lit(SqlType::Bool)), "not_n"),
             (is_null(typed_null_lit(SqlType::Timestamp)), "is_n"),
             (add(typed_null_lit(SqlType::Int), ucol("x")), "plus"),

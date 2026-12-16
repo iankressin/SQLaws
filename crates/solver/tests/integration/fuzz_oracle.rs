@@ -147,7 +147,7 @@ fn fuzz_join_aggregate_queries() {
 #[test]
 fn committed_regression_case_replays_postgres_domain_witnesses_in_duckdb() {
     let a_col = |column: &str| qcol("a", column);
-    let b_minus_a = bin(BinaryOp::Sub, qcol("b", "c0"), a_col("c0"));
+    let b_minus_a = sub(qcol("b", "c0"), a_col("c0"));
     let on = or(neq(a_col("c2"), qcol("b", "c2")), and(a_col("c1"), lte(b_minus_a, a_col("c0"))));
     let joined = join(JoinKind::Left, scan("t0", Some("a")), scan("t0", Some("b")), on);
     let since = Timestamp::from_micros(-63_082_281_600_000_001).expect("PostgreSQL timestamp");

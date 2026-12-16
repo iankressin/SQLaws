@@ -112,7 +112,7 @@ fn count_star_versus_count_nullable_column() {
     orders_with_nullable_note().proves(&ungrouped, &not_null_law("all_rows"));
     orders_with_nullable_note().proves(&ungrouped, &not_null_law("non_null_rows"));
     let col = |name| (ucol(name), name);
-    let diff = bin(BinaryOp::Sub, ucol("all_rows"), ucol("non_null_rows"));
+    let diff = sub(ucol("all_rows"), ucol("non_null_rows"));
     let diverging = filter(ungrouped, gt(diff, int_lit(0)));
     let items = vec![(null_lit(), "diff_marker"), col("all_rows"), col("non_null_rows")];
     let sql = "SELECT NULL AS diff_marker, agg.all_rows AS all_rows, \

@@ -83,8 +83,9 @@ macro_rules! literals {
     )*};
 }
 
-literals!(int_lit(i64) => Int, date_lit(Date) => Date, timestamp_lit(Timestamp) => Timestamp,
-    timestamptz_lit(Timestamp) => TimestampTz, typed_null_lit(SqlType) => TypedNull);
+literals!(int_lit(i64) => Int, bool_lit(bool) => Bool, date_lit(Date) => Date,
+    timestamp_lit(Timestamp) => Timestamp, timestamptz_lit(Timestamp) => TimestampTz,
+    typed_null_lit(SqlType) => TypedNull);
 
 pub(crate) fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
     ScalarExpression::Unary { op, expr: Box::new(expr) }
@@ -276,7 +277,7 @@ macro_rules! binary_operators {
 }
 
 binary_operators!(and => And, or => Or, eq => Eq, neq => Neq, gt => Gt, gte => Gte, lt => Lt,
-    lte => Lte, add => Add);
+    lte => Lte, add => Add, sub => Sub);
 
 pub(crate) fn is_null(expr: ScalarExpression) -> ScalarExpression {
     unary(UnaryOp::IsNull, expr)

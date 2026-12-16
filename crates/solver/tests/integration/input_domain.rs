@@ -64,7 +64,7 @@ fn narrowed_timestamps_stay_in_range_or_infinite_while_dates_keep_postgresql_ful
         let after_max = notes_where(gt(ucol("at"), literal(max)));
         let (cx, _) = violated(typed_events.outcome_in(&after_max, &law, domain));
         assert!(event_instants(&cx).contains(&Timestamp::INFINITY), "{ty}: infinity stays allowed");
-        let every_row = notes_where(ScalarExpression::Literal(Literal::Bool(true)));
+        let every_row = notes_where(bool_lit(true));
         let (cx, _) = violated(typed_events.outcome_in(&every_row, &law, domain));
         for at in event_instants(&cx) {
             assert!(!at.is_finite() || (min <= at && at <= max), "{ty}: {at} escapes the range");
