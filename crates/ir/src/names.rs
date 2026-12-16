@@ -274,14 +274,8 @@ pub(crate) fn write_quoted(text: &str, quote: char, f: &mut fmt::Formatter<'_>) 
 }
 
 fn is_unquoted_sql_ident(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    if !(first.is_ascii_lowercase() || first == b'_') {
-        return false;
-    }
-    bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    let is_ident = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+    name.bytes().next().is_some_and(|first| !first.is_ascii_digit()) && name.bytes().all(is_ident)
 }
 
 fn parse_sql_ident(input: &str) -> Option<(String, &str)> {
@@ -294,22 +288,17 @@ fn parse_sql_ident(input: &str) -> Option<(String, &str)> {
 }
 
 fn parse_quoted_sql_ident(rest: &str) -> Option<(String, &str)> {
-    let mut out = String::new();
-    let mut chars = rest.char_indices();
-    while let Some((idx, ch)) = chars.next() {
-        if ch != '"' {
-            out.push(ch);
-            continue;
-        }
-        let after = rest.get(idx + 1..)?;
-        if after.starts_with('"') {
-            out.push('"');
-            chars.next();
-            continue;
-        }
-        return Some((out, after));
+    let mut ident = String::new();
+    let mut remaining = rest;
+    loop {
+        let (chunk, after_quote) = remaining.split_once('"')?;
+        ident.push_str(chunk);
+        let Some(after_doubled_quote) = after_quote.strip_prefix('"') else {
+            return Some((ident, after_quote));
+        };
+        ident.push('"');
+        remaining = after_doubled_quote;
     }
-    None
 }
 
 fn parse_canonical_table_name(input: &str) -> Option<TableName> {
@@ -322,12 +311,9 @@ fn parse_canonical_table_qualifier(input: &str) -> Option<TableQualifier> {
     if rest.is_empty() {
         return Some(TableQualifier::unqualified(RelationName::new(first)));
     }
-    let rest = rest.strip_prefix('.')?;
-    let (second, tail) = parse_sql_ident(rest)?;
-    if !tail.is_empty() {
-        return None;
-    }
-    Some(TableQualifier::qualified(SchemaName::new(first), RelationName::new(second)))
+    let (second, tail) = parse_sql_ident(rest.strip_prefix('.')?)?;
+    let qualified = TableQualifier::qualified(SchemaName::new(first), RelationName::new(second));
+    tail.is_empty().then_some(qualified)
 }
 
 #[cfg(test)]
