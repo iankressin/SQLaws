@@ -24,20 +24,13 @@ pub(crate) fn violation(
         return Err(ViolationError::MissingProbe { probe: witness.probe });
     };
     let columns = validate_plan(catalog, &probe.rows)?.columns;
-    probe.says.0.iter().map(|piece| piece_text(piece, &columns, &witness.row)).collect()
-}
-
-fn piece_text(
-    piece: &Piece,
-    columns: &[OutputColumn],
-    row: &Row,
-) -> Result<String, ViolationError> {
-    match piece {
+    let piece_text = |piece: &Piece| match piece {
         Piece::Text(text) => Ok(text.clone()),
         Piece::Value(column) | Piece::Count(column) => {
-            witness_cell(columns, row, column).map(sentence_cell)
+            witness_cell(&columns, &witness.row, column).map(sentence_cell)
         }
-    }
+    };
+    probe.says.0.iter().map(piece_text).collect()
 }
 
 fn witness_cell<'r>(
