@@ -281,13 +281,15 @@ Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) inc
 
 ### Check on save
 
-Install the language server alongside the CLI and make sure your editor can find both on `PATH`.
+For **VS Code or Cursor**, [build and install the SQLWS extension](https://github.com/iankressin/sqlws/blob/main/editors/vscode/README.md). The platform-specific VSIX includes the language server and checker.
+
+For [Neovim 0.11+](https://github.com/iankressin/sqlws/blob/main/editors/nvim/sqlws.lua) or [another LSP editor](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md), install the language server alongside the CLI and make sure your editor can find both on `PATH`.
 
 ```sh
 cargo install --locked --git https://github.com/iankressin/sqlws sqlws-lsp
 ```
 
-Use the [Neovim 0.11+ configuration](https://github.com/iankressin/sqlws/blob/main/editors/nvim/sqlws.lua) or [set up another LSP editor](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md). The server looks for the nearest `schema.toml` up to your workspace root.
+The server looks for the nearest `schema.toml` up to your workspace root.
 
 Save your SQL file to run the checks. Hover over a law to see its result and any rows that break it.
 
