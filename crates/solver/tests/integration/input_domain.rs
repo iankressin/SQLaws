@@ -31,28 +31,18 @@ fn event_instants(cx: &Counterexample) -> Vec<Timestamp> {
     events.rows.iter().map(|row| instant(&row.cells[at])).collect()
 }
 
-fn outcomes(
-    plan: &RelationalExpression,
-    events: &Verifier,
-    law: &Call,
-    domain: InputDomain,
-) -> (Outcome, Outcome) {
-    let full = events.outcome_in(plan, law, InputDomain::POSTGRES);
-    (full, events.outcome_in(plan, law, domain))
-}
-
 fn assert_broken_only_outside(
     ty: SqlType,
     finite_outside: ScalarExpression,
     is_outside: impl Fn(Timestamp) -> bool,
     side: &str,
 ) {
-    let domain = twentieth_and_twenty_first_centuries();
     let events = events(ty, 2);
-    let (full, narrowed) =
-        outcomes(&notes_where(finite_outside), &events, &not_null_law("note"), domain);
+    let plan = notes_where(finite_outside);
+    let law = not_null_law("note");
+    let narrowed = events.outcome_in(&plan, &law, twentieth_and_twenty_first_centuries());
     assert!(is_proven_up_to(&narrowed, 2), "{ty} {side}: {narrowed:?}");
-    let (cx, _) = violated(full);
+    let (cx, _) = violated(events.outcome_in(&plan, &law, InputDomain::POSTGRES));
     let witness = event_instants(&cx).into_iter().find(|at| is_outside(*at) && at.is_finite());
     assert!(witness.is_some(), "{ty}: the witness lies {side}: {cx:?}");
 }
@@ -79,12 +69,10 @@ fn narrowed_counterexamples_stay_inside_the_range_or_at_an_infinity() {
     for ty in TIMESTAMP_TYPES {
         let events = events(ty, 3);
         let after_max = notes_where(gt(ucol("at"), lit_of(ty, max)));
-        let (_, narrowed) = outcomes(&after_max, &events, &law, domain);
-        let instants = event_instants(&violated(narrowed).0);
+        let instants = event_instants(&violated(events.outcome_in(&after_max, &law, domain)).0);
         assert!(instants.contains(&Timestamp::INFINITY), "{ty}: infinity stays allowed");
         let every_row = notes_where(ScalarExpression::Literal(Literal::Bool(true)));
-        let (_, narrowed) = outcomes(&every_row, &events, &law, domain);
-        for at in event_instants(&violated(narrowed).0) {
+        for at in event_instants(&violated(events.outcome_in(&every_row, &law, domain)).0) {
             assert!(!at.is_finite() || (min <= at && at <= max), "{ty}: {at} escapes the range");
         }
     }
@@ -92,15 +80,15 @@ fn narrowed_counterexamples_stay_inside_the_range_or_at_an_infinity() {
 
 #[test]
 fn narrowing_timestamps_leaves_dates_on_postgresql_full_range() {
-    let domain = twentieth_and_twenty_first_centuries();
     let after_2100 = Date::from_civil(CivilDate::new(2100, 1, 2)).expect("valid date");
     let finite_after =
         and(gt(ucol("day"), date_lit(after_2100)), lt(ucol("day"), date_lit(Date::INFINITY)));
     let events = verifier(tables(&[("events", "note int, day date not null")]), 2);
-    let (full, narrowed) =
-        outcomes(&notes_where(finite_after), &events, &not_null_law("note"), domain);
-    assert!(matches!(full, Outcome::Violated { .. }));
-    assert!(matches!(narrowed, Outcome::Violated { .. }));
+    let plan = notes_where(finite_after);
+    for domain in [InputDomain::POSTGRES, twentieth_and_twenty_first_centuries()] {
+        let outcome = events.outcome_in(&plan, &not_null_law("note"), domain);
+        assert!(matches!(outcome, Outcome::Violated { .. }), "{outcome:?}");
+    }
 }
 
 #[test]

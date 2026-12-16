@@ -11,10 +11,6 @@ fn orders_customers(customer_id_type: &str) -> Verifier {
     verifier(tables(&[("orders", &order_columns), ("customers", "customer_id int not null")]), 3)
 }
 
-fn order_amounts() -> Verifier {
-    verifier(tables(&[("orders", "order_id int not null, amount int not null")]), 3)
-}
-
 fn orders_with_nullable_note() -> Verifier {
     verifier(tables(&[("orders", "order_id int not null, customer_id int, note text")]), 3)
 }
@@ -87,23 +83,21 @@ fn inner_join_preserves_sum_only_with_a_not_null_foreign_key_onto_a_unique_paren
 }
 
 #[test]
-fn distinct_breaks_preserves_sum_but_proves_unique_including_nulls() {
+fn distinct_breaks_preserves_sum_and_proves_unique_while_an_empty_ungrouped_sum_is_null() {
+    let order_amounts =
+        verifier(tables(&[("orders", "order_id int not null, amount int not null")]), 3);
     let amounts = distinct(project(scan("orders", None), vec![(ucol("amount"), "total_amount")]));
     let sql = "SELECT DISTINCT amount AS total_amount FROM orders";
-    let cx = order_amounts().violates(&amounts, &amount_sum(), sql);
+    let cx = order_amounts.violates(&amounts, &amount_sum(), sql);
     assert_eq!(input_table(&cx, "orders").rows.len(), 2);
     assert_eq!(cx.output.rows.len(), 1);
     let order_customers =
         verifier(tables(&[("orders", "order_id int not null, customer_id int")]), 3);
     let customers = distinct(project_columns(scan("orders", None), &["customer_id"]));
     order_customers.proves(&customers, &unique_law(&["customer_id"], false));
-}
 
-#[test]
-fn ungrouped_sum_on_empty_table_fails_not_null_while_preserving_sum() {
     let totals = vec![agg_sum(uref("amount"), "total"), agg_count_star("cnt")];
     let plan = aggregate(scan("orders", None), Vec::new(), totals);
-    let order_amounts = order_amounts();
     let sql = "SELECT SUM(amount) AS total, COUNT(*) AS cnt FROM orders";
     let cx = order_amounts.violates(&plan, &not_null_law("total"), sql);
     assert!(input_table(&cx, "orders").rows.is_empty());
