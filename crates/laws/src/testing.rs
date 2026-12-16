@@ -158,10 +158,8 @@ pub(crate) fn table_relation<'c>(catalog: &'c Catalog, table: &str) -> Relation<
 }
 
 pub(crate) fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
-    RelationalExpression::Scan {
-        table: TableName::public(table),
-        alias: alias.map(RelationName::new),
-    }
+    let alias = alias.map(RelationName::new);
+    RelationalExpression::Scan { table: TableName::public(table), alias }
 }
 
 pub(crate) fn filter(
