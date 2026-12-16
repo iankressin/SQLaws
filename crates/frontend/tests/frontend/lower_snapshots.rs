@@ -1,12 +1,12 @@
 use sqlws_frontend::{
     FrontendError, LoweredQuery, PreparedQuery, parse_sql_directives, prepare_query,
 };
-use sqlws_ir::{AggFunc, ColumnName, IrError, TableName, VerificationBound};
+use sqlws_ir::{AggFunc, IrError, TableName, VerificationBound};
 
 use crate::common::{
-    self, assert_ir_error_rows, assert_outcome, assert_outcomes, assert_plan_report,
-    assert_unsupported_rows, ir_source, join_wrapped_cells, parse_schema, rows, span_slice,
-    span_text,
+    self, assert_error_rows, assert_ir_error_rows, assert_outcome, assert_outcomes,
+    assert_plan_report, assert_unsupported_rows, ir_source, join_wrapped_cells, parse_schema, rows,
+    span_slice, span_text,
 };
 
 const SAMPLE_SCHEMA_TOML: &str = r#"
@@ -431,10 +431,9 @@ fn cte_and_base_table_sharing_a_column_name_need_qualified_references() {
     let schema =
         "orders(id int not null, customer_id int, amount int not null)\ncustomers(id int not null)";
     assert_plan_report(schema, SHARED_ID_PLANS);
-    let ambiguous =
-        "WITH r AS (SELECT id FROM orders) SELECT id FROM r INNER JOIN orders o ON r.id = o.id";
-    let err = common::lower_err(schema, ambiguous);
-    assert_eq!(*ir_source(&err), IrError::AmbiguousColumn(ColumnName::new("id")));
+    let ambiguous = "WITH r AS (SELECT id FROM orders) SELECT id FROM r INNER JOIN orders o ON r.id = o.id \
+                     | ambiguous column id | id";
+    assert_ir_error_rows(schema, ambiguous);
 }
 
 const UNSUPPORTED_CONSTRUCTS: &str = "
@@ -643,17 +642,16 @@ fn rejects_unknown_duplicate_and_ambiguous_names_with_spans() {
     assert_eq!(duplicate_offset, duplicate.find("r AS (SELECT order_id FROM ghost"));
 }
 
+const MISSING_ALIASES: &str = "
+SELECT SUM(amount) FROM orders | SUM(amount | expression `SUM(amount)` in SELECT list requires an explicit AS alias
+SELECT amount + 1 FROM orders | amount + 1 | expression `amount + 1` in SELECT list requires an explicit AS alias
+SELECT COUNT(DISTINCT customer_id) FROM orders | COUNT(DISTINCT customer_id | expression `COUNT(DISTINCT customer_id)` in SELECT list requires an explicit AS alias
+";
+
 #[test]
 fn rejects_missing_aliases_multiple_statements_and_empty_queries() {
-    for (sql, spanned) in [
-        ("SELECT SUM(amount) FROM orders", "SUM(amount"),
-        ("SELECT amount + 1 FROM orders", "amount + 1"),
-        ("SELECT COUNT(DISTINCT customer_id) FROM orders", "COUNT(DISTINCT customer_id"),
-    ] {
-        let err = lower_err(sql);
-        assert!(matches!(err, FrontendError::MissingAlias { .. }), "`{sql}`: {err:?}");
-        assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
-    }
+    let is_missing_alias = |err: &FrontendError| matches!(err, FrontendError::MissingAlias { .. });
+    assert_error_rows(SAMPLE_SCHEMA_TOML, "", MISSING_ALIASES, is_missing_alias);
     let sql = "SELECT order_id FROM orders; SELECT payment_id FROM payments";
     let err = lower_err(sql);
     assert!(matches!(err, FrontendError::MultipleStatements { count: 2, .. }), "{err:?}");

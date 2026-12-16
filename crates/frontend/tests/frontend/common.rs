@@ -55,28 +55,32 @@ pub(crate) fn columns(columns: &[OutputColumn]) -> String {
     columns.iter().map(column).collect::<Vec<_>>().join(", ")
 }
 
-/// Splits every non-blank line of a text table, other than `## heading` lines, into its `N` cells,
-/// separated by ` | `. A table with headings must start with one and have rows under each.
-pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
-    let lines: Vec<&str> = table.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    let is_heading = |line: &&str| line.starts_with("## ");
+/// The non-blank lines of `table`, untrimmed, other than `## heading` lines. A table with headings
+/// must start with one and have lines under each.
+fn checked_lines(table: &str) -> Vec<&str> {
+    let lines: Vec<&str> = table.lines().filter(|line| !line.trim().is_empty()).collect();
+    let is_heading = |line: &&str| line.trim_start().starts_with("## ");
     let sectioned = lines.iter().any(is_heading);
     let starts_with_heading = lines.first().is_some_and(is_heading);
     assert!(!sectioned || starts_with_heading, "text before the first `## heading` in {table:?}");
     for (index, heading) in lines.iter().enumerate().filter(|&(_, line)| is_heading(line)) {
         let has_rows = lines.get(index + 1).is_some_and(|next| !is_heading(next));
-        assert!(has_rows, "no rows under `{heading}`");
+        assert!(has_rows, "no rows under `{}`", heading.trim());
     }
-    let rows: Vec<[&str; N]> = lines
+    assert!(lines.iter().any(|line| !is_heading(line)), "expected at least one row in {table:?}");
+    lines.into_iter().filter(|line| !is_heading(line)).collect()
+}
+
+/// Splits every [`checked_lines`] line of a text table, trimmed, into its `N` cells, separated by
+/// ` | `.
+pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
+    checked_lines(table)
         .into_iter()
-        .filter(|line| !is_heading(line))
         .map(|line| {
-            let cells: Vec<&str> = line.split(" | ").collect();
+            let cells: Vec<&str> = line.trim().split(" | ").collect();
             cells.try_into().unwrap_or_else(|cells| panic!("expected {N} cells, got {cells:?}"))
         })
-        .collect();
-    assert!(!rows.is_empty(), "expected at least one row in {table:?}");
-    rows
+        .collect()
 }
 
 /// Groups every `N` consecutive non-blank lines of `text`, trimmed, into one case.
@@ -106,12 +110,12 @@ pub(crate) fn join_wrapped_cells(table: &str) -> String {
 }
 
 /// Asserts an inline plan report: every query, on one or more unindented lines, is followed by
-/// its indented plan and the `columns:` line of its output columns. Lines starting with `## ` are
-/// headings.
+/// its indented plan and the `columns:` line of its output columns, under optional `## headings`
+/// as in [`checked_lines`].
 pub(crate) fn assert_plan_report(schema: &str, report: &str) {
     let mut entries: Vec<String> = Vec::new();
     let mut previous_indented = true;
-    for line in report.lines().filter(|line| !line.is_empty() && !line.starts_with("## ")) {
+    for line in checked_lines(report) {
         let indented = line.starts_with(' ');
         if previous_indented && !indented {
             entries.push(String::new());
@@ -120,7 +124,6 @@ pub(crate) fn assert_plan_report(schema: &str, report: &str) {
         writeln!(entry, "{line}").expect("writing to a String succeeds");
         previous_indented = indented;
     }
-    assert!(!entries.is_empty(), "a plan report lists at least one query");
     for entry in entries {
         let query: Vec<&str> = entry.lines().take_while(|line| !line.starts_with(' ')).collect();
         let sql = query.join("\n");
@@ -243,12 +246,6 @@ pub(crate) fn assert_unsupported(sql: &str, err: &FrontendError, construct: &str
     assert_eq!(span_text(sql, err), spanned, "`{sql}`");
 }
 
-/// Asserts that lowering `sql` failed with the IR error `expected`, spanning `spanned`.
-pub(crate) fn assert_ir_error(sql: &str, err: &FrontendError, expected: &IrError, spanned: &str) {
-    assert_eq!(ir_source(err), expected, "`{sql}`");
-    assert_eq!(span_text(sql, err), spanned, "`{sql}`");
-}
-
 /// Asserts every `sql | construct | spanned` row of `table` with [`assert_unsupported`].
 pub(crate) fn assert_unsupported_rows(schema_toml: &str, table: &str) {
     for [sql, construct, spanned] in rows(table) {
@@ -286,6 +283,8 @@ pub(crate) fn described_ir_error(description: &str) -> IrError {
 /// [`described_ir_error`] `error`, spanning `spanned`.
 pub(crate) fn assert_ir_error_rows(schema_toml: &str, table: &str) {
     for [sql, error, spanned] in rows(table) {
-        assert_ir_error(sql, &lower_err(schema_toml, sql), &described_ir_error(error), spanned);
+        let err = lower_err(schema_toml, sql);
+        assert_eq!(ir_source(&err), &described_ir_error(error), "`{sql}`");
+        assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
     }
 }

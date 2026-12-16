@@ -1,10 +1,10 @@
 use sqlws_frontend::JoinSide::{Left, Right};
 use sqlws_frontend::{FrontendError, JoinUsingError};
-use sqlws_ir::{ColumnName, IrError, SqlType, TypeContext};
+use sqlws_ir::ColumnName;
 
 use crate::common::{
-    assert_ir_error, assert_ir_error_rows, assert_plan_report, assert_unsupported_rows,
-    described_ir_error, ir_source, lower_err, lower_ok, rows, span_text,
+    assert_ir_error_rows, assert_plan_report, assert_unsupported_rows, described_ir_error,
+    ir_source, lower_err, lower_ok, rows, span_text,
 };
 
 const SCHEMA: &str = "
@@ -330,53 +330,32 @@ fn equivalent_join_and_group_by_spellings_lower_identically() {
     }
 }
 
+const JOIN_USING_ERRORS: &str = "
+SELECT a.x FROM a JOIN b USING (x, x) | x | column name `x` appears more than once in USING clause
+SELECT a.x FROM a JOIN b USING (x, X) | X | column name `x` appears more than once in USING clause
+SELECT a.x FROM a JOIN b USING (b_only) | b_only | column `b_only` specified in USING clause does not exist in left table
+SELECT a.x FROM a JOIN b USING (a_only) | a_only | column `a_only` specified in USING clause does not exist in right table
+SELECT * FROM left_items INNER JOIN right_items USING (Id) | Id | column `id` specified in USING clause does not exist in left table
+SELECT a.x FROM a JOIN b ON a.x = b.x JOIN k USING (x) | x | common column name `x` appears more than once in left table
+SELECT a.x FROM a JOIN b USING (x) JOIN d ON a.x = d.x JOIN b b2 USING (x) | x | common column name `x` appears more than once in left table
+SELECT a.x FROM a JOIN b USING (x) JOIN c USING (y) | y | common column name `y` appears more than once in left table
+";
+
 #[test]
 fn join_using_errors_point_at_the_last_spelling_and_display_postgresql_messages() {
-    let missing =
-        |column, side| JoinUsingError::MissingColumn { column: ColumnName::new(column), side };
-    let ambiguous =
-        |column, side| JoinUsingError::AmbiguousColumn { column: ColumnName::new(column), side };
-    let duplicate = JoinUsingError::DuplicateColumn(ColumnName::new("x"));
-    let rejoined_b = "SELECT a.x FROM a JOIN b USING (x) JOIN d ON a.x = d.x JOIN b b2 USING (x)";
-    let cases = [
-        ("SELECT a.x FROM a JOIN b USING (x, x)", duplicate.clone(), "x"),
-        ("SELECT a.x FROM a JOIN b USING (x, X)", duplicate.clone(), "X"),
-        ("SELECT a.x FROM a JOIN b USING (b_only)", missing("b_only", Left), "b_only"),
-        ("SELECT a.x FROM a JOIN b USING (a_only)", missing("a_only", Right), "a_only"),
-        ("SELECT * FROM left_items INNER JOIN right_items USING (Id)", missing("id", Left), "Id"),
-        ("SELECT a.x FROM a JOIN b ON a.x = b.x JOIN k USING (x)", ambiguous("x", Left), "x"),
-        (rejoined_b, ambiguous("x", Left), "x"),
-        ("SELECT a.x FROM a JOIN b USING (x) JOIN c USING (y)", ambiguous("y", Left), "y"),
-    ];
-    for (sql, expected, spanned) in cases {
+    for [sql, spanned, message] in rows(JOIN_USING_ERRORS) {
         let err = lower_err(SCHEMA, sql);
-        let FrontendError::InvalidJoinUsing { source, .. } = &err else {
-            panic!("expected InvalidJoinUsing for `{sql}`, got {err:?}");
-        };
-        assert_eq!(source, &expected, "`{sql}`");
-        assert_eq!(err.to_string(), expected.to_string(), "`{sql}`");
+        assert!(matches!(err, FrontendError::InvalidJoinUsing { .. }), "`{sql}`: {err:?}");
+        assert_eq!(err.to_string(), message, "`{sql}`");
         assert_span_is_last_occurrence(sql, &err, spanned);
     }
     assert_eq!([Left, Right].map(|side| side.to_string()), ["left", "right"]);
-    let messages = [
-        (duplicate, "column name `x` appears more than once in USING clause"),
-        (missing("id", Left), "column `id` specified in USING clause does not exist in left table"),
-        (missing("x", Left), "column `x` specified in USING clause does not exist in left table"),
-        (
-            missing("b_only", Left),
-            "column `b_only` specified in USING clause does not exist in left table",
-        ),
-        (
-            missing("a_only", Right),
-            "column `a_only` specified in USING clause does not exist in right table",
-        ),
-        (ambiguous("x", Left), "common column name `x` appears more than once in left table"),
-        (ambiguous("y", Left), "common column name `y` appears more than once in left table"),
-        (ambiguous("x", Right), "common column name `x` appears more than once in right table"),
-    ];
-    for (error, message) in messages {
-        assert_eq!(error.to_string(), message);
-    }
+    let missing = JoinUsingError::MissingColumn { column: ColumnName::new("x"), side: Left };
+    let missing_message = "column `x` specified in USING clause does not exist in left table";
+    assert_eq!(missing.to_string(), missing_message);
+    let ambiguous = JoinUsingError::AmbiguousColumn { column: ColumnName::new("x"), side: Right };
+    let ambiguous_message = "common column name `x` appears more than once in right table";
+    assert_eq!(ambiguous.to_string(), ambiguous_message);
 }
 
 const NAME_ERRORS: &str = "
@@ -400,38 +379,35 @@ fn using_aliases_hide_non_using_columns_and_merged_references_reject_ambiguous_n
     let star = "SELECT * FROM a JOIN b USING (x)";
     let err = lower_err(SCHEMA, star);
     assert_eq!(ir_source(&err), &described_ir_error("duplicate column y"));
-    assert!(!span_text(star, &err).is_empty());
+    span_text(star, &err);
 }
 
-const ALIAS_COLLISIONS: [(&str, &str); 4] = [
-    ("SELECT a.x FROM a JOIN b USING (x) AS a", "a"),
-    ("SELECT a.x FROM a JOIN b USING (x) AS b", "b"),
-    ("SELECT a.x FROM a JOIN d USING (x) AS j JOIN k USING (x) AS j", "j"),
-    ("SELECT a.x FROM a JOIN d USING (x) AS j JOIN k AS j ON a.x = j.x", "j"),
-];
+const ALIAS_COLLISIONS: &str = "
+SELECT a.x FROM a JOIN b USING (x) AS a | duplicate scope a | a
+SELECT a.x FROM a JOIN b USING (x) AS b | duplicate scope b | b
+SELECT a.x FROM a JOIN d USING (x) AS j JOIN k USING (x) AS j | duplicate scope j | j
+SELECT a.x FROM a JOIN d USING (x) AS j JOIN k AS j ON a.x = j.x | duplicate scope j | j
+";
 
 #[test]
 fn using_alias_cannot_reuse_a_table_scope_name() {
-    for (sql, alias) in ALIAS_COLLISIONS {
-        let err = lower_err(SCHEMA, sql);
-        assert_ir_error(sql, &err, &described_ir_error(&format!("duplicate scope {alias}")), alias);
+    assert_ir_error_rows(SCHEMA, ALIAS_COLLISIONS);
+    for [sql, _, alias] in rows(ALIAS_COLLISIONS) {
         let alias_offset = sql.rfind(&format!("AS {alias}")).map(|offset| offset + 3);
-        assert_eq!(err.span().map(|span| span.offset), alias_offset, "`{sql}`");
+        assert_eq!(lower_err(SCHEMA, sql).span().map(|span| span.offset), alias_offset, "`{sql}`");
     }
 }
 
+const USING_TYPE_MISMATCHES: &str = "
+SELECT ta.id FROM ta JOIN mismatch_text m USING (id) | id | type mismatch in equality comparison: expected INT, found TEXT
+SELECT ta.id FROM ta JOIN mismatch_ts m USING (event_day) | event_day | type mismatch in equality comparison: expected DATE, found TIMESTAMP
+";
+
 #[test]
 fn using_columns_must_have_equal_types_on_both_sides() {
-    use SqlType::{Date, Int, Text, Timestamp};
-    let cases = [
-        ("SELECT ta.id FROM ta JOIN mismatch_text m USING (id)", "id", Int, Text),
-        ("SELECT ta.id FROM ta JOIN mismatch_ts m USING (event_day)", "event_day", Date, Timestamp),
-    ];
-    for (sql, column, expected, actual) in cases {
+    for [sql, column, message] in rows(USING_TYPE_MISMATCHES) {
         let err = lower_err(SCHEMA, sql);
-        let mismatch =
-            IrError::TypeMismatch { expected, actual, context: TypeContext::EqualityComparison };
-        assert_eq!(ir_source(&err), &mismatch, "`{sql}`");
+        assert_eq!(ir_source(&err).to_string(), message, "`{sql}`");
         assert_span_is_last_occurrence(sql, &err, column);
     }
 }

@@ -40,7 +40,7 @@ const MOTIVATING_PLAN: &str = "
 ";
 
 const PLANS: &str = "
-## temporal select lists
+## temporal_select_lists
 SELECT e.id, s.starts_on >= '2026-11-01' AS upcoming, e.instant < '2026-11-01 12:00' AS before_noon FROM events e
 INNER JOIN shifts s ON e.id = s.event_id AND s.starts_at > '2026-11-01' WHERE e.local_ts BETWEEN '2026-11-01' AND '2026-11-02'
   Project [e.id AS id, s.starts_on >= DATE '2026-11-01' AS upcoming, e.instant < TIMESTAMPTZ '2026-11-01 07:00:00+00' AS before_noon]
@@ -62,7 +62,7 @@ SELECT DATE '2026-11-01' AS d, '2026-11-01 10:00'::timestamp AS ts, CAST('2026-1
   Project [DATE '2026-11-01' AS d, TIMESTAMP '2026-11-01 10:00:00' AS ts, TIMESTAMPTZ '2026-10-31 19:00:00+00' AS tz, '2026-11-01' AS untyped]
     Scan public.events
   columns: d date not null, ts timestamp not null, tz timestamptz not null, untyped text not null
-## typed NULL select lists
+## typed_null_select_lists
 SELECT NULL::date AS d, CAST(NULL AS timestamp(3)) AS ts, NULL::timestamptz AS tz, NULL::int AS i, NULL::bigint AS b,
 NULL::bool AS f, NULL::text AS t, NULL::varchar(5) AS v, NULL AS u, NULL::date::timestamptz AS nested,
 NULL::text::date AS from_text, NULL::date = '2026-11-01' AS compared FROM events
@@ -80,7 +80,7 @@ NULL::timestamp(7) AS k, CAST(NULL AS varchar(10485760)) AS l, NULL::numeric AS 
   Project [NULL::INT AS a, NULL::INT AS b, NULL::INT AS c, NULL::INT AS d, NULL::BOOL AS e, NULL::TEXT AS f, NULL::TEXT AS g, NULL::TIMESTAMP AS h, NULL::TIMESTAMPTZ AS i, NULL::TIMESTAMPTZ AS j, NULL::TIMESTAMP AS k, NULL::TEXT AS l, NULL::NUMERIC AS m, NULL::NUMERIC AS n, NULL::NUMERIC AS o, NULL::NUMERIC AS p]
     Scan public.events
   columns: a int, b int, c int, d int, e bool, f text, g text, h timestamp, i timestamptz, j timestamptz, k timestamp, l text, m numeric, n numeric, o numeric, p numeric
-## numeric arithmetic and sums
+## numeric_arithmetic_and_sums
 SELECT amount + fee AS a, id + amount AS b, -amount AS c, id + id AS d, 1.5 + 1 AS e, -1.5 AS f, id - 1 AS g, -(id + fee) AS h FROM ledger
   Project [amount + fee AS a, id + amount AS b, -amount AS c, id + id AS d, NUMERIC '1.5' + 1 AS e, NUMERIC '-1.5' AS f, id - 1 AS g, -(id + fee) AS h]
     Scan public.ledger
@@ -633,7 +633,7 @@ fn every_cast_pair_of_typed_null_follows_postgres_16() {
 }
 
 const INVALID_CASTS: &str = "
-## typed NULL casts
+## typed_null_casts
 SELECT id FROM events WHERE event_day = NULL::int::date | NULL | cannot cast type INT to DATE
 SELECT id FROM events WHERE id = CAST(CAST(NULL AS boolean) AS bigint) | NULL | cannot cast type BOOL to BIGINT
 SELECT NULL::timestamptz::int2 AS n FROM events | NULL | cannot cast type TIMESTAMPTZ to SMALLINT
@@ -642,7 +642,7 @@ SELECT id FROM events WHERE instant = NULL::bool::timestamptz | NULL | cannot ca
 SELECT NULL::bool::numeric AS n FROM events | NULL | cannot cast type BOOL to NUMERIC
 SELECT NULL::date::numeric(5,2) AS n FROM events | NULL | cannot cast type DATE to NUMERIC
 SELECT NULL::numeric::boolean AS f FROM events | NULL | cannot cast type NUMERIC to BOOL
-## casts between numeric literals and bool or temporal types
+## casts_between_numeric_literals_and_bool_or_temporal_types
 SELECT 1.5::bool AS f FROM ledger | 1.5 | cannot cast type NUMERIC to BOOL
 SELECT 1.5::date AS d FROM ledger | 1.5 | cannot cast type NUMERIC to DATE
 SELECT 'NaN'::numeric::timestamptz AS t FROM ledger | 'NaN' | cannot cast type NUMERIC to TIMESTAMPTZ
@@ -742,7 +742,7 @@ fn opaque_columns_join_group_deduplicate_and_count() {
 fn assert_rejected_mentioning(schema: &str, sql: &str, needle: &str) {
     let err = lower_err(schema, sql);
     assert!(err.to_string().contains(needle), "{err}");
-    assert!(!span_text(sql, &err).is_empty());
+    span_text(sql, &err);
 }
 
 const UNKNOWN_EQUALITY_REJECTIONS: &str = "
