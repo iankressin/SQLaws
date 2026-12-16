@@ -5,6 +5,7 @@ use std::str::Chars;
 use sqlws_ir::{BinaryOp, Date, ScalarExpression, SqlType};
 use thiserror::Error;
 
+use super::rewrite::fold;
 use super::temporal::{TemporalType, TemporalValue};
 use crate::temporal::TemporalError;
 
@@ -76,15 +77,6 @@ pub(super) enum RangeBuildError {
 }
 
 impl RangeType {
-    pub(super) fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "daterange" => Some(Self::DateRange),
-            "tsrange" => Some(Self::TsRange),
-            "tstzrange" => Some(Self::TstzRange),
-            _ => None,
-        }
-    }
-
     /// The element type of the range.
     #[must_use]
     pub const fn subtype(self) -> SqlType {
@@ -296,34 +288,27 @@ pub(super) fn containment(
 ) -> ScalarExpression {
     let neg_infinity = ScalarExpression::Literal(subtype.neg_infinity().literal());
     let ConstRange::Bounded { lower, upper } = range else {
-        return binary(BinaryOp::Lt, element, neg_infinity);
+        return ScalarExpression::binary(BinaryOp::Lt, element, neg_infinity);
     };
     let lower_check = lower.map(|bound| {
         let op = if bound.inclusive { BinaryOp::Gte } else { BinaryOp::Gt };
-        binary(op, element.clone(), bound_literal(bound))
+        ScalarExpression::binary(op, element.clone(), bound_literal(bound))
     });
     let upper_check = upper.map(|bound| {
         let op = if bound.inclusive { BinaryOp::Lte } else { BinaryOp::Lt };
-        binary(op, element.clone(), bound_literal(bound))
+        ScalarExpression::binary(op, element.clone(), bound_literal(bound))
     });
-    match (lower_check, upper_check) {
-        (Some(lower_check), Some(upper_check)) => binary(BinaryOp::And, lower_check, upper_check),
-        (Some(check), None) | (None, Some(check)) => check,
-        (None, None) => binary(BinaryOp::Gte, element, neg_infinity),
-    }
+    fold(BinaryOp::And, lower_check.into_iter().chain(upper_check))
+        .unwrap_or_else(|| ScalarExpression::binary(BinaryOp::Gte, element, neg_infinity))
 }
 
 fn bound_literal(bound: RangeBound) -> ScalarExpression {
     ScalarExpression::Literal(bound.value.literal())
 }
 
-fn binary(op: BinaryOp, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) }
-}
-
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{CivilDate, Date, SqlType, Timestamp};
+    use sqlws_ir::{CivilDate, ColumnName, ColumnRef, Date, ScalarExpression, SqlType, Timestamp};
 
     use super::{
         BoundFlags, ConstRange, MalformedRangeDetail, RangeBound, RangeBuildError, RangeError,
@@ -337,8 +322,16 @@ mod tests {
         TemporalValue::Date(Date::from_civil(civil).expect("valid date"))
     }
 
-    fn bound(value: TemporalValue, inclusive: bool) -> RangeBound {
-        RangeBound { value, inclusive }
+    fn inclusive(value: TemporalValue) -> RangeBound {
+        RangeBound { value, inclusive: true }
+    }
+
+    fn exclusive(value: TemporalValue) -> RangeBound {
+        RangeBound { value, inclusive: false }
+    }
+
+    fn bounded(lower: Option<RangeBound>, upper: Option<RangeBound>) -> ConstRange {
+        ConstRange::Bounded { lower, upper }
     }
 
     fn date_range(lower: Option<RangeBound>, upper: Option<RangeBound>) -> ConstRange {
@@ -393,11 +386,10 @@ mod tests {
 
     #[test]
     fn parses_bound_flags_like_postgres_range_parse_flags() {
-        assert_eq!(BoundFlags::parse("[)"), Ok(BoundFlags::DEFAULT));
-        assert_eq!(
-            BoundFlags::parse("(]"),
-            Ok(BoundFlags { lower_inclusive: false, upper_inclusive: true })
-        );
+        let lower_exclusive = BoundFlags { lower_inclusive: false, upper_inclusive: true };
+        for (flags, expected) in [("[)", BoundFlags::DEFAULT), ("(]", lower_exclusive)] {
+            assert_eq!(BoundFlags::parse(flags), Ok(expected), "flags {flags:?}");
+        }
         for invalid in ["", "[", "[)]", "{}", "])", "[ )"] {
             assert_eq!(
                 BoundFlags::parse(invalid),
@@ -409,93 +401,76 @@ mod tests {
     #[test]
     fn canonicalizes_dateranges_to_half_open_form_like_postgres() {
         let (nov1, nov2, nov3) = (day(2026, 11, 1), day(2026, 11, 2), day(2026, 11, 3));
-        assert_eq!(
-            date_range(Some(bound(nov1, true)), Some(bound(nov1, true))),
-            ConstRange::Bounded { lower: Some(bound(nov1, true)), upper: Some(bound(nov2, false)) }
-        );
-        assert_eq!(
-            date_range(Some(bound(nov1, false)), Some(bound(nov2, true))),
-            ConstRange::Bounded { lower: Some(bound(nov2, true)), upper: Some(bound(nov3, false)) }
-        );
-        assert_eq!(
-            date_range(Some(bound(nov1, false)), Some(bound(nov1, true))),
-            ConstRange::Empty
-        );
-        assert_eq!(
-            date_range(Some(bound(nov1, false)), Some(bound(nov2, false))),
-            ConstRange::Empty
-        );
         let neg_infinity = TemporalValue::Date(Date::NEG_INFINITY);
         let infinity = TemporalValue::Date(Date::INFINITY);
-        assert_eq!(
-            date_range(Some(bound(neg_infinity, false)), Some(bound(infinity, true))),
-            ConstRange::Bounded {
-                lower: Some(bound(neg_infinity, false)),
-                upper: Some(bound(infinity, true))
-            }
-        );
-        assert_eq!(
-            date_range(None, Some(bound(nov1, true))),
-            ConstRange::Bounded { lower: None, upper: Some(bound(nov2, false)) }
-        );
+        let infinities = bounded(Some(exclusive(neg_infinity)), Some(inclusive(infinity)));
+        let nov1_day = bounded(Some(inclusive(nov1)), Some(exclusive(nov2)));
+        let nov2_day = bounded(Some(inclusive(nov2)), Some(exclusive(nov3)));
+        let cases = [
+            (inclusive(nov1), inclusive(nov1), nov1_day),
+            (exclusive(nov1), inclusive(nov2), nov2_day),
+            (exclusive(nov1), inclusive(nov1), ConstRange::Empty),
+            (exclusive(nov1), exclusive(nov2), ConstRange::Empty),
+            (exclusive(neg_infinity), inclusive(infinity), infinities),
+        ];
+        for (lower, upper, expected) in cases {
+            assert_eq!(date_range(Some(lower), Some(upper)), expected, "{lower:?}, {upper:?}");
+        }
+        assert_eq!(date_range(None, Some(inclusive(nov1))), bounded(None, Some(exclusive(nov2))));
     }
 
     #[test]
     fn keeps_continuous_ranges_and_detects_empty_and_reversed_bounds() {
         let noon = TemporalValue::TimestampTz(Timestamp::from_micros(43_200_000_000).expect("ok"));
         let midnight = TemporalValue::TimestampTz(Timestamp::from_micros(0).expect("ok"));
-        let make = |lower, upper| make_range(RangeType::TstzRange, lower, upper);
-        assert!(matches!(
-            make(Some(bound(noon, true)), Some(bound(noon, true))),
-            Ok(ConstRange::Bounded { .. })
-        ));
-        assert!(matches!(
-            make(Some(bound(noon, false)), Some(bound(noon, true))),
-            Ok(ConstRange::Empty)
-        ));
-        assert!(matches!(
-            make(Some(bound(midnight, false)), Some(bound(noon, false))),
-            Ok(ConstRange::Bounded { .. })
-        ));
-        assert!(matches!(
-            make(Some(bound(noon, true)), Some(bound(midnight, true))),
-            Err(RangeBuildError::Range(RangeError::LowerAboveUpper))
-        ));
         let infinity = TemporalValue::TimestampTz(Timestamp::INFINITY);
-        assert!(matches!(
-            make(Some(bound(infinity, true)), Some(bound(noon, false))),
-            Err(RangeBuildError::Range(RangeError::LowerAboveUpper))
-        ));
+        let make = |lower, upper| make_range(RangeType::TstzRange, Some(lower), Some(upper));
+        let non_empty_bounds =
+            [(inclusive(noon), inclusive(noon)), (exclusive(midnight), exclusive(noon))];
+        for (lower, upper) in non_empty_bounds {
+            assert!(matches!(make(lower, upper), Ok(ConstRange::Bounded { .. })));
+        }
+        assert!(matches!(make(exclusive(noon), inclusive(noon)), Ok(ConstRange::Empty)));
+        let reversed_bounds =
+            [(inclusive(noon), inclusive(midnight)), (inclusive(infinity), exclusive(noon))];
+        for (lower, upper) in reversed_bounds {
+            assert!(matches!(
+                make(lower, upper),
+                Err(RangeBuildError::Range(RangeError::LowerAboveUpper))
+            ));
+        }
     }
 
     #[test]
     fn daterange_canonicalization_past_the_last_date_overflows() {
         let last = TemporalValue::Date(Date::MAX);
         assert!(matches!(
-            make_range(RangeType::DateRange, Some(bound(last, false)), None),
+            make_range(RangeType::DateRange, Some(exclusive(last)), None),
             Err(RangeBuildError::Temporal(TemporalError::OutOfRange { ty: SqlType::Date, .. }))
         ));
     }
 
     #[test]
     fn lowers_containment_to_null_preserving_comparisons() {
-        let element = sqlws_ir::ScalarExpression::Column(sqlws_ir::ColumnRef::unqualified(
-            sqlws_ir::ColumnName::new("d"),
-        ));
-        let lowered = |range| containment(element.clone(), range, TemporalType::Date).to_string();
+        let element = ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new("d")));
         let (nov1, nov8) = (day(2026, 11, 1), day(2026, 11, 8));
-        let bounded =
-            ConstRange::Bounded { lower: Some(bound(nov1, true)), upper: Some(bound(nov8, false)) };
-        assert_eq!(lowered(bounded), "(d >= DATE '2026-11-01') AND (d < DATE '2026-11-08')");
-        let open =
-            ConstRange::Bounded { lower: Some(bound(nov1, false)), upper: Some(bound(nov8, true)) };
-        assert_eq!(lowered(open), "(d > DATE '2026-11-01') AND (d <= DATE '2026-11-08')");
-        let lower_only = ConstRange::Bounded { lower: Some(bound(nov1, true)), upper: None };
-        assert_eq!(lowered(lower_only), "d >= DATE '2026-11-01'");
-        let upper_only = ConstRange::Bounded { lower: None, upper: Some(bound(nov8, false)) };
-        assert_eq!(lowered(upper_only), "d < DATE '2026-11-08'");
-        let unbounded = ConstRange::Bounded { lower: None, upper: None };
-        assert_eq!(lowered(unbounded), "d >= DATE '-infinity'");
-        assert_eq!(lowered(ConstRange::Empty), "d < DATE '-infinity'");
+        let cases = [
+            (
+                bounded(Some(inclusive(nov1)), Some(exclusive(nov8))),
+                "(d >= DATE '2026-11-01') AND (d < DATE '2026-11-08')",
+            ),
+            (
+                bounded(Some(exclusive(nov1)), Some(inclusive(nov8))),
+                "(d > DATE '2026-11-01') AND (d <= DATE '2026-11-08')",
+            ),
+            (bounded(Some(inclusive(nov1)), None), "d >= DATE '2026-11-01'"),
+            (bounded(None, Some(exclusive(nov8))), "d < DATE '2026-11-08'"),
+            (bounded(None, None), "d >= DATE '-infinity'"),
+            (ConstRange::Empty, "d < DATE '-infinity'"),
+        ];
+        for (range, expected) in cases {
+            let lowered = containment(element.clone(), range, TemporalType::Date);
+            assert_eq!(lowered.to_string(), expected);
+        }
     }
 }

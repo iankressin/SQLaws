@@ -339,13 +339,36 @@ mod tests {
     use super::{Placement, TemporalType, TemporalValue, rounding_precision};
     use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone, TemporalError, UtcOffset};
 
-    fn date(year: i32, month: u8, day: u8) -> Date {
-        Date::from_civil(CivilDate::new(year, month, day)).expect("valid date")
+    const DATE_INFINITY: TemporalValue = TemporalValue::Date(Date::INFINITY);
+    const DATE_NEG_INFINITY: TemporalValue = TemporalValue::Date(Date::NEG_INFINITY);
+    const DATE_MIN: TemporalValue = TemporalValue::Date(Date::MIN);
+    const LOCAL_INFINITY: TemporalValue = TemporalValue::Timestamp(Timestamp::INFINITY);
+    const LOCAL_NEG_INFINITY: TemporalValue = TemporalValue::Timestamp(Timestamp::NEG_INFINITY);
+    const LOCAL_MIN: TemporalValue = TemporalValue::Timestamp(Timestamp::MIN);
+    const UTC_INFINITY: TemporalValue = TemporalValue::TimestampTz(Timestamp::INFINITY);
+    const UTC_NEG_INFINITY: TemporalValue = TemporalValue::TimestampTz(Timestamp::NEG_INFINITY);
+    const UTC_MIN: TemporalValue = TemporalValue::TimestampTz(Timestamp::MIN);
+    const UTC_MAX: TemporalValue = TemporalValue::TimestampTz(Timestamp::MAX);
+
+    type CastCase = (TemporalValue, TemporalType, TemporalValue);
+    type PlaceCase = (TemporalValue, TemporalType, Placement);
+
+    fn day(year: i32, month: u8, day_of_month: u8) -> TemporalValue {
+        let civil = CivilDate::new(year, month, day_of_month);
+        TemporalValue::Date(Date::from_civil(civil).expect("valid date"))
     }
 
     fn at(year: i32, month: u8, day: u8, hour: u8, microsecond: u32) -> Timestamp {
         let time = CivilTime { hour, minute: 0, second: 0, microsecond };
         Timestamp::from_civil(CivilDate::new(year, month, day), time).expect("valid timestamp")
+    }
+
+    fn local(year: i32, month: u8, day: u8, hour: u8, microsecond: u32) -> TemporalValue {
+        TemporalValue::Timestamp(at(year, month, day, hour, microsecond))
+    }
+
+    fn utc(year: i32, month: u8, day: u8, hour: u8, microsecond: u32) -> TemporalValue {
+        TemporalValue::TimestampTz(at(year, month, day, hour, microsecond))
     }
 
     fn zone(hours_east: i32) -> SessionSettings {
@@ -356,132 +379,112 @@ mod tests {
         }
     }
 
-    fn named_zone() -> SessionSettings {
+    fn named(time_zone: &str) -> SessionSettings {
         SessionSettings {
-            time_zone: SessionTimeZone::Named("America/Sao_Paulo".into()),
+            time_zone: SessionTimeZone::Named(time_zone.into()),
             date_order: DateOrder::Mdy,
             ..SessionSettings::default()
         }
+    }
+
+    fn exact(value: TemporalValue) -> Placement {
+        Placement::Exact(value)
     }
 
     fn between(below: TemporalValue, above: TemporalValue) -> Placement {
         Placement::Between { below, above }
     }
 
+    fn below_finite(wrap: fn(Timestamp) -> TemporalValue) -> Placement {
+        between(wrap(Timestamp::NEG_INFINITY), wrap(Timestamp::MIN))
+    }
+
+    fn above_finite(wrap: fn(Timestamp) -> TemporalValue) -> Placement {
+        between(wrap(Timestamp::MAX), wrap(Timestamp::INFINITY))
+    }
+
+    fn assert_casts(session: &SessionSettings, cases: &[CastCase]) {
+        for &(value, target, expected) in cases {
+            assert_eq!(value.cast(target, session), Ok(expected), "{value:?} as {target:?}");
+        }
+    }
+
+    fn assert_places(session: &SessionSettings, cases: &[PlaceCase]) {
+        for &(value, target, expected) in cases {
+            assert_eq!(value.place_in(target, session), Ok(expected), "{value:?} in {target:?}");
+        }
+    }
+
     #[test]
     fn casts_between_temporal_types_through_the_session_zone() {
-        let plus5 = zone(5);
-        let cast = |value: TemporalValue, ty| value.cast(ty, &plus5).expect("castable");
-        let nov1 = TemporalValue::Date(date(2026, 11, 1));
-        assert_eq!(
-            cast(nov1, TemporalType::Timestamp),
-            TemporalValue::Timestamp(at(2026, 11, 1, 0, 0))
+        let nov1 = day(2026, 11, 1);
+        assert_casts(
+            &zone(5),
+            &[
+                (nov1, TemporalType::Timestamp, local(2026, 11, 1, 0, 0)),
+                (nov1, TemporalType::TimestampTz, utc(2026, 10, 31, 19, 0)),
+                (local(2026, 11, 1, 10, 0), TemporalType::TimestampTz, utc(2026, 11, 1, 5, 0)),
+                (local(2026, 11, 1, 23, 900_000), TemporalType::Date, nov1),
+                (utc(2026, 11, 1, 22, 0), TemporalType::Date, day(2026, 11, 2)),
+                (utc(2026, 11, 1, 22, 0), TemporalType::Timestamp, local(2026, 11, 2, 3, 0)),
+                (DATE_INFINITY, TemporalType::TimestampTz, UTC_INFINITY),
+                (UTC_NEG_INFINITY, TemporalType::Date, DATE_NEG_INFINITY),
+            ],
         );
-        assert_eq!(
-            cast(nov1, TemporalType::TimestampTz),
-            TemporalValue::TimestampTz(at(2026, 10, 31, 19, 0))
-        );
-        let ten_am = TemporalValue::Timestamp(at(2026, 11, 1, 10, 0));
-        assert_eq!(
-            cast(ten_am, TemporalType::TimestampTz),
-            TemporalValue::TimestampTz(at(2026, 11, 1, 5, 0))
-        );
-        let late = TemporalValue::Timestamp(at(2026, 11, 1, 23, 900_000));
-        assert_eq!(cast(late, TemporalType::Date), TemporalValue::Date(date(2026, 11, 1)));
-        let instant = TemporalValue::TimestampTz(at(2026, 11, 1, 22, 0));
-        assert_eq!(cast(instant, TemporalType::Date), TemporalValue::Date(date(2026, 11, 2)));
-        assert_eq!(
-            cast(instant, TemporalType::Timestamp),
-            TemporalValue::Timestamp(at(2026, 11, 2, 3, 0))
-        );
-        let infinity = TemporalValue::Date(Date::INFINITY);
-        assert_eq!(
-            cast(infinity, TemporalType::TimestampTz),
-            TemporalValue::TimestampTz(Timestamp::INFINITY)
-        );
-        let neg_infinity = TemporalValue::TimestampTz(Timestamp::NEG_INFINITY);
-        assert_eq!(cast(neg_infinity, TemporalType::Date), TemporalValue::Date(Date::NEG_INFINITY));
     }
 
     #[test]
     fn explicit_casts_out_of_the_timestamp_range_fail() {
-        let past_timestamps = TemporalValue::Date(date(294_277, 1, 1));
         assert_eq!(
-            past_timestamps.cast(TemporalType::Timestamp, &zone(0)),
+            day(294_277, 1, 1).cast(TemporalType::Timestamp, &zone(0)),
             Err(TemporalError::OutOfRange { ty: SqlType::Timestamp, input: "294277-01-01".into() })
         );
-        let first = TemporalValue::Timestamp(Timestamp::MIN);
         assert!(matches!(
-            first.cast(TemporalType::TimestampTz, &zone(5)),
+            LOCAL_MIN.cast(TemporalType::TimestampTz, &zone(5)),
             Err(TemporalError::OutOfRange { ty: SqlType::TimestampTz, .. })
         ));
     }
 
     #[test]
     fn casts_through_named_zones_take_the_later_instant_of_skipped_and_repeated_times() {
-        let named = |zone: &str| SessionSettings {
-            time_zone: SessionTimeZone::Named(zone.into()),
-            date_order: DateOrder::Mdy,
-            ..SessionSettings::default()
-        };
-        let new_york = named("America/New_York");
-        let cast = |value: TemporalValue, ty, session: &SessionSettings| {
-            value.cast(ty, session).expect("castable")
-        };
-        let skipped = TemporalValue::Timestamp(at(2026, 3, 8, 2, 0));
-        assert_eq!(
-            cast(skipped, TemporalType::TimestampTz, &new_york),
-            TemporalValue::TimestampTz(at(2026, 3, 8, 7, 0))
+        assert_casts(
+            &named("America/New_York"),
+            &[
+                (local(2026, 3, 8, 2, 0), TemporalType::TimestampTz, utc(2026, 3, 8, 7, 0)),
+                (local(2026, 11, 1, 1, 0), TemporalType::TimestampTz, utc(2026, 11, 1, 6, 0)),
+            ],
         );
-        let repeated = TemporalValue::Timestamp(at(2026, 11, 1, 1, 0));
-        assert_eq!(
-            cast(repeated, TemporalType::TimestampTz, &new_york),
-            TemporalValue::TimestampTz(at(2026, 11, 1, 6, 0))
-        );
-        let sao_paulo = named("America/Sao_Paulo");
-        let skipped_midnight = TemporalValue::Date(date(2018, 11, 4));
-        assert_eq!(
-            cast(skipped_midnight, TemporalType::TimestampTz, &sao_paulo),
-            TemporalValue::TimestampTz(at(2018, 11, 4, 3, 0))
-        );
-        let before_gap = TemporalValue::TimestampTz(at(2018, 11, 4, 2, 999_999));
-        assert_eq!(
-            cast(before_gap, TemporalType::Date, &sao_paulo),
-            TemporalValue::Date(date(2018, 11, 3))
-        );
-        let after_gap = TemporalValue::TimestampTz(at(2018, 11, 4, 3, 0));
-        assert_eq!(
-            cast(after_gap, TemporalType::Timestamp, &sao_paulo),
-            TemporalValue::Timestamp(at(2018, 11, 4, 1, 0))
+        assert_casts(
+            &named("America/Sao_Paulo"),
+            &[
+                (day(2018, 11, 4), TemporalType::TimestampTz, utc(2018, 11, 4, 3, 0)),
+                (utc(2018, 11, 4, 2, 999_999), TemporalType::Date, day(2018, 11, 3)),
+                (utc(2018, 11, 4, 3, 0), TemporalType::Timestamp, local(2018, 11, 4, 1, 0)),
+            ],
         );
     }
 
     #[test]
     fn casts_late_instants_to_local_dates_past_the_timestamp_range() {
-        let plus5 = zone(5);
-        let next_year = TemporalValue::Date(date(294_277, 1, 1));
-        let late = TemporalValue::TimestampTz(at(294_276, 12, 31, 23, 0));
-        assert_eq!(late.cast(TemporalType::Date, &plus5), Ok(next_year));
-        let last_instant = TemporalValue::TimestampTz(Timestamp::MAX);
-        assert_eq!(last_instant.cast(TemporalType::Date, &plus5), Ok(next_year));
-        let before_local_midnight = TemporalValue::TimestampTz(at(294_276, 12, 31, 18, 999_999));
-        assert_eq!(
-            before_local_midnight.cast(TemporalType::Date, &plus5),
-            Ok(TemporalValue::Date(date(294_276, 12, 31)))
+        let (plus5, minus5) = (zone(5), zone(-5));
+        let late = utc(294_276, 12, 31, 23, 0);
+        assert_casts(
+            &plus5,
+            &[
+                (late, TemporalType::Date, day(294_277, 1, 1)),
+                (UTC_MAX, TemporalType::Date, day(294_277, 1, 1)),
+                (utc(294_276, 12, 31, 18, 999_999), TemporalType::Date, day(294_276, 12, 31)),
+            ],
         );
         assert!(matches!(
             late.cast(TemporalType::Timestamp, &plus5),
             Err(TemporalError::OutOfRange { ty: SqlType::Timestamp, .. })
         ));
-        let first_local_day = TemporalValue::TimestampTz(at(-4713, 11, 24, 5, 0));
-        assert_eq!(
-            first_local_day.cast(TemporalType::Date, &zone(-5)),
-            Ok(TemporalValue::Date(Date::MIN))
-        );
+        assert_casts(&minus5, &[(utc(-4713, 11, 24, 5, 0), TemporalType::Date, DATE_MIN)]);
         // PostgreSQL 16 returns 4714-11-23 BC here, a value below the date range that DATE input
         // rejects with "date out of range".
         assert_eq!(
-            TemporalValue::TimestampTz(Timestamp::MIN).cast(TemporalType::Date, &zone(-5)),
+            UTC_MIN.cast(TemporalType::Date, &minus5),
             Err(TemporalError::OutOfRange {
                 ty: SqlType::Date,
                 input: "4714-11-24 00:00:00+00 BC".into()
@@ -491,139 +494,82 @@ mod tests {
 
     #[test]
     fn infinities_cast_and_compare_without_resolving_a_named_session_zone() {
-        let named = named_zone();
-        let cast = |value: TemporalValue, ty| value.cast(ty, &named).expect("castable");
-        let place = |value: TemporalValue, ty| value.place_in(ty, &named).expect("placeable");
-        let infinity_tz = TemporalValue::TimestampTz(Timestamp::INFINITY);
-        let neg_infinity_tz = TemporalValue::TimestampTz(Timestamp::NEG_INFINITY);
-        let infinity_day = TemporalValue::Date(Date::INFINITY);
-        let neg_infinity_day = TemporalValue::Date(Date::NEG_INFINITY);
-        let neg_infinity_local = TemporalValue::Timestamp(Timestamp::NEG_INFINITY);
-        assert_eq!(cast(infinity_day, TemporalType::TimestampTz), infinity_tz);
-        assert_eq!(cast(neg_infinity_local, TemporalType::TimestampTz), neg_infinity_tz);
-        assert_eq!(cast(neg_infinity_tz, TemporalType::Timestamp), neg_infinity_local);
-        assert_eq!(cast(neg_infinity_tz, TemporalType::Date), neg_infinity_day);
-        assert_eq!(place(infinity_day, TemporalType::TimestampTz), Placement::Exact(infinity_tz));
-        assert_eq!(
-            place(neg_infinity_local, TemporalType::TimestampTz),
-            Placement::Exact(neg_infinity_tz)
+        let sao_paulo = named("America/Sao_Paulo");
+        assert_casts(
+            &sao_paulo,
+            &[
+                (DATE_INFINITY, TemporalType::TimestampTz, UTC_INFINITY),
+                (LOCAL_NEG_INFINITY, TemporalType::TimestampTz, UTC_NEG_INFINITY),
+                (UTC_NEG_INFINITY, TemporalType::Timestamp, LOCAL_NEG_INFINITY),
+                (UTC_NEG_INFINITY, TemporalType::Date, DATE_NEG_INFINITY),
+            ],
         );
-        assert_eq!(place(neg_infinity_tz, TemporalType::Date), Placement::Exact(neg_infinity_day));
-        assert_eq!(
-            place(infinity_tz, TemporalType::Timestamp),
-            Placement::Exact(TemporalValue::Timestamp(Timestamp::INFINITY))
+        assert_places(
+            &sao_paulo,
+            &[
+                (DATE_INFINITY, TemporalType::TimestampTz, exact(UTC_INFINITY)),
+                (LOCAL_NEG_INFINITY, TemporalType::TimestampTz, exact(UTC_NEG_INFINITY)),
+                (UTC_NEG_INFINITY, TemporalType::Date, exact(DATE_NEG_INFINITY)),
+                (UTC_INFINITY, TemporalType::Timestamp, exact(LOCAL_INFINITY)),
+            ],
         );
     }
 
     #[test]
     fn rounds_timestamps_like_postgres_typmod_and_caps_precision_at_six() {
-        let round = |timestamp: Timestamp, digits| {
-            TemporalValue::Timestamp(timestamp).round_to_precision(digits).expect("in range")
+        let round = |timestamp: Timestamp, digits: u8| {
+            TemporalValue::Timestamp(timestamp).round_to_precision(digits)
         };
-        assert_eq!(
-            round(at(2026, 11, 1, 0, 250_000), 1),
-            TemporalValue::Timestamp(at(2026, 11, 1, 0, 300_000))
-        );
+        assert_eq!(round(at(2026, 11, 1, 0, 250_000), 1), Ok(local(2026, 11, 1, 0, 300_000)));
         let before_epoch = Timestamp::from_micros(-500_000).expect("valid");
         let rounded_away = Timestamp::from_micros(-1_000_000).expect("valid");
-        assert_eq!(round(before_epoch, 0), TemporalValue::Timestamp(rounded_away));
-        assert_eq!(rounding_precision(None), None);
-        assert_eq!(rounding_precision(Some(3)), Some(3));
-        assert_eq!(rounding_precision(Some(6)), None);
-        assert_eq!(rounding_precision(Some(7)), None);
+        assert_eq!(round(before_epoch, 0), Ok(TemporalValue::Timestamp(rounded_away)));
+        let precision_cases = [(None, None), (Some(3), Some(3)), (Some(6), None), (Some(7), None)];
+        for (precision, expected) in precision_cases {
+            assert_eq!(rounding_precision(precision), expected, "precision {precision:?}");
+        }
     }
 
     #[test]
     fn places_narrower_literals_in_wider_domains_like_postgres_comparisons() {
-        let plus5 = zone(5);
-        let place = |value: TemporalValue, ty| value.place_in(ty, &plus5).expect("placeable");
-        let nov1 = TemporalValue::Date(date(2026, 11, 1));
-        assert_eq!(
-            place(nov1, TemporalType::Timestamp),
-            Placement::Exact(TemporalValue::Timestamp(at(2026, 11, 1, 0, 0)))
-        );
-        assert_eq!(
-            place(nov1, TemporalType::TimestampTz),
-            Placement::Exact(TemporalValue::TimestampTz(at(2026, 10, 31, 19, 0)))
-        );
-        let past_timestamps = TemporalValue::Date(date(294_277, 1, 1));
-        let above_finite = |wrap: fn(Timestamp) -> TemporalValue| {
-            between(wrap(Timestamp::MAX), wrap(Timestamp::INFINITY))
-        };
-        assert_eq!(
-            place(past_timestamps, TemporalType::Timestamp),
-            above_finite(TemporalValue::Timestamp)
-        );
-        assert_eq!(
-            place(past_timestamps, TemporalType::TimestampTz),
-            above_finite(TemporalValue::TimestampTz)
-        );
-        let below_finite = between(
-            TemporalValue::TimestampTz(Timestamp::NEG_INFINITY),
-            TemporalValue::TimestampTz(Timestamp::MIN),
-        );
-        assert_eq!(place(TemporalValue::Date(Date::MIN), TemporalType::TimestampTz), below_finite);
-        assert_eq!(
-            place(TemporalValue::Timestamp(Timestamp::MIN), TemporalType::TimestampTz),
-            below_finite
-        );
-        let infinity = TemporalValue::Date(Date::INFINITY);
-        assert_eq!(
-            place(infinity, TemporalType::TimestampTz),
-            Placement::Exact(TemporalValue::TimestampTz(Timestamp::INFINITY))
+        let nov1 = day(2026, 11, 1);
+        let past_range = day(294_277, 1, 1);
+        assert_places(
+            &zone(5),
+            &[
+                (nov1, TemporalType::Timestamp, exact(local(2026, 11, 1, 0, 0))),
+                (nov1, TemporalType::TimestampTz, exact(utc(2026, 10, 31, 19, 0))),
+                (past_range, TemporalType::Timestamp, above_finite(TemporalValue::Timestamp)),
+                (past_range, TemporalType::TimestampTz, above_finite(TemporalValue::TimestampTz)),
+                (DATE_MIN, TemporalType::TimestampTz, below_finite(TemporalValue::TimestampTz)),
+                (LOCAL_MIN, TemporalType::TimestampTz, below_finite(TemporalValue::TimestampTz)),
+                (DATE_INFINITY, TemporalType::TimestampTz, exact(UTC_INFINITY)),
+            ],
         );
     }
 
     #[test]
     fn places_wider_literals_among_narrower_values_like_postgres_comparisons() {
-        let plus5 = zone(5);
-        let place = |value: TemporalValue, ty| value.place_in(ty, &plus5).expect("placeable");
-        let day = |year, month, day_of_month| TemporalValue::Date(date(year, month, day_of_month));
-        let noon = TemporalValue::Timestamp(at(2026, 11, 1, 12, 0));
-        assert_eq!(place(noon, TemporalType::Date), between(day(2026, 11, 1), day(2026, 11, 2)));
-        let midnight = TemporalValue::Timestamp(at(2026, 11, 1, 0, 0));
-        assert_eq!(place(midnight, TemporalType::Date), Placement::Exact(day(2026, 11, 1)));
-        let local_midnight = TemporalValue::TimestampTz(at(2026, 11, 1, 19, 0));
-        assert_eq!(place(local_midnight, TemporalType::Date), Placement::Exact(day(2026, 11, 2)));
-        let after_local_midnight = TemporalValue::TimestampTz(at(2026, 11, 1, 20, 0));
-        assert_eq!(
-            place(after_local_midnight, TemporalType::Date),
-            between(day(2026, 11, 2), day(2026, 11, 3))
+        let (nov1, nov2, nov3) = (day(2026, 11, 1), day(2026, 11, 2), day(2026, 11, 3));
+        assert_places(
+            &zone(5),
+            &[
+                (local(2026, 11, 1, 12, 0), TemporalType::Date, between(nov1, nov2)),
+                (local(2026, 11, 1, 0, 0), TemporalType::Date, exact(nov1)),
+                (utc(2026, 11, 1, 19, 0), TemporalType::Date, exact(nov2)),
+                (utc(2026, 11, 1, 20, 0), TemporalType::Date, between(nov2, nov3)),
+                (utc(2026, 11, 1, 0, 0), TemporalType::Timestamp, exact(local(2026, 11, 1, 5, 0))),
+                (UTC_MAX, TemporalType::Date, between(day(294_276, 12, 31), day(294_277, 1, 1))),
+                (UTC_MAX, TemporalType::Timestamp, above_finite(TemporalValue::Timestamp)),
+                (UTC_NEG_INFINITY, TemporalType::Date, exact(DATE_NEG_INFINITY)),
+            ],
         );
-        let utc_midnight = TemporalValue::TimestampTz(at(2026, 11, 1, 0, 0));
-        assert_eq!(
-            place(utc_midnight, TemporalType::Timestamp),
-            Placement::Exact(TemporalValue::Timestamp(at(2026, 11, 1, 5, 0)))
-        );
-        let last_instant = TemporalValue::TimestampTz(Timestamp::MAX);
-        assert_eq!(
-            place(last_instant, TemporalType::Date),
-            between(day(294_276, 12, 31), day(294_277, 1, 1))
-        );
-        assert_eq!(
-            place(last_instant, TemporalType::Timestamp),
-            between(
-                TemporalValue::Timestamp(Timestamp::MAX),
-                TemporalValue::Timestamp(Timestamp::INFINITY)
-            )
-        );
-        let first_instant = TemporalValue::TimestampTz(Timestamp::MIN);
-        let minus5 = zone(-5);
-        assert_eq!(
-            first_instant.place_in(TemporalType::Date, &minus5).expect("placeable"),
-            between(TemporalValue::Date(Date::NEG_INFINITY), TemporalValue::Date(Date::MIN))
-        );
-        assert_eq!(
-            first_instant.place_in(TemporalType::Timestamp, &minus5).expect("placeable"),
-            between(
-                TemporalValue::Timestamp(Timestamp::NEG_INFINITY),
-                TemporalValue::Timestamp(Timestamp::MIN)
-            )
-        );
-        let neg_infinity = TemporalValue::TimestampTz(Timestamp::NEG_INFINITY);
-        assert_eq!(
-            place(neg_infinity, TemporalType::Date),
-            Placement::Exact(TemporalValue::Date(Date::NEG_INFINITY))
+        assert_places(
+            &zone(-5),
+            &[
+                (UTC_MIN, TemporalType::Date, between(DATE_NEG_INFINITY, DATE_MIN)),
+                (UTC_MIN, TemporalType::Timestamp, below_finite(TemporalValue::Timestamp)),
+            ],
         );
     }
 }

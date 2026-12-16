@@ -1,29 +1,21 @@
-use std::cmp::Ordering;
-
-use sqlparser::ast::{Expr, Value, ValueWithSpan};
+use sqlparser::ast::Expr;
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlType, UnaryOp};
+use sqlws_ir::{Literal, Numeric, OutputSchema, ScalarExpression, SqlType};
 
 use crate::numeric::parse_numeric;
 use crate::temporal::TemporalError;
 
-use super::expr::{ExprCx, unwrap_nested};
+use super::analyze::{operator_type, sql_type};
+use super::expr::ExprCx;
+use super::operators::{ComparisonOp, Side};
+use super::parse::single_quoted;
 use super::preimage::Preimage;
+use super::rewrite::unwrap_nested;
 use super::temporal::{Placement, TemporalType, TemporalValue};
 use super::{Lowerer, Result};
 
 const OPAQUE_LITERAL_COMPARISON: &str = "comparing an opaque column with a string literal (literal \
      parsing and equivalence depend on the unmodelled PostgreSQL type)";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ComparisonOp {
-    Eq,
-    Neq,
-    Lt,
-    Lte,
-    Gt,
-    Gte,
-}
 
 /// A comparison operand before `PostgreSQL` type resolution: a string literal stays of unknown
 /// type until the other operand's type is known.
@@ -31,12 +23,6 @@ pub(super) enum ComparisonOp {
 pub(super) enum Operand {
     Untyped { text: String, span: Span },
     Typed(ScalarExpression),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Side {
-    Left,
-    Right,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -54,88 +40,6 @@ struct LiteralConversion {
     target: TemporalType,
 }
 
-impl ComparisonOp {
-    pub(super) const fn from_binary_op(op: BinaryOp) -> Option<Self> {
-        match op {
-            BinaryOp::Eq => Some(Self::Eq),
-            BinaryOp::Neq => Some(Self::Neq),
-            BinaryOp::Lt => Some(Self::Lt),
-            BinaryOp::Lte => Some(Self::Lte),
-            BinaryOp::Gt => Some(Self::Gt),
-            BinaryOp::Gte => Some(Self::Gte),
-            BinaryOp::Like
-            | BinaryOp::ILike
-            | BinaryOp::TextBefore
-            | BinaryOp::And
-            | BinaryOp::Or
-            | BinaryOp::Add
-            | BinaryOp::Sub => None,
-        }
-    }
-
-    const fn binary_op(self) -> BinaryOp {
-        match self {
-            Self::Eq => BinaryOp::Eq,
-            Self::Neq => BinaryOp::Neq,
-            Self::Lt => BinaryOp::Lt,
-            Self::Lte => BinaryOp::Lte,
-            Self::Gt => BinaryOp::Gt,
-            Self::Gte => BinaryOp::Gte,
-        }
-    }
-
-    pub(super) const fn flipped(self) -> Self {
-        match self {
-            Self::Eq => Self::Eq,
-            Self::Neq => Self::Neq,
-            Self::Lt => Self::Gt,
-            Self::Lte => Self::Gte,
-            Self::Gt => Self::Lt,
-            Self::Gte => Self::Lte,
-        }
-    }
-
-    pub(super) fn apply(self, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-        ScalarExpression::Binary {
-            op: self.binary_op(),
-            left: Box::new(left),
-            right: Box::new(right),
-        }
-    }
-
-    fn text_comparison(self, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-        let (a, b, negate) = match self {
-            Self::Lt => (left, right, false),
-            Self::Gt => (right, left, false),
-            Self::Gte => (left, right, true),
-            Self::Lte => (right, left, true),
-            Self::Eq | Self::Neq => return self.apply(left, right),
-        };
-        let before = ScalarExpression::Binary {
-            op: BinaryOp::TextBefore,
-            left: Box::new(a),
-            right: Box::new(b),
-        };
-        if negate {
-            ScalarExpression::Unary { op: UnaryOp::Not, expr: Box::new(before) }
-        } else {
-            before
-        }
-    }
-
-    /// Whether `left OP right` holds for operands ordered as `ordering`.
-    pub(super) const fn holds(self, ordering: Ordering) -> bool {
-        match self {
-            Self::Eq => ordering.is_eq(),
-            Self::Neq => ordering.is_ne(),
-            Self::Lt => ordering.is_lt(),
-            Self::Lte => ordering.is_le(),
-            Self::Gt => ordering.is_gt(),
-            Self::Gte => ordering.is_ge(),
-        }
-    }
-}
-
 impl Operand {
     // PostgreSQL resolves a string literal with no typed counterpart as `text`.
     pub(super) fn into_text_expr(self) -> ScalarExpression {
@@ -145,10 +49,18 @@ impl Operand {
         }
     }
 
-    pub(super) fn static_type(&self, scope: &OutputSchema) -> Option<SqlType> {
+    /// The operand's type under [`operator_type`]; a string literal has none yet.
+    pub(super) fn operator_type(&self, scope: &OutputSchema) -> Option<SqlType> {
         match self {
             Self::Untyped { .. } => None,
-            Self::Typed(expr) => static_type(scope, expr),
+            Self::Typed(expr) => operator_type(scope, expr),
+        }
+    }
+
+    pub(super) fn sql_type(&self, scope: &OutputSchema) -> Option<SqlType> {
+        match self {
+            Self::Untyped { .. } => None,
+            Self::Typed(expr) => sql_type(scope, expr),
         }
     }
 }
@@ -168,28 +80,17 @@ impl Lowerer<'_> {
         span: Span,
         scope: &OutputSchema,
     ) -> Result<ScalarExpression> {
-        let left_type = left.static_type(scope);
-        let right_type = right.static_type(scope);
-        let left = self.resolve_operand(left, right_type)?;
-        let right = self.resolve_operand(right, left_type)?;
-        let types = [static_type(scope, &left), static_type(scope, &right)];
+        let [left, right] = self.resolve_operands([left, right], scope, Self::resolve_operand)?;
+        let types = [operator_type(scope, &left), operator_type(scope, &right)];
         if !matches!(op, ComparisonOp::Eq | ComparisonOp::Neq)
             && types.contains(&Some(SqlType::Text))
             && types.into_iter().flatten().all(|ty| ty == SqlType::Text)
         {
-            self.require_text_order(span)?;
+            self.require_collation("text ordering", span)?;
             return Ok(op.text_comparison(left, right));
         }
         self.align_temporal_types(op, left, right, scope)
             .map_err(|source| self.temporal_error(source, span))
-    }
-
-    pub(super) fn require_text_order(&self, span: Span) -> Result<()> {
-        if self.session.text_collation != crate::TextCollation::BuiltinCUtf8 {
-            return Err(self
-                .unsupported("text ordering without a confirmed [session].text_collation", span));
-        }
-        Ok(())
     }
 
     pub(super) fn parse_temporal(
@@ -206,21 +107,20 @@ impl Lowerer<'_> {
         parse_numeric(text).map_err(|source| self.numeric_error(source, span))
     }
 
-    // PostgreSQL resolves an unknown-typed string literal added to or subtracted from a numeric
-    // operand as numeric; any other unknown-typed operand of `+` or `-` is read as text here.
-    pub(super) fn resolve_arithmetic_operands(
+    /// Resolves each operand with `resolve`, against the type of the other operand.
+    pub(super) fn resolve_operands(
         &self,
         [left, right]: [Operand; 2],
         scope: &OutputSchema,
+        resolve: fn(&Self, Operand, Option<SqlType>) -> Result<ScalarExpression>,
     ) -> Result<[ScalarExpression; 2]> {
-        let left_type = left.static_type(scope);
-        let right_type = right.static_type(scope);
-        let left = self.resolve_arithmetic_operand(left, right_type)?;
-        let right = self.resolve_arithmetic_operand(right, left_type)?;
-        Ok([left, right])
+        let (left_type, right_type) = (left.operator_type(scope), right.operator_type(scope));
+        Ok([resolve(self, left, right_type)?, resolve(self, right, left_type)?])
     }
 
-    fn resolve_arithmetic_operand(
+    // PostgreSQL resolves an unknown-typed string literal added to or subtracted from a numeric
+    // operand as numeric; any other unknown-typed operand of `+` or `-` is read as text here.
+    pub(super) fn resolve_arithmetic_operand(
         &self,
         operand: Operand,
         counterpart: Option<SqlType>,
@@ -256,9 +156,7 @@ impl Lowerer<'_> {
         span: Span,
         counterpart: Option<SqlType>,
     ) -> Result<ScalarExpression> {
-        if counterpart == Some(SqlType::Opaque) {
-            return Err(self.unsupported(OPAQUE_LITERAL_COMPARISON, span));
-        }
+        self.reject_opaque([counterpart], OPAQUE_LITERAL_COMPARISON, span)?;
         if counterpart == Some(SqlType::Numeric) {
             return self.untyped_numeric(&text, span);
         }
@@ -330,61 +228,12 @@ impl Lowerer<'_> {
     }
 }
 
-pub(super) fn single_quoted(expr: &Expr) -> Option<(&str, Span)> {
-    let Expr::Value(value) = expr else {
-        return None;
-    };
-    single_quoted_value(value).map(|text| (text, value.span))
-}
-
-pub(super) fn single_quoted_value(value: &ValueWithSpan) -> Option<&str> {
-    let Value::SingleQuotedString(text) = &value.value else {
-        return None;
-    };
-    Some(text)
-}
-
-pub(super) fn static_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {
-    match expr {
-        ScalarExpression::Column(col_ref) => {
-            scope.resolve(col_ref).ok().map(|column| column.ty.sql)
-        }
-        ScalarExpression::Literal(literal) => literal.sql_type(),
-        ScalarExpression::Unary { op, expr } => Some(match op {
-            UnaryOp::Not | UnaryOp::IsNull | UnaryOp::IsNotNull => SqlType::Bool,
-            UnaryOp::Neg => arithmetic_type(&[static_type(scope, expr)]),
-        }),
-        ScalarExpression::Binary { op, left, right } => Some(match op {
-            BinaryOp::Eq
-            | BinaryOp::Neq
-            | BinaryOp::Lt
-            | BinaryOp::Lte
-            | BinaryOp::Gt
-            | BinaryOp::Gte
-            | BinaryOp::TextBefore
-            | BinaryOp::Like
-            | BinaryOp::ILike
-            | BinaryOp::And
-            | BinaryOp::Or => SqlType::Bool,
-            BinaryOp::Add | BinaryOp::Sub => {
-                arithmetic_type(&[static_type(scope, left), static_type(scope, right)])
-            }
-        }),
-    }
-}
-
-// PostgreSQL promotes an integer operand of `+`, `-` or unary `-` to numeric when another
-// operand is numeric, so the result is numeric; otherwise it is an integer.
-fn arithmetic_type(operands: &[Option<SqlType>]) -> SqlType {
-    if operands.contains(&Some(SqlType::Numeric)) { SqlType::Numeric } else { SqlType::Int }
-}
-
 fn temporal_operand(
     side: Side,
     expr: &ScalarExpression,
     scope: &OutputSchema,
 ) -> Option<TemporalOperand> {
-    let ty = static_type(scope, expr).and_then(TemporalType::from_sql_type)?;
+    let ty = sql_type(scope, expr).and_then(TemporalType::from_sql_type)?;
     let (literal, is_typed_null) = match expr {
         ScalarExpression::Literal(literal) => {
             (TemporalValue::from_literal(literal), literal.is_null())

@@ -6,7 +6,8 @@ use sqlws_ir::{BinaryOp, Date, ScalarExpression, Timestamp};
 
 use crate::temporal::{SessionSettings, TemporalError, ZoneRules};
 
-use super::compare::ComparisonOp;
+use super::operators::ComparisonOp;
+use super::rewrite::fold;
 use super::temporal::{TemporalType, TemporalValue};
 
 // PostgreSQL converts a local time to an instant at most the zone's largest UTC offset away
@@ -100,12 +101,12 @@ impl Preimage {
         }
         if let Some(excluded) = self.excluded_points() {
             let inequalities = excluded.into_iter().map(|point| atom(ComparisonOp::Neq, point));
-            return combine(BinaryOp::And, inequalities)
+            return fold(BinaryOp::And, inequalities)
                 .unwrap_or_else(|| atom(ComparisonOp::Gte, negative_infinity));
         }
         let members =
             self.intervals.iter().map(|interval| self.interval_predicate(*interval, &atom));
-        combine(BinaryOp::Or, members).unwrap_or_else(|| atom(ComparisonOp::Lt, negative_infinity))
+        fold(BinaryOp::Or, members).unwrap_or_else(|| atom(ComparisonOp::Lt, negative_infinity))
     }
 
     fn interval_predicate(
@@ -125,7 +126,7 @@ impl Preimage {
             Edge::Closed(value) => atom(ComparisonOp::Lte, value),
             Edge::Open(value) => atom(ComparisonOp::Lt, value),
         });
-        combine(BinaryOp::And, lower.into_iter().chain(upper))
+        fold(BinaryOp::And, lower.into_iter().chain(upper))
             .unwrap_or_else(|| atom(ComparisonOp::Gte, self.domain.negative_infinity()))
     }
 
@@ -150,17 +151,6 @@ impl Preimage {
             _ => None,
         }
     }
-}
-
-fn combine(
-    op: BinaryOp,
-    operands: impl IntoIterator<Item = ScalarExpression>,
-) -> Option<ScalarExpression> {
-    operands.into_iter().reduce(|left, right| ScalarExpression::Binary {
-        op,
-        left: Box::new(left),
-        right: Box::new(right),
-    })
 }
 
 impl Domain {
@@ -429,7 +419,8 @@ mod tests {
     };
 
     use super::Preimage;
-    use crate::lower::compare::{ComparisonOp, comparison_bound};
+    use crate::lower::compare::comparison_bound;
+    use crate::lower::operators::ComparisonOp;
     use crate::lower::temporal::{TemporalType, TemporalValue};
     use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone, ZoneRules};
 
@@ -501,7 +492,7 @@ mod tests {
                     panic!("unexpected comparison {predicate}");
                 };
                 let bound = TemporalValue::from_literal(literal).expect("temporal literal");
-                let op = ComparisonOp::from_binary_op(*op).expect("comparison");
+                let op = OPS.into_iter().find(|cmp| cmp.binary_op() == *op).expect("comparison");
                 op.holds(value.cmp(&bound))
             }
         }
@@ -603,12 +594,8 @@ mod tests {
     }
 
     fn timestamp_of(value: TemporalValue) -> Timestamp {
-        match value {
-            TemporalValue::Timestamp(timestamp) | TemporalValue::TimestampTz(timestamp) => {
-                timestamp
-            }
-            TemporalValue::Date(_) => panic!("not a timestamp"),
-        }
+        let TemporalValue::Timestamp(timestamp) = value else { panic!("not a timestamp") };
+        timestamp
     }
 
     fn assert_date_preimages(zone: &str, from: Timestamp, to: Timestamp) {

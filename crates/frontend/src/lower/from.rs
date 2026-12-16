@@ -1,20 +1,26 @@
 use std::collections::BTreeSet;
 
 use sqlparser::ast::{
-    Cte, CteAsMaterialized, Expr, Ident, Join, JoinConstraint, JoinOperator, ObjectName, Spanned,
-    TableAlias, TableFactor, TableWithJoins, With,
+    Cte, CteAsMaterialized, Expr, Ident, Join, JoinConstraint, JoinOperator, ObjectName, Select,
+    Spanned, TableAlias, TableFactor, TableWithJoins, With,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    BinaryOp, ColumnName, ColumnType, IrError, JoinKind, OutputSchema, RelationName,
-    RelationalExpression, ScalarExpression, TableQualifier, TypeContext, validate_plan,
+    BinaryOp, ColumnName, ColumnType, IrError, JoinKind, RelationName, RelationalExpression,
+    ScalarExpression, TableQualifier, TypeContext,
 };
 
+use super::parse::{QualifiedNameRole, normalize_ident};
+use super::rewrite::fold;
 use super::scope::{
     BoundColumn, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
     resolve_unique_column,
 };
-use super::{Lowerer, QualifiedNameRole, Result, normalize_ident};
+use super::select::Clause;
+use super::{Lowerer, Result};
+
+pub(super) const FROM_CLAUSES: &[Clause<Select>] =
+    &[("LATERAL VIEW", |select, _| select.lateral_views.first().map(Spanned::span))];
 
 #[derive(Clone, Copy)]
 struct UsingClause<'j> {
@@ -118,7 +124,7 @@ impl Lowerer<'_> {
             self.check_using_alias(&left_scope, &right_table.scope_name, using.alias)?;
         let mut seen = BTreeSet::new();
         let mut merged = Vec::with_capacity(using.cols.len());
-        let mut predicate: Option<ScalarExpression> = None;
+        let mut equalities = Vec::with_capacity(using.cols.len());
         for col in using.cols {
             let ident = self.single_ident(col, "qualified column name in JOIN USING")?;
             let name = ColumnName::new(normalize_ident(ident));
@@ -129,17 +135,10 @@ impl Lowerer<'_> {
             }
             let (bound, eq) =
                 self.lower_using_column(&left_scope, &right_table, kind, (name, ident.span))?;
-            predicate = Some(match predicate {
-                None => eq,
-                Some(acc) => ScalarExpression::Binary {
-                    op: BinaryOp::And,
-                    left: Box::new(acc),
-                    right: Box::new(eq),
-                },
-            });
+            equalities.push(eq);
             merged.push(bound);
         }
-        let Some(on) = predicate else {
+        let Some(on) = fold(BinaryOp::And, equalities) else {
             return Err(self.unsupported("empty JOIN USING column list", using.span));
         };
         let next_scope = left_scope.extend_using(right_table, merged, alias_name);
@@ -182,11 +181,11 @@ impl Lowerer<'_> {
             };
             return Err(self.ir_error(source, span));
         }
-        let eq = ScalarExpression::Binary {
-            op: BinaryOp::Eq,
-            left: Box::new(ScalarExpression::Column(left.target.clone())),
-            right: Box::new(ScalarExpression::Column(right.target.clone())),
-        };
+        let eq = ScalarExpression::binary(
+            BinaryOp::Eq,
+            ScalarExpression::Column(left.target.clone()),
+            ScalarExpression::Column(right.target.clone()),
+        );
         // PostgreSQL prefers an unmodified input for INNER JOIN USING. Equal numerics
         // can have different display scales, which changes the rounding of AVG.
         let typmod = left.ty.typmod.filter(|m| Some(*m) == right.ty.typmod);
@@ -203,20 +202,6 @@ impl Lowerer<'_> {
             merged: true,
         };
         Ok((merged, eq))
-    }
-
-    pub(super) fn join_scope(
-        &self,
-        left: &RelationalExpression,
-        right: &RelationalExpression,
-    ) -> OutputSchema {
-        let left_scope = self.static_scope(left);
-        let right_scope = self.static_scope(right);
-        let mut columns = left_scope.columns;
-        columns.extend(right_scope.columns);
-        let mut scopes = left_scope.scopes;
-        scopes.extend(right_scope.scopes);
-        OutputSchema::with_scopes(columns, scopes)
     }
 
     fn join_kind_and_constraint<'j>(
@@ -243,27 +228,18 @@ impl Lowerer<'_> {
                 ));
             }
         };
-        match constraint {
-            JoinConstraint::On(expr) => Ok((kind, JoinCondition::On(expr))),
-            JoinConstraint::Using(cols) => Ok((
-                kind,
-                JoinCondition::Using(UsingClause { cols, alias: None, span: constraint.span() }),
-            )),
-            JoinConstraint::UsingAlias(cols, alias) => Ok((
-                kind,
-                JoinCondition::Using(UsingClause {
-                    cols,
-                    alias: Some(alias),
-                    span: constraint.span(),
-                }),
-            )),
+        let (cols, alias) = match constraint {
+            JoinConstraint::On(expr) => return Ok((kind, JoinCondition::On(expr))),
+            JoinConstraint::Using(cols) => (cols, None),
+            JoinConstraint::UsingAlias(cols, alias) => (cols, Some(alias)),
             JoinConstraint::Natural => {
-                Err(self.unsupported_or("NATURAL JOIN", constraint.span(), join_span))
+                return Err(self.unsupported_or("NATURAL JOIN", constraint.span(), join_span));
             }
             JoinConstraint::None => {
-                Err(self.unsupported("JOIN without ON or USING clause", join_span))
+                return Err(self.unsupported("JOIN without ON or USING clause", join_span));
             }
-        }
+        };
+        Ok((kind, JoinCondition::Using(UsingClause { cols, alias, span: constraint.span() })))
     }
 
     fn lower_table_factor(
@@ -300,7 +276,7 @@ impl Lowerer<'_> {
         ];
         self.reject_clauses(factor_span, clauses)?;
 
-        let qualifier = self.table_qualifier(name, QualifiedNameRole::Table)?;
+        let qualifier = self.table_qualifier(name, QualifiedNameRole::TABLE)?;
         let name_span = name.span();
         let (alias_name, scope_span) = match alias {
             Some(table_alias) => {
@@ -343,8 +319,7 @@ impl Lowerer<'_> {
             .as_ref()
             .map_or_else(|| table.qualifier(), |alias| TableQualifier::unqualified(alias.clone()));
         let plan = RelationalExpression::Scan { table, alias: alias_name };
-        let schema = validate_plan(self.catalog, &plan)
-            .map_err(|source| self.ir_error(source, table_span))?;
+        let schema = self.plan_schema(&plan, table_span)?;
         Ok((plan, TableScope::from_schema(scope_name, &schema, ScopeOrigin::Table)))
     }
 
