@@ -108,9 +108,7 @@ impl Decoder {
                 Some(
                     Keyword::Special(_)
                     | Keyword::Now
-                    | Keyword::Today
-                    | Keyword::Tomorrow
-                    | Keyword::Yesterday
+                    | Keyword::RelativeDay
                     | Keyword::Midnight
                     | Keyword::Weekday
                     | Keyword::Meridiem(_)

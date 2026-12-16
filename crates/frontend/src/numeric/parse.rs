@@ -65,21 +65,13 @@ fn parse_special(
 }
 
 fn parse_finite(negative: bool, unsigned: &[u8]) -> Result<Decimal, NumericParseError> {
-    match radix_prefix(unsigned) {
-        Some((radix, digits)) => radix::parse_integer(negative, radix, digits),
-        None => parse_decimal(negative, unsigned),
-    }
-}
-
-fn radix_prefix(unsigned: &[u8]) -> Option<(Radix, &[u8])> {
-    let [b'0', marker, digits @ ..] = unsigned else { return None };
-    let radix = match marker.to_ascii_lowercase() {
-        b'x' => Radix::Hexadecimal,
-        b'o' => Radix::Octal,
-        b'b' => Radix::Binary,
-        _ => return None,
+    let (radix, digits) = match unsigned {
+        [b'0', b'x' | b'X', digits @ ..] => (Radix::Hexadecimal, digits),
+        [b'0', b'o' | b'O', digits @ ..] => (Radix::Octal, digits),
+        [b'0', b'b' | b'B', digits @ ..] => (Radix::Binary, digits),
+        _ => return parse_decimal(negative, unsigned),
     };
-    Some((radix, digits))
+    radix::parse_integer(negative, radix, digits)
 }
 
 fn parse_decimal(negative: bool, unsigned: &[u8]) -> Result<Decimal, NumericParseError> {

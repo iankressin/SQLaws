@@ -54,7 +54,7 @@ impl Decoder {
                 FieldMask::DATE | FieldMask::TIME | FieldMask::ZONE
             }
             Keyword::Now => self.read_clock() | FieldMask::TIME | FieldMask::ZONE,
-            Keyword::Today | Keyword::Tomorrow | Keyword::Yesterday => self.read_clock(),
+            Keyword::RelativeDay => self.read_clock(),
             Keyword::Midnight => {
                 self.special = None;
                 self.time = TimeOfDay { micros: self.time.micros, ..TimeOfDay::default() };
