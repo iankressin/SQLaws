@@ -1,14 +1,10 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use proptest::prelude::{BoxedStrategy, any};
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
-use sqlws_ir::{
-    BinaryOp, CellValue, ClaimResult, Counterexample, JoinKind, LawName, Outcome, OutputSchema,
-    RelationalExpression, SchemaName, SqlType, TableInstance, TableName, Timestamp, validate_plan,
-};
-use sqlws_laws::{Call, Param, Value, as_axiom, params};
+use sqlws_laws::{Param, Value, as_axiom, params};
 
 use crate::fuzz::r#gen::{
     FuzzCase, axiom_candidates, join_aggregate_case_strategy, join_case_strategy, law_candidates,
@@ -20,33 +16,9 @@ use crate::oracle::{
     DuckDbSession, OracleError, OutputTypeHints, Query, check_schema_and_axioms,
     duckdb_input_domain, execute_in_duckdb, verify_counterexample_with,
 };
-use crate::support::case::verified;
-use crate::support::dsl::{
-    bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_col, preserves_sum_law, qcol,
-    row, scan, spec, table_rows, table_schema, timestamptz_lit, unique_axiom, unique_law,
-};
-use crate::support::dsl::{filter, join, project};
+use crate::support::prelude::*;
 
 const PROVEN_SAMPLE_COUNT: usize = 25;
-
-struct ProvenBatchContext<'a> {
-    case: &'a FuzzCase,
-    sql: &'a str,
-    laws: &'a [Call],
-    bound: usize,
-}
-
-impl ProvenBatchContext<'_> {
-    fn fmt_context(&self) -> String {
-        format!(
-            "sql: {}\n{}\nlaws: {:#?}\nbound: {}",
-            self.sql,
-            self.case.fmt_context(),
-            self.laws,
-            self.bound,
-        )
-    }
-}
 
 pub(crate) fn fuzz_config(source_file: &'static str, default_cases: u32) -> Config {
     let mut config = Config {
@@ -74,144 +46,123 @@ fn run_fuzz_suite(default_cases: u32, case_strategy: BoxedStrategy<FuzzCase>) {
 }
 
 fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &mut DuckDbSession) {
-    let sql = render_sql(&case.plan);
+    let checked = Checked { case, sql: render_sql(&case.plan) };
     let bound = case.bound_spec();
     let results = sqlws_solver::verify_in_domain(&case.plan, &bound.spec, duckdb_input_domain())
         .unwrap_or_else(|err| {
-            panic!(
-                "sqlws_solver::verify_in_domain failed:\nsql: {sql}\n{}\nerror: {err:?}",
-                case.fmt_context()
-            )
+            panic!("sqlws_solver::verify_in_domain failed:\n{}\nerror: {err:?}", checked.context())
         });
     assert_eq!(
         results.len(),
         bound.law_calls.len(),
-        "law result count mismatch:\nsql: {sql}\n{}\nresults: {results:#?}",
-        case.fmt_context(),
+        "law result count mismatch:\n{}\nresults: {results:#?}",
+        checked.context(),
     );
-    let paired = bound.law_calls.into_iter().zip(results).collect();
-    let (violated, proven) = partition_outcomes(case, &sql, paired);
+    let (violated, proven) = checked.partition(bound.law_calls.into_iter().zip(results).collect());
     for (law, cx) in &violated {
-        assert_violated_outcome(case, &sql, law, cx, session);
+        checked.assert_violated(law, cx, session);
     }
     if !proven.is_empty() {
-        let ctx =
-            ProvenBatchContext { case, sql: &sql, laws: &proven, bound: case.spec.max_bound.get() };
-        assert_proven_batch(&ctx, sample_seed, session);
+        checked.assert_proven(&proven, sample_seed, session);
     }
 }
 
-fn partition_outcomes(
-    case: &FuzzCase,
-    sql: &str,
-    results: Vec<(Call, ClaimResult)>,
-) -> (Vec<(Call, Counterexample)>, Vec<Call>) {
-    let mut violated = Vec::new();
-    let mut proven = Vec::new();
-    for (law, ClaimResult { outcome, .. }) in results {
-        match outcome {
-            Outcome::Violated { counterexample, .. } => violated.push((law, counterexample)),
-            Outcome::Proven { bound, .. } => {
-                assert_eq!(
-                    bound,
-                    case.spec.max_bound,
-                    "proven bound mismatch:\nsql: {sql}\n{}\nlaw: {law:#?}",
-                    case.fmt_context(),
-                );
-                proven.push(law);
+struct Checked<'a> {
+    case: &'a FuzzCase,
+    sql: String,
+}
+
+impl Checked<'_> {
+    fn context(&self) -> String {
+        format!("sql: {}\n{}", self.sql, self.case.fmt_context())
+    }
+
+    fn output_schema(&self) -> OutputSchema {
+        validate_plan(&self.case.spec.catalog, &self.case.plan)
+            .unwrap_or_else(|err| panic!("fuzz plan must validate: {err:?}\n{}", self.context()))
+    }
+
+    fn partition(
+        &self,
+        results: Vec<(Call, ClaimResult)>,
+    ) -> (Vec<(Call, Counterexample)>, Vec<Call>) {
+        let mut violated = Vec::new();
+        let mut proven = Vec::new();
+        for (law, ClaimResult { outcome, .. }) in results {
+            match outcome {
+                Outcome::Violated { counterexample, .. } => violated.push((law, counterexample)),
+                Outcome::Proven { bound, .. } => {
+                    assert_eq!(
+                        bound,
+                        self.case.spec.max_bound,
+                        "proven bound mismatch:\n{}\nlaw: {law:#?}",
+                        self.context(),
+                    );
+                    proven.push(law);
+                }
             }
         }
+        (violated, proven)
     }
-    (violated, proven)
-}
 
-fn plan_output_schema(case: &FuzzCase) -> OutputSchema {
-    validate_plan(&case.spec.catalog, &case.plan)
-        .unwrap_or_else(|err| panic!("fuzz plan must validate: {err:?}\n{}", case.fmt_context()))
-}
-
-fn assert_output_cells_match_plan_types(case: &FuzzCase, sql: &str, cx: &Counterexample) {
-    let schema = plan_output_schema(case);
-    for row in &cx.output.rows {
-        for (cell, column) in row.cells.iter().zip(&schema.columns) {
-            assert!(
-                cell.matches_type(column.ty.sql),
-                "counterexample cell {cell:?} is not of the plan's {} type for `{}`:\nsql: {sql}\n{}\ncounterexample: {cx:#?}",
-                column.ty.sql,
-                column.name,
-                case.fmt_context(),
+    fn assert_violated(&self, law: &Call, cx: &Counterexample, session: &mut DuckDbSession) {
+        let schema = self.output_schema();
+        for row in &cx.output.rows {
+            for (cell, column) in row.cells.iter().zip(&schema.columns) {
+                assert!(
+                    cell.matches_type(column.ty.sql),
+                    "counterexample cell {cell:?} is not of the plan's {} type for `{}`:\n{}\ncounterexample: {cx:#?}",
+                    column.ty.sql,
+                    column.name,
+                    self.context(),
+                );
+            }
+        }
+        let query = Query { sql: &self.sql, plan: &self.case.plan };
+        if let Err(err) = verify_counterexample_with(session, query, &self.case.spec, law, cx) {
+            panic!(
+                "counterexample rejected by DuckDB oracle:\n{}\nlaw: {law:#?}\ncounterexample: {cx:#?}\nerror: {err:?}",
+                self.context(),
             );
         }
     }
-}
 
-fn assert_violated_outcome(
-    case: &FuzzCase,
-    sql: &str,
-    law: &Call,
-    cx: &Counterexample,
-    session: &mut DuckDbSession,
-) {
-    assert_output_cells_match_plan_types(case, sql, cx);
-    if let Err(err) =
-        verify_counterexample_with(session, Query { sql, plan: &case.plan }, &case.spec, law, cx)
-    {
-        panic!(
-            "counterexample rejected by DuckDB oracle:\nsql: {sql}\n{}\nlaw: {law:#?}\ncounterexample: {cx:#?}\nerror: {err:?}",
-            case.fmt_context(),
-        );
-    }
-}
-
-fn assert_proven_batch(
-    ctx: &ProvenBatchContext<'_>,
-    sample_seed: u64,
-    session: &mut DuckDbSession,
-) {
-    let datasets = sample_valid_datasets(
-        &ctx.case.spec,
-        ctx.bound,
-        sample_seed,
-        PROVEN_SAMPLE_COUNT,
-        |dataset| check_schema_and_axioms(&ctx.case.spec, dataset).is_ok(),
-    );
-    let first_dataset = datasets.first().unwrap_or_else(|| {
-        panic!("sample_valid_datasets returned no datasets:\n{}", ctx.fmt_context())
-    });
-    assert!(
-        first_dataset.values().all(|instance| instance.rows.is_empty()),
-        "dataset #0 must be all-empty:\n{}\ndataset0: {first_dataset:#?}",
-        ctx.fmt_context(),
-    );
-    let hints = OutputTypeHints::from_schema(&plan_output_schema(ctx.case));
-    let outputs = session
-        .execute_batch_with_hints(ctx.sql, &ctx.case.spec.catalog, &datasets, &hints)
-        .unwrap_or_else(|err| {
-            panic!(
-                "DuckDB failed to execute SQL for proven laws:\n{}\nerror: {err:?}",
-                ctx.fmt_context()
-            )
+    fn assert_proven(&self, laws: &[Call], sample_seed: u64, session: &mut DuckDbSession) {
+        let (spec, sql) = (&self.case.spec, self.sql.as_str());
+        let bound = spec.max_bound.get();
+        let context = || format!("{}\nlaws: {laws:#?}\nbound: {bound}", self.context());
+        let datasets =
+            sample_valid_datasets(spec, bound, sample_seed, PROVEN_SAMPLE_COUNT, |data| {
+                check_schema_and_axioms(spec, data).is_ok()
+            });
+        let first_dataset = datasets.first().unwrap_or_else(|| {
+            panic!("sample_valid_datasets returned no datasets:\n{}", context())
         });
-    for (dataset, actual) in datasets.iter().zip(outputs.iter()) {
-        assert_proven_dataset(ctx, dataset, actual);
-    }
-}
-
-fn assert_proven_dataset(
-    ctx: &ProvenBatchContext<'_>,
-    dataset: &BTreeMap<TableName, TableInstance>,
-    actual: &TableInstance,
-) {
-    for law in ctx.laws {
-        let verdict = ctx.case.spec.law_holds(&ctx.case.plan, law, dataset, actual);
-        if verdict != Ok(true) {
-            let oracle_actual = execute_in_duckdb(ctx.sql, &ctx.case.spec.catalog, dataset);
-            panic!(
-                "proven law failed on sampled dataset:\nsql: {}\n{}\nlaw: {law:#?}\nbound: {}\ninputs: {dataset:#?}\nactual: {actual:#?}\noracle_cross_check: {oracle_actual:#?}\nholds: {verdict:?}",
-                ctx.sql,
-                ctx.case.fmt_context(),
-                ctx.bound,
-            );
+        assert!(
+            first_dataset.values().all(|instance| instance.rows.is_empty()),
+            "dataset #0 must be all-empty:\n{}\ndataset0: {first_dataset:#?}",
+            context(),
+        );
+        let hints = OutputTypeHints::from_schema(&self.output_schema());
+        let outputs = session
+            .execute_batch_with_hints(sql, &spec.catalog, &datasets, &hints)
+            .unwrap_or_else(|err| {
+                panic!(
+                    "DuckDB failed to execute SQL for proven laws:\n{}\nerror: {err:?}",
+                    context()
+                )
+            });
+        let runs = datasets.iter().zip(&outputs);
+        for ((dataset, actual), law) in runs.flat_map(|run| laws.iter().map(move |law| (run, law)))
+        {
+            let verdict = spec.law_holds(&self.case.plan, law, dataset, actual);
+            if verdict != Ok(true) {
+                let oracle_actual = execute_in_duckdb(sql, &spec.catalog, dataset);
+                panic!(
+                    "proven law failed on sampled dataset:\n{}\nlaw: {law:#?}\nbound: {bound}\ninputs: {dataset:#?}\nactual: {actual:#?}\noracle_cross_check: {oracle_actual:#?}\nholds: {verdict:?}",
+                    self.context(),
+                );
+            }
         }
     }
 }
@@ -233,34 +184,15 @@ fn fuzz_join_aggregate_queries() {
 
 fn committed_regression_case() -> FuzzCase {
     let a_col = |column: &str| qcol("a", column);
-    let on = bin(
-        BinaryOp::Or,
-        bin(BinaryOp::Neq, a_col("c2"), qcol("b", "c2")),
-        bin(
-            BinaryOp::And,
-            a_col("c1"),
-            bin(BinaryOp::Lte, bin(BinaryOp::Sub, qcol("b", "c0"), a_col("c0")), a_col("c0")),
-        ),
-    );
+    let b_minus_a = bin(BinaryOp::Sub, qcol("b", "c0"), a_col("c0"));
+    let on = or(neq(a_col("c2"), qcol("b", "c2")), and(a_col("c1"), lte(b_minus_a, a_col("c0"))));
     let joined = join(JoinKind::Left, scan("t0", Some("a")), scan("t0", Some("b")), on);
     let since = Timestamp::from_micros(-63_082_281_600_000_001).expect("PostgreSQL timestamp");
-    let predicate = bin(BinaryOp::Lte, timestamptz_lit(since), a_col("c2"));
+    let predicate = lte(timestamptz_lit(since), a_col("c2"));
     let plan = project(filter(joined, predicate), vec![(int_lit(0), "p0")]);
-    let t0 = table_schema(
-        "t0",
-        vec![
-            not_null_col("c0", SqlType::Int),
-            not_null_col("c1", SqlType::Bool),
-            not_null_col("c2", SqlType::TimestampTz),
-        ],
-    );
-    let spec = spec(
-        catalog(vec![t0]),
-        vec![unique_axiom("t0", &["c2"], false)],
-        vec![unique_law(&["p0"], false)],
-        2,
-    );
-    FuzzCase { plan, spec }
+    let catalog = tables(&[("t0", "c0 int not null, c1 bool not null, c2 timestamptz not null")]);
+    let axioms = vec![unique_axiom("t0", &["c2"], false)];
+    FuzzCase { plan, spec: spec(catalog, axioms, vec![unique_law(&["p0"], false)], 2) }
 }
 
 fn assert_postgres_domain_witness_replays_or_exceeds_duckdb(
@@ -270,13 +202,8 @@ fn assert_postgres_domain_witness_replays_or_exceeds_duckdb(
     cx: &Counterexample,
 ) {
     let sql = render_sql(&case.plan);
-    let replay = verify_counterexample_with(
-        session,
-        Query { sql: &sql, plan: &case.plan },
-        &case.spec,
-        law,
-        cx,
-    );
+    let query = Query { sql: &sql, plan: &case.plan };
+    let replay = verify_counterexample_with(session, query, &case.spec, law, cx);
     assert!(
         matches!(replay, Ok(()) | Err(OracleError::UnrepresentableInDuckDb { .. })),
         "a PostgreSQL-domain witness replays or lies above DuckDB's maximum: {replay:?}\n{cx:#?}"
@@ -287,9 +214,8 @@ fn assert_postgres_domain_witness_replays_or_exceeds_duckdb(
 fn committed_regression_case_replays_in_duckdb_without_rejection() {
     let case = committed_regression_case();
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
-    let sql = render_sql(&case.plan);
-    let postgres_results = verified(&case.plan, &case.spec);
-    let (violated, _) = partition_outcomes(&case, &sql, postgres_results);
+    let checked = Checked { case: &case, sql: render_sql(&case.plan) };
+    let (violated, _) = checked.partition(verified(&case.plan, &case.spec));
     let [(law, cx)] = violated.as_slice() else { panic!("one violated law: {violated:#?}") };
     assert_postgres_domain_witness_replays_or_exceeds_duckdb(&mut session, &case, law, cx);
     assert_bidirectional_soundness(&case, 455_010_624_383_219_941, &mut session);
@@ -302,15 +228,10 @@ fn committed_regression_case_accepts_a_postgres_domain_witness_inside_duckdb_ran
     let at = |micros| {
         CellValue::TimestampTz(Timestamp::from_micros(micros).expect("PostgreSQL timestamp"))
     };
-    let t0 = table_rows(
-        &["c0", "c1", "c2"],
-        vec![
-            row([CellValue::Int(0), CellValue::Bool(false), at(0)]),
-            row([CellValue::Int(0), CellValue::Bool(false), at(1)]),
-        ],
-    );
-    let duplicate_p0 =
-        table_rows(&["p0"], vec![row([CellValue::Int(0)]), row([CellValue::Int(0)])]);
+    let (zero, no) = (CellValue::Int(0), CellValue::Bool(false));
+    let t0_rows = vec![row([zero.clone(), no.clone(), at(0)]), row([zero.clone(), no, at(1)])];
+    let t0 = table_rows(&["c0", "c1", "c2"], t0_rows);
+    let duplicate_p0 = table_rows(&["p0"], vec![row([zero.clone()]), row([zero])]);
     let cx = Counterexample { inputs: inputs([("t0", t0)]), output: duplicate_p0 };
     let law = unique_law(&["p0"], false);
     assert_postgres_domain_witness_replays_or_exceeds_duckdb(&mut session, &case, &law, &cx);
@@ -394,73 +315,56 @@ fn fuzz_draws_every_kind() {
     }
 }
 
-#[test]
-fn candidates_include_flag_copies() {
-    let catalog = catalog(vec![table_schema("t", vec![null_col("a", SqlType::Int)])]);
-    let offered = law_candidates(&catalog, &scan("t", None));
-    assert!(offered.contains(&unique_law(&["a"], false)), "no unique(a): {offered:#?}");
-    assert!(offered.contains(&unique_law(&["a"], true)), "no nulls_distinct copy: {offered:#?}");
-    let axioms = axiom_candidates(&catalog);
-    assert!(axioms.contains(&unique_axiom("t", &["a"], false)), "no unique axiom: {axioms:#?}");
-    assert!(axioms.contains(&unique_axiom("t", &["a"], true)), "no axiom copy: {axioms:#?}");
-}
-
 fn counting_law(law: &str, input_table: &str) -> Call {
     Call::new(LawName::new(law))
         .with("input_table", Value::table(input_table))
         .with("input_schema", Value::Schema(SchemaName::public()))
 }
 
-fn self_join(table: &str) -> RelationalExpression {
-    let on = bin(BinaryOp::Eq, qcol("x", "a"), qcol("y", "a"));
-    let joined = join(JoinKind::Inner, scan(table, Some("x")), scan(table, Some("y")), on);
-    project(joined, vec![(qcol("x", "a"), "p0"), (qcol("y", "a"), "p1")])
-}
-
-fn filtered_copies<'a>(calls: &'a [Call], laws: &[&str]) -> Vec<&'a Call> {
-    calls
-        .iter()
-        .filter(|call| laws.contains(&call.law().as_str()) && call.get("filtered").is_some())
-        .collect()
-}
-
 #[test]
-fn candidates_drop_refused_flag_copies() {
-    let catalog = catalog(vec![table_schema("t", vec![null_col("a", SqlType::Int)])]);
+fn candidates_offer_flag_copies_only_where_they_bind() {
+    let catalog = tables(&[("t", "a int")]);
+    let on_t = |call: Call| as_axiom(&call, &TableName::public("t")).expect("an axiom subject");
     let axioms = axiom_candidates(&catalog);
-    let count_axiom = as_axiom(&counting_law("preserves_count", "t"), &TableName::public("t"))
-        .expect("preserves_count has an axiom subject");
-    assert!(axioms.contains(&count_axiom), "no preserves_count(t) on t: {axioms:#?}");
-    let sum_axiom = as_axiom(&preserves_sum_law("t", "a", "a"), &TableName::public("t"))
-        .expect("preserves_sum has an axiom subject");
-    assert!(axioms.contains(&sum_axiom), "no preserves_sum(t.a -> a) on t: {axioms:#?}");
+    let expected_axioms = [
+        unique_axiom("t", &["a"], false),
+        unique_axiom("t", &["a"], true),
+        on_t(counting_law("preserves_count", "t")),
+        on_t(preserves_sum_law("t", "a", "a")),
+    ];
+    for axiom in expected_axioms {
+        assert!(axioms.contains(&axiom), "no axiom {axiom:?}: {axioms:#?}");
+    }
     let flagged: Vec<&Call> = axioms.iter().filter(|call| call.get("filtered").is_some()).collect();
     assert!(flagged.is_empty(), "an axiom keeps `filtered`: {flagged:#?}");
 
-    let twice = law_candidates(&catalog, &self_join("t"));
+    let filtered = |call: Call| call.with("filtered", Value::Flag(true));
     let once = law_candidates(&catalog, &scan("t", None));
-    for law in COUNTING_LAWS {
-        assert!(twice.contains(&counting_law(law, "t")), "no {law}(t): {twice:#?}");
-        let filtered = counting_law(law, "t").with("filtered", Value::Flag(true));
-        assert!(once.contains(&filtered), "no filtered {law} copy over one scan: {once:#?}");
+    let mut expected_once = vec![unique_law(&["a"], false), unique_law(&["a"], true)];
+    expected_once.push(filtered(preserves_sum_law("t", "a", "a")));
+    expected_once.extend(COUNTING_LAWS.map(|law| filtered(counting_law(law, "t"))));
+    for law in expected_once {
+        assert!(once.contains(&law), "no {law:?} over one scan: {once:#?}");
     }
-    assert_eq!(filtered_copies(&twice, &COUNTING_LAWS), Vec::<&Call>::new(), "t is scanned twice");
 
-    assert!(
-        twice.contains(&preserves_sum_law("t", "a", "p0")),
-        "no preserves_sum(t.a -> p0): {twice:#?}"
-    );
-    let filtered_sum = preserves_sum_law("t", "a", "a").with("filtered", Value::Flag(true));
-    assert!(
-        once.contains(&filtered_sum),
-        "no filtered preserves_sum copy over one scan: {once:#?}"
-    );
-    assert_eq!(filtered_copies(&twice, &[SUMMING_LAW]), Vec::<&Call>::new(), "t is scanned twice");
+    let on = eq(qcol("x", "a"), qcol("y", "a"));
+    let joined = join(JoinKind::Inner, scan("t", Some("x")), scan("t", Some("y")), on);
+    let self_join = project(joined, vec![(qcol("x", "a"), "p0"), (qcol("y", "a"), "p1")]);
+    let twice = law_candidates(&catalog, &self_join);
+    let expected_twice = COUNTING_LAWS.map(|law| counting_law(law, "t"));
+    for law in expected_twice.into_iter().chain([preserves_sum_law("t", "a", "p0")]) {
+        assert!(twice.contains(&law), "no {law:?} over a self-join: {twice:#?}");
+    }
+    let scoped: Vec<&str> = std::iter::once(SUMMING_LAW).chain(COUNTING_LAWS).collect();
+    let is_refused =
+        |call: &&Call| call.get("filtered").is_some() && scoped.contains(&call.law().as_str());
+    let refused: Vec<&Call> = twice.iter().filter(is_refused).collect();
+    assert_eq!(refused, Vec::<&Call>::new(), "t is scanned twice");
 }
 
 #[test]
 fn candidates_leave_out_laws_duckdb_cannot_judge() {
-    let catalog = catalog(vec![table_schema("t", vec![numeric_col("x", true)])]);
+    let catalog = tables(&[("t", "x numeric")]);
     let mut offered = law_candidates(&catalog, &scan("t", None));
     offered.extend(axiom_candidates(&catalog));
     let unjudged: Vec<&Call> =
