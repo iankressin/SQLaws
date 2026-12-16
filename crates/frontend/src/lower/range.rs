@@ -78,7 +78,6 @@ pub(super) enum RangeBuildError {
 }
 
 impl RangeType {
-    /// The element type of the range.
     #[must_use]
     pub const fn subtype(self) -> SqlType {
         self.temporal_subtype().sql_type()
@@ -124,18 +123,15 @@ impl BoundFlags {
     pub(super) fn parse(flags: &str) -> Result<Self, RangeError> {
         let invalid = || RangeError::InvalidBoundFlags { flags: flags.to_owned() };
         let [lower, upper] = flags.as_bytes() else { return Err(invalid()) };
-        let lower_inclusive = match lower {
-            b'[' => true,
-            b'(' => false,
-            _ => return Err(invalid()),
-        };
-        let upper_inclusive = match upper {
-            b']' => true,
-            b')' => false,
-            _ => return Err(invalid()),
-        };
+        let lower_inclusive = is_inclusive(char::from(*lower), '[', '(').ok_or_else(invalid)?;
+        let upper_inclusive = is_inclusive(char::from(*upper), ']', ')').ok_or_else(invalid)?;
         Ok(Self { lower_inclusive, upper_inclusive })
     }
+}
+
+// PostgreSQL's range brackets: `[` and `]` include the bound beside them, `(` and `)` exclude it.
+fn is_inclusive(bracket: char, inclusive: char, exclusive: char) -> Option<bool> {
+    (bracket == inclusive || bracket == exclusive).then_some(bracket == inclusive)
 }
 
 // PostgreSQL's range_parse: optional leading whitespace, `empty` in any case, or a bracket,
@@ -150,21 +146,15 @@ pub(super) fn parse_range_text(input: &str) -> Result<RangeText, MalformedRangeD
         return Ok(RangeText::Empty);
     }
     let mut chars = rest.chars().peekable();
-    let lower_inclusive = match chars.next() {
-        Some('[') => true,
-        Some('(') => false,
-        Some(_) | None => return Err(MalformedRangeDetail::MissingLeftBracket),
-    };
+    let lower_bracket = chars.next().and_then(|ch| is_inclusive(ch, '[', '('));
+    let lower_inclusive = lower_bracket.ok_or(MalformedRangeDetail::MissingLeftBracket)?;
     let lower = parse_bound(&mut chars)?;
     if chars.next() != Some(',') {
         return Err(MalformedRangeDetail::MissingComma);
     }
     let upper = parse_bound(&mut chars)?;
-    let upper_inclusive = match chars.next() {
-        Some(']') => true,
-        Some(')') => false,
-        Some(_) | None => return Err(MalformedRangeDetail::TooManyCommas),
-    };
+    let upper_bracket = chars.next().and_then(|ch| is_inclusive(ch, ']', ')'));
+    let upper_inclusive = upper_bracket.ok_or(MalformedRangeDetail::TooManyCommas)?;
     skip_c_spaces(&mut chars);
     if chars.next().is_some() {
         return Err(MalformedRangeDetail::JunkAfterRightBracket);
@@ -184,9 +174,7 @@ fn parse_bound(chars: &mut Peekable<Chars<'_>>) -> Result<Option<String>, Malfor
         if !in_quote && matches!(chars.peek(), Some(',' | ')' | ']')) {
             return Ok(Some(bound));
         }
-        let Some(ch) = chars.next() else {
-            return Err(MalformedRangeDetail::UnexpectedEnd);
-        };
+        let Some(ch) = chars.next() else { return Err(MalformedRangeDetail::UnexpectedEnd) };
         match ch {
             '\\' => bound.push(chars.next().ok_or(MalformedRangeDetail::UnexpectedEnd)?),
             '"' if !in_quote => in_quote = true,
@@ -278,34 +266,35 @@ pub(super) fn containment(
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{CivilDate, ColumnName, ColumnRef, Date, ScalarExpression, SqlType, Timestamp};
+    use sqlws_ir::{ColumnName, ColumnRef, ScalarExpression, SqlType};
 
     use super::{
         BoundFlags, ConstRange, MalformedRangeDetail, RangeBound, RangeBuildError, RangeError,
         RangeText, RangeType, containment, make_range, parse_range_text,
     };
-    use crate::lower::temporal::{TemporalType, TemporalValue};
-    use crate::temporal::TemporalError;
+    use crate::lower::temporal::TemporalValue;
+    use crate::temporal::{SessionSettings, TemporalError};
 
-    fn day(year: i32, month: u8, day_of_month: u8) -> TemporalValue {
-        let civil = CivilDate::new(year, month, day_of_month);
-        TemporalValue::Date(Date::from_civil(civil).expect("valid date"))
+    /// The range that `PostgreSQL` range text with `range_type` bounds denotes, before
+    /// [`make_range`] checks and canonicalizes it.
+    fn range(range_type: RangeType, text: &str) -> ConstRange {
+        let parsed = parse_range_text(text).expect("range text");
+        let RangeText::Bounds { lower, upper, flags } = parsed else { return ConstRange::Empty };
+        let subtype = range_type.temporal_subtype();
+        let session = SessionSettings::default();
+        let bound = |text: Option<String>, inclusive| {
+            let value = TemporalValue::parse(subtype, &text?, &session).expect("bound");
+            Some(RangeBound { value, inclusive })
+        };
+        let lower = bound(lower, flags.lower_inclusive);
+        ConstRange::Bounded { lower, upper: bound(upper, flags.upper_inclusive) }
     }
 
-    fn inclusive(value: TemporalValue) -> RangeBound {
-        RangeBound { value, inclusive: true }
-    }
-
-    fn exclusive(value: TemporalValue) -> RangeBound {
-        RangeBound { value, inclusive: false }
-    }
-
-    fn bounded(lower: Option<RangeBound>, upper: Option<RangeBound>) -> ConstRange {
-        ConstRange::Bounded { lower, upper }
-    }
-
-    fn date_range(lower: Option<RangeBound>, upper: Option<RangeBound>) -> ConstRange {
-        make_range(RangeType::DateRange, lower, upper).expect("valid daterange")
+    fn made(range_type: RangeType, text: &str) -> Result<ConstRange, RangeBuildError> {
+        let ConstRange::Bounded { lower, upper } = range(range_type, text) else {
+            panic!("bounded range text {text}")
+        };
+        make_range(range_type, lower, upper)
     }
 
     fn bounds(lower: Option<&str>, upper: Option<&str>, flags: &str) -> RangeText {
@@ -359,69 +348,58 @@ mod tests {
 
     #[test]
     fn canonicalizes_dateranges_to_half_open_form_and_overflows_past_the_last_date() {
-        let (nov1, nov2, nov3) = (day(2026, 11, 1), day(2026, 11, 2), day(2026, 11, 3));
-        let neg_infinity = TemporalValue::Date(Date::NEG_INFINITY);
-        let infinity = TemporalValue::Date(Date::INFINITY);
-        let infinities = bounded(Some(exclusive(neg_infinity)), Some(inclusive(infinity)));
-        let nov1_day = bounded(Some(inclusive(nov1)), Some(exclusive(nov2)));
-        let nov2_day = bounded(Some(inclusive(nov2)), Some(exclusive(nov3)));
         let cases = [
-            (inclusive(nov1), inclusive(nov1), nov1_day),
-            (exclusive(nov1), inclusive(nov2), nov2_day),
-            (exclusive(nov1), inclusive(nov1), ConstRange::Empty),
-            (exclusive(nov1), exclusive(nov2), ConstRange::Empty),
-            (exclusive(neg_infinity), inclusive(infinity), infinities),
+            ("[2026-11-01,2026-11-01]", "[2026-11-01,2026-11-02)"),
+            ("(2026-11-01,2026-11-02]", "[2026-11-02,2026-11-03)"),
+            ("(2026-11-01,2026-11-01]", "empty"),
+            ("(2026-11-01,2026-11-02)", "empty"),
+            ("(-infinity,infinity]", "(-infinity,infinity]"),
+            ("(,2026-11-01]", "(,2026-11-02)"),
         ];
-        for (lower, upper, expected) in cases {
-            assert_eq!(date_range(Some(lower), Some(upper)), expected, "{lower:?}, {upper:?}");
+        for (text, expected) in cases {
+            let canonical = made(RangeType::DateRange, text).expect("valid daterange");
+            assert_eq!(canonical, range(RangeType::DateRange, expected), "{text}");
         }
-        assert_eq!(date_range(None, Some(inclusive(nov1))), bounded(None, Some(exclusive(nov2))));
-
-        let last = TemporalValue::Date(Date::MAX);
         assert!(matches!(
-            make_range(RangeType::DateRange, Some(exclusive(last)), None),
+            made(RangeType::DateRange, "(5874897-12-31,)"),
             Err(RangeBuildError::Temporal(TemporalError::OutOfRange { ty: SqlType::Date, .. }))
         ));
     }
 
     #[test]
     fn keeps_continuous_ranges_and_detects_empty_and_reversed_bounds() {
-        let noon = TemporalValue::TimestampTz(Timestamp::from_micros(43_200_000_000).expect("ok"));
-        let midnight = TemporalValue::TimestampTz(Timestamp::from_micros(0).expect("ok"));
-        let infinity = TemporalValue::TimestampTz(Timestamp::INFINITY);
-        let make = |lower, upper| make_range(RangeType::TstzRange, Some(lower), Some(upper));
-        let non_empty_bounds =
-            [(inclusive(noon), inclusive(noon)), (exclusive(midnight), exclusive(noon))];
-        for (lower, upper) in non_empty_bounds {
-            assert!(matches!(make(lower, upper), Ok(ConstRange::Bounded { .. })));
+        let made = |text| made(RangeType::TstzRange, text);
+        let non_empty = [
+            "[2000-01-01 12:00+00,2000-01-01 12:00+00]",
+            "(2000-01-01 00:00+00,2000-01-01 12:00+00)",
+        ];
+        for text in non_empty {
+            assert!(matches!(made(text), Ok(ConstRange::Bounded { .. })), "{text}");
         }
-        assert!(matches!(make(exclusive(noon), inclusive(noon)), Ok(ConstRange::Empty)));
+        assert!(matches!(made("(2000-01-01 12:00+00,2000-01-01 12:00+00]"), Ok(ConstRange::Empty)));
         let reversed_bounds =
-            [(inclusive(noon), inclusive(midnight)), (inclusive(infinity), exclusive(noon))];
-        for (lower, upper) in reversed_bounds {
-            assert!(matches!(
-                make(lower, upper),
-                Err(RangeBuildError::Range(RangeError::LowerAboveUpper))
-            ));
+            ["[2000-01-01 12:00+00,2000-01-01 00:00+00]", "[infinity,2000-01-01 12:00+00)"];
+        for text in reversed_bounds {
+            let reversed = made(text);
+            assert!(matches!(reversed, Err(RangeBuildError::Range(RangeError::LowerAboveUpper))));
         }
     }
 
     #[test]
     fn lowers_containment_to_null_preserving_comparisons() {
         let element = ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new("d")));
-        let (nov1, nov8) = (day(2026, 11, 1), day(2026, 11, 8));
-        let closed_open = bounded(Some(inclusive(nov1)), Some(exclusive(nov8)));
-        let open_closed = bounded(Some(exclusive(nov1)), Some(inclusive(nov8)));
         let cases = [
-            (closed_open, "(d >= DATE '2026-11-01') AND (d < DATE '2026-11-08')"),
-            (open_closed, "(d > DATE '2026-11-01') AND (d <= DATE '2026-11-08')"),
-            (bounded(Some(inclusive(nov1)), None), "d >= DATE '2026-11-01'"),
-            (bounded(None, Some(exclusive(nov8))), "d < DATE '2026-11-08'"),
-            (bounded(None, None), "d >= DATE '-infinity'"),
-            (ConstRange::Empty, "d < DATE '-infinity'"),
+            ("[2026-11-01,2026-11-08)", "(d >= DATE '2026-11-01') AND (d < DATE '2026-11-08')"),
+            ("(2026-11-01,2026-11-08]", "(d > DATE '2026-11-01') AND (d <= DATE '2026-11-08')"),
+            ("[2026-11-01,)", "d >= DATE '2026-11-01'"),
+            ("(,2026-11-08)", "d < DATE '2026-11-08'"),
+            ("(,)", "d >= DATE '-infinity'"),
+            ("empty", "d < DATE '-infinity'"),
         ];
-        for (range, expected) in cases {
-            let lowered = containment(element.clone(), range, TemporalType::Date);
+        for (text, expected) in cases {
+            let range = range(RangeType::DateRange, text);
+            let lowered =
+                containment(element.clone(), range, RangeType::DateRange.temporal_subtype());
             assert_eq!(lowered.to_string(), expected);
         }
     }
