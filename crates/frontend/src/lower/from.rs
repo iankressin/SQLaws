@@ -59,9 +59,8 @@ impl Lowerer<'_> {
             if matches!(materialized, Some(CteAsMaterialized::NotMaterialized))
                 && contains_limit(&definition.plan)
             {
-                return Err(
-                    self.unsupported("NOT MATERIALIZED CTE depending on LIMIT", query.span())
-                );
+                let construct = "NOT MATERIALIZED CTE depending on LIMIT";
+                return Err(self.unsupported(construct, query.span()));
             }
             scope.ctes.insert(name, definition);
         }
@@ -77,9 +76,8 @@ impl Lowerer<'_> {
             [] => return Err(self.unsupported("SELECT without FROM", select_span)),
             [single] => single,
             [_, second, ..] => {
-                return Err(
-                    self.unsupported("comma-separated FROM (implicit cross join)", second.span())
-                );
+                let construct = "comma-separated FROM (implicit cross join)";
+                return Err(self.unsupported(construct, second.span()));
             }
         };
         let (mut plan, first_table, _) = self.lower_table_factor(&table_with_joins.relation)?;
@@ -123,9 +121,8 @@ impl Lowerer<'_> {
             let ident = self.single_ident(col, "qualified column name in JOIN USING")?;
             let name = ColumnName::new(normalize_ident(ident));
             if !seen.insert(name.clone()) {
-                return Err(
-                    self.join_using_error(JoinUsingError::DuplicateColumn(name), ident.span)
-                );
+                let source = JoinUsingError::DuplicateColumn(name);
+                return Err(self.join_using_error(source, ident.span));
             }
             let (bound, eq) =
                 self.lower_using_column(&left_scope, &right_table, kind, (name, ident.span))?;
@@ -172,26 +169,17 @@ impl Lowerer<'_> {
             };
             return Err(self.ir_error(source, span));
         }
-        let eq = ScalarExpression::binary(
-            BinaryOp::Eq,
-            ScalarExpression::Column(left.target.clone()),
-            ScalarExpression::Column(right.target.clone()),
-        );
+        let [left_column, right_column] =
+            [left, right].map(|bound| ScalarExpression::Column(bound.target.clone()));
+        let eq = ScalarExpression::binary(BinaryOp::Eq, left_column, right_column);
         // PostgreSQL prefers an unmodified input for INNER JOIN USING. Equal numerics
         // can have different display scales, which changes the rounding of AVG.
         let typmod = left.ty.typmod.filter(|m| Some(*m) == right.ty.typmod);
-        let source =
-            if kind == JoinKind::Inner && left.ty.typmod.is_some() && right.ty.typmod.is_none() {
-                right
-            } else {
-                left
-            };
-        let merged = BoundColumn {
-            name,
-            target: source.target.clone(),
-            ty: ColumnType { typmod, ..left.ty },
-            merged: true,
-        };
+        let prefer_right =
+            kind == JoinKind::Inner && left.ty.typmod.is_some() && right.ty.typmod.is_none();
+        let source = if prefer_right { right } else { left };
+        let ty = ColumnType { typmod, ..left.ty };
+        let merged = BoundColumn { name, target: source.target.clone(), ty, merged: true };
         Ok((merged, eq))
     }
 
@@ -212,11 +200,9 @@ impl Lowerer<'_> {
                 (JoinKind::Left, constraint)
             }
             _ => {
-                return Err(self.unsupported_or(
-                    "unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported)",
-                    join.join_operator.span(),
-                    join_span,
-                ));
+                let construct =
+                    "unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported)";
+                return Err(self.unsupported_or(construct, join.join_operator.span(), join_span));
             }
         };
         let (cols, alias) = match constraint {

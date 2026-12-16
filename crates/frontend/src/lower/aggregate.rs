@@ -145,11 +145,8 @@ impl SelectAggregates {
                 pre_agg_schema.resolve(&target).map_err(|source| lowerer.ir_error(source, span))?;
             // A grouped column permits a relabel of that column. Grouping by the
             // relabeled expression alone does not group the original column.
-            if !self
-                .grouped_columns
-                .get(resolved)
-                .is_some_and(|key| *key == ColumnForm::Direct || *key == form)
-            {
+            let grouped = self.grouped_columns.get(resolved);
+            if !grouped.is_some_and(|key| *key == ColumnForm::Direct || *key == form) {
                 let construct = format!("ungrouped column `{}` in aggregate query", target.column);
                 return Err(lowerer.unsupported(construct, span));
             }
@@ -256,11 +253,8 @@ fn single_argument<'f>(
             return Err(lowerer.unsupported("aggregate without arguments", func_span));
         }
         FunctionArguments::Subquery(subquery) => {
-            return Err(lowerer.unsupported_or(
-                "subquery in aggregate argument",
-                subquery.span(),
-                func_span,
-            ));
+            let construct = "subquery in aggregate argument";
+            return Err(lowerer.unsupported_or(construct, subquery.span(), func_span));
         }
     };
     if !clauses.is_empty() {

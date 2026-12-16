@@ -32,7 +32,7 @@ impl ExprCx<'_> {
 }
 
 impl Lowerer<'_> {
-    /// Lowers `expr` with its names bound in `from_scope`; a SELECT list also passes its aggregates.
+    /// Lowers `expr` with names bound in `from_scope`; a SELECT list also passes its aggregates.
     pub(super) fn lower_local_expr(
         &self,
         expr: &Expr,

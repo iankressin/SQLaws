@@ -188,16 +188,15 @@ impl Lowerer<'_> {
 
     fn predicate_select<'s>(&self, test: &Subquery<'s>) -> Result<&'s Select> {
         let query = test.query;
-        self.reject_any(query, &QUERY_CLAUSES)?;
+        self.reject_any(query, QUERY_CLAUSES)?;
         if query.with.is_some() || query.order_by.is_some() || query.limit_clause.is_some() {
-            return Err(
-                self.unsupported("WITH, ordering or limit in a predicate subquery", query.span())
-            );
+            let construct = "WITH, ordering or limit in a predicate subquery";
+            return Err(self.unsupported(construct, query.span()));
         }
         let SetExpr::Select(select) = query.body.as_ref() else {
             return Err(self.unsupported("non-SELECT predicate subquery", query.span()));
         };
-        self.reject_any(select.as_ref(), &SELECT_CLAUSES)?;
+        self.reject_any(select.as_ref(), SELECT_CLAUSES)?;
         let span = select.span();
         if !self.group_by_exprs(&select.group_by, span)?.is_empty() {
             return Err(self.unsupported("grouped predicate subquery", span));

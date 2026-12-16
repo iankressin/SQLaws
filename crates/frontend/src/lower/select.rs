@@ -20,7 +20,7 @@ use super::cast_type::CastTarget;
 use super::order::{self, LimitCount, OrderScope};
 use super::parse::{QualifiedNameRole, normalize_ident, parse_query};
 use super::rewrite::unwrap_nested;
-use super::scope::FromScope;
+use super::scope::{BoundColumn, FromScope};
 use super::{Lowerer, Result, from, subquery};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,7 +44,10 @@ const QUERY_OUTPUT_CLAUSES: &[Clause<Query>] = &[
 ];
 
 const SELECT_LIST_CLAUSES: &[Clause<Select>] = &[
-    ("FROM-first SELECT", |select, at| is_from_first(select.flavor).then_some(at)),
+    ("FROM-first SELECT", |select, at| match select.flavor {
+        SelectFlavor::Standard => None,
+        SelectFlavor::FromFirst | SelectFlavor::FromFirstNoSelect => Some(at),
+    }),
     ("SELECT EXCLUDE", |select, _| select.exclude.as_ref().map(Spanned::span)),
     ("SELECT INTO", |select, _| select.into.as_ref().map(Spanned::span)),
     ("optimizer hints", |select, at| (!select.optimizer_hints.is_empty()).then_some(at)),
@@ -60,12 +63,11 @@ const WINDOW_CLAUSES: &[Clause<Select>] = &[
 ];
 
 /// Unsupported query clauses, by the stage that would lower them, in the order they are reported.
-pub(super) const QUERY_CLAUSES: [&[Clause<Query>]; 2] =
-    [order::LIMIT_CLAUSES, QUERY_OUTPUT_CLAUSES];
+pub(super) const QUERY_CLAUSES: &[&[Clause<Query>]] = &[order::LIMIT_CLAUSES, QUERY_OUTPUT_CLAUSES];
 
 /// Unsupported `SELECT` clauses, by the stage that would lower them, in the order they are
 /// reported.
-pub(super) const SELECT_CLAUSES: [&[Clause<Select>]; 6] = [
+pub(super) const SELECT_CLAUSES: &[&[Clause<Select>]] = &[
     SELECT_LIST_CLAUSES,
     from::FROM_CLAUSES,
     subquery::WHERE_CLAUSES,
@@ -73,13 +75,6 @@ pub(super) const SELECT_CLAUSES: [&[Clause<Select>]; 6] = [
     aggregate::GROUPING_CLAUSES,
     WINDOW_CLAUSES,
 ];
-
-const fn is_from_first(flavor: SelectFlavor) -> bool {
-    match flavor {
-        SelectFlavor::Standard => false,
-        SelectFlavor::FromFirst | SelectFlavor::FromFirstNoSelect => true,
-    }
-}
 
 /// Parses and lowers a single SQL `SELECT` statement into a validated relational IR plan,
 /// reading date/time literals under the `session` settings.
@@ -136,7 +131,7 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn lower_query(&self, query: &Query) -> Result<LoweredQuery> {
-        self.reject_any(query, &QUERY_CLAUSES)?;
+        self.reject_any(query, QUERY_CLAUSES)?;
         let Query { with, body, order_by, limit_clause, .. } = query;
         let limit = limit_clause
             .as_ref()
@@ -164,7 +159,7 @@ impl Lowerer<'_> {
         limit: Option<LimitCount>,
     ) -> Result<LoweredQuery> {
         let select_span = select.span();
-        self.reject_any(select, &SELECT_CLAUSES)?;
+        self.reject_any(select, SELECT_CLAUSES)?;
         let select_distinct = self.is_distinct(select.distinct.as_ref(), select_span)?;
         let group_by = self.group_by_exprs(&select.group_by, select_span)?;
 
@@ -202,10 +197,8 @@ impl Lowerer<'_> {
         let plan = order::project(input, items, select_distinct, limit);
         let mut output_schema = validate_plan(self.catalog, &plan).map_err(|source| {
             if let IrError::UnorderedLimitKey(ty) = source {
-                return self.unsupported(
-                    format!("ordered LIMIT on {ty}"),
-                    order.map_or(select_span, Spanned::span),
-                );
+                let span = order.map_or(select_span, Spanned::span);
+                return self.unsupported(format!("ordered LIMIT on {ty}"), span);
             }
             self.ir_error(source, select_span)
         })?;
@@ -341,13 +334,11 @@ impl Lowerer<'_> {
                 return Err(self.unsupported("expression wildcard", expr.span()));
             }
         };
-        Ok(columns
-            .iter()
-            .map(|col| {
-                let expr = ScalarExpression::Column(col.target.clone());
-                (ProjectionItem { expr, alias: col.name.clone() }, col.ty.typmod)
-            })
-            .collect())
+        let project = |col: &BoundColumn| {
+            let expr = ScalarExpression::Column(col.target.clone());
+            (ProjectionItem { expr, alias: col.name.clone() }, col.ty.typmod)
+        };
+        Ok(columns.iter().map(project).collect())
     }
 
     fn bare_column_alias(&self, expr: &Expr) -> Result<ColumnName> {

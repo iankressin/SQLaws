@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use sqlws_ir::{
-    ColumnName, ColumnRef, ColumnType, IrError, OutputSchema, RelationName, TableQualifier,
+    ColumnName, ColumnRef, ColumnType, IrError, OutputColumn, OutputSchema, RelationName,
+    TableQualifier,
 };
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -66,16 +67,11 @@ impl TableScope {
         schema: &OutputSchema,
         origin: ScopeOrigin,
     ) -> Self {
-        let columns = schema
-            .columns
-            .iter()
-            .map(|col| BoundColumn {
-                name: col.name.clone(),
-                target: ColumnRef::qualified(scope_name.clone(), col.name.clone()),
-                ty: col.ty,
-                merged: false,
-            })
-            .collect();
+        let bind = |col: &OutputColumn| {
+            let target = ColumnRef::qualified(scope_name.clone(), col.name.clone());
+            BoundColumn { name: col.name.clone(), target, ty: col.ty, merged: false }
+        };
+        let columns = schema.columns.iter().map(bind).collect();
         Self { origin, scope_name, columns }
     }
 }

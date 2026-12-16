@@ -35,10 +35,8 @@ pub(super) fn parse_query(sql: &str) -> Result<Box<Query>> {
         .parse_statements()
         .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
     if let Some(second) = statements.get(1) {
-        return Err(FrontendError::MultipleStatements {
-            count: statements.len(),
-            span: from_sqlparser_span(sql, second.span()),
-        });
+        let span = from_sqlparser_span(sql, second.span());
+        return Err(FrontendError::MultipleStatements { count: statements.len(), span });
     }
     let statement = statements.pop().ok_or(FrontendError::EmptyQuery)?;
     let Statement::Query(query) = statement else {
