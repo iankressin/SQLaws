@@ -438,6 +438,7 @@ mod tests {
         let billing = ("input_schema", Value::schema("billing"));
         let (n, filtered) = (("output_column", column("n")), ("filtered", Value::Flag(true)));
         let spread = call(&[&("a", column("x")), &("rest", columns(&["y", "z"]))]);
+        let quoted_by = call(&[&start, &end, &by(&["Token", "interval"])]);
         let catalog =
             "catalog-qualified table name is not supported; expected table or schema.table";
         let cases = [
@@ -449,11 +450,7 @@ mod tests {
             (&KEYED, "(\n  by = (\n    a -> x,\n    b\n  )\n)", Ok(call(&[&mapped]))),
             (&INTERVAL, "(a, b)", Ok(call(&[&start, &end]))),
             (&INTERVAL, "(a, b, by = token)", Ok(call(&[&start, &end, &by(&["token"])]))),
-            (
-                &INTERVAL,
-                "(a, b, by = (\"Token\", interval))",
-                Ok(call(&[&start, &end, &by(&["Token", "interval"])])),
-            ),
+            (&INTERVAL, "(a, b, by = (\"Token\", interval))", Ok(quoted_by)),
             (&INTERVAL, "(a, b, by = ())", Err("expected identifier")),
             (&INTERVAL, "(a, b, by = (x -> y))", Err("expected `)`")),
             (&INTERVAL, "(\n  \"a\n  b\", c\n)", Err("unterminated quoted identifier")),

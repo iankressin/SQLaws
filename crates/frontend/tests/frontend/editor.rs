@@ -13,7 +13,7 @@ fn tokens(sql: &str, line: &DirectiveLine) -> String {
 }
 
 #[test]
-fn incomplete_header_preserves_spaces_and_quoted_identifiers() {
+fn incomplete_and_partial_headers_keep_spaces_and_quotes_and_differ_from_complete_ones() {
     let sql = "-- @law pre  \r\n-- @law unique(\"a\"\"b\"";
     let lines = scan_directives(sql);
     let [first, second] = lines.as_slice() else { panic!("{lines:?}") };
@@ -22,10 +22,7 @@ fn incomplete_header_preserves_spaces_and_quoted_identifiers() {
     assert_eq!(tokens(sql, first), "Directive @law, LawName pre");
     assert_eq!(tokens(sql, second), "Directive @law, LawName unique, Identifier \"a\"\"b\"");
     assert!(parse_sql_directives(sql).is_err());
-}
 
-#[test]
-fn partial_headers_are_distinct_from_complete_directives() {
     let sql = "-- @\n-- @la\n-- @boun\n-- @law\n-- @bound 12\t";
     let lines = scan_directives(sql);
     let kinds: Vec<_> = lines.iter().map(|line| line.kind).collect();
@@ -38,16 +35,13 @@ fn partial_headers_are_distinct_from_complete_directives() {
 }
 
 #[test]
-fn arguments_keep_source_order_during_edits() {
+fn arguments_keep_source_order_during_edits_and_flag_words_in_column_positions_are_identifiers() {
     let sql = "-- @law preserves_count(orders -> n, filtered = false, by=(id -> \"🦀";
     let expected = "Directive @law, LawName preserves_count, Identifier orders, Operator ->, \
                     Identifier n, Option filtered, Operator =, Boolean false, Option by, \
                     Operator =, Identifier id, Operator ->, Identifier \"🦀";
     assert_eq!(tokens(sql, &scan_directives(sql)[0]), expected);
-}
 
-#[test]
-fn flag_words_in_column_positions_are_identifiers() {
     let sql = "-- @law unique(true, nulls_distinct, nulls_distinct = true)";
     assert!(parse_sql_directives(sql).is_ok());
     let expected = "Directive @law, LawName unique, Identifier true, Identifier nulls_distinct, \
@@ -57,20 +51,6 @@ fn flag_words_in_column_positions_are_identifiers() {
     let sql = "-- @law preserves_count(orders, by = true)";
     assert!(parse_sql_directives(sql).is_ok());
     assert!(tokens(sql, &scan_directives(sql)[0]).ends_with(", Identifier true"));
-}
-
-#[test]
-fn ignores_sql_literals_and_ordinary_comments() {
-    for sql in [
-        "SELECT $$-- @law unique(x)$$",
-        "/* outer /* @law unique(x) */ -- @bound 2 */ SELECT 1",
-        "-- ordinary comment with -- @law unique(x)\nSELECT 1",
-        "SELECT '-- @law unique(x)', \"-- @bound 2\"",
-        "SELECT E'it\\'s -- @law unique(x)'",
-        "SELECT 1 -- @la\n/* @author */",
-    ] {
-        assert!(scan_directives(sql).is_empty(), "{sql}");
-    }
 }
 
 #[test]

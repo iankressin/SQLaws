@@ -2,7 +2,7 @@ use std::fmt::Display;
 
 use sqlws_frontend::{
     FrontendError, PreparedQuery, QueryDirectives, SchemaSpec, TextSpan, directive_laws,
-    parse_sql_directives, prepare_query,
+    parse_sql_directives, prepare_query, scan_directives,
 };
 use sqlws_ir::{
     ColumnName, ColumnRef, IrError, LawName, RelationName, TableQualifier, VerificationBound,
@@ -18,16 +18,10 @@ listed_tokens(symbol text not null, active int)
 candles(token text, interval int, open_time int, close_time numeric, open_date date, close_at timestamp)
 ";
 
-/// Splits `text` into cases of `N` consecutive non-empty lines; `\n` stands for a newline.
-fn cases<const N: usize>(text: &str) -> Vec<[String; N]> {
-    let lines: Vec<String> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.replace("\\n", "\n"))
-        .collect();
-    let case = |lines: &[String]| lines.to_vec().try_into().expect("cases of N lines");
-    lines.chunks(N).map(case).collect()
+/// Splits `text` into cases of `N` consecutive non-empty lines.
+fn cases<const N: usize>(text: &str) -> Vec<[&str; N]> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    lines.chunks(N).map(|case| case.try_into().expect("cases of N lines")).collect()
 }
 
 /// Renders a parsed call as its law and `field=Kind(value)` items, quoting names as SQL does.
@@ -131,28 +125,22 @@ fn refused_law(law: &str, select: &str, message: &str) -> FrontendError {
     err
 }
 
-/// Laws and their parsed calls: each law line is followed by its indented call.
-const PARSED_LAWS: &str = r#"
-unique(id)
-  unique columns=Columns(id)
-unique(id, amount, nulls_distinct = true)
-  unique columns=Columns(id, amount) nulls_distinct=Flag(true)
-unique(id, nulls_distinct = false)
-  unique columns=Columns(id) nulls_distinct=Flag(false)
-not_null(id)
-  not_null column=Column(id)
-unique(ORDER_ID, "Order""ID")
-  unique columns=Columns(order_id, "Order""ID")
-not_null(CUSTOMER_Name)
-  not_null column=Column(customer_name)
-unique(nulls_distinct)
-  unique columns=Columns(nulls_distinct)
-unique("nulls_distinct", nulls_distinct = true)
-  unique columns=Columns(nulls_distinct) nulls_distinct=Flag(true)
-unique(nulls_distinct, nulls_distinct = true)
-  unique columns=Columns(nulls_distinct) nulls_distinct=Flag(true)
-not_null("a.b->c")
-  not_null column=Column("a.b->c")
+/// Column laws and their parsed calls.
+const COLUMN_LAWS: &str = r#"
+unique(id) | unique columns=Columns(id)
+unique(id, amount, nulls_distinct = true) | unique columns=Columns(id, amount) nulls_distinct=Flag(true)
+unique(id, nulls_distinct = false) | unique columns=Columns(id) nulls_distinct=Flag(false)
+not_null(id) | not_null column=Column(id)
+unique(ORDER_ID, "Order""ID") | unique columns=Columns(order_id, "Order""ID")
+not_null(CUSTOMER_Name) | not_null column=Column(customer_name)
+unique(nulls_distinct) | unique columns=Columns(nulls_distinct)
+unique("nulls_distinct", nulls_distinct = true) | unique columns=Columns(nulls_distinct) nulls_distinct=Flag(true)
+unique(nulls_distinct, nulls_distinct = true) | unique columns=Columns(nulls_distinct) nulls_distinct=Flag(true)
+not_null("a.b->c") | not_null column=Column("a.b->c")
+"#;
+
+/// Table laws and their parsed calls: each law line is followed by its indented call.
+const TABLE_LAWS: &str = r#"
 preserves_count(transactions)
   preserves_count input_table=Table(transactions)
 preserves_count(billing.transactions -> tx_count, filtered = true)
@@ -188,8 +176,12 @@ preserves_sum(billing.orders.amount -> total, by = customer_id, filtered = true)
 "#;
 
 #[test]
-fn law_directives_parse_with_and_without_a_bound() {
-    let laws = cases::<2>(PARSED_LAWS);
+fn directive_laws_are_the_law_forms_and_parse_with_and_without_a_bound() {
+    let expected = "unique not_null preserves_sum preserves_count no_overlap at_most_once \
+                    at_least_once finite";
+    assert_eq!(directive_laws(), expected.split(' ').map(LawName::new).collect::<Vec<_>>());
+
+    let laws = [rows(COLUMN_LAWS), cases(TABLE_LAWS)].concat();
     let without_bound = header(laws.iter().map(|[law, _]| law), "SELECT 1");
     assert_header(&without_bound, None, &laws);
     assert_header(&format!("-- @bound 4\n{without_bound}"), Some((4, "@bound 4")), &laws);
@@ -236,10 +228,16 @@ const LITERALS_WITHOUT_DIRECTIVES: &[&str] = &[
     "SELECT $é$ -- @law unique(id) $é$ FROM orders",
     "SELECT $tág_1$ -- @bound 2 $tág_1$ FROM orders",
     "SELECT E FROM orders",
+    "SELECT $$-- @law unique(x)$$",
+    "/* outer /* @law unique(x) */ -- @bound 2 */ SELECT 1",
+    "-- ordinary comment with -- @law unique(x)\nSELECT 1",
+    "SELECT '-- @law unique(x)', \"-- @bound 2\"",
+    "SELECT E'it\\'s -- @law unique(x)'",
+    "SELECT 1 -- @la\n/* @author */",
 ];
 
 #[test]
-fn header_skips_comments_and_literals_and_keeps_utf8_byte_spans() {
+fn header_and_editor_scan_skip_comments_and_literals_and_keep_utf8_byte_spans() {
     let unique_id = ["unique(id)", "unique columns=Columns(id)"];
     let not_null_id = ["not_null(id)", "not_null column=Column(id)"];
     let crlf = "-- plain comment\r\n\
@@ -253,6 +251,7 @@ fn header_skips_comments_and_literals_and_keeps_utf8_byte_spans() {
     assert_header(LITERALS_AND_BODY_COMMENTS, None, &[unique_id]);
     for sql in LITERALS_WITHOUT_DIRECTIVES {
         assert_header(sql, None, &[] as &[[&str; 2]]);
+        assert!(scan_directives(sql).is_empty(), "{sql}");
     }
 
     let directives = parsed(utf8);
@@ -394,7 +393,8 @@ fn late_block_comment_unknown_and_repeated_or_zero_bound_directives_are_refused_
     assert_refused(zero, "@bound 0", expected);
 }
 
-/// Multi-line laws and their parsed calls: each law line is followed by its indented call.
+/// Multi-line laws and their parsed calls: each law line, where `\n` stands for a newline, is
+/// followed by its indented call.
 const MULTILINE_LAWS: &str = "
 preserves_sum(\\n--    orders.amount -> total_amount,\\n--    by = token,\\n--    filtered = true\\n-- )
   preserves_sum by=Pairs(token -> token) filtered=Flag(true) input_column=Column(amount) input_table=Table(orders) output_column=Column(total_amount)
@@ -404,7 +404,10 @@ preserves_sum(\\n--   analytics.orders.amount -> total_amount,\\n--\\n--   by = 
 
 #[test]
 fn multiline_laws_span_every_continuation_line() {
-    let laws = cases::<2>(MULTILINE_LAWS);
+    let laws: Vec<[String; 2]> = cases(MULTILINE_LAWS)
+        .iter()
+        .map(|case| case.map(|line| line.replace("\\n", "\n")))
+        .collect();
     let [[filtered, _], [nested, _]] = laws.as_slice() else { panic!("{laws:?}") };
     let sql = format!("-- @law {filtered}\n-- @bound 5\n--   @law {nested}\nSELECT 1\n");
     assert_header(&sql, Some((5, "@bound 5")), &laws);
@@ -417,20 +420,9 @@ fn multiline_laws_span_every_continuation_line() {
 }
 
 #[test]
-fn directive_laws_are_the_law_forms() {
-    let expected = "unique not_null preserves_sum preserves_count no_overlap at_most_once \
-                    at_least_once finite";
-    assert_eq!(directive_laws(), expected.split(' ').map(LawName::new).collect::<Vec<_>>());
-}
-
-#[test]
-fn prepare_query_rejects_zero_laws() {
+fn prepare_query_rejects_zero_laws_and_applies_bound_precedence() {
     let prepared = prepare_query("SELECT id, amount FROM orders\n", &catalog(), None);
     assert_eq!(prepared, Err(FrontendError::NoLawsDeclared));
-}
-
-#[test]
-fn prepare_query_applies_bound_precedence() {
     let default_schema = catalog();
     let schema_five = parse_schema(&format!("max_bound = 5\n{CATALOG}"));
     let without_bound = "-- @law unique(id)\nSELECT id, amount FROM orders\n";
@@ -472,13 +464,12 @@ fn prepare_query_binds_one_claim_per_directive_in_order_and_across_lines() {
     assert_eq!(labels(&prepared), [label]);
 }
 
-fn search_path_schema(search_path: &str) -> SchemaSpec {
-    let tables = "billing.orders(amount int)\norders(amount int)";
-    parse_schema(&format!("[session]\nsearch_path = {search_path}\n{tables}"))
-}
-
 #[test]
 fn directive_tables_resolve_through_the_catalog_and_search_path() {
+    let tables = "billing.orders(amount int)\norders(amount int)";
+    let search_path_schema = |search_path: &str| {
+        parse_schema(&format!("[session]\nsearch_path = {search_path}\n{tables}"))
+    };
     let qualified = "-- @law preserves_sum(public.orders.amount -> total)\n\
                      SELECT id, amount AS total FROM orders\n";
     let unqualified = "-- @law preserves_sum(orders.amount -> total)\n\
@@ -506,53 +497,36 @@ fn directive_tables_resolve_through_the_catalog_and_search_path() {
     assert_eq!(ir_source(&err), &IrError::UnknownTable(orders));
 }
 
-#[test]
-fn prepare_query_reports_line_three_spanned_ir() {
-    let sql = "-- verify orders projection\n\
-               -- @law unique(id)\n\
-               -- @law not_null(missing_col)\n\
-               SELECT id, amount FROM orders\n";
-    let err = prepare_query(sql, &catalog(), None).expect_err("missing column should fail");
-    assert_eq!(span_text(sql, &err), "@law not_null(missing_col)");
-    let span = err.span().expect("expected span on Ir error");
-    assert_eq!(sql[..span.offset].matches('\n').count() + 1, 3);
-    let missing = ColumnRef::unqualified(ColumnName::new("missing_col"));
-    assert_eq!(ir_source(&err), &IrError::UnknownColumn(missing));
-}
-
-/// Laws over [`CATALOG`] whose arguments do not resolve: the law, the query and the IR message;
-/// `\n` stands for a newline.
-const UNRESOLVABLE_LAWS: &str = "
-not_null(ordr_id) | SELECT id FROM orders | unknown column `ordr_id`
-preserves_sum(\\n--   orders.amount -> missing_total,\\n--   by = id\\n-- ) | SELECT id, SUM(amount) AS total_amount FROM orders GROUP BY id | unknown column `missing_total`
-preserves_sum(analytics.orders.amount -> total) | SELECT id, amount AS total FROM orders | unknown table `analytics.orders`
-preserves_sum(o.amount -> total) | SELECT o.id, o.amount AS total FROM orders AS o | unknown table `o`
-preserves_sum(staging.amount -> total) | WITH staging AS (SELECT id, amount FROM orders)\\nSELECT id, amount AS total FROM staging | unknown table `staging`
-preserves_sum(orders.amount -> label) | SELECT id, 'tag' AS label FROM orders | type mismatch in PreservesSum output column: expected INT, found TEXT
-no_overlap(open_time, close_time, by = (token, token)) | SELECT * FROM candles | duplicate column name `token`
-";
-
-/// Laws over [`CATALOG`] that their law refuses: the law, the query and the message.
-const LAW_REFUSALS: &str = "
-finite(status) | SELECT hash, status FROM transactions | `finite`: `status` is INT, but the law needs NUMERIC
-foreign_key(a -> t.b) | SELECT id FROM orders | `foreign_key` has no law form
-no_overlap(token, close_time) | SELECT * FROM candles | `no_overlap`: `token` is TEXT, which has no ordering
-no_overlap(open_date, close_at) | SELECT * FROM candles | `no_overlap`: range bound `open_date` is DATE, but `close_at` is TIMESTAMP
-preserves_count(transactions, by = (block_hash -> status)) | SELECT block_hash, status FROM transactions | `preserves_count`: key `block_hash` is TEXT, but `status` is INT
-at_most_once(listed_tokens, by = (symbol -> active)) | SELECT symbol, active FROM listed_tokens | `at_most_once`: key `symbol` is TEXT, but `active` is INT
-at_least_once(listed_tokens, by = (symbol -> active)) | SELECT symbol, active FROM listed_tokens | `at_least_once`: key `symbol` is TEXT, but `active` is INT
+/// Laws over [`CATALOG`] refused at their directive: the error kind (an unresolvable argument
+/// or the law's own refusal), the law, the query and the message; `\n` stands for a newline.
+const REFUSED_LAWS: &str = "
+Ir | not_null(ordr_id) | SELECT id FROM orders | unknown column `ordr_id`
+Ir | preserves_sum(\\n--   orders.amount -> missing_total,\\n--   by = id\\n-- ) | SELECT id, SUM(amount) AS total_amount FROM orders GROUP BY id | unknown column `missing_total`
+Ir | preserves_sum(analytics.orders.amount -> total) | SELECT id, amount AS total FROM orders | unknown table `analytics.orders`
+Ir | preserves_sum(o.amount -> total) | SELECT o.id, o.amount AS total FROM orders AS o | unknown table `o`
+Ir | preserves_sum(staging.amount -> total) | WITH staging AS (SELECT id, amount FROM orders)\\nSELECT id, amount AS total FROM staging | unknown table `staging`
+Ir | preserves_sum(orders.amount -> label) | SELECT id, 'tag' AS label FROM orders | type mismatch in PreservesSum output column: expected INT, found TEXT
+Ir | no_overlap(open_time, close_time, by = (token, token)) | SELECT * FROM candles | duplicate column name `token`
+Law | finite(status) | SELECT hash, status FROM transactions | `finite`: `status` is INT, but the law needs NUMERIC
+Law | foreign_key(a -> t.b) | SELECT id FROM orders | `foreign_key` has no law form
+Law | no_overlap(token, close_time) | SELECT * FROM candles | `no_overlap`: `token` is TEXT, which has no ordering
+Law | no_overlap(open_date, close_at) | SELECT * FROM candles | `no_overlap`: range bound `open_date` is DATE, but `close_at` is TIMESTAMP
+Law | preserves_count(transactions, by = (block_hash -> status)) | SELECT block_hash, status FROM transactions | `preserves_count`: key `block_hash` is TEXT, but `status` is INT
+Law | at_most_once(listed_tokens, by = (symbol -> active)) | SELECT symbol, active FROM listed_tokens | `at_most_once`: key `symbol` is TEXT, but `active` is INT
+Law | at_least_once(listed_tokens, by = (symbol -> active)) | SELECT symbol, active FROM listed_tokens | `at_least_once`: key `symbol` is TEXT, but `active` is INT
 ";
 
 #[test]
-fn unresolvable_refused_and_self_join_filtered_laws_are_errors_at_the_directive() {
-    for cells in rows(UNRESOLVABLE_LAWS) {
-        let [law, select, message] = cells.map(|cell| cell.replace("\\n", "\n"));
+fn unresolvable_refused_and_self_join_filtered_laws_are_errors_at_the_directive_line() {
+    for cells in rows(REFUSED_LAWS) {
+        let [kind, law, select, message] = cells.map(|cell| cell.replace("\\n", "\n"));
         let err = refused_law(&law, &select, &message);
-        assert!(matches!(err, FrontendError::Ir { .. }), "{err:?}");
-    }
-    for [law, select, message] in rows(LAW_REFUSALS) {
-        let err = refused_law(law, select, message);
-        assert!(matches!(err, FrontendError::Law { .. }), "{err:?}");
+        let is_kind = match kind.as_str() {
+            "Ir" => matches!(err, FrontendError::Ir { .. }),
+            "Law" => matches!(err, FrontendError::Law { .. }),
+            other => panic!("unknown error kind `{other}`"),
+        };
+        assert!(is_kind, "{err:?}");
     }
     assert_eq!(parsed("-- @law foreign_key(a -> t.b)\nSELECT id FROM orders\n").laws.len(), 1);
 
@@ -572,6 +546,17 @@ fn unresolvable_refused_and_self_join_filtered_laws_are_errors_at_the_directive(
         let err = refused_law(&format!("{law}({args}, filtered = true)"), select, &message);
         assert!(matches!(err, FrontendError::Law { .. }), "{err:?}");
     }
+
+    let sql = "-- verify orders projection\n\
+               -- @law unique(id)\n\
+               -- @law not_null(missing_col)\n\
+               SELECT id, amount FROM orders\n";
+    let err = prepare_query(sql, &catalog(), None).expect_err("missing column should fail");
+    assert_eq!(span_text(sql, &err), "@law not_null(missing_col)");
+    let span = err.span().expect("expected span on Ir error");
+    assert_eq!(sql[..span.offset].matches('\n').count() + 1, 3);
+    let missing = ColumnRef::unqualified(ColumnName::new("missing_col"));
+    assert_eq!(ir_source(&err), &IrError::UnknownColumn(missing));
 }
 
 /// No-overlap laws and their parsed calls; each binds with the law as its label.

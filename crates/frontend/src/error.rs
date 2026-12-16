@@ -166,26 +166,20 @@ mod tests {
 
     const SPAN: TextSpan = TextSpan { offset: 3, len: 9 };
 
-    fn missing_using_column() -> FrontendError {
-        let column = ColumnName::new("order_id");
-        let source = JoinUsingError::MissingColumn { column, side: JoinSide::Right };
-        FrontendError::InvalidJoinUsing { source, span: Some(SPAN) }
-    }
-
-    fn form_not_open() -> LawError {
-        LawError::FormNotOpen { law: LawName::new("foreign_key"), form: Form::Law }
-    }
-
     #[test]
     fn span_std_error_source_and_message_follow_the_variant() {
         let ghost = IrError::UnknownTable(TableName::public("ghost").qualifier());
+        let not_open = LawError::FormNotOpen { law: LawName::new("foreign_key"), form: Form::Law };
+        let column = ColumnName::new("order_id");
+        let source = JoinUsingError::MissingColumn { column, side: JoinSide::Right };
+        let missing_using_column = FrontendError::InvalidJoinUsing { source, span: Some(SPAN) };
         let cases = [
             (FrontendError::InvalidBound { max_bound: 0, span: None }, None, false),
             (FrontendError::InvalidBound { max_bound: 0, span: Some(SPAN) }, Some(SPAN), false),
             (FrontendError::Ir { source: IrError::EmptyUniqueColumns, span: None }, None, true),
             (FrontendError::Ir { source: ghost, span: Some(SPAN) }, Some(SPAN), true),
-            (missing_using_column(), Some(SPAN), true),
-            (FrontendError::Law { source: form_not_open(), span: Some(SPAN) }, Some(SPAN), true),
+            (missing_using_column.clone(), Some(SPAN), true),
+            (FrontendError::Law { source: not_open, span: Some(SPAN) }, Some(SPAN), true),
             (FrontendError::UnknownDirective { name: "foo".into(), span: SPAN }, Some(SPAN), false),
             (FrontendError::NoLawsDeclared, None, false),
             (FrontendError::SqlParse { message: "syntax error".into() }, None, false),
@@ -195,7 +189,7 @@ mod tests {
             assert_eq!(error.source().is_some(), chains_source, "{error:?}");
         }
         assert_eq!(
-            missing_using_column().to_string(),
+            missing_using_column.to_string(),
             "column `order_id` specified in USING clause does not exist in right table"
         );
     }
@@ -213,7 +207,7 @@ mod tests {
             (LawError::Host(HostError::UnknownTable(ghost)), unknown),
         ];
         let law_errors = [
-            form_not_open(),
+            LawError::FormNotOpen { law: law("foreign_key"), form: Form::Law },
             LawError::NotSummable { law: count.clone(), column: column("label"), actual: Text },
             LawError::NotNumeric { law: law("finite"), column: column("qty"), actual: Int },
             LawError::FilteredRefused { law: count.clone(), reason: FilterRefusal::InAxiom },

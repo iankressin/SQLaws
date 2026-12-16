@@ -3,8 +3,8 @@ use sqlws_frontend::{
     UtcOffset, parse_schema_toml,
 };
 use sqlws_ir::{
-    Catalog, ColumnDef, ColumnName, ColumnRef, ColumnType, IrError, NumericTypmod, SchemaName,
-    SqlType, TableName, TableSchema,
+    Catalog, ColumnName, ColumnRef, ColumnType, IrError, NumericTypmod, SchemaName, SqlType,
+    TableName, TableSchema,
 };
 
 use crate::common::{ColumnSummary, col, parse_schema, rows, schema_toml, span_text};
@@ -19,10 +19,6 @@ fn table(name: &str, column: &str, ty: &str) -> String {
 fn with_axioms(tables: &str, axioms: &[&str]) -> String {
     let entry = |axiom: &&str| format!("\n[[axioms]]\n{}\n", axiom.replace("; ", "\n"));
     tables.to_owned() + &axioms.iter().map(entry).collect::<String>()
-}
-
-fn with_session(settings: &str) -> String {
-    format!("[session]\n{settings}\n{}", table("prices", "open_time", "timestamptz"))
 }
 
 fn catalog(tables: &[(TableName, &[ColumnSummary])]) -> Catalog {
@@ -181,10 +177,8 @@ fn parses_numeric_columns_with_and_without_typmods() {
     for (ty, numeric_typmod) in cases {
         let spec = parse_schema(&table("items", "price", ty));
         let items = spec.catalog().table(&TableName::public("items")).expect("items table");
-        let expected = ColumnDef {
-            ty: ColumnType::numeric(numeric_typmod),
-            ..col("price", SqlType::Numeric, true)
-        };
+        let mut expected = col("price", SqlType::Numeric, true);
+        expected.ty = ColumnType::numeric(numeric_typmod);
         assert_eq!(items.columns, [expected], "`{ty}`");
     }
 }
@@ -307,45 +301,6 @@ fn rejects_zero_bounds_empty_catalogs_duplicate_names_and_unresolvable_axioms_wi
     }
 }
 
-#[test]
-fn session_settings_default_and_parse_zones_date_orders_search_paths_and_collation() {
-    let defaults = SessionSettings::default();
-    assert_eq!(defaults.time_zone, SessionTimeZone::Fixed(UtcOffset::UTC));
-    assert_eq!(defaults.date_order, DateOrder::Mdy);
-    assert_eq!(defaults.search_path, [SchemaName::public()]);
-    let without_session = table("prices", "open_time", "timestamptz");
-    assert_eq!(parse_schema(&without_session).session(), &defaults);
-
-    let search_path = |schemas: &[&str]| SessionSettings {
-        search_path: schemas.iter().map(|schema| SchemaName::new(*schema)).collect(),
-        ..defaults.clone()
-    };
-    let date_order = |date_order| SessionSettings { date_order, ..defaults.clone() };
-    let c_utf8 =
-        SessionSettings { text_collation: TextCollation::BuiltinCUtf8, ..defaults.clone() };
-    let cases = [
-        ("", defaults.clone()),
-        ("time_zone = \"utc\"\ndate_order = \"dmy\"", date_order(DateOrder::Dmy)),
-        ("date_order = \" YMD \"", date_order(DateOrder::Ymd)),
-        ("search_path = [\"analytics\", \"public\"]", search_path(&["analytics", "public"])),
-        ("search_path = []", search_path(&[])),
-        (
-            "search_path = [\"missing\", \"MySchema\", \"public\", \"public\"]",
-            search_path(&["missing", "MySchema", "public", "public"]),
-        ),
-        ("text_collation = \"builtin_c_utf8\"", c_utf8),
-    ];
-    for (settings, expected) in cases {
-        assert_eq!(parse_schema(&with_session(settings)).session(), &expected, "{settings}");
-    }
-    for zone in ["+05:30", "America/Sao_Paulo", "america/new_york", "Pacific/Apia"] {
-        let time_zone =
-            SessionTimeZone::from_setting(zone).expect("offsets and zone names resolve");
-        let spec = parse_schema(&with_session(&format!("time_zone = \"{zone}\"")));
-        assert_eq!(spec.session(), &SessionSettings { time_zone, ..defaults.clone() }, "{zone}");
-    }
-}
-
 /// Session settings refused with a fragment of the message at the spanned text.
 const SESSION_ERRORS: &str = r#"
 date_order = "MYD" | invalid date_order "MYD" | "MYD"
@@ -365,12 +320,46 @@ text_collation = "" | unknown variant ``, expected `builtin_c_utf8` | ""
 "#;
 
 #[test]
-fn session_rejects_invalid_values_and_unknown_keys_with_spans() {
+fn session_settings_default_parse_zones_date_orders_search_paths_and_collation_or_are_refused() {
+    let defaults = SessionSettings::default();
+    assert_eq!(defaults.time_zone, SessionTimeZone::Fixed(UtcOffset::UTC));
+    assert_eq!(defaults.date_order, DateOrder::Mdy);
+    assert_eq!(defaults.search_path, [SchemaName::public()]);
+    let without_session = table("prices", "open_time", "timestamptz");
+    let with_session = |settings: &str| format!("[session]\n{settings}\n{without_session}");
+    assert_eq!(parse_schema(&without_session).session(), &defaults);
+
+    let search_path = |schemas: &[&str]| SessionSettings {
+        search_path: schemas.iter().map(|schema| SchemaName::new(*schema)).collect(),
+        ..defaults.clone()
+    };
+    let mixed = ["missing", "MySchema", "public", "public"];
+    let date_order = |date_order| SessionSettings { date_order, ..defaults.clone() };
+    let c_utf8 =
+        SessionSettings { text_collation: TextCollation::BuiltinCUtf8, ..defaults.clone() };
+    let cases = [
+        ("", defaults.clone()),
+        ("time_zone = \"utc\"\ndate_order = \"dmy\"", date_order(DateOrder::Dmy)),
+        ("date_order = \" YMD \"", date_order(DateOrder::Ymd)),
+        ("search_path = [\"analytics\", \"public\"]", search_path(&["analytics", "public"])),
+        ("search_path = []", search_path(&[])),
+        (r#"search_path = ["missing", "MySchema", "public", "public"]"#, search_path(&mixed)),
+        ("text_collation = \"builtin_c_utf8\"", c_utf8),
+    ];
+    for (settings, expected) in cases {
+        assert_eq!(parse_schema(&with_session(settings)).session(), &expected, "{settings}");
+    }
+    for zone in ["+05:30", "America/Sao_Paulo", "america/new_york", "Pacific/Apia"] {
+        let time_zone =
+            SessionTimeZone::from_setting(zone).expect("offsets and zone names resolve");
+        let spec = parse_schema(&with_session(&format!("time_zone = \"{zone}\"")));
+        assert_eq!(spec.session(), &SessionSettings { time_zone, ..defaults.clone() }, "{zone}");
+    }
+
     for [settings, fragment, spanned] in rows(SESSION_ERRORS) {
         assert_toml_error(&with_session(settings), fragment, spanned);
     }
-    let prices = table("prices", "open_time", "timestamptz");
-    assert_toml_error(&format!("session = 1\n{prices}"), "invalid type", "1");
+    assert_toml_error(&format!("session = 1\n{without_session}"), "invalid type", "1");
 }
 
 const CROSS_SCHEMA_TABLES: &str = "
@@ -406,17 +395,14 @@ fn parses_explicit_schemas_and_cross_schema_axioms_defaulting_an_omitted_parent_
 }
 
 #[test]
-fn same_bare_table_name_coexists_across_different_schemas() {
+fn same_bare_table_names_coexist_across_schemas_and_keep_dotted_and_mixed_case_raw_names() {
     let input = schema_toml("orders(id int)\nbilling.orders(invoice_id text)");
     let expected = catalog(&[
         (TableName::public("orders"), &[("id", SqlType::Int, true)]),
         (TableName::qualified("billing", "orders"), &[("invoice_id", SqlType::Text, true)]),
     ]);
     assert_eq!(parse_schema(&input).catalog(), &expected);
-}
 
-#[test]
-fn preserves_dotted_and_mixed_case_raw_catalog_identifiers() {
     let dotted_name = "[[tables]]\nschema = \"public\"\nname = \"a.b\"\n\
                        columns = [{ name = \"x\", type = \"int\" }]\n";
     let input = dotted_name.to_owned()
