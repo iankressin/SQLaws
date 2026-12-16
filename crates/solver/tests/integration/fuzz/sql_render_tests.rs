@@ -194,35 +194,25 @@ fn renders_temporal_and_numeric_literals_in_duckdb_syntax() {
     let bc_date = Date::from_civil(CivilDate::new(0, 12, 31)).expect("valid date");
     let half_second = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 500_000 };
     let instant = Timestamp::from_civil(CivilDate::new(2026, 11, 1), half_second).expect("valid");
-    let temporal = project(
+    let literals = project(
         scan("t", None),
         vec![
             (date_lit(bc_date), "d"),
             (timestamp_lit(Timestamp::INFINITY), "ts"),
             (timestamptz_lit(instant), "tz"),
-        ],
-    );
-    let temporal_sql = concat!(
-        r#"SELECT DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
-        r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz" FROM "public"."t""#,
-    );
-    let db = db(&[("t", "x int", "")]);
-    db.assert_renders(&temporal, temporal_sql);
-
-    let numeric = project(
-        scan("t", None),
-        vec![
             (numeric_lit("12.5"), "a"),
             (numeric_lit("-0.001"), "b"),
             (numeric_lit("7"), "c"),
-            (typed_null_lit(SqlType::Numeric), "d"),
+            (typed_null_lit(SqlType::Numeric), "n"),
         ],
     );
-    let numeric_sql = concat!(
-        r#"SELECT CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
-        r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "d" FROM "public"."t""#,
+    let expected = concat!(
+        r#"SELECT DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
+        r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz", CAST('12.5' AS DECIMAL(38, 1)) "#,
+        r#"AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", CAST('7' AS DECIMAL(38, 0)) AS "c", "#,
+        r#"CAST(NULL AS DECIMAL(38, 6)) AS "n" FROM "public"."t""#,
     );
-    db.assert_renders(&numeric, numeric_sql);
+    db(&[("t", "x int", "")]).assert_renders(&literals, expected);
 }
 
 #[test]
@@ -255,7 +245,6 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
     validate_plan(&db.catalog, &plan).expect("typed NULL projection must validate");
     let rendered = render_sql(&plan);
     assert!(rendered.contains(r#"CAST(NULL AS TIMESTAMPTZ) AS "nc5""#), "{rendered}");
-    assert!(rendered.contains(r#"CAST(NULL AS DECIMAL(38, 6)) AS "nc6""#), "{rendered}");
     assert!(rendered.contains(r#"CAST(NULL AS VARCHAR) AS "nc7""#), "{rendered}");
 
     let typeofs = defs
@@ -264,8 +253,8 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!("SELECT {typeofs} FROM ({rendered})");
-    let actual = execute_in_duckdb(&sql, &db.catalog, &db.tables)
-        .unwrap_or_else(|err| panic!("DuckDB failed for `{sql}`: {err:?}"));
+    let actual =
+        db.execute(&sql).unwrap_or_else(|err| panic!("DuckDB failed for `{sql}`: {err:?}"));
     let [types] = actual.rows.as_slice() else { panic!("one row expected: {actual:?}") };
     for (ty, pair) in defs.iter().map(|def| def.ty.sql).zip(types.cells.chunks(2)) {
         let [column_type, null_type] = pair else { panic!("typeof pairs: {types:?}") };
@@ -305,7 +294,7 @@ fn renders_three_part_column_refs_for_cross_schema_same_name_join() {
         ("s1.orders", "id int not null", "1; 2"),
         ("s2.orders", "id int not null, note text", "1 'ok'"),
     ]);
-    let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
+    let (s1, s2) = (table_name("s1.orders"), table_name("s2.orders"));
     let on = eq(q3col(&s1, "id"), q3col(&s2, "id"));
     let joined = join(JoinKind::Left, scan_table(&s1), scan_table(&s2), on);
     let plan = project(joined, vec![(q3col(&s1, "id"), "order_id"), (q3col(&s2, "note"), "note")]);
@@ -323,7 +312,7 @@ fn renders_and_replays_filtered_unaliased_cross_schema_same_name_joins() {
         ("s1.orders", "id int not null, amt int", "0 1; 1 5; 1 5; 2 NULL; 12 9"),
         ("s2.orders", "id int not null, note text", "1 'paid'; 2 NULL"),
     ]);
-    let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
+    let (s1, s2) = (table_name("s1.orders"), table_name("s2.orders"));
     let joined = join(
         JoinKind::Left,
         filter(scan_table(&s1), gt(q3col(&s1, "id"), int_lit(0))),
@@ -359,8 +348,7 @@ fn renders_and_replays_nested_filtered_unaliased_join_with_mixed_qualifiers() {
         ("s2.orders", "id int not null", "1"),
         ("s3.items", "order_id int not null, sku text not null", "1 'widget'; 2 'skip'"),
     ]);
-    let [s1, s2, s3] = [("s1", "orders"), ("s2", "orders"), ("s3", "items")]
-        .map(|(schema, table)| TableName::qualified(schema, table));
+    let [s1, s2, s3] = ["s1.orders", "s2.orders", "s3.items"].map(table_name);
     let inner_join = join(
         JoinKind::Inner,
         filter(scan_table(&s1), gte(q3col(&s1, "id"), int_lit(1))),

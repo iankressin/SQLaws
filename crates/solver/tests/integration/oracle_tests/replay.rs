@@ -17,29 +17,24 @@ enum Verdict {
 struct Replay {
     name: &'static str,
     query: Query,
-    schema: (Catalog, Vec<Call>),
+    catalog: Catalog,
+    axioms: Vec<Call>,
     cx: Counterexample,
 }
 
-fn replay(name: &'static str, query: Query, schema: (Catalog, Vec<Call>)) -> Replay {
-    let cx = Counterexample { inputs: BTreeMap::new(), output: table_rows(&[], Vec::new()) };
-    Replay { name, query, schema, cx }
+fn replay(name: &'static str, query: Query, db: Db, axioms: Vec<Call>) -> Replay {
+    let cx = Counterexample { inputs: db.tables, output: table_rows(&[], Vec::new()) };
+    Replay { name, query, catalog: db.catalog, axioms, cx }
 }
 
 impl Replay {
-    fn inputs(mut self, inputs: Dataset) -> Self {
-        self.cx.inputs = inputs;
-        self
-    }
-
-    fn output(mut self, output: TableInstance) -> Self {
-        self.cx.output = output;
+    fn output(mut self, columns: &str, data: &str) -> Self {
+        self.cx.output = rows(columns, data);
         self
     }
 
     fn check(&self, law: &Call, verdict: Verdict) -> &Self {
-        let (catalog, axioms) = self.schema.clone();
-        let spec = oracle_spec(catalog, axioms, vec![law.clone()]);
+        let spec = oracle_spec(self.catalog.clone(), self.axioms.clone(), vec![law.clone()]);
         let (input_check, replayed) = match verdict {
             Replays => (Ok(()), Ok(())),
             LawHolds => (Ok(()), Err(OracleError::LawNotViolated { law: Box::new(law.clone()) })),
@@ -59,12 +54,11 @@ fn selecting(table: &str, columns: &[&str]) -> Query {
     Query { sql, plan: project_columns(scan(table, None), columns) }
 }
 
-fn selecting_all(name: &'static str, table: &str, ddl: &str, rows: TableInstance) -> Replay {
-    let columns: Vec<&str> = rows.columns.iter().map(ColumnName::as_str).collect();
-    let schema = (tables(&[(table, ddl)]), Vec::new());
-    replay(name, selecting(table, &columns), schema)
-        .inputs(inputs([(table, rows.clone())]))
-        .output(rows)
+fn selecting_all(name: &'static str, (table, ddl, data): (&str, &str, &str)) -> Replay {
+    let definitions = columns(ddl);
+    let names: Vec<&str> = definitions.iter().map(|column| column.name.as_str()).collect();
+    replay(name, selecting(table, &names), db(&[(table, ddl, data)]), Vec::new())
+        .output(&names.join(" "), data)
 }
 
 fn left_join_plan(second: ScalarExpression, alias: &str) -> RelationalExpression {
@@ -77,61 +71,47 @@ fn left_join(sql: &str) -> Query {
     Query { sql: sql.to_owned(), plan: left_join_plan(qcol("p", "id"), "payment_id") }
 }
 
-fn orders_payments() -> (Catalog, Vec<Call>) {
+fn keys() -> Vec<Call> {
     let unique_id = |table| unique_axiom(table, &["id"], false);
     let fk = fk_axiom("payments", "order_id", "orders", "id");
-    (orders_payments_catalog(), vec![unique_id("orders"), unique_id("payments"), fk])
-}
-
-fn orders_only() -> (Catalog, Vec<Call>) {
-    (orders_only_catalog(), Vec::new())
+    vec![unique_id("orders"), unique_id("payments"), fk]
 }
 
 #[test]
-fn left_join_counterexamples_replay_only_when_they_break_the_law() {
+fn left_join_and_sum_counterexamples_replay_only_when_they_break_the_law() {
     let order_ids = || unique_law(&["order_id"], false);
-    let fan_out =
-        |payments: [i128; 2]| tbl(["order_id", "payment_id"], payments.map(|id| [int(1), int(id)]));
-    replay("a LEFT JOIN fan-out repeats an order id", left_join(LEFT_JOIN_SQL), orders_payments())
-        .inputs(fan_out_inputs())
-        .output(fan_out([10, 20]))
+    replay("a LEFT JOIN fan-out repeats an order id", left_join(LEFT_JOIN_SQL), fan_out(), keys())
+        .output("order_id payment_id", "1 10; 1 20")
         .check(&order_ids(), Replays);
     let ordered = format!("{LEFT_JOIN_SQL} ORDER BY p.id ASC");
-    replay("the output row order is ignored", left_join(&ordered), orders_payments())
-        .inputs(fan_out_inputs())
-        .output(fan_out([20, 10]))
+    replay("the output row order is ignored", left_join(&ordered), fan_out(), keys())
+        .output("order_id payment_id", "1 20; 1 10")
         .check(&order_ids(), Replays);
-    replay("distinct order ids satisfy the law", left_join(LEFT_JOIN_SQL), orders_payments())
-        .inputs(orders_and_payments([[int(1), int(100)], [int(2), int(200)]], [[int(10), int(1)]]))
-        .output(tbl(["order_id", "payment_id"], [[int(1), int(10)], [int(2), NULL]]))
+    let distinct_ids = orders_and_payments("1 100; 2 200", "10 1");
+    replay("distinct order ids satisfy the law", left_join(LEFT_JOIN_SQL), distinct_ids, keys())
+        .output("order_id payment_id", "1 10; 2 NULL")
         .check(&order_ids(), LawHolds);
     // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
-    replay("an unmatched order has a NULL payment", left_join(LEFT_JOIN_SQL), orders_payments())
-        .inputs(orders_and_payments([[int(1), int(100)]], []))
-        .output(tbl(["order_id", "payment_id"], [[int(1), NULL]]))
+    let unpaid = orders_and_payments("1 100", "");
+    replay("an unmatched order has a NULL payment", left_join(LEFT_JOIN_SQL), unpaid, keys())
+        .output("order_id payment_id", "1 NULL")
         .check(&not_null_law("payment_id"), Replays);
-}
-
-#[test]
-fn sum_counterexamples_replay_over_fan_outs_empty_and_omitted_tables() {
     let fan_out_total = Query {
         sql: LEFT_JOIN_SQL.replace("p.id AS payment_id", "o.amount AS total"),
         plan: left_join_plan(qcol("o", "amount"), "total"),
     };
     let summing = || Query { sql: SUM_SQL.to_owned(), plan: sum_plan() };
     let sum_law = || preserves_sum_law("orders", "amount", "total");
-    replay("a LEFT JOIN fan-out counts an amount twice", fan_out_total, orders_payments())
-        .inputs(fan_out_inputs())
-        .output(tbl(["order_id", "total"], [[int(1), int(100)], [int(1), int(100)]]))
+    replay("a LEFT JOIN fan-out counts an amount twice", fan_out_total, fan_out(), keys())
+        .output("order_id total", "1 100; 1 100")
         .check(&sum_law(), Replays);
     // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
-    replay("SUM over an empty table is NULL", summing(), orders_only())
-        .inputs(orders([]))
-        .output(tbl(["total"], [[NULL]]))
+    replay("SUM over an empty table is NULL", summing(), orders(""), Vec::new())
+        .output("total", "NULL")
         .check(&not_null_law("total"), Replays);
-    replay("SUM over an omitted table is NULL", summing(), orders_only())
-        .inputs(BTreeMap::new())
-        .output(tbl(["total"], [[NULL]]))
+    let omitted = Db { tables: Dataset::new(), ..orders("") };
+    replay("SUM over an omitted table is NULL", summing(), omitted, Vec::new())
+        .output("total", "NULL")
         .check(&not_null_law("total"), Replays)
         .check(&sum_law(), LawHolds);
 }
@@ -139,16 +119,15 @@ fn sum_counterexamples_replay_over_fan_outs_empty_and_omitted_tables() {
 #[test]
 fn nullable_columns_replay_by_nulls_distinct_and_not_null() {
     // SQL UNIQUE NULLS NOT DISTINCT treats two NULL keys as duplicates; NULLS DISTINCT does not.
-    selecting_all("two NULL keys", "items", "k int", tbl(["k"], [[NULL], [NULL]]))
+    selecting_all("two NULL keys", ("items", "k int", "NULL; NULL"))
         .check(&unique_law(&["k"], false), Replays)
         .check(&unique_law(&["k"], true), LawHolds);
     // Under SQL NULLS DISTINCT, any NULL in a composite key makes that tuple distinct.
-    let null_pairs = tbl(["a", "b"], [[NULL, int(1)], [NULL, int(1)]]);
-    selecting_all("two composite keys with a NULL", "pairs", "a int, b int not null", null_pairs)
+    let null_pairs = ("pairs", "a int, b int not null", "NULL 1; NULL 1");
+    selecting_all("two composite keys with a NULL", null_pairs)
         .check(&unique_law(&["a", "b"], false), Replays)
         .check(&unique_law(&["a", "b"], true), LawHolds);
-    let ones = tbl(["a"], [[int(1)], [int(1)]]);
-    selecting_all("non-NULL values under a NOT NULL law", "t", "a int", ones)
+    selecting_all("non-NULL values under a NOT NULL law", ("t", "a int", "1; 1"))
         .check(&not_null_law("a"), LawHolds);
 }
 
@@ -156,29 +135,23 @@ fn nullable_columns_replay_by_nulls_distinct_and_not_null() {
 fn axioms_judge_the_counterexample_inputs() {
     let unique_id = || unique_axiom("orders", &["id"], false);
     let fk = || fk_axiom("payments", "order_id", "orders", "id");
-    let fk_tables =
-        tables(&[("orders", "id int not null"), ("payments", "id int not null, order_id int")]);
-    let nullable_fk = || (fk_tables.clone(), vec![fk()]);
-    let payments = |order_id: CellValue| {
-        inputs([
-            ("orders", tbl(["id"], [[int(1)]])),
-            ("payments", tbl(["id", "order_id"], [[int(10), order_id]])),
-        ])
+    let payments = |data: &str| {
+        let child = ("payments", "id int not null, order_id int", data);
+        db(&[("orders", "id int not null", "1"), child])
     };
-    let unique_ids = (orders_only_catalog(), vec![unique_id()]);
-    replay("inputs that break a unique axiom", selecting("orders", &["id"]), unique_ids)
-        .inputs(orders([[int(1), int(10)], [int(1), int(20)]]))
-        .output(tbl(["id"], [[int(1)], [int(1)]]))
-        .check(&unique_law(&["id"], false), BadInputs(axiom_violated(&unique_id())));
+    let violated = |axiom: Call| BadInputs(OracleError::AxiomViolated { axiom: Box::new(axiom) });
+    let child_keys = || selecting("payments", &["order_id"]);
+    let ids = selecting("orders", &["id"]);
+    replay("inputs that break a unique axiom", ids, orders("1 10; 1 20"), vec![unique_id()])
+        .output("id", "1; 1")
+        .check(&unique_law(&["id"], false), violated(unique_id()));
     // SQL foreign keys are satisfied when the child column is NULL.
-    replay("a NULL foreign key child", selecting("payments", &["order_id"]), nullable_fk())
-        .inputs(payments(NULL))
-        .output(tbl(["order_id"], [[NULL]]))
+    replay("a NULL foreign key child", child_keys(), payments("10 NULL"), vec![fk()])
+        .output("order_id", "NULL")
         .check(&not_null_law("order_id"), Replays);
-    replay("a dangling foreign key child", selecting("payments", &["order_id"]), nullable_fk())
-        .inputs(payments(int(99)))
-        .output(tbl(["order_id"], [[int(99)]]))
-        .check(&not_null_law("order_id"), BadInputs(axiom_violated(&fk())));
+    replay("a dangling foreign key child", child_keys(), payments("10 99"), vec![fk()])
+        .output("order_id", "99")
+        .check(&not_null_law("order_id"), violated(fk()));
 }
 
 #[test]
@@ -186,35 +159,29 @@ fn inputs_outside_the_schema_and_outputs_that_duckdb_does_not_return_are_rejecte
     let (orders_table, amount) = (TableName::public("orders"), ColumnName::new("amount"));
     let null_amount =
         OracleError::SchemaNotNullViolated { table: orders_table, column: amount, row_index: 1 };
-    replay("a NULL in a NOT NULL column", selecting("orders", &["amount"]), orders_only())
-        .inputs(orders([[int(1), int(10)], [int(2), NULL]]))
-        .output(tbl(["amount"], [[int(10)], [NULL]]))
+    let amounts = || selecting("orders", &["amount"]);
+    let ids = || selecting("orders", &["id"]);
+    replay("a NULL in a NOT NULL column", amounts(), orders("1 10; 2 NULL"), Vec::new())
+        .output("amount", "10; NULL")
         .check(&not_null_law("amount"), BadInputs(null_amount));
+    let mut ghost = orders("1 10");
+    ghost.tables.insert(TableName::public("ghost"), rows("id", "1"));
     let unknown = OracleError::UnknownInputTable(TableName::public("ghost"));
-    replay("a table outside the catalog", selecting("orders", &["id"]), orders_only())
-        .inputs(inputs([
-            ("orders", tbl(["id", "amount"], [[int(1), int(10)]])),
-            ("ghost", tbl(["id"], [[int(1)]])),
-        ]))
-        .output(tbl(["id"], [[int(1)]]))
+    replay("a table outside the catalog", ids(), ghost, Vec::new())
+        .output("id", "1")
         .check(&not_null_law("id"), BadInputs(unknown));
-    replay("a cell of the wrong type", selecting("orders", &["amount"]), orders_only())
-        .inputs(orders([[int(1), text_cell("abc")]]))
-        .output(tbl(["amount"], [[text_cell("abc")]]))
+    replay("a cell of the wrong type", amounts(), orders("1 'abc'"), Vec::new())
+        .output("amount", "'abc'")
         .check(&not_null_law("amount"), BadInputs(text_in_int_column("orders", "amount", "abc")));
-    let missing_duplicate = OracleError::OutputBagMismatch {
-        expected: tbl(["amount"], [[int(50)]]),
-        actual: tbl(["amount"], [[int(50)], [int(50)]]),
-    };
+    let (expected, actual) = (rows("amount", "50"), rows("amount", "50; 50"));
+    let missing_duplicate = OracleError::OutputBagMismatch { expected, actual };
     // SQL tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
-    replay("an output missing a duplicate row", selecting("orders", &["amount"]), orders_only())
-        .inputs(orders([[int(1), int(50)], [int(2), int(50)]]))
-        .output(tbl(["amount"], [[int(50)]]))
+    replay("an output missing a duplicate row", amounts(), orders("1 50; 2 50"), Vec::new())
+        .output("amount", "50")
         .check(&unique_law(&["amount"], false), WrongOutput(missing_duplicate));
     let (expected, actual) = (vec![ColumnName::new("order_id")], vec![ColumnName::new("id")]);
     let renamed = OracleError::OutputColumnsMismatch { expected, actual };
-    replay("an output with other column names", selecting("orders", &["id"]), orders_only())
-        .inputs(orders([[int(1), int(10)]]))
-        .output(tbl(["order_id"], [[int(1)]]))
+    replay("an output with other column names", ids(), orders("1 10"), Vec::new())
+        .output("order_id", "1")
         .check(&unique_law(&["id"], false), WrongOutput(renamed));
 }

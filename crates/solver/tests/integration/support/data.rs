@@ -6,6 +6,7 @@ fn token_cell(token: &str) -> CellValue {
         "true" => CellValue::Bool(true),
         "false" => CellValue::Bool(false),
         _ if token.starts_with('\'') => text_cell(token.trim_matches('\'')),
+        "NaN" | "Infinity" | "-Infinity" => numeric_cell(token),
         _ if token.contains('.') => numeric_cell(token),
         _ => CellValue::Int(
             token.parse().unwrap_or_else(|err| panic!("bad integer cell `{token}`: {err}")),
@@ -14,7 +15,7 @@ fn token_cell(token: &str) -> CellValue {
 }
 
 /// Builds a table from space-separated column names and `;`-separated rows of space-separated
-/// cells: `NULL`, `true`, `false`, `'text'`, a NUMERIC with a decimal point, or an INT.
+/// cells: `NULL`, `true`, `false`, `'text'`, an INT, or a NUMERIC like `1.0`, `NaN`, `-Infinity`.
 pub(crate) fn rows(columns: &str, data: &str) -> TableInstance {
     let names: Vec<&str> = columns.split_whitespace().collect();
     let lines = data.split(';').filter(|line| !line.trim().is_empty());
@@ -54,6 +55,10 @@ impl Db {
     pub(crate) fn emptied(&self) -> Self {
         let tables = normalize_inputs(&self.catalog, &Dataset::new());
         Self { catalog: self.catalog.clone(), tables }
+    }
+
+    pub(crate) fn execute(&self, sql: &str) -> Result<TableInstance, OracleError> {
+        execute_in_duckdb(sql, &self.catalog, &self.tables)
     }
 
     pub(crate) fn assert_renders(&self, plan: &RelationalExpression, expected: &str) {
