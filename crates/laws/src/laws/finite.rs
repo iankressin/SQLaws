@@ -1,6 +1,5 @@
 use sqlws_ir::{
-    CellValue, ColumnName, LawName, Literal, Message, Numeric, Piece, Probe, ScalarExpression,
-    SqlType,
+    CellValue, ColumnName, Literal, Message, Numeric, Piece, Probe, ScalarExpression, SqlType,
 };
 
 use crate::call::{Args, Call, Value};
@@ -36,7 +35,7 @@ impl Law for Finite {
         let column = args.column("column")?;
         let actual = site.subject.column_type(&column)?;
         if actual != SqlType::Numeric {
-            return Err(LawError::NotNumeric { law: law(), column, actual });
+            return Err(LawError::NotNumeric { law: Self::name(), column, actual });
         }
         let cell = site.subject.col(&column)?;
         Ok(Self { column, cell })
@@ -62,7 +61,7 @@ impl Law for Finite {
             .columns
             .iter()
             .filter(|column| column.ty.sql == SqlType::Numeric)
-            .map(|column| call().with("column", Value::Column(column.name.clone())))
+            .map(|column| Self::call().with("column", Value::Column(column.name.clone())))
             .collect()
     }
 
@@ -109,25 +108,11 @@ const fn is_finite_number(number: &Numeric) -> bool {
     }
 }
 
-fn law() -> LawName {
-    LawName::new(Finite::DOC.name)
-}
-
-fn call() -> Call {
-    Call::new(law())
-}
-
 fn example(name: &'static str, cells: Vec<CellValue>, holds: bool) -> Example {
     let rows = cells.into_iter().map(|cell| vec![cell]).collect();
     let table = ExampleTable::public("t", &[("x", SqlType::Numeric)], rows);
-    Example {
-        name,
-        subject: table.name.clone(),
-        tables: vec![table],
-        query: None,
-        call: call().with("column", Value::column("x")),
-        holds,
-    }
+    let call = Finite::call().with("column", Value::column("x"));
+    Example::new(name, Vec::new(), table, call, holds)
 }
 
 fn finite(value: i64) -> CellValue {

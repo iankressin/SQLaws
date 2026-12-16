@@ -5,7 +5,8 @@ use sqlws_ir::{
 };
 
 use crate::relation::Relation;
-use crate::shared::logic::{TwoValued, all, gt, int, is_true, not, same};
+use crate::shared::logic::{TwoValued, all, gt, int, is_true, not};
+use crate::shared::options::by::same_columns;
 
 #[derive(Debug, Clone)]
 pub(crate) struct PairProbes<'c> {
@@ -78,11 +79,7 @@ fn distinct_rows<'c>(
 ) -> Result<Relation<'c>, IrError> {
     let left = rows.clone().rename(&RelationName::new("left"))?;
     let right = rows.rename(&RelationName::new("right"))?;
-    let same_row = columns
-        .iter()
-        .map(|column| Ok(same(left.col(column)?, right.col(column)?)))
-        .collect::<Result<Vec<_>, IrError>>()?;
-    let on = all([not(all(same_row)), broken(&left, &right)?]);
+    let on = all([not(same_columns(&left, &right, columns)?), broken(&left, &right)?]);
     let items = paired_items(&left, &right, columns)?;
     left.join(JoinKind::Inner, right, on)?.project(items)
 }

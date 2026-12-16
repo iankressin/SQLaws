@@ -1,15 +1,14 @@
 use std::collections::BTreeSet;
 
-use sqlws_ir::{
-    CellValue, ColumnName, IrError, LawName, Message, Piece, Probe, ScalarExpression, SqlType,
-};
+use sqlws_ir::{CellValue, ColumnName, IrError, Message, Piece, Probe, ScalarExpression, SqlType};
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable};
+use crate::example::{Example, ExampleTable, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::keys::repeated;
 use crate::shared::logic::{all, is_not_null};
+use crate::shared::options::by::reject_duplicates;
 use crate::shared::world::{World, WorldError, key_rows};
 use crate::site::Site;
 
@@ -37,10 +36,7 @@ impl Law for Unique {
         if columns.is_empty() {
             return Err(IrError::EmptyUniqueColumns.into());
         }
-        let mut seen = BTreeSet::new();
-        if let Some(repeated) = columns.iter().find(|column| !seen.insert(*column)) {
-            return Err(IrError::DuplicateColumnName(repeated.clone()).into());
-        }
+        reject_duplicates(columns.iter())?;
         let keys =
             columns.iter().map(|column| site.subject.col(column)).collect::<Result<_, _>>()?;
         Ok(Self { columns, keys, nulls_distinct })
@@ -117,14 +113,14 @@ fn sentence(columns: &[ColumnName], copies: ColumnName) -> Message {
 }
 
 fn call(columns: Value) -> Call {
-    Call::new(LawName::new(Unique::DOC.name)).with("columns", columns)
+    Unique::call().with("columns", columns)
 }
 
 fn example(name: &'static str, rows: Vec<Vec<CellValue>>, call: Call, holds: bool) -> Example {
     let table = ExampleTable::public("t", &[("a", SqlType::Int), ("b", SqlType::Text)], rows);
-    Example { name, subject: table.name.clone(), tables: vec![table], query: None, call, holds }
+    Example::new(name, Vec::new(), table, call, holds)
 }
 
 fn row(a: CellValue, b: &str) -> Vec<CellValue> {
-    vec![a, CellValue::Text(b.to_owned())]
+    vec![a, text(b)]
 }

@@ -84,7 +84,9 @@ impl By {
     }
 }
 
-fn reject_duplicates<'a>(columns: impl Iterator<Item = &'a ColumnName>) -> Result<(), IrError> {
+pub(crate) fn reject_duplicates<'a>(
+    columns: impl Iterator<Item = &'a ColumnName>,
+) -> Result<(), IrError> {
     let mut seen = BTreeSet::new();
     for column in columns {
         if !seen.insert(column) {

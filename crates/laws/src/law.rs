@@ -28,6 +28,14 @@ pub(crate) trait Law: Sized {
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError>;
     fn candidates(site: &Site<'_>) -> Vec<Call>;
     fn examples() -> Vec<Example>;
+
+    fn name() -> LawName {
+        LawName::new(Self::DOC.name)
+    }
+
+    fn call() -> Call {
+        Call::new(Self::name())
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]

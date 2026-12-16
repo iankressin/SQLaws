@@ -53,6 +53,24 @@ pub struct Example {
 }
 
 impl Example {
+    /// An example over `inputs` and then `subject`, the table the law speaks about.
+    pub(crate) fn new(
+        name: &'static str,
+        inputs: Vec<ExampleTable>,
+        subject: ExampleTable,
+        call: Call,
+        holds: bool,
+    ) -> Self {
+        let subject_name = subject.name.clone();
+        let mut tables = inputs;
+        tables.push(subject);
+        Self { name, tables, subject: subject_name, query: None, call, holds }
+    }
+
+    pub(crate) fn with_query(self, query: RelationalExpression) -> Self {
+        Self { query: Some(query), ..self }
+    }
+
     #[must_use]
     pub fn catalog(&self) -> Catalog {
         let tables = self.tables.iter().map(|table| (table.name.clone(), table.schema()));
@@ -103,6 +121,14 @@ pub(crate) fn column(name: &str) -> ScalarExpression {
     ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new(name)))
 }
 
+pub(crate) fn text(value: &str) -> CellValue {
+    CellValue::Text(value.to_owned())
+}
+
+pub(crate) fn int_cell(value: Option<i128>) -> CellValue {
+    value.map_or(CellValue::Null, CellValue::Int)
+}
+
 #[cfg(test)]
 mod tests {
     use sqlws_ir::{
@@ -117,14 +143,9 @@ mod tests {
 
     fn null_cell() -> Example {
         let cells = vec![vec![CellValue::Int(1)], vec![CellValue::Null]];
-        Example {
-            name: "null_cell",
-            tables: vec![ExampleTable::public("t", &[("a", SqlType::Int)], cells)],
-            subject: TableName::public("t"),
-            query: None,
-            call: Call::new(LawName::new("not_null")).with("column", Value::column("a")),
-            holds: false,
-        }
+        let table = ExampleTable::public("t", &[("a", SqlType::Int)], cells);
+        let call = Call::new(LawName::new("not_null")).with("column", Value::column("a"));
+        Example::new("null_cell", Vec::new(), table, call, false)
     }
 
     #[test]
@@ -178,13 +199,8 @@ mod tests {
         let t = ExampleTable::public("t", &[("a", SqlType::Int), ("b", SqlType::Text)], t_rows);
         let out_rows = vec![vec![CellValue::Int(1)], vec![CellValue::Int(1)]];
         let out = ExampleTable::public("out", &[("a", SqlType::Int)], out_rows);
-        Example {
-            name: "ones_of_t",
-            subject: out.name.clone(),
-            tables: vec![t, out],
-            query: Some(select_where("t", "t", &["a"], a_is_one())),
-            ..null_cell()
-        }
+        let query = select_where("t", "t", &["a"], a_is_one());
+        Example::new("ones_of_t", vec![t], out, null_cell().call, false).with_query(query)
     }
 
     #[test]
@@ -193,6 +209,9 @@ mod tests {
         let expected = project(filter(scan("t", Some("t")), a_is_one()), &[(column("a"), "a")]);
         let example = ones_of_t();
         assert_eq!(example.query.as_ref(), Some(&expected));
+        let tables: Vec<&TableName> = example.tables.iter().map(|table| &table.name).collect();
+        assert_eq!(tables, [&TableName::public("t"), &TableName::public("out")]);
+        assert_eq!(example.subject, TableName::public("out"));
         let catalog = example.catalog();
         let subject = example.site_subject(&catalog).unwrap();
         assert_eq!(subject.plan(), &expected);

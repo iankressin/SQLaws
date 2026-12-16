@@ -100,68 +100,46 @@ impl<'a> Args<'a> {
     }
 
     pub(crate) fn column(&mut self, field: &'static str) -> Result<ColumnName, LawError> {
-        let value = self.required(field)?;
-        let Value::Column(column) = value else {
-            return Err(self.wrong_kind(field, "a column"));
-        };
-        Ok(column.clone())
+        let column = self.optional_column(field)?;
+        column.ok_or_else(|| self.missing(field))
     }
 
     pub(crate) fn optional_column(
         &mut self,
         field: &'static str,
     ) -> Result<Option<ColumnName>, LawError> {
-        let Some(value) = self.optional(field) else {
-            return Ok(None);
-        };
-        let Value::Column(column) = value else {
-            return Err(self.wrong_kind(field, "a column"));
-        };
-        Ok(Some(column.clone()))
+        self.read(field, "a column", |value| {
+            if let Value::Column(column) = value { Some(column.clone()) } else { None }
+        })
     }
 
     pub(crate) fn columns(&mut self, field: &'static str) -> Result<Vec<ColumnName>, LawError> {
-        let value = self.required(field)?;
-        let Value::Columns(columns) = value else {
-            return Err(self.wrong_kind(field, "a column list"));
-        };
-        Ok(columns.clone())
+        let columns = self.column_list(field)?;
+        columns.ok_or_else(|| self.missing(field))
     }
 
     pub(crate) fn optional_columns(
         &mut self,
         field: &'static str,
     ) -> Result<Vec<ColumnName>, LawError> {
-        let Some(value) = self.optional(field) else {
-            return Ok(Vec::new());
-        };
-        let Value::Columns(columns) = value else {
-            return Err(self.wrong_kind(field, "a column list"));
-        };
-        Ok(columns.clone())
+        Ok(self.column_list(field)?.unwrap_or_default())
     }
 
     pub(crate) fn flag(&mut self, field: &'static str) -> Result<bool, LawError> {
-        let Some(value) = self.optional(field) else {
-            return Ok(false);
-        };
-        let Value::Flag(set) = value else {
-            return Err(self.wrong_kind(field, "true or false"));
-        };
-        Ok(*set)
+        let flag = self.read(field, "true or false", |value| {
+            if let Value::Flag(set) = value { Some(*set) } else { None }
+        })?;
+        Ok(flag.unwrap_or(false))
     }
 
     pub(crate) fn key_map(
         &mut self,
         field: &'static str,
     ) -> Result<Vec<(ColumnName, ColumnName)>, LawError> {
-        let Some(value) = self.optional(field) else {
-            return Ok(Vec::new());
-        };
-        let Value::Pairs(pairs) = value else {
-            return Err(self.wrong_kind(field, "a key map"));
-        };
-        Ok(pairs.clone())
+        let pairs = self.read(field, "a key map", |value| {
+            if let Value::Pairs(pairs) = value { Some(pairs.clone()) } else { None }
+        })?;
+        Ok(pairs.unwrap_or_default())
     }
 
     pub(crate) fn table(
@@ -169,31 +147,38 @@ impl<'a> Args<'a> {
         table: &'static str,
         schema: &'static str,
     ) -> Result<TableRef, LawError> {
-        let Value::Table(name) = self.required(table)? else {
-            return Err(self.wrong_kind(table, "a table"));
-        };
-        let Some(value) = self.optional(schema) else {
-            return Ok(TableRef { schema: None, name: name.clone() });
-        };
-        let Value::Schema(schema_name) = value else {
-            return Err(self.wrong_kind(schema, "a schema"));
-        };
-        Ok(TableRef { schema: Some(schema_name.clone()), name: name.clone() })
+        let name = self.read(table, "a table", |value| {
+            if let Value::Table(name) = value { Some(name.clone()) } else { None }
+        })?;
+        let name = name.ok_or_else(|| self.missing(table))?;
+        let schema = self.read(schema, "a schema", |value| {
+            if let Value::Schema(schema) = value { Some(schema.clone()) } else { None }
+        })?;
+        Ok(TableRef { schema, name })
     }
 
-    fn optional(&mut self, field: &'static str) -> Option<&'a Value> {
-        let value = self.call.get(field)?;
+    fn column_list(&mut self, field: &'static str) -> Result<Option<Vec<ColumnName>>, LawError> {
+        self.read(field, "a column list", |value| {
+            if let Value::Columns(columns) = value { Some(columns.clone()) } else { None }
+        })
+    }
+
+    fn read<T>(
+        &mut self,
+        field: &'static str,
+        expected: &'static str,
+        of_kind: fn(&Value) -> Option<T>,
+    ) -> Result<Option<T>, LawError> {
+        let Some(value) = self.call.get(field) else {
+            return Ok(None);
+        };
         self.mark_read(field);
-        Some(value)
+        let wrong_kind = || LawError::WrongKind { law: self.call.law().clone(), field, expected };
+        of_kind(value).map(Some).ok_or_else(wrong_kind)
     }
 
-    fn required(&mut self, field: &'static str) -> Result<&'a Value, LawError> {
-        self.optional(field)
-            .ok_or_else(|| LawError::MissingField { law: self.call.law().clone(), field })
-    }
-
-    fn wrong_kind(&self, field: &'static str, expected: &'static str) -> LawError {
-        LawError::WrongKind { law: self.call.law().clone(), field, expected }
+    fn missing(&self, field: &'static str) -> LawError {
+        LawError::MissingField { law: self.call.law().clone(), field }
     }
 }
 
