@@ -34,7 +34,7 @@ impl OutputTypeHints {
 #[derive(Debug)]
 pub(crate) struct DuckDbSession {
     conn: Connection,
-    active_tables: BTreeMap<TableName, String>,
+    active_table_ddl: BTreeMap<TableName, String>,
     loaded_rows: BTreeMap<TableName, Vec<Row>>,
 }
 
@@ -58,7 +58,7 @@ impl DuckDbSession {
              CREATE SCHEMA IF NOT EXISTS \"public\"; SET search_path = 'public';",
         )?;
         pin_utc_time_zone_if_icu_is_loaded(&conn)?;
-        Ok(Self { conn, active_tables: BTreeMap::new(), loaded_rows: BTreeMap::new() })
+        Ok(Self { conn, active_table_ddl: BTreeMap::new(), loaded_rows: BTreeMap::new() })
     }
 
     pub(crate) fn set_search_path(&mut self, schemas: &[SchemaName]) -> Result<(), OracleError> {
@@ -131,11 +131,11 @@ impl DuckDbSession {
         };
         let desired_tables: BTreeMap<TableName, String> =
             catalog.tables.iter().map(create_table).collect::<Result<_, _>>()?;
-        if self.active_tables == desired_tables {
+        if self.active_table_ddl == desired_tables {
             return Ok(());
         }
         let stale: BTreeSet<&TableName> =
-            self.active_tables.keys().chain(desired_tables.keys()).collect();
+            self.active_table_ddl.keys().chain(desired_tables.keys()).collect();
         let schemas: BTreeSet<&SchemaName> = catalog.tables.keys().map(TableName::schema).collect();
         let ddl: Vec<String> = stale
             .into_iter()
@@ -145,11 +145,11 @@ impl DuckDbSession {
             }))
             .chain(desired_tables.values().cloned())
             .collect();
-        self.active_tables.clear();
+        self.active_table_ddl.clear();
         self.loaded_rows.clear();
         self.conn.execute_batch(&ddl.join("\n"))?;
         self.loaded_rows = desired_tables.keys().map(|table| (table.clone(), Vec::new())).collect();
-        self.active_tables = desired_tables;
+        self.active_table_ddl = desired_tables;
         Ok(())
     }
 }

@@ -71,38 +71,43 @@ fn left_join(sql: &str) -> Query {
     Query { sql: sql.to_owned(), plan: left_join_plan(qcol("p", "id"), "payment_id") }
 }
 
-fn keys() -> Vec<Call> {
+fn order_payment_keys() -> Vec<Call> {
     let unique_id = |table| unique_axiom(table, &["id"], false);
     let fk = fk_axiom("payments", "order_id", "orders", "id");
     vec![unique_id("orders"), unique_id("payments"), fk]
 }
 
 #[test]
-fn left_join_and_sum_counterexamples_replay_only_when_they_break_the_law() {
+fn left_join_counterexamples_replay_only_when_they_break_the_law() {
     let order_ids = || unique_law(&["order_id"], false);
-    replay("a LEFT JOIN fan-out repeats an order id", left_join(LEFT_JOIN_SQL), fan_out(), keys())
+    let joined = || left_join(LEFT_JOIN_SQL);
+    replay("a LEFT JOIN fan-out repeats an order id", joined(), fan_out(), order_payment_keys())
         .output("order_id payment_id", "1 10; 1 20")
         .check(&order_ids(), Replays);
     let ordered = format!("{LEFT_JOIN_SQL} ORDER BY p.id ASC");
-    replay("the output row order is ignored", left_join(&ordered), fan_out(), keys())
+    replay("the output row order is ignored", left_join(&ordered), fan_out(), order_payment_keys())
         .output("order_id payment_id", "1 20; 1 10")
         .check(&order_ids(), Replays);
     let distinct_ids = orders_and_payments("1 100; 2 200", "10 1");
-    replay("distinct order ids satisfy the law", left_join(LEFT_JOIN_SQL), distinct_ids, keys())
+    replay("distinct order ids satisfy the law", joined(), distinct_ids, order_payment_keys())
         .output("order_id payment_id", "1 10; 2 NULL")
         .check(&order_ids(), LawHolds);
     // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
     let unpaid = orders_and_payments("1 100", "");
-    replay("an unmatched order has a NULL payment", left_join(LEFT_JOIN_SQL), unpaid, keys())
+    replay("an unmatched order has a NULL payment", joined(), unpaid, order_payment_keys())
         .output("order_id payment_id", "1 NULL")
         .check(&not_null_law("payment_id"), Replays);
+}
+
+#[test]
+fn sum_counterexamples_replay_over_fan_outs_empty_and_omitted_tables() {
     let fan_out_total = Query {
         sql: LEFT_JOIN_SQL.replace("p.id AS payment_id", "o.amount AS total"),
         plan: left_join_plan(qcol("o", "amount"), "total"),
     };
     let summing = || Query { sql: SUM_SQL.to_owned(), plan: sum_plan() };
     let sum_law = || preserves_sum_law("orders", "amount", "total");
-    replay("a LEFT JOIN fan-out counts an amount twice", fan_out_total, fan_out(), keys())
+    replay("a fan-out counts an amount twice", fan_out_total, fan_out(), order_payment_keys())
         .output("order_id total", "1 100; 1 100")
         .check(&sum_law(), Replays);
     // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.

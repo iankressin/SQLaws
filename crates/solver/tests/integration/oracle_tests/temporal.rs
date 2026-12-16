@@ -65,13 +65,18 @@ fn duckdb_round_trips_temporal_cells_up_to_its_max_timestamp_and_orders_infiniti
 #[test]
 fn duckdb_reads_utc_timestamptz_and_temporal_extremes_and_rejects_text_beyond_either_range() {
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
+    let max = duckdb_max_timestamp();
     let utc_midnight = CellValue::TimestampTz(midnight(2026, 11, 1));
     for (literal, expected) in [
         ("TIMESTAMPTZ '2026-11-01 00:00:00'", utc_midnight.clone()),
         ("CAST(TIMESTAMP '2026-11-01 00:00:00' AS TIMESTAMPTZ)", utc_midnight.clone()),
         ("TIMESTAMPTZ '2026-11-01 03:00:00+03'", utc_midnight),
+        ("DATE '4714-11-24 (BC)'", CellValue::Date(Date::MIN)),
+        ("DATE '5874897-12-31'", CellValue::Date(Date::MAX)),
         ("TIMESTAMP '4714-11-24 (BC) 00:00:00'", CellValue::Timestamp(Timestamp::MIN)),
         ("TIMESTAMPTZ '4714-11-24 (BC) 00:00:00+00'", CellValue::TimestampTz(Timestamp::MIN)),
+        ("TIMESTAMP '294247-01-10 04:00:54.775806'", CellValue::Timestamp(max)),
+        ("TIMESTAMPTZ '294247-01-10 04:00:54.775806+00'", CellValue::TimestampTz(max)),
     ] {
         let sql = format!("SELECT {literal} AS v");
         let actual = session.query_current(&sql).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
