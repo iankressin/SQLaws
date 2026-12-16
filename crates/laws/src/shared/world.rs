@@ -164,7 +164,7 @@ fn summand(cell: &CellValue, column: &ColumnName) -> Result<Option<Total>, World
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::fixtures::table_instance;
+    use crate::testing::table_instance;
 
     fn decimal(text: &str) -> Decimal {
         Decimal::from_plain_str(text).unwrap()
@@ -220,5 +220,33 @@ mod tests {
         }
         let largest = total("170141183460469231731687303715884105727");
         assert_eq!(largest.plus(total("1")).err(), Some(WorldError::Overflow));
+    }
+
+    #[test]
+    fn sum_is_exact_and_reads_no_rows_as_zero() {
+        let total = |rows| sum(&table_instance("a", rows), &ColumnName::new("a")).unwrap();
+        let order = |left, right| total(left).compare(total(right)).unwrap();
+        assert!(order("3", "1.5, 1.5").is_eq());
+        assert!(order("0.1, 0.2", "0.30").is_eq());
+        assert!(order("", "NULL, NULL").is_eq());
+        assert!(order("0", "").is_eq());
+        assert!(order("-0.5", "").is_lt());
+        assert!(order("2.01", "2").is_gt());
+    }
+
+    #[test]
+    fn sum_reports_overflow_non_finite_cells_and_cells_it_cannot_add() {
+        let (a, b) = (ColumnName::new("a"), ColumnName::new("b"));
+        let text = CellValue::Text(String::from("x"));
+        let cases = [
+            ("170141183460469231731687303715884105727, 1", &a, WorldError::Overflow),
+            ("x", &a, WorldError::NotSummable { column: a.clone(), value: text }),
+            ("", &b, WorldError::MissingColumn(b.clone())),
+        ];
+        for (rows, column, expected) in cases {
+            assert_eq!(sum(&table_instance("a", rows), column).err(), Some(expected));
+        }
+        let summed = sum(&table_instance("a", "1, NaN"), &a);
+        assert!(matches!(summed, Err(WorldError::NonFinite { .. })), "{summed:?}");
     }
 }

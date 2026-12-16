@@ -363,9 +363,10 @@ mod tests {
     use super::*;
     use crate::host::Host;
     use crate::params::Form;
-    use crate::testing::PublicHost;
-    use crate::testing::fixtures::{schema_catalog, table_instance, table_relation};
-    use crate::testing::plans::{binary, column, filter, project, qualified, scan};
+    use crate::testing::{
+        PublicHost, binary, column, filter, project, qualified, scan, schema_catalog,
+        table_instance, table_relation,
+    };
 
     type KeyPairs<'k> = &'k [(&'k str, &'k str)];
     type Holds<'a> = &'a [(&'a str, &'a str, bool)];

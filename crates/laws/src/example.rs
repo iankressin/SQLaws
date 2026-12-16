@@ -38,7 +38,7 @@ impl ExampleTable {
     }
 }
 
-fn nullable_column(name: &str, ty: SqlType) -> ColumnDef {
+pub(crate) fn nullable_column(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable: true }
 }
 
@@ -139,7 +139,7 @@ mod tests {
     use super::{Example, ExampleTable, column, select_where};
     use crate::call::{Call, Value};
     use crate::params::{Form, Forms};
-    use crate::testing::plans::{binary, filter, project, scan};
+    use crate::testing::{binary, filter, project, scan};
 
     fn null_cell() -> Example {
         let cells = vec![vec![CellValue::Int(1)], vec![CellValue::Null]];

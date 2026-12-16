@@ -207,8 +207,7 @@ mod tests {
 
     use super::*;
     use crate::shared::logic::always;
-    use crate::testing::fixtures::{schema_catalog, table_instance, table_relation};
-    use crate::testing::plans::scan;
+    use crate::testing::{scan, schema_catalog, table_instance, table_relation};
 
     fn catalog() -> Catalog {
         schema_catalog(&[

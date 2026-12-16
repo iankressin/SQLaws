@@ -113,7 +113,7 @@ mod tests {
 
     use super::*;
     use crate::shared::logic::lt;
-    use crate::testing::fixtures::{schema_catalog, table_relation};
+    use crate::testing::{schema_catalog, table_relation};
 
     fn name(text: &str) -> ColumnName {
         ColumnName::new(text)

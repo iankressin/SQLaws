@@ -144,9 +144,10 @@ mod tests {
 
     use super::*;
     use crate::shared::logic::{eq, gt, int};
-    use crate::testing::PublicHost;
-    use crate::testing::fixtures::{schema_catalog, table_instance, table_relation};
-    use crate::testing::plans::{binary, column, filter, project, qualified, scan, unary};
+    use crate::testing::{
+        PublicHost, binary, column, filter, project, qualified, scan, schema_catalog,
+        table_instance, table_relation, unary,
+    };
 
     fn catalog() -> Catalog {
         schema_catalog(&[

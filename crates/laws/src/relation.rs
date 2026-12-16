@@ -175,7 +175,7 @@ mod tests {
 
     use super::Relation;
     use crate::shared::logic::{always, is_null};
-    use crate::testing::fixtures::schema_catalog;
+    use crate::testing::schema_catalog;
 
     fn catalog() -> Catalog {
         schema_catalog(&["t: a int, b int", "u: a int"])

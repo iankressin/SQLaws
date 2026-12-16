@@ -340,7 +340,7 @@ mod tests {
     use super::{passes, strictly_less};
     use crate::shared::logic::{eq, gt, int, lt, neq};
     use crate::shared::world::WorldError;
-    use crate::testing::plans::{binary, column, unary};
+    use crate::testing::{binary, column, unary};
 
     type Case = (ScalarExpression, Result<bool, WorldError>);
 

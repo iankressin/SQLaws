@@ -182,25 +182,18 @@ mod tests {
     use std::collections::BTreeMap;
 
     use sqlws_ir::{
-        CellValue, Claim, ClaimLabel, ColumnName, ColumnRef, IrError, JoinKind, LawName, Numeric,
-        Probe, RelationName, Row, SchemaName, SqlType, TableInstance, TableName, TypeContext,
-        validate_claim, validate_plan,
+        CellValue, ClaimLabel, ColumnName, ColumnRef, IrError, JoinKind, Numeric, RelationName,
+        Row, SchemaName, SqlType, TableInstance, TypeContext, validate_claim, validate_plan,
     };
 
-    use super::{
-        LawDef, as_axiom, axiom_subject, bind, bound, candidates, duckdb, examples, forms, holds,
-        names, params,
-    };
-    use crate::call::{Args, Call, Value};
-    use crate::example::Example;
-    use crate::host::{HostError, TableRef};
-    use crate::law::{DuckDb, FilterRefusal, Law, LawDoc, LawError};
-    use crate::params::{Form, Forms, Param, Params, SubjectFields};
+    use super::*;
+    use crate::host::HostError;
+    use crate::law::FilterRefusal;
+    use crate::params::{Param, SubjectFields};
     use crate::relation::Relation;
     use crate::shared::logic::always;
-    use crate::shared::world::{World, WorldError, sum};
-    use crate::site::Site;
-    use crate::testing::{Fixture, LawSubject, PublicHost, fixture, public_catalog, says};
+    use crate::shared::world::WorldError;
+    use crate::testing::{Fixture, LawSubject, PublicHost, fixture, says};
 
     const LAW: Form = Form::Law;
     const AXIOM: Form = Form::Axiom;
@@ -246,6 +239,15 @@ mod tests {
         fn assert_refuses(&self, cases: Vec<(Form, Call, LawError)>) {
             for (form, call, error) in cases {
                 assert_eq!(self.bind(form, &call), Err(error), "{form}: {call:?}");
+            }
+        }
+
+        fn assert_pairs_say(&self, cases: &[(Call, String)]) {
+            for (call, sentence) in cases {
+                let claim = self.claim(LAW, call);
+                let expected = says(sentence);
+                assert_eq!(claim.probes.len(), 2, "{call:?}");
+                assert!(claim.probes.iter().all(|probe| probe.says == expected), "{claim:?}");
             }
         }
 
@@ -297,7 +299,7 @@ mod tests {
         call("not_null", vec![("column", Value::column(column))])
     }
 
-    fn with_nulls_distinct(call: Call) -> Call {
+    fn nulls_distinct(call: Call) -> Call {
         call.with("nulls_distinct", Value::Flag(true))
     }
 
@@ -321,16 +323,12 @@ mod tests {
         table_t().assert_labels(&[
             (LAW, &unique(&["a"]), "unique(a)"),
             (LAW, &unique(&["a", "b"]), "unique(a, b)"),
-            (LAW, &with_nulls_distinct(unique(&["a", "b"])), "unique(a, b, nulls_distinct = true)"),
+            (LAW, &nulls_distinct(unique(&["a", "b"])), "unique(a, b, nulls_distinct = true)"),
             (LAW, &unique(&["a"]).with("nulls_distinct", Value::Flag(false)), "unique(a)"),
             (LAW, &not_null("a"), "not_null(a)"),
             (AXIOM, &unique(&["a"]), "unique(public.t.a)"),
             (AXIOM, &unique(&["a", "b"]), "unique(public.t.a, public.t.b)"),
-            (
-                AXIOM,
-                &with_nulls_distinct(unique(&["a"])),
-                "unique(public.t.a, nulls_distinct = true)",
-            ),
+            (AXIOM, &nulls_distinct(unique(&["a"])), "unique(public.t.a, nulls_distinct = true)"),
             (AXIOM, &not_null("a"), "not_null(public.t.a)"),
         ]);
     }
@@ -340,33 +338,21 @@ mod tests {
         let unknown_field =
             |field: &str| LawError::UnknownField { law: law("not_null"), field: field.to_owned() };
         let flag = Value::Flag(true);
-        table_t().assert_refuses(vec![
+        let mut cases = vec![
             (LAW, call("nope", vec![]), LawError::UnknownLaw { law: law("nope") }),
-            (LAW, with_nulls_distinct(not_null("a")), unknown_field("nulls_distinct")),
+            (LAW, nulls_distinct(not_null("a")), unknown_field("nulls_distinct")),
             (LAW, not_null("a").with("table", Value::table("t")), unknown_field("table")),
             (LAW, call("not_null", vec![]), missing("not_null", "column")),
-            (
-                LAW,
-                call("not_null", vec![("column", flag)]),
-                wrong_kind("not_null", "column", "a column"),
-            ),
-            (
-                LAW,
-                call("unique", vec![("columns", Value::column("a"))]),
-                wrong_kind("unique", "columns", "a column list"),
-            ),
-            (
-                LAW,
-                unique(&["a"]).with("nulls_distinct", Value::column("a")),
-                wrong_kind("unique", "nulls_distinct", "true or false"),
-            ),
-            (
-                LAW,
-                call("unique", vec![("columns", Value::Columns(Vec::new()))]),
-                LawError::Ir(IrError::EmptyUniqueColumns),
-            ),
+            (LAW, not_null("a").with("column", flag), wrong_kind("not_null", "column", "a column")),
+            (LAW, unique(&[]), LawError::Ir(IrError::EmptyUniqueColumns)),
             (LAW, unique(&["a", "zz", "a"]), duplicate("a")),
-        ]);
+        ];
+        let kinds = [("columns", "a column list"), ("nulls_distinct", "true or false")];
+        cases.extend(kinds.map(|(field, expected)| {
+            let column_a = unique(&["a"]).with(field, Value::column("a"));
+            (LAW, column_a, wrong_kind("unique", field, expected))
+        }));
+        table_t().assert_refuses(cases);
     }
 
     #[test]
@@ -453,15 +439,12 @@ mod tests {
     fn probes_validate_and_say_what_decisions_fixes() {
         let unique_says = says("a = {a}, b = {b}: {#copies} rows");
         let all: &[&str] = &["a", "b", "copies"];
+        let copies = says("copies = {copies}: {#copies_1} rows");
         let cases: [(Call, &[&str], _); 4] = [
             (not_null("a"), all, says("a is NULL")),
             (unique(&["a", "b"]), all, unique_says.clone()),
-            (with_nulls_distinct(unique(&["a", "b"])), all, unique_says),
-            (
-                unique(&["copies"]),
-                &["copies", "copies_1"],
-                says("copies = {copies}: {#copies_1} rows"),
-            ),
+            (nulls_distinct(unique(&["a", "b"])), all, unique_says),
+            (unique(&["copies"]), &["copies", "copies_1"], copies),
         ];
         let t = table_t();
         for form in [LAW, AXIOM] {
@@ -488,14 +471,12 @@ mod tests {
     fn axiom_subject_reads_an_absent_schema_as_none() {
         let bare = not_null("a").with("table", Value::table("t"));
         let public = Value::Schema(SchemaName::public());
+        let schema_kind = wrong_kind("not_null", "schema", "a schema");
         let cases = [
             (bare.clone(), Ok(TableRef { schema: None, name: RelationName::new("t") })),
             (not_null("a"), Err(missing("not_null", "table"))),
             (not_null("a").with("schema", public), Err(missing("not_null", "table"))),
-            (
-                bare.with("schema", Value::column("public")),
-                Err(wrong_kind("not_null", "schema", "a schema")),
-            ),
+            (bare.with("schema", Value::column("public")), Err(schema_kind)),
         ];
         for (call, expected) in cases {
             assert_eq!(axiom_subject(&call), expected, "{call:?}");
@@ -566,7 +547,7 @@ mod tests {
                         at_most_once at_least_once finite";
         assert_eq!(names(), words(registry).into_iter().map(law).collect::<Vec<_>>());
         for law in &names() {
-            assert_eq!(params(law).unwrap(), super::entry(law).unwrap().params);
+            assert_eq!(params(law).unwrap(), entry(law).unwrap().params);
         }
         assert_eq!(params(&law("nope")), Err(LawError::UnknownLaw { law: law("nope") }));
         for name in words("no_overlap preserves_sum preserves_count at_most_once at_least_once") {
@@ -590,23 +571,16 @@ mod tests {
         family.assert_labels(&[(AXIOM, &call, label)]);
         let says = says("parent_id = {key} has no row in public.parent.id");
         assert_eq!(family.probe(AXIOM, &call).says, says);
-        let unknown_parent = TableRef { schema: None, name: RelationName::new("nope") };
+        let nope = TableRef { schema: None, name: RelationName::new("nope") };
         family.assert_refuses(vec![
             (LAW, call.clone(), LawError::FormNotOpen { law: law("foreign_key"), form: LAW }),
-            (
-                AXIOM,
-                foreign_key("parent_id", "nope", "id"),
-                HostError::UnknownTable(unknown_parent).into(),
-            ),
+            (AXIOM, foreign_key("parent_id", "nope", "id"), HostError::UnknownTable(nope).into()),
             (AXIOM, foreign_key("zz", "nope", "id"), unknown_column("child", "zz")),
         ]);
         let mismatch =
             IrError::ForeignKeyTypeMismatch { child: SqlType::Int, parent: SqlType::Text };
-        fixture(&["child: parent_id int", "parent: id text"], "child").assert_refuses(vec![(
-            AXIOM,
-            call,
-            mismatch.into(),
-        )]);
+        let text_parent = fixture(&["child: parent_id int", "parent: id text"], "child");
+        text_parent.assert_refuses(vec![(AXIOM, call, mismatch.into())]);
         let staff = fixture(&["t: id int, boss_id int"], "t");
         let probe = staff.probe(AXIOM, &foreign_key("boss_id", "t", "id"));
         assert_eq!(staff.output_columns(&probe), ["key"]);
@@ -627,15 +601,11 @@ mod tests {
         fixture(&["orders: amount int", "out: total numeric"], "out")
     }
 
-    fn one_column(column: &str, cells: Vec<CellValue>) -> TableInstance {
+    fn one_column(column: &str, cell: CellValue) -> TableInstance {
         TableInstance {
             columns: vec![ColumnName::new(column)],
-            rows: cells.into_iter().map(|cell| Row { cells: vec![cell] }).collect(),
+            rows: vec![Row { cells: vec![cell] }],
         }
-    }
-
-    fn numeric(text: &str) -> CellValue {
-        CellValue::Numeric(Numeric::parse_output(text).expect("a numeric literal"))
     }
 
     #[test]
@@ -711,10 +681,11 @@ mod tests {
         let mut ledger = ledger();
         let schema = ledger.catalog.tables[&public_orders].clone();
         ledger.catalog.tables.insert(billing_orders.clone(), schema);
+        let five = CellValue::Numeric(Numeric::parse_output("5").expect("a numeric literal"));
         let dataset = BTreeMap::from([
-            (billing_orders, one_column("amount", vec![CellValue::Int(5)])),
-            (public_orders, one_column("amount", vec![CellValue::Int(9)])),
-            (ledger.subject.clone(), one_column("total", vec![numeric("5")])),
+            (billing_orders, one_column("amount", CellValue::Int(5))),
+            (public_orders, one_column("amount", CellValue::Int(9))),
+            (ledger.subject.clone(), one_column("total", five)),
         ]);
         let world = World::new(&dataset[&ledger.subject], &dataset);
         let billing = amount_to_total().with("input_schema", Value::schema("billing"));
@@ -722,34 +693,6 @@ mod tests {
             assert_eq!(holds(&billing, site, &world), Ok(true));
             assert_eq!(holds(&amount_to_total(), site, &world), Ok(false));
         });
-    }
-
-    #[test]
-    fn sum_is_exact_and_reads_no_rows_as_zero() {
-        let total = |cells| sum(&one_column("a", cells), &column("a")).unwrap();
-        let equal = |left, right| total(left).compare(total(right)).unwrap();
-        assert!(equal(vec![CellValue::Int(3)], vec![numeric("1.5"), numeric("1.5")]).is_eq());
-        assert!(equal(vec![numeric("0.1"), numeric("0.2")], vec![numeric("0.30")]).is_eq());
-        assert!(equal(vec![], vec![CellValue::Null, CellValue::Null]).is_eq());
-        assert!(equal(vec![CellValue::Int(0)], vec![]).is_eq());
-        assert!(equal(vec![numeric("-0.5")], vec![]).is_lt());
-        assert!(equal(vec![numeric("2.01")], vec![CellValue::Int(2)]).is_gt());
-    }
-
-    #[test]
-    fn sum_reports_overflow_non_finite_cells_and_cells_it_cannot_add() {
-        let text = CellValue::Text(String::from("x"));
-        let cases = [
-            (vec![CellValue::Int(i128::MAX), CellValue::Int(1)], "a", WorldError::Overflow),
-            (vec![text.clone()], "a", WorldError::NotSummable { column: column("a"), value: text }),
-            (vec![], "b", WorldError::MissingColumn(column("b"))),
-        ];
-        for (cells, name, expected) in cases {
-            assert_eq!(sum(&one_column("a", cells), &column(name)).err(), Some(expected));
-        }
-        let non_finite = one_column("a", vec![CellValue::Int(1), CellValue::Numeric(Numeric::NaN)]);
-        let summed = sum(&non_finite, &column("a"));
-        assert!(matches!(summed, Err(WorldError::NonFinite { .. })), "{summed:?}");
     }
 
     #[test]
@@ -869,13 +812,11 @@ mod tests {
     fn by_reports_duplicate_key_columns() {
         let chain = keyed_chain();
         let keyed = |pairs: &[(&str, &str)]| by(over_transactions("preserves_count"), pairs);
+        let hash_twice = keyed(&[("block_hash", "hash"), ("token", "hash")]);
+        let block_hash_twice = keyed(&[("block_hash", "hash"), ("block_hash", "token")]);
         chain.assert_refuses(vec![
-            (
-                LAW,
-                keyed(&[("block_hash", "hash"), ("block_hash", "token")]),
-                duplicate("block_hash"),
-            ),
-            (LAW, keyed(&[("block_hash", "hash"), ("token", "hash")]), duplicate("hash")),
+            (LAW, block_hash_twice, duplicate("block_hash")),
+            (LAW, hash_twice, duplicate("hash")),
         ]);
         assert!(chain.bind(LAW, &keyed(&[("block_hash", "token"), ("token", "hash")])).is_ok());
     }
@@ -883,12 +824,13 @@ mod tests {
     #[test]
     fn preserves_sum_prints_its_keys_in_both_forms() {
         let sum = by(amount_to_total(), &[("a", "x"), ("b", "b")]);
+        let keys = "by = (a -> x, b))";
         keyed_chain().assert_labels(&[
-            (LAW, &sum, "preserves_sum(public.orders.amount -> total, by = (a -> x, b))"),
+            (LAW, &sum, format!("preserves_sum(public.orders.amount -> total, {keys}")),
             (
                 AXIOM,
                 &sum,
-                "preserves_sum(public.orders.amount -> public.blocks.total, by = (a -> x, b))",
+                format!("preserves_sum(public.orders.amount -> public.blocks.total, {keys}"),
             ),
         ]);
     }
@@ -897,25 +839,15 @@ mod tests {
     fn keyed_claim_has_two_probes_with_keyed_sentences() {
         let counting = over_transactions("preserves_count");
         let input = "COUNT(*) FROM public.transactions = {#input}";
-        let cases = [
+        let by_hash = tx_count(by(counting.clone(), &[("block_hash", "hash")]));
+        let by_token_and_hash = by(counting, &[("token", "token"), ("block_hash", "hash")]);
+        keyed_chain().assert_pairs_say(&[
+            (by_hash, format!("key hash = {{k0}}: SUM(tx_count) = {{#output}}, {input}")),
             (
-                tx_count(by(counting.clone(), &[("block_hash", "hash")])),
-                format!("key hash = {{k0}}: SUM(tx_count) = {{#output}}, {input}"),
-            ),
-            (
-                by(counting, &[("token", "token"), ("block_hash", "hash")]),
+                by_token_and_hash,
                 format!("key token = {{k0}}, hash = {{k1}}: COUNT(*) = {{#output}}, {input}"),
             ),
-        ];
-        for (call, sentence) in cases {
-            let claim = keyed_chain().claim(LAW, &call);
-            assert_eq!(claim.probes.len(), 2);
-            assert!(
-                claim.probes.iter().all(|probe| probe.says == says(&sentence)),
-                "{:?}",
-                claim.probes
-            );
-        }
+        ]);
     }
 
     fn candles() -> Fixture {
@@ -934,24 +866,26 @@ mod tests {
         }
     }
 
+    fn open_to_close(by: &[&str]) -> Call {
+        no_overlap("open_time", "close_time", Some(by))
+    }
+
     #[test]
     fn no_overlap_labels() {
         let unkeyed = no_overlap("open_time", "close_time", None);
-        let one_key = no_overlap("open_time", "close_time", Some(&["token"]));
-        let two_keys = no_overlap("open_time", "close_time", Some(&["token", "interval"]));
-        let no_keys = no_overlap("open_time", "close_time", Some(&[]));
+        let two_keys = open_to_close(&["token", "interval"]);
         let bounds = "public.candles.open_time, public.candles.close_time";
         candles().assert_labels(&[
-            (LAW, &unkeyed, String::from("no_overlap(open_time, close_time)")),
-            (LAW, &one_key, String::from("no_overlap(open_time, close_time, by = token)")),
+            (LAW, &unkeyed, "no_overlap(open_time, close_time)".into()),
             (
                 LAW,
-                &two_keys,
-                String::from("no_overlap(open_time, close_time, by = (token, interval))"),
+                &open_to_close(&["token"]),
+                "no_overlap(open_time, close_time, by = token)".into(),
             ),
+            (LAW, &two_keys, "no_overlap(open_time, close_time, by = (token, interval))".into()),
             (AXIOM, &unkeyed, format!("no_overlap({bounds})")),
-            (AXIOM, &no_keys, format!("no_overlap({bounds})")),
-            (AXIOM, &one_key, format!("no_overlap({bounds}, by = token)")),
+            (AXIOM, &open_to_close(&[]), format!("no_overlap({bounds})")),
+            (AXIOM, &open_to_close(&["token"]), format!("no_overlap({bounds}, by = token)")),
         ]);
         let analytics = TableName::qualified("analytics", "candles");
         let expected = "no_overlap(analytics.candles.open_time, analytics.candles.close_time, \
@@ -961,36 +895,15 @@ mod tests {
 
     #[test]
     fn no_overlap_sentences() {
-        let overlap = "[{a0}, {a1}) overlaps [{b0}, {b1})";
-        let cases = [
-            (
-                no_overlap("open_time", "close_time", None),
-                format!("[open_time, close_time): {overlap}"),
-            ),
-            (
-                no_overlap("open_time", "close_time", Some(&["token", "interval"])),
-                format!(
-                    "key token = {{a2}}, interval = {{a3}}: [open_time, close_time): {overlap}"
-                ),
-            ),
-            (
-                no_overlap("open_time", "open_time", None),
-                String::from("[open_time, open_time): [{a0}, {a0}) overlaps [{b0}, {b0})"),
-            ),
-            (
-                no_overlap("open_time", "close_time", Some(&["open_time"])),
-                format!("key open_time = {{a0}}: [open_time, close_time): {overlap}"),
-            ),
-        ];
-        for (call, sentence) in cases {
-            let claim = candles().claim(LAW, &call);
-            assert_eq!(claim.probes.len(), 2, "{call:?}");
-            assert!(
-                claim.probes.iter().all(|probe| probe.says == says(&sentence)),
-                "{:?}",
-                claim.probes
-            );
-        }
+        let overlap = "[open_time, close_time): [{a0}, {a1}) overlaps [{b0}, {b1})";
+        let token_and_interval = "key token = {a2}, interval = {a3}";
+        let empty = "[open_time, open_time): [{a0}, {a0}) overlaps [{b0}, {b0})";
+        candles().assert_pairs_say(&[
+            (no_overlap("open_time", "close_time", None), overlap.to_owned()),
+            (open_to_close(&["token", "interval"]), format!("{token_and_interval}: {overlap}")),
+            (no_overlap("open_time", "open_time", None), empty.to_owned()),
+            (open_to_close(&["open_time"]), format!("key open_time = {{a0}}: {overlap}")),
+        ]);
     }
 
     #[test]
@@ -1030,21 +943,12 @@ mod tests {
         };
         cases.extend([
             (LAW, no_overlap("open_date", "close_at", None), bounds),
-            (
-                LAW,
-                no_overlap("open_time", "close_time", Some(&["token", "token"])),
-                duplicate("token"),
-            ),
+            (LAW, open_to_close(&["token", "token"]), duplicate("token")),
             (LAW, no_overlap("open_time", "nope", None), unknown_column("candles", "nope")),
-            (
-                LAW,
-                no_overlap("open_time", "close_time", Some(&["nope"])),
-                unknown_column("candles", "nope"),
-            ),
+            (LAW, open_to_close(&["nope"]), unknown_column("candles", "nope")),
         ]);
         candles().assert_refuses(cases);
-        let unordered_keys = no_overlap("open_time", "close_time", Some(&["blob", "live"]));
-        assert!(candles().bind(LAW, &unordered_keys).is_ok());
+        assert!(candles().bind(LAW, &open_to_close(&["blob", "live"])).is_ok());
     }
 
     fn finite(column: &str) -> Call {
@@ -1053,28 +957,18 @@ mod tests {
 
     #[test]
     fn finite_prints_its_column_takes_only_numerics_and_offers_each_one() {
-        let columns = [
-            ("x", SqlType::Numeric),
-            ("units", SqlType::Int),
-            ("ok", SqlType::Bool),
-            ("note", SqlType::Text),
-            ("day", SqlType::Date),
-            ("at", SqlType::Timestamp),
-            ("at_tz", SqlType::TimestampTz),
-            ("raw", SqlType::Opaque),
-            ("y", SqlType::Numeric),
-        ];
-        let [_, others @ .., _] = &columns;
-        let catalog = public_catalog(&[("readings", &columns)]);
-        let subject = TableName::public("readings");
-        let readings = Fixture { catalog, subject, law_subject: LawSubject::Table };
+        let readings = "readings: x numeric, units int, ok bool, note text, day date, \
+                        at timestamp, at_tz timestamptz, raw opaque, y numeric";
+        let readings = fixture(&[readings], "readings");
+        let columns = &readings.catalog.tables[&readings.subject].columns;
+        let others = &columns[1..columns.len() - 1];
         for (form, label) in [(LAW, "finite(x)"), (AXIOM, "finite(public.readings.x)")] {
             readings.assert_labels(&[(form, &finite("x"), label)]);
             assert_eq!(readings.probe(form, &finite("x")).says, says("x is {x}"));
-            let refused = others.iter().map(|&(name, actual)| {
-                let error =
-                    LawError::NotNumeric { law: law("finite"), column: column(name), actual };
-                (form, finite(name), error)
+            let refused = others.iter().map(|other| {
+                let (column, actual) = (other.name.clone(), other.ty.sql);
+                let error = LawError::NotNumeric { law: law("finite"), column, actual };
+                (form, finite(other.name.as_str()), error)
             });
             readings.assert_refuses(refused.collect());
         }

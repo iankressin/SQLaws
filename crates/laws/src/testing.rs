@@ -1,7 +1,11 @@
 use sqlws_ir::{
-    Catalog, ColumnDef, ColumnName, Message, Piece, SchemaName, SqlType, TableName, TableSchema,
+    BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, Message, Numeric, Piece, ProjectionItem,
+    RelationName, RelationalExpression, Row, ScalarExpression, SchemaName, SqlType, TableInstance,
+    TableName, TableSchema, UnaryOp,
 };
 
+pub(crate) use crate::example::column;
+use crate::example::nullable_column;
 use crate::host::{Host, HostError, TableRef};
 use crate::params::Form;
 use crate::relation::Relation;
@@ -36,9 +40,9 @@ pub(crate) struct Fixture {
     pub(crate) law_subject: LawSubject,
 }
 
-/// Builds a fixture whose tables are written as in [`fixtures::schema_catalog`].
+/// Builds a fixture whose tables are written as in [`schema_catalog`].
 pub(crate) fn fixture(tables: &[&str], subject: &str) -> Fixture {
-    let catalog = fixtures::schema_catalog(tables);
+    let catalog = schema_catalog(tables);
     Fixture { catalog, subject: TableName::public(subject), law_subject: LawSubject::Table }
 }
 
@@ -89,153 +93,99 @@ pub(crate) fn says(template: &str) -> Message {
     Message(pieces)
 }
 
-pub(crate) fn public_catalog(tables: &[(&str, &[(&str, SqlType)])]) -> Catalog {
-    let tables = tables
-        .iter()
-        .map(|(name, columns)| (TableName::public(*name), nullable_columns(columns)))
-        .collect();
-    Catalog { tables }
-}
-
-fn nullable_columns(columns: &[(&str, SqlType)]) -> TableSchema {
-    let columns = columns
-        .iter()
-        .map(|(name, ty)| ColumnDef {
-            name: ColumnName::new(*name),
-            ty: (*ty).into(),
-            nullable: true,
-        })
-        .collect();
-    TableSchema { columns }
-}
-
-pub(crate) mod fixtures {
-    use sqlws_ir::{
-        Catalog, CellValue, ColumnName, Decimal, Numeric, Row, SqlType, TableInstance, TableName,
-    };
-
-    use super::public_catalog;
-    use crate::relation::Relation;
-
-    /// Builds a catalog of nullable `public` tables, each written `"table: column type, ..."`.
-    pub(crate) fn schema_catalog(tables: &[&str]) -> Catalog {
-        let parsed: Vec<(&str, Vec<(&str, SqlType)>)> =
-            tables.iter().map(|table| parse_table(table)).collect();
-        let borrowed: Vec<(&str, &[(&str, SqlType)])> =
-            parsed.iter().map(|(name, columns)| (*name, columns.as_slice())).collect();
-        public_catalog(&borrowed)
-    }
-
-    fn parse_table(table: &str) -> (&str, Vec<(&str, SqlType)>) {
+/// Builds a catalog of nullable `public` tables, each written `"table: column type, ..."`.
+pub(crate) fn schema_catalog(tables: &[&str]) -> Catalog {
+    let tables = tables.iter().map(|table| {
         let (name, columns) = table.split_once(':').unwrap();
-        let columns = columns
-            .split(',')
-            .map(|column| {
-                let (column, ty) = column.trim().split_once(' ').unwrap();
-                (column, sql_type(ty))
-            })
-            .collect();
-        (name, columns)
-    }
+        let columns = columns.split(',').map(|column| {
+            let (column, ty) = column.trim().split_once(' ').unwrap();
+            nullable_column(column, sql_type(ty))
+        });
+        (TableName::public(name), TableSchema { columns: columns.collect() })
+    });
+    Catalog { tables: tables.collect() }
+}
 
-    fn sql_type(name: &str) -> SqlType {
-        match name {
-            "int" => SqlType::Int,
-            "numeric" => SqlType::Numeric,
-            "bool" => SqlType::Bool,
-            "text" => SqlType::Text,
-            "date" => SqlType::Date,
-            "timestamp" => SqlType::Timestamp,
-            "timestamptz" => SqlType::TimestampTz,
-            "opaque" => SqlType::Opaque,
-            other => panic!("unknown column type `{other}`"),
-        }
-    }
-
-    /// Builds rows from `"cell cell, cell cell"`, where a cell is `NULL`, an integer, a decimal
-    /// with a `.`, or else text; an empty string is no rows.
-    pub(crate) fn table_instance(columns: &str, rows: &str) -> TableInstance {
-        let columns = columns.split_whitespace().map(ColumnName::new).collect();
-        let rows = rows
-            .split(',')
-            .filter(|row| !row.trim().is_empty())
-            .map(|row| Row { cells: row.split_whitespace().map(cell).collect() })
-            .collect();
-        TableInstance { columns, rows }
-    }
-
-    fn cell(token: &str) -> CellValue {
-        if token == "NULL" {
-            return CellValue::Null;
-        }
-        if let Ok(value) = token.parse() {
-            return CellValue::Int(value);
-        }
-        if token.contains('.') {
-            return CellValue::Numeric(Numeric::Finite(Decimal::from_plain_str(token).unwrap()));
-        }
-        CellValue::Text(token.to_owned())
-    }
-
-    pub(crate) fn table_relation<'c>(catalog: &'c Catalog, table: &str) -> Relation<'c> {
-        Relation::from_table(catalog, &TableName::public(table)).unwrap()
+fn sql_type(name: &str) -> SqlType {
+    match name {
+        "int" => SqlType::Int,
+        "numeric" => SqlType::Numeric,
+        "bool" => SqlType::Bool,
+        "text" => SqlType::Text,
+        "date" => SqlType::Date,
+        "timestamp" => SqlType::Timestamp,
+        "timestamptz" => SqlType::TimestampTz,
+        "opaque" => SqlType::Opaque,
+        other => panic!("unknown column type `{other}`"),
     }
 }
 
-pub(crate) mod plans {
-    use sqlws_ir::{
-        BinaryOp, ColumnName, ColumnRef, ProjectionItem, RelationName, RelationalExpression,
-        ScalarExpression, TableName, UnaryOp,
-    };
+/// Builds rows from `"cell cell, cell cell"`, where a cell is `NULL`, an integer, a decimal
+/// with a `.` or `NaN`, or else text; an empty string is no rows.
+pub(crate) fn table_instance(columns: &str, rows: &str) -> TableInstance {
+    let columns = columns.split_whitespace().map(ColumnName::new).collect();
+    let rows = rows
+        .split(',')
+        .filter(|row| !row.trim().is_empty())
+        .map(|row| Row { cells: row.split_whitespace().map(cell).collect() })
+        .collect();
+    TableInstance { columns, rows }
+}
 
-    pub(crate) fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
-        RelationalExpression::Scan {
-            table: TableName::public(table),
-            alias: alias.map(RelationName::new),
-        }
+fn cell(token: &str) -> CellValue {
+    if token == "NULL" {
+        return CellValue::Null;
     }
+    if let Ok(value) = token.parse() {
+        return CellValue::Int(value);
+    }
+    if token.contains('.') || token == "NaN" {
+        return CellValue::Numeric(Numeric::parse_output(token).unwrap());
+    }
+    CellValue::Text(token.to_owned())
+}
 
-    pub(crate) fn filter(
-        input: RelationalExpression,
-        predicate: ScalarExpression,
-    ) -> RelationalExpression {
-        RelationalExpression::Filter { input: Box::new(input), predicate }
-    }
+pub(crate) fn table_relation<'c>(catalog: &'c Catalog, table: &str) -> Relation<'c> {
+    Relation::from_table(catalog, &TableName::public(table)).unwrap()
+}
 
-    pub(crate) fn project(
-        input: RelationalExpression,
-        items: &[(ScalarExpression, &str)],
-    ) -> RelationalExpression {
-        let items = items
-            .iter()
-            .map(|(expr, alias)| ProjectionItem {
-                expr: expr.clone(),
-                alias: ColumnName::new(*alias),
-            })
-            .collect();
-        RelationalExpression::Project { input: Box::new(input), items }
+pub(crate) fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
+    RelationalExpression::Scan {
+        table: TableName::public(table),
+        alias: alias.map(RelationName::new),
     }
+}
 
-    pub(crate) fn column(name: &str) -> ScalarExpression {
-        ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new(name)))
-    }
+pub(crate) fn filter(
+    input: RelationalExpression,
+    predicate: ScalarExpression,
+) -> RelationalExpression {
+    RelationalExpression::Filter { input: Box::new(input), predicate }
+}
 
-    pub(crate) fn qualified(scope: &str, name: &str) -> ScalarExpression {
-        ScalarExpression::Column(ColumnRef::qualified(
-            RelationName::new(scope),
-            ColumnName::new(name),
-        ))
-    }
+pub(crate) fn project(
+    input: RelationalExpression,
+    items: &[(ScalarExpression, &str)],
+) -> RelationalExpression {
+    let items = items
+        .iter()
+        .map(|(expr, alias)| ProjectionItem { expr: expr.clone(), alias: ColumnName::new(*alias) })
+        .collect();
+    RelationalExpression::Project { input: Box::new(input), items }
+}
 
-    pub(crate) fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
-        ScalarExpression::Unary { op, expr: Box::new(expr) }
-    }
+pub(crate) fn qualified(scope: &str, name: &str) -> ScalarExpression {
+    ScalarExpression::Column(ColumnRef::qualified(RelationName::new(scope), ColumnName::new(name)))
+}
 
-    pub(crate) fn binary(
-        op: BinaryOp,
-        left: ScalarExpression,
-        right: ScalarExpression,
-    ) -> ScalarExpression {
-        ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) }
-    }
+pub(crate) fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
+    ScalarExpression::unary(op, expr)
+}
+
+pub(crate) fn binary(
+    op: BinaryOp,
+    left: ScalarExpression,
+    right: ScalarExpression,
+) -> ScalarExpression {
+    ScalarExpression::binary(op, left, right)
 }
