@@ -426,14 +426,16 @@ LEFT JOIN customers c ON o.customer_id = c.id GROUP BY o.id, c.id
   columns: order_id int not null, customer_id int, row_count int not null, total_amount int
 ";
 
+const AMBIGUOUS_CTE_COLUMN: &str = "
+WITH r AS (SELECT id FROM orders) SELECT id FROM r INNER JOIN orders o ON r.id = o.id | ambiguous column id | id
+";
+
 #[test]
 fn cte_and_base_table_sharing_a_column_name_need_qualified_references() {
     let schema =
         "orders(id int not null, customer_id int, amount int not null)\ncustomers(id int not null)";
     assert_plan_report(schema, SHARED_ID_PLANS);
-    let ambiguous = "WITH r AS (SELECT id FROM orders) SELECT id FROM r INNER JOIN orders o ON r.id = o.id \
-                     | ambiguous column id | id";
-    assert_ir_error_rows(schema, ambiguous);
+    assert_ir_error_rows(schema, AMBIGUOUS_CTE_COLUMN);
 }
 
 const UNSUPPORTED_CONSTRUCTS: &str = "

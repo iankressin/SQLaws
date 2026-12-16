@@ -176,6 +176,7 @@ mod tests {
         assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
         let utc_names: Vec<&str> = UTC_ZONE_NAMES.split_ascii_whitespace().collect();
         assert!(utc_names.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(utc_names.len(), 19);
         for (names, abbreviation) in ABBREVIATIONS {
             if let Dynamic(zone) = abbreviation {
                 assert!(ZoneRules::named(zone).is_some(), "{names:?} -> {zone}");

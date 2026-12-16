@@ -377,19 +377,20 @@ syntax expected `)` | -- @law unique(id\n--\nSELECT 1\n | @law unique(id
 "#;
 
 #[test]
-fn late_block_unknown_unclosed_and_bad_bound_directives_are_refused_at_their_span() {
+fn late_block_unknown_syntax_and_bad_bound_directives_are_refused_at_their_span() {
     for cells in rows(REFUSED_DIRECTIVES) {
         let [kind, sql, spanned] = cells.map(|cell| cell.replace("\\n", "\n").replace("\\r", "\r"));
         let (kind, detail) = kind.split_once(' ').unwrap_or((&kind, ""));
-        let detail = detail.to_owned();
-        let expected = |span| match kind {
-            "after" => FrontendError::DirectiveAfterSql { span },
-            "block" => FrontendError::UnsupportedDirectiveStyle { span },
-            "unknown" => FrontendError::UnknownDirective { name: detail, span },
-            "syntax" => FrontendError::InvalidDirectiveSyntax { message: detail, span },
-            "duplicate" => FrontendError::DuplicateBoundDirective { span },
-            "zero" => FrontendError::InvalidBound { max_bound: 0, span: Some(span) },
-            other => panic!("unknown error kind `{other}`"),
+        let expected = |span| match (kind, detail) {
+            ("after", "") => FrontendError::DirectiveAfterSql { span },
+            ("block", "") => FrontendError::UnsupportedDirectiveStyle { span },
+            ("unknown", name) => FrontendError::UnknownDirective { name: name.to_owned(), span },
+            ("syntax", message) => {
+                FrontendError::InvalidDirectiveSyntax { message: message.to_owned(), span }
+            }
+            ("duplicate", "") => FrontendError::DuplicateBoundDirective { span },
+            ("zero", "") => FrontendError::InvalidBound { max_bound: 0, span: Some(span) },
+            (other, detail) => panic!("unknown error kind `{other} {detail}`"),
         };
         assert_refused(&sql, &spanned, expected);
     }
@@ -554,6 +555,7 @@ fn unresolvable_refused_and_self_join_filtered_laws_are_errors_at_the_directive_
 fn no_overlap_directives_bind_with_the_law_as_their_label() {
     let column_laws = rows::<2>(COLUMN_LAWS).into_iter().map(|[law, _]| law);
     let laws: Vec<&str> = column_laws.filter(|law| law.starts_with("no_overlap")).collect();
+    assert_eq!(laws.len(), 3, "the no_overlap rows of COLUMN_LAWS");
     let sql = header(&laws, "SELECT token, interval, open_time, close_time FROM candles");
     assert_eq!(labels(&prepare(&catalog(), &sql)), laws);
 }

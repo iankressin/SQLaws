@@ -87,8 +87,8 @@ columns = [
 const MULTI_TABLE_ORDERS: &str = "orders(id int not null, user_id int not null, note text, \
     placed_on date not null, placed_at timestamp, settled_at timestamptz)";
 
-/// Axioms over [`MULTI_TABLE_SCHEMA_TOML`]: each line of fields (`; ` stands for a newline) is
-/// followed by the indented label of the axiom.
+/// Axioms over [`MULTI_TABLE_SCHEMA_TOML`] and [`MULTI_TABLE_ORDERS`]: each line of fields (`; `
+/// stands for a newline) is followed by the indented label of the axiom.
 const MULTI_TABLE_AXIOMS: &str = r#"
 kind = "unique"; table = "users"; columns = ["email"]; nulls_distinct = true
   unique(public.users.email, nulls_distinct = true) on public.users

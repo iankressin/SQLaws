@@ -124,7 +124,7 @@ fn scan_mantissa(bytes: &mut Bytes<'_>) -> Result<Mantissa, NumericParseError> {
 }
 
 fn scan_exponent(bytes: &mut Bytes<'_>) -> Result<i64, NumericParseError> {
-    let negative = bytes.next_if_eq(&b'+').is_none() && bytes.next_if_eq(&b'-').is_some();
+    let negative = bytes.next_if(|byte| matches!(byte, b'+' | b'-')) == Some(b'-');
     if !bytes.peek().is_some_and(u8::is_ascii_digit) {
         return Err(NumericParseError::InvalidSyntax);
     }

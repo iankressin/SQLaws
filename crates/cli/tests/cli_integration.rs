@@ -293,7 +293,10 @@ impl Check {
         }
         let mut sections = Sections::new();
         if let Some(name) = &self.json_snapshot {
-            let declared = json_run.stdout.replace(&self.schema_file, &self.schema);
+            let declared = json_run.stdout.replace(
+                &Value::from(self.schema_file.as_str()).to_string(),
+                &Value::from(self.schema.as_str()).to_string(),
+            );
             sections.push((name.clone(), reflow_json(&declared)));
         }
         if self.text.is_empty() {

@@ -123,8 +123,8 @@ impl IntegerScan {
 }
 
 /// Converts the digits after a `0x`, `0o` or `0b` prefix to an exact decimal: missing digits,
-/// misplaced underscores and trailing text are invalid syntax, and more integer digits than
-/// `numeric` holds overflow.
+/// misplaced underscores and trailing text are [`NumericParseError::InvalidSyntax`], and more
+/// integer digits than `numeric` holds are [`NumericParseError::Overflow`].
 pub(super) fn parse_integer(
     negative: bool,
     radix: Radix,
