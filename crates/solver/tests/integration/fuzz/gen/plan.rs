@@ -22,8 +22,7 @@ pub(super) struct PlanState {
 
 impl PlanState {
     fn from_plan(catalog: Catalog, plan: Rel) -> Self {
-        let schema = validate_plan(&catalog, &plan)
-            .unwrap_or_else(|err| panic!("generated plan failed validate_plan: {err:?}"));
+        let schema = validate_plan(&catalog, &plan).expect("generated plan failed validate_plan");
         Self { catalog, plan, schema }
     }
 

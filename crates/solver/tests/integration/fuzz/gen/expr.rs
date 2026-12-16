@@ -49,11 +49,7 @@ pub(super) fn any_proj_expr_strategy(schema: &OutputSchema) -> ExprStrategy {
         2 => bool_expr_strategy(schema, 1),
         1 => literal_strategy(SqlType::Int), 1 => literal_strategy(SqlType::Bool),
         1 => literal_strategy(SqlType::Text), 1 => literal_strategy(SqlType::Opaque),
-        1 => prop_oneof![
-            literal_strategy(SqlType::Date),
-            literal_strategy(SqlType::Timestamp),
-            literal_strategy(SqlType::TimestampTz),
-        ],
+        1 => Union::new(TEMPORAL_TYPES.map(literal_strategy)),
         1 => Just(null_lit()),
     ]
     .boxed()
