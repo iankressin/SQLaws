@@ -40,20 +40,12 @@ pub fn validate_claim(catalog: &Catalog, claim: &Claim) -> Result<(), IrError> {
 
 fn validate_probe(catalog: &Catalog, probe: &Probe) -> Result<(), IrError> {
     let schema = validate_plan(catalog, &probe.rows)?;
-    probe.says.0.iter().try_for_each(|piece| validate_piece(&schema, piece))
-}
-
-fn validate_piece(schema: &OutputSchema, piece: &Piece) -> Result<(), IrError> {
-    match piece {
+    probe.says.0.iter().try_for_each(|piece| match piece {
         Piece::Text(_) => Ok(()),
         Piece::Value(column) | Piece::Count(column) => {
             schema.resolve_unqualified(column).map(|_| ())
         }
-    }
-}
-
-fn lookup_table<'a>(catalog: &'a Catalog, table: &TableName) -> Result<&'a TableSchema, IrError> {
-    catalog.table(table).ok_or_else(|| IrError::UnknownTable(table.qualifier()))
+    })
 }
 
 fn claim_unique_name(seen: &mut BTreeSet<ColumnName>, name: &ColumnName) -> Result<(), IrError> {
@@ -75,13 +67,6 @@ fn validate_table_columns(table: &TableSchema) -> Result<(), IrError> {
         }
         Ok(())
     })
-}
-
-fn require_type(actual: SqlType, expected: SqlType, context: TypeContext) -> Result<(), IrError> {
-    if actual == expected {
-        return Ok(());
-    }
-    Err(IrError::TypeMismatch { expected, actual, context })
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -111,7 +96,8 @@ pub fn validate_plan(
     use RelationalExpression::{Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan};
     match plan {
         Scan { table, alias } => {
-            let table_schema = lookup_table(catalog, table)?;
+            let table_schema =
+                catalog.table(table).ok_or_else(|| IrError::UnknownTable(table.qualifier()))?;
             validate_table_columns(table_schema)?;
             let qualifier = scan_qualifier(table, alias.as_ref());
             Ok(OutputSchema::of_table(table, table_schema).requalified(qualifier))
@@ -297,7 +283,9 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
             let col = schema.resolve(col_ref)?;
             Ok(Typed::known(col.ty, col.nullable))
         }
-        ScalarExpression::Literal(lit) => Ok(typecheck_literal(lit)),
+        ScalarExpression::Literal(lit) => {
+            Ok(lit.sql_type().map_or(Typed::UNTYPED_NULL, |ty| Typed::known(ty, lit.is_null())))
+        }
         ScalarExpression::Unary { op, expr } => {
             typecheck_unary(*op, typecheck_expression(schema, expr)?)
         }
@@ -312,13 +300,6 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
             let right_typed = typecheck_expression(schema, right)?;
             typecheck_binary(*op, left_typed, right_typed)
         }
-    }
-}
-
-fn typecheck_literal(lit: &Literal) -> Typed {
-    match lit.sql_type() {
-        Some(ty) => Typed::known(ty, lit.is_null()),
-        None => Typed::UNTYPED_NULL,
     }
 }
 
@@ -410,7 +391,9 @@ fn require_operand_type(
     context: TypeContext,
 ) -> Result<(), IrError> {
     match (operand.sql(), expected) {
-        (Some(actual), Some(expected)) => require_type(actual, expected, context),
-        (None, _) | (_, None) => Ok(()),
+        (Some(actual), Some(expected)) if actual != expected => {
+            Err(IrError::TypeMismatch { expected, actual, context })
+        }
+        (Some(_), Some(_)) | (None, _) | (_, None) => Ok(()),
     }
 }
