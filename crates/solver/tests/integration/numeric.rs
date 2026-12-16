@@ -72,7 +72,6 @@ fn opposite_infinities_add_to_nan_and_nan_needs_a_nan_or_opposite_infinities() {
     let same_infinities = and(eq(x(), n("Infinity")), eq(y(), x()));
     let not_nan_difference = neq(bin(BinaryOp::Sub, x(), y()), n("NaN"));
     assert!(row_satisfying(columns, and(same_infinities, not_nan_difference)).is_none());
-
     let nan_sum = and(eq(add(x(), y()), n("NaN")), and(not_nan("x"), not_nan("y")));
     let cx = row_satisfying(columns, nan_sum).expect("opposite infinities sum to NaN");
     let pairs: Vec<_> = t_cells(&cx, "x").into_iter().zip(t_cells(&cx, "y")).collect();

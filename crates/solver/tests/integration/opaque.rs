@@ -244,12 +244,10 @@ fn duckdb_groups_and_deduplicates_opaque_tokens_with_bag_semantics() {
     let groups = vec![group(v1.clone(), 2, 2), group(null.clone(), 2, 0), group(v0.clone(), 1, 1)];
     let expected = table_rows(&["owner", "total_rows", "owners"], groups);
     assert_eq!(assert_bag_eq(&expected, &grouped), Ok(()));
-
     let sql = "SELECT DISTINCT owner FROM accounts";
     let deduplicated = run_hinted(&distinct(owners()), sql, sample_accounts());
     let expected = table_rows(&["owner"], vec![row([v1]), row([null]), row([v0])]);
     assert_eq!(assert_bag_eq(&expected, &deduplicated), Ok(()));
-
     let empty = table_rows(&["id", "owner", "n"], Vec::new());
     let no_groups = run_hinted(&owner_groups(), OWNER_GROUPS_SQL, empty);
     let expected = table_rows(&["owner", "total_rows", "owners"], Vec::new());

@@ -91,7 +91,6 @@ fn narrowed_counterexamples_stay_inside_the_range_or_at_an_infinity() {
         let (_, narrowed) = outcomes(&after_max, &events, &law, domain);
         let instants = event_instants(&violated(narrowed));
         assert!(instants.contains(&Timestamp::INFINITY), "{ty}: infinity stays allowed");
-
         let every_row = notes_where(ScalarExpression::Literal(Literal::Bool(true)));
         let (_, narrowed) = outcomes(&every_row, &events, &law, domain);
         for at in event_instants(&violated(narrowed)) {

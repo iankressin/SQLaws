@@ -153,7 +153,6 @@ fn nan_breaks_finite_past_a_positive_filter_and_in_a_typmod_column() {
         Some(nan_witness()),
         "NaN sorts above every number"
     );
-
     let typmod = verifier(tables(&[("t", "x numeric(10,2) not null")]), 2);
     assert_eq!(witness_of(&scan("t", None), &typmod, &law), Some(nan_witness()));
     typmod.proves(&t_without_nan(), &law);

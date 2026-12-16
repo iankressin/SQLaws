@@ -25,7 +25,6 @@ fn timestamptz_filter_proves_not_null_because_null_comparisons_are_unknown() {
     let law = not_null_law("seen_at");
     let since = gte(ucol("seen_at"), timestamptz_lit(midnight(2026, 11, 1)));
     events.proves(&project_columns(scan_where("events", since), &["seen_at"]), &law);
-
     let unfiltered = project_columns(scan("events", None), &["seen_at"]);
     let cx = events.violates(&unfiltered, &law, "SELECT seen_at FROM events");
     assert!(cx.output.rows.iter().any(|row| row.cells == [CellValue::Null]));
@@ -43,7 +42,6 @@ fn timestamp_range_filter_violates_unique_with_duplicate_rows_inside_the_range()
         "WHERE seen_at >= TIMESTAMP '2026-11-01 00:00:00' AND seen_at < TIMESTAMP '2026-11-08 00:00:00'",
     );
     let cx = events.violates(&plan, &unique_law(&["seen_at"], false), sql);
-
     let output_instants: Vec<Timestamp> =
         column_cells(&cx.output, "seen_at").iter().map(timestamp_of).collect();
     assert!(output_instants.len() >= 2, "a duplicate needs two output rows: {cx:?}");
@@ -65,7 +63,6 @@ fn no_date_or_timestamptz_sorts_beyond_the_infinities() {
         and(gte(ucol("d"), date_lit(Date::NEG_INFINITY)), lte(ucol("d"), date_lit(Date::INFINITY)));
     let keeps_every_row = project_columns(scan_where("days", between_infinities), &["id"]);
     days.proves(&keeps_every_row, &preserves_sum_law("days", "id", "id"));
-
     let beyond_timestamptz = gt(ucol("seen_at"), timestamptz_lit(Timestamp::INFINITY));
     let events = verifier(events_catalog(SqlType::TimestampTz, false), 3);
     events.proves(&project_columns(scan_where("events", beyond_timestamptz), &["id"]), &unique_id);
@@ -79,7 +76,6 @@ fn strict_infinity_bounds_drop_exactly_the_infinite_dates() {
     let law = preserves_sum_law("days", "id", "id");
     let sql = "SELECT id, d FROM days WHERE d > DATE '-infinity' AND d < DATE 'infinity'";
     let cx = verifier(days_catalog(), 3).violates(&plan, &law, sql);
-
     let dropped = dropped_dates(&cx);
     assert!(!dropped.is_empty(), "a violation must drop a row: {cx:?}");
     assert!(dropped.iter().all(|date| !date.is_finite()), "only infinities are dropped: {cx:?}");

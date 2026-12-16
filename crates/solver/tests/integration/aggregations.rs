@@ -103,7 +103,6 @@ fn left_join_fan_out_breaks_preserves_sum_until_payments_are_unique() {
     let cx = keyed.violates(&plan, &amount_sum(), LEFT_JOIN_ORDERS_AMOUNT_SQL);
     assert!((1..=2).contains(&input_table(&cx, "orders").rows.len()));
     assert_eq!(input_table(&cx, "payments").rows.len(), 2);
-
     let both_keys = vec![orders_key(), unique_axiom("payments", &["order_id"], false)];
     orders_payments().with(both_keys).proves(&plan, &amount_sum());
 }
@@ -120,7 +119,6 @@ fn inner_join_preserves_sum_only_with_a_not_null_foreign_key_onto_a_unique_paren
     assert_eq!(orders.rows.len(), 1);
     assert!(cx.output.rows.is_empty());
     assert!(matches!(cell(orders, 0, "amount"), CellValue::Int(amount) if *amount != 0));
-
     let axioms = vec![
         fk_axiom("orders", "customer_id", "customers", "customer_id"),
         not_null_axiom("orders", "customer_id"),
@@ -136,7 +134,6 @@ fn distinct_breaks_preserves_sum_but_proves_unique_including_nulls() {
     let cx = order_amounts().violates(&amounts, &amount_sum(), sql);
     assert_eq!(input_table(&cx, "orders").rows.len(), 2);
     assert_eq!(cx.output.rows.len(), 1);
-
     let order_customers =
         verifier(tables(&[("orders", "order_id int not null, customer_id int")]), 3);
     let customers = distinct(project_columns(scan("orders", None), &["customer_id"]));
@@ -161,13 +158,11 @@ fn count_star_versus_count_nullable_column() {
     let raw_plan = count_aggregate(Vec::new());
     orders_with_nullable_note().proves(&raw_plan, &not_null_law("all_rows"));
     orders_with_nullable_note().proves(&raw_plan, &not_null_law("non_null_rows"));
-
     let col = |name| (ucol(name), name);
     let diff = bin(BinaryOp::Sub, ucol("all_rows"), ucol("non_null_rows"));
     let ungrouped = filter(count_aggregate(Vec::new()), gt(diff, int_lit(0)));
     let items = vec![(null_lit(), "diff_marker"), col("all_rows"), col("non_null_rows")];
     assert_count_divergence(&project(ungrouped, items), UNGROUPED_COUNT_DIVERGENCE_SQL);
-
     let diverging = gt(ucol("all_rows"), ucol("non_null_rows"));
     let grouped = filter(count_aggregate(vec![uref("customer_id")]), diverging);
     let items = vec![
@@ -224,7 +219,6 @@ fn group_by_qualified_shared_bare_name_proves_laws_and_validates_null_key_counte
     let keyed = verifier(shared_id_orders_customers_catalog(), 3).with(customers_key);
     keyed.proves(&plan, &unique_law(&["order_id", "customer_id"], false));
     keyed.proves(&plan, &amount_sum());
-
     let sql = GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL;
     let cx = keyed.violates(&plan, &not_null_law("customer_id"), sql);
     assert!(column_cells(&cx.output, "customer_id").contains(&CellValue::Null));
@@ -234,7 +228,6 @@ fn group_by_qualified_shared_bare_name_proves_laws_and_validates_null_key_counte
 fn group_by_qualified_shared_bare_name_duckdb_handles_empty_duplicates_and_null_keys() {
     let cat = shared_id_orders_customers_catalog();
     let output_cols = &["order_id", "customer_id", "row_count", "total_amount"];
-
     let empty_inputs = inputs([
         ("orders", table_rows(&["id", "customer_id", "amount"], Vec::new())),
         ("customers", table_rows(&["id"], Vec::new())),
@@ -244,7 +237,6 @@ fn group_by_qualified_shared_bare_name_duckdb_handles_empty_duplicates_and_null_
             .expect("DuckDB must execute empty-input query");
     assert_bag_eq(&table_rows(output_cols, Vec::new()), &empty_actual)
         .expect("empty input must produce empty grouped output");
-
     let int = CellValue::Int;
     let orders = vec![
         row([int(1), int(10), int(25)]),
@@ -272,7 +264,6 @@ fn dump_smt2_grouped_sum_preserves_sum_is_deterministic_and_matches_snapshot() {
     let plan = group_by_nullable_key_sum_plan();
     let law = preserves_sum_law("orders", "amount", "total");
     let test_spec = verifier(nullable_key_and_amount_catalog(), 2).spec(&law);
-
     let first = law_smt2(&plan, &test_spec, &law, 2).expect("dump_smt2 must succeed");
     let second = law_smt2(&plan, &test_spec, &law, 2).expect("second dump_smt2 must succeed");
     assert_eq!(first, second);

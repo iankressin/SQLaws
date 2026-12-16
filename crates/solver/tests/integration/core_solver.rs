@@ -214,13 +214,11 @@ fn dump_smt2_rejects_invalid_ir_inputs_and_zero_bound_is_unrepresentable() {
         .expect("the valid law must bind at the valid plan")
         .spec;
     let valid_claim = &valid_spec.laws[0];
-
     let bad_plan = scan("nonexistent", None);
     assert_eq!(
         dump_smt2(&bad_plan, &valid_spec, valid_claim, bound(2)),
         Err(SolverError::Ir(IrError::UnknownTable(TableName::public("nonexistent").qualifier()))),
     );
-
     let mut dup_catalog = orders_payments_catalog();
     let duplicate_x = columns("x int not null, x int not null");
     dup_catalog.tables.insert(TableName::public("extra"), TableSchema { columns: duplicate_x });

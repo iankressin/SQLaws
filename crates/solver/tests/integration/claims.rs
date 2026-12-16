@@ -74,7 +74,6 @@ fn null_probe_row_violates_and_fills_the_witness_until_an_axiom_claim_removes_it
         input_table(&counterexample, "orders").rows.contains(&witness.row),
         "witness {witness:?} must be an `orders` row of {counterexample:#?}"
     );
-
     let axiom = claim("orders.amount is never NULL", vec![probe(null_amount(orders()))]);
     assert_eq!(outcome(&orders(), &orders_catalog(), &[axiom], &law, 3), proven(3));
 }
@@ -105,13 +104,9 @@ fn duplicate_rows_are_found_by_a_grouped_count() {
     let (counterexample, witness) = violated(outcome(&orders(), &catalog, &[], &law, 3));
     assert_eq!(witness.row.cells[1], CellValue::Int(2));
     let id = &witness.row.cells[0];
-    let holders = input_table(&counterexample, "orders")
-        .rows
-        .iter()
-        .filter(|row| row.cells.first() == Some(id))
-        .count();
+    let ids = column_cells(input_table(&counterexample, "orders"), "id");
+    let holders = ids.iter().filter(|holder| *holder == id).count();
     assert_eq!(holders, 2, "two `orders` rows must hold id {id:?}: {counterexample:#?}");
-
     let axiom = claim("orders.id is unique", vec![probe(counted(orders()))]);
     assert_eq!(outcome(&orders(), &catalog, &[axiom], &law, 3), proven(3));
 }
@@ -135,7 +130,6 @@ fn text_literal_that_only_a_probe_holds_is_in_the_domain() {
     let law = claim("no user is blocked", vec![probe(blocked(users()))]);
     let (_, witness) = violated(outcome(&users(), &catalog, &[], &law, 2));
     assert_eq!(witness.row.cells, vec![text_cell("blocked")]);
-
     let axiom = claim("users holds no blocked name", vec![probe(blocked(users()))]);
     assert_eq!(outcome(&users(), &catalog, &[axiom], &law, 2), proven(2));
 }
@@ -149,12 +143,10 @@ fn total_is_one(sum_of_totals: ScalarExpression) -> RelationalExpression {
 fn numeric_witness_is_read_after_decimal_refinement() {
     let catalog = tables(&[("t", "x numeric not null")]);
     let plan = scan("t", None);
-
     let total = || ucol("total");
     let thrice = add(add(total(), total()), total());
     let thirds = claim("three totals never make 1", vec![probe(total_is_one(thrice))]);
     assert_eq!(outcome(&plan, &catalog, &[], &thirds, 2), proven(2), "no decimal is a third");
-
     let halves = claim("two totals never make 1", vec![probe(total_is_one(add(total(), total())))]);
     let (_, witness) = violated(outcome(&plan, &catalog, &[], &halves, 2));
     assert_eq!(witness.row.cells, vec![numeric_cell("0.5")]);
@@ -178,7 +170,6 @@ fn invalid_claims_are_rejected_before_solving() {
     let valid = claim("amount is never NULL", vec![probe(null_amount(orders()))]);
     let names_ghost =
         Probe { rows: orders(), says: Message(vec![Piece::Value(ColumnName::new("ghost"))]) };
-
     assert_eq!(check(&[], over_ghost()), ghost_table(), "law probe over an unknown table");
     assert_eq!(check(&[over_ghost()], valid), ghost_table(), "axiom probe over an unknown table");
     assert_eq!(
@@ -215,14 +206,11 @@ fn assert_no_overlap_agrees(ty: SqlType, rows: Vec<Row>, expected: bool) {
     let shown = format!("{rows:?}");
     let (verdict, result) = no_overlap_verdicts(ty, rows);
     assert_eq!(verdict, expected, "holds on {shown}");
-    if expected {
-        assert!(
-            matches!(result, Outcome::Proven { bound: proven, .. } if proven == bound(2)),
-            "{shown}: {result:#?}"
-        );
-    } else {
-        assert!(matches!(result, Outcome::Violated { .. }), "{shown}: {result:#?}");
-    }
+    let solver_agrees = match &result {
+        Outcome::Proven { bound: proven, .. } => expected && *proven == bound(2),
+        Outcome::Violated { .. } => !expected,
+    };
+    assert!(solver_agrees, "{shown}: {result:#?}");
 }
 
 #[test]

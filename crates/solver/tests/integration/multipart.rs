@@ -60,7 +60,6 @@ fn cross_schema_join_duckdb_handles_empty_nulls_duplicates_and_left_padding() {
     let inner_sql = render_sql(&s1_join_s2(&s1, &s2, JoinKind::Inner));
     let left_sql = render_sql(&s1_join_s2(&s1, &s2, JoinKind::Left));
     let out_cols = &["order_id", "tag", "note"];
-
     let empty = BTreeMap::from([
         (s1.clone(), table_rows(&["id", "tag"], Vec::new())),
         (s2.clone(), table_rows(&["id", "note"], Vec::new())),
@@ -69,7 +68,6 @@ fn cross_schema_join_duckdb_handles_empty_nulls_duplicates_and_left_padding() {
         let actual = execute_in_duckdb(sql, &cat, &empty).expect("empty cross-schema join");
         assert_bag_eq(&table_rows(out_cols, Vec::new()), &actual).expect("empty output");
     }
-
     let dup_left = row([CellValue::Int(1), CellValue::Null]);
     let unmatched_left = row([CellValue::Int(2), text_cell("unmatched")]);
     let populated = BTreeMap::from([
@@ -78,7 +76,6 @@ fn cross_schema_join_duckdb_handles_empty_nulls_duplicates_and_left_padding() {
     ]);
     let matched_row = row([CellValue::Int(1), CellValue::Null, text_cell("paid")]);
     let unmatched_row = row([CellValue::Int(2), text_cell("unmatched"), CellValue::Null]);
-
     let inner_actual =
         execute_in_duckdb(&inner_sql, &cat, &populated).expect("inner cross-schema join");
     let doubled = vec![matched_row.clone(), matched_row.clone()];
@@ -114,7 +111,6 @@ fn cross_schema_foreign_key_proves_when_non_null_and_allows_null_child() {
         .expect("foreign_key must have an axiom subject");
     let law = not_null_law("customer");
     invoices_and_orders("int not null").with(vec![fk.clone()]).proves(&plan, &law);
-
     // SQL foreign keys are vacuously satisfied when the child column is NULL.
     let cx =
         invoices_and_orders("int").with(vec![fk.clone()]).violates(&plan, &law, &render_sql(&plan));
@@ -236,7 +232,6 @@ fn duckdb_session_set_search_path_handles_empty_and_special_schema_names() {
         let actual = query(&mut session, &cat, &data, "SELECT id FROM orders");
         assert_eq!(actual, ids(expected_id), "search_path={schema:?}");
     }
-
     let special = [SchemaName::new("a,b"), SchemaName::new("o'reilly"), SchemaName::new("a\"b")];
     session.set_search_path(&special).expect("combined special schemas search_path must succeed");
     for (table, expected_id) in [("orders", 1), ("quote_only", 20), ("dquote_only", 30)] {
