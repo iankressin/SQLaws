@@ -20,17 +20,11 @@ fn pin_table(table: &TableName, instance: Option<&TableInstance>) -> Claim {
         || vec![probe(table, table_scan(table))],
         |instance| pinned_rows(table, instance),
     );
-    law_claim("pinned", format!("pinned({table})"), Some(table.clone()), probes)
+    Claim { label: label("pinned", format!("pinned({table})"), Some(table.clone())), probes }
 }
 
-pub(super) fn law_claim(
-    law: &str,
-    text: String,
-    on: Option<TableName>,
-    probes: Vec<Probe>,
-) -> Claim {
-    let label = ClaimLabel { law: LawName::new(law), text, part_of: None, on };
-    Claim { label, probes }
+pub(super) fn label(law: &str, text: String, on: Option<TableName>) -> ClaimLabel {
+    ClaimLabel { law: LawName::new(law), text, part_of: None, on }
 }
 
 fn pinned_rows(table: &TableName, instance: &TableInstance) -> Vec<Probe> {

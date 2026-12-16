@@ -8,7 +8,7 @@ use sqlws_laws::{
 use sqlws_solver::verify;
 
 use super::duck::{duckdb_judges, probe_row_counts};
-use super::pin::{count_rows, largest_table, law_claim, pin_dataset, table_scan}; //X, largest_table, pin_dataset, table_scan};
+use super::pin::{count_rows, label, largest_table, pin_dataset, table_scan};
 use crate::fuzz::sql_render::render_sql;
 use crate::oracle::{DuckDbSession, OracleError, OutputTypeHints, assert_bag_eq};
 use crate::support::host::CatalogHost;
@@ -188,9 +188,10 @@ fn check_solver(catalog: &Catalog, dataset: &Dataset, claim: &Claim, example: &E
         "{}: the solver must prove `{}`: {outcome:#?}",
         example.name, claim.label.text
     );
-    let count = Probe { rows: count_rows(table_scan(&example.subject)), says: Message(Vec::new()) };
+    let rows = count_rows(table_scan(&example.subject));
+    let label = label("count", format!("count({})", example.subject), None);
     let pins_admit_the_dataset =
-        solve(law_claim("count", format!("count({})", example.subject), None, vec![count]));
+        solve(Claim { label, probes: vec![Probe { rows, says: Message(vec![]) }] });
     assert_inputs_are_the_dataset(pins_admit_the_dataset, dataset, example);
 }
 
@@ -209,10 +210,14 @@ fn assert_inputs_are_the_dataset(outcome: Outcome, dataset: &Dataset, example: &
 }
 
 #[test]
-fn every_law_has_the_three_kinds_of_example() {
+fn every_law_has_the_three_kinds_of_example_and_sets_every_option() {
     for law in names() {
         let law_params = params(&law).unwrap_or_else(|err| panic!("`{law}` has params: {err:?}"));
         let examples = law_examples(&law);
+        for option in law_params.options {
+            let set = examples.iter().any(|example| sets(&example.call, option));
+            assert!(set, "no example of `{law}` sets {option:?}");
+        }
         assert!(examples.iter().any(has_an_empty_table), "`{law}` needs an empty table");
         assert!(examples.iter().any(has_duplicate_rows), "`{law}` needs duplicate rows");
         assert!(
@@ -297,21 +302,6 @@ fn has_a_null(example: &Example, table: &TableName, column: &ColumnName) -> bool
         return false;
     };
     instance.rows.iter().any(|row| row.cells.get(index).is_some_and(CellValue::is_null))
-}
-
-#[test]
-fn every_option_is_set_by_some_example() {
-    for law in names() {
-        let options =
-            params(&law).unwrap_or_else(|err| panic!("`{law}` has params: {err:?}")).options;
-        let examples = law_examples(&law);
-        for option in options {
-            assert!(
-                examples.iter().any(|example| sets(&example.call, option)),
-                "no example of `{law}` sets {option:?}",
-            );
-        }
-    }
 }
 
 fn sets(call: &Call, param: &Param) -> bool {

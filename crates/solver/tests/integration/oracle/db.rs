@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use duckdb::core::LogicalTypeId;
 use duckdb::types::Value;
-use duckdb::{Config, Connection, Row as DuckDbRow, Statement, params_from_iter};
+use duckdb::{Config, Connection, Statement, params_from_iter};
 
 use super::error::OracleError;
 use super::eval::{NullabilityPolicy, validate_input_tables};
@@ -188,36 +188,25 @@ pub(crate) fn quote_table(table: &TableName) -> String {
 }
 
 fn catalog_ddl_shapes(catalog: &Catalog) -> BTreeMap<TableName, TableDdlShape> {
-    catalog
-        .tables
-        .iter()
-        .map(|(name, schema)| {
-            let shape = schema
-                .columns
-                .iter()
-                .map(|col| (col.name.clone(), col.ty.sql, col.ty.typmod))
-                .collect();
-            (name.clone(), shape)
-        })
-        .collect()
+    let shape = |schema: &TableSchema| {
+        schema.columns.iter().map(|col| (col.name.clone(), col.ty.sql, col.ty.typmod)).collect()
+    };
+    catalog.tables.iter().map(|(name, schema)| (name.clone(), shape(schema))).collect()
 }
 
 fn prepare_tables<'conn>(
     conn: &'conn Connection,
     catalog: &Catalog,
 ) -> Result<Vec<PreparedTable<'conn>>, OracleError> {
-    let mut prepared = Vec::with_capacity(catalog.tables.len());
-    for (table_name, schema) in &catalog.tables {
-        let delete_sql = format!("DELETE FROM {}", quote_table(table_name));
-        let insert_sql = build_insert_sql(table_name, schema);
-        prepared.push(PreparedTable {
+    let prepare = |(table_name, schema): (&TableName, &TableSchema)| {
+        Ok(PreparedTable {
             name: table_name.clone(),
             columns: schema.columns.clone(),
-            delete_stmt: conn.prepare(&delete_sql)?,
-            insert_stmt: conn.prepare(&insert_sql)?,
-        });
-    }
-    Ok(prepared)
+            delete_stmt: conn.prepare(&format!("DELETE FROM {}", quote_table(table_name)))?,
+            insert_stmt: conn.prepare(&build_insert_sql(table_name, schema))?,
+        })
+    };
+    catalog.tables.iter().map(prepare).collect()
 }
 
 fn load_dataset_into_tables(
@@ -230,11 +219,8 @@ fn load_dataset_into_tables(
         let desired: &[Row] = inputs.get(&table.name).map_or(&[], |instance| &instance.rows);
         if loaded_rows.get(&table.name).is_none_or(|rows| rows.as_slice() != desired) {
             let encode = |row: &Row| encode_row(row, &table.columns);
-            staged.push((
-                index,
-                desired,
-                desired.iter().map(encode).collect::<Result<Vec<_>, _>>()?,
-            ));
+            let encoded = desired.iter().map(encode).collect::<Result<Vec<_>, _>>()?;
+            staged.push((index, desired, encoded));
         }
     }
     for (index, desired, encoded) in staged {
@@ -292,11 +278,9 @@ fn execute_prepared_query(
     hints: &OutputTypeHints,
 ) -> Result<TableInstance, OracleError> {
     let mut rows = stmt.query([])?;
-    let Some(stmt_ref) = rows.as_ref() else {
-        return Err(OracleError::DuckDb(String::from(
-            "executed query did not expose a statement handle",
-        )));
-    };
+    let no_handle =
+        || OracleError::DuckDb("executed query did not expose a statement handle".into());
+    let stmt_ref = rows.as_ref().ok_or_else(no_handle)?;
     let columns: Vec<ColumnName> =
         stmt_ref.column_names().into_iter().map(ColumnName::new).collect();
     validate_unique_output_columns(&columns)?;
@@ -304,7 +288,12 @@ fn execute_prepared_query(
         (0..columns.len()).map(|idx| stmt_ref.column_logical_type(idx).id()).collect();
     let mut output_rows = Vec::new();
     while let Some(db_row) = rows.next()? {
-        output_rows.push(decode_row(db_row, &column_types, hints)?);
+        let cell = |(index, column_type): (usize, &LogicalTypeId)| {
+            value_to_cell(db_row.get(index)?, *column_type, hints.get(index))
+        };
+        output_rows.push(Row {
+            cells: column_types.iter().enumerate().map(cell).collect::<Result<_, _>>()?,
+        });
     }
     Ok(TableInstance { columns, rows: output_rows })
 }
@@ -315,19 +304,6 @@ fn validate_unique_output_columns(columns: &[ColumnName]) -> Result<(), OracleEr
         return Ok(());
     };
     Err(OracleError::DuckDb(format!("query returned duplicate output column `{duplicate}`")))
-}
-
-fn decode_row(
-    db_row: &DuckDbRow<'_>,
-    column_types: &[LogicalTypeId],
-    hints: &OutputTypeHints,
-) -> Result<Row, OracleError> {
-    let cell = |(index, column_type): (usize, &LogicalTypeId)| {
-        let value: Value = db_row.get(index)?;
-        value_to_cell(value, *column_type, hints.get(index))
-    };
-    let cells = column_types.iter().enumerate().map(cell).collect::<Result<_, _>>()?;
-    Ok(Row { cells })
 }
 
 fn value_to_cell(
