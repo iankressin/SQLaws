@@ -32,24 +32,15 @@ impl ExprCx<'_> {
 }
 
 impl Lowerer<'_> {
-    pub(super) fn lower_row_expr(
+    /// Lowers `expr` with names bound in `from_scope`; a SELECT list also passes its aggregates.
+    pub(super) fn lower_local_expr(
         &self,
         expr: &Expr,
         scope: &OutputSchema,
         from_scope: &FromScope,
+        aggs: Option<&mut SelectAggregates>,
     ) -> Result<ScalarExpression> {
-        self.lower_expr(expr, &mut ExprCx { scope, names: Names::Local(from_scope), aggs: None })
-    }
-
-    pub(super) fn lower_select_expr(
-        &self,
-        expr: &Expr,
-        scope: &OutputSchema,
-        from_scope: &FromScope,
-        aggs: &mut SelectAggregates,
-    ) -> Result<ScalarExpression> {
-        let names = Names::Local(from_scope);
-        self.lower_expr(expr, &mut ExprCx { scope, names, aggs: Some(aggs) })
+        self.lower_expr(expr, &mut ExprCx { scope, names: Names::Local(from_scope), aggs })
     }
 
     pub(super) fn lower_expr(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<ScalarExpression> {
@@ -72,8 +63,7 @@ impl Lowerer<'_> {
                 self.lower_binary_expr(op, [left, right], span, cx)
             }
             Expr::In { expr: operand, target: InTarget::List(items), negated, global: false } => {
-                let matches = self.lower_membership(operand, items, span, cx)?;
-                Ok(negated_if(*negated, matches))
+                Ok(negated_if(*negated, self.lower_membership(operand, items, span, cx)?))
             }
             Expr::Like { expr, pattern, any: false, escape_char: None, negated } => {
                 Ok(negated_if(*negated, self.lower_pattern(BinaryOp::Like, expr, pattern, cx)?))
@@ -82,8 +72,7 @@ impl Lowerer<'_> {
                 Ok(negated_if(*negated, self.lower_pattern(BinaryOp::ILike, expr, pattern, cx)?))
             }
             Expr::Between { expr: operand, negated, low, high } => {
-                let in_range = self.lower_between(operand, [low, high], span, cx)?;
-                Ok(negated_if(*negated, in_range))
+                Ok(negated_if(*negated, self.lower_between(operand, [low, high], span, cx)?))
             }
             Expr::Cast { .. } | Expr::TypedString(_) => self.lower_typed_constant(expr, cx),
             Expr::Function(func) => self.lower_function_expr(func, span, cx),
@@ -113,10 +102,8 @@ impl Lowerer<'_> {
                     return Ok(ScalarExpression::Literal(Literal::Numeric(value.negate())));
                 }
                 ScalarExpression::Literal(Literal::Int(i64::MIN)) => {
-                    let positive = -i128::from(i64::MIN);
-                    return Ok(ScalarExpression::Literal(Literal::Numeric(Numeric::from_i128(
-                        positive,
-                    ))));
+                    let positive = Numeric::from_i128(-i128::from(i64::MIN));
+                    return Ok(ScalarExpression::Literal(Literal::Numeric(positive)));
                 }
                 ScalarExpression::Literal(_)
                 | ScalarExpression::Column(_)
@@ -174,16 +161,15 @@ impl Lowerer<'_> {
     }
 
     fn lower_literal(&self, value: &ValueWithSpan) -> Result<Literal> {
+        let span = value.span;
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         match &value.value {
             Value::Null => Ok(Literal::Null),
             Value::Boolean(value) => Ok(Literal::Bool(*value)),
             Value::SingleQuotedString(text) => Ok(Literal::Text(text.clone())),
-            Value::Number(_, true) => {
-                Err(self.unsupported("long integer literal suffix", value.span))
-            }
-            Value::Number(raw, false) => self.lower_number_literal(raw, value.span),
-            _ => Err(self.unsupported("unsupported literal", value.span)),
+            Value::Number(_, true) => Err(self.unsupported("long integer literal suffix", span)),
+            Value::Number(raw, false) => self.lower_number_literal(raw, span),
+            _ => Err(self.unsupported("unsupported literal", span)),
         }
     }
 
@@ -193,18 +179,13 @@ impl Lowerer<'_> {
         if ["0x", "0X", "0b", "0B", "0o", "0O"].iter().any(|prefix| raw.starts_with(prefix)) {
             return Err(self.unsupported("non-decimal integer literal", span));
         }
-        if !raw.contains(['.', 'e', 'E']) {
-            let digits = raw.replace('_', "");
-            if let Ok(value) = digits.parse::<i64>() {
-                return Ok(Literal::Int(value));
-            }
-            return self.parse_number_literal(&digits, span);
+        let integer = !raw.contains(['.', 'e', 'E']);
+        let text = if integer { raw.replace('_', "") } else { raw.to_owned() };
+        if integer && let Ok(value) = text.parse::<i64>() {
+            return Ok(Literal::Int(value));
         }
-        self.parse_number_literal(raw, span)
-    }
-
-    fn parse_number_literal(&self, text: &str, span: Span) -> Result<Literal> {
-        parse_numeric(text).map(Literal::Numeric).map_err(|source| self.numeric_error(source, span))
+        let value = parse_numeric(&text).map_err(|source| self.numeric_error(source, span))?;
+        Ok(Literal::Numeric(value))
     }
 }
 

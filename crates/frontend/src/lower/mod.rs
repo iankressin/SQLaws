@@ -38,6 +38,10 @@ pub use self::select::{LoweredQuery, parse_and_lower_sql};
 
 type Result<T, E = FrontendError> = std::result::Result<T, E>;
 
+fn unsupported_at(construct: impl Into<String>, span: Option<TextSpan>) -> FrontendError {
+    FrontendError::UnsupportedConstruct { construct: construct.into(), span }
+}
+
 #[derive(Clone)]
 pub(super) struct Lowerer<'a> {
     sql: &'a str,
@@ -52,7 +56,7 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn unsupported(&self, construct: impl Into<String>, span: Span) -> FrontendError {
-        FrontendError::UnsupportedConstruct { construct: construct.into(), span: self.span(span) }
+        unsupported_at(construct, self.span(span))
     }
 
     pub(super) fn unsupported_or(
@@ -61,10 +65,7 @@ impl Lowerer<'_> {
         span: Span,
         fallback: Span,
     ) -> FrontendError {
-        FrontendError::UnsupportedConstruct {
-            construct: construct.into(),
-            span: self.span(span).or_else(|| self.span(fallback)),
-        }
+        unsupported_at(construct, self.span(span).or_else(|| self.span(fallback)))
     }
 
     pub(super) fn ir_error(&self, source: IrError, span: Span) -> FrontendError {
@@ -101,11 +102,9 @@ impl Lowerer<'_> {
         fallback: Span,
         clauses: impl IntoIterator<Item = (Option<Span>, &'c str)>,
     ) -> Result<()> {
-        for (clause_span, construct) in clauses {
-            if let Some(span) = clause_span {
-                return Err(self.unsupported_or(construct, span, fallback));
-            }
-        }
-        Ok(())
+        let present =
+            clauses.into_iter().find_map(|(span, construct)| span.map(|span| (span, construct)));
+        let Some((span, construct)) = present else { return Ok(()) };
+        Err(self.unsupported_or(construct, span, fallback))
     }
 }

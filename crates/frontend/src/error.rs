@@ -54,49 +54,25 @@ pub enum FrontendError {
     MissingAlias { expr: String, span: Option<TextSpan> },
 
     #[error("{source}")]
-    InvalidNumeric {
-        #[source]
-        source: NumericError,
-        span: Option<TextSpan>,
-    },
+    InvalidNumeric { source: NumericError, span: Option<TextSpan> },
 
     #[error("{source}")]
-    InvalidTemporalLiteral {
-        #[source]
-        source: TemporalError,
-        span: Option<TextSpan>,
-    },
+    InvalidTemporalLiteral { source: TemporalError, span: Option<TextSpan> },
 
     #[error("cannot cast type {from} to {to}")]
     InvalidCast { from: SqlType, to: CastType, span: Option<TextSpan> },
 
     #[error("{source}")]
-    InvalidRange {
-        #[source]
-        source: RangeError,
-        span: Option<TextSpan>,
-    },
+    InvalidRange { source: RangeError, span: Option<TextSpan> },
 
     #[error("{source}")]
-    InvalidJoinUsing {
-        #[source]
-        source: JoinUsingError,
-        span: Option<TextSpan>,
-    },
+    InvalidJoinUsing { source: JoinUsingError, span: Option<TextSpan> },
 
     #[error("{source}")]
-    Ir {
-        #[source]
-        source: IrError,
-        span: Option<TextSpan>,
-    },
+    Ir { source: IrError, span: Option<TextSpan> },
 
     #[error("{source}")]
-    Law {
-        #[source]
-        source: LawError,
-        span: Option<TextSpan>,
-    },
+    Law { source: LawError, span: Option<TextSpan> },
 }
 
 impl FrontendError {

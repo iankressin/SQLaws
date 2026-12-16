@@ -10,7 +10,7 @@ use sqlws_ir::{ColumnName, ColumnRef, RelationName, SchemaName, TableQualifier};
 use crate::error::FrontendError;
 use crate::span::{TextSpan, from_sqlparser_span};
 
-use super::{Lowerer, Result};
+use super::{Lowerer, Result, unsupported_at};
 
 #[doc = "Parses a single `PostgreSQL` query without resolving names or lowering expressions."]
 #[doc = ""]
@@ -23,10 +23,7 @@ pub fn check_sql_syntax(sql: &str) -> Result<(), FrontendError> {
 
 pub(super) fn parse_query(sql: &str) -> Result<Box<Query>> {
     if let Some(offset) = sql.find('\0') {
-        return Err(FrontendError::UnsupportedConstruct {
-            construct: "NUL byte in SQL input".to_owned(),
-            span: Some(TextSpan { offset, len: 1 }),
-        });
+        return Err(unsupported_at("NUL byte in SQL input", Some(TextSpan { offset, len: 1 })));
     }
     let dialect = PostgreSqlDialect {};
     let tokens = Tokenizer::new(&dialect, sql)
@@ -38,17 +35,13 @@ pub(super) fn parse_query(sql: &str) -> Result<Box<Query>> {
         .parse_statements()
         .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
     if let Some(second) = statements.get(1) {
-        return Err(FrontendError::MultipleStatements {
-            count: statements.len(),
-            span: from_sqlparser_span(sql, second.span()),
-        });
+        let span = from_sqlparser_span(sql, second.span());
+        return Err(FrontendError::MultipleStatements { count: statements.len(), span });
     }
     let statement = statements.pop().ok_or(FrontendError::EmptyQuery)?;
     let Statement::Query(query) = statement else {
-        return Err(FrontendError::UnsupportedConstruct {
-            construct: "non-SELECT statement".to_owned(),
-            span: from_sqlparser_span(sql, statement.span()),
-        });
+        let span = from_sqlparser_span(sql, statement.span());
+        return Err(unsupported_at("non-SELECT statement", span));
     };
     Ok(query)
 }
@@ -66,10 +59,8 @@ fn reject_postfix_not_null(sql: &str, tokens: &[TokenWithSpan]) -> Result<()> {
                 |next| matches!(&next.token, Token::Word(word) if word.keyword == Keyword::NULL),
             )
         {
-            return Err(FrontendError::UnsupportedConstruct {
-                construct: "postfix NOT NULL (use IS NOT NULL)".to_owned(),
-                span: from_sqlparser_span(sql, token.span),
-            });
+            let span = from_sqlparser_span(sql, token.span);
+            return Err(unsupported_at("postfix NOT NULL (use IS NOT NULL)", span));
         }
         follows_value =
             matches!(token.token, Token::RParen | Token::Number(..) | Token::SingleQuotedString(_))
@@ -106,17 +97,21 @@ pub(super) fn reserved_name(name: &Ident) -> bool {
 }
 
 pub(super) fn single_quoted(expr: &Expr) -> Option<(&str, Span)> {
-    let Expr::Value(value) = expr else {
-        return None;
-    };
+    let Expr::Value(value) = expr else { return None };
     single_quoted_value(value).map(|text| (text, value.span))
 }
 
 pub(super) fn single_quoted_value(value: &ValueWithSpan) -> Option<&str> {
-    let Value::SingleQuotedString(text) = &value.value else {
-        return None;
-    };
+    let Value::SingleQuotedString(text) = &value.value else { return None };
     Some(text)
+}
+
+pub(super) fn relation_name(ident: &Ident) -> RelationName {
+    RelationName::new(normalize_ident(ident))
+}
+
+fn schema_qualified(schema: &Ident, table: &Ident) -> TableQualifier {
+    TableQualifier::qualified(SchemaName::new(normalize_ident(schema)), relation_name(table))
 }
 
 /// How a rejected qualified name is reported, by what the name denotes.
@@ -156,17 +151,10 @@ impl Lowerer<'_> {
         let name = |ident| ColumnName::new(normalize_ident(ident));
         match idents {
             [column] => Ok(Some(ColumnRef::unqualified(name(column)))),
-            [table, column] => Ok(Some(ColumnRef::qualified(
-                RelationName::new(normalize_ident(table)),
-                name(column),
-            ))),
-            [schema, table, column] => Ok(Some(ColumnRef::qualified(
-                TableQualifier::qualified(
-                    SchemaName::new(normalize_ident(schema)),
-                    RelationName::new(normalize_ident(table)),
-                ),
-                name(column),
-            ))),
+            [table, column] => Ok(Some(ColumnRef::qualified(relation_name(table), name(column)))),
+            [schema, table, column] => {
+                Ok(Some(ColumnRef::qualified(schema_qualified(schema, table), name(column))))
+            }
             _ => {
                 Err(self
                     .unsupported("multi-part identifier with more than three parts", expr.span()))
@@ -190,23 +178,13 @@ impl Lowerer<'_> {
         name: &ObjectName,
         role: QualifiedNameRole,
     ) -> Result<TableQualifier> {
-        let Some(idents) = name
-            .0
-            .iter()
-            .map(|part| match part {
-                ObjectNamePart::Identifier(ident) => Some(ident),
-                ObjectNamePart::Function(_) => None,
-            })
-            .collect::<Option<Vec<_>>>()
+        let Some(idents) = name.0.iter().map(ObjectNamePart::as_ident).collect::<Option<Vec<_>>>()
         else {
             return Err(self.unsupported(role.non_identifier, name.span()));
         };
         match idents.as_slice() {
-            [table] => Ok(TableQualifier::unqualified(RelationName::new(normalize_ident(table)))),
-            [schema, table] => Ok(TableQualifier::qualified(
-                SchemaName::new(normalize_ident(schema)),
-                RelationName::new(normalize_ident(table)),
-            )),
+            [table] => Ok(TableQualifier::unqualified(relation_name(table))),
+            [schema, table] => Ok(schema_qualified(schema, table)),
             [_, _, _] => Err(self.unsupported(role.catalog, name.span())),
             [] => Err(self.unsupported(role.non_identifier, name.span())),
             [_, _, _, _, ..] => Err(self.unsupported(role.too_many_parts, name.span())),

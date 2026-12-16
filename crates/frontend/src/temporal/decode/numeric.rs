@@ -7,22 +7,6 @@ use crate::temporal::numbers::{fraction_micros, fraction_value, int_prefix, wrap
 
 const MAX_DATE_PARTS: usize = 25;
 
-struct Tally {
-    seen: FieldMask,
-    claimed: FieldMask,
-}
-
-impl Tally {
-    fn take(&mut self, mask: FieldMask) -> Result<(), DecodeError> {
-        if self.seen.intersects(mask) {
-            return Err(DecodeError::Malformed);
-        }
-        self.seen = self.seen | mask;
-        self.claimed = self.claimed | mask;
-        Ok(())
-    }
-}
-
 /// Splits a date field such as `2026-11-01` or `1-nov-2026` into runs of digits or letters.
 /// Each run swallows the one character that follows it, and parts beyond the 25th are ignored.
 fn split_date_parts(text: &str) -> Result<Vec<&str>, DecodeError> {
@@ -63,10 +47,8 @@ impl Decoder {
         if point.is_some() && !has_date {
             return self.date_string(text, self.seen);
         }
-        if point.is_some_and(|index| index > 2) {
-            return self.concatenated(text, self.seen);
-        }
-        if text.len() >= 6 && (!has_date || !self.seen.intersects(FieldMask::TIME)) {
+        let run_together = text.len() >= 6 && (!has_date || !self.seen.intersects(FieldMask::TIME));
+        if point.is_some_and(|index| index > 2) || run_together {
             return self.concatenated(text, self.seen);
         }
         self.date_number(text, self.text_month, self.seen)
@@ -79,7 +61,7 @@ impl Decoder {
         }
         let claimed = match prefix {
             Prefix::Julian => self.julian_number(value, rest)?,
-            Prefix::Time => self.iso_time_number(text)?,
+            Prefix::Time => self.concatenated(text, self.seen | FieldMask::DATE)?,
             Prefix::OtherUnit => return Err(DecodeError::Malformed),
         };
         self.prefix = None;
@@ -100,14 +82,6 @@ impl Decoder {
         Ok(FieldMask::DATE | FieldMask::TIME)
     }
 
-    fn iso_time_number(&mut self, text: &str) -> Result<FieldMask, DecodeError> {
-        let claimed = self.concatenated(text, self.seen | FieldMask::DATE)?;
-        if claimed != FieldMask::TIME {
-            return Err(DecodeError::Malformed);
-        }
-        Ok(claimed)
-    }
-
     /// Reads a field with separators (`2026-11-01`, `11/01/2026`, `1-nov-2026`, `2026.305`):
     /// a month name first, then the other parts in the context the name and `seen` give them.
     /// Filler words are not dropped here, so they fail as numbers.
@@ -116,7 +90,7 @@ impl Decoder {
         text: &str,
         seen: FieldMask,
     ) -> Result<FieldMask, DecodeError> {
-        let mut tally = Tally { seen, claimed: FieldMask::NONE };
+        let mut known = seen;
         let mut text_month = false;
         let mut numbers = Vec::new();
         for part in split_date_parts(text)? {
@@ -129,7 +103,7 @@ impl Decoder {
                 Some(Keyword::Month(month)) => {
                     self.tm.month = i64::from(month);
                     text_month = true;
-                    tally.take(FieldMask::MONTH)?;
+                    known.claim(FieldMask::MONTH)?;
                 }
                 Some(
                     Keyword::Reserved(_)
@@ -144,13 +118,13 @@ impl Decoder {
             }
         }
         for number in numbers {
-            let claimed = self.date_number(number, text_month, tally.seen)?;
-            tally.take(claimed)?;
+            let claimed = self.date_number(number, text_month, known)?;
+            known.claim(claimed)?;
         }
-        if tally.seen.difference(FieldMask::DAY_OF_YEAR | FieldMask::ZONE) != FieldMask::DATE {
+        if known.difference(FieldMask::DAY_OF_YEAR | FieldMask::ZONE) != FieldMask::DATE {
             return Err(DecodeError::Malformed);
         }
-        Ok(tally.claimed)
+        Ok(known.difference(seen))
     }
 
     /// Reads one number of a date, deciding from what is already known (and `DateStyle`)

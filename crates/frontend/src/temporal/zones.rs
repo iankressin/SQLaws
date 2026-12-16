@@ -1,4 +1,4 @@
-use super::numbers::int_prefix;
+use super::numbers::{int_prefix, split_sign};
 
 const MAX_OFFSET_HOURS: i32 = 15;
 const SECONDS_PER_MINUTE: i32 = 60;
@@ -252,13 +252,11 @@ pub(super) fn is_utc_zone_name(name: &str) -> bool {
 /// Reads a signed numeric UTC offset (`-8`, `-0800`, `+05:30`, `+05:30:15`) into seconds east of
 /// UTC. Hours run to 15, and four or more characters without a colon are `hhmm`.
 pub(super) fn parse_numeric_offset(text: &str) -> Result<i32, OffsetError> {
-    let (negative, digits) = match (text.strip_prefix('-'), text.strip_prefix('+')) {
-        (Some(digits), _) => (true, digits),
-        (None, Some(digits)) => (false, digits),
-        (None, None) => return Err(OffsetError::Malformed),
-    };
-    let (parts, rest) = offset_parts(digits, text.len())?;
-    let [hours, minutes, seconds] = parts;
+    if !text.starts_with(['-', '+']) {
+        return Err(OffsetError::Malformed);
+    }
+    let (negative, digits) = split_sign(text);
+    let ([hours, minutes, seconds], rest) = offset_parts(digits, text.len())?;
     let in_range = (0..=MAX_OFFSET_HOURS).contains(&hours)
         && (0..MINUTES_PER_HOUR).contains(&minutes)
         && (0..SECONDS_PER_MINUTE).contains(&seconds);
@@ -274,18 +272,17 @@ pub(super) fn parse_numeric_offset(text: &str) -> Result<i32, OffsetError> {
 
 fn offset_parts(digits: &str, signed_length: usize) -> Result<([i32; 3], &str), OffsetError> {
     let (hours, rest) = int_prefix(digits).map_err(|_| OffsetError::OutOfRange)?;
-    let Some(after_hours) = rest.strip_prefix(':') else {
-        if rest.is_empty() && signed_length > 3 {
-            return Ok(([hours / 100, hours % 100, 0], rest));
-        }
-        return Ok(([hours, 0, 0], rest));
-    };
-    let (minutes, rest) = int_prefix(after_hours).map_err(|_| OffsetError::OutOfRange)?;
-    let Some(after_minutes) = rest.strip_prefix(':') else {
-        return Ok(([hours, minutes, 0], rest));
-    };
-    let (seconds, rest) = int_prefix(after_minutes).map_err(|_| OffsetError::OutOfRange)?;
+    if rest.is_empty() && signed_length > 3 {
+        return Ok(([hours / 100, hours % 100, 0], rest));
+    }
+    let (minutes, rest) = colon_part(rest)?;
+    let (seconds, rest) = colon_part(rest)?;
     Ok(([hours, minutes, seconds], rest))
+}
+
+fn colon_part(text: &str) -> Result<(i32, &str), OffsetError> {
+    let Some(digits) = text.strip_prefix(':') else { return Ok((0, text)) };
+    int_prefix(digits).map_err(|_| OffsetError::OutOfRange)
 }
 
 #[cfg(test)]

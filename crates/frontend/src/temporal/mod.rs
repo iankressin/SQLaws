@@ -98,6 +98,7 @@ impl Target {
                 TemporalError::TimeZoneDisplacementOutOfRange { ty, input }
             }
             DecodeError::UnknownTimeZone { name } => TemporalError::NamedTimeZone { zone: name },
+            DecodeError::ReadsClock => TemporalError::ClockDependent { ty, input },
         }
     }
 
@@ -110,16 +111,6 @@ impl Target {
             .map_err(|_| self.error(DecodeError::Malformed, input))?;
         decode::decode(&fields, session.date_order).map_err(|kind| self.error(kind, input))
     }
-
-    fn reject_clock(self, civil: &CivilInput, input: &str) -> Result<(), TemporalError> {
-        if civil.reads_clock {
-            return Err(TemporalError::ClockDependent {
-                ty: self.sql_type(),
-                input: input.to_owned(),
-            });
-        }
-        Ok(())
-    }
 }
 
 /// Parses `date` input as `PostgreSQL` 16 does under `session`.
@@ -129,10 +120,7 @@ pub(crate) fn parse_date(input: &str, session: &SessionSettings) -> Result<Date,
         Decoded::Special(SpecialValue::Epoch) => date_value(UNIX_EPOCH),
         Decoded::Special(SpecialValue::Infinity) => Some(Date::INFINITY),
         Decoded::Special(SpecialValue::NegativeInfinity) => Some(Date::NEG_INFINITY),
-        Decoded::Civil(civil) => {
-            target.reject_clock(&civil, input)?;
-            date_value(civil.date)
-        }
+        Decoded::Civil(civil) => date_value(civil.date),
     };
     date.ok_or_else(|| target.out_of_range(input))
 }
@@ -145,10 +133,7 @@ pub(crate) fn parse_timestamp(
     let target = Target::Timestamp;
     let timestamp = match target.decode(input, session)? {
         Decoded::Special(special) => special_timestamp(special),
-        Decoded::Civil(civil) => {
-            target.reject_clock(&civil, input)?;
-            local_micros(&civil).and_then(finite_timestamp)
-        }
+        Decoded::Civil(civil) => local_micros(&civil).and_then(finite_timestamp),
     };
     timestamp.ok_or_else(|| target.out_of_range(input))
 }
@@ -163,7 +148,6 @@ pub(crate) fn parse_timestamptz(
     let timestamp = match target.decode(input, session)? {
         Decoded::Special(special) => special_timestamp(special),
         Decoded::Civil(civil) => {
-            target.reject_clock(&civil, input)?;
             let local = local_micros(&civil).ok_or_else(|| target.out_of_range(input))?;
             let offset = input_offset(&civil.zone, session, local)?;
             local.checked_sub(offset.micros_east()).and_then(finite_timestamp)
@@ -198,10 +182,8 @@ fn special_timestamp(special: SpecialValue) -> Option<Timestamp> {
 }
 
 fn days_since_2000(date: YearMonthDay) -> Option<i64> {
-    if !calendar::has_julian_day(date.year, date.month) {
-        return None;
-    }
-    Some(calendar::julian_day(date) - JULIAN_DAY_OF_2000_01_01)
+    calendar::has_julian_day(date.year, date.month)
+        .then(|| calendar::julian_day(date) - JULIAN_DAY_OF_2000_01_01)
 }
 
 fn date_value(date: YearMonthDay) -> Option<Date> {

@@ -72,9 +72,7 @@ pub(super) fn supported_aggregates() -> String {
 
 /// The range type whose constructor function, and type, is called `name`.
 pub(super) fn range_type_named(name: &ObjectName) -> Option<RangeType> {
-    let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else {
-        return None;
-    };
+    let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else { return None };
     match lookup(&normalize_ident(ident))? {
         SqlFunction::RangeConstructor(range_type) => Some(range_type),
         SqlFunction::Aggregate(..) | SqlFunction::Clock => None,
@@ -88,9 +86,7 @@ fn clock_function_name(func: &Function) -> Option<String> {
 
 impl Lowerer<'_> {
     pub(super) fn reject_clock_function(&self, func: &Function, span: Span) -> Result<()> {
-        let Some(name) = clock_function_name(func) else {
-            return Ok(());
-        };
+        let Some(name) = clock_function_name(func) else { return Ok(()) };
         let construct = format!("`{name}`, which depends on the current time");
         Err(self.unsupported(construct, span))
     }

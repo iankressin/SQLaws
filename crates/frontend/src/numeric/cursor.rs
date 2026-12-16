@@ -14,8 +14,8 @@ impl<'a> Cursor<'a> {
         self.rest.first().copied()
     }
 
-    pub(super) fn peek_is(&self, accepts: impl Fn(u8) -> bool) -> bool {
-        self.peek().is_some_and(accepts)
+    pub(super) fn peek_is(&self, accepts: impl Fn(&u8) -> bool) -> bool {
+        self.rest.first().is_some_and(accepts)
     }
 
     pub(super) const fn is_empty(&self) -> bool {
@@ -36,17 +36,10 @@ impl<'a> Cursor<'a> {
         true
     }
 
-    pub(super) fn eat_ignore_case(&mut self, byte: u8) -> bool {
-        self.eat(byte.to_ascii_lowercase()) || self.eat(byte.to_ascii_uppercase())
-    }
-
     /// Consumes the underscore under the cursor.
-    ///
-    /// # Errors
-    /// Returns [`NumericParseError::InvalidSyntax`] unless a digit accepted by `is_digit` follows.
     pub(super) fn skip_underscore(
         &mut self,
-        is_digit: impl Fn(u8) -> bool,
+        is_digit: impl Fn(&u8) -> bool,
     ) -> Result<(), NumericParseError> {
         self.bump();
         // PostgreSQL numeric_in accepts an underscore only when a digit of the same base follows.

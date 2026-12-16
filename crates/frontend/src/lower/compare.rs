@@ -41,14 +41,6 @@ struct LiteralConversion {
 }
 
 impl Operand {
-    // PostgreSQL resolves a string literal with no typed counterpart as `text`.
-    pub(super) fn into_text_expr(self) -> ScalarExpression {
-        match self {
-            Self::Untyped { text, .. } => ScalarExpression::Literal(Literal::Text(text)),
-            Self::Typed(expr) => expr,
-        }
-    }
-
     /// The operand's type under [`operator_type`]; a string literal has none yet.
     pub(super) fn operator_type(&self, scope: &OutputSchema) -> Option<SqlType> {
         match self {
@@ -125,11 +117,12 @@ impl Lowerer<'_> {
         operand: Operand,
         counterpart: Option<SqlType>,
     ) -> Result<ScalarExpression> {
-        if counterpart != Some(SqlType::Numeric) {
-            return Ok(operand.into_text_expr());
-        }
         match operand {
-            Operand::Untyped { text, span } => self.untyped_numeric(&text, span),
+            Operand::Untyped { text, span } if counterpart == Some(SqlType::Numeric) => {
+                self.untyped_numeric(&text, span)
+            }
+            // PostgreSQL resolves a string literal with no typed counterpart as `text`.
+            Operand::Untyped { text, .. } => Ok(ScalarExpression::Literal(Literal::Text(text))),
             Operand::Typed(expr) => Ok(expr),
         }
     }
@@ -141,21 +134,14 @@ impl Lowerer<'_> {
         operand: Operand,
         counterpart: Option<SqlType>,
     ) -> Result<ScalarExpression> {
-        match operand {
-            Operand::Untyped { text, span } => self.resolve_untyped(text, span, counterpart),
-            Operand::Typed(expr) => Ok(expr),
-        }
-    }
-
-    // PostgreSQL reads a string literal compared with an opaque operand through the input function
-    // of the unmodelled type, which can give distinct spellings one value (`uuid` ignores letter
-    // case, `jsonb` key order, `inet` a `/32` suffix), so the literal's value cannot be modelled.
-    fn resolve_untyped(
-        &self,
-        text: String,
-        span: Span,
-        counterpart: Option<SqlType>,
-    ) -> Result<ScalarExpression> {
+        let (text, span) = match operand {
+            Operand::Untyped { text, span } => (text, span),
+            Operand::Typed(expr) => return Ok(expr),
+        };
+        // PostgreSQL reads a string literal compared with an opaque operand through the input
+        // function of the unmodelled type, which can give distinct spellings one value (`uuid`
+        // ignores letter case, `jsonb` key order, `inet` a `/32` suffix), so the literal's value
+        // cannot be modelled.
         self.reject_opaque([counterpart], OPAQUE_LITERAL_COMPARISON, span)?;
         if counterpart == Some(SqlType::Numeric) {
             return self.untyped_numeric(&text, span);
@@ -163,13 +149,11 @@ impl Lowerer<'_> {
         let Some(ty) = counterpart.and_then(TemporalType::from_sql_type) else {
             return Ok(ScalarExpression::Literal(Literal::Text(text)));
         };
-        let value = self.parse_temporal(ty, &text, span)?;
-        Ok(ScalarExpression::Literal(value.literal()))
+        self.parse_temporal(ty, &text, span).map(TemporalValue::expr)
     }
 
     fn untyped_numeric(&self, text: &str, span: Span) -> Result<ScalarExpression> {
-        let value = self.parse_numeric_text(text, span)?;
-        Ok(ScalarExpression::Literal(Literal::Numeric(value)))
+        self.parse_numeric_text(text, span).map(Literal::Numeric).map(ScalarExpression::Literal)
     }
 
     // PostgreSQL compares different temporal types by converting the narrower operand to the wider
@@ -183,15 +167,21 @@ impl Lowerer<'_> {
         right: ScalarExpression,
         scope: &OutputSchema,
     ) -> Result<ScalarExpression, TemporalError> {
-        let operands = temporal_operand(Side::Left, &left, scope).zip(temporal_operand(
-            Side::Right,
-            &right,
-            scope,
-        ));
-        if let Some((side, ty)) = operands.and_then(|(lhs, rhs)| typed_null_retype(lhs, rhs)) {
-            return Ok(retype_null(op, [left, right], side, ty));
+        let left_operand = temporal_operand(Side::Left, &left, scope);
+        let operands = left_operand.zip(temporal_operand(Side::Right, &right, scope));
+        let Some((lhs, rhs)) = operands.filter(|(lhs, rhs)| lhs.ty != rhs.ty) else {
+            return Ok(op.apply(left, right));
+        };
+        // SQL comparison operators are strict: a NULL operand makes the result NULL without
+        // converting the other operand, so a typed NULL of another temporal type can take the
+        // other operand's type.
+        if lhs.is_typed_null {
+            return Ok(op.apply(typed_null(rhs.ty), right));
         }
-        let Some(conversion) = operands.and_then(|(lhs, rhs)| literal_conversion(lhs, rhs)) else {
+        if rhs.is_typed_null {
+            return Ok(op.apply(left, typed_null(lhs.ty)));
+        }
+        let Some(conversion) = literal_conversion(lhs, rhs) else {
             return Ok(op.apply(left, right));
         };
         let placement = conversion.value.place_in(conversion.target, self.session)?;
@@ -205,10 +195,9 @@ impl Lowerer<'_> {
         {
             return Ok(preimage.predicate(column));
         }
-        let bound = ScalarExpression::Literal(bound.literal());
         Ok(match conversion.literal_side {
-            Side::Right => bound_op.apply(left, bound),
-            Side::Left => bound_op.flipped().apply(bound, right),
+            Side::Right => bound_op.apply(left, bound.expr()),
+            Side::Left => bound_op.flipped().apply(bound.expr(), right),
         })
     }
 
@@ -221,9 +210,7 @@ impl Lowerer<'_> {
         conversion: LiteralConversion,
         column_op: ComparisonOp,
     ) -> Result<Option<Preimage>, TemporalError> {
-        let TemporalValue::TimestampTz(instant) = conversion.value else {
-            return Ok(None);
-        };
+        let TemporalValue::TimestampTz(instant) = conversion.value else { return Ok(None) };
         Preimage::of_zone_conversion(conversion.target, column_op, instant, self.session)
     }
 }
@@ -245,38 +232,12 @@ fn temporal_operand(
     Some(TemporalOperand { side, ty, literal, is_typed_null })
 }
 
-// SQL comparison operators are strict: a NULL operand makes the result NULL without converting
-// the other operand, so a typed NULL of another temporal type can take the other operand's type.
-fn typed_null_retype(
-    left: TemporalOperand,
-    right: TemporalOperand,
-) -> Option<(Side, TemporalType)> {
-    if left.ty == right.ty {
-        return None;
-    }
-    if left.is_typed_null {
-        return Some((Side::Left, right.ty));
-    }
-    right.is_typed_null.then_some((Side::Right, left.ty))
+fn typed_null(ty: TemporalType) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::TypedNull(ty.sql_type()))
 }
 
-fn retype_null(
-    op: ComparisonOp,
-    [left, right]: [ScalarExpression; 2],
-    side: Side,
-    ty: TemporalType,
-) -> ScalarExpression {
-    let typed_null = ScalarExpression::Literal(Literal::TypedNull(ty.sql_type()));
-    match side {
-        Side::Left => op.apply(typed_null, right),
-        Side::Right => op.apply(left, typed_null),
-    }
-}
-
+/// The literal operand to convert between operands of different temporal types, if any.
 fn literal_conversion(left: TemporalOperand, right: TemporalOperand) -> Option<LiteralConversion> {
-    if left.ty == right.ty {
-        return None;
-    }
     let (narrow, wide) =
         if left.ty.is_narrower_than(right.ty) { (left, right) } else { (right, left) };
     if let Some(value) = narrow.literal {

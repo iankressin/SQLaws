@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
+use std::fmt;
 
-use sqlws_ir::{Date, Literal, SqlType, Timestamp};
+use sqlws_ir::{Date, Literal, ScalarExpression, SqlType, Timestamp};
 
 use crate::temporal::{
     SessionSettings, TemporalError, parse_date, parse_timestamp, parse_timestamptz,
@@ -124,6 +125,10 @@ impl TemporalValue {
         }
     }
 
+    pub(super) const fn expr(self) -> ScalarExpression {
+        ScalarExpression::Literal(self.literal())
+    }
+
     /// Converts like an explicit `PostgreSQL` cast (`date_timestamp`, `timestamptz_date`, ...),
     /// reading and writing wall-clock values in the session time zone.
     pub(super) fn cast(
@@ -156,18 +161,16 @@ impl TemporalValue {
 
     /// Applies a `timestamp(p)` type modifier, as `PostgreSQL`'s `AdjustTimestampForTypmod`.
     pub(super) fn round_to_precision(self, precision: u8) -> Result<Self, TemporalError> {
-        let out_of_range = |ty: SqlType, input: String| TemporalError::OutOfRange { ty, input };
         match self {
             Self::Date(_) => Ok(self),
             Self::Timestamp(timestamp) => timestamp
                 .round_to_precision(precision)
                 .map(Self::Timestamp)
-                .ok_or_else(|| out_of_range(SqlType::Timestamp, timestamp.to_string())),
-            Self::TimestampTz(instant) => {
-                instant.round_to_precision(precision).map(Self::TimestampTz).ok_or_else(|| {
-                    out_of_range(SqlType::TimestampTz, instant.display_utc().to_string())
-                })
-            }
+                .ok_or_else(|| out_of_range(SqlType::Timestamp, timestamp)),
+            Self::TimestampTz(instant) => instant
+                .round_to_precision(precision)
+                .map(Self::TimestampTz)
+                .ok_or_else(|| out_of_range(SqlType::TimestampTz, instant.display_utc())),
         }
     }
 
@@ -186,13 +189,8 @@ impl TemporalValue {
             (Self::Date(date), TemporalType::Timestamp) => {
                 Ok(timestamp_placement(date_position(date), Self::Timestamp))
             }
-            (Self::Date(date), TemporalType::TimestampTz) => {
-                let instant = instant_position(date_position(date), session)?;
-                Ok(timestamp_placement(instant, Self::TimestampTz))
-            }
-            (Self::Timestamp(timestamp), TemporalType::TimestampTz) => {
-                let instant = instant_position(Position::At(timestamp), session)?;
-                Ok(timestamp_placement(instant, Self::TimestampTz))
+            (Self::Date(_) | Self::Timestamp(_), TemporalType::TimestampTz) => {
+                Ok(timestamp_placement(self.instant_position(session)?, Self::TimestampTz))
             }
             (Self::Timestamp(timestamp), TemporalType::Date) => {
                 date_placement(Position::At(timestamp))
@@ -213,12 +211,22 @@ impl TemporalValue {
         instant: Timestamp,
         session: &SessionSettings,
     ) -> Result<Ordering, TemporalError> {
-        let position = match self {
-            Self::Date(date) => instant_position(date_position(date), session)?,
-            Self::Timestamp(timestamp) => instant_position(Position::At(timestamp), session)?,
-            Self::TimestampTz(value) => Position::At(value),
+        Ok(self.instant_position(session)?.cmp_instant(instant))
+    }
+
+    /// Where this value lands among instants once converted to `timestamptz` in the session zone.
+    fn instant_position(self, session: &SessionSettings) -> Result<Position, TemporalError> {
+        let local = match self {
+            Self::Date(date) => date_position(date),
+            Self::Timestamp(timestamp) => Position::At(timestamp),
+            Self::TimestampTz(instant) => return Ok(Position::At(instant)),
         };
-        Ok(position.cmp_instant(instant))
+        match local {
+            Position::At(timestamp) => {
+                shifted_position(timestamp, session.local_to_instant(timestamp))
+            }
+            Position::BelowFinite | Position::AboveFinite => Ok(local),
+        }
     }
 }
 
@@ -240,31 +248,22 @@ pub(super) fn rounding_precision(precision: Option<u64>) -> Option<u8> {
     precision.filter(|digits| *digits < MAX_TIMESTAMP_PRECISION).and_then(|p| u8::try_from(p).ok())
 }
 
+pub(super) fn out_of_range(ty: SqlType, input: impl fmt::Display) -> TemporalError {
+    TemporalError::OutOfRange { ty, input: input.to_string() }
+}
+
 fn date_midnight(date: Date) -> Result<Timestamp, TemporalError> {
-    date.to_timestamp().ok_or_else(|| TemporalError::OutOfRange {
-        ty: SqlType::Timestamp,
-        input: date.to_string(),
-    })
+    date.to_timestamp().ok_or_else(|| out_of_range(SqlType::Timestamp, date))
 }
 
 fn timestamp_date(timestamp: Timestamp) -> Result<Date, TemporalError> {
-    timestamp.date().ok_or_else(|| TemporalError::OutOfRange {
-        ty: SqlType::Date,
-        input: timestamp.to_string(),
-    })
+    timestamp.date().ok_or_else(|| out_of_range(SqlType::Date, timestamp))
 }
 
 // PostgreSQL's date2timestamp_opt_overflow: a date past the timestamp range compares greater than
 // every finite timestamp and less than infinity, whatever the session time zone.
 fn date_position(date: Date) -> Position {
     date.to_timestamp().map_or(Position::AboveFinite, Position::At)
-}
-
-fn instant_position(local: Position, session: &SessionSettings) -> Result<Position, TemporalError> {
-    match local {
-        Position::At(timestamp) => shifted_position(timestamp, session.local_to_instant(timestamp)),
-        Position::BelowFinite | Position::AboveFinite => Ok(local),
-    }
 }
 
 fn local_position(

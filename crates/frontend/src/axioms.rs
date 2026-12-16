@@ -3,10 +3,10 @@ use std::fmt;
 use serde::de;
 use sqlws_ir::{Catalog, Claim, ColumnName, LawName, RelationName, SchemaName};
 use sqlws_laws::{
-    Call, Form, Host, LawError, Param, Params, Site, Value, axiom_subject, bind, forms, names,
-    params,
+    Call, Form, Host, LawError, Param, Params, Site, Value, axiom_subject, bind, forms, params,
 };
 
+use crate::directives::laws_with_form;
 use crate::error::{FrontendError, law_error};
 use crate::host::SessionHost;
 use crate::schema::validate_identifier;
@@ -59,19 +59,14 @@ fn bind_axiom(call: &Call, host: &SessionHost<'_>) -> Result<Vec<Claim>, LawErro
 }
 
 fn axiom_law<E: de::Error>(kind: Option<&toml::Value>) -> Result<(LawName, Params), E> {
-    let Some(kind) = kind else {
-        return Err(E::missing_field(KIND));
-    };
+    let Some(kind) = kind else { return Err(E::missing_field(KIND)) };
     let Some(name) = kind.as_str() else {
         return Err(E::custom(format!("invalid type for `{KIND}`: expected a string")));
     };
     let law = LawName::new(name);
     let has_axiom_form = forms(&law).is_ok_and(|forms| forms.has(Form::Axiom));
     let Some(params) = params(&law).ok().filter(|_| has_axiom_form) else {
-        let laws: Vec<LawName> = names()
-            .into_iter()
-            .filter(|law| forms(law).is_ok_and(|forms| forms.has(Form::Axiom)))
-            .collect();
+        let laws = laws_with_form(Form::Axiom);
         return Err(E::custom(format!("unknown variant `{name}`, {}", one_of(&laws, "variants"))));
     };
     Ok((law, params))
@@ -184,15 +179,13 @@ fn absent_value<E: de::Error>(field: &Field) -> Result<Option<Value>, E> {
     }
 }
 
-fn name<'v, E: de::Error>(field: &Field, value: &'v toml::Value, kind: &str) -> Result<&'v str, E> {
+fn name<E: de::Error>(field: &Field, value: &toml::Value, kind: &str) -> Result<String, E> {
     let text = value.as_str().ok_or_else(|| invalid_type(field, "a string"))?;
-    validate_identifier(kind, text)?;
-    Ok(text)
+    validate_identifier(kind, text.to_owned())
 }
 
 fn column_name<E: de::Error>(name: &str) -> Result<ColumnName, E> {
-    validate_identifier("column name", name)?;
-    Ok(ColumnName::new(name))
+    validate_identifier("column name", name.to_owned()).map(ColumnName::new)
 }
 
 fn strings(value: &toml::Value) -> Option<Vec<&str>> {

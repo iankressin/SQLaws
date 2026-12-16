@@ -1,12 +1,13 @@
+use std::cmp::Ordering;
 use std::fmt;
 use std::iter::Peekable;
 use std::str::Chars;
 
-use sqlws_ir::{BinaryOp, Date, ScalarExpression, SqlType};
+use sqlws_ir::{BinaryOp, ScalarExpression, SqlType};
 use thiserror::Error;
 
 use super::rewrite::fold;
-use super::temporal::{TemporalType, TemporalValue};
+use super::temporal::{TemporalType, TemporalValue, out_of_range};
 use crate::temporal::TemporalError;
 
 /// A built-in `PostgreSQL` range type over a temporal subtype.
@@ -90,19 +91,15 @@ impl RangeType {
             Self::TstzRange => TemporalType::TimestampTz,
         }
     }
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::DateRange => "daterange",
-            Self::TsRange => "tsrange",
-            Self::TstzRange => "tstzrange",
-        }
-    }
 }
 
 impl fmt::Display for RangeType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
+        f.write_str(match self {
+            Self::DateRange => "daterange",
+            Self::TsRange => "tsrange",
+            Self::TstzRange => "tstzrange",
+        })
     }
 }
 
@@ -121,13 +118,12 @@ impl fmt::Display for MalformedRangeDetail {
 
 impl BoundFlags {
     pub(super) const DEFAULT: Self = Self { lower_inclusive: true, upper_inclusive: false };
+    const DATERANGE_CANONICAL: Self = Self { lower_inclusive: true, upper_inclusive: false };
 
     // PostgreSQL's range_parse_flags: exactly two bytes, `[` or `(` then `]` or `)`.
     pub(super) fn parse(flags: &str) -> Result<Self, RangeError> {
         let invalid = || RangeError::InvalidBoundFlags { flags: flags.to_owned() };
-        let [lower, upper] = flags.as_bytes() else {
-            return Err(invalid());
-        };
+        let [lower, upper] = flags.as_bytes() else { return Err(invalid()) };
         let lower_inclusive = match lower {
             b'[' => true,
             b'(' => false,
@@ -145,12 +141,15 @@ impl BoundFlags {
 // PostgreSQL's range_parse: optional leading whitespace, `empty` in any case, or a bracket,
 // two comma-separated bounds (empty means unbounded) and a closing bracket.
 pub(super) fn parse_range_text(input: &str) -> Result<RangeText, MalformedRangeDetail> {
-    let mut chars = input.chars().peekable();
-    skip_c_spaces(&mut chars);
-    let rest: String = chars.clone().collect();
+    let rest = input.trim_start_matches(is_c_space);
     if rest.get(..5).is_some_and(|keyword| keyword.eq_ignore_ascii_case("empty")) {
-        return parse_empty_keyword(&rest);
+        let after_keyword = rest.get(5..).unwrap_or_default();
+        if !after_keyword.chars().all(is_c_space) {
+            return Err(MalformedRangeDetail::JunkAfterEmpty);
+        }
+        return Ok(RangeText::Empty);
     }
+    let mut chars = rest.chars().peekable();
     let lower_inclusive = match chars.next() {
         Some('[') => true,
         Some('(') => false,
@@ -171,14 +170,6 @@ pub(super) fn parse_range_text(input: &str) -> Result<RangeText, MalformedRangeD
         return Err(MalformedRangeDetail::JunkAfterRightBracket);
     }
     Ok(RangeText::Bounds { lower, upper, flags: BoundFlags { lower_inclusive, upper_inclusive } })
-}
-
-fn parse_empty_keyword(rest: &str) -> Result<RangeText, MalformedRangeDetail> {
-    let after_keyword = rest.get(5..).unwrap_or_default();
-    if after_keyword.chars().all(is_c_space) {
-        return Ok(RangeText::Empty);
-    }
-    Err(MalformedRangeDetail::JunkAfterEmpty)
 }
 
 // PostgreSQL's range_parse_bound: double quotes group text (a doubled quote inside quotes is a
@@ -229,8 +220,9 @@ pub(super) fn make_range(
     let (ConstRange::Bounded { lower, upper }, RangeType::DateRange) = (range, range_type) else {
         return Ok(range);
     };
-    let lower = lower.map(canonical_lower).transpose().map_err(RangeBuildError::Temporal)?;
-    let upper = upper.map(canonical_upper).transpose().map_err(RangeBuildError::Temporal)?;
+    let BoundFlags { lower_inclusive, upper_inclusive } = BoundFlags::DATERANGE_CANONICAL;
+    let lower = lower.map(|bound| canonical_date_bound(bound, lower_inclusive)).transpose()?;
+    let upper = upper.map(|bound| canonical_date_bound(bound, upper_inclusive)).transpose()?;
     serialize_range(lower, upper).map_err(RangeBuildError::Range)
 }
 
@@ -242,41 +234,25 @@ fn serialize_range(
         return Ok(ConstRange::Bounded { lower, upper });
     };
     match low.value.cmp(&high.value) {
-        std::cmp::Ordering::Greater => Err(RangeError::LowerAboveUpper),
-        std::cmp::Ordering::Equal if !(low.inclusive && high.inclusive) => Ok(ConstRange::Empty),
-        std::cmp::Ordering::Equal | std::cmp::Ordering::Less => {
-            Ok(ConstRange::Bounded { lower, upper })
-        }
+        Ordering::Greater => Err(RangeError::LowerAboveUpper),
+        Ordering::Equal if !(low.inclusive && high.inclusive) => Ok(ConstRange::Empty),
+        Ordering::Equal | Ordering::Less => Ok(ConstRange::Bounded { lower, upper }),
     }
 }
 
 // PostgreSQL's daterange_canonical: a finite exclusive lower bound becomes the next day inclusive,
 // a finite inclusive upper bound the next day exclusive; `infinity` values are left unchanged.
-fn canonical_lower(bound: RangeBound) -> Result<RangeBound, TemporalError> {
-    let Some(date) = finite_date(bound.value).filter(|_| !bound.inclusive) else {
+fn canonical_date_bound(
+    bound: RangeBound,
+    canonical_inclusive: bool,
+) -> Result<RangeBound, RangeBuildError> {
+    let TemporalValue::Date(date) = bound.value else { return Ok(bound) };
+    if bound.inclusive == canonical_inclusive || !date.is_finite() {
         return Ok(bound);
-    };
-    next_day(date).map(|value| RangeBound { value, inclusive: true })
-}
-
-fn canonical_upper(bound: RangeBound) -> Result<RangeBound, TemporalError> {
-    let Some(date) = finite_date(bound.value).filter(|_| bound.inclusive) else {
-        return Ok(bound);
-    };
-    next_day(date).map(|value| RangeBound { value, inclusive: false })
-}
-
-fn finite_date(value: TemporalValue) -> Option<Date> {
-    let TemporalValue::Date(date) = value else {
-        return None;
-    };
-    date.is_finite().then_some(date)
-}
-
-fn next_day(date: Date) -> Result<TemporalValue, TemporalError> {
-    date.checked_add_days(1)
-        .map(TemporalValue::Date)
-        .ok_or_else(|| TemporalError::OutOfRange { ty: SqlType::Date, input: date.to_string() })
+    }
+    let next_day = date.checked_add_days(1).ok_or_else(|| out_of_range(SqlType::Date, date));
+    let value = TemporalValue::Date(next_day.map_err(RangeBuildError::Temporal)?);
+    Ok(RangeBound { value, inclusive: canonical_inclusive })
 }
 
 // SQL range containment: elem <@ range is NULL for a NULL element, FALSE for the empty range, and
@@ -286,24 +262,18 @@ pub(super) fn containment(
     range: ConstRange,
     subtype: TemporalType,
 ) -> ScalarExpression {
-    let neg_infinity = ScalarExpression::Literal(subtype.neg_infinity().literal());
+    let neg_infinity = subtype.neg_infinity().expr();
     let ConstRange::Bounded { lower, upper } = range else {
         return ScalarExpression::binary(BinaryOp::Lt, element, neg_infinity);
     };
-    let lower_check = lower.map(|bound| {
-        let op = if bound.inclusive { BinaryOp::Gte } else { BinaryOp::Gt };
-        ScalarExpression::binary(op, element.clone(), bound_literal(bound))
-    });
-    let upper_check = upper.map(|bound| {
-        let op = if bound.inclusive { BinaryOp::Lte } else { BinaryOp::Lt };
-        ScalarExpression::binary(op, element.clone(), bound_literal(bound))
-    });
+    let check = |bound: RangeBound, inclusive_op, exclusive_op| {
+        let op = if bound.inclusive { inclusive_op } else { exclusive_op };
+        ScalarExpression::binary(op, element.clone(), bound.value.expr())
+    };
+    let lower_check = lower.map(|bound| check(bound, BinaryOp::Gte, BinaryOp::Gt));
+    let upper_check = upper.map(|bound| check(bound, BinaryOp::Lte, BinaryOp::Lt));
     fold(BinaryOp::And, lower_check.into_iter().chain(upper_check))
         .unwrap_or_else(|| ScalarExpression::binary(BinaryOp::Gte, element, neg_infinity))
-}
-
-fn bound_literal(bound: RangeBound) -> ScalarExpression {
-    ScalarExpression::Literal(bound.value.literal())
 }
 
 #[cfg(test)]

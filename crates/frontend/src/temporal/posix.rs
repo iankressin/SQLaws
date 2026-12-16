@@ -1,3 +1,5 @@
+use super::numbers::{int_prefix, split_sign};
+
 const SECONDS_PER_MINUTE: i32 = 60;
 const SECONDS_PER_HOUR: i32 = 3_600;
 const MAX_POSIX_HOURS: i32 = 167;
@@ -23,10 +25,7 @@ pub(super) fn parse(spec: &str) -> Option<PosixZone> {
     if spec.len() > LONGEST_ZONE_NAME || spec.starts_with(':') {
         return None;
     }
-    let after_standard = skip_abbreviation(spec)?.1;
-    if after_standard.is_empty() {
-        return None;
-    }
+    let (_, after_standard) = skip_abbreviation(spec)?;
     let (standard_west, rest) = offset(after_standard)?;
     if rest.is_empty() {
         return Some(PosixZone { standard_west, daylight_west: None });
@@ -35,11 +34,8 @@ pub(super) fn parse(spec: &str) -> Option<PosixZone> {
     if daylight_name_length == 0 {
         return None;
     }
-    let (daylight_west, rest) = if rest.is_empty() || rest.starts_with([',', ';']) {
-        (standard_west - SECONDS_PER_HOUR, rest)
-    } else {
-        offset(rest)?
-    };
+    let (daylight_west, rest) =
+        if rest.is_empty() { (standard_west - SECONDS_PER_HOUR, rest) } else { offset(rest)? };
     rest.is_empty().then_some(PosixZone { standard_west, daylight_west: Some(daylight_west) })
 }
 
@@ -67,43 +63,25 @@ fn skip_abbreviation(text: &str) -> Option<(usize, &str)> {
 }
 
 fn offset(text: &str) -> Option<(i32, &str)> {
-    let (negative, unsigned) = match (text.strip_prefix('-'), text.strip_prefix('+')) {
-        (Some(unsigned), _) => (true, unsigned),
-        (None, Some(unsigned)) => (false, unsigned),
-        (None, None) => (false, text),
-    };
+    let (negative, unsigned) = split_sign(text);
     let (hours, rest) = bounded_number(unsigned, MAX_POSIX_HOURS)?;
-    let mut seconds = hours * SECONDS_PER_HOUR;
-    let Some(after_hours) = rest.strip_prefix(':') else {
-        return Some((if negative { -seconds } else { seconds }, rest));
-    };
-    let (minutes, rest) = bounded_number(after_hours, MAX_POSIX_MINUTES)?;
-    seconds += minutes * SECONDS_PER_MINUTE;
-    let rest = match rest.strip_prefix(':') {
-        Some(after_minutes) => {
-            let (extra, rest) = bounded_number(after_minutes, MAX_POSIX_SECONDS)?;
-            seconds += extra;
-            rest
-        }
-        None => rest,
-    };
+    let (minutes, rest) = colon_part(rest, MAX_POSIX_MINUTES)?;
+    let (extra_seconds, rest) = colon_part(rest, MAX_POSIX_SECONDS)?;
+    let seconds = hours * SECONDS_PER_HOUR + minutes * SECONDS_PER_MINUTE + extra_seconds;
     Some((if negative { -seconds } else { seconds }, rest))
 }
 
+fn colon_part(text: &str, max: i32) -> Option<(i32, &str)> {
+    let Some(digits) = text.strip_prefix(':') else { return Some((0, text)) };
+    bounded_number(digits, max)
+}
+
 fn bounded_number(text: &str, max: i32) -> Option<(i32, &str)> {
-    let digits = text.find(|character: char| !character.is_ascii_digit()).unwrap_or(text.len());
-    if digits == 0 {
+    if !text.starts_with(|character: char| character.is_ascii_digit()) {
         return None;
     }
-    let (number, rest) = text.split_at_checked(digits)?;
-    let mut value: i32 = 0;
-    for digit in number.bytes() {
-        value = value * 10 + i32::from(digit - b'0');
-        if value > max {
-            return None;
-        }
-    }
-    Some((value, rest))
+    let (value, rest) = int_prefix(text).ok()?;
+    (value <= max).then_some((value, rest))
 }
 
 fn jiff_offset(seconds_west: i32) -> Option<String> {

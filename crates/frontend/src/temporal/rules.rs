@@ -48,13 +48,10 @@ impl ZoneRules {
             return Some(Self::Named(zone));
         }
         let spec = posix::parse(name)?;
-        let Some(daylight_spec) = spec.jiff_spec() else {
-            return spec
-                .daylight_west
-                .is_none()
-                .then(|| Self::Fixed(UtcOffset::from_seconds_east(-spec.standard_west)));
-        };
-        TimeZone::posix(&daylight_spec).ok().map(Self::Named)
+        if spec.daylight_west.is_none() {
+            return Some(Self::Fixed(UtcOffset::from_seconds_east(-spec.standard_west)));
+        }
+        TimeZone::posix(&spec.jiff_spec()?).ok().map(Self::Named)
     }
 
     /// The instant a local wall-clock time denotes, as `PostgreSQL` reads it: a time skipped by
@@ -78,9 +75,7 @@ impl ZoneRules {
 
     /// The instants in `start..=end` at which the zone's UTC offset changes, in order.
     pub(crate) fn transitions_between(&self, start: Timestamp, end: Timestamp) -> Vec<Timestamp> {
-        let Self::Named(zone) = self else {
-            return Vec::new();
-        };
+        let Self::Named(zone) = self else { return Vec::new() };
         let first = first_whole_second(start.micros().max(Timestamp::MIN.micros()));
         let last = unix_seconds(end.micros().min(Timestamp::MAX.micros()));
         offset_changes(zone, first, last)
@@ -114,9 +109,7 @@ impl ZoneRules {
         abbreviation: &str,
     ) -> UtcOffset {
         let zone_offset = self.offset_of_local(local_micros);
-        let Self::Named(zone) = self else {
-            return zone_offset;
-        };
+        let Self::Named(zone) = self else { return zone_offset };
         let instant = unix_seconds(local_micros) - i64::from(zone_offset.seconds_east());
         abbreviation_offset(zone, instant, &abbreviation.to_ascii_uppercase())
             .unwrap_or(zone_offset)
@@ -169,9 +162,7 @@ fn named_offset_at(zone: &TimeZone, unix_seconds: i64) -> UtcOffset {
 // repeated time), it takes the later of the two instants.
 fn named_offset_of_local(zone: &TimeZone, local_seconds: i64) -> UtcOffset {
     let (local, _) = into_cycle_window(local_seconds);
-    let Some(day_before) = jiff_timestamp(local - SECONDS_PER_DAY) else {
-        return UtcOffset::UTC;
-    };
+    let Some(day_before) = jiff_timestamp(local - SECONDS_PER_DAY) else { return UtcOffset::UTC };
     let before = zone.to_offset(day_before).seconds();
     let Some(transition) = zone.following(day_before).next() else {
         return UtcOffset::from_seconds_east(before);
@@ -180,18 +171,12 @@ fn named_offset_of_local(zone: &TimeZone, local_seconds: i64) -> UtcOffset {
     let after = transition.offset().seconds();
     let instant_before = local - i64::from(before);
     let instant_after = local - i64::from(after);
-    let seconds_east = match (instant_before < boundary, instant_after < boundary) {
-        (true, true) => before,
-        (false, false) => after,
-        (true, false) | (false, true) => {
-            if instant_before > instant_after {
-                before
-            } else {
-                after
-            }
-        }
+    let reads_before = match (instant_before < boundary, instant_after < boundary) {
+        (true, true) => true,
+        (false, false) => false,
+        (true, false) | (false, true) => instant_before > instant_after,
     };
-    UtcOffset::from_seconds_east(seconds_east)
+    UtcOffset::from_seconds_east(if reads_before { before } else { after })
 }
 
 // PostgreSQL (DetermineTimeZoneAbbrevOffset) gives an abbreviation the offset of the latest

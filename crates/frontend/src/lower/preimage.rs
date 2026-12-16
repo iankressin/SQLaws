@@ -92,13 +92,9 @@ impl Preimage {
     /// when only isolated values are excluded.
     pub(super) fn predicate(&self, column: &ScalarExpression) -> ScalarExpression {
         let atom = |op: ComparisonOp, ordinal: i64| {
-            let value = ScalarExpression::Literal(self.domain.value(ordinal).literal());
-            op.apply(column.clone(), value)
+            op.apply(column.clone(), self.domain.value(ordinal).expr())
         };
         let negative_infinity = self.domain.negative_infinity();
-        if self.intervals.is_empty() {
-            return atom(ComparisonOp::Lt, negative_infinity);
-        }
         if let Some(excluded) = self.excluded_points() {
             let inequalities = excluded.into_iter().map(|point| atom(ComparisonOp::Neq, point));
             return fold(BinaryOp::And, inequalities)
@@ -134,7 +130,8 @@ impl Preimage {
     fn excluded_points(&self) -> Option<Vec<i64>> {
         let mut excluded = Vec::new();
         let mut next_uncovered = self.domain.negative_infinity();
-        for interval in &self.intervals {
+        let past_infinity = Interval::point(self.domain.infinity().saturating_add(1));
+        for interval in self.intervals.iter().copied().chain([past_infinity]) {
             match interval.first().saturating_sub(next_uncovered) {
                 0 => {}
                 1 => excluded.push(next_uncovered),
@@ -142,14 +139,7 @@ impl Preimage {
             }
             next_uncovered = interval.last().saturating_add(1);
         }
-        match self.domain.infinity().saturating_add(1).saturating_sub(next_uncovered) {
-            0 => Some(excluded),
-            1 => {
-                excluded.push(next_uncovered);
-                Some(excluded)
-            }
-            _ => None,
-        }
+        Some(excluded)
     }
 }
 
@@ -285,26 +275,13 @@ fn date_preimage(
     instant: Timestamp,
     session: &SessionSettings,
 ) -> Result<Vec<Interval>, TemporalError> {
-    let domain = Domain { ty: TemporalType::Date };
     let (first, last) = date_window(instant.micros());
-    let mut intervals = Vec::new();
-    if op.holds(Ordering::Less) {
-        intervals.extend(Interval::new(
-            Edge::Closed(domain.negative_infinity()),
-            Edge::Closed(first.saturating_sub(1)),
-        ));
-    }
+    let mut intervals = outer_intervals(op, Domain { ty: TemporalType::Date }, first, last);
     for days in first..=last {
         let date = date_at(days);
         if op.holds(TemporalValue::Date(date).cmp_as_instant(instant, session)?) {
             intervals.push(Interval::point(days));
         }
-    }
-    if op.holds(Ordering::Greater) {
-        intervals.extend(Interval::new(
-            Edge::Closed(last.saturating_add(1)),
-            Edge::Closed(domain.infinity()),
-        ));
     }
     Ok(intervals)
 }
@@ -326,17 +303,23 @@ fn timestamp_preimage(
         return Ok(None);
     }
     let domain = Domain { ty: TemporalType::Timestamp };
-    let mut intervals = Vec::new();
+    let (first, last) = domain.finite_bounds();
+    let mut intervals = outer_intervals(op, domain, first, last);
     for piece in pieces(rules, &breakpoints, instant) {
         intervals.extend(piece.solutions(op, instant).into_iter().flatten());
     }
-    if op.holds(Ordering::Less) {
-        intervals.push(Interval::point(domain.negative_infinity()));
-    }
-    if op.holds(Ordering::Greater) {
-        intervals.push(Interval::point(domain.infinity()));
-    }
     Ok(Some(intervals))
+}
+
+/// The values below `first` and above `last` for which `op` holds, given that they convert to
+/// instants below and above the compared instant respectively.
+fn outer_intervals(op: ComparisonOp, domain: Domain, first: i64, last: i64) -> Vec<Interval> {
+    let (lowest, highest) = (domain.negative_infinity(), domain.infinity());
+    let below = Interval::new(Edge::Closed(lowest), Edge::Closed(first.saturating_sub(1)))
+        .filter(|_| op.holds(Ordering::Less));
+    let above = Interval::new(Edge::Closed(last.saturating_add(1)), Edge::Closed(highest))
+        .filter(|_| op.holds(Ordering::Greater));
+    below.into_iter().chain(above).collect()
 }
 
 // A forward transition skips the local times from `instant + offset before` up to
