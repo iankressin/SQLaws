@@ -180,7 +180,7 @@ impl Check {
     }
 
     fn law_folder(query: &str) -> Option<Self> {
-        let mut folders = query.strip_prefix("tests/fixtures/laws/")?.split('/');
+        let mut folders = query.strip_prefix(&fixture("laws/"))?.split('/');
         let (Some(law), Some(verdict)) = (folders.next(), folders.next()) else {
             return None;
         };
@@ -294,12 +294,10 @@ impl Check {
 }
 
 fn fixture_checks(query: &str) -> Vec<Check> {
-    let mut source = fs::read_to_string(query).expect("a fixture should be readable");
-    if let Ok(sidecar) = fs::read_to_string(Path::new(query).with_extension("checks")) {
-        source.push_str(&sidecar);
-    }
+    let source = fs::read_to_string(query).expect("a fixture should be readable");
+    let sidecar = fs::read_to_string(Path::new(query).with_extension("checks")).unwrap_or_default();
     let mut checks: Vec<Check> = Check::law_folder(query).into_iter().collect();
-    for line in source.lines() {
+    for line in source.lines().chain(sidecar.lines()) {
         if let Some(declaration) = line.strip_prefix("-- check: ") {
             checks.push(Check::parse(query, declaration));
         } else if let Some(assertion) = line.strip_prefix("--   ") {
