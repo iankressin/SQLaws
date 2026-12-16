@@ -41,7 +41,7 @@ fn out_of_domain_values() -> [(SymVal, SqlType, i128); 6] {
 }
 
 #[test]
-fn cells_and_tables_decode_by_type_and_position_and_reject_out_of_domain_or_misaligned_input() {
+fn cells_tables_and_smt_integers_decode_and_reject_out_of_domain_misaligned_or_malformed_input() {
     with_empty_extractor(|extractor| {
         for (val, expected) in decoded_cells() {
             assert_eq!(extractor.cell(&val, "t[0].c"), Ok(expected));
@@ -68,10 +68,6 @@ fn cells_and_tables_decode_by_type_and_position_and_reject_out_of_domain_or_misa
         assert_eq!(extracted.rows.len(), 1);
         assert_eq!(extracted.rows[0].cells, vec![CellValue::Int(10), CellValue::Int(20)]);
     });
-}
-
-#[test]
-fn smt_integers_parse_as_i128_reject_malformed_numerals_and_evaluate_beyond_i64() {
     for (raw, expected) in [
         ("0", 0),
         ("123456789012345678901234567890", 123_456_789_012_345_678_901_234_567_890),

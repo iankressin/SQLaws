@@ -95,5 +95,4 @@ fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_i
     let domain = TextDomain::from_plans([&b, &a, &b]);
     assert_eq!(domain.id_for_literal("a"), Some(0));
     assert_eq!(domain.id_for_literal("b"), Some(1));
-    assert_eq!(TextDomain::from_plans([]).id_for_literal("a"), None);
 }

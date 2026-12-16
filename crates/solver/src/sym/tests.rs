@@ -16,24 +16,6 @@ fn assert_zero_payload(null: &SymVal) {
     }
 }
 
-#[test]
-fn typed_nulls_report_their_type_and_zero_payload_and_expose_only_their_own_accessors() {
-    for ty in ALL_SQL_TYPES {
-        let null = SymVal::null_of_type(ty);
-        assert_eq!(null.sql_type(), ty);
-        assert!(eval_z3_bool(null.is_null()), "{ty}");
-        let int_encoded_orderable = ty.is_orderable() && ty != SqlType::Numeric;
-        assert_eq!(null.as_int_orderable().is_ok(), int_encoded_orderable, "{ty}");
-        assert_eq!(null.as_int().is_ok(), ty == SqlType::Int, "{ty}");
-        assert_eq!(null.as_bool().is_ok(), ty == SqlType::Bool, "{ty}");
-        assert_eq!(null.as_numeric().is_ok(), ty == SqlType::Numeric, "{ty}");
-        assert_eq!(null.is_numeric(), ty == SqlType::Numeric, "{ty}");
-        let promotable = matches!(ty, SqlType::Int | SqlType::Numeric);
-        assert_eq!(null.to_numeric().is_ok(), promotable, "{ty}");
-        assert_zero_payload(&null);
-    }
-}
-
 const KLEENE_INPUTS: [(bool, bool, TriBool); 4] =
     [(false, true, True), (false, false, False), (true, false, Unknown), (true, true, Unknown)];
 
@@ -134,7 +116,21 @@ fn assert_resolves(schema: OutputSchema, cases: &[(ColumnRef, Result<usize, &str
 }
 
 #[test]
-fn sym_table_resolve_forwards_ir_positions_for_unqualified_duplicated_and_empty_scope_columns() {
+fn typed_nulls_expose_only_their_own_accessors_and_resolve_forwards_ir_column_positions() {
+    for ty in ALL_SQL_TYPES {
+        let null = SymVal::null_of_type(ty);
+        assert_eq!(null.sql_type(), ty);
+        assert!(eval_z3_bool(null.is_null()), "{ty}");
+        let int_encoded_orderable = ty.is_orderable() && ty != SqlType::Numeric;
+        assert_eq!(null.as_int_orderable().is_ok(), int_encoded_orderable, "{ty}");
+        assert_eq!(null.as_int().is_ok(), ty == SqlType::Int, "{ty}");
+        assert_eq!(null.as_bool().is_ok(), ty == SqlType::Bool, "{ty}");
+        assert_eq!(null.as_numeric().is_ok(), ty == SqlType::Numeric, "{ty}");
+        assert_eq!(null.is_numeric(), ty == SqlType::Numeric, "{ty}");
+        let promotable = matches!(ty, SqlType::Int | SqlType::Numeric);
+        assert_eq!(null.to_numeric().is_ok(), promotable, "{ty}");
+        assert_zero_payload(&null);
+    }
     let id_twice = [SqlType::Int, SqlType::Text].map(|ty| col_meta(Some("users"), "id", ty));
     let schema = [id_twice.to_vec(), vec![col_meta(None, "total", SqlType::Int)]].concat();
     let cases = [

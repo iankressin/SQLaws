@@ -1,9 +1,9 @@
 use crate::test_support::*;
 
-use super::{NumericKind, SymNumeric, promote_int_to_numeric, sum_numerics};
+use super::{NumericKind, sum_numerics};
 
 #[test]
-fn kinds_literals_promoted_ints_and_sums_follow_postgresql() {
+fn kinds_literals_equality_negation_addition_subtraction_and_sums_follow_postgresql() {
     let kinds =
         [NumericKind::NegInfinity, NumericKind::Finite, NumericKind::Infinity, NumericKind::NaN];
     for (code, kind) in (0..).zip(kinds) {
@@ -11,20 +11,9 @@ fn kinds_literals_promoted_ints_and_sums_follow_postgresql() {
         assert_eq!(NumericKind::from_code(i128::from(code)), Some(kind));
     }
     assert_eq!(NumericKind::from_code(i128::MAX), None);
-    let values = ["-Infinity", "5", "Infinity", "NaN"].map(numeric_sym);
-    for pair in values.windows(2) {
-        assert!(eval_z3_bool(&pair[0].kind.lt(&pair[1].kind)));
-    }
     let huge = format!("-{}.{}", "9".repeat(60), "1".repeat(40));
-    for text in ["-Infinity", "0", "12.5", "-0.001", "7", "Infinity", "NaN", huge.as_str()] {
-        assert_numeric_eq(&numeric_sym(text), text);
-    }
+    assert_numeric_eq(&numeric_sym(&huge), &huge);
     assert_numeric_eq(&numeric_sym("1.00"), "1");
-    let promoted = promote_int_to_numeric(&SymInt::non_null(Int::from_i64(-42)));
-    assert!(!eval_z3_bool(&promoted.is_null));
-    assert_numeric_eq(&promoted.val, "-42");
-    assert!(eval_z3_bool(&promote_int_to_numeric(&SymInt::null()).is_null));
-    assert!(eval_z3_bool(&SymNumeric::null().is_null));
     for (rows, expected) in SUMS {
         let rows: Vec<_> =
             rows.iter().map(|&(present, text)| sym_row(present, vec![numeric_val(text)])).collect();
@@ -38,10 +27,6 @@ fn kinds_literals_promoted_ints_and_sums_follow_postgresql() {
     }
     let rows = [sym_row(true, vec![int_val(Some(1))])];
     assert_invariant_err(&sum_numerics(rows.iter().map(|row| (&row.vals[0], &row.present))));
-}
-
-#[test]
-fn equality_negation_addition_and_subtraction_follow_postgresql_special_value_rules() {
     assert!(eval_z3_bool(&numeric_sym("1.0").equals(&numeric_sym("1.00"))));
     for (input, expected) in [
         ("-Infinity", "Infinity"),

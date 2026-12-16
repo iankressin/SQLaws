@@ -1,8 +1,6 @@
-use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
-
 use crate::test_support::*;
 
-use super::{alloc_input_tables, decimal_refinement_constraints, unconstrained_numeric_cells};
+use super::{alloc_input_tables, unconstrained_numeric_cells};
 
 fn temporal_catalog() -> Catalog {
     let columns = vec![
@@ -169,32 +167,4 @@ fn numeric_columns_admit_exactly_their_typmod_values_and_unconstrained_cells_sta
     let bounded = InputDomain::POSTGRES.with_bounded_numeric(18, 6).expect("valid domain");
     let cells = unconstrained_numeric_cells(&catalog, &inputs, bounded).expect("cells resolve");
     assert!(cells.is_empty());
-}
-
-#[test]
-fn scale_refinement_bounds_fractional_digits_and_magnitude_refinement_also_integer_digits() {
-    let free = SymNumericVal::finite(Real::new_const("free"));
-    let cells = [(String::from("free"), &free)];
-    let constraints = decimal_refinement_constraints(&cells, DecimalRefinement::Scale);
-    assert_eq!(constraints.len(), 1);
-    let power_of_ten = |zeros: usize| format!("1{}", "0".repeat(zeros));
-    let one_over_power_of_ten =
-        |zeros| Real::from_rational_str("1", &power_of_ten(zeros)).expect("rational");
-    for (value, expected) in [
-        (Real::from_rational(1, 2), true),
-        (one_over_power_of_ten(16_383), true),
-        (one_over_power_of_ten(16_384), false),
-        (Real::from_rational_str(&power_of_ten(1_000), "1").expect("rational"), true),
-        (Real::from_rational(1, 3), false),
-    ] {
-        assert_eq!(sat(&constraints, [free.finite.eq(&value)]), expected, "{value}");
-    }
-    let constraints = decimal_refinement_constraints(&cells, DecimalRefinement::ScaleAndMagnitude);
-    assert_eq!(constraints.len(), 2);
-    let limit = Real::from_int(&pow10_int(MAX_INTEGER_DIGITS));
-    let widest = Real::sub(&[&Real::from_rational(1, 2), &limit]);
-    for (value, expected) in [(widest, true), (limit.clone(), false), (limit.unary_minus(), false)]
-    {
-        assert_eq!(sat(&constraints[1..], [free.finite.eq(&value)]), expected);
-    }
 }

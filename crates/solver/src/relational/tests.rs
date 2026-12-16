@@ -51,7 +51,7 @@ fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, S
 }
 
 #[test]
-fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_numeric() {
+fn left_joins_null_pad_by_type_and_numeric_projections_and_sums_keep_nulls_and_duplicates() {
     let rows =
         vec![sym_row(true, vec![int_val(Some(10))]), sym_row(false, vec![int_val(Some(20))])];
     let orders = sym_table(columns(Some("orders"), &[("id", SqlType::Int)]), rows);
@@ -81,6 +81,15 @@ fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_n
     let joined = encode(&plan, &inputs).expect("left join");
     let padded = joined.rows.iter().find(|row| eval_z3_bool(&row.present)).expect("padded row");
     assert_same_val(&padded.vals[3], &numeric_val(None));
+    let aggs = [agg(AggFunc::Sum, uref("amt"), "total"), agg(AggFunc::Count, uref("amt"), "n")];
+    let empty = encode_aggregate(&numeric_amounts(&[]), &[], &aggs).expect("empty sum");
+    assert_vals(&empty.rows[0].vals, &[numeric_val(None), int_val(Some(0))]);
+    let duplicates = numeric_amounts(&[Some("1.25"), Some("1.25"), None, Some("-0.5")]);
+    let total = encode_aggregate(&duplicates, &[], &aggs).expect("sum");
+    assert_vals(&total.rows[0].vals, &[numeric_val(Some("2")), int_val(Some(3))]);
+    let grouped = encode_aggregate(&duplicates, &[uref("k")], &aggs).expect("grouped sum");
+    assert_same_val(&grouped.rows[0].vals[1], &numeric_val(Some("1.25")));
+    assert_same_val(&grouped.rows[1].vals[1], &numeric_val(Some("0.75")));
 }
 
 #[test]
@@ -255,19 +264,6 @@ fn numeric_amounts(amounts: &[Option<&str>]) -> SymTable {
     let row = |(idx, &amount)| sym_row(true, vec![int_val(Some(idx % 2)), numeric_val(amount)]);
     let rows = (0_i64..).zip(amounts).map(row).collect();
     sym_table(columns(Some("t"), &[("k", SqlType::Int), ("amt", SqlType::Numeric)]), rows)
-}
-
-#[test]
-fn numeric_sum_is_null_over_empty_input_and_keeps_duplicates_in_and_across_groups() {
-    let aggs = [agg(AggFunc::Sum, uref("amt"), "total"), agg(AggFunc::Count, uref("amt"), "n")];
-    let empty = encode_aggregate(&numeric_amounts(&[]), &[], &aggs).expect("empty sum");
-    assert_vals(&empty.rows[0].vals, &[numeric_val(None), int_val(Some(0))]);
-    let duplicates = numeric_amounts(&[Some("1.25"), Some("1.25"), None, Some("-0.5")]);
-    let total = encode_aggregate(&duplicates, &[], &aggs).expect("sum");
-    assert_vals(&total.rows[0].vals, &[numeric_val(Some("2")), int_val(Some(3))]);
-    let grouped = encode_aggregate(&duplicates, &[uref("k")], &aggs).expect("grouped sum");
-    assert_same_val(&grouped.rows[0].vals[1], &numeric_val(Some("1.25")));
-    assert_same_val(&grouped.rows[1].vals[1], &numeric_val(Some("0.75")));
 }
 
 fn key(name: &str, direction: SortDirection, nulls: NullPlacement) -> OrderKey {

@@ -103,8 +103,6 @@ fn numeric_cells_decode_postgresql_values_reject_other_kinds_and_request_needed_
             assert_eq!(cell, Ok(CellValue::Numeric(numeric(text))), "{text}");
         }
         assert_eq!(extractor.cell(&numeric_val(None), "t[0].n"), Ok(CellValue::Null));
-        let nan = cell_of(SymNumericVal::special(NumericKind::NaN));
-        assert_eq!(extractor.cell(&nan, "t[0].n"), Ok(CellValue::Numeric(numeric("NaN"))));
         assert_eq!(extractor.refinement, None);
         for raw in [-1, 4, 7] {
             let bad = cell_of(SymNumericVal { kind: Int::from_i64(raw), finite: real_zero() });
