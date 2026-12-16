@@ -45,6 +45,10 @@ impl<'c> Relation<'c> {
         &self.columns
     }
 
+    pub(crate) fn column_names(&self) -> Vec<ColumnName> {
+        self.columns.columns.iter().map(|column| column.name.clone()).collect()
+    }
+
     #[must_use]
     pub const fn table(&self) -> Option<&TableName> {
         self.table.as_ref()
@@ -78,7 +82,7 @@ impl<'c> Relation<'c> {
     pub fn fresh_name(&self, wanted: &str) -> ColumnName {
         let mut name = ColumnName::new(wanted);
         let mut suffix: u64 = 0;
-        while self.has_column(&name) {
+        while self.columns.columns.iter().any(|column| column.name == name) {
             suffix = suffix.saturating_add(1);
             name = ColumnName::new(format!("{wanted}_{suffix}"));
         }
@@ -141,26 +145,16 @@ impl<'c> Relation<'c> {
         Self::from_plan(self.catalog, plan(Box::new(self.plan)))
     }
 
-    fn has_column(&self, name: &ColumnName) -> bool {
-        self.columns.columns.iter().any(|column| &column.name == name)
-    }
-
     fn output_column(&self, name: &ColumnName) -> Result<&OutputColumn, IrError> {
         let mut matches = self.columns.columns.iter().filter(|column| &column.name == name);
         let Some(first) = matches.next() else {
-            return Err(IrError::UnknownColumn(self.unknown_column(name)));
+            let table = self.table.as_ref().map(TableName::qualifier);
+            return Err(IrError::UnknownColumn(ColumnRef { table, column: name.clone() }));
         };
         if matches.next().is_some() {
             return Err(IrError::AmbiguousColumn(name.clone()));
         }
         Ok(first)
-    }
-
-    fn unknown_column(&self, name: &ColumnName) -> ColumnRef {
-        match &self.table {
-            Some(table) => ColumnRef::qualified(table.qualifier(), name.clone()),
-            None => ColumnRef::unqualified(name.clone()),
-        }
     }
 }
 
@@ -174,10 +168,6 @@ mod tests {
         schema_catalog(&["t: a int, b int", "u: a int"])
     }
 
-    fn output_names(relation: &Relation<'_>) -> Vec<ColumnName> {
-        relation.columns().columns.iter().map(|column| column.name.clone()).collect()
-    }
-
     #[test]
     fn relation_constructors() {
         let catalog = catalog();
@@ -187,7 +177,7 @@ mod tests {
         let unknown = Relation::from_table(&catalog, &TableName::public("nope")).err();
         let unknown_table = IrError::UnknownTable(TableName::public("nope").qualifier());
         assert_eq!(t.plan(), &scan_of_t);
-        assert_eq!(output_names(&t), names(&["a", "b"]));
+        assert_eq!(t.column_names(), names(&["a", "b"]));
         assert_eq!(t.table(), Some(&TableName::public("t")));
         assert_eq!(from_plan.table(), None);
         assert_eq!(from_plan.columns(), t.columns());
@@ -209,7 +199,7 @@ mod tests {
         let k = OutputColumn { qualifier: None, name: name("k"), ty, nullable: true };
         assert_eq!(projected.columns().columns, [k]);
         assert_eq!(projected.table(), None);
-        assert_eq!(output_names(&grouped), names(&["a", "copies"]));
+        assert_eq!(grouped.column_names(), names(&["a", "copies"]));
         assert_eq!(grouped.column_type(&name("copies")), Ok(SqlType::Int));
         assert!(!grouped.columns().columns[1].nullable);
         assert_eq!(grouped.table(), None);
@@ -223,7 +213,7 @@ mod tests {
         let kept = t.clone().keep(&[name("b"), name("a")]).unwrap();
         let unknown = t.keep(&[name("a"), name("zz")]).unwrap_err();
         let unknown_in_a_plan = derived.keep(&[name("zz")]).unwrap_err();
-        assert_eq!(output_names(&kept), names(&["b", "a"]));
+        assert_eq!(kept.column_names(), names(&["b", "a"]));
         assert!(matches!(unknown, IrError::UnknownColumn(_)));
         assert_eq!(unknown.to_string(), "unknown column `public.t.zz`");
         assert_eq!(unknown_in_a_plan.to_string(), "unknown column `zz`");
@@ -240,7 +230,7 @@ mod tests {
         let joined = left.join(JoinKind::Inner, right, always());
         assert!(matches!(same_scope, Err(IrError::DuplicateTableScope(_))));
         assert_eq!(left_b, ColumnRef::qualified(RelationName::new("l"), name("b")));
-        assert_eq!(output_names(&joined.unwrap()), names(&["a", "b", "a", "b"]));
+        assert_eq!(joined.unwrap().column_names(), names(&["a", "b", "a", "b"]));
     }
 
     #[test]

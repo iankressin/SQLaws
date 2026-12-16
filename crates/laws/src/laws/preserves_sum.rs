@@ -55,7 +55,7 @@ impl Law for PreservesSum {
         let filter = Filtered::bind(&Self::name(), site, &rows, filtered)?;
         let by = By::bind(&Self::name(), &rows, site.subject, by)?;
         let input = InputSide { table: input, filter, measure: input_measure };
-        let totals = Totals::bind(site, input, output_measure, by, Compare::Equal)?;
+        let totals = Totals::bind(&rows, input, output_measure, by, Compare::Equal)?;
         Ok(Self { totals })
     }
 

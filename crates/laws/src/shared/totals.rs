@@ -73,13 +73,12 @@ type KeyedTotals = BTreeMap<Vec<KeyCell>, Total>;
 
 impl Totals {
     pub(crate) fn bind(
-        site: &Site<'_>,
+        rows: &Relation<'_>,
         input: InputSide,
         output: Measure,
         by: By,
         compare: Compare,
     ) -> Result<Self, LawError> {
-        let rows = site.host.relation(&input.table)?;
         let unknown = || HostError::UnknownTable(input.table.clone());
         let input_table = rows.table().cloned().ok_or_else(unknown)?;
         Ok(Self { input, input_table, output_measure: output, by, compare })
@@ -90,7 +89,6 @@ impl Totals {
             return self.keyed_probes(site);
         }
         let total = ColumnName::new("total");
-        let (input_name, output_name) = (ColumnName::new("input"), ColumnName::new("output"));
         let host_relation = self.input.filter.apply(site.host.relation(&self.input.table)?)?;
         let input = whole_total(host_relation, &self.input.measure, &total, "input")?;
         let output = whole_total(site.subject.clone(), &self.output_measure, &total, "output")?;
@@ -98,8 +96,8 @@ impl Totals {
         let rows = input
             .join(JoinKind::Inner, output, always())?
             .filter(breaks(self.compare, i.clone(), o.clone()))?
-            .project(vec![(i, input_name.clone()), (o, output_name.clone())])?;
-        let says = self.sentence(input_name, output_name);
+            .project(vec![(i, ColumnName::new("input")), (o, ColumnName::new("output"))])?;
+        let says = self.sentence();
         Ok(vec![Probe { rows: rows.into_plan(), says }])
     }
 
@@ -125,7 +123,7 @@ impl Totals {
         let marked = marked_keys(host_relation, &input_keys)?.rename(&input_alias)?;
         let lost = self.lost_totals(input, output.clone())?;
         let extra = self.extra_totals(output, marked)?;
-        let says = self.sentence(ColumnName::new("input"), ColumnName::new("output"));
+        let says = self.sentence();
         Ok(vec![
             Probe { rows: lost.into_plan(), says: says.clone() },
             Probe { rows: extra.into_plan(), says },
@@ -186,7 +184,7 @@ impl Totals {
         Ok(true)
     }
 
-    fn sentence(&self, input: ColumnName, output: ColumnName) -> Message {
+    fn sentence(&self) -> Message {
         let output_text = measure_text(&self.output_measure, None);
         let mut input_text = measure_text(&self.input.measure, Some(&self.input_table));
         if self.input.filter.keeps_any() {
@@ -197,9 +195,9 @@ impl Totals {
         let lead = if pieces.is_empty() { "" } else { ": " };
         pieces.extend([
             Piece::Text(format!("{lead}{output_text} = ")),
-            Piece::Count(output),
+            Piece::Count(ColumnName::new("output")),
             Piece::Text(format!(", {input_text} = ")),
-            Piece::Count(input),
+            Piece::Count(ColumnName::new("input")),
         ]);
         Message(pieces)
     }
@@ -409,7 +407,7 @@ mod tests {
         let pairs = spec.keys.iter().map(|(i, o)| (ColumnName::new(*i), ColumnName::new(*o)));
         let by = By::bind(&law, &rows, &subject, pairs.collect()).unwrap();
         let input = InputSide { table, filter, measure: spec.measures.0 };
-        let totals = Totals::bind(&site, input, spec.measures.1, by, spec.compare).unwrap();
+        let totals = Totals::bind(&rows, input, spec.measures.1, by, spec.compare).unwrap();
         let probes = totals.probes(&site).unwrap();
         assert_eq!(probes.len(), if spec.keys.is_empty() { 1 } else { 2 });
         for probe in &probes {

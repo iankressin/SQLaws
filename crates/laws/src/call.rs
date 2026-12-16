@@ -112,15 +112,17 @@ impl<'a> Args<'a> {
     }
 
     pub(crate) fn columns(&mut self, field: &'static str) -> Result<Vec<ColumnName>, LawError> {
-        let columns = self.column_list(field)?;
+        let columns = self.optional_columns(field)?;
         columns.ok_or_else(|| self.missing(field))
     }
 
     pub(crate) fn optional_columns(
         &mut self,
         field: &'static str,
-    ) -> Result<Vec<ColumnName>, LawError> {
-        Ok(self.column_list(field)?.unwrap_or_default())
+    ) -> Result<Option<Vec<ColumnName>>, LawError> {
+        self.read(field, "a column list", |value| {
+            if let Value::Columns(columns) = value { Some(columns.clone()) } else { None }
+        })
     }
 
     pub(crate) fn flag(&mut self, field: &'static str) -> Result<bool, LawError> {
@@ -150,12 +152,6 @@ impl<'a> Args<'a> {
             if let Value::Schema(schema) = value { Some(schema.clone()) } else { None }
         })?;
         Ok(TableRef { schema, name })
-    }
-
-    fn column_list(&mut self, field: &'static str) -> Result<Option<Vec<ColumnName>>, LawError> {
-        self.read(field, "a column list", |value| {
-            if let Value::Columns(columns) = value { Some(columns.clone()) } else { None }
-        })
     }
 
     fn read<T>(
@@ -219,7 +215,7 @@ mod tests {
         assert_reads_optional("output_column", column_b, "a column", |args| {
             args.optional_column("output_column")
         });
-        let columns = (Value::columns(&["a", "b"]), vec![name("a"), name("b")], Vec::new());
+        let columns = (Value::columns(&["a", "b"]), Some(vec![name("a"), name("b")]), None);
         assert_reads_optional("by", columns, "a column list", |args| args.optional_columns("by"));
         let pairs = (Value::pairs(&[("a", "x")]), vec![(name("a"), name("x"))], Vec::new());
         assert_reads_optional("by", pairs, "a key map", |args| args.key_map("by"));

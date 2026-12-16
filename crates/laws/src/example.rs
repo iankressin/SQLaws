@@ -202,9 +202,7 @@ mod tests {
         let subject = example.site_subject(&catalog).unwrap();
         assert_eq!(subject.plan(), &expected);
         assert_eq!(subject.table(), None);
-        let names: Vec<&ColumnName> =
-            subject.columns().columns.iter().map(|column| &column.name).collect();
-        assert_eq!(names, [&ColumnName::new("a")]);
+        assert_eq!(subject.column_names(), [ColumnName::new("a")]);
     }
 
     #[test]
@@ -223,11 +221,9 @@ mod tests {
     fn forms_follow_the_query() {
         let query = ones_of_t();
         assert_eq!(query.forms(Forms::Both), [Form::Law]);
-        assert_eq!(query.forms(Forms::Law), [Form::Law]);
         assert_eq!(query.forms(Forms::Axiom), []);
         let table = null_cell();
         assert_eq!(table.forms(Forms::Both), [Form::Law, Form::Axiom]);
-        assert_eq!(table.forms(Forms::Law), [Form::Law]);
         assert_eq!(table.forms(Forms::Axiom), [Form::Axiom]);
     }
 }

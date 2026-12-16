@@ -1,11 +1,9 @@
 use std::collections::BTreeSet;
 
-use sqlws_ir::{
-    CellValue, ColumnName, IrError, Message, OutputColumn, Piece, Probe, SqlType, TableName,
-};
+use sqlws_ir::{CellValue, ColumnName, IrError, Message, OutputColumn, Piece, Probe, TableName};
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable, int_cell};
+use crate::example::{Example, int_table};
 use crate::host::{HostError, TableRef};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
@@ -89,13 +87,13 @@ impl Law for ForeignKey {
 
     fn examples() -> Vec<Example> {
         vec![
-            example("empty_child", &[], &[Some(1)], true),
-            example("empty_parent", &[Some(1)], &[], false),
-            example("null_child_key", &[None], &[], true),
-            example("null_parent_key", &[Some(1)], &[None], false),
-            example("duplicate_children", &[Some(1), Some(1)], &[Some(1)], true),
-            example("duplicate_parents", &[Some(1)], &[Some(1), Some(1)], true),
-            example("missing_parent", &[Some(1), Some(2)], &[Some(1)], false),
+            example("empty_child", &[], &[[Some(1)]], true),
+            example("empty_parent", &[[Some(1)]], &[], false),
+            example("null_child_key", &[[None]], &[], true),
+            example("null_parent_key", &[[Some(1)]], &[[None]], false),
+            example("duplicate_children", &[[Some(1)], [Some(1)]], &[[Some(1)]], true),
+            example("duplicate_parents", &[[Some(1)]], &[[Some(1)], [Some(1)]], true),
+            example("missing_parent", &[[Some(1)], [Some(2)]], &[[Some(1)]], false),
         ]
     }
 }
@@ -119,13 +117,12 @@ fn candidate(child: &ColumnName, parent: &TableName, column: &ColumnName) -> Cal
 
 fn example(
     name: &'static str,
-    child: &[Option<i128>],
-    parent: &[Option<i128>],
+    child: &[[Option<i128>; 1]],
+    parent: &[[Option<i128>; 1]],
     holds: bool,
 ) -> Example {
-    let child =
-        ExampleTable::public("child", &[("parent_id", SqlType::Int)], one_column_rows(child));
-    let parent = ExampleTable::public("parent", &[("id", SqlType::Int)], one_column_rows(parent));
+    let child = int_table("child", ["parent_id"], child);
+    let parent = int_table("parent", ["id"], parent);
     Example {
         name,
         subject: child.name.clone(),
@@ -137,8 +134,4 @@ fn example(
             .with("parent_column", Value::column("id")),
         holds,
     }
-}
-
-fn one_column_rows(keys: &[Option<i128>]) -> Vec<Vec<CellValue>> {
-    keys.iter().map(|key| vec![int_cell(*key)]).collect()
 }

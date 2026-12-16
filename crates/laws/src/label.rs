@@ -73,7 +73,7 @@ impl Printer<'_, '_> {
                 Ok(self.args.optional_column(field)?.map(|column| format!("{field} = {column}")))
             }
             Param::Columns(field) => {
-                let columns = self.args.optional_columns(field)?;
+                let columns = self.args.optional_columns(field)?.unwrap_or_default();
                 let unmapped_keys: KeyPairs =
                     columns.into_iter().map(|column| (column.clone(), column)).collect();
                 Ok(key_list(&unmapped_keys).map(|list| format!("{field} = {list}")))
@@ -88,10 +88,7 @@ impl Printer<'_, '_> {
     }
 
     fn subject_column(&self, column: &ColumnName) -> String {
-        match self.on() {
-            Some(table) => format!("{table}.{column}"),
-            None => column.to_string(),
-        }
+        self.on().map_or_else(|| column.to_string(), |table| format!("{table}.{column}"))
     }
 
     fn table(&mut self, table: &'static str, schema: &'static str) -> Result<String, LawError> {

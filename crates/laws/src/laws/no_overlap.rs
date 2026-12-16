@@ -45,7 +45,7 @@ impl Law for NoOverlap {
     fn bind(args: &mut Args<'_>, site: &Site<'_>) -> Result<Self, LawError> {
         let start = args.column("start")?;
         let end = args.column("end")?;
-        let by = args.optional_columns("by")?;
+        let by = args.optional_columns("by")?.unwrap_or_default();
         let start_type = orderable_type(site.subject, &start)?;
         let end_type = orderable_type(site.subject, &end)?;
         if !keys_comparable(start_type, end_type) {
@@ -302,13 +302,10 @@ fn date_examples() -> Option<Vec<Example>> {
 }
 
 fn query_example() -> Example {
-    let int_row = |values: &[i128]| values.iter().copied().map(CellValue::Int).collect();
-    let columns =
-        [("interval", SqlType::Int), ("open_time", SqlType::Int), ("close_time", SqlType::Int)];
-    let candle_rows = vec![int_row(&[60, 1, 3]), int_row(&[300, 1, 5]), int_row(&[60, 3, 5])];
-    let candles = ExampleTable::public("candles", &columns, candle_rows);
-    let out_columns = [("open_time", SqlType::Int), ("close_time", SqlType::Int)];
-    let out = ExampleTable::public("out", &out_columns, vec![int_row(&[1, 3]), int_row(&[3, 5])]);
+    let (one, three, five) = (Some(1), Some(3), Some(5));
+    let candle_rows = [[Some(60), one, three], [Some(300), one, five], [Some(60), three, five]];
+    let candles = int_table("candles", ["interval", "open_time", "close_time"], &candle_rows);
+    let out = int_table("out", ["open_time", "close_time"], &[[one, three], [three, five]]);
     let query =
         select_where("candles", "c", &["open_time", "close_time"], eq(column("interval"), int(60)));
     let name = "query_where_isolates_non_overlapping_interval";

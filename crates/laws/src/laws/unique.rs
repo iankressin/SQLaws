@@ -64,8 +64,7 @@ impl Law for Unique {
     }
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
-        let names: Vec<ColumnName> =
-            site.subject.columns().columns.iter().map(|column| column.name.clone()).collect();
+        let names = site.subject.column_names();
         let mut calls: Vec<Call> =
             names.iter().map(|name| call(Value::Columns(vec![name.clone()]))).collect();
         if let [first, second, ..] = names.as_slice() {

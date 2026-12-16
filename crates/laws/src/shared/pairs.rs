@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use sqlws_ir::{
     AggOp, ColumnName, ColumnRef, IrError, JoinKind, Message, Probe, RelationName, ScalarExpression,
 };
@@ -12,16 +10,16 @@ use crate::shared::options::by::same_columns;
 pub(crate) struct PairProbes<'c> {
     pub(crate) equal: Relation<'c>,
     pub(crate) distinct: Relation<'c>,
-    slots: BTreeMap<ColumnName, (ColumnName, ColumnName)>,
+    columns: Vec<ColumnName>,
 }
 
 impl PairProbes<'_> {
     pub(crate) fn left(&self, column: &ColumnName) -> Result<ColumnName, IrError> {
-        Ok(self.slot(column)?.0.clone())
+        Ok(left_slot(self.position(column)?))
     }
 
     pub(crate) fn right(&self, column: &ColumnName) -> Result<ColumnName, IrError> {
-        Ok(self.slot(column)?.1.clone())
+        Ok(right_slot(self.position(column)?))
     }
 
     pub(crate) fn into_probes(self, says: Message) -> Vec<Probe> {
@@ -31,9 +29,10 @@ impl PairProbes<'_> {
         ]
     }
 
-    fn slot(&self, column: &ColumnName) -> Result<&(ColumnName, ColumnName), IrError> {
-        self.slots
-            .get(column)
+    fn position(&self, column: &ColumnName) -> Result<usize, IrError> {
+        self.columns
+            .iter()
+            .position(|name| name == column)
             .ok_or_else(|| IrError::UnknownColumn(ColumnRef::unqualified(column.clone())))
     }
 }
@@ -42,16 +41,10 @@ pub(crate) fn two_rows<'c>(
     rows: Relation<'c>,
     broken: impl Fn(&Relation<'c>, &Relation<'c>) -> Result<TwoValued, IrError>,
 ) -> Result<PairProbes<'c>, IrError> {
-    let columns: Vec<ColumnName> =
-        rows.columns().columns.iter().map(|column| column.name.clone()).collect();
-    let slots = columns
-        .iter()
-        .enumerate()
-        .map(|(index, column)| (column.clone(), (left_slot(index), right_slot(index))))
-        .collect();
+    let columns = rows.column_names();
     let equal = equal_rows(rows.clone(), &columns, &broken)?;
     let distinct = distinct_rows(rows, &columns, &broken)?;
-    Ok(PairProbes { equal, distinct, slots })
+    Ok(PairProbes { equal, distinct, columns })
 }
 
 // SQL tables are bags: two equal rows are two rows, so a row that breaks the rule with an equal

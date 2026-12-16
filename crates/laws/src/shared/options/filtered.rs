@@ -27,7 +27,8 @@ impl Filtered {
             return Ok(Self::default());
         }
         if site.form == Form::Axiom {
-            return Err(refused(law, FilterRefusal::InAxiom));
+            let reason = FilterRefusal::InAxiom;
+            return Err(LawError::FilteredRefused { law: law.clone(), reason });
         }
         let Some(table) = input.table() else {
             return Ok(Self::default());
@@ -36,7 +37,7 @@ impl Filtered {
         let scans = plan.scanned_tables().into_iter().filter(|scanned| *scanned == table).count();
         if scans >= 2 {
             let reason = FilterRefusal::ReadsTableTwice { table: table.clone(), scans };
-            return Err(refused(law, reason));
+            return Err(LawError::FilteredRefused { law: law.clone(), reason });
         }
         let Some((rows, predicate)) = query_where(plan) else {
             return Ok(Self::default());
@@ -83,10 +84,6 @@ impl Filtered {
         }
         Ok(true)
     }
-}
-
-fn refused(law: &LawName, reason: FilterRefusal) -> LawError {
-    LawError::FilteredRefused { law: law.clone(), reason }
 }
 
 // SQL evaluates WHERE after FROM and before GROUP BY, SELECT, DISTINCT and LIMIT.

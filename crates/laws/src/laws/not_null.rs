@@ -41,10 +41,9 @@ impl Law for NotNull {
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
         site.subject
-            .columns()
-            .columns
-            .iter()
-            .map(|column| Self::call().with("column", Value::Column(column.name.clone())))
+            .column_names()
+            .into_iter()
+            .map(|name| Self::call().with("column", Value::Column(name)))
             .collect()
     }
 

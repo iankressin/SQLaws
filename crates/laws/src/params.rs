@@ -18,7 +18,6 @@ impl fmt::Display for Form {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Forms {
-    Law,
     Axiom,
     Both,
 }
@@ -27,10 +26,8 @@ impl Forms {
     #[must_use]
     pub const fn has(self, form: Form) -> bool {
         match (self, form) {
-            (Self::Both, Form::Law | Form::Axiom)
-            | (Self::Law, Form::Law)
-            | (Self::Axiom, Form::Axiom) => true,
-            (Self::Law, Form::Axiom) | (Self::Axiom, Form::Law) => false,
+            (Self::Both, Form::Law | Form::Axiom) | (Self::Axiom, Form::Axiom) => true,
+            (Self::Axiom, Form::Law) => false,
         }
     }
 }
@@ -206,7 +203,6 @@ mod tests {
     fn forms_has_and_form_prints_its_name() {
         assert!(Forms::Both.has(Form::Axiom));
         assert!(Forms::Both.has(Form::Law));
-        assert!(!Forms::Law.has(Form::Axiom));
         assert!(!Forms::Axiom.has(Form::Law));
         assert_eq!(Form::Axiom.to_string(), "axiom");
     }

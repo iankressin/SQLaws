@@ -54,7 +54,7 @@ impl<K: CountKind> Law for Count<K> {
         let filter = Filtered::bind(&Self::name(), site, &rows, filtered)?;
         let by = By::bind(&Self::name(), &rows, site.subject, by)?;
         let input = InputSide { table, filter, measure: Measure::Rows };
-        let totals = Totals::bind(site, input, output, by, K::COMPARE)?;
+        let totals = Totals::bind(&rows, input, output, by, K::COMPARE)?;
         Ok(Self { totals, kind: PhantomData })
     }
 
