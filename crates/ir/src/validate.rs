@@ -176,8 +176,7 @@ pub fn join_schema(
     let null_padded = kind == JoinKind::Left;
     let pad = |col: OutputColumn| OutputColumn { nullable: col.nullable || null_padded, ..col };
     let right_columns = right.columns.into_iter().map(pad);
-    let mut scopes = left_qualifiers;
-    scopes.extend(right_qualifiers);
+    let scopes = left_qualifiers.into_iter().chain(right_qualifiers).collect();
     let combined =
         OutputSchema::with_scopes(left.columns.into_iter().chain(right_columns).collect(), scopes);
     validate_predicate(&combined, on)?;
