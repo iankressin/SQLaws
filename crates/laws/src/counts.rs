@@ -8,13 +8,12 @@ use sqlws_ir::{CellValue, ColumnName, LawName, Numeric, Probe, SqlType, TableNam
 
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
-use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::logic::{eq, int};
 use crate::shared::options::by::{By, candidate_keys};
 use crate::shared::options::filtered::Filtered;
-use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable};
+use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable_columns};
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
 
@@ -68,14 +67,7 @@ impl<K: CountKind> Law for Count<K> {
     }
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
-        let outputs: Vec<ColumnName> = site
-            .subject
-            .columns()
-            .columns
-            .iter()
-            .filter(|output| summable(output.ty.sql))
-            .map(|output| output.name.clone())
-            .collect();
+        let outputs = summable_columns(site.subject);
         site.tables()
             .iter()
             .flat_map(|table| {
@@ -108,12 +100,9 @@ impl<K: CountKind> Count<K> {
     }
 
     fn keyed_candidates(site: &Site<'_>, first_output: Option<&ColumnName>) -> Vec<Call> {
-        site.tables()
+        site.relations()
             .into_iter()
-            .flat_map(|table| {
-                let Ok(rows) = site.host.relation(&TableRef::of(&table)) else {
-                    return Vec::new();
-                };
+            .flat_map(|(table, rows)| {
                 let keys = candidate_keys(&rows, site.subject);
                 let summed = first_output.zip(keys.first()).map(|(output, first_key)| {
                     Self::candidate(&table)
@@ -123,7 +112,7 @@ impl<K: CountKind> Count<K> {
                 keys.iter()
                     .map(|key| Self::candidate(&table).with("by", Value::Pairs(key.clone())))
                     .chain(summed)
-                    .collect()
+                    .collect::<Vec<_>>()
             })
             .collect()
     }

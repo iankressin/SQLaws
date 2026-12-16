@@ -109,15 +109,12 @@ impl Law for ForeignKey {
 }
 
 fn parent_columns(site: &Site<'_>) -> Vec<(TableName, OutputColumn)> {
-    site.tables()
-        .into_iter()
-        .filter(|table| site.subject.table() != Some(table))
-        .filter_map(|table| {
-            let columns = site.host.relation(&TableRef::of(&table)).ok()?.columns().columns.clone();
-            Some(columns.into_iter().map(move |column| (table.clone(), column)))
-        })
-        .flatten()
-        .collect()
+    let parents =
+        site.relations().into_iter().filter(|(table, _)| site.subject.table() != Some(table));
+    let columns = parents.flat_map(|(table, rows)| {
+        rows.columns().columns.clone().into_iter().map(move |column| (table.clone(), column))
+    });
+    columns.collect()
 }
 
 fn candidate(child: &ColumnName, parent: &TableName, column: &ColumnName) -> Call {

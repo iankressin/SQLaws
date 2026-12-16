@@ -10,6 +10,7 @@ use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::relation::Relation;
 use crate::shared::eval::strictly_less;
+use crate::shared::keys::key_values;
 use crate::shared::logic::{TwoValued, all, eq, int, is_true, lt};
 use crate::shared::options::by::{
     KeyCell, bind_columns, keys_comparable, row_keys, same_columns, unique_columns,
@@ -130,12 +131,8 @@ impl NoOverlap {
     }
 
     fn sentence(&self, pairs: &PairProbes<'_>) -> Result<Message, IrError> {
-        let mut pieces = Vec::new();
-        for (position, key) in self.by.iter().enumerate() {
-            let lead = if position == 0 { "key " } else { ", " };
-            pieces.push(Piece::Text(format!("{lead}{key} = ")));
-            pieces.push(Piece::Value(pairs.left(key)?));
-        }
+        let keys = self.by.iter().map(|key| Ok((key.clone(), pairs.left(key)?)));
+        let mut pieces = key_values("key ", keys.collect::<Result<Vec<_>, IrError>>()?);
         let lead = if pieces.is_empty() { "" } else { ": " };
         pieces.extend([
             Piece::Text(format!("{lead}[{}, {}): [", self.start, self.end)),

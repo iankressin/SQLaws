@@ -5,14 +5,12 @@ use sqlws_ir::{
 
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
-use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
-use crate::relation::Relation;
 use crate::shared::logic::{eq, gt, int as literal};
 use crate::shared::options::by::{By, candidate_keys};
 use crate::shared::options::filtered::Filtered;
-use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable};
+use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable_columns};
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
 
@@ -70,15 +68,9 @@ impl Law for PreservesSum {
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
         let inputs = input_columns(site);
-        let ungrouped = site
-            .subject
-            .columns()
-            .columns
-            .iter()
-            .filter(|output| summable(output.ty.sql))
-            .flat_map(|output| {
-                inputs.iter().map(|(table, input)| candidate(table, input, &output.name))
-            });
+        let ungrouped = summable_columns(site.subject).into_iter().flat_map(|output| {
+            inputs.iter().map(move |(table, input)| candidate(table, input, &output))
+        });
         ungrouped.chain(keyed_candidates(site)).collect()
     }
 
@@ -107,19 +99,10 @@ fn not_summable(context: TypeContext) -> impl FnOnce(SqlType) -> LawError {
 }
 
 fn input_columns(site: &Site<'_>) -> Vec<(TableName, ColumnName)> {
-    site.tables()
-        .into_iter()
-        .filter_map(|table| {
-            let columns = site.host.relation(&TableRef::of(&table)).ok()?.columns().columns.clone();
-            Some(
-                columns
-                    .into_iter()
-                    .filter(|column| summable(column.ty.sql))
-                    .map(move |column| (table.clone(), column.name)),
-            )
-        })
-        .flatten()
-        .collect()
+    let columns = site.relations().into_iter().flat_map(|(table, rows)| {
+        summable_columns(&rows).into_iter().map(move |column| (table.clone(), column))
+    });
+    columns.collect()
 }
 
 fn candidate(table: &TableName, input: &ColumnName, output: &ColumnName) -> Call {
@@ -131,16 +114,13 @@ fn candidate(table: &TableName, input: &ColumnName, output: &ColumnName) -> Call
 }
 
 fn keyed_candidates(site: &Site<'_>) -> Vec<Call> {
-    let Some(output) = first_summable(site.subject) else {
+    let Some(output) = summable_columns(site.subject).into_iter().next() else {
         return Vec::new();
     };
-    site.tables()
+    site.relations()
         .into_iter()
-        .flat_map(|table| {
-            let Ok(rows) = site.host.relation(&TableRef::of(&table)) else {
-                return Vec::new();
-            };
-            let Some(input) = first_summable(&rows) else {
+        .flat_map(|(table, rows)| {
+            let Some(input) = summable_columns(&rows).into_iter().next() else {
                 return Vec::new();
             };
             candidate_keys(&rows, site.subject)
@@ -149,11 +129,6 @@ fn keyed_candidates(site: &Site<'_>) -> Vec<Call> {
                 .collect()
         })
         .collect()
-}
-
-fn first_summable(rows: &Relation<'_>) -> Option<ColumnName> {
-    let first = rows.columns().columns.iter().find(|column| summable(column.ty.sql))?;
-    Some(first.name.clone())
 }
 
 fn int_against_numeric() -> Option<Example> {

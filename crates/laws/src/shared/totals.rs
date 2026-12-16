@@ -9,6 +9,7 @@ use sqlws_ir::{
 use crate::host::{HostError, TableRef};
 use crate::law::LawError;
 use crate::relation::Relation;
+use crate::shared::keys::key_values;
 use crate::shared::logic::{
     TwoValued, all, always, any, gt, int, is_not_null, is_null, is_true, lt, neq,
 };
@@ -205,7 +206,8 @@ impl Totals {
         if self.input.filter.keeps_any() {
             input_text.push_str(" (filtered)");
         }
-        let mut pieces = self.key_pieces();
+        let named_slots = self.by.output_columns().into_iter().zip(self.by.slots());
+        let mut pieces = key_values("key ", named_slots);
         let lead = if pieces.is_empty() { "" } else { ": " };
         pieces.extend([
             Piece::Text(format!("{lead}{output_text} = ")),
@@ -214,17 +216,6 @@ impl Totals {
             Piece::Count(input),
         ]);
         Message(pieces)
-    }
-
-    fn key_pieces(&self) -> Vec<Piece> {
-        let named_slots = self.by.output_columns().into_iter().zip(self.by.slots());
-        let mut pieces = Vec::new();
-        for (position, (column, slot)) in named_slots.enumerate() {
-            let lead = if position == 0 { "key " } else { ", " };
-            pieces.push(Piece::Text(format!("{lead}{column} = ")));
-            pieces.push(Piece::Value(slot));
-        }
-        pieces
     }
 }
 
@@ -266,6 +257,11 @@ fn marked_keys<'c>(rows: Relation<'c>, keys: &Keys) -> Result<Relation<'c>, IrEr
 
 fn resolved_table(rows: &Relation<'_>, input: &TableRef) -> Result<TableName, HostError> {
     rows.table().cloned().ok_or_else(|| HostError::UnknownTable(input.clone()))
+}
+
+pub(crate) fn summable_columns(rows: &Relation<'_>) -> Vec<ColumnName> {
+    let columns = rows.columns().columns.iter();
+    columns.filter(|column| summable(column.ty.sql)).map(|column| column.name.clone()).collect()
 }
 
 pub(crate) const fn summable(ty: SqlType) -> bool {

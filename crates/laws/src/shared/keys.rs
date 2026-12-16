@@ -1,4 +1,4 @@
-use sqlws_ir::{AggOp, ColumnName, IrError, JoinKind, RelationName};
+use sqlws_ir::{AggOp, ColumnName, IrError, JoinKind, Piece, RelationName};
 
 use crate::relation::Relation;
 use crate::shared::logic::{all, always, eq, gt, int, is_not_null, is_null, is_true};
@@ -21,6 +21,19 @@ pub(crate) fn repeated<'c>(
     let count = groups.col(&copies)?;
     let rows = groups.filter(is_true(gt(count, int(1))))?;
     Ok(Repeated { rows, copies })
+}
+
+/// Message pieces `{lead}{key} = {slot}, {key} = {slot}, ...` that name each key and its value.
+pub(crate) fn key_values(
+    lead: &str,
+    keys: impl IntoIterator<Item = (ColumnName, ColumnName)>,
+) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    for (position, (key, slot)) in keys.into_iter().enumerate() {
+        let separator = if position == 0 { lead } else { ", " };
+        pieces.extend([Piece::Text(format!("{separator}{key} = ")), Piece::Value(slot)]);
+    }
+    pieces
 }
 
 pub(crate) fn missing<'c>(

@@ -78,9 +78,7 @@ impl By {
         left: &Relation<'_>,
         right: &Relation<'_>,
     ) -> Result<TwoValued, IrError> {
-        let slot_pairs: Vec<_> =
-            self.slots().into_iter().map(|slot| (slot.clone(), slot)).collect();
-        same_keys(left, right, &slot_pairs)
+        same_columns(left, right, &self.slots())
     }
 }
 
@@ -101,20 +99,6 @@ pub(crate) fn keys_comparable(left: SqlType, right: SqlType) -> bool {
     left == right || (summable(left) && summable(right))
 }
 
-pub(crate) fn same_keys(
-    left: &Relation<'_>,
-    right: &Relation<'_>,
-    pairs: &[(ColumnName, ColumnName)],
-) -> Result<TwoValued, IrError> {
-    let parts = pairs
-        .iter()
-        .map(|(left_column, right_column)| {
-            Ok(same(left.col(left_column)?, right.col(right_column)?))
-        })
-        .collect::<Result<Vec<_>, IrError>>()?;
-    Ok(all(parts))
-}
-
 pub(crate) fn bind_columns(
     subject: &Relation<'_>,
     columns: Vec<ColumnName>,
@@ -132,8 +116,8 @@ pub(crate) fn same_columns(
     right: &Relation<'_>,
     columns: &[ColumnName],
 ) -> Result<TwoValued, IrError> {
-    let pairs: Vec<_> = columns.iter().map(|column| (column.clone(), column.clone())).collect();
-    same_keys(left, right, &pairs)
+    let parts = columns.iter().map(|column| Ok(same(left.col(column)?, right.col(column)?)));
+    Ok(all(parts.collect::<Result<Vec<_>, IrError>>()?))
 }
 
 // SQL promotes INT to NUMERIC when comparing them, so the INT key 2 and the NUMERIC key 2.0 fall in
