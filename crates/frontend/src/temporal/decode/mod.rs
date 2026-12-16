@@ -20,6 +20,7 @@ pub(super) enum DecodeError {
     FieldOutOfRange,
     OffsetOutOfRange,
     UnknownTimeZone { name: String },
+    ReadsClock,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -43,7 +44,6 @@ pub(super) struct CivilInput {
     pub(super) date: YearMonthDay,
     pub(super) time: TimeOfDay,
     pub(super) zone: InputZone,
-    pub(super) reads_clock: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -60,8 +60,9 @@ enum Prefix {
 }
 
 /// How the year was written, which decides how `PostgreSQL` normalises it.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 enum YearStyle {
+    #[default]
     Written,
     TwoDigit,
     Astronomical,
@@ -82,7 +83,7 @@ struct BrokenDown {
     time: TimeOfDay,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Decoder {
     order: DateOrder,
     seen: FieldMask,
@@ -101,7 +102,7 @@ struct Decoder {
 /// Interprets the fields of one literal the way `PostgreSQL`'s `DecodeDateTime` does for
 /// `date`, `timestamp` and `timestamptz` input.
 pub(super) fn decode(fields: &[Field], order: DateOrder) -> Result<Decoded, DecodeError> {
-    let mut decoder = Decoder::new(order);
+    let mut decoder = Decoder { order, ..Decoder::default() };
     for field in fields {
         decoder.field(field)?;
     }
@@ -124,23 +125,6 @@ fn offset_seconds_east(text: &str) -> Result<i32, DecodeError> {
 }
 
 impl Decoder {
-    fn new(order: DateOrder) -> Self {
-        Self {
-            order,
-            seen: FieldMask::NONE,
-            prefix: None,
-            tm: BrokenDown::default(),
-            offset_east: 0,
-            zone_name: None,
-            meridiem: None,
-            era: Era::Ad,
-            text_month: false,
-            year_style: YearStyle::Written,
-            special: None,
-            reads_clock: false,
-        }
-    }
-
     fn field(&mut self, field: &Field) -> Result<(), DecodeError> {
         let text = field.text.as_str();
         let claimed = match field.kind {
@@ -148,18 +132,9 @@ impl Decoder {
             FieldKind::Time => self.time_field(text)?,
             FieldKind::SignedNumber => self.offset_field(text)?,
             FieldKind::Number => self.number_field(text)?,
-            FieldKind::Word | FieldKind::SignedWord => {
-                let Some(claimed) = self.word_field(text)? else {
-                    return Ok(());
-                };
-                claimed
-            }
+            FieldKind::Word | FieldKind::SignedWord => self.word_field(text)?,
         };
-        if self.seen.intersects(claimed) {
-            return Err(DecodeError::Malformed);
-        }
-        self.seen = self.seen | claimed;
-        Ok(())
+        self.seen.claim(claimed)
     }
 
     /// A punctuated field is a date until month and day are known; after that it is a zone name
@@ -250,11 +225,13 @@ impl Decoder {
             return Err(DecodeError::Malformed);
         }
         let zone = self.input_zone()?;
+        if self.reads_clock {
+            return Err(DecodeError::ReadsClock);
+        }
         Ok(Decoded::Civil(CivilInput {
             date: YearMonthDay { year: self.tm.year, month: self.tm.month, day: self.tm.day },
             time: self.tm.time,
             zone,
-            reads_clock: self.reads_clock,
         }))
     }
 
@@ -264,21 +241,14 @@ impl Decoder {
         }
         if self.seen.contains(FieldMask::DAY_OF_YEAR) {
             let january_first = YearMonthDay { year: self.tm.year, month: 1, day: 1 };
-            let julian_day = calendar::julian_day(january_first) + self.tm.day_of_year - 1;
-            let date = calendar::date_from_julian_day(julian_day);
-            self.tm.year = date.year;
-            self.tm.month = date.month;
-            self.tm.day = date.day;
+            self.set_julian_day(calendar::julian_day(january_first) + self.tm.day_of_year - 1);
         }
         let bad_month = self.seen.contains(FieldMask::MONTH) && !(1..=12).contains(&self.tm.month);
         let bad_day = self.seen.contains(FieldMask::DAY) && !(1..=31).contains(&self.tm.day);
-        if bad_month || bad_day {
-            return Err(DecodeError::FieldOutOfRange);
-        }
         let past_month_end = self.seen.contains(FieldMask::DATE)
             && calendar::days_in_month(self.tm.year, self.tm.month)
                 .is_none_or(|last_day| self.tm.day > last_day);
-        if past_month_end {
+        if bad_month || bad_day || past_month_end {
             return Err(DecodeError::FieldOutOfRange);
         }
         Ok(())
@@ -301,9 +271,7 @@ impl Decoder {
 
     // 12 AM is midnight and 12 PM is noon; an hour above 12 cannot carry AM or PM.
     fn apply_meridiem(&mut self) -> Result<(), DecodeError> {
-        let Some(meridiem) = self.meridiem else {
-            return Ok(());
-        };
+        let Some(meridiem) = self.meridiem else { return Ok(()) };
         let hour = self.tm.time.hour;
         if hour > 12 {
             return Err(DecodeError::FieldOutOfRange);

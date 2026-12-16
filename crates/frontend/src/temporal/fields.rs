@@ -86,9 +86,8 @@ impl Scanner<'_> {
     }
 
     fn take_while(&mut self, text: &mut String, accept: impl Fn(u8) -> bool) {
-        while let Some(byte) = self.peek().filter(|byte| accept(*byte)) {
-            text.push(char::from(byte.to_ascii_lowercase()));
-            self.position += 1;
+        while self.next_is(&accept) {
+            self.take_one(text);
         }
     }
 
@@ -100,35 +99,27 @@ impl Scanner<'_> {
     }
 
     fn field(&mut self, first: u8) -> Result<Field, MalformedInput> {
-        if first.is_ascii_digit() {
-            return Ok(self.digit_field());
-        }
-        if first == b'.' {
-            return Ok(self.fraction_field());
-        }
-        if first.is_ascii_alphabetic() {
-            return Ok(self.word_field());
-        }
-        if first == b'+' || first == b'-' {
-            return self.signed_field();
-        }
-        Err(MalformedInput)
+        let mut text = String::new();
+        let kind = match first {
+            b'0'..=b'9' => self.digit_field(&mut text),
+            b'.' => self.fraction_field(&mut text),
+            b'a'..=b'z' | b'A'..=b'Z' => self.word_field(&mut text),
+            b'+' | b'-' => self.signed_field(&mut text)?,
+            _ => return Err(MalformedInput),
+        };
+        Ok(Field { kind, text })
     }
 
-    fn digit_field(&mut self) -> Field {
-        let mut text = String::new();
-        self.take_while(&mut text, |byte| byte.is_ascii_digit());
-        let kind = match self.peek() {
+    fn digit_field(&mut self, text: &mut String) -> FieldKind {
+        self.take_while(text, |byte| byte.is_ascii_digit());
+        match self.peek() {
             Some(b':') => {
-                self.take_while(&mut text, |byte| {
-                    byte.is_ascii_digit() || matches!(byte, b':' | b'.')
-                });
+                self.take_while(text, |byte| byte.is_ascii_digit() || matches!(byte, b':' | b'.'));
                 FieldKind::Time
             }
-            Some(delimiter @ (b'-' | b'/' | b'.')) => self.delimited_date(&mut text, delimiter),
+            Some(delimiter @ (b'-' | b'/' | b'.')) => self.delimited_date(text, delimiter),
             Some(_) | None => FieldKind::Number,
-        };
-        Field { kind, text }
+        }
     }
 
     fn delimited_date(&mut self, text: &mut String, delimiter: u8) -> FieldKind {
@@ -145,46 +136,41 @@ impl Scanner<'_> {
         if delimiter == b'.' { FieldKind::Number } else { FieldKind::Date }
     }
 
-    fn fraction_field(&mut self) -> Field {
-        let mut text = String::new();
-        self.take_one(&mut text);
-        self.take_while(&mut text, |byte| byte.is_ascii_digit());
-        Field { kind: FieldKind::Number, text }
+    fn fraction_field(&mut self, text: &mut String) -> FieldKind {
+        self.take_one(text);
+        self.take_while(text, |byte| byte.is_ascii_digit());
+        FieldKind::Number
     }
 
-    fn word_field(&mut self) -> Field {
-        let mut text = String::new();
-        self.take_while(&mut text, |byte| byte.is_ascii_alphabetic());
+    fn word_field(&mut self, text: &mut String) -> FieldKind {
+        self.take_while(text, |byte| byte.is_ascii_alphabetic());
         let continues_as_date = match self.peek() {
             Some(b'-' | b'/' | b'.') => true,
-            Some(byte) if byte == b'+' || byte.is_ascii_digit() => {
-                keywords::lookup(&text).is_none()
-            }
+            Some(byte) if byte == b'+' || byte.is_ascii_digit() => keywords::lookup(text).is_none(),
             Some(_) | None => false,
         };
         if !continues_as_date {
-            return Field { kind: FieldKind::Word, text };
+            return FieldKind::Word;
         }
-        self.take_one(&mut text);
-        self.take_while(&mut text, is_zone_name_byte);
-        Field { kind: FieldKind::Date, text }
+        self.take_one(text);
+        self.take_while(text, is_zone_name_byte);
+        FieldKind::Date
     }
 
-    fn signed_field(&mut self) -> Result<Field, MalformedInput> {
-        let mut text = String::new();
-        self.take_one(&mut text);
+    fn signed_field(&mut self, text: &mut String) -> Result<FieldKind, MalformedInput> {
+        self.take_one(text);
         while self.next_is(is_c_space) {
             self.position += 1;
         }
         if self.next_is(|byte| byte.is_ascii_digit()) {
-            self.take_while(&mut text, |byte| {
+            self.take_while(text, |byte| {
                 byte.is_ascii_digit() || matches!(byte, b':' | b'.' | b'-')
             });
-            return Ok(Field { kind: FieldKind::SignedNumber, text });
+            return Ok(FieldKind::SignedNumber);
         }
         if self.next_is(|byte| byte.is_ascii_alphabetic()) {
-            self.take_while(&mut text, |byte| byte.is_ascii_alphabetic());
-            return Ok(Field { kind: FieldKind::SignedWord, text });
+            self.take_while(text, |byte| byte.is_ascii_alphabetic());
+            return Ok(FieldKind::SignedWord);
         }
         Err(MalformedInput)
     }
