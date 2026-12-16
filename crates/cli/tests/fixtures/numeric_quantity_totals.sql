@@ -1,3 +1,4 @@
+-- check: schema_numeric.toml => Proven, Proven, Proven
 -- @law unique(quantity)
 -- @law not_null(total_amount)
 -- @law preserves_sum(orders.amount -> total_amount)

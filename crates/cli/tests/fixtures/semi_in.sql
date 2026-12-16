@@ -1,3 +1,4 @@
+-- check: schema_join_using.toml => Proven, Violated
 -- @law not_null(tracking_code)
 -- @law unique(tracking_code)
 SELECT s.tracking_code FROM shipments s

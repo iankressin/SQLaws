@@ -1,0 +1,7 @@
+---
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: lowered.plan.to_string()
+---
+Project [order_id AS id, amount AS order_amount, note AS order_note]
+  Filter [(amount > 100) AND (note IS NOT NULL)]
+    Scan public.orders

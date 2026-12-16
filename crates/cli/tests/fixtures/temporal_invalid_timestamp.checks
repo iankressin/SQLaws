@@ -1,0 +1,3 @@
+-- check: schema_events.toml => error: date/time field value out of range: "2026-02-30 08:00"
+--   text: tests/fixtures/temporal_invalid_timestamp.sql
+--   snapshot: temporal_invalid_timestamp_stderr

@@ -1,3 +1,4 @@
+-- check: schema_numeric_unconstrained.toml => Violated
 -- @law not_null(marker)
 WITH bounds AS (
   SELECT MIN(x) AS lo, MAX(x) AS hi, COUNT(DISTINCT x) AS n

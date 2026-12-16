@@ -1,3 +1,5 @@
+-- check: schema_events.toml => Violated, Proven
+--   snapshot: temporal_events_week_text
 -- @law unique(event_day)
 -- @law not_null(seen_at)
 SELECT event_id, event_day, logged_at, seen_at

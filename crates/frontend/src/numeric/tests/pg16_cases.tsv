@@ -1,0 +1,312 @@
+input	expected
+ 1	1
+1 	1
+\t1\n	1
+\r1\u{b}	1
+\u{c}1	1
+ \t\n\r\u{b}\u{c}1.5 \t\n\r\u{b}\u{c}	1.5
+1 2	syntax
+1\u{a0}	syntax
+\u{a0}1	syntax
+\u{3000}1	syntax
+1\u{1c}	syntax
+\u{85} 1	syntax
+ 	syntax
+	syntax
+\t	syntax
+ - 1	syntax
+- 1	syntax
++ 1	syntax
+1 .5	syntax
+1. 5	syntax
+1 e5	syntax
+1e 5	syntax
+0x 1	syntax
+0 x1	syntax
+1\u{2028}	syntax
++1	1
+-1	-1
+++1	syntax
+--1	syntax
++-1	syntax
+-+1	syntax
++	syntax
+-	syntax
+-.5	-0.5
++.5	0.5
+-5.	-5
+-0	0
++0	0
+-0.000	0
+-0e10	0
+-0x0	0
++0x10	16
+-0x10	-16
+- 0x10	syntax
+1-	syntax
+1+	syntax
+1+1	syntax
+0x1+1	syntax
+NaN	NaN
+nan	NaN
+NAN	NaN
+nAn	NaN
+ NaN 	NaN
++NaN	syntax
+-NaN	syntax
+NaN1	syntax
+NaNx	syntax
+Na	syntax
+na n	syntax
+inf	Infinity
+INF	Infinity
+Inf	Infinity
++inf	Infinity
+-inf	-Infinity
+infinity	Infinity
+Infinity	Infinity
+INFINITY	Infinity
+iNfInItY	Infinity
++Infinity	Infinity
+-Infinity	-Infinity
+ -Infinity\n	-Infinity
+infinit	syntax
+infinityy	syntax
+infinity1	syntax
+inf_	syntax
+in_f	syntax
+i	syntax
+infinity inf	syntax
+Infinity.0	syntax
+-inf.5	syntax
+++inf	syntax
+-+inf	syntax
+nan_	syntax
+_nan	syntax
+NaN NaN	syntax
+infin	syntax
+infi	syntax
++ inf	syntax
+\tINF\t	Infinity
+0	0
+00	0
+000.000	0
+1	1
+12345678901234567890123456789012345678901234567890	12345678901234567890123456789012345678901234567890
+1.5	1.5
+.5	0.5
+5.	5
+.	syntax
+..5	syntax
+1..5	syntax
+1.2.3	syntax
+0.1	0.1
+00012.34000	12.34
+-00012.34000	-12.34
+1.000000000000000000000000001	1.000000000000000000000000001
+0.000000000000000000000000000001	0.000000000000000000000000000001
+9223372036854775807	9223372036854775807
+9223372036854775808	9223372036854775808
+-9223372036854775809	-9223372036854775809
+340282366920938463463374607431768211456	340282366920938463463374607431768211456
+-.000	0
+.0	0
+0.	0
+123.	123
+-123.4560	-123.456
+1_000	1000
+1_000.2_5	1000.25
+1._5	syntax
+1_.5	syntax
+_1	syntax
+1_	syntax
+1__0	syntax
+1_0_0	100
+._5	syntax
+.5_5	0.55
+.5_	syntax
+1e_2	syntax
+1e+_2	syntax
+1e-_2	syntax
+1e1_0	10000000000
+1e1_	syntax
+1e1__0	syntax
+1_e1	syntax
+1.5_e1	syntax
+1_000_000.000_001e-1_0	0.0001000000000001
+_	syntax
+__	syntax
+1 _0	syntax
+0_0	0
+0_x1	syntax
+1e0_1	10
+1e-1_0	0.0000000001
+-1_2.3_4	-12.34
++_1	syntax
+-_1	syntax
+1_2_3_4_5_6_7_8_9_0	1234567890
+.1_2_3	0.123
+0x_	syntax
+0x__1	syntax
+0x_1	1
+0x1_0	16
+0x1__0	syntax
+0x1_	syntax
+0x	syntax
+0X	syntax
+0xg	syntax
+0x1g	syntax
+0x1.5	syntax
+0x1e5	485
+0x1E5	485
+0xFF	255
+0Xff	255
+0xdead_BEEF	3735928559
+-0xFF	-255
++0x_f_f	255
+0o17	15
+0O17	15
+0o8	syntax
+0o_7	7
+0o7_	syntax
+0o	syntax
+0b101	5
+0B101	5
+0b102	syntax
+0b	syntax
+0b_1	1
+0b1__0	syntax
+00x1	syntax
+0x00000000000000000000000001	1
+0x10000000000000000	18446744073709551616
+0xffffffffffffffffffffffffffffffff	340282366920938463463374607431768211455
+0x100000000000000000000000000000000	340282366920938463463374607431768211456
+0b1111111111111111111111111111111111111111111111111111111111111111	18446744073709551615
+0b1111111111111111111111111111111111111111111111111111111111111111111111	1180591620717411303423
+0o7777777777777777777777777	37778931862957161709567
+0xfffffffffffffff	1152921504606846975
+0xffffffffffffffff	18446744073709551615
+0xffffffffffffffffffffffffffffff	1329227995784915872903807060280344575
+0xfffffffffffffffffffffffffffffff	21267647932558653966460912964485513215
+0x1_000000000000000	1152921504606846976
+0x1 	1
+ 0x1	1
+0x1 1	syntax
+0x.1	syntax
+0xe	14
+0b2	syntax
+0o9	syntax
+0xx1	syntax
+0x0x1	syntax
+-0b1	-1
+0b1e1	syntax
+0o1e1	syntax
+0x1e1	481
+0x1p3	syntax
+0x-1	syntax
+0x+1	syntax
+-0o_1_2	-10
+0b1_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_01_0	805950546409752783137450
+0o-7	syntax
+0x00000000000000000000000000000000000000001	1
+0b0000000000000000000000000000000000000000000000000000000000000001	1
+0xFfFfFfFf_FfFfFfFf_F	295147905179352825855
+0x7fffffffffffffff	9223372036854775807
+0x8000000000000000	9223372036854775808
+-0x8000000000000000	-9223372036854775808
+0o1777777777777777777777	18446744073709551615
+0o2000000000000000000000	18446744073709551616
+0x1_2_3_4_5_6_7_8_9_a_b_c_d_e_f_0	1311768467463790320
+0x\u{661}	syntax
+1x	syntax
+1.5x	syntax
+$1	syntax
+1%	syntax
+(1)	syntax
+1,000	syntax
+1.5.	syntax
+e5	syntax
+E	syntax
+1ee3	syntax
+1e3e3	syntax
+1e3.5	syntax
+1e+-3	syntax
+1e-+3	syntax
+1e 3	syntax
+1e3 	1000
+\u{661}	syntax
+\u{ff11}	syntax
+1\u{662}	syntax
+0x\u{ff11}	syntax
+1.5 e3	syntax
+1\u{e9}	syntax
+'1'	syntax
+1;	syntax
+1d	syntax
+1f	syntax
+1e3	1000
+1E3	1000
+1e+3	1000
+1e-3	0.001
+1.5E-3	0.0015
+1e	syntax
+1e+	syntax
+1e-	syntax
+.e5	syntax
+1.e5	100000
+.5e1	5
+1e0	1
+1e-0	1
+1e+0	1
+1e00000000000000000003	1000
+-1e-3	-0.001
+5e-1	0.5
+1.23e2	123
+123e-2	1.23
+000001e-5	0.00001
+100e-2	1
+1.000e3	1000
+0.0001e4	1
+-0.0e5	0
+1e2147483647	overflow
+1e2147483648	overflow
+1e1073741823	overflow
+1e1073741824	overflow
+1e1073741822	overflow
+1e-1073741823	overflow
+1e-1073741824	overflow
+0e1073741823	0
+0e1073741824	overflow
+0e-1073741823	overflow
+0e2000000000	overflow
+0e999999999999	overflow
+1e200000	overflow
+1e-20000	overflow
+1e131071	digest 131_072 0x113f_8eac_9ba2_2324
+1e131072	overflow
+9.9e131071	digest 131_072 0xaa7a_3b6a_0945_645f
+10e131070	digest 131_072 0x113f_8eac_9ba2_2324
+10e131071	overflow
+0.1e131072	digest 131_072 0x113f_8eac_9ba2_2324
+0.01e131073	digest 131_072 0x113f_8eac_9ba2_2324
+1e-16383	digest 16_385 0x7f43_9eb6_f382_9afe
+1e-16384	overflow
+0e-16383	0
+0e-16384	overflow
+0e131073	0
+1.5e-16382	digest 16_385 0x7f40_9eb6_f380_6527
+1.50e-16382	overflow
+10e-16384	overflow
+0.1e-16382	digest 16_385 0x7f43_9eb6_f382_9afe
+0.10e-16382	overflow
+-1e-16383	digest 16_386 0x7abf_4b07_9add_d119
+1e1073741824x	overflow
+1e1073741823x	syntax
+1e9999999999_	overflow
+1e1_073_741_824	overflow
+1e1_073_741_823	overflow
+1e-1_073_741_824	overflow
+0e-0000000000000016384	overflow
+1.e-16383	digest 16_385 0x7f43_9eb6_f382_9afe
+123456.789e-16377	digest 16_382 0xe449_2442_253d_e570
+1e131071 x	syntax

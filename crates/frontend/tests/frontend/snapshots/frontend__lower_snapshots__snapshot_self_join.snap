@@ -1,0 +1,8 @@
+---
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: lowered.plan.to_string()
+---
+Project [o1.order_id AS primary_order_id, o2.order_id AS related_order_id, o2.amount AS related_amount]
+  Join [LEFT ON (o1.customer_id = o2.customer_id) AND (o1.order_id != o2.order_id)]
+    Scan public.orders AS o1
+    Scan public.orders AS o2

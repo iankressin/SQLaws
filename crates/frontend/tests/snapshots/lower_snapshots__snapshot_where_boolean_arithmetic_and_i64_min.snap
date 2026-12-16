@@ -1,7 +1,0 @@
----
-source: crates/frontend/tests/lower_snapshots.rs
-expression: "format!(\"{}\", lowered.plan)"
----
-Project [order_id AS order_id, amount AS amount]
-  Filter [((note IS NULL) OR ((note IS NOT NULL) AND (NOT (amount != 0)))) AND (((amount + 10) - 5) > -9223372036854775808)]
-    Scan public.orders

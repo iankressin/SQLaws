@@ -1,3 +1,4 @@
+-- check: schema_numeric_unconstrained.toml => Violated, Proven
 -- @law unique(c0)
 -- @law not_null(c0)
 WITH names AS (SELECT y AS c0 FROM t)

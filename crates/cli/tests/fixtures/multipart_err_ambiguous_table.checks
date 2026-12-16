@@ -1,0 +1,3 @@
+-- check: multipart_search_path_orders.toml => error: ambiguous table reference `orders`
+--   text: tests/fixtures/multipart_err_ambiguous_table.sql:2:8
+--   line:    ·        ─────────

@@ -1,0 +1,11 @@
+---
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: lowered.plan.to_string()
+---
+Project [r.id AS cte_id, o.id AS base_id, o.amount AS amount]
+  Join [INNER ON r.id = o.id]
+    Rename AS r
+      Project [id AS id, customer_id AS customer_id]
+        Filter [amount > 0]
+          Scan public.orders
+    Scan public.orders AS o

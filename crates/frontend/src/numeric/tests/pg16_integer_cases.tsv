@@ -1,0 +1,87 @@
+input	target	expected
+-32768	smallint	-32768
+32767	smallint	32767
+-32768.5	smallint	error smallint out of range
+-32768.49	smallint	-32768
+32767.49	smallint	32767
+32767.5	smallint	error smallint out of range
+-32769	smallint	error smallint out of range
+32768	smallint	error smallint out of range
+-32768.4999999999999999999999	smallint	-32768
+-32768.5000000000000000000001	smallint	error smallint out of range
+32767.4999999999999999999999	smallint	32767
+NaN	smallint	error cannot convert NaN to smallint
+Infinity	smallint	error cannot convert infinity to smallint
+-Infinity	smallint	error cannot convert infinity to smallint
+0.5	smallint	1
+-0.5	smallint	-1
+1.4999	smallint	1
+2.5	smallint	3
+-2.5	smallint	-3
+0	smallint	0
+-0	smallint	0
+1e-1000	smallint	0
+abc	smallint	syntax
+-2147483648	integer	-2147483648
+2147483647	integer	2147483647
+-2147483648.5	integer	error integer out of range
+-2147483648.49	integer	-2147483648
+2147483647.49	integer	2147483647
+2147483647.5	integer	error integer out of range
+-2147483649	integer	error integer out of range
+2147483648	integer	error integer out of range
+-2147483648.4999999999999999999999	integer	-2147483648
+-2147483648.5000000000000000000001	integer	error integer out of range
+2147483647.4999999999999999999999	integer	2147483647
+NaN	integer	error cannot convert NaN to integer
+Infinity	integer	error cannot convert infinity to integer
+-Infinity	integer	error cannot convert infinity to integer
+0.5	integer	1
+-0.5	integer	-1
+1.4999	integer	1
+2.5	integer	3
+-2.5	integer	-3
+0	integer	0
+-0	integer	0
+1e-1000	integer	0
+abc	integer	syntax
+-9223372036854775808	bigint	-9223372036854775808
+9223372036854775807	bigint	9223372036854775807
+-9223372036854775808.5	bigint	error bigint out of range
+-9223372036854775808.49	bigint	-9223372036854775808
+9223372036854775807.49	bigint	9223372036854775807
+9223372036854775807.5	bigint	error bigint out of range
+-9223372036854775809	bigint	error bigint out of range
+9223372036854775808	bigint	error bigint out of range
+-9223372036854775808.4999999999999999999999	bigint	-9223372036854775808
+-9223372036854775808.5000000000000000000001	bigint	error bigint out of range
+9223372036854775807.4999999999999999999999	bigint	9223372036854775807
+NaN	bigint	error cannot convert NaN to bigint
+Infinity	bigint	error cannot convert infinity to bigint
+-Infinity	bigint	error cannot convert infinity to bigint
+0.5	bigint	1
+-0.5	bigint	-1
+1.4999	bigint	1
+2.5	bigint	3
+-2.5	bigint	-3
+0	bigint	0
+-0	bigint	0
+1e-1000	bigint	0
+abc	bigint	syntax
+1e18	bigint	1000000000000000000
+1e19	bigint	error bigint out of range
+0x7fffffffffffffff	bigint	9223372036854775807
+0x8000000000000000	bigint	error bigint out of range
+-0x8000000000000000	bigint	-9223372036854775808
+1e131071	bigint	error bigint out of range
+-1e131071	smallint	error smallint out of range
+1e38	bigint	error bigint out of range
+1e39	bigint	error bigint out of range
+1e40	integer	error integer out of range
+170141183460469231731687303715884105727	bigint	error bigint out of range
+170141183460469231731687303715884105728	bigint	error bigint out of range
+-0x7fff	smallint	-32767
+0x8000	smallint	error smallint out of range
+ 3_2767.4 	smallint	32767
+1e2000000000	integer	overflow
+-nan	integer	syntax

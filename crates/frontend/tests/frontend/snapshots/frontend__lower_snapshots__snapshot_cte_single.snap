@@ -1,0 +1,14 @@
+---
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: "format!(\"{sql}\\n\\n{}\\n\\n{schema:?}\", lowered.plan)"
+---
+WITH big AS (SELECT order_id, amount FROM orders WHERE amount > 100) SELECT order_id, amount FROM big WHERE amount < 500
+
+Project [order_id AS order_id, amount AS amount]
+  Filter [amount < 500]
+    Rename AS big
+      Project [order_id AS order_id, amount AS amount]
+        Filter [amount > 100]
+          Scan public.orders
+
+[("order_id", Int, false), ("amount", Int, false)]

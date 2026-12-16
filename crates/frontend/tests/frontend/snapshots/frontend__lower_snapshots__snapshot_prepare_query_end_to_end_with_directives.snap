@@ -1,0 +1,9 @@
+---
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: prepared.plan.to_string()
+---
+Project [o.order_id AS order_id, o.amount AS total_amount, payment_count AS payment_count]
+  Aggregate [group_by: o.order_id, o.amount; aggs: COUNT(p.payment_id) AS payment_count]
+    Join [LEFT ON o.order_id = p.order_id]
+      Scan public.orders AS o
+      Scan public.payments AS p

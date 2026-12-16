@@ -1,0 +1,3 @@
+-- check: schema.toml => error: column `amount` specified in USING clause does not exist in right table
+--   text: tests/fixtures/join_using_invalid_missing.sql:4:
+--   text: USING (amount)

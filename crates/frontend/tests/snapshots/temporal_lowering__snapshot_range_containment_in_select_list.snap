@@ -1,6 +1,0 @@
----
-source: crates/frontend/tests/temporal_lowering.rs
-expression: lowered.plan.to_string()
----
-Project [id AS id, instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00' AS since_november]
-  Scan public.events

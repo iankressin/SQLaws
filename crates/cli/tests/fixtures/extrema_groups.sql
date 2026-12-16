@@ -1,3 +1,4 @@
+-- check: schema_numeric_unconstrained.toml => Violated, Proven
 -- @law not_null(marker)
 -- @law not_null(lo)
 WITH g AS (

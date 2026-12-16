@@ -1,0 +1,18 @@
+---
+source: crates/frontend/tests/frontend/temporal_lowering.rs
+expression: "where_cases(&[\"event_day = '2026-11-01'\", \"'2026-11-01' <> event_day\",\n\"local_ts < '2026-11-01 10:00'\", \"'2026-11-01 10:00' >= instant\",\n\"(event_day) > ('2026-11-01')\", \"events.instant <= '2026-11-01 10:00+00'\",\n\"'2026-11-01' = DATE '2026-11-01'\",])"
+---
+event_day = '2026-11-01'
+  => event_day = DATE '2026-11-01'
+'2026-11-01' <> event_day
+  => DATE '2026-11-01' != event_day
+local_ts < '2026-11-01 10:00'
+  => local_ts < TIMESTAMP '2026-11-01 10:00:00'
+'2026-11-01 10:00' >= instant
+  => TIMESTAMPTZ '2026-11-01 05:00:00+00' >= instant
+(event_day) > ('2026-11-01')
+  => event_day > DATE '2026-11-01'
+events.instant <= '2026-11-01 10:00+00'
+  => events.instant <= TIMESTAMPTZ '2026-11-01 10:00:00+00'
+'2026-11-01' = DATE '2026-11-01'
+  => DATE '2026-11-01' = DATE '2026-11-01'

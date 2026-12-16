@@ -1,0 +1,16 @@
+---
+source: crates/frontend/tests/frontend/temporal_lowering.rs
+expression: "where_cases(&[\"id BETWEEN 1 AND 10\", \"id NOT BETWEEN 1 AND 10\",\n\"event_day BETWEEN '2026-11-01' AND TIMESTAMP '2026-11-08 12:00'\",\n\"local_ts NOT BETWEEN DATE '2026-11-01' AND '2026-11-08'\",\n\"'2026-11-03' BETWEEN event_day AND event_day\",\n\"instant BETWEEN NULL AND '2026-11-08'\",])"
+---
+id BETWEEN 1 AND 10
+  => (id >= 1) AND (id <= 10)
+id NOT BETWEEN 1 AND 10
+  => NOT ((id >= 1) AND (id <= 10))
+event_day BETWEEN '2026-11-01' AND TIMESTAMP '2026-11-08 12:00'
+  => (event_day >= DATE '2026-11-01') AND (event_day <= DATE '2026-11-08')
+local_ts NOT BETWEEN DATE '2026-11-01' AND '2026-11-08'
+  => NOT ((local_ts >= TIMESTAMP '2026-11-01 00:00:00') AND (local_ts <= TIMESTAMP '2026-11-08 00:00:00'))
+'2026-11-03' BETWEEN event_day AND event_day
+  => (DATE '2026-11-03' >= event_day) AND (DATE '2026-11-03' <= event_day)
+instant BETWEEN NULL AND '2026-11-08'
+  => (instant >= NULL) AND (instant <= TIMESTAMPTZ '2026-11-07 19:00:00+00')

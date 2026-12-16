@@ -1,0 +1,56 @@
+---
+source: crates/frontend/tests/frontend/temporal_lowering.rs
+expression: "where_cases(&[\"event_day < TIMESTAMP '2026-11-01 12:00'\",\n\"event_day <= TIMESTAMP '2026-11-01 12:00'\",\n\"event_day > TIMESTAMP '2026-11-01 12:00'\",\n\"event_day >= TIMESTAMP '2026-11-01 12:00'\",\n\"event_day = TIMESTAMP '2026-11-01 12:00'\",\n\"event_day <> TIMESTAMP '2026-11-01 12:00'\",\n\"event_day = TIMESTAMP '2026-11-01 00:00'\",\n\"event_day >= TIMESTAMP '2026-11-01 00:00'\",\n\"TIMESTAMP '2026-11-01 12:00' > event_day\",\n\"TIMESTAMP '2026-11-01 12:00' = event_day\",\n\"event_day < TIMESTAMPTZ '2026-11-01 19:00+00'\",\n\"event_day < TIMESTAMPTZ '2026-11-01 20:00+00'\",\n\"event_day >= TIMESTAMPTZ 'infinity'\", \"local_ts = DATE '2026-11-01'\",\n\"DATE '2026-11-01' < local_ts\", \"local_ts < DATE '294277-01-01'\",\n\"local_ts > DATE '294277-01-01'\", \"local_ts = DATE '294277-01-01'\",\n\"instant >= DATE '2026-11-01'\", \"instant < TIMESTAMP '2026-11-01 10:00'\",\n\"local_ts < TIMESTAMPTZ '2026-11-01 00:00+00'\",\n\"TIMESTAMPTZ '2026-11-01 00:00+00' <> local_ts\",\n\"local_ts > TIMESTAMPTZ '294276-12-31 23:00:00+00'\",\n\"instant > TIMESTAMP '4714-11-24 00:00:00 BC'\",\n\"DATE '2026-11-01' < TIMESTAMP '2026-11-01 12:00'\",\n\"TIMESTAMPTZ '2026-11-01 00:00+00' = DATE '2026-11-01'\",])"
+---
+event_day < TIMESTAMP '2026-11-01 12:00'
+  => event_day <= DATE '2026-11-01'
+event_day <= TIMESTAMP '2026-11-01 12:00'
+  => event_day <= DATE '2026-11-01'
+event_day > TIMESTAMP '2026-11-01 12:00'
+  => event_day >= DATE '2026-11-02'
+event_day >= TIMESTAMP '2026-11-01 12:00'
+  => event_day >= DATE '2026-11-02'
+event_day = TIMESTAMP '2026-11-01 12:00'
+  => event_day < DATE '-infinity'
+event_day <> TIMESTAMP '2026-11-01 12:00'
+  => event_day >= DATE '-infinity'
+event_day = TIMESTAMP '2026-11-01 00:00'
+  => event_day = DATE '2026-11-01'
+event_day >= TIMESTAMP '2026-11-01 00:00'
+  => event_day >= DATE '2026-11-01'
+TIMESTAMP '2026-11-01 12:00' > event_day
+  => DATE '2026-11-01' >= event_day
+TIMESTAMP '2026-11-01 12:00' = event_day
+  => DATE '-infinity' > event_day
+event_day < TIMESTAMPTZ '2026-11-01 19:00+00'
+  => event_day < DATE '2026-11-02'
+event_day < TIMESTAMPTZ '2026-11-01 20:00+00'
+  => event_day <= DATE '2026-11-02'
+event_day >= TIMESTAMPTZ 'infinity'
+  => event_day >= DATE 'infinity'
+local_ts = DATE '2026-11-01'
+  => local_ts = TIMESTAMP '2026-11-01 00:00:00'
+DATE '2026-11-01' < local_ts
+  => TIMESTAMP '2026-11-01 00:00:00' < local_ts
+local_ts < DATE '294277-01-01'
+  => local_ts <= TIMESTAMP '294276-12-31 23:59:59.999999'
+local_ts > DATE '294277-01-01'
+  => local_ts >= TIMESTAMP 'infinity'
+local_ts = DATE '294277-01-01'
+  => local_ts < TIMESTAMP '-infinity'
+instant >= DATE '2026-11-01'
+  => instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00'
+instant < TIMESTAMP '2026-11-01 10:00'
+  => instant < TIMESTAMPTZ '2026-11-01 05:00:00+00'
+local_ts < TIMESTAMPTZ '2026-11-01 00:00+00'
+  => local_ts < TIMESTAMP '2026-11-01 05:00:00'
+TIMESTAMPTZ '2026-11-01 00:00+00' <> local_ts
+  => TIMESTAMP '2026-11-01 05:00:00' != local_ts
+local_ts > TIMESTAMPTZ '294276-12-31 23:00:00+00'
+  => local_ts >= TIMESTAMP 'infinity'
+instant > TIMESTAMP '4714-11-24 00:00:00 BC'
+  => instant >= TIMESTAMPTZ '4714-11-24 00:00:00+00 BC'
+DATE '2026-11-01' < TIMESTAMP '2026-11-01 12:00'
+  => TIMESTAMP '2026-11-01 00:00:00' < TIMESTAMP '2026-11-01 12:00:00'
+TIMESTAMPTZ '2026-11-01 00:00+00' = DATE '2026-11-01'
+  => TIMESTAMPTZ '2026-11-01 00:00:00+00' = TIMESTAMPTZ '2026-10-31 19:00:00+00'

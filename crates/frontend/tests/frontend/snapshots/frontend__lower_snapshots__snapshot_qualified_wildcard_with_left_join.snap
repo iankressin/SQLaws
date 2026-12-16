@@ -1,0 +1,8 @@
+---
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: lowered.plan.to_string()
+---
+Project [o.order_id AS order_id, o.customer_id AS customer_id, o.amount AS amount, o.note AS note, p.amount AS payment_amount]
+  Join [LEFT ON o.order_id = p.order_id]
+    Scan public.orders AS o
+    Scan public.payments AS p

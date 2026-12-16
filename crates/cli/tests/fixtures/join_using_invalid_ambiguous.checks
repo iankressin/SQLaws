@@ -1,0 +1,3 @@
+-- check: schema.toml => error: common column name `order_id` appears more than once in left table
+--   text: tests/fixtures/join_using_invalid_ambiguous.sql:5:
+--   text: USING (order_id)

@@ -1,0 +1,44 @@
+---
+source: crates/frontend/tests/frontend/temporal_lowering.rs
+expression: "where_cases(&[\"instant <@ tstzrange('2026-11-01', '2026-11-08')\",\n\"tstzrange('2026-11-01', '2026-11-08', '(]') @> instant\",\n\"instant <@ tstzrange(DATE '2026-11-01', NULL::timestamptz, '[]')\",\n\"local_ts <@ tsrange(NULL, '2026-11-08 12:00', '()')\",\n\"local_ts <@ tsrange(NULL, NULL)\",\n\"local_ts <@ tsrange('2026-11-01 10:00', '2026-11-01 10:00', '[]')\",\n\"local_ts <@ tsrange('2026-11-01 10:00', '2026-11-01 10:00', '(]')\",\n\"event_day <@ daterange('2026-11-01', '2026-11-08', '[]')\",\n\"event_day <@ daterange('2026-11-01', '2026-11-02', '()')\",\n\"event_day <@ daterange('2026-11-01', '2026-11-01', '(]')\",\n\"event_day <@ daterange('-infinity', 'infinity', '[]')\",\n\"event_day <@ daterange('-infinity', 'infinity', '()')\",\n\"instant <@ '[2026-11-01,2026-11-08)'::tstzrange\",\n\"instant <@ CAST('(\\\"2026-11-01 10:00\\\",]' AS tstzrange)\",\n\"event_day <@ daterange '[2026-11-01,2026-11-08]'\",\n\"event_day <@ ' EMPTY '::daterange\", \"local_ts <@ '(,)'::tsrange\",\n\"NOT (event_day <@ daterange('2026-11-01', NULL))\",\n\"NULL <@ daterange('2026-11-01', '2026-11-08')\",\n\"(event_day) <@ (daterange('2026-11-01', '2026-11-08'))\",])"
+---
+instant <@ tstzrange('2026-11-01', '2026-11-08')
+  => (instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00') AND (instant < TIMESTAMPTZ '2026-11-07 19:00:00+00')
+tstzrange('2026-11-01', '2026-11-08', '(]') @> instant
+  => (instant > TIMESTAMPTZ '2026-10-31 19:00:00+00') AND (instant <= TIMESTAMPTZ '2026-11-07 19:00:00+00')
+instant <@ tstzrange(DATE '2026-11-01', NULL::timestamptz, '[]')
+  => instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00'
+local_ts <@ tsrange(NULL, '2026-11-08 12:00', '()')
+  => local_ts < TIMESTAMP '2026-11-08 12:00:00'
+local_ts <@ tsrange(NULL, NULL)
+  => local_ts >= TIMESTAMP '-infinity'
+local_ts <@ tsrange('2026-11-01 10:00', '2026-11-01 10:00', '[]')
+  => (local_ts >= TIMESTAMP '2026-11-01 10:00:00') AND (local_ts <= TIMESTAMP '2026-11-01 10:00:00')
+local_ts <@ tsrange('2026-11-01 10:00', '2026-11-01 10:00', '(]')
+  => local_ts < TIMESTAMP '-infinity'
+event_day <@ daterange('2026-11-01', '2026-11-08', '[]')
+  => (event_day >= DATE '2026-11-01') AND (event_day < DATE '2026-11-09')
+event_day <@ daterange('2026-11-01', '2026-11-02', '()')
+  => event_day < DATE '-infinity'
+event_day <@ daterange('2026-11-01', '2026-11-01', '(]')
+  => event_day < DATE '-infinity'
+event_day <@ daterange('-infinity', 'infinity', '[]')
+  => (event_day >= DATE '-infinity') AND (event_day <= DATE 'infinity')
+event_day <@ daterange('-infinity', 'infinity', '()')
+  => (event_day > DATE '-infinity') AND (event_day < DATE 'infinity')
+instant <@ '[2026-11-01,2026-11-08)'::tstzrange
+  => (instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00') AND (instant < TIMESTAMPTZ '2026-11-07 19:00:00+00')
+instant <@ CAST('("2026-11-01 10:00",]' AS tstzrange)
+  => instant > TIMESTAMPTZ '2026-11-01 05:00:00+00'
+event_day <@ daterange '[2026-11-01,2026-11-08]'
+  => (event_day >= DATE '2026-11-01') AND (event_day < DATE '2026-11-09')
+event_day <@ ' EMPTY '::daterange
+  => event_day < DATE '-infinity'
+local_ts <@ '(,)'::tsrange
+  => local_ts >= TIMESTAMP '-infinity'
+NOT (event_day <@ daterange('2026-11-01', NULL))
+  => NOT (event_day >= DATE '2026-11-01')
+NULL <@ daterange('2026-11-01', '2026-11-08')
+  => (NULL >= DATE '2026-11-01') AND (NULL < DATE '2026-11-08')
+(event_day) <@ (daterange('2026-11-01', '2026-11-08'))
+  => (event_day >= DATE '2026-11-01') AND (event_day < DATE '2026-11-08')

@@ -1,9 +1,0 @@
----
-source: crates/frontend/tests/lower_snapshots.rs
-expression: "format!(\"{}\", prepared.plan)"
----
-Project [t.order_id AS order_id, t.total AS total]
-  Rename AS t
-    Project [order_id AS order_id, total AS total]
-      Aggregate [group_by: order_id; aggs: SUM(amount) AS total]
-        Scan public.payments

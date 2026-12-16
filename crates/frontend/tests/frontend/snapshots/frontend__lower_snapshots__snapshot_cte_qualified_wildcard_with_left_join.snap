@@ -1,0 +1,14 @@
+---
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: "format!(\"{sql}\\n\\n{}\\n\\n{schema:?}\", lowered.plan)"
+---
+WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) SELECT o.note, p.* FROM orders o LEFT JOIN paid p ON o.order_id = p.order_id
+
+Project [o.note AS note, p.order_id AS order_id, p.paid_amount AS paid_amount]
+  Join [LEFT ON o.order_id = p.order_id]
+    Scan public.orders AS o
+    Rename AS p
+      Project [order_id AS order_id, amount AS paid_amount]
+        Scan public.payments
+
+[("note", Text, true), ("order_id", Int, true), ("paid_amount", Int, true)]

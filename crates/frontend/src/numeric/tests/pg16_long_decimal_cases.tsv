@@ -1,0 +1,35 @@
+prefix	fill	count	suffix	expected
+1	0	131_071		digest 131_072 0x113f_8eac_9ba2_2324
+1	0	131_072		overflow
+	9	131_072		digest 131_072 0xab2a_0af9_f6cc_2325
+	9	131_073		overflow
+-	9	131_072	.5	digest 131_075 0x1294_9466_76cc_4f35
+	9	131_072	.4999	digest 131_077 0x7326_6e54_3d84_1d58
+	0	200_000	1	1
+-	0	200_000	1.5	-1.5
+0.	0	16_383		0
+0.	0	16_384		overflow
+1.	0	16_383		1
+1.	0	16_384		overflow
+1.	0	16_384	e1	10
+1.	0	16_384	e-0	overflow
+0.	0	16_382	1	digest 16_385 0x7f43_9eb6_f382_9afe
+0.	0	16_383	1	overflow
+-0.	0	16_382	5	digest 16_386 0x7abf_4f07_9add_d7e5
+.	0	16_383	e-1	overflow
+0.	0	16_384	e1	0
+1	0	131_072	e-1	digest 131_072 0x113f_8eac_9ba2_2324
+1	0	131_072	e-0	overflow
+1	0	131_071	e1	overflow
+1	_0	131_071		digest 131_072 0x113f_8eac_9ba2_2324
+1	_0	131_072		overflow
+1	0	140_000	e-8929	digest 131_072 0x113f_8eac_9ba2_2324
+1.	5	16_383		digest 16_385 0x1413_2dc5_2594_dae7
+1.	5	16_383	0	overflow
+1.	5	16_384	e1	digest 16_386 0xcd07_d7a7_e321_c390
+	9	131_072	x	syntax
+	9	131_073	x	syntax
+	9	131_073	_	syntax
+	9	131_073	e-1	digest 131_074 0x8682_8e77_cfda_1818
+ 	0	131_073	.0 	0
+0.	0	16_383	_0	overflow

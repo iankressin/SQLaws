@@ -1,3 +1,4 @@
+-- check: schema_text_order.toml => Violated, Proven, Violated
 -- @law unique(label)
 -- @law not_null(label)
 -- @law preserves_count(letters, filtered = true)

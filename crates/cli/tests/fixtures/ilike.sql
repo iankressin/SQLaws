@@ -1,3 +1,4 @@
+-- check: schema_text_order.toml => Violated, Violated
 -- @law not_null(marker)
 -- @law preserves_count(letters)
 SELECT NULL AS marker

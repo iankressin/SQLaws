@@ -1,0 +1,35 @@
+---
+source: crates/frontend/tests/frontend/temporal_named_zones.rs
+expression: session + &report
+---
+[session] time_zone = "America/New_York"
+instant = TIMESTAMP '2026-03-08 02:30'
+  => instant = TIMESTAMPTZ '2026-03-08 07:30:00+00'
+instant = TIMESTAMP '2026-03-08 03:30'
+  => instant = TIMESTAMPTZ '2026-03-08 07:30:00+00'
+instant = TIMESTAMP '2026-11-01 01:30'
+  => instant = TIMESTAMPTZ '2026-11-01 06:30:00+00'
+instant >= DATE '2026-03-08'
+  => instant >= TIMESTAMPTZ '2026-03-08 05:00:00+00'
+instant > '2026-03-08 02:30'
+  => instant > TIMESTAMPTZ '2026-03-08 07:30:00+00'
+instant = TIMESTAMP '2026-03-08 02:30'::timestamptz
+  => instant = TIMESTAMPTZ '2026-03-08 07:30:00+00'
+local_ts = TIMESTAMPTZ '2026-03-08 07:30+00'::timestamp
+  => local_ts = TIMESTAMP '2026-03-08 03:30:00'
+local_ts = TIMESTAMPTZ '2026-11-01 05:30+00'::timestamp
+  => local_ts = TIMESTAMP '2026-11-01 01:30:00'
+event_day = TIMESTAMPTZ '2026-11-01 04:30+00'::date
+  => event_day = DATE '2026-11-01'
+instant = DATE '2026-11-01'::timestamptz
+  => instant = TIMESTAMPTZ '2026-11-01 04:00:00+00'
+instant > TIMESTAMP '4714-11-24 00:00:00 BC'
+  => instant > TIMESTAMPTZ '4714-11-24 04:56:02+00 BC'
+local_ts < TIMESTAMPTZ 'infinity'
+  => local_ts < TIMESTAMP 'infinity'
+event_day >= TIMESTAMPTZ '-infinity'
+  => event_day >= DATE '-infinity'
+local_ts > TIMESTAMPTZ '294276-12-31 23:00:00+00'
+  => local_ts > TIMESTAMP '294276-12-31 18:00:00'
+event_day > TIMESTAMPTZ '294276-12-31 23:00:00+00'
+  => event_day >= DATE '294277-01-01'

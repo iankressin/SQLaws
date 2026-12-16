@@ -1,3 +1,4 @@
+-- check: schema.toml => Violated
 -- @law not_null(marker)
 WITH means AS (
   SELECT AVG(amount) AS mean_value, COUNT(*) AS n, SUM(amount) AS total

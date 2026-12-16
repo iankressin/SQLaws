@@ -1,0 +1,11 @@
+---
+source: crates/frontend/tests/frontend/temporal_named_zones.rs
+expression: session + &report
+---
+[session] time_zone = "Europe/Dublin"
+local_ts > TIMESTAMPTZ '2026-10-25 00:30+00'
+  => local_ts >= TIMESTAMP '2026-10-25 01:00:00'
+local_ts = TIMESTAMPTZ '2026-03-29 01:30+00'
+  => (local_ts = TIMESTAMP '2026-03-29 01:30:00') OR (local_ts = TIMESTAMP '2026-03-29 02:30:00')
+instant = TIMESTAMP '2026-03-29 01:30'
+  => instant = TIMESTAMPTZ '2026-03-29 01:30:00+00'

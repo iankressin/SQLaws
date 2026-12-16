@@ -1,0 +1,12 @@
+---
+source: crates/frontend/tests/frontend/lower_snapshots.rs
+expression: "format!(\"{sql}\\n\\n{}\\n\\n{schema:?}\", lowered.plan)"
+---
+WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) SELECT * FROM paid
+
+Project [paid.order_id AS order_id, paid.paid_amount AS paid_amount]
+  Rename AS paid
+    Project [order_id AS order_id, amount AS paid_amount]
+      Scan public.payments
+
+[("order_id", Int, false), ("paid_amount", Int, false)]

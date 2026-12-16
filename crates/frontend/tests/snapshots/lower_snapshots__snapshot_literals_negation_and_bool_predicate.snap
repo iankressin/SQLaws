@@ -1,9 +1,0 @@
----
-source: crates/frontend/tests/lower_snapshots.rs
-expression: "format!(\"{}\", lowered.plan)"
----
-Project [o.order_id AS order_id, -o.amount AS negated_amount, NULL AS empty_tag]
-  Filter [c.active AND (c.name = 'vip')]
-    Join [INNER ON o.customer_id = c.customer_id]
-      Scan public.orders AS o
-      Scan public.customers AS c

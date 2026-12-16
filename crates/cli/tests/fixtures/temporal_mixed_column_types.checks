@@ -1,0 +1,3 @@
+-- check: schema_events.toml => error: type mismatch in ordering comparison: expected TIMESTAMP, found TIMESTAMPTZ
+--   text: tests/fixtures/temporal_mixed_column_types.sql
+--   snapshot: temporal_mixed_column_types_stderr

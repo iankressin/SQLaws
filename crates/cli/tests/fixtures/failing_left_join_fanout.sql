@@ -1,3 +1,4 @@
+-- check: schema.toml => Violated, Violated
 -- @law unique(order_id)
 -- @law preserves_sum(orders.amount -> total_amount)
 SELECT o.order_id, o.amount AS total_amount

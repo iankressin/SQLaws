@@ -1,3 +1,4 @@
+-- check: schema.toml => Violated, Proven
 -- @law not_null(marker)
 -- @law not_null(mean_value)
 WITH means AS (

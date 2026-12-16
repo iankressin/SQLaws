@@ -1,7 +1,0 @@
----
-source: crates/frontend/tests/temporal_lowering.rs
-expression: lowered.plan.to_string()
----
-Project [token AS token, open_time AS open_time, close_time AS close_time, open AS open, high AS high, low AS low, close AS close]
-  Filter [(token = 'BTC') AND ((open_time >= TIMESTAMPTZ '2026-11-01 00:00:00+00') AND (open_time < TIMESTAMPTZ '2026-11-08 00:00:00+00'))]
-    Scan public.int_binance_token_prices

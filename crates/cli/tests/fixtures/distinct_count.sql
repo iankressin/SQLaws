@@ -1,3 +1,4 @@
+-- check: schema.toml => Violated, Proven, Proven
 -- @law unique(n)
 -- @law unique(all_n)
 -- @law not_null(n)

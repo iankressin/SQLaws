@@ -1,0 +1,7 @@
+---
+source: crates/frontend/tests/frontend/temporal_lowering.rs
+expression: lowered.plan.to_string()
+---
+Project [starts_on AS starts_on, starts_on < DATE '2026-11-01' AS early, shifts AS shifts]
+  Aggregate [group_by: starts_on; aggs: COUNT(*) AS shifts]
+    Scan public.shifts

@@ -1,3 +1,4 @@
+-- check: schema.toml => Proven, Violated
 -- @law unique(k)
 -- @law not_null(marker)
 SELECT 1 AS k, NULL AS marker FROM orders o

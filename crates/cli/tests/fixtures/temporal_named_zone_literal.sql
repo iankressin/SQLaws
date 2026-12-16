@@ -1,3 +1,4 @@
+-- check: schema_temporal.toml => Proven
 -- @law unique(open_time)
 SELECT token, open_time
 FROM int_binance_token_prices

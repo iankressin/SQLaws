@@ -1,0 +1,3 @@
+-- check: schema_numeric.toml => error: numeric field overflow
+--   text: tests/fixtures/numeric_field_overflow.sql
+--   snapshot: numeric_field_overflow_stderr

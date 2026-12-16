@@ -1,3 +1,8 @@
+-- check: schema_events.toml => Proven
+-- check: schema_events_kolkata.toml => Violated
+-- check: schema_events_sao_paulo.toml => Proven
+-- check: schema_events_unknown_zone.toml => error: invalid time_zone "Mars/Olympus_Mons"
+--   snapshot: session_unknown_time_zone_stderr
 -- @law unique(event_day)
 SELECT event_id, event_day, seen_at
 FROM events

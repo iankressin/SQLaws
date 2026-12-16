@@ -1,3 +1,4 @@
+-- check: schema.toml => Proven, Violated
 -- @law unique(order_id)
 -- @law preserves_sum(orders.amount -> amount)
 WITH paid AS (SELECT DISTINCT order_id FROM payments)
