@@ -452,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn axiom_subject_and_as_axiom_round_trip() {
+    fn axiom_subject_and_as_axiom_round_trip_and_an_absent_schema_reads_as_none() {
         for table in [TableName::public("t"), TableName::qualified("Billing", "Order Items")] {
             let axiom = as_axiom(&not_null("a"), &table).unwrap();
             assert_eq!(axiom.get("table"), Some(&Value::Table(table.name().clone())));
@@ -460,10 +460,6 @@ mod tests {
             assert_eq!(axiom.get("column"), Some(&Value::column("a")));
             assert_eq!(axiom_subject(&axiom), Ok(TableRef::of(&table)));
         }
-    }
-
-    #[test]
-    fn axiom_subject_reads_an_absent_schema_as_none() {
         let bare = not_null("a").with("table", Value::table("t"));
         let public = Value::Schema(SchemaName::public());
         let schema_kind = wrong_kind("not_null", "schema", "a schema");
@@ -610,10 +606,19 @@ mod tests {
             .with("input_schema", Value::schema("Billing"));
         let label = ledger.renamed("orders", &table).claim(LAW, &quoted).label;
         assert_eq!(label.text, format!("preserves_sum({table}.amount -> total)"));
+        let sum = by(amount_to_total(), &[("a", "x"), ("b", "b")]);
+        keyed_chain().assert_labels(&[
+            (LAW, &sum, "preserves_sum(public.orders.amount -> total, by = (a -> x, b))"),
+            (
+                AXIOM,
+                &sum,
+                "preserves_sum(public.orders.amount -> public.blocks.total, by = (a -> x, b))",
+            ),
+        ]);
     }
 
     #[test]
-    fn preserves_sum_keeps_todays_type_errors() {
+    fn preserves_sum_refuses_wrong_types_and_tables_and_filtered_axioms() {
         let typed =
             fixture(&["orders: amount int, note text", "out: total numeric, label text"], "out");
         let mismatch = |context| {
@@ -622,21 +627,15 @@ mod tests {
         };
         let (input, output) =
             (TypeContext::PreservesSumInputColumn, TypeContext::PreservesSumOutputColumn);
-        typed.assert_refuses(vec![
-            (LAW, preserves_sum("orders", "note", "total"), mismatch(input)),
-            (LAW, preserves_sum("orders", "amount", "label"), mismatch(output)),
-            (LAW, preserves_sum("orders", "note", "label"), mismatch(input)),
-        ]);
-    }
-
-    #[test]
-    fn preserves_sum_reports_a_missing_or_wrong_table_and_refuses_filtered_in_an_axiom() {
         let no_table = Call::new(law("preserves_sum"))
             .with("input_column", Value::column("amount"))
             .with("output_column", Value::column("total"));
         let column_as_table = no_table.clone().with("input_table", Value::column("orders"));
         let table_as_schema = amount_to_total().with("input_schema", Value::table("public"));
-        ledger().assert_refuses(vec![
+        typed.assert_refuses(vec![
+            (LAW, preserves_sum("orders", "note", "total"), mismatch(input)),
+            (LAW, preserves_sum("orders", "amount", "label"), mismatch(output)),
+            (LAW, preserves_sum("orders", "note", "label"), mismatch(input)),
             (LAW, no_table, missing("preserves_sum", "input_table")),
             (LAW, column_as_table, wrong_kind("preserves_sum", "input_table", "a table")),
             (LAW, table_as_schema, wrong_kind("preserves_sum", "input_schema", "a schema")),
@@ -734,7 +733,7 @@ mod tests {
     const COUNTING_LAWS: [&str; 3] = ["preserves_count", "at_most_once", "at_least_once"];
 
     #[test]
-    fn counting_laws_print_arrows_keys_and_filters() {
+    fn counting_laws_print_and_refuse_arrows_keys_and_filters() {
         let chain = keyed_chain();
         for name in COUNTING_LAWS {
             let plain = over_transactions(name);
@@ -753,14 +752,6 @@ mod tests {
                 (AXIOM, &summing, format!("{input} -> public.blocks.tx_count)")),
                 (AXIOM, &keyed, format!("{input} -> public.blocks.tx_count, {keys})")),
             ]);
-        }
-    }
-
-    #[test]
-    fn counting_laws_refuse_text_totals_filtered_axioms_and_mismatched_keys() {
-        let chain = keyed_chain();
-        for name in COUNTING_LAWS {
-            let plain = over_transactions(name);
             let text_total = plain.clone().with("output_column", Value::column("token"));
             let not_summable = LawError::NotSummable {
                 law: law(name),
@@ -797,19 +788,6 @@ mod tests {
             (LAW, hash_twice, duplicate("hash")),
         ]);
         assert!(chain.bind(LAW, &keyed(&[("block_hash", "token"), ("token", "hash")])).is_ok());
-    }
-
-    #[test]
-    fn preserves_sum_prints_its_keys_in_both_forms() {
-        let sum = by(amount_to_total(), &[("a", "x"), ("b", "b")]);
-        keyed_chain().assert_labels(&[
-            (LAW, &sum, "preserves_sum(public.orders.amount -> total, by = (a -> x, b))"),
-            (
-                AXIOM,
-                &sum,
-                "preserves_sum(public.orders.amount -> public.blocks.total, by = (a -> x, b))",
-            ),
-        ]);
     }
 
     #[test]

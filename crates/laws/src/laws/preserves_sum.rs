@@ -8,7 +8,7 @@ use crate::counts::filtered;
 use crate::example::{Example, ExampleTable, column, int_cell, select_where, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
-use crate::shared::logic::{eq, gt, int as literal};
+use crate::shared::logic::{eq, gt, int};
 use crate::shared::options::by::{By, candidate_keys};
 use crate::shared::options::filtered::Filtered;
 use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable_columns};
@@ -173,7 +173,7 @@ fn filtered_examples() -> Vec<Example> {
                 &[[Some(1), Some(5)], [Some(1), Some(-2)], [Some(1), None]],
                 &[[Some(5)]],
             ),
-            gt(column("amount"), literal(0)),
+            gt(column("amount"), int(0)),
             filtered(amount_call()),
             true,
         ),
@@ -272,7 +272,7 @@ fn customer_example(
 fn by_two_keys_examples() -> Vec<Example> {
     let site = &BY_TWO_KEYS;
     let row = |key: Option<i128>, label: &str, amount: i128| {
-        vec![int_cell(key), text(label), int(amount)]
+        vec![int_cell(key), text(label), CellValue::Int(amount)]
     };
     let matching = || vec![row(Some(1), "u", 3), row(Some(1), "v", 4), row(None, "u", 2)];
     vec![
@@ -290,7 +290,8 @@ fn by_two_keys_examples() -> Vec<Example> {
 fn by_numeric_key_examples() -> Option<Vec<Example>> {
     let two_and_a_half = CellValue::Numeric(Numeric::parse_output("2.5").ok()?);
     let example = |name, out_key, holds| {
-        let (orders, out) = (vec![vec![int(2), int(5)]], vec![vec![out_key, int(5)]]);
+        let orders = vec![vec![CellValue::Int(2), CellValue::Int(5)]];
+        let out = vec![vec![out_key, CellValue::Int(5)]];
         keyed_example(name, &BY_NUMERIC_KEY, orders, out, holds)
     };
     Some(vec![
@@ -339,7 +340,7 @@ fn amount_call() -> Call {
 }
 
 fn status_is_one() -> ScalarExpression {
-    eq(column("status"), literal(1))
+    eq(column("status"), int(1))
 }
 
 fn unkeyed_tables(orders: &[[Option<i128>; 2]], out: &[[Option<i128>; 1]]) -> [ExampleTable; 2] {
@@ -374,8 +375,4 @@ fn query_example(
     let selected: Vec<&str> = out.columns.iter().map(|column| column.name.as_str()).collect();
     let query = select_where("orders", "o", &selected, condition);
     Example::new(name, vec![orders], out, call, holds).with_query(query)
-}
-
-const fn int(value: i128) -> CellValue {
-    CellValue::Int(value)
 }

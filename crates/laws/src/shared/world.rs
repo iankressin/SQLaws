@@ -223,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn sum_is_exact_and_reads_no_rows_as_zero() {
+    fn sum_is_exact_reads_no_rows_as_zero_and_reports_cells_it_cannot_add() {
         let total = |rows| sum(&table_instance("a", rows), &ColumnName::new("a")).unwrap();
         let order = |left, right| total(left).compare(total(right)).unwrap();
         assert!(order("3", "1.5, 1.5").is_eq());
@@ -232,10 +232,6 @@ mod tests {
         assert!(order("0", "").is_eq());
         assert!(order("-0.5", "").is_lt());
         assert!(order("2.01", "2").is_gt());
-    }
-
-    #[test]
-    fn sum_reports_overflow_non_finite_cells_and_cells_it_cannot_add() {
         let (a, b) = (ColumnName::new("a"), ColumnName::new("b"));
         let text = CellValue::Text(String::from("x"));
         let cases = [

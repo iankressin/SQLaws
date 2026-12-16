@@ -94,19 +94,9 @@ impl Totals {
         }
         let total = ColumnName::new("total");
         let (input_name, output_name) = (ColumnName::new("input"), ColumnName::new("output"));
-        let (input_alias, output_alias) = (RelationName::new("input"), RelationName::new("output"));
         let host_relation = self.input.filter.apply(site.host.relation(&self.input.table)?)?;
-        let input_op = aggregate(&host_relation, &self.input.measure)?;
-        let output_op = aggregate(site.subject, &self.output_measure)?;
-        // An ungrouped aggregate returns one row even over no rows, so the join ON TRUE yields
-        // one row.
-        let input =
-            host_relation.group(&[], vec![(input_op, total.clone())])?.rename(&input_alias)?;
-        let output = site
-            .subject
-            .clone()
-            .group(&[], vec![(output_op, total.clone())])?
-            .rename(&output_alias)?;
+        let input = whole_total(host_relation, &self.input.measure, "input")?;
+        let output = whole_total(site.subject.clone(), &self.output_measure, "output")?;
         let (i, o) = (input.col(&total)?, output.col(&total)?);
         let rows = input
             .join(JoinKind::Inner, output, always())?
@@ -234,6 +224,16 @@ fn key_items(
         .zip(&keys.slots)
         .map(|(column, slot)| Ok((rows.col(column)?, slot.clone())))
         .collect()
+}
+
+// An ungrouped aggregate returns one row even over no rows, so the join ON TRUE yields one row.
+fn whole_total<'c>(
+    rows: Relation<'c>,
+    measure: &Measure,
+    alias: &str,
+) -> Result<Relation<'c>, IrError> {
+    let op = aggregate(&rows, measure)?;
+    rows.group(&[], vec![(op, ColumnName::new("total"))])?.rename(&RelationName::new(alias))
 }
 
 // SQL GROUP BY puts every NULL key in one group and emits no group for a key with no rows.

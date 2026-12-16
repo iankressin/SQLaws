@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn join_needs_renamed_sides() {
+    fn joins_need_renamed_sides_and_report_an_ambiguous_column() {
         let catalog = catalog();
         let t = table_relation(&catalog, "t");
         let same_scope = t.clone().join(JoinKind::Inner, t.clone(), always());
@@ -248,11 +248,6 @@ mod tests {
         assert!(matches!(same_scope, Err(IrError::DuplicateTableScope(_))));
         assert_eq!(left_b, ColumnRef::qualified(RelationName::new("l"), name("b")));
         assert_eq!(output_names(&joined.unwrap()), names(&["a", "b", "a", "b"]));
-    }
-
-    #[test]
-    fn col_reports_an_ambiguous_column() {
-        let catalog = catalog();
         let u = table_relation(&catalog, "u");
         let joined = table_relation(&catalog, "t").join(JoinKind::Inner, u, always()).unwrap();
         let ambiguous = IrError::AmbiguousColumn(name("a"));
