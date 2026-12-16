@@ -346,8 +346,7 @@ fn malformed_directives_are_refused_with_their_message_and_full_span() {
 }
 
 /// Directives refused at a span: the error (`after` SQL, `block` comment, `unknown` name,
-/// `duplicate` or `zero` bound), the query and the spanned text; `\n` and `\r` stand for line
-/// endings.
+/// `duplicate` or `zero` bound), the query and the spanned text; `\n` and `\r` are line endings.
 const REFUSED_DIRECTIVES: &str = r"
 after | SELECT id FROM orders\n-- @law unique(id)\n | @law unique(id)
 after | SELECT id FROM orders -- @bound 4  \r\n | @bound 4
@@ -546,8 +545,6 @@ fn unresolvable_refused_and_self_join_filtered_laws_are_errors_at_the_directive_
                SELECT id, amount FROM orders\n";
     let err = prepare_query(sql, &catalog(), None).expect_err("missing column should fail");
     assert_eq!(span_text(sql, &err), "@law not_null(missing_col)");
-    let span = err.span().expect("expected span on Ir error");
-    assert_eq!(sql[..span.offset].matches('\n').count() + 1, 3);
     let missing = ColumnRef::unqualified(ColumnName::new("missing_col"));
     assert_eq!(ir_source(&err), &IrError::UnknownColumn(missing));
 }
