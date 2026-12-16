@@ -45,8 +45,8 @@ fn run_fuzz_suite(default_cases: u32, case_strategy: BoxedStrategy<FuzzCase>) {
 fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &mut DuckDbSession) {
     let checked = Checked { case, sql: render_sql(&case.plan) };
     let bound = case.bound_spec();
-    let results = sqlws_solver::verify_in_domain(&case.plan, &bound.spec, duckdb_input_domain())
-        .unwrap_or_else(|err| {
+    let results =
+        verify_in_domain(&case.plan, &bound.spec, duckdb_input_domain()).unwrap_or_else(|err| {
             panic!("sqlws_solver::verify_in_domain failed:\n{}\nerror: {err:?}", checked.context())
         });
     assert_eq!(

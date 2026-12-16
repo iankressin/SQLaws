@@ -10,20 +10,6 @@ pub(crate) fn null_col(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable: true }
 }
 
-pub(crate) fn numeric_col(name: &str, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty: SqlType::Numeric.into(), nullable }
-}
-
-pub(crate) fn numeric_typmod_col(
-    name: &str,
-    nullable: bool,
-    precision: u16,
-    scale: i16,
-) -> ColumnDef {
-    let typmod = NumericTypmod::new(precision, scale).expect("test typmod must be valid");
-    ColumnDef { ty: ColumnType::numeric(Some(typmod)), ..numeric_col(name, nullable) }
-}
-
 pub(crate) fn numeric(text: &str) -> Numeric {
     Numeric::parse_output(text).expect("test numeric must be canonical PostgreSQL output")
 }
