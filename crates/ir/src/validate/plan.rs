@@ -34,31 +34,30 @@ pub fn validate_plan(
     catalog: &Catalog,
     plan: &RelationalExpression,
 ) -> Result<OutputSchema, IrError> {
+    use RelationalExpression::{Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan};
     match plan {
-        RelationalExpression::Scan { table, alias } => {
+        Scan { table, alias } => {
             let table_schema = lookup_table(catalog, table)?;
             validate_table_columns(table_schema)?;
             let qualifier = scan_qualifier(table, alias.as_ref());
             Ok(OutputSchema::of_table(table, table_schema).requalified(qualifier))
         }
-        RelationalExpression::Filter { input, predicate } => {
+        Filter { input, predicate } => {
             let input_schema = validate_plan(catalog, input)?;
             validate_predicate(&input_schema, predicate)?;
             Ok(input_schema)
         }
-        RelationalExpression::Project { input, items } => {
-            project_schema(&validate_plan(catalog, input)?, items)
-        }
-        RelationalExpression::Join { kind, left, right, on } => {
+        Project { input, items } => project_schema(&validate_plan(catalog, input)?, items),
+        Join { kind, left, right, on } => {
             let left_schema = validate_plan(catalog, left)?;
             let right_schema = validate_plan(catalog, right)?;
             join_schema(*kind, left_schema, right_schema, on)
         }
-        RelationalExpression::Aggregate { input, group_by, aggregates } => {
+        Aggregate { input, group_by, aggregates } => {
             aggregate_schema(&validate_plan(catalog, input)?, group_by, aggregates)
         }
-        RelationalExpression::Distinct { input } => validate_plan(catalog, input),
-        RelationalExpression::Limit { input, limit } => {
+        Distinct { input } => validate_plan(catalog, input),
+        Limit { input, limit } => {
             let schema = validate_plan(catalog, input)?;
             if limit.keys.is_empty() {
                 return Err(IrError::EmptyOrder);
@@ -71,9 +70,7 @@ pub fn validate_plan(
             }
             Ok(schema)
         }
-        RelationalExpression::Rename { input, alias } => {
-            rename_schema(validate_plan(catalog, input)?, alias)
-        }
+        Rename { input, alias } => rename_schema(validate_plan(catalog, input)?, alias),
     }
 }
 

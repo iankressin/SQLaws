@@ -11,20 +11,11 @@ pub enum PatternCase {
 impl BinaryOp {
     #[must_use]
     pub const fn pattern_case(self) -> Option<PatternCase> {
+        use BinaryOp::{Add, And, Eq, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
         match self {
-            Self::Like => Some(PatternCase::Sensitive),
-            Self::ILike => Some(PatternCase::Insensitive),
-            Self::Eq
-            | Self::Neq
-            | Self::Lt
-            | Self::Lte
-            | Self::Gt
-            | Self::Gte
-            | Self::TextBefore
-            | Self::And
-            | Self::Or
-            | Self::Add
-            | Self::Sub => None,
+            Like => Some(PatternCase::Sensitive),
+            ILike => Some(PatternCase::Insensitive),
+            Eq | Neq | Lt | Lte | Gt | Gte | TextBefore | And | Or | Add | Sub => None,
         }
     }
 }
