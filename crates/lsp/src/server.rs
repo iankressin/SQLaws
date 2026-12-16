@@ -23,7 +23,7 @@ use thiserror::Error;
 
 use crate::check::{CheckError, CheckJob};
 use crate::report::FileReport;
-use crate::session::{Inputs, ReadPlan, RevisionExhausted, Session, Trigger};
+use crate::session::{Inputs, ReadPlan, RevisionExhausted, Session, Trigger, Update};
 use crate::{help, results, tokens, worker};
 
 const CHECK: &str = "sqlws.check";
@@ -179,12 +179,12 @@ fn event_loop(
                     Err(ServerError::UnexpectedExit)
                 };
             }
-            Message::Notification(note) => {
-                if phase == Phase::Running {
-                    handle_notification(connection, &mut session, note, clock())?;
+            Message::Notification(note) if phase == Phase::Running => {
+                if let Some(update) = handle_notification(&mut session, note, clock())? {
+                    publish(connection, &mut session, update)?;
                 }
             }
-            Message::Response(_) => {}
+            Message::Notification(_) | Message::Response(_) => {}
         }
     }
 }
@@ -386,42 +386,31 @@ fn initialize_result() -> InitializeResult {
     InitializeResult { capabilities, ..InitializeResult::default() }
 }
 
-fn handle_notification(
-    connection: &Connection,
-    session: &mut Session,
-    note: Notification,
-    now: Instant,
-) -> Result<(), ServerError> {
+fn handle_notification(session: &mut Session, note: Notification, now: Instant) -> Update {
     match note.method.as_str() {
-        DidOpenTextDocument::METHOD => {
-            if let Ok(params) = serde_json::from_value(note.params)
-                && let Some(update) = session.open(params, now)?
-            {
-                publish(connection, session, update)?;
-            }
-        }
-        DidChangeTextDocument::METHOD => {
-            if let Ok(params) = serde_json::from_value(note.params)
-                && let Some(update) = session.change(params, now)?
-            {
-                publish(connection, session, update)?;
-            }
-        }
+        DidOpenTextDocument::METHOD => match serde_json::from_value(note.params) {
+            Ok(params) => session.open(params, now),
+            Err(_) => Ok(None),
+        },
+        DidChangeTextDocument::METHOD => match serde_json::from_value(note.params) {
+            Ok(params) => session.change(params, now),
+            Err(_) => Ok(None),
+        },
         DidSaveTextDocument::METHOD => {
             if let Ok(params) = serde_json::from_value(note.params) {
                 session.save(params, now)?;
             }
+            Ok(None)
         }
         DidCloseTextDocument::METHOD => {
-            if let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(note.params)
-                && let Some(document) = session.close(&params.text_document.uri)
-            {
-                let uri = params.text_document.uri;
-                let clear = PublishDiagnosticsParams::new(uri, Vec::new(), Some(document.version));
-                publish(connection, session, clear)?;
-            }
+            let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(note.params)
+            else {
+                return Ok(None);
+            };
+            let uri = params.text_document.uri;
+            let version = session.close(&uri).map(|document| document.version);
+            Ok(version.map(|version| PublishDiagnosticsParams::new(uri, Vec::new(), Some(version))))
         }
-        _ => {}
+        _ => Ok(None),
     }
-    Ok(())
 }

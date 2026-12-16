@@ -69,14 +69,6 @@ struct Active {
     cancel: Option<Sender<()>>,
 }
 
-impl Active {
-    fn cancel(&mut self) {
-        if let Some(sender) = self.cancel.take() {
-            let _ = sender.try_send(());
-        }
-    }
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct Checks {
     pending: VecDeque<CheckJob>,
@@ -115,15 +107,9 @@ impl Checks {
         self.pending.retain(|job| &job.uri != uri);
         if let Some(active) = &mut self.active
             && &active.uri == uri
+            && let Some(sender) = active.cancel.take()
         {
-            active.cancel();
-        }
-    }
-
-    pub(crate) fn shutdown(&mut self) {
-        self.pending.clear();
-        if let Some(active) = &mut self.active {
-            active.cancel();
+            let _ = sender.try_send(());
         }
     }
 }
