@@ -43,6 +43,8 @@ impl Value {
     }
 }
 
+pub(crate) type KeyPairs = Vec<(ColumnName, ColumnName)>;
+
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Call {
     law: LawName,
@@ -128,10 +130,7 @@ impl<'a> Args<'a> {
         Ok(flag.unwrap_or(false))
     }
 
-    pub(crate) fn key_map(
-        &mut self,
-        field: &'static str,
-    ) -> Result<Vec<(ColumnName, ColumnName)>, LawError> {
+    pub(crate) fn key_map(&mut self, field: &'static str) -> Result<KeyPairs, LawError> {
         let pairs = self.read(field, "a key map", |value| {
             if let Value::Pairs(pairs) = value { Some(pairs.clone()) } else { None }
         })?;

@@ -4,6 +4,7 @@ use sqlws_ir::{
     CellValue, ColumnName, Date, IrError, LawName, Numeric, SqlType, TableInstance, Timestamp,
 };
 
+use crate::call::KeyPairs;
 use crate::law::LawError;
 use crate::relation::Relation;
 use crate::shared::logic::{TwoValued, all, same};
@@ -14,7 +15,7 @@ const MOST_CANDIDATE_KEYS: usize = 2;
 
 #[derive(Debug, Clone, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct By {
-    pairs: Vec<(ColumnName, ColumnName)>,
+    pairs: KeyPairs,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -34,7 +35,7 @@ impl By {
         law: &LawName,
         input: &Relation<'_>,
         output: &Relation<'_>,
-        pairs: Vec<(ColumnName, ColumnName)>,
+        pairs: KeyPairs,
     ) -> Result<Self, LawError> {
         if pairs.is_empty() {
             return Ok(Self::default());
@@ -144,10 +145,7 @@ pub(crate) fn row_keys(
     Ok(keys.into_iter().map(|key| key.into_iter().map(key_cell).collect()).collect())
 }
 
-pub(crate) fn candidate_keys(
-    input: &Relation<'_>,
-    output: &Relation<'_>,
-) -> Vec<Vec<(ColumnName, ColumnName)>> {
+pub(crate) fn candidate_keys(input: &Relation<'_>, output: &Relation<'_>) -> Vec<KeyPairs> {
     let inputs = unique_columns(input);
     let outputs = unique_columns(output);
     let same_name = outputs.iter().filter_map(|output_column| {
@@ -157,7 +155,7 @@ pub(crate) fn candidate_keys(
     let any_name = outputs.iter().flat_map(|output_column| {
         inputs.iter().map(move |input_column| (input_column, output_column))
     });
-    let mut chosen: Vec<(ColumnName, ColumnName)> = Vec::new();
+    let mut chosen = KeyPairs::new();
     for ((input_name, input_type), (output_name, output_type)) in same_name.chain(any_name) {
         let taken = chosen.iter().any(|(input_taken, output_taken)| {
             input_taken == input_name || output_taken == output_name
@@ -202,7 +200,7 @@ mod tests {
         ])
     }
 
-    fn pairs(list: &[(&str, &str)]) -> Vec<(ColumnName, ColumnName)> {
+    fn pairs(list: &[(&str, &str)]) -> KeyPairs {
         list.iter().map(|(input, output)| (name(input), name(output))).collect()
     }
 

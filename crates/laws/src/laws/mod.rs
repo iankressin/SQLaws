@@ -170,8 +170,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use sqlws_ir::{
-        ClaimLabel, ColumnName, ColumnRef, IrError, JoinKind, RelationName, SchemaName, SqlType,
-        TypeContext, validate_claim, validate_plan,
+        ClaimLabel, ColumnRef, IrError, JoinKind, RelationName, SchemaName, SqlType, TypeContext,
+        validate_claim, validate_plan,
     };
 
     use super::preserves_sum::amount_to_total;
@@ -183,7 +183,7 @@ mod tests {
     use crate::shared::logic::always;
     use crate::shared::world::WorldError;
     use crate::testing::{
-        Fixture, LawSubject, PublicHost, fixture, law, says, table_instance, table_relation,
+        Fixture, LawSubject, PublicHost, fixture, law, name, says, table_instance, table_relation,
     };
 
     const LAW: Form = Form::Law;
@@ -247,10 +247,6 @@ mod tests {
         }
     }
 
-    fn column(name: &str) -> ColumnName {
-        ColumnName::new(name)
-    }
-
     fn missing(law_name: &str, field: &'static str) -> LawError {
         LawError::MissingField { law: law(law_name), field }
     }
@@ -263,13 +259,13 @@ mod tests {
         LawError::FilteredRefused { law: law(law_name), reason: FilterRefusal::InAxiom }
     }
 
-    fn unknown_column(table: &str, name: &str) -> LawError {
+    fn unknown_column(table: &str, column: &str) -> LawError {
         let qualifier = TableName::public(table).qualifier();
-        LawError::Ir(IrError::UnknownColumn(ColumnRef::qualified(qualifier, column(name))))
+        LawError::Ir(IrError::UnknownColumn(ColumnRef::qualified(qualifier, name(column))))
     }
 
-    fn duplicate(name: &str) -> LawError {
-        LawError::Ir(IrError::DuplicateColumnName(column(name)))
+    fn duplicate(column: &str) -> LawError {
+        LawError::Ir(IrError::DuplicateColumnName(name(column)))
     }
 
     fn unique(columns: &[&str]) -> Call {
@@ -337,7 +333,7 @@ mod tests {
 
     #[test]
     fn unique_names_an_unknown_column_as_its_subject_does() {
-        let bare = LawError::Ir(IrError::UnknownColumn(ColumnRef::unqualified(column("zz"))));
+        let bare = LawError::Ir(IrError::UnknownColumn(ColumnRef::unqualified(name("zz"))));
         table_t().assert_refuses(vec![
             (LAW, unique(&["a", "zz"]), bare),
             (AXIOM, unique(&["a", "zz"]), unknown_column("t", "zz")),
@@ -408,7 +404,7 @@ mod tests {
         let right = left.clone().rename(&RelationName::new("r")).unwrap();
         let subject = left.join(JoinKind::Inner, right, always()).unwrap();
         let site = Site { subject: &subject, host: &host, form: LAW };
-        let ambiguous = LawError::Ir(IrError::AmbiguousColumn(column("a")));
+        let ambiguous = LawError::Ir(IrError::AmbiguousColumn(name("a")));
         assert_eq!(bind(&not_null("a"), &site), Err(ambiguous));
     }
 
@@ -711,13 +707,13 @@ mod tests {
     #[test]
     fn counting_laws_print_and_refuse_arrows_keys_and_filters() {
         let chain = keyed_chain();
-        for name in ["preserves_count", "at_most_once", "at_least_once"] {
-            let plain = over_transactions(name);
+        for law_name in ["preserves_count", "at_most_once", "at_least_once"] {
+            let plain = over_transactions(law_name);
             let summing = tx_count(plain.clone());
             let keyed = by(summing.clone(), &[("block_hash", "hash")]);
             let by_token = filtered(by(plain.clone(), &[("token", "token")]));
             let (input, keys) =
-                (format!("{name}(public.transactions"), "by = (block_hash -> hash)");
+                (format!("{law_name}(public.transactions"), "by = (block_hash -> hash)");
             chain.assert_labels(&[
                 (LAW, &plain, format!("{input})")),
                 (LAW, &summing, format!("{input} -> tx_count)")),
@@ -730,16 +726,16 @@ mod tests {
             ]);
             let text_total = plain.clone().with("output_column", Value::column("token"));
             let not_summable = LawError::NotSummable {
-                law: law(name),
-                column: column("token"),
+                law: law(law_name),
+                column: name("token"),
                 actual: SqlType::Text,
             };
             let mismatched = by(plain.clone(), &[("block_hash", "number")]);
             let key_mismatch = LawError::KeyTypeMismatch {
-                law: law(name),
-                input: column("block_hash"),
+                law: law(law_name),
+                input: name("block_hash"),
                 input_type: SqlType::Text,
-                output: column("number"),
+                output: name("number"),
                 output_type: SqlType::Int,
             };
             chain.assert_refuses(vec![
@@ -747,8 +743,8 @@ mod tests {
                 (LAW, mismatched.clone(), key_mismatch.clone()),
                 (LAW, tx_count(mismatched), key_mismatch),
                 (AXIOM, text_total, not_summable),
-                (AXIOM, filtered(plain.clone()), in_axiom(name)),
-                (AXIOM, filtered(by(plain, &[("token", "token")])), in_axiom(name)),
+                (AXIOM, filtered(plain.clone()), in_axiom(law_name)),
+                (AXIOM, filtered(by(plain, &[("token", "token")])), in_axiom(law_name)),
             ]);
         }
     }
@@ -850,19 +846,19 @@ mod tests {
     #[test]
     fn no_overlap_errors() {
         let mut cases = Vec::new();
-        for (name, actual) in
+        for (column, actual) in
             [("token", SqlType::Text), ("live", SqlType::Bool), ("blob", SqlType::Opaque)]
         {
             let error =
-                LawError::NotOrderable { law: law("no_overlap"), column: column(name), actual };
-            cases.push((LAW, no_overlap(name, "open_time"), error.clone()));
-            cases.push((LAW, no_overlap("open_time", name), error));
+                LawError::NotOrderable { law: law("no_overlap"), column: name(column), actual };
+            cases.push((LAW, no_overlap(column, "open_time"), error.clone()));
+            cases.push((LAW, no_overlap("open_time", column), error));
         }
         let bounds = LawError::BoundTypeMismatch {
             law: law("no_overlap"),
-            start: column("open_date"),
+            start: name("open_date"),
             start_type: SqlType::Date,
-            end: column("close_at"),
+            end: name("close_at"),
             end_type: SqlType::Timestamp,
         };
         cases.extend([
