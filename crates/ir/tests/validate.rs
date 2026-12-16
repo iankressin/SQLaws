@@ -9,10 +9,11 @@ use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
     AggFunc, AggOp, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
     ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal, IrError,
-    JoinKind, LawName, Literal, Numeric as NumericValue, NumericTypmod, OutputColumn, OutputSchema,
-    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
-    TableQualifier, TableSchema, Timestamp as TimestampValue, TypeContext, VerificationBound,
-    VerificationSpec, validate_catalog, validate_plan, validate_spec,
+    JoinKind, LawName, Literal, Message, Numeric as NumericValue, NumericTypmod, OutputColumn,
+    OutputSchema, Piece, Probe, ProjectionItem, RelationName, RelationalExpression,
+    ScalarExpression, SqlType, TableName, TableQualifier, TableSchema, Timestamp as TimestampValue,
+    TypeContext, VerificationBound, VerificationSpec, validate_catalog, validate_claim,
+    validate_plan, validate_spec,
 };
 
 type Plan = RelationalExpression;
@@ -153,6 +154,17 @@ fn assert_outcomes(catalog: &Catalog, cases: Vec<(Plan, Outcome)>) {
     for (plan, expected) in cases {
         assert_eq!(validate_plan(catalog, &plan).map(|_| ()), expected, "{plan}");
     }
+}
+
+/// Projects every `(expr, alias)` over `input` and expects one output column per row.
+fn assert_projection<const N: usize>(
+    catalog: &Catalog,
+    input: Plan,
+    rows: [(Expr, &str, SqlType, bool); N],
+) {
+    let expected = rows.iter().map(|(_, alias, ty, nullable)| out(alias, *ty, *nullable)).collect();
+    let plan = project(input, rows.map(|(expr, alias, _, _)| (expr, alias)));
+    assert_eq!(validate_plan(catalog, &plan), Ok(schema(expected)));
 }
 
 fn assert_predicates(catalog: &Catalog, table: &str, cases: Vec<(Expr, Outcome)>) {
@@ -374,41 +386,52 @@ fn aggregate_typing_and_nullability_for_sum_and_count() {
 
 #[test]
 fn null_tests_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
-    let plan = project(
-        scan("orders"),
-        [
-            (Expr::unary(IsNull, col("note")), "note_is_null"),
-            (Expr::unary(IsNotNull, col("discount")), "discount_present"),
-            (Expr::unary(IsNull, null()), "null_is_null"),
-            (eq(col("amount"), null()), "eq_null"),
-            (bin(Add, col("amount"), null()), "add_null"),
-            (bin(Sub, col("amount"), col("discount")), "sub_nullable"),
-            (bin(Add, col("amount"), int(1)), "add_non_null"),
-            (Expr::unary(Neg, col("discount")), "neg_nullable"),
-            (Expr::unary(Not, col("active")), "not_nullable"),
-        ],
-    );
-    assert_eq!(
-        validate_plan(&sample_catalog(), &plan),
-        Ok(schema(vec![
-            out("note_is_null", Bool, false),
-            out("discount_present", Bool, false),
-            out("null_is_null", Bool, false),
-            out("eq_null", Bool, true),
-            out("add_null", Int, true),
-            out("sub_nullable", Int, true),
-            out("add_non_null", Int, false),
-            out("neg_nullable", Int, true),
-            out("not_nullable", Bool, true),
-        ]))
-    );
+    let rows = [
+        (Expr::unary(IsNull, col("note")), "note_is_null", Bool, false),
+        (Expr::unary(IsNotNull, col("discount")), "discount_present", Bool, false),
+        (Expr::unary(IsNull, null()), "null_is_null", Bool, false),
+        (eq(col("amount"), null()), "eq_null", Bool, true),
+        (bin(Add, col("amount"), null()), "add_null", Int, true),
+        (bin(Sub, col("amount"), col("discount")), "sub_nullable", Int, true),
+        (bin(Add, col("amount"), int(1)), "add_non_null", Int, false),
+        (Expr::unary(Neg, col("discount")), "neg_nullable", Int, true),
+        (Expr::unary(Not, col("active")), "not_nullable", Bool, true),
+    ];
+    assert_projection(&sample_catalog(), scan("orders"), rows);
 }
 
-fn claim_without_probes(text: &str) -> Claim {
+/// A claim labelled `law(args)` for law `law`, checked by `probes`.
+fn claim(text: &str, probes: Vec<Probe>) -> Claim {
     let law = LawName::new(text.split('(').next().unwrap_or(text));
-    Claim {
-        label: ClaimLabel { law, text: text.to_owned(), part_of: None, on: None },
-        probes: vec![],
+    Claim { label: ClaimLabel { law, text: text.to_owned(), part_of: None, on: None }, probes }
+}
+
+#[test]
+fn validates_every_probe_and_every_piece_against_the_columns_it_returns() {
+    let catalog = catalog([("orders", vec![def("id", Int, false), def("amount", Int, true)])]);
+    let probe = |rows, says| Probe { rows, says: Message(says) };
+    let null_amount =
+        |says| probe(filter(scan("orders"), Expr::unary(IsNull, col("amount"))), says);
+    let value = |name| Piece::Value(ColumnName::new(name));
+    let count = |name| Piece::Count(ColumnName::new(name));
+    let returned =
+        vec![Piece::Text(String::from("amount is NULL, id = ")), value("id"), count("amount")];
+    let unknown_ghost = Err(IrError::UnknownColumn(cref("ghost")));
+    let self_join = join_on_true(scan("orders a"), scan("orders b"));
+    let cases = [
+        (vec![null_amount(returned)], Ok(())),
+        (vec![], Err(IrError::ClaimWithoutProbes { claim: String::from("not_null(amount)") })),
+        (vec![probe(scan("ghost"), vec![])], Err(IrError::UnknownTable(qualifier("public.ghost")))),
+        (vec![null_amount(vec![value("ghost")])], unknown_ghost.clone()),
+        (vec![null_amount(vec![count("ghost")])], unknown_ghost.clone()),
+        (
+            vec![probe(self_join, vec![value("id")])],
+            Err(IrError::AmbiguousColumn(ColumnName::new("id"))),
+        ),
+        (vec![null_amount(vec![]), null_amount(vec![value("ghost")])], unknown_ghost),
+    ];
+    for (probes, expected) in cases {
+        assert_eq!(validate_claim(&catalog, &claim("not_null(amount)", probes)), expected);
     }
 }
 
@@ -416,8 +439,8 @@ fn claim_without_probes(text: &str) -> Claim {
 fn validate_spec_reports_the_first_bad_claim() {
     let spec = VerificationSpec {
         catalog: sample_catalog(),
-        axioms: vec![claim_without_probes("unique(public.orders.id)")],
-        laws: vec![claim_without_probes("not_null(total)")],
+        axioms: vec![claim("unique(public.orders.id)", vec![])],
+        laws: vec![claim("not_null(total)", vec![])],
         max_bound: VerificationBound::new(2).unwrap(),
     };
     let without_probes = |claim: &str| Err(IrError::ClaimWithoutProbes { claim: claim.to_owned() });
@@ -490,22 +513,52 @@ fn catalog_validation_rejects_duplicate_columns_and_plans_reject_unknown_tables(
 }
 
 #[test]
-fn column_ref_matches_and_output_schema_resolve_via_public_api() {
-    let (orders, customers) = (qualifier("public.orders"), qualifier("public.customers"));
-    let id = ColumnName::new("id");
-    assert!(cref("public.orders.id").matches(Some(&orders), &id));
-    assert!(!cref("public.orders.id").matches(Some(&customers), &id));
-    assert!(cref("id").matches(Some(&customers), &id));
+fn table_schema_and_catalog_lookups_return_expected_entries() {
+    let (id, note) = (def("id", Int, false), def("note", Text, true));
+    let users = TableSchema { columns: vec![id.clone(), note.clone()] };
+    let column = |name| users.column(&ColumnName::new(name));
+    assert_eq!([column("id"), column("note"), column("missing")], [Some(&id), Some(&note), None]);
 
-    let schema = OutputSchema::from_columns(vec![
-        out("public.orders.id", Int, false),
-        out("public.customers.id", Int, true),
-        out("total", Int, true),
-    ]);
-    assert_eq!(schema.resolve(&cref("public.orders.id")), Ok(&out("public.orders.id", Int, false)));
-    let total = ColumnName::new("total");
-    assert_eq!(schema.resolve_unqualified(&total), Ok(&out("total", Int, true)));
-    assert_eq!(schema.resolve_unqualified(&id), Err(IrError::AmbiguousColumn(id.clone())));
+    let catalog = catalog([("users", users.columns.clone())]);
+    assert_eq!(catalog.table(&table_name("users")), Some(&users));
+    assert_eq!(catalog.table(&table_name("orders")), None);
+    assert!(Catalog::default().tables.is_empty());
+}
+
+#[test]
+fn output_schema_resolves_unique_columns_and_detects_ambiguous_tables_before_columns() {
+    let order_id = out("public.orders.id", Int, false);
+    let only_public = out("public.orders.only_public", Int, false);
+    let billing_order_id = out("billing.orders.id", Int, true);
+    let customer_id = out("public.customers.id", Int, true);
+    let total = out("total", Int, true);
+    let columns = vec![order_id.clone(), only_public.clone(), billing_order_id.clone()];
+    let both = schema(columns.clone());
+    let with_total = schema([columns, vec![customer_id, total.clone()]].concat());
+    let single = schema(vec![order_id.clone()]);
+    let unknown = |path| Err(IrError::UnknownColumn(cref(path)));
+    let ambiguous_id = Err(IrError::AmbiguousColumn(ColumnName::new("id")));
+    let ambiguous_orders = Err(IrError::AmbiguousTable(RelationName::new("orders")));
+    let cases = [
+        (&with_total, "public.orders.id", Ok(&order_id)),
+        (&with_total, "billing.orders.id", Ok(&billing_order_id)),
+        (&with_total, "only_public", Ok(&only_public)),
+        (&with_total, "total", Ok(&total)),
+        (&with_total, "id", ambiguous_id.clone()),
+        (&with_total, "public.orders.missing", unknown("public.orders.missing")),
+        (&both, "orders.id", ambiguous_orders.clone()),
+        (&both, "orders.only_public", ambiguous_orders),
+        (&both, "ghost.id", unknown("ghost.id")),
+        (&single, "orders.id", Ok(&order_id)),
+        (&single, "billing.orders.id", unknown("billing.orders.id")),
+    ];
+    for (schema, path, expected) in cases {
+        assert_eq!(schema.resolve(&cref(path)), expected, "{path}");
+    }
+    let unqualified = |name| with_total.resolve_unqualified(&ColumnName::new(name));
+    assert_eq!(unqualified("total"), Ok(&total));
+    assert_eq!(unqualified("id"), ambiguous_id);
+    assert_eq!(unqualified("missing"), unknown("missing"));
 }
 
 #[test]
@@ -579,19 +632,14 @@ fn ordering_accepts_same_temporal_types_and_typed_nulls_and_rejects_mixed_or_uno
 
 #[test]
 fn temporal_and_typed_null_projections_keep_their_types() {
-    let catalog = temporal_catalog();
-    let forever = lit(Literal::Date(DateValue::INFINITY));
-    let earlier = bin(Lt, col("local_at"), col("local_at"));
-    let plan = project(scan("events"), [(forever, "forever"), (earlier, "earlier")]);
-    assert_eq!(
-        columns(&catalog, &plan),
-        Ok(vec![out("forever", Date, false), out("earlier", Bool, true)])
-    );
-    let nulls = [(typed_null(Date), "no_day"), (typed_null(Bool), "no_flag"), (null(), "untyped")];
-    assert_eq!(
-        columns(&catalog, &project(scan("events"), nulls)),
-        Ok(vec![out("no_day", Date, true), out("no_flag", Bool, true), out("untyped", Text, true)])
-    );
+    let rows = [
+        (lit(Literal::Date(DateValue::INFINITY)), "forever", Date, false),
+        (bin(Lt, col("local_at"), col("local_at")), "earlier", Bool, true),
+        (typed_null(Date), "no_day", Date, true),
+        (typed_null(Bool), "no_flag", Bool, true),
+        (null(), "untyped", Text, true),
+    ];
+    assert_projection(&temporal_catalog(), scan("events"), rows);
 }
 
 #[test]
@@ -649,26 +697,14 @@ fn numeric_catalog_typmod_validation() {
 fn numeric_promotes_integers_rejects_text_operands_and_non_bool_predicates_and_sums_to_numeric() {
     let catalog = numeric_catalog();
     let one_and_a_half = Decimal::from_plain_str("1.5").expect("valid decimal");
-    let projection = project(
-        scan("ledger"),
-        [
-            (bin(Add, col("id"), col("amount")), "int_plus_num"),
-            (bin(Sub, null(), numeric(one_and_a_half.clone())), "null_minus_num"),
-            (Expr::unary(Neg, col("amount")), "neg_amount"),
-            (bin(Lt, col("id"), col("amount")), "int_lt_num"),
-            (eq(col("amount"), col("id")), "num_eq_int"),
-        ],
-    );
-    assert_eq!(
-        columns(&catalog, &projection),
-        Ok(vec![
-            out("int_plus_num", Numeric, false),
-            out("null_minus_num", Numeric, true),
-            out("neg_amount", Numeric, false),
-            out("int_lt_num", Bool, false),
-            out("num_eq_int", Bool, false),
-        ])
-    );
+    let rows = [
+        (bin(Add, col("id"), col("amount")), "int_plus_num", Numeric, false),
+        (bin(Sub, null(), numeric(one_and_a_half.clone())), "null_minus_num", Numeric, true),
+        (Expr::unary(Neg, col("amount")), "neg_amount", Numeric, false),
+        (bin(Lt, col("id"), col("amount")), "int_lt_num", Bool, false),
+        (eq(col("amount"), col("id")), "num_eq_int", Bool, false),
+    ];
+    assert_projection(&catalog, scan("ledger"), rows);
     let bad_arith = project(scan("ledger"), [(bin(Add, col("amount"), col("note")), "bad")]);
     assert_outcomes(&catalog, vec![(bad_arith, mismatch(ArithmeticOperand, Numeric, Text))]);
     assert_predicates(&catalog, "ledger", vec![(numeric(one_and_a_half), not_bool(Numeric))]);
@@ -731,5 +767,96 @@ fn extrema_preserve_the_column_type_and_known_scale_but_allow_null() {
         }
         let bool_extreme = "MIN and MAX do not support BOOL arguments";
         assert_rejected(&sample_catalog(), &select("orders", "active"), bool_extreme);
+    }
+}
+
+mod traversal {
+    use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
+    use sqlws_ir::{
+        AggOp, BinaryOp, JoinKind, LimitId, NullPlacement, OrderKey, OrderedLimit,
+        ScalarExpression, SortDirection, UnaryOp,
+    };
+
+    use super::{Expr, Plan, aggregate, bin, col, eq, filter, int, join, project, rename, scan};
+
+    fn join_on_a_eq_b(kind: JoinKind, left: Plan, right: Plan) -> Plan {
+        join(kind, left, right, eq(col("a"), col("b")))
+    }
+
+    fn limit(input: Plan, count: u64) -> Plan {
+        let key =
+            OrderKey { expr: col("k"), direction: SortDirection::Asc, nulls: NullPlacement::Last };
+        let limit = OrderedLimit { id: LimitId(0), count, keys: vec![key] };
+        Plan::Limit { input: Box::new(input), limit }
+    }
+
+    fn count_rows(input: Plan, group_by: &[&str]) -> Plan {
+        aggregate(input, group_by, [(AggOp::count_star(), "n")])
+    }
+
+    #[test]
+    fn plan_nodes_visit_every_input_in_pre_order() {
+        let joined = join_on_a_eq_b(Left, scan("a"), scan("b"));
+        let plan = rename(limit(project(filter(joined, int(1)), [(col("x"), "c0")]), 2), "r");
+        let names: Vec<_> =
+            plan.scanned_tables().into_iter().map(|table| table.name().as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(plan.nodes().len(), 7);
+        assert_eq!(plan.inputs().len(), 1);
+        assert!(matches!(plan.nodes()[5], Plan::Scan { .. }));
+        let scalars: Vec<_> = plan.scalar_nodes().into_iter().map(ToString::to_string).collect();
+        assert_eq!(scalars, ["k", "x", "1", "a = b", "a", "b"]);
+    }
+
+    #[test]
+    fn map_inputs_rebuilds_only_the_children() {
+        let plan = join_on_a_eq_b(Inner, scan("a"), scan("b"));
+        let renamed = plan.clone().map_inputs(|input| rename(input, "r"));
+        assert_eq!(renamed.inputs(), [&rename(scan("a"), "r"), &rename(scan("b"), "r")]);
+        assert_eq!(renamed.expressions(), plan.expressions());
+        assert_eq!(scan("a").map_inputs(|input| rename(input, "r")), scan("a"));
+    }
+
+    #[test]
+    fn max_rows_follows_sql_cardinality() {
+        let one = count_rows(scan("a"), &[]);
+        let cases = [
+            (scan("a"), None),
+            (one.clone(), Some(1)),
+            (count_rows(scan("a"), &["g"]), None),
+            (count_rows(limit(scan("a"), 3), &["g"]), Some(3)),
+            (limit(scan("a"), 2), Some(2)),
+            (limit(one.clone(), 5), Some(1)),
+            (filter(rename(one.clone(), "r"), int(1)), Some(1)),
+            (join_on_a_eq_b(Inner, one.clone(), limit(scan("b"), 0)), Some(0)),
+            (join_on_a_eq_b(Left, one.clone(), limit(scan("b"), 0)), Some(1)),
+            (join_on_a_eq_b(Inner, one.clone(), scan("b")), None),
+            (join_on_a_eq_b(Semi, one.clone(), scan("b")), Some(1)),
+            (join_on_a_eq_b(Anti, scan("a"), one), None),
+        ];
+        for (plan, rows) in cases {
+            assert_eq!(plan.max_rows(), rows, "{plan}");
+        }
+    }
+
+    #[test]
+    fn scalar_helpers_split_conjuncts_and_map_columns() {
+        let rest = bin(
+            BinaryOp::And,
+            Expr::unary(UnaryOp::Not, col("b")),
+            bin(BinaryOp::Or, col("c"), col("a")),
+        );
+        let predicate = bin(BinaryOp::And, eq(col("a"), int(1)), rest);
+        let parts: Vec<_> = predicate.conjuncts().into_iter().map(ToString::to_string).collect();
+        assert_eq!(parts, ["a = 1", "NOT b", "c OR a"]);
+        let columns: Vec<_> = predicate.columns().into_iter().map(|c| c.column.as_str()).collect();
+        assert_eq!(columns, ["a", "b", "c", "a"]);
+        let renamed = predicate.try_map_columns::<()>(&mut |c| Ok(col(&format!("t_{}", c.column))));
+        assert_eq!(
+            renamed.map(|e| e.to_string()),
+            Ok("(t_a = 1) AND ((NOT t_b) AND (t_c OR t_a))".to_owned())
+        );
+        assert_eq!(predicate.try_map_columns(&mut |_| Err("stop")), Err("stop"));
+        assert_eq!(int(1).children(), Vec::<&ScalarExpression>::new());
     }
 }

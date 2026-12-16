@@ -446,6 +446,9 @@ mod tests {
             ("s1.orders.id", Some("s2.orders"), "id", false),
             ("s1.orders.id", Some("orders"), "id", false),
             ("s1.orders.id", None, "id", false),
+            ("public.orders.id", Some("public.orders"), "id", true),
+            ("public.orders.id", Some("public.customers"), "id", false),
+            ("id", Some("public.customers"), "id", true),
         ];
         for (reference, scope, column, expected) in cases {
             let column_ref = match reference.rsplit_once('.') {
