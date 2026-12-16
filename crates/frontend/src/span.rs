@@ -14,9 +14,7 @@ pub struct TextSpan {
 #[doc = "Returns a structured error span or a reliable SQL parser location in UTF-8 bytes."]
 #[must_use]
 pub fn diagnostic_span(sql: &str, error: &FrontendError) -> Option<TextSpan> {
-    let FrontendError::SqlParse { message } = error else {
-        return error.span();
-    };
+    let FrontendError::SqlParse { message } = error else { return error.span() };
     if message.ends_with(", found: EOF") {
         return Some(TextSpan { offset: sql.len(), len: 0 });
     }
@@ -34,12 +32,10 @@ pub fn diagnostic_span(sql: &str, error: &FrontendError) -> Option<TextSpan> {
     Some(TextSpan { offset, len: ch.len_utf8() })
 }
 
-#[must_use]
 pub(crate) fn from_byte_range(range: Range<usize>) -> TextSpan {
     TextSpan { offset: range.start, len: range.end.saturating_sub(range.start) }
 }
 
-#[must_use]
 pub(crate) fn from_sqlparser_span(sql: &str, span: Span) -> Option<TextSpan> {
     let start = location_to_byte_offset(sql, span.start)?;
     let end = location_to_byte_offset(sql, span.end)?;
