@@ -56,10 +56,13 @@ impl Law for Finite {
     }
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
-        let columns = site.subject.columns().columns.iter();
-        let numeric = columns.filter(|column| column.ty.sql == SqlType::Numeric);
-        let names = numeric.map(|column| column.name.clone());
-        names.map(|name| Self::call().with("column", Value::Column(name))).collect()
+        site.subject
+            .columns()
+            .columns
+            .iter()
+            .filter(|column| column.ty.sql == SqlType::Numeric)
+            .map(|column| Self::call().with("column", Value::Column(column.name.clone())))
+            .collect()
     }
 
     fn examples() -> Vec<Example> {

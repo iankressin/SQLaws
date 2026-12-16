@@ -84,8 +84,11 @@ impl<K: CountKind> Law for Count<K> {
 }
 
 impl<K: CountKind> Count<K> {
-    fn output_measure(site: &Site<'_>, column: Option<ColumnName>) -> Result<Measure, LawError> {
-        let Some(column) = column else {
+    fn output_measure(
+        site: &Site<'_>,
+        output_column: Option<ColumnName>,
+    ) -> Result<Measure, LawError> {
+        let Some(column) = output_column else {
             return Ok(Measure::Rows);
         };
         let not_summable =
@@ -129,10 +132,11 @@ pub(crate) type QueryCase =
 /// An example's name, the input table's flags, and whether it holds.
 pub(crate) type NumericCase = (&'static str, &'static [i128], bool);
 
+/// The `(text key, int)` rows of one keyed example table.
+pub(crate) type KeyedRows = &'static [(Option<&'static str>, i128)];
+
 /// An example's name, the input's and the output's `(text key, int)` rows, and whether it holds.
 pub(crate) type KeyedCase = (&'static str, KeyedRows, KeyedRows, bool);
-
-pub(crate) type KeyedRows = &'static [(Option<&'static str>, i128)];
 
 pub(crate) const BTC: Option<&str> = Some("btc");
 pub(crate) const ETH: Option<&str> = Some("eth");

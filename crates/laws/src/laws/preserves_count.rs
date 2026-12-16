@@ -2,7 +2,8 @@ use sqlws_ir::{CellValue, Numeric, SqlType};
 
 use crate::call::Value;
 use crate::counts::{
-    BY_FILTERED, CountKind, KeyedCase, NumericCase, QueryCase, TableCase, Tables, filtered,
+    BY_FILTERED, CountKind, KeyedCase, KeyedRows, NumericCase, QueryCase, TableCase, Tables,
+    filtered,
 };
 use crate::example::{Example, ExampleTable};
 use crate::law::LawDoc;
@@ -88,7 +89,7 @@ const BY_BLOCK: &[KeyedCase] = &[
 
 const TOKEN_A: Option<&str> = Some("a");
 const TOKEN_B: Option<&str> = Some("b");
-const MATCHING_ROWS: &[(Option<&str>, i128)] = &[(TOKEN_A, 1), (TOKEN_A, 1), (None, 1)];
+const MATCHING_ROWS: KeyedRows = &[(TOKEN_A, 1), (TOKEN_A, 1), (None, 1)];
 
 const BY_TWO_KEYS: &[KeyedCase] = &[
     ("by_two_keys_match", MATCHING_ROWS, MATCHING_ROWS, true),

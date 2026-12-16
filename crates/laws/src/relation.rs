@@ -102,8 +102,8 @@ impl<'c> Relation<'c> {
     /// # Errors
     /// Returns [`IrError`] when a column is unknown or the plan fails validation.
     pub fn keep(self, columns: &[ColumnName]) -> Result<Self, IrError> {
-        let items = columns.iter().map(|name| Ok((self.col(name)?, name.clone())));
-        let items = items.collect::<Result<Vec<_>, IrError>>()?;
+        let resolved = columns.iter().map(|name| Ok((self.col(name)?, name.clone())));
+        let items = resolved.collect::<Result<Vec<_>, IrError>>()?;
         self.project(items)
     }
 
@@ -230,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn joins_need_renamed_sides_and_report_an_ambiguous_column() {
+    fn join_needs_renamed_sides() {
         let catalog = catalog();
         let t = table_relation(&catalog, "t");
         let same_scope = t.clone().join(JoinKind::Inner, t.clone(), always());
@@ -241,6 +241,11 @@ mod tests {
         assert!(matches!(same_scope, Err(IrError::DuplicateTableScope(_))));
         assert_eq!(left_b, ColumnRef::qualified(RelationName::new("l"), name("b")));
         assert_eq!(output_names(&joined.unwrap()), names(&["a", "b", "a", "b"]));
+    }
+
+    #[test]
+    fn col_reports_an_ambiguous_column() {
+        let catalog = catalog();
         let u = table_relation(&catalog, "u");
         let joined = table_relation(&catalog, "t").join(JoinKind::Inner, u, always()).unwrap();
         let ambiguous = IrError::AmbiguousColumn(name("a"));

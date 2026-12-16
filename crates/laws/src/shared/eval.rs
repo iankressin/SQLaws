@@ -262,7 +262,7 @@ fn arithmetic(
     left: &CellValue,
     right: &CellValue,
     ints: fn(i128, i128) -> Option<i128>,
-    numerics: impl FnOnce(&Numeric, &Numeric) -> Result<Numeric, WorldError>,
+    numerics: fn(&Numeric, &Numeric) -> Result<Numeric, WorldError>,
 ) -> Result<CellValue, WorldError> {
     if left.is_null() || right.is_null() {
         return Ok(CellValue::Null);
@@ -308,10 +308,14 @@ fn numeric_sum(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
 mod tests {
     use sqlws_ir::BinaryOp::{Add, And, Gte, Lte, Or, Sub, TextBefore};
     use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
-    use sqlws_ir::{CivilDate, Date, TableName, Timestamp};
+    use sqlws_ir::{
+        CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, Row, ScalarExpression,
+        TableName, Timestamp,
+    };
 
-    use super::*;
+    use super::{passes, strictly_less};
     use crate::shared::logic::{eq, gt, int, lt, neq};
+    use crate::shared::world::WorldError;
     use crate::testing::{binary, column, unary};
 
     type Case = (ScalarExpression, Result<bool, WorldError>);
