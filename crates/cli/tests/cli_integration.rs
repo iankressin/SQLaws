@@ -50,7 +50,6 @@ use std::io::Write;
 use std::ops::{Range, RangeBounds};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::str::Lines;
 use std::{fs, panic};
 
 use serde_json::Value;
@@ -375,65 +374,37 @@ fn json_operand(root: &Value, operand: &str) -> Value {
     serde_json::from_str(operand).unwrap_or_else(|err| panic!("`{operand}` is no JSON: {err}"))
 }
 
-/// One line of serde's pretty JSON, with the lines up to its closing bracket if it opens a block.
-enum PrettyJson {
-    Line(String),
-    Block { open: String, items: Vec<PrettyJson>, close: String },
-}
-
-impl PrettyJson {
-    fn parse(line: &str, lines: &mut Lines<'_>, depth: usize) -> Self {
-        let indent = "  ".repeat(depth);
-        let text = line.strip_prefix(&indent).filter(|text| !text.starts_with(' '));
-        let text = text.unwrap_or_else(|| panic!("`{line}` should be indented by {depth} levels"));
-        if !text.ends_with(['{', '[']) {
-            return Self::Line(text.to_owned());
-        }
-        let mut items = Vec::new();
-        loop {
-            let line = lines.next().expect("a JSON block should close");
-            let close = line.strip_prefix(&indent).filter(|rest| rest.starts_with(['}', ']']));
-            if let Some(close) = close {
-                return Self::Block { open: text.to_owned(), items, close: close.to_owned() };
-            }
-            items.push(Self::parse(line, lines, depth + 1));
-        }
-    }
-
-    fn one_line(&self) -> String {
-        match self {
-            Self::Line(text) => text.clone(),
-            Self::Block { open, items, close } => {
-                let items: Vec<String> = items.iter().map(Self::one_line).collect();
-                format!("{open}{}{close}", items.join(" "))
-            }
-        }
-    }
-
-    fn render(&self, depth: usize, out: &mut String) {
-        let indent = "  ".repeat(depth);
-        let one_line = self.one_line();
-        let Self::Block { open, items, close } = self else {
-            return writeln!(out, "{indent}{one_line}").expect("writing to a String succeeds");
-        };
-        if one_line.chars().count() <= 100 {
-            return writeln!(out, "{indent}{one_line}").expect("writing to a String succeeds");
-        }
-        writeln!(out, "{indent}{open}").expect("writing to a String succeeds");
-        for item in items {
-            item.render(depth + 1, out);
-        }
-        writeln!(out, "{indent}{close}").expect("writing to a String succeeds");
-    }
-}
-
+/// Joins every block of serde's pretty JSON whose one-line form fits in 100 characters onto one
+/// line, asserting the two-space indentation of the original.
 fn reflow_json(pretty: &str) -> String {
-    let mut lines = pretty.lines();
-    let first = lines.next().expect("a JSON report should not be empty");
-    let json = PrettyJson::parse(first, &mut lines, 0);
-    assert!(lines.next().is_none(), "a JSON report should hold one value");
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    let mut open_blocks: Vec<usize> = Vec::new();
+    for line in pretty.lines() {
+        let text = line.trim_start();
+        let closes = text.starts_with(['}', ']']);
+        let depth = open_blocks.len().saturating_sub(usize::from(closes));
+        assert_eq!(line.len() - text.len(), 2 * depth, "`{line}` should sit at depth {depth}");
+        if closes {
+            let start = open_blocks.pop().expect("a JSON block should open before it closes");
+            let items: Vec<&str> =
+                lines[start + 1..].iter().map(|(_, item)| item.as_str()).collect();
+            let one_line = format!("{}{}{text}", lines[start].1, items.join(" "));
+            if one_line.chars().count() <= 100 {
+                lines.truncate(start);
+                lines.push((depth, one_line));
+                continue;
+            }
+        }
+        lines.push((depth, text.to_owned()));
+        if text.ends_with(['{', '[']) {
+            open_blocks.push(lines.len() - 1);
+        }
+    }
+    assert!(open_blocks.is_empty(), "every JSON block should close");
     let mut out = String::new();
-    json.render(0, &mut out);
+    for (depth, text) in lines {
+        writeln!(out, "{}{text}", "  ".repeat(depth)).expect("writing to a String succeeds");
+    }
     out
 }
 
