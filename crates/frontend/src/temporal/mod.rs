@@ -17,11 +17,9 @@ use thiserror::Error;
 
 use calendar::{JULIAN_DAY_OF_2000_01_01, YearMonthDay};
 use decode::{CivilInput, DecodeError, Decoded, InputZone, SpecialValue};
-use fields::FieldBuffer;
 pub(crate) use rules::{TZDB_RELEASE, ZoneRules};
 pub use session::{DateOrder, SessionSettings, SessionTimeZone, TextCollation, UtcOffset};
 
-const UNIX_EPOCH: YearMonthDay = YearMonthDay { year: 1970, month: 1, day: 1 };
 const UNIX_EPOCH_MICROS: i64 = -946_684_800_000_000;
 
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
@@ -82,13 +80,6 @@ impl Target {
         }
     }
 
-    const fn field_buffer(self) -> FieldBuffer {
-        match self {
-            Self::Date => FieldBuffer::DATE,
-            Self::Timestamp | Self::TimestampTz => FieldBuffer::TIMESTAMP,
-        }
-    }
-
     fn error(self, kind: DecodeError, input: &str) -> TemporalError {
         let (ty, input) = (self.sql_type(), input.to_owned());
         match kind {
@@ -107,7 +98,7 @@ impl Target {
     }
 
     fn decode(self, input: &str, session: &SessionSettings) -> Result<Decoded, TemporalError> {
-        fields::split_fields(input, self.field_buffer())
+        fields::split_fields(input, self)
             .and_then(|fields| decode::decode(&fields, session.date_order))
             .map_err(|kind| self.error(kind, input))
     }
@@ -117,9 +108,7 @@ impl Target {
 pub(crate) fn parse_date(input: &str, session: &SessionSettings) -> Result<Date, TemporalError> {
     let target = Target::Date;
     let date = match target.decode(input, session)? {
-        Decoded::Special(SpecialValue::Epoch) => date_value(UNIX_EPOCH),
-        Decoded::Special(SpecialValue::Infinity) => Some(Date::INFINITY),
-        Decoded::Special(SpecialValue::NegativeInfinity) => Some(Date::NEG_INFINITY),
+        Decoded::Special(special) => special_timestamp(special).and_then(Timestamp::date),
         Decoded::Civil(civil) => date_value(civil.date),
     };
     date.ok_or_else(|| target.out_of_range(input))

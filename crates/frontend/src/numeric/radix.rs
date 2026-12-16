@@ -71,13 +71,10 @@ impl DecimalLimbs {
         }
     }
 
-    fn digit_count(&self) -> usize {
-        let Some((top, lower)) = self.limbs.split_last() else { return 0 };
-        lower.len() * LIMB_DIGITS + top.to_string().len()
-    }
-
     fn overflows_numeric(&self) -> bool {
-        !u32::try_from(self.digit_count()).is_ok_and(|digits| digits <= MAX_INTEGER_DIGITS)
+        let Some((top, lower)) = self.limbs.split_last() else { return false };
+        let digit_count = lower.len() * LIMB_DIGITS + top.to_string().len();
+        !u32::try_from(digit_count).is_ok_and(|digits| digits <= MAX_INTEGER_DIGITS)
     }
 
     fn to_digits(&self) -> String {

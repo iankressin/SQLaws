@@ -94,11 +94,8 @@ impl Decoder {
         let mut text_month = false;
         let mut numbers = Vec::new();
         for part in split_date_parts(text)? {
-            if !is_word(part) {
-                numbers.push(part);
-                continue;
-            }
             match keywords::lookup(part) {
+                None if !is_word(part) => numbers.push(part),
                 Some(Keyword::Filler) => numbers.push(part),
                 Some(Keyword::Month(month)) => {
                     self.date.month = i64::from(month);
