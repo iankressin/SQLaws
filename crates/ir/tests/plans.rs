@@ -296,14 +296,12 @@ fn rename_requalifies_columns_and_rejects_duplicate_names_and_scopes() {
     let expected = vec![out("recent.id", Int, false), out("recent.d", Int, true)];
     assert_eq!(validate_plan(&catalog, &rename(recent(), "recent")), Ok(schema(expected)));
     let self_join_on = eq(col("a.id"), col("b.id"));
-    assert_outcomes(
-        &catalog,
-        vec![
-            (join(Inner, rename(recent(), "a"), rename(recent(), "b"), self_join_on), Ok(())),
-            (join_on_true(rename(recent(), "c"), scan("customers c")), duplicate_scope("c")),
-            (rename(join_on_true(scan("orders"), scan("customers")), "j"), duplicate_column("id")),
-        ],
-    );
+    let cases = vec![
+        (join(Inner, rename(recent(), "a"), rename(recent(), "b"), self_join_on), Ok(())),
+        (join_on_true(rename(recent(), "c"), scan("customers c")), duplicate_scope("c")),
+        (rename(join_on_true(scan("orders"), scan("customers")), "j"), duplicate_column("id")),
+    ];
+    assert_outcomes(&catalog, cases);
 }
 
 #[test]
@@ -311,24 +309,19 @@ fn column_resolution_and_predicate_typing_on_joins() {
     let on = || eq(col("orders.customer_id"), col("customers.id"));
     let joined = || join(Inner, scan("orders"), scan("customers"), on());
     let ambiguous = Err(IrError::AmbiguousColumn(ColumnName::new("id")));
-    assert_outcomes(
-        &sample_catalog(),
-        vec![
-            (filter(joined(), eq(col("id"), int(1))), ambiguous),
-            (filter(joined(), eq(col("orders.id"), int(1))), Ok(())),
-            (join(Inner, scan("orders"), scan("customers"), col("customers.name")), not_bool(Text)),
-            (join(Left, scan("orders"), scan("customers"), null()), Ok(())),
-        ],
-    );
-    assert_predicates(
-        &sample_catalog(),
-        "orders",
-        vec![
-            (int(1), not_bool(Int)),
-            (null(), Ok(())),
-            (eq(col("amount"), col("note")), equality(Int, Text)),
-        ],
-    );
+    let plans = vec![
+        (filter(joined(), eq(col("id"), int(1))), ambiguous),
+        (filter(joined(), eq(col("orders.id"), int(1))), Ok(())),
+        (join(Inner, scan("orders"), scan("customers"), col("customers.name")), not_bool(Text)),
+        (join(Left, scan("orders"), scan("customers"), null()), Ok(())),
+    ];
+    assert_outcomes(&sample_catalog(), plans);
+    let predicates = vec![
+        (int(1), not_bool(Int)),
+        (null(), Ok(())),
+        (eq(col("amount"), col("note")), equality(Int, Text)),
+    ];
+    assert_predicates(&sample_catalog(), "orders", predicates);
 }
 
 #[test]
@@ -422,15 +415,13 @@ fn project_and_aggregate_reject_empty_and_duplicate_output_names() {
     let duplicate_alias = project(scan("orders"), [(col("id"), "x"), (col("amount"), "x")]);
     let count_named_like_group =
         aggregate(scan("orders"), &["customer_id"], [(AggOp::count_star(), "customer_id")]);
-    assert_outcomes(
-        &catalog,
-        vec![
-            (project(scan("orders"), []), Err(IrError::EmptyProjection)),
-            (duplicate_alias, duplicate_column("x")),
-            (aggregate(scan("orders"), &[], []), Err(IrError::EmptyAggregate)),
-            (count_named_like_group, duplicate_column("customer_id")),
-        ],
-    );
+    let cases = vec![
+        (project(scan("orders"), []), Err(IrError::EmptyProjection)),
+        (duplicate_alias, duplicate_column("x")),
+        (aggregate(scan("orders"), &[], []), Err(IrError::EmptyAggregate)),
+        (count_named_like_group, duplicate_column("customer_id")),
+    ];
+    assert_outcomes(&catalog, cases);
 }
 
 #[test]
@@ -442,13 +433,11 @@ fn aggregate_allows_distinct_qualified_group_by_columns_and_rejects_collisions()
     let expected = vec![out("o.id", Int, false), out("c.id", Int, false), out("total", Int, true)];
     assert_eq!(validate_plan(&catalog, &valid), Ok(schema(expected)));
     let collides_with_group = aggregate(joined(), &["o.id", "c.id"], [(AggOp::count_star(), "id")]);
-    assert_outcomes(
-        &catalog,
-        vec![
-            (aggregate(joined(), &["o.id", "o.id"], []), duplicate_column("id")),
-            (collides_with_group, duplicate_column("id")),
-        ],
-    );
+    let cases = vec![
+        (aggregate(joined(), &["o.id", "o.id"], []), duplicate_column("id")),
+        (collides_with_group, duplicate_column("id")),
+    ];
+    assert_outcomes(&catalog, cases);
 }
 
 #[test]
@@ -459,10 +448,8 @@ fn catalog_validation_rejects_duplicate_columns_and_plans_reject_unknown_tables(
 
     let dup = catalog([("dup_tbl", vec![def("id", Int, false), def("id", Text, true)])]);
     let unknown = Err(IrError::UnknownTable(qualifier("public.missing")));
-    assert_outcomes(
-        &dup,
-        vec![(scan("dup_tbl"), duplicate_column("id")), (scan("missing"), unknown)],
-    );
+    let cases = vec![(scan("dup_tbl"), duplicate_column("id")), (scan("missing"), unknown)];
+    assert_outcomes(&dup, cases);
     let max_bound = VerificationBound::new(2).unwrap();
     let spec = VerificationSpec { catalog: dup, axioms: vec![], laws: vec![], max_bound };
     assert_eq!(validate_spec(&spec), duplicate_column("id"));
@@ -524,36 +511,30 @@ fn cross_schema_same_name_tables_resolve_and_conflict_like_postgresql() {
         catalog([("s1.orders", vec![id(), def("only_s1", Int, false)]), ("s2.orders", vec![id()])]);
     let on = eq(col("s1.orders.id"), col("s2.orders.id"));
     let joined = || join(Inner, scan("s1.orders"), scan("s2.orders"), on.clone());
-    assert_outcomes(
-        &wide,
-        vec![
-            (joined(), Ok(())),
-            (project(joined(), [(col("orders.only_s1"), "only_s1")]), ambiguous_table("orders")),
-            (project(joined(), [(col("only_s1"), "only_s1")]), Ok(())),
-        ],
-    );
+    let wide_plans = vec![
+        (joined(), Ok(())),
+        (project(joined(), [(col("orders.only_s1"), "only_s1")]), ambiguous_table("orders")),
+        (project(joined(), [(col("only_s1"), "only_s1")]), Ok(())),
+    ];
+    assert_outcomes(&wide, wide_plans);
 
     let both = catalog([("s1.orders", vec![id()]), ("s2.orders", vec![id()])]);
     let alias_conflict = join_on_true(scan("s1.orders orders"), scan("s2.orders"));
     let grouped =
         aggregate(join_on_true(scan("s1.orders"), scan("s2.orders")), &["s1.orders.id"], []);
-    assert_outcomes(
-        &both,
-        vec![
-            (alias_conflict, duplicate_scope("s2.orders")),
-            (project(grouped, [(col("orders.id"), "id")]), ambiguous_table("orders")),
-        ],
-    );
+    let both_plans = vec![
+        (alias_conflict, duplicate_scope("s2.orders")),
+        (project(grouped, [(col("orders.id"), "id")]), ambiguous_table("orders")),
+    ];
+    assert_outcomes(&both, both_plans);
 
     let empty_s2 = catalog([("s1.orders", vec![id()]), ("s2.orders", vec![])]);
     let with_empty = join_on_true(scan("s1.orders"), scan("s2.orders"));
-    assert_outcomes(
-        &empty_s2,
-        vec![
-            (project(with_empty, [(col("orders.id"), "id")]), ambiguous_table("orders")),
-            (join_on_true(scan("s2.orders"), scan("s2.orders")), duplicate_scope("s2.orders")),
-        ],
-    );
+    let empty_s2_plans = vec![
+        (project(with_empty, [(col("orders.id"), "id")]), ambiguous_table("orders")),
+        (join_on_true(scan("s2.orders"), scan("s2.orders")), duplicate_scope("s2.orders")),
+    ];
+    assert_outcomes(&empty_s2, empty_s2_plans);
 }
 
 #[test]
@@ -562,28 +543,25 @@ fn ordering_accepts_same_temporal_types_and_typed_nulls_and_rejects_mixed_or_uno
     let first = DateValue::from_civil(day).expect("valid date");
     let noon = TimestampValue::from_civil(day, CivilTime { hour: 12, ..CivilTime::default() })
         .expect("valid timestamp");
-    assert_predicates(
-        &temporal_catalog(),
-        "events",
-        vec![
-            (bin(Lt, col("day"), lit(Literal::Date(first))), Ok(())),
-            (bin(Gte, col("local_at"), lit(Literal::Timestamp(noon))), Ok(())),
-            (bin(Gt, lit(Literal::TimestampTz(noon)), col("at")), Ok(())),
-            (bin(Lte, col("at"), col("at")), Ok(())),
-            (bin(Lt, null(), col("day")), Ok(())),
-            (bin(Lt, col("local_at"), col("at")), ordering(Timestamp, TimestampTz)),
-            (bin(Gt, int(1), col("day")), ordering(Int, Date)),
-            (bin(Lt, col("label"), col("day")), ordering(Date, Text)),
-            (bin(Lt, col("label"), col("label")), ordering(Int, Text)),
-            (eq(col("day"), col("local_at")), equality(Date, Timestamp)),
-            (col("at"), not_bool(TimestampTz)),
-            (bin(Lt, col("day"), typed_null(Date)), Ok(())),
-            (typed_null(Bool), Ok(())),
-            (bin(Lt, col("day"), typed_null(Timestamp)), ordering(Date, Timestamp)),
-            (eq(col("label"), typed_null(Int)), equality(Text, Int)),
-            (typed_null(TimestampTz), not_bool(TimestampTz)),
-        ],
-    );
+    let cases = vec![
+        (bin(Lt, col("day"), lit(Literal::Date(first))), Ok(())),
+        (bin(Gte, col("local_at"), lit(Literal::Timestamp(noon))), Ok(())),
+        (bin(Gt, lit(Literal::TimestampTz(noon)), col("at")), Ok(())),
+        (bin(Lte, col("at"), col("at")), Ok(())),
+        (bin(Lt, null(), col("day")), Ok(())),
+        (bin(Lt, col("local_at"), col("at")), ordering(Timestamp, TimestampTz)),
+        (bin(Gt, int(1), col("day")), ordering(Int, Date)),
+        (bin(Lt, col("label"), col("day")), ordering(Date, Text)),
+        (bin(Lt, col("label"), col("label")), ordering(Int, Text)),
+        (eq(col("day"), col("local_at")), equality(Date, Timestamp)),
+        (col("at"), not_bool(TimestampTz)),
+        (bin(Lt, col("day"), typed_null(Date)), Ok(())),
+        (typed_null(Bool), Ok(())),
+        (bin(Lt, col("day"), typed_null(Timestamp)), ordering(Date, Timestamp)),
+        (eq(col("label"), typed_null(Int)), equality(Text, Int)),
+        (typed_null(TimestampTz), not_bool(TimestampTz)),
+    ];
+    assert_predicates(&temporal_catalog(), "events", cases);
 }
 
 #[test]
@@ -674,15 +652,12 @@ fn opaque_allows_equality_and_rejects_ordering_arithmetic_text_and_typmod() {
         vec![def("id", Opaque, false), def("other_id", Opaque, true), def("label", Text, true)];
     let catalog = catalog([("items", items)]);
     assert_eq!(validate_catalog(&catalog), Ok(()));
-    assert_predicates(
-        &catalog,
-        "items",
-        vec![
-            (eq(col("id"), col("other_id")), Ok(())),
-            (eq(col("id"), col("label")), equality(Opaque, Text)),
-            (bin(Lt, col("id"), col("other_id")), ordering(Int, Opaque)),
-        ],
-    );
+    let cases = vec![
+        (eq(col("id"), col("other_id")), Ok(())),
+        (eq(col("id"), col("label")), equality(Opaque, Text)),
+        (bin(Lt, col("id"), col("other_id")), ordering(Int, Opaque)),
+    ];
+    assert_predicates(&catalog, "items", cases);
     let sum = aggregate(scan("items"), &[], [(agg(Sum, "id"), "total")]);
     assert_rejected(&catalog, &sum, "type mismatch in SUM argument: expected INT, found OPAQUE");
 }

@@ -69,11 +69,9 @@ fn validate_table_columns(table: &TableSchema) -> Result<(), IrError> {
     let mut seen = BTreeSet::new();
     table.columns.iter().try_for_each(|col| {
         claim_unique_name(&mut seen, &col.name)?;
-        if col.ty.typmod.is_some() && col.ty.sql != SqlType::Numeric {
-            return Err(IrError::TypmodOnNonNumericColumn {
-                column: col.name.clone(),
-                ty: col.ty.sql,
-            });
+        let ty = col.ty.sql;
+        if col.ty.typmod.is_some() && ty != SqlType::Numeric {
+            return Err(IrError::TypmodOnNonNumericColumn { column: col.name.clone(), ty });
         }
         Ok(())
     })
