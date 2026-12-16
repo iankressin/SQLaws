@@ -2,51 +2,26 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::CellValue::{Bool, Int, Null};
 use sqlws_ir::{
-    AggFunc, AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, CivilDate, CivilTime,
-    ColumnDef, ColumnRef, Date, JoinKind, LimitId, Literal, NullPlacement, OrderKey, OrderedLimit,
-    ProjectionItem, RelationalExpression, Row, ScalarExpression, SortDirection, SqlType,
-    TableInstance, TableName, TableSchema, Timestamp, UnaryOp, validate_plan,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, ColumnDef, Date, JoinKind,
+    LimitId, Literal, NullPlacement, OrderKey, OrderedLimit, RelationalExpression, Row,
+    ScalarExpression, SortDirection, SqlType, TableInstance, TableName, TableSchema, Timestamp,
+    UnaryOp, validate_plan,
 };
 
+use super::dsl::{
+    agg_count, agg_count_star, agg_sum, aggregate, distinct, filter, join, null_lit, project,
+    text_lit,
+};
 use super::sql_render::render_sql;
 use super::temporal_pool::{date_pool, timestamp_pool};
 use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
 use crate::support::dsl::{
     agg_item, bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_cell, numeric_col,
-    numeric_lit, numeric_typmod_col, proj_item, q3col, q3ref, qcol, qref, rename, row, scan,
-    table_rows, table_schema, typed_null_lit, ucol, unary, uref,
+    numeric_lit, numeric_typmod_col, q3col, q3ref, qcol, qref, rename, row, scan, table_rows,
+    table_schema, typed_null_lit, ucol, unary, uref,
 };
 
 type Tables = BTreeMap<TableName, TableInstance>;
-
-fn project(input: RelationalExpression, items: Vec<ProjectionItem>) -> RelationalExpression {
-    RelationalExpression::Project { input: Box::new(input), items }
-}
-
-fn filter(input: RelationalExpression, predicate: ScalarExpression) -> RelationalExpression {
-    RelationalExpression::Filter { input: Box::new(input), predicate }
-}
-
-fn join(
-    kind: JoinKind,
-    left: RelationalExpression,
-    right: RelationalExpression,
-    on: ScalarExpression,
-) -> RelationalExpression {
-    RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on }
-}
-
-fn aggregate(
-    input: RelationalExpression,
-    group_by: Vec<ColumnRef>,
-    aggregates: Vec<AggregateExpression>,
-) -> RelationalExpression {
-    RelationalExpression::Aggregate { input: Box::new(input), group_by, aggregates }
-}
-
-fn distinct(input: RelationalExpression) -> RelationalExpression {
-    RelationalExpression::Distinct { input: Box::new(input) }
-}
 
 fn scan_table(table: &TableName) -> RelationalExpression {
     RelationalExpression::Scan { table: table.clone(), alias: None }
@@ -66,14 +41,6 @@ fn nullable_int_col(name: &str) -> ColumnDef {
 
 fn lit(literal: Literal) -> ScalarExpression {
     ScalarExpression::Literal(literal)
-}
-
-fn sum(column: ColumnRef) -> AggOp {
-    AggOp::of(AggFunc::Sum, column)
-}
-
-fn count(column: ColumnRef) -> AggOp {
-    AggOp::of(AggFunc::Count, column)
 }
 
 fn cell(token: &str) -> CellValue {
@@ -139,16 +106,16 @@ fn renders_literals_escaping_and_operators() {
     let plan = project(
         scan("a\"b", Some("t\"1")),
         vec![
-            proj_item(lit(Literal::Null), "n"),
-            proj_item(int_lit(-7), "i"),
-            proj_item(lit(Literal::Bool(true)), "bt"),
-            proj_item(lit(Literal::Bool(false)), "bf"),
-            proj_item(lit(Literal::Text(String::from("it's"))), "s"),
-            proj_item(unary(UnaryOp::Not, col("f")), "un"),
-            proj_item(unary(UnaryOp::Neg, col("x")), "ug"),
-            proj_item(unary(UnaryOp::IsNull, col("x")), "in"),
-            proj_item(unary(UnaryOp::IsNotNull, col("x")), "inn"),
-            proj_item(bin(BinaryOp::Add, col("x"), col("y")), "sum_xy"),
+            (null_lit(), "n"),
+            (int_lit(-7), "i"),
+            (lit(Literal::Bool(true)), "bt"),
+            (lit(Literal::Bool(false)), "bf"),
+            (text_lit("it's"), "s"),
+            (unary(UnaryOp::Not, col("f")), "un"),
+            (unary(UnaryOp::Neg, col("x")), "ug"),
+            (unary(UnaryOp::IsNull, col("x")), "in"),
+            (unary(UnaryOp::IsNotNull, col("x")), "inn"),
+            (bin(BinaryOp::Add, col("x"), col("y")), "sum_xy"),
         ],
     );
     let expected = concat!(
@@ -173,7 +140,7 @@ fn renders_distinct_flat_project_stacked_filters_and_nested_joins() {
     let outer_join = join(JoinKind::Left, inner_join, scan("c", Some("c1")), b_to_c);
     let filter1 = filter(outer_join, bin(BinaryOp::Gt, qcol("a", "x"), int_lit(0)));
     let filter2 = filter(filter1, bin(BinaryOp::Lte, qcol("a", "x"), int_lit(10)));
-    let plan = distinct(project(filter2, vec![proj_item(qcol("a", "id"), "id")]));
+    let plan = distinct(project(filter2, vec![(qcol("a", "id"), "id")]));
     let expected = concat!(
         r#"SELECT DISTINCT "a"."id" AS "id" FROM "#,
         r#"("public"."a" INNER JOIN "public"."b" ON ((("a"."id") = ("b"."a_id")))) "#,
@@ -190,14 +157,10 @@ fn renders_project_over_grouped_and_global_aggregates() {
     let grouped_agg = aggregate(
         filter(scan("orders", None), bin(BinaryOp::Gte, qcol("orders", "amt"), int_lit(0))),
         vec![qref("orders", "cust")],
-        vec![
-            agg_item(AggOp::count_star(), "cnt"),
-            agg_item(count(amt()), "nn"),
-            agg_item(sum(amt()), "total"),
-        ],
+        vec![agg_count_star("cnt"), agg_count(amt(), "nn"), agg_sum(amt(), "total")],
     );
     let adjusted = bin(BinaryOp::Sub, ucol("total"), int_lit(1));
-    let items = vec![proj_item(qcol("orders", "cust"), "customer"), proj_item(adjusted, "adj")];
+    let items = vec![(qcol("orders", "cust"), "customer"), (adjusted, "adj")];
     let grouped_sql = concat!(
         r#"SELECT "cust" AS "customer", (("total") - (1)) AS "adj" FROM ("#,
         r#"SELECT "orders"."cust" AS "cust", COUNT(*) AS "cnt", "#,
@@ -208,8 +171,8 @@ fn renders_project_over_grouped_and_global_aggregates() {
     assert_renders(&cat, &project(grouped_agg, items), grouped_sql);
 
     let global_cat = catalog(vec![table_schema("orders", vec![nullable_int_col("amt")])]);
-    let global_agg = aggregate(scan("orders", None), vec![], vec![agg_item(sum(amt()), "total")]);
-    let global_plan = project(global_agg, vec![proj_item(ucol("total"), "total")]);
+    let global_agg = aggregate(scan("orders", None), vec![], vec![agg_sum(amt(), "total")]);
+    let global_plan = project(global_agg, vec![(ucol("total"), "total")]);
     let global_sql = concat!(
         r#"SELECT "total" AS "total" FROM ("#,
         r#"SELECT SUM("orders"."amt") AS "total" FROM "public"."orders""#,
@@ -221,14 +184,14 @@ fn renders_project_over_grouped_and_global_aggregates() {
 #[test]
 fn renders_non_canonical_nesting_via_subquery_alias() {
     let cat = catalog(vec![table_schema("t", vec![int_col("x")])]);
-    let inner_proj = project(scan("t", None), vec![proj_item(qcol("t", "x"), "x")]);
+    let inner_proj = project(scan("t", None), vec![(qcol("t", "x"), "x")]);
     let above_ten = bin(BinaryOp::Gt, ucol("x"), int_lit(10));
     let predicate = bin(
         BinaryOp::Or,
         bin(BinaryOp::Lt, ucol("x"), int_lit(0)),
         bin(BinaryOp::And, above_ten, lit(Literal::Bool(true))),
     );
-    let outer_proj = project(filter(inner_proj, predicate), vec![proj_item(ucol("x"), "y")]);
+    let outer_proj = project(filter(inner_proj, predicate), vec![(ucol("x"), "y")]);
     let expected = concat!(
         r#"SELECT "x" AS "y" FROM (SELECT "t"."x" AS "x" FROM "public"."t") AS "__sub0" "#,
         r#"WHERE (((("x") < (0))) OR ((((("x") > (10))) AND (TRUE))))"#,
@@ -244,21 +207,21 @@ fn subquery_join_operands_get_distinct_aliases_that_skip_scan_aliases() {
     ]);
     let input_tables = inputs([("t0", rows("x", "1; 2")), ("t1", rows("y", "2; 3"))]);
     let expected = rows("lx ry", "2 2");
-    let left_sub = project(scan("t0", None), vec![proj_item(ucol("x"), "lx")]);
-    let right_sub = project(scan("t1", None), vec![proj_item(ucol("y"), "ry")]);
+    let left_sub = project(scan("t0", None), vec![(ucol("x"), "lx")]);
+    let right_sub = project(scan("t1", None), vec![(ucol("y"), "ry")]);
     let on = bin(BinaryOp::Eq, ucol("lx"), ucol("ry"));
     let joined = join(JoinKind::Inner, left_sub, right_sub, on);
-    let plan = project(joined, vec![proj_item(ucol("lx"), "lx"), proj_item(ucol("ry"), "ry")]);
+    let plan = project(joined, vec![(ucol("lx"), "lx"), (ucol("ry"), "ry")]);
     validate_plan(&cat, &plan).expect("join of subqueries must validate");
     let sql = render_sql(&plan);
     assert!(sql.contains(r#"AS "__sub0""#), "expected __sub0 in `{sql}`");
     assert!(sql.contains(r#"AS "__sub1""#), "expected __sub1 in `{sql}`");
     assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
 
-    let right_sub = project(scan("t1", None), vec![proj_item(qcol("t1", "y"), "ry")]);
+    let right_sub = project(scan("t1", None), vec![(qcol("t1", "y"), "ry")]);
     let on = bin(BinaryOp::Eq, qcol("__sub0", "x"), ucol("ry"));
     let joined = join(JoinKind::Inner, scan("t0", Some("__sub0")), right_sub, on);
-    let items = vec![proj_item(qcol("__sub0", "x"), "lx"), proj_item(ucol("ry"), "ry")];
+    let items = vec![(qcol("__sub0", "x"), "lx"), (ucol("ry"), "ry")];
     let plan = project(joined, items);
     validate_plan(&cat, &plan).expect("join with __sub0 scan alias must validate");
     let sql = render_sql(&plan);
@@ -272,14 +235,14 @@ fn subquery_join_operands_get_distinct_aliases_that_skip_scan_aliases() {
 fn render_sql_handles_compound_and_empty_aggregates() {
     let columns = vec![nullable_int_col("group_col"), nullable_int_col("x")];
     let cat = catalog(vec![table_schema("t0", columns)]);
-    let sum_x = || agg_item(sum(uref("x")), "sum_x");
-    let plus_one = || proj_item(bin(BinaryOp::Add, ucol("sum_x"), int_lit(1)), "sum_plus_one");
+    let sum_x = || agg_sum(uref("x"), "sum_x");
+    let plus_one = || (bin(BinaryOp::Add, ucol("sum_x"), int_lit(1)), "sum_plus_one");
     let grouped_plan = project(
         aggregate(scan("t0", None), vec![uref("group_col")], vec![sum_x()]),
         vec![
-            proj_item(ucol("group_col"), "group_col"),
+            (ucol("group_col"), "group_col"),
             plus_one(),
-            proj_item(bin(BinaryOp::Add, ucol("sum_x"), ucol("group_col")), "sum_plus_group"),
+            (bin(BinaryOp::Add, ucol("sum_x"), ucol("group_col")), "sum_plus_group"),
         ],
     );
     let grouped_inputs = inputs([("t0", rows("group_col x", "10 5; 10 7; 20 NULL; NULL 3"))]);
@@ -287,10 +250,10 @@ fn render_sql_handles_compound_and_empty_aggregates() {
         rows("group_col sum_plus_one sum_plus_group", "10 13 22; 20 NULL NULL; NULL 4 NULL");
     assert_rendered_sql_matches_bag(&cat, &grouped_plan, &grouped_inputs, &grouped_expected);
 
-    let row_count = agg_item(AggOp::count_star(), "row_count");
+    let row_count = agg_count_star("row_count");
     let ungrouped_plan = project(
         aggregate(scan("t0", None), Vec::new(), vec![sum_x(), row_count]),
-        vec![plus_one(), proj_item(ucol("row_count"), "row_count")],
+        vec![plus_one(), (ucol("row_count"), "row_count")],
     );
     let empty_inputs = inputs([("t0", rows("group_col x", ""))]);
     let ungrouped_expected = rows("sum_plus_one row_count", "NULL 0");
@@ -304,12 +267,12 @@ fn render_sql_handles_self_join_aliases_and_distinct_nulls() {
     let on = bin(BinaryOp::Eq, qcol("a", "parent_id"), qcol("b", "id"));
     let self_join_plan = project(
         join(JoinKind::Left, scan("t0", Some("a")), scan("t0", Some("b")), on),
-        vec![proj_item(qcol("a", "id"), "a_id"), proj_item(qcol("b", "id"), "b_id")],
+        vec![(qcol("a", "id"), "a_id"), (qcol("b", "id"), "b_id")],
     );
     let self_join_expected = rows("a_id b_id", "1 NULL; 2 1; 3 NULL; 4 1; 5 NULL");
     assert_rendered_sql_matches_bag(&cat, &self_join_plan, &input_tables, &self_join_expected);
 
-    let parent_ids = project(scan("t0", None), vec![proj_item(ucol("parent_id"), "parent_id")]);
+    let parent_ids = project(scan("t0", None), vec![(ucol("parent_id"), "parent_id")]);
     let distinct_expected = rows("parent_id", "NULL; 1; 99");
     assert_rendered_sql_matches_bag(&cat, &distinct(parent_ids), &input_tables, &distinct_expected);
 }
@@ -328,7 +291,7 @@ fn render_sql_preserves_filtered_join_operand_aliases() {
         filter(scan("t1", Some("b")), bin(BinaryOp::Gt, qcol("b", "id"), int_lit(0))),
         bin(BinaryOp::Eq, qcol("a", "id"), qcol("b", "left_id")),
     );
-    let items = vec![proj_item(qcol("a", "id"), "a_id"), proj_item(qcol("b", "id"), "b_id")];
+    let items = vec![(qcol("a", "id"), "a_id"), (qcol("b", "id"), "b_id")];
     let plan = project(joined, items);
     assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &rows("a_id b_id", "2 10"));
 }
@@ -348,12 +311,12 @@ fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
     let totals = aggregate(
         scan("orders", None),
         vec![qref("orders", "customer_id")],
-        vec![agg_item(sum(qref("orders", "amount")), "total")],
+        vec![agg_sum(qref("orders", "amount"), "total")],
     );
     let on = bin(BinaryOp::Eq, qcol("c", "id"), qcol("t", "customer_id"));
     let plan = project(
         join(JoinKind::Left, scan("customers", Some("c")), rename(totals, "t"), on),
-        vec![proj_item(qcol("c", "id"), "id"), proj_item(qcol("t", "total"), "total")],
+        vec![(qcol("c", "id"), "id"), (qcol("t", "total"), "total")],
     );
     assert_eq!(
         render_sql(&plan),
@@ -376,9 +339,9 @@ fn renders_temporal_and_numeric_literals_in_duckdb_syntax() {
     let temporal = project(
         scan("t", None),
         vec![
-            proj_item(lit(Literal::Date(bc_date)), "d"),
-            proj_item(lit(Literal::Timestamp(Timestamp::INFINITY)), "ts"),
-            proj_item(lit(Literal::TimestampTz(instant)), "tz"),
+            (lit(Literal::Date(bc_date)), "d"),
+            (lit(Literal::Timestamp(Timestamp::INFINITY)), "ts"),
+            (lit(Literal::TimestampTz(instant)), "tz"),
         ],
     );
     assert_eq!(
@@ -392,10 +355,10 @@ fn renders_temporal_and_numeric_literals_in_duckdb_syntax() {
     let numeric = project(
         scan("t", None),
         vec![
-            proj_item(numeric_lit("12.5"), "a"),
-            proj_item(numeric_lit("-0.001"), "b"),
-            proj_item(numeric_lit("7"), "c"),
-            proj_item(typed_null_lit(SqlType::Numeric), "d"),
+            (numeric_lit("12.5"), "a"),
+            (numeric_lit("-0.001"), "b"),
+            (numeric_lit("7"), "c"),
+            (typed_null_lit(SqlType::Numeric), "d"),
         ],
     );
     assert_eq!(
@@ -426,7 +389,7 @@ fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
     let items = cases
         .iter()
         .zip(&aliases)
-        .map(|((literal, _), alias)| proj_item(lit(literal.clone()), alias))
+        .map(|((literal, _), alias)| (lit(literal.clone()), alias.as_str()))
         .collect();
     let plan = project(scan("t", None), items);
     let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
@@ -453,11 +416,12 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
         "t",
         ALL_TYPES.iter().zip(&columns).map(|(&ty, name)| null_col(name, ty)).collect(),
     )]);
+    let null_columns: Vec<String> = columns.iter().map(|name| format!("n{name}")).collect();
     let items = ALL_TYPES
         .iter()
-        .zip(&columns)
-        .flat_map(|(&ty, name)| {
-            [proj_item(ucol(name), name), proj_item(typed_null_lit(ty), &format!("n{name}"))]
+        .zip(columns.iter().zip(&null_columns))
+        .flat_map(|(&ty, (name, null_name))| {
+            [(ucol(name), name.as_str()), (typed_null_lit(ty), null_name.as_str())]
         })
         .collect();
     let plan = project(scan("t", None), items);
@@ -492,14 +456,14 @@ fn rendered_typed_nulls_follow_three_valued_logic_in_duckdb() {
     let plan = project(
         scan("t", None),
         vec![
-            proj_item(bin(BinaryOp::Lt, ucol("d"), typed_null_lit(SqlType::Date)), "d_lt"),
-            proj_item(bin(BinaryOp::Eq, typed_null_lit(SqlType::Int), ucol("x")), "x_eq"),
-            proj_item(bin(BinaryOp::And, null_bool(), lit(Literal::Bool(false))), "and_f"),
-            proj_item(bin(BinaryOp::Or, null_bool(), lit(Literal::Bool(true))), "or_t"),
-            proj_item(unary(UnaryOp::Not, null_bool()), "not_n"),
-            proj_item(unary(UnaryOp::IsNull, typed_null_lit(SqlType::Timestamp)), "is_n"),
-            proj_item(bin(BinaryOp::Add, typed_null_lit(SqlType::Int), ucol("x")), "plus"),
-            proj_item(typed_null_lit(SqlType::Text), "s"),
+            (bin(BinaryOp::Lt, ucol("d"), typed_null_lit(SqlType::Date)), "d_lt"),
+            (bin(BinaryOp::Eq, typed_null_lit(SqlType::Int), ucol("x")), "x_eq"),
+            (bin(BinaryOp::And, null_bool(), lit(Literal::Bool(false))), "and_f"),
+            (bin(BinaryOp::Or, null_bool(), lit(Literal::Bool(true))), "or_t"),
+            (unary(UnaryOp::Not, null_bool()), "not_n"),
+            (unary(UnaryOp::IsNull, typed_null_lit(SqlType::Timestamp)), "is_n"),
+            (bin(BinaryOp::Add, typed_null_lit(SqlType::Int), ucol("x")), "plus"),
+            (typed_null_lit(SqlType::Text), "s"),
         ],
     );
     let date = CellValue::Date(Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date"));
@@ -523,7 +487,7 @@ fn renders_three_part_column_refs_for_cross_schema_same_name_join() {
     let on = bin(BinaryOp::Eq, q3col(&s1, "id"), q3col(&s2, "id"));
     let plan = project(
         join(JoinKind::Left, scan_table(&s1), scan_table(&s2), on),
-        vec![proj_item(q3col(&s1, "id"), "order_id"), proj_item(q3col(&s2, "note"), "note")],
+        vec![(q3col(&s1, "id"), "order_id"), (q3col(&s2, "note"), "note")],
     );
     assert_eq!(
         render_sql(&plan),
@@ -558,9 +522,9 @@ fn renders_and_replays_filtered_unaliased_cross_schema_same_name_joins() {
     let plan = project(
         filter(joined.clone(), bin(BinaryOp::Lt, q3col(&s1, "id"), int_lit(10))),
         vec![
-            proj_item(q3col(&s1, "id"), "order_id"),
-            proj_item(q3col(&s1, "amt"), "amt"),
-            proj_item(q3col(&s2, "note"), "note"),
+            (q3col(&s1, "id"), "order_id"),
+            (q3col(&s1, "amt"), "amt"),
+            (q3col(&s2, "note"), "note"),
         ],
     );
     assert_eq!(
@@ -580,10 +544,8 @@ fn renders_and_replays_filtered_unaliased_cross_schema_same_name_joins() {
     let no_rows = rows("order_id amt note", "");
     assert_rendered_sql_matches_bag(&cat, &plan, &empty_tables, &no_rows);
 
-    let aggregates = vec![
-        agg_item(sum(q3ref(&s1, "amt")), "total"),
-        agg_item(count(q3ref(&s2, "note")), "notes"),
-    ];
+    let aggregates =
+        vec![agg_sum(q3ref(&s1, "amt"), "total"), agg_count(q3ref(&s2, "note"), "notes")];
     let grouped_plan = aggregate(joined, vec![q3ref(&s1, "id")], aggregates);
     let grouped_expected = rows("id total notes", "1 10 2; 2 NULL 0; 12 9 0");
     assert_rendered_sql_matches_bag(&cat, &grouped_plan, &input_tables, &grouped_expected);
@@ -611,7 +573,7 @@ fn renders_and_replays_nested_filtered_unaliased_join_with_mixed_qualifiers() {
         filter(scan_table(&s3), bin(BinaryOp::Gt, qcol("items", "order_id"), int_lit(0))),
         bin(BinaryOp::Eq, q3col(&s1, "id"), qcol("items", "order_id")),
     );
-    let items = vec![proj_item(q3col(&s1, "id"), "id"), proj_item(qcol("items", "sku"), "sku")];
+    let items = vec![(q3col(&s1, "id"), "id"), (qcol("items", "sku"), "sku")];
     let input_tables = BTreeMap::from([
         (s1, rows("id", "1; 2")),
         (s2, rows("id", "1")),
@@ -637,12 +599,12 @@ fn duckdb_evaluates_rendered_mixed_int_numeric_arithmetic_and_sums_exactly() {
     let arithmetic = project(
         scan("t", None),
         vec![
-            proj_item(bin(BinaryOp::Add, ucol("i"), ucol("n")), "i_plus_n"),
-            proj_item(bin(BinaryOp::Sub, ucol("u"), ucol("i")), "u_minus_i"),
-            proj_item(bin(BinaryOp::Add, ucol("n"), ucol("u")), "n_plus_u"),
-            proj_item(unary(UnaryOp::Neg, n_minus_quarter), "neg"),
-            proj_item(bin(BinaryOp::Eq, ucol("n"), numeric_lit("1.50")), "n_eq"),
-            proj_item(bin(BinaryOp::Lt, ucol("i"), ucol("n")), "i_lt_n"),
+            (bin(BinaryOp::Add, ucol("i"), ucol("n")), "i_plus_n"),
+            (bin(BinaryOp::Sub, ucol("u"), ucol("i")), "u_minus_i"),
+            (bin(BinaryOp::Add, ucol("n"), ucol("u")), "n_plus_u"),
+            (unary(UnaryOp::Neg, n_minus_quarter), "neg"),
+            (bin(BinaryOp::Eq, ucol("n"), numeric_lit("1.50")), "n_eq"),
+            (bin(BinaryOp::Lt, ucol("i"), ucol("n")), "i_lt_n"),
         ],
     );
     let arithmetic_expected = rows(
@@ -654,7 +616,7 @@ fn duckdb_evaluates_rendered_mixed_int_numeric_arithmetic_and_sums_exactly() {
     );
     assert_rendered_sql_matches_bag(&cat, &arithmetic, &data, &arithmetic_expected);
 
-    let sums = ["n", "u", "i"].map(|column| agg_item(sum(uref(column)), &format!("sum_{column}")));
+    let sums = ["n", "u", "i"].map(|column| agg_sum(uref(column), &format!("sum_{column}")));
     let sums_plan = aggregate(scan("t", None), Vec::new(), sums.into());
     let totals = rows("sum_n sum_u sum_i", "-12345675.99 999999999999.999997 1");
     assert_rendered_sql_matches_bag(&cat, &sums_plan, &data, &totals);
@@ -671,7 +633,7 @@ fn renders_ordered_limit_with_hidden_qualified_key_and_explicit_nulls() {
     let key = OrderKey { expr: qcol("a", "k"), direction, nulls };
     let limit = OrderedLimit { id: LimitId(1), count: 1, keys: vec![key] };
     let limited = RelationalExpression::Limit { input: Box::new(scan("t", Some("a"))), limit };
-    let plan = project(limited, vec![proj_item(qcol("a", "x"), "x")]);
+    let plan = project(limited, vec![(qcol("a", "x"), "x")]);
     let data = inputs([("t", rows("x k", "1 9; 2 NULL"))]);
     assert_rendered_sql_matches_bag(&cat, &plan, &data, &rows("x", "2"));
 }
@@ -681,8 +643,8 @@ fn renders_count_distinct_without_changing_other_aggregates() {
     let cat = catalog(vec![table_schema("t", vec![nullable_int_col("v")])]);
     let aggregates = vec![
         agg_item(AggOp::distinct(AggFunc::Count, uref("v")), "n"),
-        agg_item(count(uref("v")), "all_n"),
-        agg_item(sum(uref("v")), "total"),
+        agg_count(uref("v"), "all_n"),
+        agg_sum(uref("v"), "total"),
     ];
     let plan = aggregate(scan("t", None), vec![], aggregates);
     let data = inputs([("t", rows("v", "5; 5; NULL"))]);

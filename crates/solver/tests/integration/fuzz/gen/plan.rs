@@ -14,6 +14,7 @@ use super::expr::{
 };
 use super::schema::JoinSetup;
 use super::{JoinShape, single_and_pair_subsets, weighted_union};
+use crate::fuzz::dsl::join;
 use crate::support::dsl::{agg_item, proj_item, rename, scan};
 
 #[derive(Clone, Debug)]
@@ -86,13 +87,8 @@ fn join_stage_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
         .expect("right scan plan must validate against catalog");
     prop_oneof![Just(JoinKind::Inner), Just(JoinKind::Left)]
         .prop_flat_map(move |kind| {
-            let (left, right) = (Box::new(left_plan.clone()), Box::new(right_plan.clone()));
-            let join_on = move |on| RelationalExpression::Join {
-                kind,
-                left: left.clone(),
-                right: right.clone(),
-                on,
-            };
+            let (left, right) = (left_plan.clone(), right_plan.clone());
+            let join_on = move |on| join(kind, left.clone(), right.clone(), on);
             let placeholder_join = join_on(ScalarExpression::Literal(Literal::Bool(true)));
             let combined = validate_plan(&catalog, &placeholder_join)
                 .expect("placeholder join must validate against catalog");

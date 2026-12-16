@@ -10,6 +10,7 @@ use sqlws_ir::{
 };
 use sqlws_laws::{Call, Param, Value, as_axiom, params};
 
+use crate::fuzz::dsl::{filter, join, project};
 use crate::fuzz::r#gen::{
     FuzzCase, axiom_candidates, join_aggregate_case_strategy, join_case_strategy, law_candidates,
     single_table_case_strategy,
@@ -22,9 +23,8 @@ use crate::oracle::{
 };
 use crate::support::case::verified;
 use crate::support::dsl::{
-    bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_col, preserves_sum_law,
-    proj_item, qcol, row, scan, spec, table_rows, table_schema, timestamptz_lit, unique_axiom,
-    unique_law,
+    bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_col, preserves_sum_law, qcol,
+    row, scan, spec, table_rows, table_schema, timestamptz_lit, unique_axiom, unique_law,
 };
 
 const PROVEN_SAMPLE_COUNT: usize = 25;
@@ -242,20 +242,10 @@ fn committed_regression_case() -> FuzzCase {
             bin(BinaryOp::Lte, bin(BinaryOp::Sub, qcol("b", "c0"), a_col("c0")), a_col("c0")),
         ),
     );
-    let join = RelationalExpression::Join {
-        kind: JoinKind::Left,
-        left: Box::new(scan("t0", Some("a"))),
-        right: Box::new(scan("t0", Some("b"))),
-        on,
-    };
+    let joined = join(JoinKind::Left, scan("t0", Some("a")), scan("t0", Some("b")), on);
     let since = Timestamp::from_micros(-63_082_281_600_000_001).expect("PostgreSQL timestamp");
-    let plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Filter {
-            input: Box::new(join),
-            predicate: bin(BinaryOp::Lte, timestamptz_lit(since), a_col("c2")),
-        }),
-        items: vec![proj_item(int_lit(0), "p0")],
-    };
+    let predicate = bin(BinaryOp::Lte, timestamptz_lit(since), a_col("c2"));
+    let plan = project(filter(joined, predicate), vec![(int_lit(0), "p0")]);
     let t0 = table_schema(
         "t0",
         vec![
@@ -422,16 +412,9 @@ fn counting_law(law: &str, input_table: &str) -> Call {
 }
 
 fn self_join(table: &str) -> RelationalExpression {
-    let join = RelationalExpression::Join {
-        kind: JoinKind::Inner,
-        left: Box::new(scan(table, Some("x"))),
-        right: Box::new(scan(table, Some("y"))),
-        on: bin(BinaryOp::Eq, qcol("x", "a"), qcol("y", "a")),
-    };
-    RelationalExpression::Project {
-        input: Box::new(join),
-        items: vec![proj_item(qcol("x", "a"), "p0"), proj_item(qcol("y", "a"), "p1")],
-    }
+    let on = bin(BinaryOp::Eq, qcol("x", "a"), qcol("y", "a"));
+    let joined = join(JoinKind::Inner, scan(table, Some("x")), scan(table, Some("y")), on);
+    project(joined, vec![(qcol("x", "a"), "p0"), (qcol("y", "a"), "p1")])
 }
 
 fn filtered_copies<'a>(calls: &'a [Call], laws: &[&str]) -> Vec<&'a Call> {
