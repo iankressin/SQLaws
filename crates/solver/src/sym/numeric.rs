@@ -4,7 +4,7 @@ use z3::ast::{Bool, Int, Real};
 use crate::error::{Result, SolverError};
 use crate::z3_ops::{real_zero, z3_or, z3_sum_reals};
 
-use super::{Nullable, SymInt, SymRow};
+use super::{Nullable, SymInt, SymVal};
 
 // PostgreSQL numeric values are -Infinity, a finite decimal, Infinity or NaN, ordered in that
 // sequence.
@@ -176,14 +176,13 @@ impl NumericSumTerms {
     }
 }
 
-pub(crate) fn sum_numeric_column<'a>(
-    entries: impl IntoIterator<Item = (&'a SymRow, &'a Bool)>,
-    col_idx: usize,
+/// Sums the values whose flag holds, like [`super::sum_ints`].
+pub(crate) fn sum_numerics<'a>(
+    counted: impl IntoIterator<Item = (&'a SymVal, &'a Bool)>,
 ) -> Result<SymNumeric> {
     let mut terms = NumericSumTerms::default();
-    for (row, member) in entries {
-        let cell = row.val(col_idx)?.as_numeric()?;
-        terms.push(Bool::and(&[member, &cell.is_null.not()]), &cell.val);
+    for (value, flag) in counted {
+        terms.push(flag.clone(), &value.as_numeric()?.val);
     }
     Ok(terms.total())
 }

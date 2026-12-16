@@ -1,4 +1,4 @@
-use z3::ast::Int;
+use z3::ast::{Bool, Int};
 use z3::{Config, with_z3_config};
 
 use crate::sym::SymInt;
@@ -7,9 +7,7 @@ use crate::test_support::{
     numeric_val, sym_row,
 };
 
-use super::{
-    NumericKind, SymNumeric, numeric_literal_val, promote_int_to_numeric, sum_numeric_column,
-};
+use super::{NumericKind, SymNumeric, numeric_literal_val, promote_int_to_numeric, sum_numerics};
 
 #[test]
 fn kind_codes_follow_postgresql_order_and_reject_unknown_codes() {
@@ -122,7 +120,9 @@ fn int_promotion_is_exact_and_keeps_nullness() {
 fn assert_sum(rows: &[(bool, Option<&str>)], expected: Option<&str>) {
     let rows: Vec<_> =
         rows.iter().map(|&(present, text)| sym_row(present, vec![numeric_val(text)])).collect();
-    let total = sum_numeric_column(rows.iter().map(|row| (row, &row.present)), 0).expect("sums");
+    let counted: Vec<_> =
+        rows.iter().map(|row| Bool::and(&[&row.present, &row.vals[0].is_null().not()])).collect();
+    let total = sum_numerics(rows.iter().map(|row| &row.vals[0]).zip(&counted)).expect("sums");
     assert_eq!(eval_z3_bool(&total.is_null), expected.is_none(), "{rows:?}");
     assert_numeric_eq(&total.val, expected.unwrap_or("0"));
 }
@@ -151,7 +151,7 @@ fn sum_ignores_nulls_and_absent_rows_and_follows_postgresql_special_values() {
 fn sum_rejects_non_numeric_cells() {
     with_z3_config(&Config::new(), || {
         let rows = [sym_row(true, vec![int_val(Some(1))])];
-        assert_invariant_err(&sum_numeric_column(rows.iter().map(|row| (row, &row.present)), 0));
+        assert_invariant_err(&sum_numerics(rows.iter().map(|row| (&row.vals[0], &row.present))));
     });
 }
 

@@ -17,7 +17,7 @@ pub(crate) fn repeated<'c>(
 ) -> Result<Repeated<'c>, IrError> {
     let kept = rows.keep(keys)?;
     let copies = kept.fresh_name("copies");
-    let groups = kept.group(keys, vec![(AggOp::CountStar, copies.clone())])?;
+    let groups = kept.group(keys, vec![(AggOp::count_star(), copies.clone())])?;
     let count = groups.col(&copies)?;
     let rows = groups.filter(is_true(gt(count, int(1))))?;
     Ok(Repeated { rows, copies })

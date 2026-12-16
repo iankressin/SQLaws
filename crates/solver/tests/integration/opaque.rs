@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, Counterexample, JoinKind, RelationalExpression,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, Counterexample, JoinKind, RelationalExpression,
     ScalarExpression, SqlType, TableInstance, TableName, TableSchema, UnaryOp, validate_plan,
 };
 use sqlws_laws::Call;
@@ -84,8 +84,8 @@ fn owner_groups() -> RelationalExpression {
         input: Box::new(scan("accounts", None)),
         group_by: vec![uref("owner")],
         aggregates: vec![
-            agg_item(AggOp::CountStar, "total_rows"),
-            agg_item(AggOp::CountColumn(uref("owner")), "owners"),
+            agg_item(AggOp::count_star(), "total_rows"),
+            agg_item(AggOp::of(AggFunc::Count, uref("owner")), "owners"),
         ],
     }
 }
@@ -311,9 +311,9 @@ fn ungrouped_aggregate_over_no_matching_opaque_rows_sums_to_null_and_counts_zero
         input: Box::new(filter_accounts(id_versus_owner(BinaryOp::Eq))),
         group_by: Vec::new(),
         aggregates: vec![
-            agg_item(AggOp::Sum(uref("n")), "total"),
-            agg_item(AggOp::CountColumn(uref("owner")), "owners"),
-            agg_item(AggOp::CountStar, "matched"),
+            agg_item(AggOp::of(AggFunc::Sum, uref("n")), "total"),
+            agg_item(AggOp::of(AggFunc::Count, uref("owner")), "owners"),
+            agg_item(AggOp::count_star(), "matched"),
         ],
     };
     let law = not_null_law("total");

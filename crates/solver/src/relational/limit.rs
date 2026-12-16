@@ -1,8 +1,8 @@
-use sqlws_ir::{NullPlacement, OrderKey, OrderedLimit, SortDirection};
+use sqlws_ir::{NullPlacement, OrderKey, OrderedLimit};
 use z3::ast::{Bool, Int};
 
 use crate::error::Result;
-use crate::scalar::sort_less;
+use crate::scalar::sorts_before;
 use crate::sym::{SymTable, SymVal};
 use crate::text_domain::TextDomain;
 
@@ -69,10 +69,7 @@ fn precedes(left: &Candidate, right: &Candidate, keys: &[OrderKey]) -> Result<Bo
         Bool::and(&[&left.preferred, &right.preferred.not()])
     };
     for ((l, r), key) in left.values.iter().zip(&right.values).zip(keys).rev() {
-        let cmp = match key.direction {
-            SortDirection::Asc => sort_less(l, r)?,
-            SortDirection::Desc => sort_less(r, l)?,
-        };
+        let cmp = sorts_before(key.direction, l, r)?;
         let null_first = match key.nulls {
             NullPlacement::First => l.is_null(),
             NullPlacement::Last => r.is_null(),

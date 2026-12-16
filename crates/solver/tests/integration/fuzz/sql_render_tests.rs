@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, ColumnName, ColumnRef, Date,
-    JoinKind, Literal, RelationalExpression, Row, ScalarExpression, SqlType, TableInstance,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, ColumnName, ColumnRef,
+    Date, JoinKind, Literal, RelationalExpression, Row, ScalarExpression, SqlType, TableInstance,
     TableName, TableSchema, Timestamp, UnaryOp, validate_plan,
 };
 
@@ -140,9 +140,9 @@ fn renders_project_over_grouped_aggregate() {
         }),
         group_by: vec![qref("orders", "cust")],
         aggregates: vec![
-            agg_item(AggOp::CountStar, "cnt"),
-            agg_item(AggOp::CountColumn(qref("orders", "amt")), "nn"),
-            agg_item(AggOp::Sum(qref("orders", "amt")), "total"),
+            agg_item(AggOp::count_star(), "cnt"),
+            agg_item(AggOp::of(AggFunc::Count, qref("orders", "amt")), "nn"),
+            agg_item(AggOp::of(AggFunc::Sum, qref("orders", "amt")), "total"),
         ],
     };
     let grouped_plan = RelationalExpression::Project {
@@ -172,7 +172,7 @@ fn renders_project_over_global_aggregate() {
         input: Box::new(RelationalExpression::Aggregate {
             input: Box::new(scan("orders", None)),
             group_by: Vec::new(),
-            aggregates: vec![agg_item(AggOp::Sum(qref("orders", "amt")), "total")],
+            aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, qref("orders", "amt")), "total")],
         }),
         items: vec![proj_item(ucol("total"), "total")],
     };
@@ -265,7 +265,7 @@ fn render_sql_handles_compound_and_empty_aggregates() {
         input: Box::new(RelationalExpression::Aggregate {
             input: Box::new(scan("t0", None)),
             group_by: vec![uref("group_col")],
-            aggregates: vec![agg_item(AggOp::Sum(uref("x")), "sum_x")],
+            aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("x")), "sum_x")],
         }),
         items: vec![
             proj_item(ucol("group_col"), "group_col"),
@@ -300,8 +300,8 @@ fn render_sql_handles_compound_and_empty_aggregates() {
             input: Box::new(scan("t0", None)),
             group_by: Vec::new(),
             aggregates: vec![
-                agg_item(AggOp::Sum(uref("x")), "sum_x"),
-                agg_item(AggOp::CountStar, "row_count"),
+                agg_item(AggOp::of(AggFunc::Sum, uref("x")), "sum_x"),
+                agg_item(AggOp::count_star(), "row_count"),
             ],
         }),
         items: vec![
@@ -480,7 +480,7 @@ fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
     let totals = RelationalExpression::Aggregate {
         input: Box::new(scan("orders", None)),
         group_by: vec![qref("orders", "customer_id")],
-        aggregates: vec![agg_item(AggOp::Sum(qref("orders", "amount")), "total")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, qref("orders", "amount")), "total")],
     };
     let plan = RelationalExpression::Project {
         input: Box::new(RelationalExpression::Join {
@@ -851,9 +851,12 @@ fn renders_and_replays_grouped_filtered_unaliased_cross_schema_join() {
         input: Box::new(joined),
         group_by: vec![ColumnRef::qualified(s1.clone(), ColumnName::new("id"))],
         aggregates: vec![
-            agg_item(AggOp::Sum(ColumnRef::qualified(s1, ColumnName::new("amt"))), "total"),
             agg_item(
-                AggOp::CountColumn(ColumnRef::qualified(s2, ColumnName::new("note"))),
+                AggOp::of(AggFunc::Sum, ColumnRef::qualified(s1, ColumnName::new("amt"))),
+                "total",
+            ),
+            agg_item(
+                AggOp::of(AggFunc::Count, ColumnRef::qualified(s2, ColumnName::new("note"))),
                 "notes",
             ),
         ],
@@ -1037,9 +1040,9 @@ fn duckdb_sums_rendered_numeric_columns_exactly_and_null_over_no_values() {
         input: Box::new(scan("t", None)),
         group_by: Vec::new(),
         aggregates: vec![
-            agg_item(AggOp::Sum(uref("n")), "sum_n"),
-            agg_item(AggOp::Sum(uref("u")), "sum_u"),
-            agg_item(AggOp::Sum(uref("i")), "sum_i"),
+            agg_item(AggOp::of(AggFunc::Sum, uref("n")), "sum_n"),
+            agg_item(AggOp::of(AggFunc::Sum, uref("u")), "sum_u"),
+            agg_item(AggOp::of(AggFunc::Sum, uref("i")), "sum_i"),
         ],
     };
     let cat = mixed_numeric_catalog();
@@ -1106,9 +1109,9 @@ fn renders_count_distinct_without_changing_other_aggregates() {
         input: Box::new(scan("t", None)),
         group_by: vec![],
         aggregates: vec![
-            agg_item(AggOp::CountDistinct(uref("v")), "n"),
-            agg_item(AggOp::CountColumn(uref("v")), "all_n"),
-            agg_item(AggOp::Sum(uref("v")), "total"),
+            agg_item(AggOp::distinct(AggFunc::Count, uref("v")), "n"),
+            agg_item(AggOp::of(AggFunc::Count, uref("v")), "all_n"),
+            agg_item(AggOp::of(AggFunc::Sum, uref("v")), "total"),
         ],
     };
     let data = inputs([(

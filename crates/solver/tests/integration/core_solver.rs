@@ -1,5 +1,5 @@
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, ColumnName, IrError, JoinKind, Literal, Outcome,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, ColumnName, IrError, JoinKind, Literal, Outcome,
     RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema, UnaryOp,
     VerificationBound, VerificationSpec,
 };
@@ -381,7 +381,7 @@ fn distinct_and_aggregate_verify_unique_id() {
     let agg_plan = RelationalExpression::Aggregate {
         input: Box::new(scan("orders", None)),
         group_by: vec![uref("id")],
-        aggregates: vec![agg_item(AggOp::Sum(uref("amount")), "total")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("amount")), "total")],
     };
     assert_proven(
         &agg_plan,
@@ -652,7 +652,7 @@ fn renamed_ungrouped_sum_is_null_on_empty_input_but_preserves_sum() {
     let totals = RelationalExpression::Aggregate {
         input: Box::new(scan("orders", None)),
         group_by: Vec::new(),
-        aggregates: vec![agg_item(AggOp::Sum(uref("amount")), "total")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("amount")), "total")],
     };
     let plan = RelationalExpression::Project {
         input: Box::new(rename(totals, "t")),

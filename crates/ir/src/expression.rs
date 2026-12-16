@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::names::{ColumnName, ColumnRef};
+use crate::names::ColumnRef;
 use crate::numeric::Numeric;
 use crate::schema::SqlType;
 use crate::temporal::{Date, Timestamp};
@@ -162,21 +162,4 @@ impl ScalarExpression {
             }
         })
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-pub enum AggOp {
-    CountStar,
-    CountColumn(ColumnRef),
-    CountDistinct(ColumnRef),
-    Sum(ColumnRef),
-    Avg(ColumnRef),
-    Min(ColumnRef),
-    Max(ColumnRef),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-pub struct AggregateExpression {
-    pub op: AggOp,
-    pub alias: ColumnName,
 }

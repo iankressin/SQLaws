@@ -41,15 +41,3 @@ fn require_type(actual: SqlType, expected: SqlType, context: TypeContext) -> Res
     }
     Err(IrError::TypeMismatch { expected, actual, context })
 }
-
-fn require_summable(actual: SqlType, context: TypeContext) -> Result<SqlType, IrError> {
-    match actual {
-        SqlType::Int | SqlType::Numeric => Ok(actual),
-        SqlType::Bool
-        | SqlType::Text
-        | SqlType::Date
-        | SqlType::Timestamp
-        | SqlType::TimestampTz
-        | SqlType::Opaque => Err(IrError::TypeMismatch { expected: SqlType::Int, actual, context }),
-    }
-}

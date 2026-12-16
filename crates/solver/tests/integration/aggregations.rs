@@ -1,6 +1,6 @@
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, JoinKind, Literal, RelationalExpression, ScalarExpression,
-    SqlType, TableName,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, JoinKind, Literal, RelationalExpression,
+    ScalarExpression, SqlType, TableName,
 };
 
 use crate::oracle::{assert_bag_eq, execute_in_duckdb};
@@ -149,7 +149,7 @@ fn group_by_nullable_key_sum_plan() -> RelationalExpression {
     RelationalExpression::Aggregate {
         input: Box::new(scan("orders", None)),
         group_by: vec![uref("customer_id")],
-        aggregates: vec![agg_item(AggOp::Sum(uref("amount")), "total")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("amount")), "total")],
     }
 }
 
@@ -158,8 +158,8 @@ fn ungrouped_count_aggregate_plan() -> RelationalExpression {
         input: Box::new(scan("orders", None)),
         group_by: Vec::new(),
         aggregates: vec![
-            agg_item(AggOp::CountStar, "all_rows"),
-            agg_item(AggOp::CountColumn(uref("note")), "non_null_rows"),
+            agg_item(AggOp::count_star(), "all_rows"),
+            agg_item(AggOp::of(AggFunc::Count, uref("note")), "non_null_rows"),
         ],
     }
 }
@@ -185,8 +185,8 @@ fn grouped_count_divergence_plan() -> RelationalExpression {
         input: Box::new(scan("orders", None)),
         group_by: vec![uref("customer_id")],
         aggregates: vec![
-            agg_item(AggOp::CountStar, "all_rows"),
-            agg_item(AggOp::CountColumn(uref("note")), "non_null_rows"),
+            agg_item(AggOp::count_star(), "all_rows"),
+            agg_item(AggOp::of(AggFunc::Count, uref("note")), "non_null_rows"),
         ],
     };
     let filtered = RelationalExpression::Filter {
@@ -349,8 +349,8 @@ fn ungrouped_sum_on_empty_table_fails_not_null_while_preserving_sum() {
         input: Box::new(scan("orders", None)),
         group_by: Vec::new(),
         aggregates: vec![
-            agg_item(AggOp::Sum(uref("amount")), "total"),
-            agg_item(AggOp::CountStar, "cnt"),
+            agg_item(AggOp::of(AggFunc::Sum, uref("amount")), "total"),
+            agg_item(AggOp::count_star(), "cnt"),
         ],
     };
 
@@ -449,7 +449,7 @@ fn chained_left_join_group_by_sum_catches_double_counting() {
     let plan = RelationalExpression::Aggregate {
         input: Box::new(joined),
         group_by: vec![qref("o", "order_id")],
-        aggregates: vec![agg_item(AggOp::Sum(qref("o", "amount")), "total_amount")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, qref("o", "amount")), "total_amount")],
     };
     let law = preserves_sum_law("orders", "amount", "total_amount");
     let test_spec = spec(
@@ -496,8 +496,8 @@ fn group_by_qualified_shared_bare_name_plan() -> RelationalExpression {
         input: Box::new(joined),
         group_by: vec![qref("o", "id"), qref("c", "id")],
         aggregates: vec![
-            agg_item(AggOp::CountStar, "row_count"),
-            agg_item(AggOp::Sum(qref("o", "amount")), "total_amount"),
+            agg_item(AggOp::count_star(), "row_count"),
+            agg_item(AggOp::of(AggFunc::Sum, qref("o", "amount")), "total_amount"),
         ],
     };
     RelationalExpression::Project {

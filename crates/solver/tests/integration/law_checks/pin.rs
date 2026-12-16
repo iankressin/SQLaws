@@ -60,7 +60,7 @@ fn miscounted(
     let counted = RelationalExpression::Aggregate {
         input: Box::new(filter(scan(table), matching)),
         group_by: Vec::new(),
-        aggregates: vec![agg_item(AggOp::CountStar, "n")],
+        aggregates: vec![agg_item(AggOp::count_star(), "n")],
     };
     let copies = i64::try_from(copies).expect("a row count fits in i64");
     filter(counted, bin(BinaryOp::Neq, ucol("n"), int_lit(copies)))

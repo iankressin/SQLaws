@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    AggOp, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim, ClaimLabel,
-    ColumnDef, ColumnName, ColumnRef, Date, Decimal, IrError, JoinKind, LawName, Literal, Numeric,
-    NumericTypmod, OutputColumn, OutputSchema, ProjectionItem, RelationName, RelationalExpression,
-    ScalarExpression, SqlType, TableName, TableQualifier, TableSchema, Timestamp, TypeContext,
-    UnaryOp, VerificationBound, VerificationSpec, validate_catalog, validate_plan, validate_spec,
+    AggFunc, AggOp, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
+    ClaimLabel, ColumnDef, ColumnName, ColumnRef, Date, Decimal, IrError, JoinKind, LawName,
+    Literal, Numeric, NumericTypmod, OutputColumn, OutputSchema, ProjectionItem, RelationName,
+    RelationalExpression, ScalarExpression, SqlType, TableName, TableQualifier, TableSchema,
+    Timestamp, TypeContext, UnaryOp, VerificationBound, VerificationSpec, validate_catalog,
+    validate_plan, validate_spec,
 };
 
 fn col_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
@@ -30,6 +31,12 @@ fn public_out_col(table: &str, name: &str, ty: SqlType, nullable: bool) -> Outpu
         ty,
         nullable,
     }
+}
+
+fn assert_rejected(catalog: &Catalog, plan: &RelationalExpression, message: &str) {
+    let result = validate_plan(catalog, plan);
+    assert!(matches!(result, Err(IrError::UnsupportedAggregateArgument { .. })), "{result:?}");
+    assert_eq!(result.map_err(|error| error.to_string()), Err(message.to_owned()));
 }
 
 fn bound(value: usize) -> VerificationBound {
@@ -113,10 +120,10 @@ fn valid_full_plan_computes_exact_output_schema_and_nullability() {
         group_by: vec![col_ref(Some("o"), "customer_id"), col_ref(Some("c"), "name")],
         aggregates: vec![
             AggregateExpression {
-                op: AggOp::Sum(col_ref(Some("o"), "amount")),
+                op: AggOp::of(AggFunc::Sum, col_ref(Some("o"), "amount")),
                 alias: ColumnName::new("total_amount"),
             },
-            AggregateExpression { op: AggOp::CountStar, alias: ColumnName::new("order_count") },
+            AggregateExpression { op: AggOp::count_star(), alias: ColumnName::new("order_count") },
         ],
     };
     let project = RelationalExpression::Project {
@@ -304,30 +311,23 @@ fn aggregate_typing_and_nullability_for_sum_and_count() {
         input: Box::new(scan("orders", None)),
         group_by: vec![],
         aggregates: vec![AggregateExpression {
-            op: AggOp::Sum(col_ref(None, "note")),
+            op: AggOp::of(AggFunc::Sum, col_ref(None, "note")),
             alias: ColumnName::new("bad_sum"),
         }],
     };
-    assert_eq!(
-        validate_plan(&catalog, &sum_text),
-        Err(IrError::TypeMismatch {
-            expected: SqlType::Int,
-            actual: SqlType::Text,
-            context: TypeContext::SumArgument,
-        })
-    );
+    assert_rejected(&catalog, &sum_text, "type mismatch in SUM argument: expected INT, found TEXT");
 
     let valid_agg = RelationalExpression::Aggregate {
         input: Box::new(scan("orders", None)),
         group_by: vec![],
         aggregates: vec![
             AggregateExpression {
-                op: AggOp::Sum(col_ref(None, "amount")),
+                op: AggOp::of(AggFunc::Sum, col_ref(None, "amount")),
                 alias: ColumnName::new("sum_amount"),
             },
-            AggregateExpression { op: AggOp::CountStar, alias: ColumnName::new("cnt_star") },
+            AggregateExpression { op: AggOp::count_star(), alias: ColumnName::new("cnt_star") },
             AggregateExpression {
-                op: AggOp::CountColumn(col_ref(None, "note")),
+                op: AggOp::of(AggFunc::Count, col_ref(None, "note")),
                 alias: ColumnName::new("cnt_note"),
             },
         ],
@@ -472,7 +472,7 @@ fn aggregate_rejects_empty_and_duplicate_output_names() {
         input: Box::new(scan("orders", None)),
         group_by: vec![col_ref(None, "customer_id")],
         aggregates: vec![AggregateExpression {
-            op: AggOp::CountStar,
+            op: AggOp::count_star(),
             alias: ColumnName::new("customer_id"),
         }],
     };
@@ -496,7 +496,7 @@ fn aggregate_allows_distinct_qualified_group_by_columns_and_rejects_collisions()
         input: Box::new(join.clone()),
         group_by: vec![col_ref(Some("o"), "id"), col_ref(Some("c"), "id")],
         aggregates: vec![AggregateExpression {
-            op: AggOp::Sum(col_ref(Some("o"), "amount")),
+            op: AggOp::of(AggFunc::Sum, col_ref(Some("o"), "amount")),
             alias: ColumnName::new("total"),
         }],
     };
@@ -523,7 +523,7 @@ fn aggregate_allows_distinct_qualified_group_by_columns_and_rejects_collisions()
         input: Box::new(join),
         group_by: vec![col_ref(Some("o"), "id"), col_ref(Some("c"), "id")],
         aggregates: vec![AggregateExpression {
-            op: AggOp::CountStar,
+            op: AggOp::count_star(),
             alias: ColumnName::new("id"),
         }],
     };
@@ -1130,7 +1130,7 @@ fn numeric_sum_validation() {
         input: Box::new(scan("ledger", None)),
         group_by: vec![],
         aggregates: vec![AggregateExpression {
-            op: AggOp::Sum(ColumnRef::unqualified(ColumnName::new("amount"))),
+            op: AggOp::of(AggFunc::Sum, ColumnRef::unqualified(ColumnName::new("amount"))),
             alias: ColumnName::new("total"),
         }],
     };
@@ -1190,17 +1190,14 @@ fn opaque_allows_equality_and_rejects_ordering_arithmetic_text_and_typmod() {
         input: Box::new(scan("items", None)),
         group_by: vec![],
         aggregates: vec![AggregateExpression {
-            op: AggOp::Sum(ColumnRef::unqualified(ColumnName::new("id"))),
+            op: AggOp::of(AggFunc::Sum, ColumnRef::unqualified(ColumnName::new("id"))),
             alias: ColumnName::new("total"),
         }],
     };
-    assert_eq!(
-        validate_plan(&catalog, &sum_plan),
-        Err(IrError::TypeMismatch {
-            expected: SqlType::Int,
-            actual: SqlType::Opaque,
-            context: TypeContext::SumArgument,
-        })
+    assert_rejected(
+        &catalog,
+        &sum_plan,
+        "type mismatch in SUM argument: expected INT, found OPAQUE",
     );
 }
 
@@ -1278,7 +1275,7 @@ fn average_requires_integer_or_known_numeric_scale_and_returns_nullable_numeric(
         input: Box::new(scan("ledger", None)),
         group_by: vec![],
         aggregates: vec![AggregateExpression {
-            op: AggOp::Avg(col_ref(None, name)),
+            op: AggOp::of(AggFunc::Avg, col_ref(None, name)),
             alias: ColumnName::new("mean"),
         }],
     };
@@ -1286,28 +1283,26 @@ fn average_requires_integer_or_known_numeric_scale_and_returns_nullable_numeric(
         let schema = validate_plan(&catalog, &average(name)).unwrap();
         assert_eq!(schema.columns, [out_col(None, "mean", SqlType::Numeric, true)]);
     }
-    assert_eq!(
-        validate_plan(&catalog, &average("fee")),
-        Err(IrError::UnknownAverageScale(col_ref(None, "fee")))
+    assert_rejected(
+        &catalog,
+        &average("fee"),
+        "AVG requires a known numeric scale for column `fee`",
     );
-    assert_eq!(
-        validate_plan(&catalog, &average("note")),
-        Err(IrError::TypeMismatch {
-            expected: SqlType::Int,
-            actual: SqlType::Text,
-            context: TypeContext::AvgArgument,
-        })
+    assert_rejected(
+        &catalog,
+        &average("note"),
+        "type mismatch in AVG argument: expected INT, found TEXT",
     );
 }
 
 #[test]
 fn extrema_preserve_the_column_type_and_known_scale_but_allow_null() {
-    for op in [AggOp::Min, AggOp::Max] {
+    for func in [AggFunc::Min, AggFunc::Max] {
         let select = |table, column| RelationalExpression::Aggregate {
             input: Box::new(scan(table, None)),
             group_by: vec![],
             aggregates: vec![AggregateExpression {
-                op: op(col_ref(None, column)),
+                op: AggOp::of(func, col_ref(None, column)),
                 alias: ColumnName::new("extreme"),
             }],
         };
@@ -1322,9 +1317,10 @@ fn extrema_preserve_the_column_type_and_known_scale_but_allow_null() {
             let output = validate_plan(&catalog, &select("ledger", column)).unwrap();
             assert_eq!(output.columns, [expected]);
         }
-        assert_eq!(
-            validate_plan(&sample_catalog(), &select("orders", "active")),
-            Err(IrError::UnsupportedExtremum(SqlType::Bool))
+        assert_rejected(
+            &sample_catalog(),
+            &select("orders", "active"),
+            "MIN and MAX do not support BOOL arguments",
         );
     }
 }

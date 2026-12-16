@@ -53,7 +53,10 @@ fn aggregate(input: RelationalExpression, group_by: &[&str]) -> RelationalExpres
             .iter()
             .map(|name| ColumnRef::unqualified(ColumnName::new(*name)))
             .collect(),
-        aggregates: vec![AggregateExpression { op: AggOp::CountStar, alias: ColumnName::new("n") }],
+        aggregates: vec![AggregateExpression {
+            op: AggOp::count_star(),
+            alias: ColumnName::new("n"),
+        }],
     }
 }
 

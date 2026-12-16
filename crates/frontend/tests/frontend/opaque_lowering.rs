@@ -135,7 +135,6 @@ fn opaque_operands_reject_ordering_arithmetic_sum_and_other_types() {
         ("SELECT id + 1 AS next FROM accounts", opaque_as_int(ArithmeticOperand)),
         ("SELECT id + 'a' AS next FROM accounts", opaque_as_int(ArithmeticOperand)),
         ("SELECT -id AS neg FROM accounts", opaque_as_int(TypeContext::UnaryNegationOperand)),
-        ("SELECT SUM(other_id) AS total FROM accounts", opaque_as_int(TypeContext::SumArgument)),
         ("SELECT v FROM accounts WHERE id = label", mismatch(Opaque, Text, EqualityComparison)),
         ("SELECT v FROM accounts WHERE label <> id", mismatch(Text, Opaque, EqualityComparison)),
         (
@@ -150,6 +149,10 @@ fn opaque_operands_reject_ordering_arithmetic_sum_and_other_types() {
     for (sql, expected) in cases {
         assert_eq!(ir_source(&lower_err(ACCOUNTS, sql)), &expected, "`{sql}`");
     }
+    let error = lower_err(ACCOUNTS, "SELECT SUM(other_id) AS total FROM accounts");
+    let sum = ir_source(&error);
+    assert!(matches!(sum, IrError::UnsupportedAggregateArgument { .. }), "{sum:?}");
+    assert_eq!(sum.to_string(), "type mismatch in SUM argument: expected INT, found OPAQUE");
 }
 
 #[test]

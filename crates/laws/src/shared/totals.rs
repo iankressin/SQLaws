@@ -2,8 +2,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    AggOp, ColumnName, IrError, JoinKind, Message, Piece, Probe, RelationName, ScalarExpression,
-    SqlType, TableInstance, TableName,
+    AggFunc, AggOp, ColumnName, IrError, JoinKind, Message, Piece, Probe, RelationName,
+    ScalarExpression, SqlType, TableInstance, TableName,
 };
 
 use crate::host::{HostError, TableRef};
@@ -285,8 +285,8 @@ pub(crate) const fn summable(ty: SqlType) -> bool {
 
 fn aggregate(rows: &Relation<'_>, measure: &Measure) -> Result<AggOp, IrError> {
     match measure {
-        Measure::Sum(column) => Ok(AggOp::Sum(rows.col_ref(column)?)),
-        Measure::Rows => Ok(AggOp::CountStar),
+        Measure::Sum(column) => Ok(AggOp::of(AggFunc::Sum, rows.col_ref(column)?)),
+        Measure::Rows => Ok(AggOp::count_star()),
     }
 }
 

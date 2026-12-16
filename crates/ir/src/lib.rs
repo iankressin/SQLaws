@@ -3,6 +3,7 @@
 //!
 //! This crate has no knowledge of SQL text, TOML, Z3, or terminal rendering.
 
+pub mod aggregate;
 pub mod claim;
 pub mod display;
 pub mod error;
@@ -17,9 +18,10 @@ pub mod schema;
 pub mod temporal;
 pub mod validate;
 
+pub use aggregate::{AggArg, AggFunc, AggOp, AggResult, AggregateExpression};
 pub use claim::{Claim, ClaimLabel, Message, Piece, Probe};
 pub use error::{IrError, TypeContext};
-pub use expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
+pub use expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
 pub use law::{VerificationBound, VerificationSpec};
 pub use names::{
     ColumnName, ColumnRef, LawName, RelationName, SchemaName, TableName, TableQualifier,

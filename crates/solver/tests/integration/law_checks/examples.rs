@@ -215,7 +215,7 @@ fn count_of_subject(subject: &TableName) -> Claim {
     let rows = RelationalExpression::Aggregate {
         input: Box::new(RelationalExpression::Scan { table: subject.clone(), alias: None }),
         group_by: Vec::new(),
-        aggregates: vec![agg_item(AggOp::CountStar, "n")],
+        aggregates: vec![agg_item(AggOp::count_star(), "n")],
     };
     let label = ClaimLabel {
         law: LawName::new("count"),

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, ClaimResult, Counterexample, Outcome,
+    AggFunc, AggOp, BinaryOp, Catalog, CellValue, ClaimResult, Counterexample, Outcome,
     RelationalExpression, Row, SqlType, TableInstance, TableName, Witness,
 };
 use sqlws_laws::Call;
@@ -79,7 +79,7 @@ fn sum_of_x(group_by: &[&str]) -> RelationalExpression {
     RelationalExpression::Aggregate {
         input: Box::new(scan("t", None)),
         group_by: group_by.iter().copied().map(uref).collect(),
-        aggregates: vec![agg_item(AggOp::Sum(uref("x")), "total")],
+        aggregates: vec![agg_item(AggOp::of(AggFunc::Sum, uref("x")), "total")],
     }
 }
 

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    AggOp, AggregateExpression, BinaryOp, CivilDate, ColumnRef, Date, JoinKind, Literal, Numeric,
+    AggArg, AggregateExpression, BinaryOp, CivilDate, ColumnRef, Date, JoinKind, Literal, Numeric,
     OrderedLimit, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, TableName,
     TableQualifier, Timestamp, UnaryOp,
 };
@@ -273,16 +273,12 @@ fn render_aggregate_select_list(
 
 fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope<'_>) -> String {
     let alias = quote_ident(agg.alias.as_str());
-    let op_sql = match &agg.op {
-        AggOp::CountStar => String::from("COUNT(*)"),
-        AggOp::CountColumn(col_ref) => format!("COUNT({})", render_column_ref(col_ref, scope)),
-        AggOp::CountDistinct(col_ref) => {
-            format!("COUNT(DISTINCT {})", render_column_ref(col_ref, scope))
+    let distinct = if agg.op.distinct { "DISTINCT " } else { "" };
+    let op_sql = match &agg.op.arg {
+        AggArg::Star => format!("{}(*)", agg.op.func.name()),
+        AggArg::Column(col_ref) => {
+            format!("{}({distinct}{})", agg.op.func.name(), render_column_ref(col_ref, scope))
         }
-        AggOp::Sum(col_ref) => format!("SUM({})", render_column_ref(col_ref, scope)),
-        AggOp::Avg(col_ref) => format!("AVG({})", render_column_ref(col_ref, scope)),
-        AggOp::Min(col_ref) => format!("MIN({})", render_column_ref(col_ref, scope)),
-        AggOp::Max(col_ref) => format!("MAX({})", render_column_ref(col_ref, scope)),
     };
     format!("{op_sql} AS {alias}")
 }

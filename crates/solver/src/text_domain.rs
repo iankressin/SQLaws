@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, Literal, RelationalExpression, ScalarExpression, VerificationBound,
+    BinaryOp, Catalog, Literal, RelationalExpression, ScalarExpression, VerificationBound,
 };
 
 use crate::error::{Result, SolverError};
@@ -148,7 +148,7 @@ fn needs_text_order(node: &RelationalExpression) -> bool {
     match node {
         RelationalExpression::Limit { .. } => true,
         RelationalExpression::Aggregate { aggregates, .. } => {
-            aggregates.iter().any(|agg| matches!(agg.op, AggOp::Min(_) | AggOp::Max(_)))
+            aggregates.iter().any(|agg| agg.op.func.orders_values())
         }
         RelationalExpression::Scan { .. }
         | RelationalExpression::Filter { .. }
@@ -238,7 +238,8 @@ mod tests {
             right: Box::new(renamed_right),
             on: join_on,
         };
-        let count_all = AggregateExpression { op: AggOp::CountStar, alias: ColumnName::new("n") };
+        let count_all =
+            AggregateExpression { op: AggOp::count_star(), alias: ColumnName::new("n") };
         let aggregated = RelationalExpression::Aggregate {
             input: Box::new(joined),
             group_by: vec![ColumnRef::unqualified(ColumnName::new("status"))],

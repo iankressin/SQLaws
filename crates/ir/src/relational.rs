@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-use crate::expression::{AggregateExpression, ScalarExpression};
+use crate::aggregate::AggregateExpression;
+use crate::expression::ScalarExpression;
 use crate::names::{ColumnName, ColumnRef, RelationName, TableName};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

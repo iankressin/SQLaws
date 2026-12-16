@@ -61,7 +61,7 @@ fn equal_rows<'c>(
     broken: &impl Fn(&Relation<'c>, &Relation<'c>) -> Result<TwoValued, IrError>,
 ) -> Result<Relation<'c>, IrError> {
     let copies = rows.fresh_name("copies");
-    let groups = rows.group(columns, vec![(AggOp::CountStar, copies.clone())])?;
+    let groups = rows.group(columns, vec![(AggOp::count_star(), copies.clone())])?;
     let repeated = is_true(gt(groups.col(&copies)?, int(1)));
     let keep = all([repeated, broken(&groups, &groups)?]);
     let kept = groups.filter(keep)?;
