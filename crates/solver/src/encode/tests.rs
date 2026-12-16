@@ -133,7 +133,7 @@ fn assert_numeric_domain(domain: InputDomain, column_cases: &[NumericColumnCases
 }
 
 #[test]
-fn numeric_columns_admit_exactly_their_typmod_values_in_postgres_and_bounded_domains() {
+fn numeric_columns_admit_exactly_their_typmod_values_and_unconstrained_cells_stay_canonical() {
     let huge = format!("{}.{}", "9".repeat(50), "1".repeat(30));
     let free = ["-Infinity", "Infinity", "NaN", "0.001", huge.as_str()];
     let money_rejected = ["1000", "0.001", "Infinity", "-Infinity"];
@@ -152,10 +152,6 @@ fn numeric_columns_admit_exactly_their_typmod_values_in_postgres_and_bounded_dom
         (4, &["9999999999999999.99"], &["10000000000000000", "0.001"]),
     ];
     assert_numeric_domain(domain, &bounded_cases);
-}
-
-#[test]
-fn unconstrained_numeric_cells_keep_kinds_canonical_and_exist_only_in_the_postgres_domain() {
     let (inputs, constraints) = alloc_input_tables(&numeric_catalog(), 1, InputDomain::POSTGRES);
     let cell = numeric_cell(&inputs[&TableName::public("t")].rows[0].vals[0]);
     let infinite_with_payload =

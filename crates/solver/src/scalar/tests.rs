@@ -87,8 +87,13 @@ fn sample_row() -> Env {
 }
 
 #[test]
-fn kleene_and_or_not_treat_untyped_and_typed_nulls_as_unknown() {
+fn kleene_logic_and_comparisons_treat_nulls_as_unknown_and_typed_nulls_keep_their_type() {
     let env = sample_row();
+    for ty in ALL_SQL_TYPES {
+        assert_comparisons(&env, ty);
+    }
+    assert_eq!(env.type_of(&lit_null()), Ok(None));
+    assert!(env.eval(&lit_null()).expect("untyped NULL evaluates").is_none());
     let typed_null = lit_typed_null(SqlType::Bool);
     let literals = [(lit_bool(true), True), (lit_bool(false), False), (typed_null, Unknown)];
     let columns = [("yes", True), ("no", False), ("null_false", Unknown), ("null_true", Unknown)]
@@ -208,16 +213,6 @@ fn assert_comparisons(env: &Env, ty: SqlType) {
             }
         }
     }
-}
-
-#[test]
-fn comparisons_order_equal_operands_and_nulls_are_unknown_and_typed_nulls_keep_their_type() {
-    let env = sample_row();
-    for ty in ALL_SQL_TYPES {
-        assert_comparisons(&env, ty);
-    }
-    assert_eq!(env.type_of(&lit_null()), Ok(None));
-    assert!(env.eval(&lit_null()).expect("untyped NULL evaluates").is_none());
 }
 
 #[test]

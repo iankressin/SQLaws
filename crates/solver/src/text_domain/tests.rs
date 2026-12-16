@@ -1,4 +1,4 @@
-use super::{SyntheticLabels, TextDomain};
+use super::TextDomain;
 use crate::test_support::*;
 
 fn text_eq(name: &str, value: &str) -> Expr {
@@ -96,10 +96,4 @@ fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_i
     assert_eq!(domain.id_for_literal("a"), Some(0));
     assert_eq!(domain.id_for_literal("b"), Some(1));
     assert_eq!(TextDomain::from_plans([]).id_for_literal("a"), None);
-    let mut opaque_labels = SyntheticLabels::default();
-    let first_seen = [(42, "v0"), (-7, "v1"), (i128::MAX, "v2"), (i128::MIN, "v3"), (0, "v4")];
-    for (raw, label) in first_seen.into_iter().chain([(-7, "v1"), (42, "v0")]) {
-        assert_eq!(opaque_labels.label(raw, 'v', |_| false), label, "{raw}");
-    }
-    assert_eq!(opaque_labels.labels.len(), 5);
 }

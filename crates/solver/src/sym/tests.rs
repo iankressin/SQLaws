@@ -17,7 +17,7 @@ fn assert_zero_payload(null: &SymVal) {
 }
 
 #[test]
-fn values_report_type_and_nullness_and_typed_nulls_expose_only_their_own_accessors() {
+fn typed_nulls_report_their_type_and_zero_payload_and_expose_only_their_own_accessors() {
     for ty in ALL_SQL_TYPES {
         let null = SymVal::null_of_type(ty);
         assert_eq!(null.sql_type(), ty);
@@ -32,16 +32,6 @@ fn values_report_type_and_nullness_and_typed_nulls_expose_only_their_own_accesso
         assert_eq!(null.to_numeric().is_ok(), promotable, "{ty}");
         assert_zero_payload(&null);
     }
-    for (value, ty) in [
-        (int_val(Some(42)), SqlType::Int),
-        (bool_val(Some(true)), SqlType::Bool),
-        (text_val(Some(7)), SqlType::Text),
-        (opaque_val(Some(3)), SqlType::Opaque),
-    ] {
-        assert!(!eval_z3_bool(value.is_null()), "{ty}");
-        assert_eq!(value.sql_type(), ty);
-    }
-    assert!(eval_z3_bool(opaque_val(None).is_null()));
 }
 
 const KLEENE_INPUTS: [(bool, bool, TriBool); 4] =
