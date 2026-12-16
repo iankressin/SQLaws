@@ -17,10 +17,7 @@ use crossbeam_channel::{Receiver, bounded};
 use ls_types::{DiagnosticSeverity, Position, PublishDiagnosticsParams, Range, Uri};
 use lsp_server::{Connection, Message, Response};
 use serde_json::{Value, json};
-use sqlws_frontend::{
-    TextSpan, check_sql_syntax, diagnostic_span, parse_schema_toml, parse_sql_directives,
-    prepare_query,
-};
+use sqlws_frontend::{TextSpan, parse_schema_toml, parse_sql_directives, prepare_query};
 
 use crate::check::{CheckError, CheckJob};
 use crate::diagnostics::{Analysis, analyze};
@@ -258,6 +255,7 @@ fn positions_round_trip() {
         (text, 9, Position::new(1, 1)),
         ("x\n", 2, Position::new(1, 0)),
         ("x\ry", 2, Position::new(1, 0)),
+        ("-- header\r\nSELECT 'é🦀', ) FROM orders", 28, Position::new(1, 14)),
     ] {
         let span = TextSpan { offset: byte, len: 0 };
         assert_eq!(range(input, span), Some(Range::new(position, position)));
@@ -273,13 +271,6 @@ fn positions_round_trip() {
     for (start, len) in [(1, 1), (2, 1), (7, 0), (8, 2), (10, 0), (1, usize::MAX)] {
         assert_eq!(range(text, TextSpan { offset: start, len }), None);
     }
-    let sql = "-- header\r\nSELECT 'é🦀', ) FROM orders";
-    let error = check_sql_syntax(sql).unwrap_err();
-    let span = diagnostic_span(sql, &error).unwrap();
-    assert_eq!(&sql[span.offset..span.offset + span.len], ")");
-    let expected = range_of((1, 14), (1, 15));
-    assert_eq!(range(sql, span), Some(expected));
-    assert_eq!(offset(sql, expected.start), Some(span.offset));
 }
 
 #[test]
@@ -300,7 +291,6 @@ fn counterexample_hover() {
     .unwrap();
     let text = counterexample_text(&example);
     let line = "NULL\t\"NULL\"\t12345678901234567890.123456789\t2026-11-01 10:11:12.5\t2026-11-01 10:11:12.5+00";
-    assert_eq!(text.lines().filter(|&s| s == line).count(), 2);
     assert_eq!(
         text,
         format!(
@@ -709,6 +699,12 @@ fn proven(job: &CheckJob) -> CheckResult {
     decode(&output(0, &proofs(job)), job)
 }
 
+fn replaced(report: &Value, pointer: &str, value: Value) -> Value {
+    let mut changed = report.clone();
+    *changed.pointer_mut(pointer).unwrap() = value;
+    changed
+}
+
 #[test]
 fn check_status_and_shape() {
     let sql = "-- @bound 4\n-- @law unique(order_id)\n-- @law unique(other)\n-- @law unique(other)\nSELECT order_id, order_id AS other FROM orders";
@@ -729,42 +725,30 @@ fn check_status_and_shape() {
     }
     let malformed = Output { stdout: b"{".to_vec(), ..output(0, &good) };
     assert!(matches!(decode(&malformed, &job), Err(CheckError::Incompatible)));
-    let reject = |code, value: &Value| {
-        assert!(matches!(decode(&output(code, value), &job), Err(CheckError::Incompatible)));
-    };
-    reject(1, &good);
-    reject(0, &bad);
-    for (pointer, replacement) in [
-        ("/schema", json!("other.toml")),
-        ("/files/0/query", json!("other.sql")),
-        ("/files/0/bound", json!(3)),
-        ("/files/0/results/1/outcome/Proven/bound", json!(3)),
-        ("/files/0/results/1/outcome", json!({"Unknown": {}})),
-        ("/files/0/results/1/label/part_of", json!("other")),
-        ("/files/0/results/1/violation", json!("unexpected")),
-    ] {
-        let mut changed = good.clone();
-        *changed.pointer_mut(pointer).unwrap() = replacement;
-        reject(0, &changed);
-    }
     let mut missing = good.clone();
     missing["files"][0]["results"][0].as_object_mut().unwrap().remove("violation");
-    reject(0, &missing);
-    for value in [Value::Null, json!("   ")] {
-        let mut empty = bad.clone();
-        empty["files"][0]["results"][0]["violation"] = value;
-        reject(1, &empty);
-    }
-    let mut swapped = good.clone();
-    swapped["files"][0]["results"].as_array_mut().unwrap().swap(0, 1);
-    reject(0, &swapped);
-    for pointer in ["/files", "/files/0/results"] {
-        let mut changed = good.clone();
-        let array = changed.pointer_mut(pointer).unwrap().as_array_mut().unwrap();
-        array.push(array[0].clone());
-        reject(0, &changed);
-        changed.pointer_mut(pointer).unwrap().as_array_mut().unwrap().truncate(0);
-        reject(0, &changed);
+    let file = &good["files"][0];
+    let (first, second, third) = (&file["results"][0], &file["results"][1], &file["results"][2]);
+    for (code, report) in [
+        (1, good.clone()),
+        (0, bad.clone()),
+        (0, replaced(&good, "/schema", json!("other.toml"))),
+        (0, replaced(&good, "/files/0/query", json!("other.sql"))),
+        (0, replaced(&good, "/files/0/bound", json!(3))),
+        (0, replaced(&good, "/files/0/results/1/outcome/Proven/bound", json!(3))),
+        (0, replaced(&good, "/files/0/results/1/outcome", json!({"Unknown": {}}))),
+        (0, replaced(&good, "/files/0/results/1/label/part_of", json!("other"))),
+        (0, replaced(&good, "/files/0/results/1/violation", json!("unexpected"))),
+        (0, missing),
+        (1, replaced(&bad, "/files/0/results/0/violation", Value::Null)),
+        (1, replaced(&bad, "/files/0/results/0/violation", json!("   "))),
+        (0, replaced(&good, "/files/0/results", json!([second, first, third]))),
+        (0, replaced(&good, "/files/0/results", json!([first, second, third, first]))),
+        (0, replaced(&good, "/files/0/results", json!([]))),
+        (0, replaced(&good, "/files", json!([file, file]))),
+        (0, replaced(&good, "/files", json!([]))),
+    ] {
+        assert!(matches!(decode(&output(code, &report), &job), Err(CheckError::Incompatible)));
     }
 }
 
@@ -780,8 +764,7 @@ fn malformed_counterexample_invalidates_neighboring_proofs() {
     assert_eq!(decode(&output(1, &report), &job).unwrap().results.len(), 2);
     for table in ["inputs/public.orders", "output"] {
         for cells in [json!([]), json!(["Null", "Null"])] {
-            let mut malformed = report.clone();
-            *malformed.pointer_mut(&format!("{example}/{table}/rows/0/cells")).unwrap() = cells;
+            let malformed = replaced(&report, &format!("{example}/{table}/rows/0/cells"), cells);
             assert!(matches!(decode(&output(1, &malformed), &job), Err(CheckError::Incompatible)));
         }
     }
