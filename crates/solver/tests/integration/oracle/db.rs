@@ -75,7 +75,7 @@ impl DuckDbSession {
         &mut self,
         sql: &str,
         catalog: &Catalog,
-        inputs: &BTreeMap<TableName, TableInstance>,
+        inputs: &Dataset,
     ) -> Result<TableInstance, OracleError> {
         self.execute_one_with_hints(sql, catalog, inputs, &OutputTypeHints::default())
     }
@@ -84,7 +84,7 @@ impl DuckDbSession {
         &mut self,
         sql: &str,
         catalog: &Catalog,
-        inputs: &BTreeMap<TableName, TableInstance>,
+        inputs: &Dataset,
         hints: &OutputTypeHints,
     ) -> Result<TableInstance, OracleError> {
         let mut results =
@@ -98,7 +98,7 @@ impl DuckDbSession {
         &mut self,
         sql: &str,
         catalog: &Catalog,
-        datasets: &[BTreeMap<TableName, TableInstance>],
+        datasets: &[Dataset],
     ) -> Result<Vec<TableInstance>, OracleError> {
         self.execute_batch_with_hints(sql, catalog, datasets, &OutputTypeHints::default())
     }
@@ -107,7 +107,7 @@ impl DuckDbSession {
         &mut self,
         sql: &str,
         catalog: &Catalog,
-        datasets: &[BTreeMap<TableName, TableInstance>],
+        datasets: &[Dataset],
         hints: &OutputTypeHints,
     ) -> Result<Vec<TableInstance>, OracleError> {
         self.prepare_catalog(catalog)?;
@@ -158,7 +158,7 @@ impl DuckDbSession {
 pub(crate) fn execute_in_duckdb(
     sql: &str,
     catalog: &Catalog,
-    inputs: &BTreeMap<TableName, TableInstance>,
+    inputs: &Dataset,
 ) -> Result<TableInstance, OracleError> {
     DuckDbSession::open()?.execute_one(sql, catalog, inputs)
 }
@@ -210,7 +210,7 @@ fn prepare_tables<'conn>(
 fn load_dataset_into_tables(
     tables: &mut [PreparedTable<'_>],
     loaded_rows: &mut BTreeMap<TableName, Vec<Row>>,
-    inputs: &BTreeMap<TableName, TableInstance>,
+    inputs: &Dataset,
 ) -> Result<(), OracleError> {
     let mut staged = Vec::new();
     for (index, table) in tables.iter().enumerate() {

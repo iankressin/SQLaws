@@ -27,7 +27,7 @@ fn replay(name: &'static str, query: Query, schema: (Catalog, Vec<Call>)) -> Rep
 }
 
 impl Replay {
-    fn inputs(mut self, inputs: Inputs) -> Self {
+    fn inputs(mut self, inputs: Dataset) -> Self {
         self.cx.inputs = inputs;
         self
     }

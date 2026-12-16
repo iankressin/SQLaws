@@ -16,6 +16,8 @@ pub(crate) use temporal::{duckdb_input_domain, duckdb_max_timestamp};
 
 use crate::support::prelude::*;
 
+pub(crate) type Dataset = BTreeMap<TableName, TableInstance>;
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Query<'a> {
     pub(crate) sql: &'a str,
@@ -52,10 +54,7 @@ pub(crate) fn verify_counterexample_with(
     Ok(())
 }
 
-pub(crate) fn normalize_inputs(
-    catalog: &Catalog,
-    inputs: &BTreeMap<TableName, TableInstance>,
-) -> BTreeMap<TableName, TableInstance> {
+pub(crate) fn normalize_inputs(catalog: &Catalog, inputs: &Dataset) -> Dataset {
     let mut normalized = inputs.clone();
     for (table_name, schema) in &catalog.tables {
         normalized.entry(table_name.clone()).or_insert_with(|| TableInstance {

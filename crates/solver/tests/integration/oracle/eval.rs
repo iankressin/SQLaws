@@ -10,18 +10,14 @@ pub(super) enum NullabilityPolicy {
 
 pub(crate) fn check_schema_and_axioms(
     spec: &CallSpec,
-    inputs: &BTreeMap<TableName, TableInstance>,
+    inputs: &Dataset,
 ) -> Result<(), OracleError> {
     validate_input_tables(&spec.catalog, inputs, NullabilityPolicy::EnforceSchemaNotNull)?;
     let tables = normalize_inputs(&spec.catalog, inputs);
     spec.axioms.iter().try_for_each(|axiom| check_axiom(spec, axiom, &tables))
 }
 
-fn check_axiom(
-    spec: &CallSpec,
-    axiom: &Call,
-    tables: &BTreeMap<TableName, TableInstance>,
-) -> Result<(), OracleError> {
+fn check_axiom(spec: &CallSpec, axiom: &Call, tables: &Dataset) -> Result<(), OracleError> {
     let table = subject_table(axiom)?;
     if !tables.contains_key(&table) {
         return Err(OracleError::UnknownInputTable(table));
@@ -34,7 +30,7 @@ fn check_axiom(
 
 pub(super) fn validate_input_tables(
     catalog: &Catalog,
-    inputs: &BTreeMap<TableName, TableInstance>,
+    inputs: &Dataset,
     policy: NullabilityPolicy,
 ) -> Result<(), OracleError> {
     for (table_name, instance) in inputs {

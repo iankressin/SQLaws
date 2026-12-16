@@ -1,13 +1,10 @@
 use crate::support::prelude::*;
 
-pub(crate) fn pin_dataset(
-    catalog: &Catalog,
-    dataset: &BTreeMap<TableName, TableInstance>,
-) -> Vec<Claim> {
+pub(crate) fn pin_dataset(catalog: &Catalog, dataset: &Dataset) -> Vec<Claim> {
     catalog.tables.keys().map(|table| pin_table(table, dataset.get(table))).collect()
 }
 
-pub(crate) fn largest_table(dataset: &BTreeMap<TableName, TableInstance>) -> VerificationBound {
+pub(crate) fn largest_table(dataset: &Dataset) -> VerificationBound {
     let largest = dataset.values().map(|instance| instance.rows.len()).max().unwrap_or(1);
     bound(largest.max(1))
 }

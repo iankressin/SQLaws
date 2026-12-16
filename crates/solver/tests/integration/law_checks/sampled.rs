@@ -47,7 +47,7 @@ fn site_of(law: &LawName, form: Form, example: Example) -> Option<SampledSite> {
     Some(SampledSite { form, catalog, subject: example.subject, query: example.query, call })
 }
 
-fn sample_datasets(catalog: &Catalog, seed: u64) -> Vec<BTreeMap<TableName, TableInstance>> {
+fn sample_datasets(catalog: &Catalog, seed: u64) -> Vec<Dataset> {
     let sample_spec = spec(catalog.clone(), Vec::new(), Vec::new(), SAMPLE_BOUND);
     sample_valid_datasets(&sample_spec, SAMPLE_BOUND, seed, SAMPLES_PER_SITE, |_| true)
 }
@@ -56,7 +56,7 @@ fn subject_rows_of(
     session: &mut DuckDbSession,
     site: &SampledSite,
     subject: &Relation<'_>,
-    datasets: &[BTreeMap<TableName, TableInstance>],
+    datasets: &[Dataset],
 ) -> Vec<TableInstance> {
     let Some(plan) = &site.query else {
         return datasets.iter().map(|dataset| table_of(dataset, &site.subject)).collect();
@@ -68,7 +68,7 @@ fn subject_rows_of(
         .unwrap_or_else(|err| panic!("DuckDB must run the query of {site:?}: {err:?}\n{sql}"))
 }
 
-fn table_of(dataset: &BTreeMap<TableName, TableInstance>, table: &TableName) -> TableInstance {
+fn table_of(dataset: &Dataset, table: &TableName) -> TableInstance {
     dataset.get(table).cloned().unwrap_or_else(|| panic!("no subject `{table}` in {dataset:#?}"))
 }
 
@@ -125,7 +125,7 @@ fn holds_verdicts(seed: u64, site: &SampledSite) -> BTreeSet<bool> {
     let host = CatalogHost { catalog: &site.catalog };
     let subject = site.subject();
     let law_site = Site { subject: &subject, host: &host, form: site.form };
-    let verdict = |dataset: BTreeMap<TableName, TableInstance>| {
+    let verdict = |dataset: Dataset| {
         let rows = table_of(&dataset, &site.subject);
         holds(&site.call, &law_site, &World::new(&rows, &dataset)).unwrap_or_else(|err| {
             panic!("holds failed for {site:?}: {err:?}\ndataset: {dataset:#?}")

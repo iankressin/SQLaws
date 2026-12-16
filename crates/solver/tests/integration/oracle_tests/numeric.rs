@@ -6,7 +6,7 @@ fn scales_catalog() -> Catalog {
     tables(&[("t", "one numeric(5,1), two numeric(10,2), whole numeric(5,0), free numeric")])
 }
 
-fn scales_inputs(rows: Vec<Row>) -> Inputs {
+fn scales_inputs(rows: Vec<Row>) -> Dataset {
     inputs([("t", table_rows(&SCALES_COLUMNS, rows))])
 }
 
@@ -108,7 +108,7 @@ fn numerics_outside_duckdb_or_their_typmod_are_rejected() {
     assert_eq!(check_schema_and_axioms(&spec, &scales_inputs(vec![row(stored)])), Ok(()));
 }
 
-fn amounts<const R: usize>(rows: [[CellValue; 3]; R]) -> Inputs {
+fn amounts<const R: usize>(rows: [[CellValue; 3]; R]) -> Dataset {
     inputs([("orders", tbl(["id", "qty", "amount"], rows))])
 }
 

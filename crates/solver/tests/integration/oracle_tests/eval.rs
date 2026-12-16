@@ -1,6 +1,6 @@
 use super::*;
 
-fn nullable_int_column(table: &str, column: &str, cells: &[CellValue]) -> (Catalog, Inputs) {
+fn nullable_int_column(table: &str, column: &str, cells: &[CellValue]) -> (Catalog, Dataset) {
     let rows = cells.iter().map(|cell| row([cell.clone()])).collect();
     (tables(&[(table, &format!("{column} int"))]), inputs([(table, table_rows(&[column], rows))]))
 }

@@ -6,8 +6,6 @@ mod temporal;
 
 use crate::support::prelude::*;
 
-type Inputs = BTreeMap<TableName, TableInstance>;
-
 const NULL: CellValue = CellValue::Null;
 const ORDERS: &str = "id int not null, amount int not null";
 const SUM_SQL: &str = "SELECT SUM(amount) AS total FROM orders";
@@ -34,21 +32,21 @@ fn tbl<const C: usize, const R: usize>(
 
 type Pairs<const N: usize> = [[CellValue; 2]; N];
 
-fn orders<const R: usize>(rows: Pairs<R>) -> Inputs {
+fn orders<const R: usize>(rows: Pairs<R>) -> Dataset {
     inputs([("orders", tbl(["id", "amount"], rows))])
 }
 
 fn orders_and_payments<const O: usize, const P: usize>(
     orders: Pairs<O>,
     payments: Pairs<P>,
-) -> Inputs {
+) -> Dataset {
     inputs([
         ("orders", tbl(["id", "amount"], orders)),
         ("payments", tbl(["id", "order_id"], payments)),
     ])
 }
 
-fn fan_out_inputs() -> Inputs {
+fn fan_out_inputs() -> Dataset {
     orders_and_payments([[int(1), int(100)]], [[int(10), int(1)], [int(20), int(1)]])
 }
 

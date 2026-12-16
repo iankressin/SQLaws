@@ -1,6 +1,6 @@
 use super::*;
 
-fn assert_batch(db: &mut DuckDbSession, sql: &str, catalog: &Catalog, datasets: &[Inputs]) {
+fn assert_batch(db: &mut DuckDbSession, sql: &str, catalog: &Catalog, datasets: &[Dataset]) {
     let actuals = db.execute_batch(sql, catalog, datasets).expect("session batch must succeed");
     assert_eq!(actuals.len(), datasets.len());
     for (dataset, actual) in datasets.iter().zip(actuals.iter()) {

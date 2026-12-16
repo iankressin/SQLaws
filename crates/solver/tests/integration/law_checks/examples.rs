@@ -4,7 +4,6 @@ use super::duck::{duckdb_judges, probe_row_counts};
 use super::pin::{count_rows, label, largest_table, pin_dataset, table_scan};
 use crate::support::prelude::*;
 
-type Dataset = BTreeMap<TableName, TableInstance>;
 type TableColumn = (TableName, ColumnName);
 
 pub(super) fn forms_of(forms: Forms) -> Vec<Form> {
@@ -49,25 +48,22 @@ fn duckdb_cannot_load_some_violation_of_a_law_it_cannot_judge() {
 }
 
 fn check_example(session: &mut DuckDbSession, entry_forms: Forms, example: &Example) {
-    let catalog = example.catalog();
-    let dataset = example.dataset();
-    let claim = claim_in_every_form(&catalog, &dataset, entry_forms, example);
+    let claim = claim_in_every_form(entry_forms, example);
     let (name, law) = (example.name, example.call.law());
     if duckdb_judges(law) {
-        check_duckdb(session, &catalog, &claim, example);
+        check_duckdb(session, &claim, example);
     } else {
         assert!(example.query.is_none(), "{name}: nothing checks the query rows of `{law}`");
     }
-    check_solver(&catalog, &dataset, &claim, example);
+    check_solver(&claim, example);
 }
 
-fn check_duckdb(session: &mut DuckDbSession, catalog: &Catalog, claim: &Claim, example: &Example) {
-    let dataset = example.dataset();
-    let name = example.name;
-    subject_is_the_query_output(session, catalog, &dataset, example).unwrap_or_else(|err| {
+fn check_duckdb(session: &mut DuckDbSession, claim: &Claim, example: &Example) {
+    let (catalog, dataset, name) = (example.catalog(), example.dataset(), example.name);
+    subject_is_query_output(session, example).unwrap_or_else(|err| {
         panic!("{name}: the subject must hold the query's DuckDB rows: {err}")
     });
-    let counts = probe_row_counts(session, catalog, claim, slice::from_ref(&dataset));
+    let counts = probe_row_counts(session, &catalog, claim, slice::from_ref(&dataset));
     let [counts] = counts.as_slice() else {
         panic!("{name}: one dataset gives one list of counts, got {counts:?}");
     };
@@ -75,37 +71,32 @@ fn check_duckdb(session: &mut DuckDbSession, catalog: &Catalog, claim: &Claim, e
     assert_eq!(duckdb_holds, example.holds, "{name}: DuckDB counts {counts:?} for {law}");
 }
 
-fn subject_is_the_query_output(
+fn subject_is_query_output(
     session: &mut DuckDbSession,
-    catalog: &Catalog,
-    dataset: &Dataset,
     example: &Example,
 ) -> Result<(), OracleError> {
     let Some(plan) = &example.query else {
         return Ok(());
     };
-    let subject = example.site_subject(catalog).unwrap_or_else(|err| {
+    let (catalog, dataset) = (example.catalog(), example.dataset());
+    let subject = example.site_subject(&catalog).unwrap_or_else(|err| {
         panic!("{}: the query must validate over the catalog: {err:?}", example.name)
     });
     let hints = OutputTypeHints::from_schema(subject.columns());
-    let output = session.execute_one_with_hints(&render_sql(plan), catalog, dataset, &hints)?;
+    let output = session.execute_one_with_hints(&render_sql(plan), &catalog, &dataset, &hints)?;
     let Some(subject_rows) = dataset.get(&example.subject) else {
         panic!("{}: the dataset lacks the subject {}", example.name, example.subject);
     };
     assert_bag_eq(subject_rows, &output)
 }
 
-fn claim_in_every_form(
-    catalog: &Catalog,
-    dataset: &Dataset,
-    entry_forms: Forms,
-    example: &Example,
-) -> Claim {
-    let host = CatalogHost { catalog };
-    let subject = example.site_subject(catalog).unwrap_or_else(|err| {
+fn claim_in_every_form(entry_forms: Forms, example: &Example) -> Claim {
+    let (catalog, dataset) = (example.catalog(), example.dataset());
+    let host = CatalogHost { catalog: &catalog };
+    let subject = example.site_subject(&catalog).unwrap_or_else(|err| {
         panic!("{}: the subject must validate over the catalog: {err:?}", example.name)
     });
-    let world = World::new(&dataset[&example.subject], dataset);
+    let world = World::new(&dataset[&example.subject], &dataset);
     let claims: Vec<Claim> = example
         .forms(entry_forms)
         .into_iter()
@@ -139,9 +130,9 @@ fn bound_claim(call: &Call, site: &Site<'_>, example: &Example) -> Claim {
     claim.clone()
 }
 
-fn check_solver(catalog: &Catalog, dataset: &Dataset, claim: &Claim, example: &Example) {
-    let axioms = pin_dataset(catalog, dataset);
-    let max_bound = largest_table(dataset);
+fn check_solver(claim: &Claim, example: &Example) {
+    let (catalog, dataset) = (example.catalog(), example.dataset());
+    let (axioms, max_bound) = (pin_dataset(&catalog, &dataset), largest_table(&dataset));
     let plan = example.query.clone().unwrap_or_else(|| table_scan(&example.subject));
     let solve = |law: Claim| {
         let (catalog, axioms) = (catalog.clone(), axioms.clone());
@@ -155,7 +146,7 @@ fn check_solver(catalog: &Catalog, dataset: &Dataset, claim: &Claim, example: &E
     };
     let outcome = solve(claim.clone());
     if !example.holds {
-        assert_inputs_are_the_dataset(outcome, dataset, example);
+        assert_inputs_are_the_dataset(outcome, &dataset, example);
         return;
     }
     let proven_at_max = matches!(&outcome, Outcome::Proven { bound, .. } if *bound == max_bound);
@@ -163,9 +154,8 @@ fn check_solver(catalog: &Catalog, dataset: &Dataset, claim: &Claim, example: &E
     assert!(proven_at_max, "{name}: the solver must prove {law}: {outcome:#?}");
     let rows = count_rows(table_scan(&example.subject));
     let label = label("count", format!("count({})", example.subject), None);
-    let pins_admit_the_dataset =
-        solve(Claim { label, probes: vec![Probe { rows, says: Message(vec![]) }] });
-    assert_inputs_are_the_dataset(pins_admit_the_dataset, dataset, example);
+    let counted = solve(Claim { label, probes: vec![Probe { rows, says: Message(vec![]) }] });
+    assert_inputs_are_the_dataset(counted, &dataset, example);
 }
 
 fn assert_inputs_are_the_dataset(outcome: Outcome, dataset: &Dataset, example: &Example) {
@@ -307,9 +297,8 @@ pub(super) fn query_example(
 }
 
 fn int_rows<const N: usize>(rows: &[[Option<i128>; N]]) -> Vec<Vec<CellValue>> {
-    let cells =
-        |row: &[Option<i128>; N]| row.map(|cell| cell.map_or(CellValue::Null, CellValue::Int));
-    rows.iter().map(|row| cells(row).to_vec()).collect()
+    let cell = |value: &Option<i128>| value.map_or(CellValue::Null, CellValue::Int);
+    rows.iter().map(|row| row.iter().map(cell).collect()).collect()
 }
 
 #[test]
@@ -327,8 +316,8 @@ fn query_rows_must_match_duckdb() {
     ];
     for (t_rows, out_rows, matches) in cases {
         let example = query_example(t_rows, eq(ucol("a"), int_lit(1)), out_rows, true);
-        let (catalog, dataset) = (example.catalog(), example.dataset());
-        let checked = subject_is_the_query_output(&mut session, &catalog, &dataset, &example);
+        let checked = subject_is_query_output(&mut session, &example);
+        let dataset = example.dataset();
         let mismatch = matches!(checked, Err(OracleError::OutputBagMismatch { .. }));
         let as_expected = if matches { checked.is_ok() } else { mismatch };
         assert!(as_expected, "{dataset:?}: {checked:?}");

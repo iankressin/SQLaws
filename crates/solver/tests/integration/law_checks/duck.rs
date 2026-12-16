@@ -13,7 +13,7 @@ pub(crate) fn probe_row_counts(
     session: &mut DuckDbSession,
     catalog: &Catalog,
     claim: &Claim,
-    datasets: &[BTreeMap<TableName, TableInstance>],
+    datasets: &[Dataset],
 ) -> Vec<Vec<i128>> {
     let count = |(index, probe): (usize, &Probe)| {
         format!("(SELECT COUNT(*) FROM ({}) AS p{index}) AS p{index}", render_sql(&probe.rows))
