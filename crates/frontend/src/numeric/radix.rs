@@ -1,7 +1,7 @@
 use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
 use sqlws_ir::{Decimal, NumericParseError};
 
-use super::cursor::Cursor;
+use super::parse::skip_underscore;
 
 const LIMB_BASE: u64 = 1_000_000_000;
 const LIMB_DIGITS: usize = 9;
@@ -132,14 +132,14 @@ pub(super) fn parse_integer(
     radix: Radix,
     text: &[u8],
 ) -> Result<Decimal, NumericParseError> {
-    let mut cursor = Cursor::new(text);
+    let mut bytes = text.iter().copied().peekable();
     let mut scan = IntegerScan::new(radix);
-    while let Some(byte) = cursor.peek() {
+    while let Some(&byte) = bytes.peek() {
         if let Some(digit) = radix.digit_value(byte) {
             scan.push_digit(digit)?;
-            cursor.bump();
+            bytes.next();
         } else if byte == b'_' {
-            cursor.skip_underscore(|next| radix.digit_value(*next).is_some())?;
+            skip_underscore(&mut bytes, |next| radix.digit_value(*next).is_some())?;
         } else {
             break;
         }
@@ -148,7 +148,7 @@ pub(super) fn parse_integer(
         return Err(NumericParseError::InvalidSyntax);
     }
     scan.fold_group()?;
-    if !cursor.is_empty() {
+    if bytes.peek().is_some() {
         return Err(NumericParseError::InvalidSyntax);
     }
     let digits = scan.total.to_digits();

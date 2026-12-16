@@ -1,4 +1,3 @@
-mod cursor;
 mod parse;
 mod radix;
 #[cfg(test)]
