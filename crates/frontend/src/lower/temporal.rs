@@ -331,14 +331,10 @@ mod tests {
 
     // PostgreSQL reads a local time that a named zone skips or repeats as the later instant.
     const CASTS: &str = "
-+05 | date 2026-11-01 | timestamp 2026-11-01 00:00:00
-+05 | date 2026-11-01 | timestamptz 2026-10-31 19:00:00+00
 +05 | timestamp 2026-11-01 10:00:00 | timestamptz 2026-11-01 05:00:00+00
 +05 | timestamp 2026-11-01 23:00:00.9 | date 2026-11-01
 +05 | timestamptz 2026-11-01 22:00:00+00 | date 2026-11-02
 +05 | timestamptz 2026-11-01 22:00:00+00 | timestamp 2026-11-02 03:00:00
-+05 | date infinity | timestamptz infinity
-+05 | timestamptz -infinity | date -infinity
 America/New_York | timestamp 2026-03-08 02:00:00 | timestamptz 2026-03-08 07:00:00+00
 America/New_York | timestamp 2026-11-01 01:00:00 | timestamptz 2026-11-01 06:00:00+00
 America/Sao_Paulo | date 2018-11-04 | timestamptz 2018-11-04 03:00:00+00
@@ -348,10 +344,7 @@ America/Sao_Paulo | timestamptz 2018-11-04 03:00:00+00 | timestamp 2018-11-04 01
 +05 | timestamptz 294276-12-31 23:59:59.999999+00 | date 294277-01-01
 +05 | timestamptz 294276-12-31 18:00:00.999999+00 | date 294276-12-31
 -05 | timestamptz 4714-11-24 05:00:00+00 BC | date 4714-11-24 BC
-America/Sao_Paulo | date infinity | timestamptz infinity
-America/Sao_Paulo | timestamp -infinity | timestamptz -infinity
 America/Sao_Paulo | timestamptz -infinity | timestamp -infinity
-America/Sao_Paulo | timestamptz -infinity | date -infinity
 ";
 
     // PostgreSQL 16 returns 4714-11-23 BC for the last cast, a value below the date range that
@@ -435,7 +428,9 @@ America/Sao_Paulo | timestamptz infinity | timestamp infinity
 
     #[test]
     fn casts_between_temporal_types_through_the_session_zone() {
-        for (session, source, expected) in rows(CASTS) {
+        // PostgreSQL casts to the value that an exact cross-type placement compares equal to.
+        let exact_placements = rows(PLACEMENTS).filter(|(.., placed)| !placed.contains(" .. "));
+        for (session, source, expected) in rows(CASTS).chain(exact_placements) {
             let expected = value(expected);
             let cast = source.cast(expected.ty(), &session);
             assert_eq!(cast, Ok(expected), "{source:?} as {expected:?}");
