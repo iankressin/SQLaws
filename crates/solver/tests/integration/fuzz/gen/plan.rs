@@ -14,7 +14,7 @@ use super::expr::{
 };
 use super::schema::JoinSetup;
 use super::{JoinShape, single_and_pair_subsets, weighted_union};
-use crate::fuzz::dsl::join;
+use crate::support::dsl::join;
 use crate::support::dsl::{agg_item, proj_item, rename, scan};
 
 #[derive(Clone, Debug)]

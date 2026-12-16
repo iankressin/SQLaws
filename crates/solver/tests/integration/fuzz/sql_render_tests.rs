@@ -8,17 +8,14 @@ use sqlws_ir::{
     UnaryOp, validate_plan,
 };
 
-use super::dsl::{
-    agg_count, agg_count_star, agg_sum, aggregate, distinct, filter, join, null_lit, project,
-    text_lit,
-};
 use super::sql_render::render_sql;
 use super::temporal_pool::{date_pool, timestamp_pool};
 use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
 use crate::support::dsl::{
-    agg_item, bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_cell, numeric_col,
-    numeric_lit, numeric_typmod_col, q3col, q3ref, qcol, qref, rename, row, scan, table_rows,
-    table_schema, typed_null_lit, ucol, unary, uref,
+    agg_count, agg_count_star, agg_item, agg_sum, aggregate, bin, catalog, distinct, filter,
+    inputs, int_lit, join, not_null_col, null_col, null_lit, numeric_cell, numeric_col,
+    numeric_lit, numeric_typmod_col, project, q3col, q3ref, qcol, qref, rename, row, scan,
+    table_rows, table_schema, text_lit, typed_null_lit, ucol, unary, uref,
 };
 
 type Tables = BTreeMap<TableName, TableInstance>;

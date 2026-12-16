@@ -10,7 +10,6 @@ use sqlws_ir::{
 };
 use sqlws_laws::{Call, Param, Value, as_axiom, params};
 
-use crate::fuzz::dsl::{filter, join, project};
 use crate::fuzz::r#gen::{
     FuzzCase, axiom_candidates, join_aggregate_case_strategy, join_case_strategy, law_candidates,
     single_table_case_strategy,
@@ -26,6 +25,7 @@ use crate::support::dsl::{
     bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_col, preserves_sum_law, qcol,
     row, scan, spec, table_rows, table_schema, timestamptz_lit, unique_axiom, unique_law,
 };
+use crate::support::dsl::{filter, join, project};
 
 const PROVEN_SAMPLE_COUNT: usize = 25;
 
