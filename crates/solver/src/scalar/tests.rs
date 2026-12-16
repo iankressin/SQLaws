@@ -451,16 +451,15 @@ fn typed_null_mismatches() -> Vec<ScalarExpression> {
             bin(BinaryOp::Neq, other, lit_typed_null(ty)),
         ]
     });
-    let null = lit_typed_null;
     other_typed
         .chain([
-            bin(BinaryOp::Lt, null(SqlType::Text), lit_text("alpha")),
-            bin(BinaryOp::Gte, null(SqlType::Bool), lit_null()),
-            bin(BinaryOp::Lt, null(SqlType::Date), null(SqlType::Timestamp)),
-            bin(BinaryOp::Add, null(SqlType::Date), lit_int(1)),
-            un(UnaryOp::Neg, null(SqlType::TimestampTz)),
-            un(UnaryOp::Not, null(SqlType::Int)),
-            bin(BinaryOp::And, null(SqlType::Text), lit_bool(true)),
+            bin(BinaryOp::Lt, lit_typed_null(SqlType::Text), lit_text("alpha")),
+            bin(BinaryOp::Gte, lit_typed_null(SqlType::Bool), lit_null()),
+            bin(BinaryOp::Lt, lit_typed_null(SqlType::Date), lit_typed_null(SqlType::Timestamp)),
+            bin(BinaryOp::Add, lit_typed_null(SqlType::Date), lit_int(1)),
+            un(UnaryOp::Neg, lit_typed_null(SqlType::TimestampTz)),
+            un(UnaryOp::Not, lit_typed_null(SqlType::Int)),
+            bin(BinaryOp::And, lit_typed_null(SqlType::Text), lit_bool(true)),
         ])
         .collect()
 }

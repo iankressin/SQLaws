@@ -8,7 +8,11 @@ fn twentieth_and_twenty_first_centuries() -> InputDomain {
 }
 
 fn lit_of(ty: SqlType, value: Timestamp) -> ScalarExpression {
-    if ty == SqlType::TimestampTz { timestamptz_lit(value) } else { timestamp_lit(value) }
+    use SqlType::{Bool, Date, Int, Numeric, Opaque, Text, TimestampTz};
+    match ty {
+        TimestampTz => timestamptz_lit(value),
+        SqlType::Timestamp | Int | Bool | Text | Date | Numeric | Opaque => timestamp_lit(value),
+    }
 }
 
 fn events_catalog(at_type: SqlType) -> Catalog {

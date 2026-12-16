@@ -56,9 +56,8 @@ mod tests {
         let solver_error: SolverError = ir_error.clone().into();
         assert_eq!(solver_error, SolverError::Ir(ir_error));
         assert!(solver_error.source().is_some());
-        let text = String::from;
         let out_of_domain = SolverError::ValueOutOfDomain {
-            symbol: text("t[0].d.val"),
+            symbol: "t[0].d.val".to_owned(),
             ty: SqlType::Date,
             raw: -1,
         };
@@ -70,16 +69,16 @@ mod tests {
             ),
             (SolverError::ModelMissing, "solver reported SAT without a model"),
             (
-                SolverError::ModelEvaluationFailed { symbol: text("r0_c0") },
+                SolverError::ModelEvaluationFailed { symbol: "r0_c0".to_owned() },
                 "failed to evaluate model symbol `r0_c0`",
             ),
             (
-                SolverError::IntegerParseFailed { raw: text("abc") },
+                SolverError::IntegerParseFailed { raw: "abc".to_owned() },
                 "failed to parse integer value `abc` from model",
             ),
             (out_of_domain, "model value `-1` for `t[0].d.val` is outside the DATE value domain"),
             (
-                SolverError::RealParseFailed { raw: text("(root-obj x 1)") },
+                SolverError::RealParseFailed { raw: "(root-obj x 1)".to_owned() },
                 "failed to parse real value `(root-obj x 1)` from model",
             ),
             (
@@ -87,7 +86,7 @@ mod tests {
                 "model numeric kind `7` is not one of -Infinity, finite, Infinity or NaN",
             ),
             (
-                SolverError::SolverUnknown { reason: text("timeout") },
+                SolverError::SolverUnknown { reason: "timeout".to_owned() },
                 "solver returned unknown: timeout",
             ),
         ] {

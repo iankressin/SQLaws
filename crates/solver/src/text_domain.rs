@@ -261,12 +261,12 @@ mod tests {
                     (1, "beta"),
                     (-1, "s0"),
                     (99, "s1"),
-                    (MAX, "s2"),
-                    (MIN, "s3"),
-                    (MAX, "s2"),
+                    (i128::MAX, "s2"),
+                    (i128::MIN, "s3"),
+                    (i128::MAX, "s2"),
                     (-1, "s0"),
                     (99, "s1"),
-                    (MIN, "s3"),
+                    (i128::MIN, "s3"),
                 ],
             ),
             (
@@ -294,7 +294,4 @@ mod tests {
         let none: [&RelationalExpression; 0] = [];
         assert_eq!(TextDomain::from_plans(none).id_for_literal("a"), None);
     }
-
-    const MAX: i128 = i128::MAX;
-    const MIN: i128 = i128::MIN;
 }

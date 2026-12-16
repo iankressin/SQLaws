@@ -12,6 +12,10 @@ fn x() -> ScalarExpression {
     ucol("x")
 }
 
+fn y() -> ScalarExpression {
+    ucol("y")
+}
+
 fn marker(input: RelationalExpression) -> RelationalExpression {
     project(input, vec![(typed_null_lit(SqlType::Int), "marker")])
 }
@@ -46,16 +50,18 @@ fn typmods_store_nan_above_every_finite_value_but_only_unconstrained_numerics_st
 #[test]
 fn negative_and_oversized_scales_hold_only_rounded_multiples_or_small_fractions() {
     let rounded = "x numeric(2,-3) not null";
-    let n = numeric_lit;
-    let x_is = |value: &str| eq(x(), n(value));
-    let not_multiple = and(and(neq(x(), n("0")), gt(x(), n("-1000"))), lt(x(), n("1000")));
+    let x_is = |value: &str| eq(x(), numeric_lit(value));
+    let not_multiple = and(
+        and(neq(x(), numeric_lit("0")), gt(x(), numeric_lit("-1000"))),
+        lt(x(), numeric_lit("1000")),
+    );
     assert!(row_satisfying(rounded, not_multiple).is_none());
-    assert!(row_satisfying(rounded, and(gte(x(), n("100000")), not_nan("x"))).is_none());
+    assert!(row_satisfying(rounded, and(gte(x(), numeric_lit("100000")), not_nan("x"))).is_none());
     assert!(row_satisfying(rounded, x_is("12500")).is_none());
     let cx = row_satisfying(rounded, x_is("-99000")).expect("-99000");
     assert!(t_cells(&cx, "x").contains(&numeric_cell("-99000")));
     let fractions = "x numeric(3,5) not null";
-    let too_large = and(gte(x(), n("0.01")), not_nan("x"));
+    let too_large = and(gte(x(), numeric_lit("0.01")), not_nan("x"));
     assert!(row_satisfying(fractions, too_large).is_none());
     assert!(row_satisfying(fractions, x_is("0.000001")).is_none());
     let cx = row_satisfying(fractions, x_is("0.00999")).expect("fits");
@@ -65,14 +71,13 @@ fn negative_and_oversized_scales_hold_only_rounded_multiples_or_small_fractions(
 #[test]
 fn opposite_infinities_add_to_nan_and_nan_needs_a_nan_or_opposite_infinities() {
     let columns = "x numeric not null, y numeric not null";
-    let (n, y) = (numeric_lit, || ucol("y"));
-    let opposite = and(eq(x(), n("Infinity")), eq(y(), n("-Infinity")));
-    let not_nan_sum = neq(add(x(), y()), n("NaN"));
+    let opposite = and(eq(x(), numeric_lit("Infinity")), eq(y(), numeric_lit("-Infinity")));
+    let not_nan_sum = neq(add(x(), y()), numeric_lit("NaN"));
     assert!(row_satisfying(columns, and(opposite, not_nan_sum)).is_none());
-    let same_infinities = and(eq(x(), n("Infinity")), eq(y(), x()));
-    let not_nan_difference = neq(bin(BinaryOp::Sub, x(), y()), n("NaN"));
+    let same_infinities = and(eq(x(), numeric_lit("Infinity")), eq(y(), x()));
+    let not_nan_difference = neq(bin(BinaryOp::Sub, x(), y()), numeric_lit("NaN"));
     assert!(row_satisfying(columns, and(same_infinities, not_nan_difference)).is_none());
-    let nan_sum = and(eq(add(x(), y()), n("NaN")), and(not_nan("x"), not_nan("y")));
+    let nan_sum = and(eq(add(x(), y()), numeric_lit("NaN")), and(not_nan("x"), not_nan("y")));
     let cx = row_satisfying(columns, nan_sum).expect("opposite infinities sum to NaN");
     let pairs: Vec<_> = t_cells(&cx, "x").into_iter().zip(t_cells(&cx, "y")).collect();
     let (inf, neg_inf) = (numeric_cell("Infinity"), numeric_cell("-Infinity"));

@@ -194,7 +194,10 @@ fn preserves_sum_and_not_null_prove_together_on_projection() {
     let mut mixed_spec = id_amount_orders().spec(&not_null_law("id"));
     mixed_spec.laws.push(preserves_sum.clone());
     let mixed = verified(&base_project, &mixed_spec);
-    let proven_at_2 = |at: usize| matches!(mixed[at].1.outcome, Outcome::Proven { bound: proven, .. } if proven == bound(2));
+    let proven_at_2 = |at: usize| match mixed[at].1.outcome {
+        Outcome::Proven { bound: proven, .. } => proven == bound(2),
+        Outcome::Violated { .. } => false,
+    };
     assert_eq!(mixed.len(), 2);
     assert!(proven_at_2(0) && proven_at_2(1), "{mixed:?}");
     assert_eq!(mixed[1].0, preserves_sum);
