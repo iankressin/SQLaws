@@ -236,10 +236,10 @@ fn has_a_null(example: &Example, table: &TableName, column: &ColumnName) -> bool
     instance.rows.iter().any(|row| row.cells.get(index).is_some_and(CellValue::is_null))
 }
 
-fn sets(call: &Call, param: &Param) -> bool {
+pub(crate) fn sets(call: &Call, param: &Param) -> bool {
     match param {
         Param::Flag(field) => call.get(field) == Some(&Value::Flag(true)),
-        Param::Column(field) => call.get(field).is_some(),
+        Param::Column(field) => matches!(call.get(field), Some(Value::Column(_))),
         Param::Columns(field) => {
             matches!(call.get(field), Some(Value::Columns(columns)) if !columns.is_empty())
         }
@@ -253,6 +253,19 @@ fn sets(call: &Call, param: &Param) -> bool {
         Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
             sets(call, left) && sets(call, right)
         }
+    }
+}
+
+pub(crate) const fn option_field(param: &Param) -> Option<&'static str> {
+    match *param {
+        Param::Column(field)
+        | Param::Columns(field)
+        | Param::Flag(field)
+        | Param::KeyMap(field) => Some(field),
+        Param::Table { .. }
+        | Param::TableColumn { .. }
+        | Param::Arrow(..)
+        | Param::OptionalArrow(..) => None,
     }
 }
 
