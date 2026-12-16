@@ -350,25 +350,17 @@ impl fmt::Display for Decimal {
         if self.is_zero() {
             return f.write_str("0");
         }
-        if self.negative {
-            f.write_str("-")?;
-        }
+        let sign = if self.negative { "-" } else { "" };
+        let digits = &self.digits;
         if self.exponent <= 0 {
-            f.write_str("0.")?;
-            f.write_str(&zeros(i64::from(self.exponent).saturating_neg()))?;
-            return f.write_str(&self.digits);
+            return write!(f, "{sign}0.{}{digits}", zeros(-i64::from(self.exponent)));
         }
-        let exp_len = usize::try_from(self.exponent).unwrap_or(usize::MAX);
-        if let Some((int_part, frac_part)) = self.digits.split_at_checked(exp_len) {
-            f.write_str(int_part)?;
-            if !frac_part.is_empty() {
-                f.write_str(".")?;
-                f.write_str(frac_part)?;
-            }
-            return Ok(());
+        let integer_len = usize::try_from(self.exponent).unwrap_or(usize::MAX);
+        match digits.split_at_checked(integer_len) {
+            Some((integer, "")) => write!(f, "{sign}{integer}"),
+            Some((integer, fraction)) => write!(f, "{sign}{integer}.{fraction}"),
+            None => write!(f, "{sign}{digits}{}", "0".repeat(integer_len - digits.len())),
         }
-        f.write_str(&self.digits)?;
-        f.write_str(&"0".repeat(exp_len - self.digits.len()))
     }
 }
 
