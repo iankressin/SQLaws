@@ -221,8 +221,7 @@ fn subquery_join_operands_get_distinct_aliases_that_skip_scan_aliases() {
     let right_sub = project(scan("t1", None), vec![(qcol("t1", "y"), "ry")]);
     let on = bin(BinaryOp::Eq, qcol("__sub0", "x"), ucol("ry"));
     let joined = join(JoinKind::Inner, scan("t0", Some("__sub0")), right_sub, on);
-    let items = vec![(qcol("__sub0", "x"), "lx"), (ucol("ry"), "ry")];
-    let plan = project(joined, items);
+    let plan = project(joined, vec![(qcol("__sub0", "x"), "lx"), (ucol("ry"), "ry")]);
     validate_plan(&cat, &plan).expect("join with __sub0 scan alias must validate");
     let sql = render_sql(&plan);
     assert!(sql.contains(r#""public"."t0" AS "__sub0""#), "expected scan alias __sub0 in `{sql}`");
@@ -250,9 +249,8 @@ fn render_sql_handles_compound_and_empty_aggregates() {
         rows("group_col sum_plus_one sum_plus_group", "10 13 22; 20 NULL NULL; NULL 4 NULL");
     assert_rendered_sql_matches_bag(&cat, &grouped_plan, &grouped_inputs, &grouped_expected);
 
-    let row_count = agg_count_star("row_count");
     let ungrouped_plan = project(
-        aggregate(scan("t0", None), Vec::new(), vec![sum_x(), row_count]),
+        aggregate(scan("t0", None), Vec::new(), vec![sum_x(), agg_count_star("row_count")]),
         vec![plus_one(), (ucol("row_count"), "row_count")],
     );
     let empty_inputs = inputs([("t0", rows("group_col x", ""))]);
@@ -291,8 +289,7 @@ fn render_sql_preserves_filtered_join_operand_aliases() {
         filter(scan("t1", Some("b")), bin(BinaryOp::Gt, qcol("b", "id"), int_lit(0))),
         bin(BinaryOp::Eq, qcol("a", "id"), qcol("b", "left_id")),
     );
-    let items = vec![(qcol("a", "id"), "a_id"), (qcol("b", "id"), "b_id")];
-    let plan = project(joined, items);
+    let plan = project(joined, vec![(qcol("a", "id"), "a_id"), (qcol("b", "id"), "b_id")]);
     assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &rows("a_id b_id", "2 10"));
 }
 
