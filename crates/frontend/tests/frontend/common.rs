@@ -47,6 +47,17 @@ pub(crate) fn columns(columns: &[OutputColumn]) -> String {
     columns.iter().map(column).collect::<Vec<_>>().join(", ")
 }
 
+/// Splits every non-blank line of a text table into its `N` cells, separated by ` | `.
+pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
+    let lines = table.lines().map(str::trim).filter(|line| !line.is_empty());
+    lines
+        .map(|line| {
+            let cells: Vec<&str> = line.split(" | ").collect();
+            cells.try_into().unwrap_or_else(|cells| panic!("expected {N} cells, got {cells:?}"))
+        })
+        .collect()
+}
+
 /// Joins named report sections into the body of one batched snapshot.
 pub(crate) fn sections<'a>(parts: impl IntoIterator<Item = (&'a str, String)>) -> String {
     let parts: Vec<String> =

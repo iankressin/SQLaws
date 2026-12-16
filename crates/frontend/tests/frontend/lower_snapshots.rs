@@ -10,8 +10,8 @@ use sqlws_ir::{
 };
 
 use crate::common::{
-    self, ColumnSummary, assert_unsupported, ir_source, parse_schema, schema_summary, span_slice,
-    span_text,
+    self, ColumnSummary, assert_unsupported, ir_source, parse_schema, rows, schema_summary,
+    span_slice, span_text,
 };
 
 const SAMPLE_SCHEMA_TOML: &str = r#"
@@ -482,57 +482,28 @@ fn snapshot_prepare_query_with_laws_over_cte_output_columns() {
     );
 }
 
-const WINDOW: &str = "window function (OVER)";
-const LOWER_IN_SELECT: &str = "function `LOWER` (only COUNT, SUM, AVG, MIN and MAX are supported)";
-const WILDCARD_IN_AGGREGATE: &str = "wildcard in aggregate query";
-
-const UNSUPPORTED_CONSTRUCTS: [(&str, &str, &str); 16] = [
-    (
-        "WITH RECURSIVE r AS (SELECT order_id FROM orders) SELECT order_id FROM r",
-        "WITH RECURSIVE",
-        "WITH RECURSIVE r AS (SELECT order_id FROM orders)",
-    ),
-    (
-        "WITH r(id) AS (SELECT order_id FROM orders) SELECT id FROM r",
-        "table column aliases",
-        "r(id",
-    ),
-    ("SELECT order_id, SUM(amount) OVER () AS running_total FROM orders", WINDOW, "SUM(amount"),
-    ("SELECT *, SUM(amount) OVER () AS running_total FROM orders", WINDOW, "SUM(amount"),
-    ("SELECT SUM(amount) OVER () FROM orders", WINDOW, "SUM(amount"),
-    ("SELECT order_id, LOWER(note) AS lower_note FROM orders", LOWER_IN_SELECT, "LOWER(note"),
-    (
-        "SELECT order_id, LOWER(note) AS lower_note FROM orders GROUP BY order_id",
-        LOWER_IN_SELECT,
-        "LOWER(note",
-    ),
-    (
-        "SELECT order_id FROM orders WHERE LOWER(note) = 'x'",
-        "function `LOWER` outside SELECT",
-        "LOWER(note",
-    ),
-    (
-        "SELECT o.order_id FROM orders o LEFT JOIN payments p ON COUNT(*) > 0",
-        "function `COUNT` outside SELECT",
-        "COUNT",
-    ),
-    ("SELECT 1L AS long_lit FROM orders", "long integer literal suffix", "1L"),
-    ("SELECT 0x1E AS hex_val FROM orders", "non-decimal integer literal", "0x1E"),
-    ("SELECT *, COUNT(*) AS cnt FROM orders", WILDCARD_IN_AGGREGATE, "*"),
-    (
-        "SELECT o.*, SUM(p.amount) AS total FROM orders o \
-         LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id",
-        WILDCARD_IN_AGGREGATE,
-        "o.*",
-    ),
-    ("SELECT ghost.*, COUNT(*) AS cnt FROM orders", WILDCARD_IN_AGGREGATE, "ghost.*"),
-    ("SELECT a.b.c.d FROM orders", "multi-part identifier with more than three parts", "a.b.c.d"),
-    ("SELECT order_id FROM db.public.orders", "catalog-qualified table name", "db.public.orders"),
-];
+const UNSUPPORTED_CONSTRUCTS: &str = "
+WITH RECURSIVE r AS (SELECT order_id FROM orders) SELECT order_id FROM r | WITH RECURSIVE | WITH RECURSIVE r AS (SELECT order_id FROM orders)
+WITH r(id) AS (SELECT order_id FROM orders) SELECT id FROM r | table column aliases | r(id
+SELECT order_id, SUM(amount) OVER () AS running_total FROM orders | window function (OVER) | SUM(amount
+SELECT *, SUM(amount) OVER () AS running_total FROM orders | window function (OVER) | SUM(amount
+SELECT SUM(amount) OVER () FROM orders | window function (OVER) | SUM(amount
+SELECT order_id, LOWER(note) AS lower_note FROM orders | function `LOWER` (only COUNT, SUM, AVG, MIN and MAX are supported) | LOWER(note
+SELECT order_id, LOWER(note) AS lower_note FROM orders GROUP BY order_id | function `LOWER` (only COUNT, SUM, AVG, MIN and MAX are supported) | LOWER(note
+SELECT order_id FROM orders WHERE LOWER(note) = 'x' | function `LOWER` outside SELECT | LOWER(note
+SELECT o.order_id FROM orders o LEFT JOIN payments p ON COUNT(*) > 0 | function `COUNT` outside SELECT | COUNT
+SELECT 1L AS long_lit FROM orders | long integer literal suffix | 1L
+SELECT 0x1E AS hex_val FROM orders | non-decimal integer literal | 0x1E
+SELECT *, COUNT(*) AS cnt FROM orders | wildcard in aggregate query | *
+SELECT o.*, SUM(p.amount) AS total FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id | wildcard in aggregate query | o.*
+SELECT ghost.*, COUNT(*) AS cnt FROM orders | wildcard in aggregate query | ghost.*
+SELECT a.b.c.d FROM orders | multi-part identifier with more than three parts | a.b.c.d
+SELECT order_id FROM db.public.orders | catalog-qualified table name | db.public.orders
+";
 
 #[test]
 fn rejects_unsupported_constructs_with_their_spans() {
-    for (sql, construct, spanned) in UNSUPPORTED_CONSTRUCTS {
+    for [sql, construct, spanned] in rows(UNSUPPORTED_CONSTRUCTS) {
         assert_unsupported(sql, &lower_err(sql), construct, spanned);
     }
 }
