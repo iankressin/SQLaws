@@ -140,11 +140,8 @@ impl RelationalExpression {
     /// This node and every node below it, in pre-order.
     #[must_use]
     pub fn nodes(&self) -> Vec<&Self> {
-        let mut nodes = vec![self];
-        for input in self.inputs() {
-            nodes.extend(input.nodes());
-        }
-        nodes
+        let descendants = self.inputs().into_iter().flat_map(Self::nodes);
+        std::iter::once(self).chain(descendants).collect()
     }
 
     /// Every scalar expression node evaluated anywhere in the plan.
