@@ -1,9 +1,6 @@
-use std::fmt::Write as _;
-
 use sqlws_frontend::{FrontendError, JoinSide, JoinUsingError};
 use sqlws_ir::{
-    ColumnName, ColumnRef, IrError, OutputColumn, RelationName, SqlType, TableQualifier,
-    TypeContext,
+    ColumnName, ColumnRef, IrError, RelationName, SqlType, TableQualifier, TypeContext,
 };
 
 use crate::common::{
@@ -126,20 +123,7 @@ columns = [
 "#;
 
 fn plan_report(queries: &[&str]) -> String {
-    let mut report = String::new();
-    for sql in queries {
-        let lowered = lower_ok(SCHEMA, sql);
-        let plan = lowered.plan.to_string().replace('\n', "\n  ");
-        let columns: Vec<String> = lowered.output_schema.columns.iter().map(column_line).collect();
-        writeln!(report, "{sql}\n  {plan}\n  columns: {}", columns.join(", "))
-            .expect("writing to a String succeeds");
-    }
-    report
-}
-
-fn column_line(column: &OutputColumn) -> String {
-    let nullability = if column.nullable { "NULL" } else { "NOT NULL" };
-    format!("{} {:?} {nullability}", column.name, column.ty.sql)
+    crate::common::plan_report(SCHEMA, queries)
 }
 
 fn assert_span_is_last_occurrence(sql: &str, err: &FrontendError, spanned: &str) {

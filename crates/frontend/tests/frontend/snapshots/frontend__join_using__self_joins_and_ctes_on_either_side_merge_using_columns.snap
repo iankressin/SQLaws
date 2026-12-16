@@ -7,7 +7,7 @@ SELECT order_id, a.amount AS left_amount, b.amount AS right_amount FROM orders a
     Join [INNER ON a.order_id = b.order_id]
       Scan public.orders AS a
       Scan public.orders AS b
-  columns: order_id Int NOT NULL, left_amount Int NOT NULL, right_amount Int NOT NULL
+  columns: order_id int not null, left_amount int not null, right_amount int not null
 WITH oa AS (SELECT order_id, amount AS left_amount FROM orders) SELECT * FROM oa JOIN orders o USING (order_id)
   Project [oa.order_id AS order_id, oa.left_amount AS left_amount, o.customer_id AS customer_id, o.amount AS amount]
     Join [INNER ON oa.order_id = o.order_id]
@@ -15,7 +15,7 @@ WITH oa AS (SELECT order_id, amount AS left_amount FROM orders) SELECT * FROM oa
         Project [order_id AS order_id, amount AS left_amount]
           Scan public.orders
       Scan public.orders AS o
-  columns: order_id Int NOT NULL, left_amount Int NOT NULL, customer_id Int NULL, amount Int NOT NULL
+  columns: order_id int not null, left_amount int not null, customer_id int, amount int not null
 WITH ob AS (SELECT order_id, customer_id AS right_customer FROM orders) SELECT * FROM orders o JOIN ob USING (order_id)
   Project [o.order_id AS order_id, o.customer_id AS customer_id, o.amount AS amount, ob.right_customer AS right_customer]
     Join [INNER ON o.order_id = ob.order_id]
@@ -23,7 +23,7 @@ WITH ob AS (SELECT order_id, customer_id AS right_customer FROM orders) SELECT *
       Rename AS ob
         Project [order_id AS order_id, customer_id AS right_customer]
           Scan public.orders
-  columns: order_id Int NOT NULL, customer_id Int NULL, amount Int NOT NULL, right_customer Int NULL
+  columns: order_id int not null, customer_id int, amount int not null, right_customer int
 WITH oa AS (SELECT order_id, amount FROM orders), ob AS (SELECT order_id, customer_id FROM orders) SELECT * FROM oa JOIN ob USING (order_id)
   Project [oa.order_id AS order_id, oa.amount AS amount, ob.customer_id AS customer_id]
     Join [INNER ON oa.order_id = ob.order_id]
@@ -33,4 +33,4 @@ WITH oa AS (SELECT order_id, amount FROM orders), ob AS (SELECT order_id, custom
       Rename AS ob
         Project [order_id AS order_id, customer_id AS customer_id]
           Scan public.orders
-  columns: order_id Int NOT NULL, amount Int NOT NULL, customer_id Int NULL
+  columns: order_id int not null, amount int not null, customer_id int

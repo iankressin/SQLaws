@@ -16,59 +16,31 @@ use crate::common::{
 
 const SAMPLE_SCHEMA_TOML: &str = r#"
 max_bound = 3
-
-[[tables]]
-name = "orders"
-columns = [
-  { name = "order_id", type = "int", nullable = false },
-  { name = "customer_id", type = "int", nullable = true },
-  { name = "amount", type = "int", nullable = false },
-  { name = "note", type = "text", nullable = true },
-]
-
-[[tables]]
-name = "payments"
-columns = [
-  { name = "payment_id", type = "int", nullable = false },
-  { name = "order_id", type = "int", nullable = false },
-  { name = "amount", type = "int", nullable = false },
-]
-
-[[tables]]
-name = "customers"
-columns = [
-  { name = "customer_id", type = "int", nullable = false },
-  { name = "name", type = "text", nullable = false },
-  { name = "active", type = "bool", nullable = false },
-]
-
+orders(order_id int not null, customer_id int, amount int not null, note text)
+payments(payment_id int not null, order_id int not null, amount int not null)
+customers(customer_id int not null, name text not null, active bool not null)
 [[axioms]]
 kind = "unique"
 table = "orders"
 columns = ["order_id"]
-
 [[axioms]]
 kind = "unique"
 table = "payments"
 columns = ["payment_id"]
-
 [[axioms]]
 kind = "unique"
 table = "customers"
 columns = ["customer_id"]
-
 [[axioms]]
 kind = "not_null"
 table = "orders"
 column = "amount"
-
 [[axioms]]
 kind = "foreign_key"
 child_table = "payments"
 child_column = "order_id"
 parent_table = "orders"
 parent_column = "order_id"
-
 [[axioms]]
 kind = "foreign_key"
 child_table = "orders"
@@ -77,21 +49,9 @@ parent_table = "customers"
 parent_column = "customer_id"
 "#;
 
-const SHARED_ID_SCHEMA_TOML: &str = r#"
-[[tables]]
-name = "orders"
-columns = [
-  { name = "id", type = "int", nullable = false },
-  { name = "customer_id", type = "int", nullable = true },
-  { name = "amount", type = "int", nullable = false },
-]
-
-[[tables]]
-name = "customers"
-columns = [
-  { name = "id", type = "int", nullable = false },
-]
-"#;
+const SHARED_ID_SCHEMA_TOML: &str = "
+orders(id int not null, customer_id int, amount int not null)
+customers(id int not null)";
 
 fn lower_ok(sql: &str) -> LoweredQuery {
     common::lower_ok(SAMPLE_SCHEMA_TOML, sql)

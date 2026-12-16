@@ -1,18 +1,10 @@
-use crate::common::{lower_ok, where_report};
-
-const EVENTS_TABLE_TOML: &str = r#"
-[[tables]]
-name = "events"
-columns = [
-  { name = "id", type = "int", nullable = false },
-  { name = "event_day", type = "date" },
-  { name = "local_ts", type = "timestamp" },
-  { name = "instant", type = "timestamptz" },
-]
-"#;
+use crate::common::{lower_ok, sections, where_report};
 
 fn zone_schema(zone: &str) -> String {
-    format!("[session]\ntime_zone = \"{zone}\"\n{EVENTS_TABLE_TOML}")
+    format!(
+        "[session]\ntime_zone = \"{zone}\"\n\
+         events(id int not null, event_day date, local_ts timestamp, instant timestamptz)"
+    )
 }
 
 const ZONE_CASES: [(&str, &str, &[&str]); 12] = [
@@ -210,11 +202,11 @@ const ZONE_CASES: [(&str, &str, &[&str]); 12] = [
 
 #[test]
 fn snapshot_where_predicates_in_each_named_zone() {
-    for (name, zone, conditions) in ZONE_CASES {
+    let reports = ZONE_CASES.map(|(name, zone, conditions)| {
         let report = where_report(&zone_schema(zone), "SELECT id FROM events", conditions);
-        let session = format!("[session] time_zone = \"{zone}\"\n");
-        insta::assert_snapshot!(format!("snapshot_{name}"), session + &report);
-    }
+        (name, format!("[session] time_zone = \"{zone}\"\n{report}"))
+    });
+    insta::assert_snapshot!(sections(reports));
 }
 
 #[test]

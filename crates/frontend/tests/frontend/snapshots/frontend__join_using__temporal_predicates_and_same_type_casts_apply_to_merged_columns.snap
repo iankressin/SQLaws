@@ -8,24 +8,24 @@ SELECT ta.id FROM ta JOIN tb USING (event_day) WHERE event_day = '2026-11-01'
       Join [INNER ON public.ta.event_day = public.tb.event_day]
         Scan public.ta
         Scan public.tb
-  columns: id Int NOT NULL
+  columns: id int not null
 SELECT ta.id FROM ta JOIN tb USING (event_day) WHERE event_day BETWEEN '2026-11-01' AND '2026-11-08'
   Project [ta.id AS id]
     Filter [(public.ta.event_day >= DATE '2026-11-01') AND (public.ta.event_day <= DATE '2026-11-08')]
       Join [INNER ON public.ta.event_day = public.tb.event_day]
         Scan public.ta
         Scan public.tb
-  columns: id Int NOT NULL
+  columns: id int not null
 SELECT ta.id FROM ta JOIN tb USING (event_day) WHERE event_day <@ daterange('2026-11-01', '2026-11-08')
   Project [ta.id AS id]
     Filter [(public.ta.event_day >= DATE '2026-11-01') AND (public.ta.event_day < DATE '2026-11-08')]
       Join [INNER ON public.ta.event_day = public.tb.event_day]
         Scan public.ta
         Scan public.tb
-  columns: id Int NOT NULL
+  columns: id int not null
 SELECT event_day::date AS d FROM ta JOIN tb USING (event_day)
   Project [public.ta.event_day AS d]
     Join [INNER ON public.ta.event_day = public.tb.event_day]
       Scan public.ta
       Scan public.tb
-  columns: d Date NOT NULL
+  columns: d date not null

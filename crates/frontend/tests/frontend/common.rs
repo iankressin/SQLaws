@@ -5,8 +5,66 @@ use sqlws_frontend::{
 };
 use sqlws_ir::{ColumnDef, ColumnName, IrError, OutputColumn, RelationalExpression, SqlType};
 
-pub(crate) fn parse_schema(schema_toml: &str) -> SchemaSpec {
-    parse_schema_toml(schema_toml).unwrap_or_else(|err| panic!("schema should parse, got {err:?}"))
+/// Parses a test schema: TOML in which a line `[schema.]table(column type [not null], ...)`
+/// stands for one `[[tables]]` entry. Names are verbatim, types have no spaces, and a column is
+/// nullable unless it says `not null`.
+pub(crate) fn parse_schema(schema: &str) -> SchemaSpec {
+    let toml: String = schema.lines().map(|line| table_entry(line.trim()) + "\n").collect();
+    parse_schema_toml(&toml).unwrap_or_else(|err| panic!("schema should parse, got {err:?}"))
+}
+
+fn table_entry(line: &str) -> String {
+    let is_name = |name: &str| name.chars().all(|c| c.is_ascii_alphanumeric() || "_.".contains(c));
+    let Some((name, columns)) = line.strip_suffix(')').and_then(|line| line.split_once('(')) else {
+        return line.to_owned();
+    };
+    if name.is_empty() || !is_name(name) {
+        return line.to_owned();
+    }
+    let name = match name.rsplit_once('.') {
+        Some((schema, table)) => format!("schema = \"{schema}\"\nname = \"{table}\""),
+        None => format!("name = \"{name}\""),
+    };
+    let columns: Vec<String> = columns.split(", ").map(column_entry).collect();
+    format!("[[tables]]\n{name}\ncolumns = [{}]", columns.join(", "))
+}
+
+fn column_entry(column: &str) -> String {
+    let (name, ty) = column.split_once(' ').unwrap_or_else(|| panic!("`{column}` needs a type"));
+    match ty.strip_suffix(" not null") {
+        Some(ty) => format!("{{ name = \"{name}\", type = \"{ty}\", nullable = false }}"),
+        None => format!("{{ name = \"{name}\", type = \"{ty}\" }}"),
+    }
+}
+
+/// Renders output columns in the column syntax of [`parse_schema`].
+pub(crate) fn columns(columns: &[OutputColumn]) -> String {
+    let column = |column: &OutputColumn| {
+        let ty = column.ty.sql.to_string().to_lowercase();
+        let not_null = if column.nullable { "" } else { " not null" };
+        format!("{} {ty}{not_null}", column.name)
+    };
+    columns.iter().map(column).collect::<Vec<_>>().join(", ")
+}
+
+/// Joins named report sections into the body of one batched snapshot.
+pub(crate) fn sections<'a>(parts: impl IntoIterator<Item = (&'a str, String)>) -> String {
+    let parts: Vec<String> =
+        parts.into_iter().map(|(name, body)| format!("## {name}\n{body}")).collect();
+    parts.join("\n")
+}
+
+/// Lists each query with its indented plan and its output columns.
+pub(crate) fn plan_report(schema: &str, queries: &[&str]) -> String {
+    let mut report = String::new();
+    for sql in queries {
+        let lowered = lower_ok(schema, sql);
+        let plan = lowered.plan.to_string().replace('\n', "\n  ");
+        let columns = columns(&lowered.output_schema.columns);
+        writeln!(report, "{sql}\n  {plan}\n  columns: {columns}")
+            .expect("writing to a String succeeds");
+    }
+    report
 }
 
 pub(crate) fn lower(schema_toml: &str, sql: &str) -> Result<LoweredQuery, FrontendError> {
