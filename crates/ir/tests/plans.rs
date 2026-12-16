@@ -68,10 +68,6 @@ fn text(value: &str) -> Expr {
     lit(Literal::Text(value.to_owned()))
 }
 
-fn numeric(value: Decimal) -> Expr {
-    lit(Literal::Numeric(NumericValue::Finite(value)))
-}
-
 fn bin(op: BinaryOp, left: Expr, right: Expr) -> Expr {
     Expr::binary(op, left, right)
 }
@@ -153,12 +149,11 @@ fn assert_outcomes(catalog: &Catalog, cases: Vec<(Plan, Outcome)>) {
     }
 }
 
-/// Projects every `(expr, alias)` over `input` and expects one output column per row.
-fn assert_projection<const N: usize>(
-    catalog: &Catalog,
-    input: Plan,
-    rows: [(Expr, &str, SqlType, bool); N],
-) {
+/// A projected expression, its alias, and the type and nullability of the column it outputs.
+type ProjectionRow<'a> = (Expr, &'a str, SqlType, bool);
+
+/// Projects every row over `input` and expects one output column per row.
+fn assert_projection<const N: usize>(catalog: &Catalog, input: Plan, rows: [ProjectionRow; N]) {
     let expected = rows.iter().map(|(_, alias, ty, nullable)| out(alias, *ty, *nullable)).collect();
     let plan = project(input, rows.map(|(expr, alias, _, _)| (expr, alias)));
     assert_eq!(validate_plan(catalog, &plan), Ok(schema(expected)));
@@ -266,14 +261,13 @@ fn left_join_forces_right_columns_nullable_and_inner_join_preserves_nullability(
     for (kind, nullable) in [(Left, true), (Inner, false)] {
         let on = eq(col("orders.customer_id"), col("customers.id"));
         let plan = join(kind, scan("orders"), scan("customers"), on);
-        assert_eq!(
-            columns(&sample_catalog(), &plan).map(|columns| columns[6..].to_vec()),
-            Ok(vec![
-                out("public.customers.id", Int, nullable),
-                out("public.customers.name", Text, nullable),
-                out("public.customers.tier", Text, true),
-            ])
-        );
+        let right_columns = columns(&sample_catalog(), &plan).map(|columns| columns[6..].to_vec());
+        let expected = vec![
+            out("public.customers.id", Int, nullable),
+            out("public.customers.name", Text, nullable),
+            out("public.customers.tier", Text, true),
+        ];
+        assert_eq!(right_columns, Ok(expected));
     }
 }
 
@@ -630,10 +624,11 @@ fn numeric_catalog_typmod_validation() {
 #[test]
 fn numeric_promotes_integers_rejects_text_operands_and_non_bool_predicates_and_sums_to_numeric() {
     let catalog = numeric_catalog();
-    let one_and_a_half = Decimal::from_plain_str("1.5").expect("valid decimal");
+    let decimal = Decimal::from_plain_str("1.5").expect("valid decimal");
+    let one_and_a_half = lit(Literal::Numeric(NumericValue::Finite(decimal)));
     let rows = [
         (bin(Add, col("id"), col("amount")), "int_plus_num", Numeric, false),
-        (bin(Sub, null(), numeric(one_and_a_half.clone())), "null_minus_num", Numeric, true),
+        (bin(Sub, null(), one_and_a_half.clone()), "null_minus_num", Numeric, true),
         (Expr::unary(Neg, col("amount")), "neg_amount", Numeric, false),
         (bin(Lt, col("id"), col("amount")), "int_lt_num", Bool, false),
         (eq(col("amount"), col("id")), "num_eq_int", Bool, false),
@@ -641,7 +636,7 @@ fn numeric_promotes_integers_rejects_text_operands_and_non_bool_predicates_and_s
     assert_projection(&catalog, scan("ledger"), rows);
     let bad_arith = project(scan("ledger"), [(bin(Add, col("amount"), col("note")), "bad")]);
     assert_outcomes(&catalog, vec![(bad_arith, mismatch(ArithmeticOperand, Numeric, Text))]);
-    assert_predicates(&catalog, "ledger", vec![(numeric(one_and_a_half), not_bool(Numeric))]);
+    assert_predicates(&catalog, "ledger", vec![(one_and_a_half, not_bool(Numeric))]);
     let sum = aggregate(scan("ledger"), &[], [(agg(Sum, "amount"), "total")]);
     assert_eq!(columns(&catalog, &sum), Ok(vec![out("total", Numeric, true)]));
 }

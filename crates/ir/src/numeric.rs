@@ -554,11 +554,9 @@ mod tests {
             "-100", "-12.51", "-12.5", "-1", "-0.01", "-0.009", "0", "0.009", "0.01", "1", "12.5",
             "12.51", "100",
         ];
-        let ordered = [Numeric::NegInfinity]
-            .into_iter()
-            .chain(finite_values.map(finite))
-            .chain([Numeric::Infinity, Numeric::NaN])
-            .collect::<Vec<_>>();
+        let mut ordered = vec![Numeric::NegInfinity];
+        ordered.extend(finite_values.map(finite));
+        ordered.extend([Numeric::Infinity, Numeric::NaN]);
         for pair in ordered.windows(2) {
             assert!(pair[0] < pair[1], "expected {} < {}", pair[0], pair[1]);
         }
