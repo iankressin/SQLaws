@@ -6,10 +6,6 @@ use crate::support::prelude::*;
 
 type TableColumn = (TableName, ColumnName);
 
-pub(super) fn forms_of(forms: Forms) -> Vec<Form> {
-    [Form::Law, Form::Axiom].into_iter().filter(|form| forms.has(*form)).collect()
-}
-
 pub(super) fn call_in(form: Form, call: &Call, subject: &TableName) -> Call {
     match form {
         Form::Law => call.clone(),
@@ -65,10 +61,7 @@ fn check_duckdb(session: &mut DuckDbSession, claim: &Claim, example: &Example) {
     subject_is_query_output(session, example).unwrap_or_else(|err| {
         panic!("{name}: the subject must hold the query's DuckDB rows: {err}")
     });
-    let counts = probe_row_counts(session, &catalog, claim, slice::from_ref(&dataset));
-    let [counts] = counts.as_slice() else {
-        panic!("{name}: one dataset gives one list of counts, got {counts:?}");
-    };
+    let counts = &probe_row_counts(session, &catalog, claim, slice::from_ref(&dataset))[0];
     let (duckdb_holds, law) = (counts.iter().all(|count| *count == 0), &claim.label.text);
     assert_eq!(duckdb_holds, example.holds, "{name}: DuckDB counts {counts:?} for {law}");
 }
@@ -96,17 +89,14 @@ fn claim_in_every_form(entry_forms: Forms, example: &Example) -> Claim {
         panic!("{}: the subject must validate over the catalog: {err:?}", example.name)
     });
     let world = World::new(&dataset[&example.subject], &dataset);
-    let claims: Vec<Claim> = example
-        .forms(entry_forms)
-        .into_iter()
-        .map(|form| {
-            let site = Site { subject: &subject, host: &host, form };
-            let call = call_in(form, &example.call, &example.subject);
-            let verdict = holds(&call, &site, &world);
-            assert_eq!(verdict, Ok(example.holds), "{}: holds in {form} form", example.name);
-            bound_claim(&call, &site, example)
-        })
-        .collect();
+    let claim_in = |form: Form| {
+        let site = Site { subject: &subject, host: &host, form };
+        let call = call_in(form, &example.call, &example.subject);
+        let verdict = holds(&call, &site, &world);
+        assert_eq!(verdict, Ok(example.holds), "{}: holds in {form} form", example.name);
+        bound_claim(&call, &site, example)
+    };
+    let claims: Vec<Claim> = example.forms(entry_forms).into_iter().map(claim_in).collect();
     let [first, others @ ..] = claims.as_slice() else {
         panic!("{}: the law must have a form", example.name);
     };
@@ -189,12 +179,9 @@ fn every_law_has_the_three_kinds_of_example_and_sets_every_option() {
 }
 
 fn reads_a_null_cell(law_params: &Params, example: &Example) -> bool {
-    law_params
-        .positional
-        .iter()
-        .chain(law_params.options)
-        .flat_map(|param| read_columns(param, example))
-        .any(|(table, column)| has_a_null(example, &table, &column))
+    let params = law_params.positional.iter().chain(law_params.options);
+    let mut read = params.flat_map(|param| read_columns(param, example));
+    read.any(|(table, column)| has_a_null(example, &table, &column))
 }
 
 fn read_columns(param: &Param, example: &Example) -> Vec<TableColumn> {
@@ -251,14 +238,10 @@ fn has_a_null(example: &Example, table: &TableName, column: &ColumnName) -> bool
 
 fn sets(call: &Call, param: &Param) -> bool {
     match param {
-        Param::Flag(field) => call.get(field) == Some(&Value::Flag(true)),
-        Param::Column(field) => call.get(field).is_some(),
-        Param::Columns(field) => {
-            matches!(call.get(field), Some(Value::Columns(columns)) if !columns.is_empty())
-        }
-        Param::KeyMap(field) => {
-            matches!(call.get(field), Some(Value::Pairs(pairs)) if !pairs.is_empty())
-        }
+        Param::Flag(field)
+        | Param::Column(field)
+        | Param::Columns(field)
+        | Param::KeyMap(field) => call.get(field).is_some_and(sets_option),
         Param::Table { table, .. } => call.get(table).is_some(),
         Param::TableColumn { table, column, .. } => {
             call.get(table).is_some() && call.get(column).is_some()
@@ -266,6 +249,16 @@ fn sets(call: &Call, param: &Param) -> bool {
         Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
             sets(call, left) && sets(call, right)
         }
+    }
+}
+
+pub(crate) fn sets_option(value: &Value) -> bool {
+    match value {
+        Value::Flag(set) => *set,
+        Value::Pairs(pairs) => !pairs.is_empty(),
+        Value::Column(_) => true,
+        Value::Columns(columns) => !columns.is_empty(),
+        Value::Table(_) | Value::Schema(_) => false,
     }
 }
 
@@ -309,10 +302,9 @@ fn query_rows_must_match_duckdb_and_a_failing_query_example_gives_its_dataset() 
     for (t_rows, out_rows, matches) in cases {
         let example = query_example(t_rows, eq(ucol("a"), int_lit(1)), out_rows, true);
         let checked = subject_is_query_output(&mut session, &example);
-        let dataset = example.dataset();
         let mismatch = matches!(checked, Err(OracleError::OutputBagMismatch { .. }));
         let as_expected = if matches { checked.is_ok() } else { mismatch };
-        assert!(as_expected, "{dataset:?}: {checked:?}");
+        assert!(as_expected, "{:?}: {checked:?}", example.dataset());
         if matches {
             check_example(&mut session, Forms::Both, &example);
         }

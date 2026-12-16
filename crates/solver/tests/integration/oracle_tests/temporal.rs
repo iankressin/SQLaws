@@ -22,45 +22,35 @@ fn load(db: &mut DuckDbSession, sql: &str, rows: Vec<Row>) -> Result<TableInstan
     db.execute_one(sql, &catalog, &inputs([("t", temporal_table(rows))]))
 }
 
-fn open_session() -> DuckDbSession {
-    DuckDbSession::open().expect("DuckDB session must initialize")
-}
-
 #[test]
-fn duckdb_round_trips_temporal_cells_with_infinities_nulls_duplicates_extremes_and_empty_tables() {
-    let mut session = open_session();
-    let max = duckdb_max_timestamp();
-    for rows in [
-        pool_rows(),
-        Vec::new(),
-        [(Date::MIN, Timestamp::MIN), (Date::MAX, Timestamp::MIN)].map(temporal_row).to_vec(),
-        vec![temporal_row((Date::MAX, max))],
-    ] {
-        let actual = load(&mut session, SELECT_ALL, rows.clone());
-        let actual =
-            actual.unwrap_or_else(|err| panic!("{rows:?} must load as parameters: {err:?}"));
-        assert_eq!(assert_bag_eq(&temporal_table(rows), &actual), Ok(()));
-    }
-}
-
-#[test]
-fn duckdb_orders_both_infinities_around_every_finite_pool_value() {
-    let mut session = open_session();
-    let sql = concat!(
+fn duckdb_round_trips_temporal_cells_and_orders_both_infinities_around_finite_values() {
+    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
+    let finite = |(date, timestamp): &(Date, Timestamp)| date.is_finite() && timestamp.is_finite();
+    let pool = date_pool().into_iter().zip(timestamp_pool());
+    let finite_rows = pool.filter(finite).map(temporal_row).collect();
+    let between_infinities = concat!(
         "SELECT * FROM t WHERE d > DATE '-infinity' AND d < DATE 'infinity' ",
         "AND ts > TIMESTAMP '-infinity' AND ts < TIMESTAMP 'infinity' ",
         "AND tz > TIMESTAMPTZ '-infinity' AND tz < TIMESTAMPTZ 'infinity'",
     );
-    let actual = load(&mut session, sql, pool_rows()).expect("infinity comparisons must run");
-    let finite = |(date, timestamp): &(Date, Timestamp)| date.is_finite() && timestamp.is_finite();
-    let pool = date_pool().into_iter().zip(timestamp_pool());
-    let finite_rows = pool.filter(finite).map(temporal_row).collect();
-    assert_eq!(assert_bag_eq(&temporal_table(finite_rows), &actual), Ok(()));
+    let round_trip = |rows: Vec<Row>| (SELECT_ALL, rows.clone(), rows);
+    let extremes = [(Date::MIN, Timestamp::MIN), (Date::MAX, Timestamp::MIN)].map(temporal_row);
+    for (sql, rows, expected) in [
+        round_trip(pool_rows()),
+        round_trip(Vec::new()),
+        round_trip(extremes.to_vec()),
+        round_trip(vec![temporal_row((Date::MAX, duckdb_max_timestamp()))]),
+        (between_infinities, pool_rows(), finite_rows),
+    ] {
+        let actual = load(&mut session, sql, rows.clone());
+        let actual = actual.unwrap_or_else(|err| panic!("{sql} must load {rows:?}: {err:?}"));
+        assert_eq!(assert_bag_eq(&temporal_table(expected), &actual), Ok(()), "{sql}");
+    }
 }
 
 #[test]
 fn duckdb_reads_utc_timestamptz_and_temporal_extremes_and_rejects_text_beyond_either_range() {
-    let mut session = open_session();
+    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
     let max = duckdb_max_timestamp();
     let utc_midnight = CellValue::TimestampTz(midnight(2026, 11, 1));
     for (literal, expected) in [
@@ -106,16 +96,14 @@ fn duckdb_max_timestamp_bounds_the_input_domain_and_later_cells_are_unrepresenta
     assert_eq!(duckdb_input_domain().finite_timestamp_max(), max);
     assert_eq!(duckdb_input_domain().finite_timestamp_min(), Timestamp::MIN);
 
-    let mut session = open_session();
+    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
     let beyond = max.checked_add_micros(1).expect("a PostgreSQL value");
     for (index, value) in [
         (1, CellValue::Timestamp(Timestamp::MAX)),
         (2, CellValue::TimestampTz(beyond)),
         (1, CellValue::Timestamp(beyond)),
     ] {
-        let mut cells = [NULL, NULL, NULL];
-        cells[index] = value.clone();
-        let result = load(&mut session, SELECT_ALL, vec![row(cells)]);
+        let result = load(&mut session, SELECT_ALL, vec![row_with(3, index, value.clone())]);
         assert_eq!(result, Err(OracleError::UnrepresentableInDuckDb { value }));
     }
 }

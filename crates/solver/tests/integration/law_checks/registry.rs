@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::examples::{call_in, forms_of};
+use super::examples::call_in;
 use crate::support::prelude::*;
 
 const LAW_FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../laws/src/laws");
@@ -28,6 +28,10 @@ fn every_law_offers_candidates_that_bind() {
             assert_candidates_bind(&law, &site, &child);
         }
     }
+}
+
+fn forms_of(forms: Forms) -> Vec<Form> {
+    [Form::Law, Form::Axiom].into_iter().filter(|form| forms.has(*form)).collect()
 }
 
 fn assert_candidates_bind(law: &LawName, site: &Site<'_>, subject: &TableName) {

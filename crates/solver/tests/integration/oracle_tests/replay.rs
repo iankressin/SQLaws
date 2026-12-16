@@ -211,8 +211,10 @@ fn inputs_outside_the_schema_and_outputs_that_duckdb_does_not_return_are_rejecte
         .inputs(orders([[int(1), int(50)], [int(2), int(50)]]))
         .output(tbl(["amount"], [[int(50)]]))
         .check(&unique_law(&["amount"], false), WrongOutput(missing_duplicate));
+    let (expected, actual) = (vec![ColumnName::new("order_id")], vec![ColumnName::new("id")]);
+    let renamed = OracleError::OutputColumnsMismatch { expected, actual };
     replay("an output with other column names", selecting("orders", &["id"]), orders_only())
         .inputs(orders([[int(1), int(10)]]))
         .output(tbl(["order_id"], [[int(1)]]))
-        .check(&unique_law(&["id"], false), WrongOutput(order_id_renamed_to_id()));
+        .check(&unique_law(&["id"], false), WrongOutput(renamed));
 }

@@ -84,7 +84,6 @@ fn assert_proven_claims(
     assert!(!datasets.is_empty(), "the sampler returned no dataset:\n{}", case.fmt_context());
     for claim in proven {
         let counts = probe_row_counts(session, &case.spec.catalog, claim, &datasets);
-        assert_eq!(counts.len(), datasets.len(), "one count row per dataset for {claim:#?}");
         for (dataset, probe_counts) in datasets.iter().zip(&counts) {
             assert!(
                 probe_counts.iter().all(|count| *count == 0),

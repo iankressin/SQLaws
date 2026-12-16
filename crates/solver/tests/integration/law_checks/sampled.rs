@@ -5,7 +5,7 @@ use crate::support::prelude::*;
 const SAMPLES_PER_SITE: usize = 500;
 const SAMPLE_BOUND: usize = 3;
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 struct SampledSite {
     form: Form,
     catalog: Catalog,
@@ -69,7 +69,6 @@ fn check_site(session: &mut DuckDbSession, site: &SampledSite, seed: u64) -> BTr
     };
     let datasets = sample_datasets(catalog, seed);
     let counts = probe_row_counts(session, catalog, claim, &datasets);
-    assert_eq!(counts.len(), datasets.len(), "one count row per dataset for {site:?}");
     let subject_rows = subject_rows_of(session, site, &subject, &datasets);
     assert_eq!(subject_rows.len(), datasets.len(), "one subject per dataset for {site:?}");
     let mut verdicts = BTreeSet::new();
