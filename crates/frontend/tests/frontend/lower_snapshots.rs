@@ -606,6 +606,15 @@ const UNSUPPORTED_AGGREGATE_SHAPES: [&str; 13] = [
 ];
 
 #[test]
+fn parenthesized_aggregate_arguments_lower_like_bare_columns() {
+    for func in ["COUNT", "SUM", "AVG", "MIN", "MAX"] {
+        let bare = lower_ok(&format!("SELECT {func}(amount) AS v FROM orders"));
+        let nested = lower_ok(&format!("SELECT {func}(((amount))) AS v FROM orders"));
+        assert_eq!(nested, bare, "{func}");
+    }
+}
+
+#[test]
 fn rejects_unsupported_clauses_joins_statements_and_aggregate_shapes() {
     for sql in UNSUPPORTED_CLAUSES_AND_JOINS.into_iter().chain(UNSUPPORTED_AGGREGATE_SHAPES) {
         unsupported_span(sql);
