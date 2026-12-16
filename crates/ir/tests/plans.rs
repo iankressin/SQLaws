@@ -1,5 +1,8 @@
 use std::collections::BTreeSet;
+use std::fmt::{self, Debug, Display};
 
+use serde::de::DeserializeOwned;
+use serde::de::value::{Error, StrDeserializer};
 use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
 use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
 use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
@@ -8,12 +11,13 @@ use sqlws_ir::TypeContext::{ArithmeticOperand, EqualityComparison, OrderingCompa
 use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
     AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
-    ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal, IrError,
-    JoinKind, LawName, Literal, Message, Numeric as NumericValue, NumericTypmod, OutputColumn,
-    OutputSchema, Piece, Probe, ProjectionItem, RelationName, RelationalExpression,
-    ScalarExpression, SqlType, TableName, TableQualifier, TableSchema, Timestamp as TimestampValue,
-    TypeContext, VerificationBound, VerificationSpec, validate_catalog, validate_claim,
-    validate_plan, validate_spec,
+    ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal,
+    InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message, NullPlacement,
+    Numeric as NumericValue, NumericTypmod, OrderKey, OrderedLimit, OutputColumn, OutputSchema,
+    Piece, Probe, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SchemaName,
+    SortDirection, SqlDialect, SqlType, TableName, TableQualifier, TableSchema,
+    Timestamp as TimestampValue, TypeContext, VerificationBound, VerificationSpec,
+    validate_catalog, validate_claim, validate_plan, validate_spec,
 };
 
 type Plan = RelationalExpression;
@@ -724,12 +728,6 @@ fn rejections_name_the_function_and_argument() {
 }
 
 mod names {
-    use std::fmt::{Debug, Display};
-
-    use serde::de::DeserializeOwned;
-    use serde::de::value::{Error, StrDeserializer};
-    use sqlws_ir::SchemaName;
-
     use super::*;
 
     fn from_text<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
@@ -840,8 +838,6 @@ mod names {
 }
 
 mod traversal {
-    use sqlws_ir::{LimitId, NullPlacement, OrderKey, OrderedLimit, SortDirection};
-
     use super::*;
 
     fn join_on_a_eq_b(kind: JoinKind, left: Plan, right: Plan) -> Plan {
@@ -921,10 +917,6 @@ mod traversal {
 }
 
 mod display {
-    use std::fmt::{self, Display};
-
-    use sqlws_ir::{InDialect, SqlDialect};
-
     use super::*;
 
     fn orders_join_payments(kind: JoinKind, on: Expr) -> Plan {
