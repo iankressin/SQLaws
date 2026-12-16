@@ -1,6 +1,6 @@
 use sqlparser::ast::{
-    Expr, Ident, LimitClause, OrderBy, OrderByKind, OrderBySort, SelectItem, Spanned, Value,
-    ValueWithSpan,
+    Expr, LimitClause, OrderBy, OrderByKind, OrderBySort, Query, Select, SelectItem, Spanned,
+    Value, ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
@@ -10,9 +10,20 @@ use sqlws_ir::{
 
 use super::aggregate::SelectAggregates;
 use super::compare::static_type;
-use super::expr::unwrap_nested;
+use super::parse::{normalize_ident, reserved_name};
+use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
-use super::{Lowerer, Result, normalize_ident};
+use super::select::Clause;
+use super::{Lowerer, Result};
+
+pub(super) const LIMIT_CLAUSES: &[Clause<Query>] =
+    &[("FETCH", |query, _| query.fetch.as_ref().map(Spanned::span))];
+
+pub(super) const SORT_CLAUSES: &[Clause<Select>] = &[
+    ("CLUSTER BY", |select, _| select.cluster_by.first().map(Spanned::span)),
+    ("DISTRIBUTE BY", |select, _| select.distribute_by.first().map(Spanned::span)),
+    ("SORT BY", |select, _| select.sort_by.first().map(Spanned::span)),
+];
 
 pub(super) struct OrderScope<'s> {
     pub projection: &'s [SelectItem],
@@ -202,20 +213,6 @@ fn projects_column(projection: &[SelectItem], name: &ColumnName) -> bool {
         }
     }
     true
-}
-
-// PostgreSQL 17 excludes both reserved and type/function-only keywords from bare column names.
-pub(super) fn reserved_name(name: &Ident) -> bool {
-    const WORDS: &str = "all analyse analyze and any array as asc asymmetric authorization binary both \
-        case cast check collate collation column concurrently constraint create cross current_catalog \
-        current_date current_role current_schema current_time current_timestamp current_user default \
-        deferrable desc distinct do else end except false fetch for foreign freeze from full grant \
-        group having ilike in initially inner intersect into is isnull join lateral leading left like \
-        limit localtime localtimestamp natural not notnull null offset on only or order outer overlaps \
-        placing primary references returning right select session_user similar some symmetric system_user \
-        table tablesample then to trailing true union unique user using variadic verbose when where window with";
-    name.quote_style.is_none()
-        && WORDS.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case(&name.value))
 }
 
 pub(super) fn project(

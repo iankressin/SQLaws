@@ -5,13 +5,16 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{Literal, ScalarExpression, SqlType};
 
-use super::cast::{ConstantOperand, TypedConstant, range_type_named, range_type_of};
-use super::compare::{single_quoted, single_quoted_value, static_type};
-use super::expr::{ExprCx, unwrap_nested};
+use super::cast::{ConstantOperand, TypedConstant, range_type_of};
+use super::compare::static_type;
+use super::expr::ExprCx;
+use super::functions::range_type_named;
+use super::parse::{single_quoted, single_quoted_value};
 use super::range::{
     BoundFlags, ConstRange, RangeBound, RangeBuildError, RangeError, RangeText, RangeType,
     containment, make_range, parse_range_text,
 };
+use super::rewrite::unwrap_nested;
 use super::temporal::{TemporalType, TemporalValue};
 use super::{Lowerer, Result};
 use crate::error::FrontendError;
@@ -209,32 +212,10 @@ impl Lowerer<'_> {
     }
 
     fn range_constructor_args<'f>(&self, func: &'f Function) -> Result<Vec<&'f Expr>> {
-        let Function {
-            name: _,
-            uses_odbc_syntax,
-            parameters,
-            args,
-            within_group,
-            filter,
-            null_treatment,
-            over,
-        } = func;
         let span = func.span();
-        let has_parameters = match parameters {
-            FunctionArguments::None => false,
-            FunctionArguments::Subquery(_) | FunctionArguments::List(_) => true,
-        };
-        let clauses = [
-            ((*uses_odbc_syntax).then_some(span), "ODBC function syntax"),
-            (over.is_some().then_some(span), "window function (OVER)"),
-            (filter.is_some().then_some(span), "FILTER clause"),
-            ((!within_group.is_empty()).then_some(span), "WITHIN GROUP clause"),
-            (null_treatment.is_some().then_some(span), "IGNORE/RESPECT NULLS clause"),
-            (has_parameters.then_some(span), "parametric function"),
-        ];
-        self.reject_clauses(span, clauses)?;
+        self.reject_call_modifiers(func, "FILTER clause")?;
         let FunctionArguments::List(FunctionArgumentList { duplicate_treatment, args, clauses }) =
-            args
+            &func.args
         else {
             return Err(self.unsupported("range constructor without an argument list", span));
         };

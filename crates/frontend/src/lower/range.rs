@@ -76,15 +76,6 @@ pub(super) enum RangeBuildError {
 }
 
 impl RangeType {
-    pub(super) fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "daterange" => Some(Self::DateRange),
-            "tsrange" => Some(Self::TsRange),
-            "tstzrange" => Some(Self::TstzRange),
-            _ => None,
-        }
-    }
-
     /// The element type of the range.
     #[must_use]
     pub const fn subtype(self) -> SqlType {

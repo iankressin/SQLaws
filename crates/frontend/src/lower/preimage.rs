@@ -6,7 +6,7 @@ use sqlws_ir::{BinaryOp, Date, ScalarExpression, Timestamp};
 
 use crate::temporal::{SessionSettings, TemporalError, ZoneRules};
 
-use super::compare::ComparisonOp;
+use super::operators::ComparisonOp;
 use super::temporal::{TemporalType, TemporalValue};
 
 // PostgreSQL converts a local time to an instant at most the zone's largest UTC offset away
@@ -429,7 +429,8 @@ mod tests {
     };
 
     use super::Preimage;
-    use crate::lower::compare::{ComparisonOp, comparison_bound};
+    use crate::lower::compare::comparison_bound;
+    use crate::lower::operators::ComparisonOp;
     use crate::lower::temporal::{TemporalType, TemporalValue};
     use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone, ZoneRules};
 
@@ -501,7 +502,7 @@ mod tests {
                     panic!("unexpected comparison {predicate}");
                 };
                 let bound = TemporalValue::from_literal(literal).expect("temporal literal");
-                let op = ComparisonOp::from_binary_op(*op).expect("comparison");
+                let op = OPS.into_iter().find(|cmp| cmp.binary_op() == *op).expect("comparison");
                 op.holds(value.cmp(&bound))
             }
         }

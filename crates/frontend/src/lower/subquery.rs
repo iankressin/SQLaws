@@ -1,34 +1,30 @@
 use std::collections::BTreeMap;
 
-use sqlparser::ast::{
-    BinaryOperator, Expr, InTarget, Query, Select, SelectItem, SetExpr, Spanned, UnaryOperator,
-};
+use sqlparser::ast::{BinaryOperator, Expr, InTarget, Query, Select, SelectItem, SetExpr, Spanned};
 use sqlws_ir::{
     BinaryOp, ColumnName, ColumnRef, JoinKind, Literal, OutputSchema, ProjectionItem, RelationName,
     RelationalExpression, ScalarExpression, SqlType, TableQualifier, UnaryOp, validate_plan,
 };
 
-use super::compare::{ComparisonOp, Operand};
-use super::expr::{ExprCx, unwrap_nested};
+use super::compare::Operand;
+use super::expr::ExprCx;
 use super::from::contains_limit;
+use super::operators::{ComparisonOp, OperatorKind, binary_operator};
+use super::rewrite::{unwrap_nested, without_negation};
 use super::scope::FromScope;
-use super::{LoweredQuery, Lowerer, Result, has_wildcard_modifier};
+use super::select::{Clause, LoweredQuery, has_wildcard_modifier};
+use super::{Lowerer, Result};
+
+pub(super) const WHERE_CLAUSES: &[Clause<Select>] = &[
+    ("PREWHERE", |select, _| select.prewhere.as_ref().map(Spanned::span)),
+    ("CONNECT BY", |select, _| select.connect_by.first().map(Spanned::span)),
+];
 
 struct ScalarComparison<'a> {
     operand: &'a Expr,
     op: ComparisonOp,
     query: &'a Query,
     negated: bool,
-}
-
-fn without_negation(expr: &Expr) -> (&Expr, bool) {
-    let mut expr = unwrap_nested(expr);
-    let mut invert = false;
-    while let Expr::UnaryOp { op: UnaryOperator::Not, expr: inner } = expr {
-        invert = !invert;
-        expr = unwrap_nested(inner);
-    }
-    (expr, invert)
 }
 
 struct Subquery<'a> {
@@ -100,10 +96,14 @@ impl Lowerer<'_> {
         let Expr::BinaryOp { left, op, right } = expr else { return Ok(None) };
         let left = unwrap_nested(left);
         let right = unwrap_nested(right);
-        let comparison = || {
-            let binary = self.lower_binary_op(op, expr.span())?;
-            ComparisonOp::from_binary_op(binary)
-                .ok_or_else(|| self.unsupported("scalar subquery outside comparison", expr.span()))
+        let comparison = || match binary_operator(op) {
+            Some(OperatorKind::Comparison(comparison)) => Ok(comparison),
+            Some(OperatorKind::Arithmetic(_) | OperatorKind::Logical(_)) => {
+                Err(self.unsupported("scalar subquery outside comparison", expr.span()))
+            }
+            Some(OperatorKind::Containment { .. }) | None => {
+                Err(self.unsupported_operator(op, expr.span()))
+            }
         };
         let (operand, query, op) = if let Expr::Subquery(query) = right {
             (left, query, comparison()?)

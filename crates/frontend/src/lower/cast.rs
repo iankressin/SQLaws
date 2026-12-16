@@ -1,15 +1,15 @@
-use sqlparser::ast::{
-    CastKind, DataType, Expr, ObjectName, ObjectNamePart, Spanned, TypedString, ValueWithSpan,
-};
+use sqlparser::ast::{CastKind, DataType, Expr, Spanned, TypedString, ValueWithSpan};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{ColumnRef, Literal, Numeric, NumericTypmod, ScalarExpression, SqlType, UnaryOp};
 
 use super::cast_type::{CastTarget, CastType, ExplicitCast, TemporalTarget};
-use super::compare::{single_quoted, single_quoted_value};
-use super::expr::{ExprCx, unwrap_nested};
+use super::expr::ExprCx;
+use super::functions::range_type_named;
+use super::parse::{single_quoted, single_quoted_value};
 use super::range::RangeType;
+use super::rewrite::unwrap_nested;
 use super::temporal::TemporalValue;
-use super::{Lowerer, Result, normalize_ident};
+use super::{Lowerer, Result};
 use crate::error::FrontendError;
 use crate::numeric::{IntegerTarget, apply_typmod, cast_numeric_to_integer};
 
@@ -313,13 +313,6 @@ pub(super) fn range_type_of(data_type: &DataType) -> Option<RangeType> {
         return None;
     }
     range_type_named(name)
-}
-
-pub(super) fn range_type_named(name: &ObjectName) -> Option<RangeType> {
-    let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else {
-        return None;
-    };
-    RangeType::from_name(&normalize_ident(ident))
 }
 
 const fn is_fallible_cast(kind: &CastKind) -> bool {

@@ -1,8 +1,9 @@
 use sqlparser::ast::{Expr, Spanned};
 use sqlws_ir::{BinaryOp, Literal, ScalarExpression};
 
-use super::compare::single_quoted;
-use super::expr::{ExprCx, unwrap_nested};
+use super::expr::ExprCx;
+use super::parse::single_quoted;
+use super::rewrite::unwrap_nested;
 use super::{Lowerer, Result};
 
 impl Lowerer<'_> {

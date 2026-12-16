@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sqlparser::ast::{
     DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList,
-    FunctionArguments, Spanned,
+    FunctionArguments, Select, Spanned,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
@@ -10,9 +10,15 @@ use sqlws_ir::{
     OutputSchema, RelationalExpression, ScalarExpression, SqlType, validate_plan,
 };
 
-use super::expr::unwrap_nested;
+use super::functions::{Duplicates, aggregate_named, supported_aggregates};
+use super::parse::normalize_ident;
+use super::rewrite::unwrap_nested;
 use super::scope::{ColumnForm, FromScope};
-use super::{Lowerer, Result, normalize_ident};
+use super::select::Clause;
+use super::{Lowerer, Result};
+
+pub(super) const GROUPING_CLAUSES: &[Clause<Select>] =
+    &[("HAVING", |select, _| select.having.as_ref().map(Spanned::span))];
 
 #[derive(Debug, Eq, PartialEq)]
 struct ArgumentForm {
@@ -226,79 +232,23 @@ fn argument_form(
     Ok(ArgumentForm { distinct, column })
 }
 
-/// How an aggregate treats an `ALL` or `DISTINCT` modifier.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Duplicates {
-    Rejected,
-    AllOnly,
-    Counted,
-    // The extremum of a group is the same with or without its duplicates.
-    Ignored,
-}
-
-struct AggregateFunction {
-    func: AggFunc,
-    duplicates: Duplicates,
-}
-
-const AGGREGATES: &[AggregateFunction] = &[
-    AggregateFunction { func: AggFunc::Count, duplicates: Duplicates::Counted },
-    AggregateFunction { func: AggFunc::Sum, duplicates: Duplicates::Rejected },
-    AggregateFunction { func: AggFunc::Avg, duplicates: Duplicates::AllOnly },
-    AggregateFunction { func: AggFunc::Min, duplicates: Duplicates::Ignored },
-    AggregateFunction { func: AggFunc::Max, duplicates: Duplicates::Ignored },
-];
-
-fn supported_aggregates() -> String {
-    let names: Vec<_> = AGGREGATES.iter().map(|def| def.func.name()).collect();
-    match names.split_last() {
-        Some((last, [])) => (*last).to_owned(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-        None => String::new(),
-    }
-}
-
 fn lower_aggregate_call(
     lowerer: &Lowerer<'_>,
     func: &Function,
     from_scope: &FromScope,
 ) -> Result<AggOp> {
-    let Function {
-        name,
-        uses_odbc_syntax,
-        parameters,
-        args,
-        within_group,
-        filter,
-        null_treatment,
-        over,
-    } = func;
     let func_span = func.span();
     lowerer.reject_clock_function(func, func_span)?;
-    let has_parameters = match parameters {
-        FunctionArguments::None => false,
-        FunctionArguments::Subquery(_) | FunctionArguments::List(_) => true,
-    };
-    let clauses = [
-        ((*uses_odbc_syntax).then_some(func_span), "ODBC function syntax"),
-        (over.is_some().then_some(func_span), "window function (OVER)"),
-        (filter.is_some().then_some(func_span), "aggregate FILTER clause"),
-        ((!within_group.is_empty()).then_some(func_span), "WITHIN GROUP clause"),
-        (null_treatment.is_some().then_some(func_span), "IGNORE/RESPECT NULLS clause"),
-        (has_parameters.then_some(func_span), "parametric function"),
-    ];
-    lowerer.reject_clauses(func_span, clauses)?;
-    let ident = lowerer.single_ident(name, "qualified function name")?;
-    let wanted = normalize_ident(ident);
-    let Some(def) = AGGREGATES.iter().find(|def| def.func.name().eq_ignore_ascii_case(&wanted))
-    else {
+    lowerer.reject_call_modifiers(func, "aggregate FILTER clause")?;
+    let ident = lowerer.single_ident(&func.name, "qualified function name")?;
+    let Some((agg_func, duplicates)) = aggregate_named(&normalize_ident(ident)) else {
         let construct =
-            format!("function `{name}` (only {} are supported)", supported_aggregates());
+            format!("function `{}` (only {} are supported)", func.name, supported_aggregates());
         return Err(lowerer.unsupported(construct, func_span));
     };
-    let argument = single_argument(lowerer, args, func_span)?;
-    let arg = aggregate_argument(lowerer, def.func, &argument, func_span, from_scope)?;
-    let duplicates = if arg == AggArg::Star { Duplicates::Rejected } else { def.duplicates };
+    let argument = single_argument(lowerer, &func.args, func_span)?;
+    let arg = aggregate_argument(lowerer, agg_func, &argument, func_span, from_scope)?;
+    let duplicates = if arg == AggArg::Star { Duplicates::Rejected } else { duplicates };
     let distinct = match (argument.treatment, duplicates) {
         (None, _)
         | (Some(DuplicateTreatment::All), Duplicates::AllOnly | Duplicates::Counted)
@@ -308,7 +258,7 @@ fn lower_aggregate_call(
             return Err(lowerer.unsupported("aggregate DISTINCT/ALL modifier", func_span));
         }
     };
-    if def.func.orders_values()
+    if agg_func.orders_values()
         && let AggArg::Column(column) = &arg
         && from_scope
             .bound(column)
@@ -319,7 +269,7 @@ fn lower_aggregate_call(
     {
         lowerer.require_text_order(argument.span)?;
     }
-    Ok(AggOp { func: def.func, arg, distinct })
+    Ok(AggOp { func: agg_func, arg, distinct })
 }
 
 fn aggregate_argument(

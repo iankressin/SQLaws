@@ -1,29 +1,20 @@
-use std::cmp::Ordering;
-
-use sqlparser::ast::{Expr, Value, ValueWithSpan};
+use sqlparser::ast::Expr;
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlType, UnaryOp};
 
 use crate::numeric::parse_numeric;
 use crate::temporal::TemporalError;
 
-use super::expr::{ExprCx, unwrap_nested};
+use super::expr::ExprCx;
+use super::operators::{ComparisonOp, Side};
+use super::parse::single_quoted;
 use super::preimage::Preimage;
+use super::rewrite::unwrap_nested;
 use super::temporal::{Placement, TemporalType, TemporalValue};
 use super::{Lowerer, Result};
 
 const OPAQUE_LITERAL_COMPARISON: &str = "comparing an opaque column with a string literal (literal \
      parsing and equivalence depend on the unmodelled PostgreSQL type)";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ComparisonOp {
-    Eq,
-    Neq,
-    Lt,
-    Lte,
-    Gt,
-    Gte,
-}
 
 /// A comparison operand before `PostgreSQL` type resolution: a string literal stays of unknown
 /// type until the other operand's type is known.
@@ -31,12 +22,6 @@ pub(super) enum ComparisonOp {
 pub(super) enum Operand {
     Untyped { text: String, span: Span },
     Typed(ScalarExpression),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Side {
-    Left,
-    Right,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,88 +37,6 @@ struct LiteralConversion {
     literal_side: Side,
     value: TemporalValue,
     target: TemporalType,
-}
-
-impl ComparisonOp {
-    pub(super) const fn from_binary_op(op: BinaryOp) -> Option<Self> {
-        match op {
-            BinaryOp::Eq => Some(Self::Eq),
-            BinaryOp::Neq => Some(Self::Neq),
-            BinaryOp::Lt => Some(Self::Lt),
-            BinaryOp::Lte => Some(Self::Lte),
-            BinaryOp::Gt => Some(Self::Gt),
-            BinaryOp::Gte => Some(Self::Gte),
-            BinaryOp::Like
-            | BinaryOp::ILike
-            | BinaryOp::TextBefore
-            | BinaryOp::And
-            | BinaryOp::Or
-            | BinaryOp::Add
-            | BinaryOp::Sub => None,
-        }
-    }
-
-    const fn binary_op(self) -> BinaryOp {
-        match self {
-            Self::Eq => BinaryOp::Eq,
-            Self::Neq => BinaryOp::Neq,
-            Self::Lt => BinaryOp::Lt,
-            Self::Lte => BinaryOp::Lte,
-            Self::Gt => BinaryOp::Gt,
-            Self::Gte => BinaryOp::Gte,
-        }
-    }
-
-    pub(super) const fn flipped(self) -> Self {
-        match self {
-            Self::Eq => Self::Eq,
-            Self::Neq => Self::Neq,
-            Self::Lt => Self::Gt,
-            Self::Lte => Self::Gte,
-            Self::Gt => Self::Lt,
-            Self::Gte => Self::Lte,
-        }
-    }
-
-    pub(super) fn apply(self, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-        ScalarExpression::Binary {
-            op: self.binary_op(),
-            left: Box::new(left),
-            right: Box::new(right),
-        }
-    }
-
-    fn text_comparison(self, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-        let (a, b, negate) = match self {
-            Self::Lt => (left, right, false),
-            Self::Gt => (right, left, false),
-            Self::Gte => (left, right, true),
-            Self::Lte => (right, left, true),
-            Self::Eq | Self::Neq => return self.apply(left, right),
-        };
-        let before = ScalarExpression::Binary {
-            op: BinaryOp::TextBefore,
-            left: Box::new(a),
-            right: Box::new(b),
-        };
-        if negate {
-            ScalarExpression::Unary { op: UnaryOp::Not, expr: Box::new(before) }
-        } else {
-            before
-        }
-    }
-
-    /// Whether `left OP right` holds for operands ordered as `ordering`.
-    pub(super) const fn holds(self, ordering: Ordering) -> bool {
-        match self {
-            Self::Eq => ordering.is_eq(),
-            Self::Neq => ordering.is_ne(),
-            Self::Lt => ordering.is_lt(),
-            Self::Lte => ordering.is_le(),
-            Self::Gt => ordering.is_gt(),
-            Self::Gte => ordering.is_ge(),
-        }
-    }
 }
 
 impl Operand {
@@ -328,20 +231,6 @@ impl Lowerer<'_> {
         };
         Preimage::of_zone_conversion(conversion.target, column_op, instant, self.session)
     }
-}
-
-pub(super) fn single_quoted(expr: &Expr) -> Option<(&str, Span)> {
-    let Expr::Value(value) = expr else {
-        return None;
-    };
-    single_quoted_value(value).map(|text| (text, value.span))
-}
-
-pub(super) fn single_quoted_value(value: &ValueWithSpan) -> Option<&str> {
-    let Value::SingleQuotedString(text) = &value.value else {
-        return None;
-    };
-    Some(text)
 }
 
 pub(super) fn static_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {

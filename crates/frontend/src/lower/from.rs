@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use sqlparser::ast::{
-    Cte, CteAsMaterialized, Expr, Ident, Join, JoinConstraint, JoinOperator, ObjectName, Spanned,
-    TableAlias, TableFactor, TableWithJoins, With,
+    Cte, CteAsMaterialized, Expr, Ident, Join, JoinConstraint, JoinOperator, ObjectName, Select,
+    Spanned, TableAlias, TableFactor, TableWithJoins, With,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
@@ -10,11 +10,16 @@ use sqlws_ir::{
     RelationalExpression, ScalarExpression, TableQualifier, TypeContext, validate_plan,
 };
 
+use super::parse::{QualifiedNameRole, normalize_ident};
 use super::scope::{
     BoundColumn, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
     resolve_unique_column,
 };
-use super::{Lowerer, QualifiedNameRole, Result, normalize_ident};
+use super::select::Clause;
+use super::{Lowerer, Result};
+
+pub(super) const FROM_CLAUSES: &[Clause<Select>] =
+    &[("LATERAL VIEW", |select, _| select.lateral_views.first().map(Spanned::span))];
 
 #[derive(Clone, Copy)]
 struct UsingClause<'j> {
