@@ -1,23 +1,17 @@
 use sqlws_ir::{IrError, SqlType, TypeContext};
 
 use crate::common::{
-    assert_unsupported, assert_where_predicates, columns, ir_source, lower_err, lower_ok, rows,
-    span_text,
+    assert_unsupported, assert_unsupported_rows, assert_where_rows, columns, ir_source, lower_err,
+    lower_ok, rows, span_text,
 };
 
 const ACCOUNTS: &str = r#"
+axioms = [
+  { kind = "unique", table = "accounts", columns = ["id"] },
+  { kind = "foreign_key", child_table = "sessions", child_column = "account_id", parent_table = "accounts", parent_column = "id" },
+]
 accounts(id opaque not null, other_id opaque, label text, v int)
 sessions(session_id int not null, account_id opaque)
-[[axioms]]
-kind = "unique"
-table = "accounts"
-columns = ["id"]
-[[axioms]]
-kind = "foreign_key"
-child_table = "sessions"
-child_column = "account_id"
-parent_table = "accounts"
-parent_column = "id"
 "#;
 
 const LITERAL_COMPARISON: &str = "comparing an opaque column with a string literal (literal \
@@ -53,19 +47,20 @@ fn string_literals_and_uuid_spellings_compared_with_opaque_operands_are_rejected
     }
 }
 
+const OPAQUE_COMPARISONS: &str = "
+id = other_id | id = other_id
+other_id <> id | other_id != id
+id IS NULL | id IS NULL
+other_id IS NOT NULL | other_id IS NOT NULL
+id = NULL | id = NULL
+NULL <> other_id | NULL != other_id
+NOT (id = other_id) OR other_id IS NULL | (NOT (id = other_id)) OR (other_id IS NULL)
+label = 'abc' AND id = other_id | (label = 'abc') AND (id = other_id)
+";
+
 #[test]
 fn opaque_columns_compare_with_each_other_and_with_null() {
-    let cases = [
-        ("id = other_id", "id = other_id"),
-        ("other_id <> id", "other_id != id"),
-        ("id IS NULL", "id IS NULL"),
-        ("other_id IS NOT NULL", "other_id IS NOT NULL"),
-        ("id = NULL", "id = NULL"),
-        ("NULL <> other_id", "NULL != other_id"),
-        ("NOT (id = other_id) OR other_id IS NULL", "(NOT (id = other_id)) OR (other_id IS NULL)"),
-        ("label = 'abc' AND id = other_id", "(label = 'abc') AND (id = other_id)"),
-    ];
-    assert_where_predicates(ACCOUNTS, "SELECT v FROM accounts", &cases);
+    assert_where_rows(ACCOUNTS, "SELECT v FROM accounts", OPAQUE_COMPARISONS);
 }
 
 const OPAQUE_OUTPUT_COLUMNS: &str = "
@@ -122,33 +117,24 @@ SELECT v FROM accounts WHERE id = 'abc'::uuid | cast to UUID | 'abc'
 
 #[test]
 fn casts_from_opaque_columns_and_to_unmodelled_types_are_rejected() {
-    for [sql, construct, spanned] in rows(UNSUPPORTED_CASTS) {
-        assert_unsupported(sql, &lower_err(ACCOUNTS, sql), construct, spanned);
-    }
+    assert_unsupported_rows(ACCOUNTS, UNSUPPORTED_CASTS);
 }
 
+const UNKNOWN_EQUALITY_REJECTIONS: &str = "
+SELECT COUNT(DISTINCT id) AS n FROM accounts | COUNT(DISTINCT
+SELECT COUNT(*) AS n FROM accounts ORDER BY COUNT(DISTINCT id) | COUNT(DISTINCT
+WITH a AS (SELECT id FROM accounts) SELECT COUNT(DISTINCT id) AS n FROM a | COUNT(DISTINCT
+SELECT v FROM accounts WHERE id IN (id) | opaque
+SELECT v FROM accounts WHERE id NOT IN (NULL) | opaque
+SELECT v FROM accounts WHERE NULL IN (NULL, other_id) | opaque
+";
+
 #[test]
-fn count_distinct_requires_known_equality_even_when_used_only_for_sorting() {
-    for sql in [
-        "SELECT COUNT(DISTINCT id) AS n FROM accounts",
-        "SELECT COUNT(*) AS n FROM accounts ORDER BY COUNT(DISTINCT id)",
-        "WITH a AS (SELECT id FROM accounts) SELECT COUNT(DISTINCT id) AS n FROM a",
-    ] {
-        assert_rejected_mentioning(ACCOUNTS, sql, "COUNT(DISTINCT");
+fn count_distinct_in_lists_and_text_patterns_require_known_equality_of_opaque_operands() {
+    for [sql, needle] in rows(UNKNOWN_EQUALITY_REJECTIONS) {
+        assert_rejected_mentioning(ACCOUNTS, sql, needle);
     }
     lower_ok(ACCOUNTS, "SELECT COUNT(ALL id) AS n FROM accounts");
-}
-
-#[test]
-fn in_list_requires_known_equality_for_all_columns() {
-    for expr in ["id IN (id)", "id NOT IN (NULL)", "NULL IN (NULL, other_id)"] {
-        let sql = format!("SELECT v FROM accounts WHERE {expr}");
-        assert_rejected_mentioning(ACCOUNTS, &sql, "opaque");
-    }
-}
-
-#[test]
-fn text_patterns_reject_opaque_operands() {
     let collated = format!("{ACCOUNTS}\n[session]\ntext_collation = \"builtin_c_utf8\"");
     assert_rejected_mentioning(&collated, "SELECT v FROM accounts WHERE id LIKE 'a%'", "OPAQUE");
 }

@@ -71,15 +71,12 @@ mod tests {
     }
 
     #[test]
-    fn from_byte_range_handles_normal_empty_and_inverted_ranges() {
+    fn byte_ranges_and_sqlparser_spans_map_to_text_spans_or_are_rejected() {
         for (range, offset, len) in [(3..8, 3, 5), (4..4, 4, 0), (Range { start: 9, end: 2 }, 9, 0)]
         {
             assert_eq!(from_byte_range(range.clone()), TextSpan { offset, len }, "{range:?}");
         }
-    }
 
-    #[test]
-    fn from_sqlparser_span_maps_lines_eof_and_multibyte_columns_and_rejects_bad_spans() {
         let multiline = "SELECT order_id\r\nFROM orders\r\nWHERE note = 'café'\r\n";
         let cases = [
             ("SELECT 1", (0, 0), (0, 0), None),
@@ -99,10 +96,7 @@ mod tests {
                 from_sqlparser_span(sql, span).map(|found| (found.offset, slice_span(sql, found)));
             assert_eq!(found, expected, "{sql:?} {span:?}");
         }
-    }
 
-    #[test]
-    fn from_sqlparser_span_handles_crlf_and_multibyte_utf8_tokens() {
         let sql = "SELECT 'café', '🦀'\r\nFROM orders";
         let tokens = Tokenizer::new(&GenericDialect, sql).tokenize_with_location().unwrap();
         for (text, len) in [("'café'", 7), ("'🦀'", 6), ("orders", 6)] {

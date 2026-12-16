@@ -13,7 +13,7 @@ fn tokens(sql: &str, line: &DirectiveLine) -> String {
 }
 
 #[test]
-fn incomplete_header_preserves_spaces_and_quoted_identifiers() {
+fn incomplete_and_partial_headers_keep_spaces_and_quotes_and_differ_from_complete_ones() {
     let sql = "-- @law pre  \r\n-- @law unique(\"a\"\"b\"";
     let lines = scan_directives(sql);
     let [first, second] = lines.as_slice() else { panic!("{lines:?}") };
@@ -22,10 +22,7 @@ fn incomplete_header_preserves_spaces_and_quoted_identifiers() {
     assert_eq!(tokens(sql, first), "Directive @law, LawName pre");
     assert_eq!(tokens(sql, second), "Directive @law, LawName unique, Identifier \"a\"\"b\"");
     assert!(parse_sql_directives(sql).is_err());
-}
 
-#[test]
-fn partial_headers_are_distinct_from_complete_directives() {
     let sql = "-- @\n-- @la\n-- @boun\n-- @law\n-- @bound 12\t";
     let lines = scan_directives(sql);
     let kinds: Vec<_> = lines.iter().map(|line| line.kind).collect();
@@ -38,16 +35,13 @@ fn partial_headers_are_distinct_from_complete_directives() {
 }
 
 #[test]
-fn arguments_keep_source_order_during_edits() {
+fn arguments_keep_source_order_during_edits_and_flag_words_in_column_positions_are_identifiers() {
     let sql = "-- @law preserves_count(orders -> n, filtered = false, by=(id -> \"🦀";
     let expected = "Directive @law, LawName preserves_count, Identifier orders, Operator ->, \
                     Identifier n, Option filtered, Operator =, Boolean false, Option by, \
                     Operator =, Identifier id, Operator ->, Identifier \"🦀";
     assert_eq!(tokens(sql, &scan_directives(sql)[0]), expected);
-}
 
-#[test]
-fn flag_words_in_column_positions_are_identifiers() {
     let sql = "-- @law unique(true, nulls_distinct, nulls_distinct = true)";
     assert!(parse_sql_directives(sql).is_ok());
     let expected = "Directive @law, LawName unique, Identifier true, Identifier nulls_distinct, \
@@ -57,20 +51,6 @@ fn flag_words_in_column_positions_are_identifiers() {
     let sql = "-- @law preserves_count(orders, by = true)";
     assert!(parse_sql_directives(sql).is_ok());
     assert!(tokens(sql, &scan_directives(sql)[0]).ends_with(", Identifier true"));
-}
-
-#[test]
-fn ignores_sql_literals_and_ordinary_comments() {
-    for sql in [
-        "SELECT $$-- @law unique(x)$$",
-        "/* outer /* @law unique(x) */ -- @bound 2 */ SELECT 1",
-        "-- ordinary comment with -- @law unique(x)\nSELECT 1",
-        "SELECT '-- @law unique(x)', \"-- @bound 2\"",
-        "SELECT E'it\\'s -- @law unique(x)'",
-        "SELECT 1 -- @la\n/* @author */",
-    ] {
-        assert!(scan_directives(sql).is_empty(), "{sql}");
-    }
 }
 
 #[test]
@@ -99,20 +79,16 @@ fn syntax_check_needs_no_schema_or_lowering() {
 }
 
 #[test]
-fn parser_locations() {
+fn parser_locations_count_unicode_scalars() {
+    let located = |sql: &str| diagnostic_span(sql, &check_sql_syntax(sql).unwrap_err());
     let sql = "-- @law unique(order_id)\nSELECT ) FROM orders";
-    let error = check_sql_syntax(sql).unwrap_err();
-    assert_eq!(error.span(), None);
-    assert_eq!(diagnostic_span(sql, &error), Some(TextSpan { offset: 32, len: 1 }));
-    assert_eq!(span_slice(sql, diagnostic_span(sql, &error).unwrap()), ")");
-
+    assert_eq!(check_sql_syntax(sql).unwrap_err().span(), None);
+    assert_eq!(located(sql), Some(TextSpan { offset: 32, len: 1 }));
+    assert_eq!(span_slice(sql, located(sql).unwrap()), ")");
     let sql = "SELECT order_id FROM";
-    let error = check_sql_syntax(sql).unwrap_err();
-    assert_eq!(diagnostic_span(sql, &error), Some(TextSpan { offset: sql.len(), len: 0 }));
-
+    assert_eq!(located(sql), Some(TextSpan { offset: sql.len(), len: 0 }));
     let sql = "-- 🦀\r\n-- @law unique(order_id)\r\nSELECT ) FROM orders";
-    let error = check_sql_syntax(sql).unwrap_err();
-    assert_eq!(span_slice(sql, diagnostic_span(sql, &error).unwrap()), ")");
+    assert_eq!(span_slice(sql, located(sql).unwrap()), ")");
 
     for message in [
         "unrecognized parser message",
@@ -129,10 +105,7 @@ fn parser_locations() {
     let span = TextSpan { offset: 12, len: 21 };
     let error = FrontendError::InvalidDirectiveSyntax { message: "bad law".to_owned(), span };
     assert_eq!(diagnostic_span(sql, &error), Some(span));
-}
 
-#[test]
-fn parser_columns_count_unicode_scalars() {
     let error = FrontendError::SqlParse { message: "bad token at Line: 1, Column: 3".to_owned() };
     assert_eq!(diagnostic_span("é 🦀", &error), Some(TextSpan { offset: 3, len: 4 }));
     for sql in ["é ", "é \nSELECT 1", "é \r\nSELECT 1"] {

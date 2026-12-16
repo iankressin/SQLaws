@@ -1,8 +1,8 @@
 use sqlws_frontend::LoweredQuery;
-use sqlws_ir::{ColumnName, ColumnRef, IrError, RelationName, TableName, TableQualifier};
 
 use crate::common::{
-    assert_ir_error, assert_unsupported, columns, ir_source, lower_err, lower_ok, plan_report, rows,
+    assert_ir_error, assert_ir_error_rows, assert_plan_report, assert_unsupported_rows, columns,
+    described_ir_error, ir_source, lower_err, lower_ok, rows,
 };
 
 const SCHEMA: &str = r#"
@@ -23,18 +23,6 @@ columns = [{ name = "id", type = "int", nullable = false }]
 
 fn output_names(lowered: &LoweredQuery) -> String {
     lowered.output_schema.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")
-}
-
-fn table_qualifier(qualifier: &str) -> TableQualifier {
-    match qualifier.split_once('.') {
-        Some((schema, table)) => TableName::qualified(schema, table).qualifier(),
-        None => TableQualifier::unqualified(RelationName::new(qualifier)),
-    }
-}
-
-fn unknown_column(reference: &str) -> IrError {
-    let (table, column) = reference.rsplit_once('.').expect("a qualified column reference");
-    IrError::UnknownColumn(ColumnRef::qualified(table_qualifier(table), ColumnName::new(column)))
 }
 
 const OUTPUT_NAMES: &str = r#"
@@ -99,9 +87,7 @@ SELECT public."a.b".id FROM "a.b"
 
 #[test]
 fn multi_part_references_lower_to_schema_qualified_plans() {
-    let queries: Vec<&str> =
-        PLANS.lines().filter(|line| !line.is_empty() && !line.starts_with(' ')).collect();
-    assert_eq!(plan_report(SCHEMA, &queries), PLANS.trim_start());
+    assert_plan_report(SCHEMA, PLANS);
 }
 
 const UNKNOWN_COLUMNS: &str = r#"
@@ -116,62 +102,38 @@ SELECT a.b.id FROM "a.b"."c.d" | a.b.id
 #[test]
 fn wrong_schema_aliased_and_cte_qualifiers_reject_column_references() {
     for [sql, reference] in rows(UNKNOWN_COLUMNS) {
-        assert_eq!(ir_source(&lower_err(SCHEMA, sql)), &unknown_column(reference), "`{sql}`");
+        let expected = described_ir_error(&format!("unknown column {reference}"));
+        assert_eq!(ir_source(&lower_err(SCHEMA, sql)), &expected, "`{sql}`");
     }
 }
 
-const UNKNOWN_TABLES: &str = "
-SELECT s2.orders.* FROM s1.orders | s2.orders | s2.orders
-SELECT s1.o.* FROM s1.orders AS o | s1.o | s1.o
-SELECT s1.orders.* FROM s1.orders AS orders | s1.orders | s1.orders
-WITH orders AS (SELECT 1 AS cte_col FROM s1.orders) SELECT public.orders.* FROM orders | public.orders | public.orders
-SELECT MySchema.Orders.OrderId FROM MySchema.Orders | myschema.orders | MySchema.Orders
+const QUALIFIER_ERRORS: &str = "
+SELECT s2.orders.* FROM s1.orders | unknown table s2.orders | s2.orders
+SELECT s1.o.* FROM s1.orders AS o | unknown table s1.o | s1.o
+SELECT s1.orders.* FROM s1.orders AS orders | unknown table s1.orders | s1.orders
+WITH orders AS (SELECT 1 AS cte_col FROM s1.orders) SELECT public.orders.* FROM orders | unknown table public.orders | public.orders
+SELECT MySchema.Orders.OrderId FROM MySchema.Orders | unknown table myschema.orders | MySchema.Orders
+SELECT orders.id FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id | ambiguous table orders | orders.id
+SELECT orders.only_s1 FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id | ambiguous table orders | orders.only_s1
+SELECT orders.* FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id | ambiguous table orders | orders
+SELECT s1.orders.id FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id WHERE orders.nonexistent = 1 | ambiguous table orders | orders.nonexistent
+SELECT s1.orders.id FROM s1.orders JOIN s2.orders ON orders.id = 1 | ambiguous table orders | orders.id
+SELECT SUM(orders.amount) AS total FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id | ambiguous table orders | orders.amount
+SELECT orders.id FROM orders JOIN s1.orders ON public.orders.id = s1.orders.id | ambiguous table orders | orders.id
+SELECT orders.id FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id GROUP BY s1.orders.id | ambiguous table orders | orders.id
+SELECT s1.orders.id FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id GROUP BY orders.id | ambiguous table orders | orders.id
+SELECT orders.id FROM s1.orders JOIN s2.orders USING (id) | ambiguous table orders | orders.id
+SELECT s1.orders.id FROM s1.orders JOIN s1.orders ON s1.orders.id = s1.orders.id | duplicate scope s1.orders | s1.orders
+SELECT orders.id FROM orders JOIN public.orders ON orders.id = public.orders.id | duplicate scope public.orders | public.orders
+SELECT orders.id FROM s1.orders AS orders JOIN s2.orders ON orders.id = s2.orders.id | duplicate scope s2.orders | s2.orders
+SELECT s1.orders.id FROM s1.orders JOIN s2.orders AS orders ON s1.orders.id = orders.id | duplicate scope orders | orders
+WITH orders AS (SELECT id FROM s1.orders) SELECT orders.id FROM orders JOIN public.orders ON orders.id = public.orders.id | duplicate scope public.orders | public.orders
+SELECT 1 AS one FROM s1.orders JOIN s2.orders USING (id) AS orders | duplicate scope orders | orders
 ";
 
 #[test]
-fn wrong_schema_aliased_cte_and_case_folded_qualifiers_reject_table_references() {
-    for [sql, qualifier, spanned] in rows(UNKNOWN_TABLES) {
-        let expected = IrError::UnknownTable(table_qualifier(qualifier));
-        assert_ir_error(sql, &lower_err(SCHEMA, sql), &expected, spanned);
-    }
-}
-
-const AMBIGUOUS_ORDERS: &str = "
-SELECT orders.id FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id | orders.id
-SELECT orders.only_s1 FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id | orders.only_s1
-SELECT orders.* FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id | orders
-SELECT s1.orders.id FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id WHERE orders.nonexistent = 1 | orders.nonexistent
-SELECT s1.orders.id FROM s1.orders JOIN s2.orders ON orders.id = 1 | orders.id
-SELECT SUM(orders.amount) AS total FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id | orders.amount
-SELECT orders.id FROM orders JOIN s1.orders ON public.orders.id = s1.orders.id | orders.id
-SELECT orders.id FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id GROUP BY s1.orders.id | orders.id
-SELECT s1.orders.id FROM s1.orders JOIN s2.orders ON s1.orders.id = s2.orders.id GROUP BY orders.id | orders.id
-SELECT orders.id FROM s1.orders JOIN s2.orders USING (id) | orders.id
-";
-
-#[test]
-fn bare_table_name_shared_by_two_joined_schemas_is_ambiguous_in_every_clause() {
-    let expected = IrError::AmbiguousTable(RelationName::new("orders"));
-    for [sql, spanned] in rows(AMBIGUOUS_ORDERS) {
-        assert_ir_error(sql, &lower_err(SCHEMA, sql), &expected, spanned);
-    }
-}
-
-const DUPLICATE_SCOPES: &str = "
-SELECT s1.orders.id FROM s1.orders JOIN s1.orders ON s1.orders.id = s1.orders.id | s1.orders
-SELECT orders.id FROM orders JOIN public.orders ON orders.id = public.orders.id | public.orders
-SELECT orders.id FROM s1.orders AS orders JOIN s2.orders ON orders.id = s2.orders.id | s2.orders
-SELECT s1.orders.id FROM s1.orders JOIN s2.orders AS orders ON s1.orders.id = orders.id | orders
-WITH orders AS (SELECT id FROM s1.orders) SELECT orders.id FROM orders JOIN public.orders ON orders.id = public.orders.id | public.orders
-SELECT 1 AS one FROM s1.orders JOIN s2.orders USING (id) AS orders | orders
-";
-
-#[test]
-fn conflicting_from_scopes_are_rejected_at_the_repeated_qualifier() {
-    for [sql, qualifier] in rows(DUPLICATE_SCOPES) {
-        let expected = IrError::DuplicateTableScope(table_qualifier(qualifier));
-        assert_ir_error(sql, &lower_err(SCHEMA, sql), &expected, qualifier);
-    }
+fn wrong_ambiguous_and_repeated_qualifiers_are_rejected_at_their_reference() {
+    assert_ir_error_rows(SCHEMA, QUALIFIER_ERRORS);
 }
 
 #[test]
@@ -183,11 +145,11 @@ fn search_path_orders_resolution_and_empty_search_path_requires_qualification() 
     let plan = "Project [s2.orders.id AS id, only_s2 AS only_s2]\n  Scan s2.orders";
     assert_eq!(resolved.plan.to_string(), plan);
     let shadowed = lower_err(&custom, "SELECT s1.orders.id FROM orders");
-    assert_eq!(ir_source(&shadowed), &unknown_column("s1.orders.id"));
+    assert_eq!(ir_source(&shadowed), &described_ir_error("unknown column s1.orders.id"));
 
     let empty = search_path("");
     let unqualified = "SELECT id FROM orders";
-    let expected = IrError::UnknownTable(table_qualifier("orders"));
+    let expected = described_ir_error("unknown table orders");
     assert_ir_error(unqualified, &lower_err(&empty, unqualified), &expected, "orders");
     assert_eq!(output_names(&lower_ok(&empty, "SELECT id FROM s1.orders")), "id");
 }
@@ -203,9 +165,7 @@ SELECT pg_catalog.sum(id) AS s FROM s1.orders | qualified function name | pg_cat
 
 #[test]
 fn rejects_unsupported_multi_part_constructs_with_exact_spans() {
-    for [sql, construct, spanned] in rows(UNSUPPORTED) {
-        assert_unsupported(sql, &lower_err(SCHEMA, sql), construct, spanned);
-    }
+    assert_unsupported_rows(SCHEMA, UNSUPPORTED);
 }
 
 const PRICE_COLUMNS: &str = "token text not null, open_time timestamptz not null, \

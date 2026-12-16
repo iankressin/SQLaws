@@ -80,7 +80,7 @@ mod tests {
     use crate::{directive_help, directive_laws, parse_sql_directives};
 
     #[test]
-    fn help_tracks_directive_laws_and_the_readme_with_parsing_examples() {
+    fn help_tracks_directive_laws_and_the_readme_with_parsing_examples_marking_required_names() {
         let help = directive_help().unwrap();
         let names: Vec<_> = help.iter().map(|item| item.name.clone()).collect();
         assert_eq!(names, directive_laws());
@@ -88,18 +88,7 @@ mod tests {
         let unique = help.iter().find(|item| item.name.as_str() == "unique").unwrap();
         assert_eq!(unique.signature, "unique(columns[, nulls_distinct = true])");
 
-        let table = sqlws_laws::readme_table();
-        for item in help {
-            let row = format!("| `-- @law {}` | {} |", item.signature, item.meaning);
-            assert!(table.lines().any(|line| line == row), "{}", item.name);
-            assert!(parse_sql_directives(&format!("-- @law {}", item.example)).is_ok(), "{item:?}");
-        }
-    }
-
-    #[test]
-    fn examples_mark_only_required_identifiers() {
-        let help = directive_help().unwrap();
-        let cases: [(&str, &[&str]); 8] = [
+        let examples: [(&str, &[&str]); 8] = [
             ("unique(order_id)", &["order_id"]),
             ("not_null(amount)", &["amount"]),
             ("preserves_sum(orders.amount -> total_amount)", &["orders", "amount", "total_amount"]),
@@ -109,11 +98,15 @@ mod tests {
             ("at_least_once(orders)", &["orders"]),
             ("finite(amount)", &["amount"]),
         ];
-        for (example, expected) in cases {
-            let item = help.iter().find(|item| item.example == example).expect(example);
+        let table = sqlws_laws::readme_table();
+        for (item, (example, required)) in help.iter().zip(examples) {
+            let row = format!("| `-- @law {}` | {} |", item.signature, item.meaning);
+            assert!(table.lines().any(|line| line == row), "{}", item.name);
+            assert!(parse_sql_directives(&format!("-- @law {}", item.example)).is_ok(), "{item:?}");
+            assert_eq!(item.example, example);
             let identifiers: Vec<_> =
                 item.arguments.iter().map(|span| &example[span.offset..][..span.len]).collect();
-            assert_eq!(identifiers, expected, "{example}");
+            assert_eq!(identifiers, required, "{example}");
         }
     }
 }

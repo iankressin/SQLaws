@@ -294,13 +294,9 @@ mod tests {
     use crate::temporal::rules::ZoneRules;
 
     #[test]
-    fn tables_are_strictly_sorted() {
+    fn tables_are_strictly_sorted_and_dynamic_abbreviations_name_bundled_zones() {
         assert!(ABBREVIATIONS.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert!(UTC_ZONE_NAMES.windows(2).all(|pair| pair[0] < pair[1]));
-    }
-
-    #[test]
-    fn dynamic_abbreviations_name_bundled_zones() {
         for (name, abbreviation) in ABBREVIATIONS {
             if let ZoneAbbreviation::Dynamic(zone) = abbreviation {
                 assert!(ZoneRules::named(zone).is_some(), "{name} -> {zone}");
