@@ -38,6 +38,10 @@ pub use self::select::{LoweredQuery, parse_and_lower_sql};
 
 type Result<T, E = FrontendError> = std::result::Result<T, E>;
 
+fn unsupported_at(construct: impl Into<String>, span: Option<TextSpan>) -> FrontendError {
+    FrontendError::UnsupportedConstruct { construct: construct.into(), span }
+}
+
 #[derive(Clone)]
 pub(super) struct Lowerer<'a> {
     sql: &'a str,
@@ -52,7 +56,7 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn unsupported(&self, construct: impl Into<String>, span: Span) -> FrontendError {
-        FrontendError::UnsupportedConstruct { construct: construct.into(), span: self.span(span) }
+        unsupported_at(construct, self.span(span))
     }
 
     pub(super) fn unsupported_or(
@@ -61,10 +65,7 @@ impl Lowerer<'_> {
         span: Span,
         fallback: Span,
     ) -> FrontendError {
-        FrontendError::UnsupportedConstruct {
-            construct: construct.into(),
-            span: self.span(span).or_else(|| self.span(fallback)),
-        }
+        unsupported_at(construct, self.span(span).or_else(|| self.span(fallback)))
     }
 
     pub(super) fn ir_error(&self, source: IrError, span: Span) -> FrontendError {

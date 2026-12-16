@@ -131,9 +131,7 @@ impl Lowerer<'_> {
 
     fn coerce_item(&self, item: Operand, ty: SqlType, span: Span) -> Result<Operand> {
         let value = self.resolve_operand(item, Some(ty))?;
-        let ScalarExpression::Literal(literal) = &value else {
-            return Ok(Operand::Typed(value));
-        };
+        let ScalarExpression::Literal(literal) = &value else { return Ok(Operand::Typed(value)) };
         if literal.sql_type() == Some(ty) {
             return Ok(Operand::Typed(value));
         }

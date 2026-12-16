@@ -32,24 +32,15 @@ impl ExprCx<'_> {
 }
 
 impl Lowerer<'_> {
-    pub(super) fn lower_row_expr(
+    /// Lowers `expr` with its names bound in `from_scope`; a SELECT list also passes its aggregates.
+    pub(super) fn lower_local_expr(
         &self,
         expr: &Expr,
         scope: &OutputSchema,
         from_scope: &FromScope,
+        aggs: Option<&mut SelectAggregates>,
     ) -> Result<ScalarExpression> {
-        self.lower_expr(expr, &mut ExprCx { scope, names: Names::Local(from_scope), aggs: None })
-    }
-
-    pub(super) fn lower_select_expr(
-        &self,
-        expr: &Expr,
-        scope: &OutputSchema,
-        from_scope: &FromScope,
-        aggs: &mut SelectAggregates,
-    ) -> Result<ScalarExpression> {
-        let names = Names::Local(from_scope);
-        self.lower_expr(expr, &mut ExprCx { scope, names, aggs: Some(aggs) })
+        self.lower_expr(expr, &mut ExprCx { scope, names: Names::Local(from_scope), aggs })
     }
 
     pub(super) fn lower_expr(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<ScalarExpression> {
@@ -107,22 +98,16 @@ impl Lowerer<'_> {
         let lowered = self.lower_expr(inner, cx)?;
         // PostgreSQL folds a minus sign applied to a numeric constant (or -i64::MIN, which
         // overflows bigint into numeric) into the constant.
-        if op == UnaryOp::Neg {
-            match &lowered {
-                ScalarExpression::Literal(Literal::Numeric(value)) => {
-                    return Ok(ScalarExpression::Literal(Literal::Numeric(value.negate())));
-                }
-                ScalarExpression::Literal(Literal::Int(i64::MIN)) => {
-                    let positive = -i128::from(i64::MIN);
-                    return Ok(ScalarExpression::Literal(Literal::Numeric(Numeric::from_i128(
-                        positive,
-                    ))));
-                }
-                ScalarExpression::Literal(_)
-                | ScalarExpression::Column(_)
-                | ScalarExpression::Unary { .. }
-                | ScalarExpression::Binary { .. } => {}
-            }
+        if op == UnaryOp::Neg
+            && let ScalarExpression::Literal(Literal::Numeric(value)) = &lowered
+        {
+            return Ok(ScalarExpression::Literal(Literal::Numeric(value.negate())));
+        }
+        if op == UnaryOp::Neg
+            && let ScalarExpression::Literal(Literal::Int(i64::MIN)) = &lowered
+        {
+            let positive = Numeric::from_i128(-i128::from(i64::MIN));
+            return Ok(ScalarExpression::Literal(Literal::Numeric(positive)));
         }
         Ok(ScalarExpression::unary(op, lowered))
     }
@@ -193,18 +178,13 @@ impl Lowerer<'_> {
         if ["0x", "0X", "0b", "0B", "0o", "0O"].iter().any(|prefix| raw.starts_with(prefix)) {
             return Err(self.unsupported("non-decimal integer literal", span));
         }
-        if !raw.contains(['.', 'e', 'E']) {
-            let digits = raw.replace('_', "");
-            if let Ok(value) = digits.parse::<i64>() {
-                return Ok(Literal::Int(value));
-            }
-            return self.parse_number_literal(&digits, span);
+        let integer = !raw.contains(['.', 'e', 'E']);
+        let text = if integer { raw.replace('_', "") } else { raw.to_owned() };
+        if integer && let Ok(value) = text.parse::<i64>() {
+            return Ok(Literal::Int(value));
         }
-        self.parse_number_literal(raw, span)
-    }
-
-    fn parse_number_literal(&self, text: &str, span: Span) -> Result<Literal> {
-        parse_numeric(text).map(Literal::Numeric).map_err(|source| self.numeric_error(source, span))
+        let value = parse_numeric(&text).map_err(|source| self.numeric_error(source, span))?;
+        Ok(Literal::Numeric(value))
     }
 }
 

@@ -60,11 +60,12 @@ const WINDOW_CLAUSES: &[Clause<Select>] = &[
 ];
 
 /// Unsupported query clauses, by the stage that would lower them, in the order they are reported.
-const QUERY_CLAUSES: [&[Clause<Query>]; 2] = [order::LIMIT_CLAUSES, QUERY_OUTPUT_CLAUSES];
+pub(super) const QUERY_CLAUSES: [&[Clause<Query>]; 2] =
+    [order::LIMIT_CLAUSES, QUERY_OUTPUT_CLAUSES];
 
 /// Unsupported `SELECT` clauses, by the stage that would lower them, in the order they are
 /// reported.
-const SELECT_CLAUSES: [&[Clause<Select>]; 6] = [
+pub(super) const SELECT_CLAUSES: [&[Clause<Select>]; 6] = [
     SELECT_LIST_CLAUSES,
     from::FROM_CLAUSES,
     subquery::WHERE_CLAUSES,
@@ -127,25 +128,15 @@ pub(super) fn has_wildcard_modifier(options: &WildcardAdditionalOptions) -> bool
 }
 
 impl Lowerer<'_> {
-    fn reject_unsupported<T>(&self, node: &T, at: Span, stages: &[&[Clause<T>]]) -> Result<()> {
-        for (construct, span) in stages.iter().copied().flatten() {
-            if let Some(span) = span(node, at) {
-                return Err(self.unsupported_or(*construct, span, at));
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn reject_query_clauses(&self, query: &Query) -> Result<()> {
-        self.reject_unsupported(query, query.span(), &QUERY_CLAUSES)
-    }
-
-    pub(super) fn reject_select_clauses(&self, select: &Select, select_span: Span) -> Result<()> {
-        self.reject_unsupported(select, select_span, &SELECT_CLAUSES)
+    /// Rejects the first clause of `stages` that `node` has.
+    pub(super) fn reject_any<T: Spanned>(&self, node: &T, stages: &[&[Clause<T>]]) -> Result<()> {
+        let at = node.span();
+        let clauses = stages.iter().copied().flatten();
+        self.reject_clauses(at, clauses.map(|(construct, span)| (span(node, at), *construct)))
     }
 
     pub(super) fn lower_query(&self, query: &Query) -> Result<LoweredQuery> {
-        self.reject_query_clauses(query)?;
+        self.reject_any(query, &QUERY_CLAUSES)?;
         let Query { with, body, order_by, limit_clause, .. } = query;
         let limit = limit_clause
             .as_ref()
@@ -173,7 +164,7 @@ impl Lowerer<'_> {
         limit: Option<LimitCount>,
     ) -> Result<LoweredQuery> {
         let select_span = select.span();
-        self.reject_select_clauses(select, select_span)?;
+        self.reject_any(select, &SELECT_CLAUSES)?;
         let select_distinct = self.is_distinct(select.distinct.as_ref(), select_span)?;
         let group_by = self.group_by_exprs(&select.group_by, select_span)?;
 
@@ -189,9 +180,8 @@ impl Lowerer<'_> {
             .iter()
             .map(|item| self.lower_select_item(item, &scope, &from_scope, &mut aggs))
             .collect::<Result<_>>()?;
-        let items =
+        let (items, modifiers) =
             self.expand_wildcards(pending, (!aggs.is_aggregate()).then_some(&from_scope))?;
-        let (items, modifiers): (Vec<_>, Vec<_>) = items.into_iter().unzip();
         let order_scope = OrderScope {
             projection: &select.projection,
             items: &items,
@@ -267,7 +257,7 @@ impl Lowerer<'_> {
     ) -> Result<PendingItem<'p>> {
         let (expr, alias, lowered) = match item {
             SelectItem::UnnamedExpr(expr) => {
-                let lowered = self.lower_select_expr(expr, scope, from_scope, aggs)?;
+                let lowered = self.lower_local_expr(expr, scope, from_scope, Some(aggs))?;
                 (expr, self.bare_column_alias(expr)?, lowered)
             }
             SelectItem::ExprWithAlias { expr, alias } => {
@@ -275,7 +265,7 @@ impl Lowerer<'_> {
                 let lowered = if let Expr::Function(func) = unwrap_nested(expr) {
                     aggs.aggregate(self, func, Some(&alias), from_scope)?
                 } else {
-                    self.lower_select_expr(expr, scope, from_scope, aggs)?
+                    self.lower_local_expr(expr, scope, from_scope, Some(aggs))?
                 };
                 (expr, alias, lowered)
             }
@@ -302,9 +292,7 @@ impl Lowerer<'_> {
         if let Some(column) = self.bind_column(expr, Names::Local(from_scope))? {
             return Ok(self.declared_type(&column, from_scope)?.and_then(|ty| ty.typmod));
         }
-        let Some(constant) = self.typed_constant(expr)? else {
-            return Ok(None);
-        };
+        let Some(constant) = self.typed_constant(expr)? else { return Ok(None) };
         let target = CastTarget::from_data_type(constant.data_type)
             .map_err(|source| self.numeric_error(source, constant.span))?;
         Ok(target.and_then(|cast| cast.typmod))
@@ -316,7 +304,7 @@ impl Lowerer<'_> {
         &self,
         pending: Vec<PendingItem<'_>>,
         row_scope: Option<&FromScope>,
-    ) -> Result<Vec<BoundProjection>> {
+    ) -> Result<(Vec<ProjectionItem>, Vec<Option<NumericTypmod>>)> {
         let mut items = Vec::with_capacity(pending.len());
         for entry in pending {
             match (entry, row_scope) {
@@ -329,7 +317,7 @@ impl Lowerer<'_> {
                 }
             }
         }
-        Ok(items)
+        Ok(items.into_iter().unzip())
     }
 
     fn lower_wildcard(
@@ -363,13 +351,9 @@ impl Lowerer<'_> {
     }
 
     fn bare_column_alias(&self, expr: &Expr) -> Result<ColumnName> {
-        match self.column_ref(expr)? {
-            Some(col_ref) => Ok(col_ref.column),
-            None => Err(FrontendError::MissingAlias {
-                expr: expr.to_string(),
-                span: self.span(expr.span()),
-            }),
-        }
+        let span = self.span(expr.span());
+        let missing = || FrontendError::MissingAlias { expr: expr.to_string(), span };
+        Ok(self.column_ref(expr)?.ok_or_else(missing)?.column)
     }
 }
 
