@@ -1,6 +1,6 @@
 use sqlws_ir::{ClaimLabel, ColumnName, TableName};
 
-use crate::call::{Args, Call};
+use crate::call::{Args, Call, KeyPairs};
 use crate::law::LawError;
 use crate::params::{Form, Param, Params};
 use crate::site::Site;
@@ -74,7 +74,9 @@ impl Printer<'_, '_> {
             }
             Param::Columns(field) => {
                 let columns = self.args.optional_columns(field)?;
-                Ok(column_option(&columns).map(|list| format!("{field} = {list}")))
+                let same_names: KeyPairs =
+                    columns.into_iter().map(|column| (column.clone(), column)).collect();
+                Ok(key_list(&same_names).map(|list| format!("{field} = {list}")))
             }
             Param::Flag(_)
             | Param::KeyMap(_)
@@ -102,17 +104,6 @@ impl Printer<'_, '_> {
         match self.site.form {
             Form::Law => None,
             Form::Axiom => self.site.subject.table(),
-        }
-    }
-}
-
-fn column_option(columns: &[ColumnName]) -> Option<String> {
-    match columns {
-        [] => None,
-        [only] => Some(only.to_string()),
-        [..] => {
-            let names: Vec<String> = columns.iter().map(ToString::to_string).collect();
-            Some(format!("({})", names.join(", ")))
         }
     }
 }

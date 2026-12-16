@@ -92,10 +92,8 @@ impl Totals {
         let total = ColumnName::new("total");
         let (input_name, output_name) = (ColumnName::new("input"), ColumnName::new("output"));
         let host_relation = self.input.filter.apply(site.host.relation(&self.input.table)?)?;
-        let input_op = aggregate(&host_relation, &self.input.measure)?;
-        let output_op = aggregate(site.subject, &self.output_measure)?;
-        let input = whole_total(host_relation, input_op, &total, "input")?;
-        let output = whole_total(site.subject.clone(), output_op, &total, "output")?;
+        let input = whole_total(host_relation, &self.input.measure, &total, "input")?;
+        let output = whole_total(site.subject.clone(), &self.output_measure, &total, "output")?;
         let (i, o) = (input.col(&total)?, output.col(&total)?);
         let rows = input
             .join(JoinKind::Inner, output, always())?
@@ -223,10 +221,11 @@ fn key_items(
 // An ungrouped aggregate returns one row even over no rows, so the join ON TRUE yields one row.
 fn whole_total<'c>(
     rows: Relation<'c>,
-    op: AggOp,
+    measure: &Measure,
     total: &ColumnName,
     alias: &str,
 ) -> Result<Relation<'c>, IrError> {
+    let op = aggregate(&rows, measure)?;
     rows.group(&[], vec![(op, total.clone())])?.rename(&RelationName::new(alias))
 }
 
@@ -314,19 +313,13 @@ fn measure_text(measure: &Measure, table: Option<&TableName>) -> String {
 
 // SQL SUM over zero non-NULL rows returns NULL, and the law reads a NULL total as 0.
 fn breaks(compare: Compare, i: ScalarExpression, o: ScalarExpression) -> TwoValued {
-    let (null_input, null_output, both_present) = match compare {
-        Compare::Equal => {
-            (neq(o.clone(), int(0)), neq(i.clone(), int(0)), neq(i.clone(), o.clone()))
-        }
-        Compare::OutputAtMost => {
-            (gt(o.clone(), int(0)), lt(i.clone(), int(0)), gt(o.clone(), i.clone()))
-        }
-        Compare::OutputAtLeast => {
-            (lt(o.clone(), int(0)), gt(i.clone(), int(0)), lt(o.clone(), i.clone()))
-        }
+    let (null_output, both_present) = match compare {
+        Compare::Equal => (neq(i.clone(), int(0)), neq(i.clone(), o.clone())),
+        Compare::OutputAtMost => (lt(i.clone(), int(0)), gt(o.clone(), i.clone())),
+        Compare::OutputAtLeast => (gt(i.clone(), int(0)), lt(o.clone(), i.clone())),
     };
     any([
-        all([is_null(i.clone()), is_true(null_input)]),
+        all([is_null(i.clone()), breaks_zero(compare, o.clone())]),
         all([is_null(o.clone()), is_true(null_output)]),
         all([is_not_null(i), is_not_null(o), is_true(both_present)]),
     ])

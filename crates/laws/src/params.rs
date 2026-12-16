@@ -74,21 +74,14 @@ impl Param {
     }
 
     pub(crate) fn fields(&self) -> Vec<&'static str> {
-        let mut fields = Vec::new();
-        self.push_fields(&mut fields);
-        fields
-    }
-
-    fn push_fields(&self, fields: &mut Vec<&'static str>) {
         match *self {
-            Self::Table { table, schema } => fields.extend([table, schema]),
-            Self::TableColumn { table, schema, column } => fields.extend([table, schema, column]),
+            Self::Table { table, schema } => vec![table, schema],
+            Self::TableColumn { table, schema, column } => vec![table, schema, column],
             Self::Column(name) | Self::Columns(name) | Self::Flag(name) | Self::KeyMap(name) => {
-                fields.push(name);
+                vec![name]
             }
             Self::Arrow(from, to) | Self::OptionalArrow(from, to) => {
-                from.push_fields(fields);
-                to.push_fields(fields);
+                [from.fields(), to.fields()].concat()
             }
         }
     }
@@ -124,10 +117,8 @@ impl Params {
 
     #[must_use]
     pub fn fields(&self, form: Form) -> Vec<&'static str> {
-        let mut fields = Vec::new();
-        for param in self.positional.iter().chain(self.options) {
-            param.push_fields(&mut fields);
-        }
+        let params = self.positional.iter().chain(self.options);
+        let mut fields: Vec<&'static str> = params.flat_map(Param::fields).collect();
         match form {
             Form::Law => {}
             Form::Axiom => fields.extend([self.subject.table, self.subject.schema]),
