@@ -207,6 +207,7 @@ fn numeric_operands(
     left: &CellValue,
     right: &CellValue,
 ) -> Result<Option<(Numeric, Numeric)>, WorldError> {
+    let is_numeric = |value: &CellValue| value.sql_type() == Some(SqlType::Numeric);
     if !is_numeric(left) && !is_numeric(right) {
         return Ok(None);
     }
@@ -222,10 +223,6 @@ fn numeric_order(left: &Numeric, right: &Numeric) -> Result<Ordering, WorldError
         return Ok(left.cmp(right));
     };
     Total::of_decimal(left_decimal)?.compare(Total::of_decimal(right_decimal)?)
-}
-
-fn is_numeric(value: &CellValue) -> bool {
-    value.sql_type() == Some(SqlType::Numeric)
 }
 
 // PostgreSQL casts an int operand to numeric exactly when the other operand is numeric.
