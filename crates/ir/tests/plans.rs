@@ -257,17 +257,24 @@ fn valid_full_plan_computes_exact_output_schema_and_nullability() {
 }
 
 #[test]
-fn left_join_forces_right_columns_nullable_and_inner_join_preserves_nullability() {
+fn join_kinds_decide_the_returned_columns_and_their_nullability() {
+    let catalog = sample_catalog();
+    let joined = |kind, right_key: &str| {
+        let on = eq(col("orders.customer_id"), col(&format!("customers.{right_key}")));
+        validate_plan(&catalog, &join(kind, scan("orders"), scan("customers"), on))
+    };
     for (kind, nullable) in [(Left, true), (Inner, false)] {
-        let on = eq(col("orders.customer_id"), col("customers.id"));
-        let plan = join(kind, scan("orders"), scan("customers"), on);
-        let right_columns = columns(&sample_catalog(), &plan).map(|columns| columns[6..].to_vec());
+        let right_columns = joined(kind, "id").map(|schema| schema.columns[6..].to_vec());
         let expected = vec![
             out("public.customers.id", Int, nullable),
             out("public.customers.name", Text, nullable),
             out("public.customers.tier", Text, true),
         ];
         assert_eq!(right_columns, Ok(expected));
+    }
+    for kind in [Semi, Anti] {
+        assert_eq!(joined(kind, "id"), validate_plan(&catalog, &scan("orders")));
+        assert!(matches!(joined(kind, "missing"), Err(IrError::UnknownColumn(_))));
     }
 }
 
@@ -323,15 +330,11 @@ fn aggregate_typing_and_nullability_for_sum_and_count() {
     assert_rejected(&catalog, &sum_text, "type mismatch in SUM argument: expected INT, found TEXT");
 
     let aggs = [
-        (agg(Sum, "amount"), "sum_amount"),
-        (AggOp::count_star(), "cnt_star"),
-        (agg(Count, "note"), "cnt_note"),
+        (agg(Sum, "amount"), "total"),
+        (AggOp::count_star(), "rows"),
+        (agg(Count, "note"), "notes"),
     ];
-    let outputs = vec![
-        out("sum_amount", Int, true),
-        out("cnt_star", Int, false),
-        out("cnt_note", Int, false),
-    ];
+    let outputs = vec![out("total", Int, true), out("rows", Int, false), out("notes", Int, false)];
     let expected = OutputSchema::with_scopes(outputs, BTreeSet::from([qualifier("public.orders")]));
     assert_eq!(validate_plan(&catalog, &aggregate(scan("orders"), &[], aggs)), Ok(expected));
 }
@@ -366,8 +369,7 @@ fn validates_every_probe_and_every_piece_against_the_columns_it_returns() {
         |says| probe(filter(scan("orders"), Expr::unary(IsNull, col("amount"))), says);
     let value = |name| Piece::Value(ColumnName::new(name));
     let count = |name| Piece::Count(ColumnName::new(name));
-    let returned =
-        vec![Piece::Text(String::from("amount is NULL, id = ")), value("id"), count("amount")];
+    let returned = vec![Piece::Text("amount is NULL, id = ".into()), value("id"), count("amount")];
     let unknown_ghost = Err(IrError::UnknownColumn(cref("ghost")));
     let ambiguous_id = Err(IrError::AmbiguousColumn(ColumnName::new("id")));
     let self_join = join_on_true(scan("orders a"), scan("orders b"));
@@ -652,19 +654,6 @@ fn opaque_allows_equality_and_rejects_ordering_arithmetic_text_and_typmod() {
     assert_predicates(&catalog, "items", cases);
     let sum = aggregate(scan("items"), &[], [(agg(Sum, "id"), "total")]);
     assert_rejected(&catalog, &sum, "type mismatch in SUM argument: expected INT, found OPAQUE");
-}
-
-#[test]
-fn semijoin_checks_both_inputs_and_returns_only_the_left_schema() {
-    let catalog = sample_catalog();
-    for kind in [Semi, Anti] {
-        let semijoin = |column: &str| {
-            let on = eq(col("orders.customer_id"), col(&format!("customers.{column}")));
-            validate_plan(&catalog, &join(kind, scan("orders"), scan("customers"), on))
-        };
-        assert_eq!(semijoin("id"), validate_plan(&catalog, &scan("orders")));
-        assert!(matches!(semijoin("missing"), Err(IrError::UnknownColumn(_))));
-    }
 }
 
 #[test]
