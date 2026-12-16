@@ -93,7 +93,7 @@ fn numeric_catalog() -> Catalog {
     tables(&[("t", ddl)])
 }
 
-fn numeric_cell(val: &SymVal) -> &SymNumericVal {
+fn numeric_payload(val: &SymVal) -> &SymNumericVal {
     &val.as_numeric().expect("numeric cell").val
 }
 
@@ -103,7 +103,7 @@ fn assert_numeric_domain(domain: InputDomain, column_cases: &[NumericColumnCases
     let (inputs, constraints) = alloc_input_tables(&numeric_catalog(), 1, domain);
     let row = &inputs[&TableName::public("t")].rows[0];
     for &(col_idx, admitted, rejected) in column_cases {
-        let cell = numeric_cell(&row.vals[col_idx]);
+        let cell = numeric_payload(&row.vals[col_idx]);
         let cases = admitted.iter().map(|value| (value, true));
         for (value, expected) in cases.chain(rejected.iter().map(|value| (value, false))) {
             let admits = sat(&constraints, [cell.equals(&numeric_sym(value))]);
@@ -133,7 +133,7 @@ fn numeric_columns_admit_exactly_their_typmod_values_and_unconstrained_cells_sta
     ];
     assert_numeric_domain(domain, &bounded_cases);
     let (inputs, constraints) = alloc_input_tables(&numeric_catalog(), 1, InputDomain::POSTGRES);
-    let cell = numeric_cell(&inputs[&TableName::public("t")].rows[0].vals[0]);
+    let cell = numeric_payload(&inputs[&TableName::public("t")].rows[0].vals[0]);
     let infinite_with_payload =
         SymNumericVal { kind: NumericKind::Infinity.ast(), finite: Real::from_rational(5, 1) };
     for (constraint, expected) in [

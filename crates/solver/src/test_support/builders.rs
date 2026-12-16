@@ -1,3 +1,5 @@
+//! IR builders shared by the unit and the integration tests: every builder must be used by both.
+
 use sqlws_ir::{
     AggFunc, AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, CivilDate, CivilTime,
     ColumnDef, ColumnName, ColumnRef, ColumnType, Date, JoinKind, Literal, Numeric, NumericTypmod,

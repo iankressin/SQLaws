@@ -225,7 +225,7 @@ fn qualified_columns_read_their_value_and_symbolic_equality_excludes_nulls() {
         (col_meta(None, "y", SqlType::Int), SymVal::Int(y.clone())),
     ];
     let env = Env::new(TextDomain::from_plans([]), columns);
-    env.assert_value(&qcol("orders", "amount"), &int_val(Some(25)));
+    env.assert_value(&public_qcol("orders", "amount"), &int_val(Some(25)));
     let x_eq_y = env.predicate(&eq(ucol("x"), ucol("y"))).expect("x = y predicate");
     assert_unsat([x_eq_y, Bool::or(&[&x.is_null, &y.is_null])]);
 }

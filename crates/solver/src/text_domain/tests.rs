@@ -47,7 +47,7 @@ fn assert_decodes(domain: &TextDomain, ids: LiteralIds<'_>, sequence: Decodings<
 }
 
 #[test]
-fn text_domains_sort_literals_decode_unknown_ids_freshly_and_order_ranks_round_trip() {
+fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_ids_freshly() {
     let plan = build_composite_plan();
     let domain = TextDomain::from_plans([&plan]);
     assert_eq!(domain, TextDomain::from_plans([&plan]));
@@ -89,6 +89,10 @@ fn text_domains_sort_literals_decode_unknown_ids_freshly_and_order_ranks_round_t
     let domain = TextDomain::from_plans([&b, &a, &b]);
     assert_eq!(domain.id_for_literal("a"), Some(0));
     assert_eq!(domain.id_for_literal("b"), Some(1));
+}
+
+#[test]
+fn text_order_round_trips_anchors_and_distinct_intermediate_values() {
     let words = ["", "\u{1}", "!", "a", "a\u{1}\u{1}\u{1}", "a\u{1}\u{1}\u{1}!", "a0", "é", "😀"]
         .map(str::to_owned);
     let ranks = Ranks::for_slots(&words, 29).unwrap();

@@ -15,7 +15,6 @@ pub(crate) use crate::sym::{
 pub(crate) use crate::text_domain::TextDomain;
 pub(crate) use crate::z3_ops::{pow10_int, real_zero};
 
-#[path = "../tests/integration/support/builders.rs"]
 mod builders;
 pub(crate) use builders::*;
 
@@ -144,7 +143,7 @@ pub(crate) fn column(col_ref: ColumnRef) -> Expr {
     ScalarExpression::Column(col_ref)
 }
 
-pub(crate) fn qcol(table: &str, name: &str) -> Expr {
+pub(crate) fn public_qcol(table: &str, name: &str) -> Expr {
     column(qref(table, name))
 }
 

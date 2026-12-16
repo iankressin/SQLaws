@@ -158,7 +158,7 @@ fn sym_table_resolve_forwards_ir_positions_for_unqualified_duplicated_and_empty_
 }
 
 #[test]
-fn numeric_kinds_literals_arithmetic_and_sums_follow_postgresql_special_value_rules() {
+fn kinds_literals_and_sums_follow_postgresql() {
     let kinds =
         [NumericKind::NegInfinity, NumericKind::Finite, NumericKind::Infinity, NumericKind::NaN];
     for (code, kind) in (0..).zip(kinds) {
@@ -182,6 +182,10 @@ fn numeric_kinds_literals_arithmetic_and_sums_follow_postgresql_special_value_ru
     }
     let rows = [sym_row(true, vec![int_val(Some(1))])];
     assert_invariant_err(&sum_numerics(rows.iter().map(|row| (&row.vals[0], &row.present))));
+}
+
+#[test]
+fn equality_negation_addition_and_subtraction_follow_postgresql_special_value_rules() {
     assert!(eval_z3_bool(&numeric_sym("1.0").equals(&numeric_sym("1.00"))));
     for (input, expected) in [
         ("-Infinity", "Infinity"),

@@ -38,7 +38,7 @@ fn count_distinct(column: ColumnRef, alias: &str) -> AggregateExpression {
 const TEMPORAL: [(&str, SqlType); 3] =
     [("d", SqlType::Date), ("ts", SqlType::Timestamp), ("tz", SqlType::TimestampTz)];
 
-fn columns(qualifier: Option<&str>, columns: &[(&str, SqlType)]) -> Vec<OutputColumn> {
+fn output_columns(qualifier: Option<&str>, columns: &[(&str, SqlType)]) -> Vec<OutputColumn> {
     columns.iter().map(|&(name, ty)| col_meta(qualifier, name, ty)).collect()
 }
 
@@ -47,16 +47,16 @@ fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, S
 }
 
 #[test]
-fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_numeric() {
+fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_their_types() {
     let rows =
         vec![sym_row(true, vec![int_val(Some(10))]), sym_row(false, vec![int_val(Some(20))])];
-    let orders = sym_table(columns(Some("orders"), &[("id", SqlType::Int)]), rows);
-    let key_match = eq(qcol("orders", "id"), qcol("payments", "order_id"));
+    let orders = sym_table(output_columns(Some("orders"), &[("id", SqlType::Int)]), rows);
+    let key_match = eq(public_qcol("orders", "id"), public_qcol("payments", "order_id"));
     for (right, on) in [
         ([("order_id", SqlType::Int), ("paid", SqlType::Bool), ("note", SqlType::Text)], key_match),
         (TEMPORAL, bool_lit(true)),
     ] {
-        let payments = sym_table(columns(Some("payments"), &right), Vec::new());
+        let payments = sym_table(output_columns(Some("payments"), &right), Vec::new());
         let inputs = SymInputs::from([
             (TableName::public("orders"), orders.clone()),
             (TableName::public("payments"), payments),
@@ -75,6 +75,16 @@ fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_n
     let joined = encode(&plan, &inputs).expect("left join");
     let padded = joined.rows.iter().find(|row| eval_z3_bool(&row.present)).expect("padded row");
     assert_same_val(&padded.vals[3], &numeric_val(None));
+    let items = vec![(typed_null_lit(SqlType::Int), "i"), (null_lit(), "untyped")];
+    let plan = project(scan("t"), items);
+    let nulls = [SqlType::Int, SqlType::Text].map(SymVal::null_of_type);
+    for presences in [&[][..], &[true, true, false][..]] {
+        let out = encode(&plan, &single_column_inputs(presences)).expect("project");
+        assert_eq!(out.rows.len(), presences.len());
+        for row in &out.rows {
+            assert_vals(&row.vals, &nulls);
+        }
+    }
 }
 
 #[test]
@@ -90,7 +100,7 @@ fn int_and_numeric_aggregates_handle_empty_inputs_null_keys_and_duplicates_and_r
         assert_eq!(visible(&out), [true]);
         assert_ints(&out.rows[0].vals, &expected);
     }
-    let schema = columns(Some("orders"), &[("k", SqlType::Int), ("amt", SqlType::Int)]);
+    let schema = output_columns(Some("orders"), &[("k", SqlType::Int), ("amt", SqlType::Int)]);
     let group_by = [qref("orders", "k")];
     let aggs = star_count_and_sum(qref("orders", "amt"));
     let empty = sym_table(schema.clone(), Vec::new());
@@ -143,7 +153,7 @@ fn distinct_and_group_by_keep_one_row_per_key_including_projected_typed_nulls_an
     ];
     let rows = [&known_day, &known_day, &null_day, &null_day, &infinities]
         .map(|vals| sym_row(true, vals.to_vec()));
-    let table = sym_table(columns(Some("t"), &TEMPORAL), rows.into());
+    let table = sym_table(output_columns(Some("t"), &TEMPORAL), rows.into());
     let count_ts = agg_count(qref("t", "ts"), "n");
     let grouped =
         assert_one_row_per_key(&table, qref("t", "d"), count_ts, &[true, false, true, false, true]);
@@ -165,16 +175,6 @@ fn distinct_and_group_by_keep_one_row_per_key_including_projected_typed_nulls_an
     let out = encode_distinct(&sym_table(schema, rows.into())).expect("distinct must encode");
     assert_eq!(visible(&out), [false, true, false, true, false]);
     assert_eq!(schema_of(&out)[0].qualifier, Some(TableName::public("t").qualifier()));
-    let items = vec![(typed_null_lit(SqlType::Int), "i"), (null_lit(), "untyped")];
-    let plan = project(scan("t"), items);
-    let nulls = [SqlType::Int, SqlType::Text].map(SymVal::null_of_type);
-    for presences in [&[][..], &[true, true, false][..]] {
-        let out = encode(&plan, &single_column_inputs(presences)).expect("project");
-        assert_eq!(out.rows.len(), presences.len());
-        for row in &out.rows {
-            assert_vals(&row.vals, &nulls);
-        }
-    }
     let projected = project(scan("t"), vec![(typed_null_lit(SqlType::Date), "d")]);
     let deduplicated = distinct(projected.clone());
     let counts = vec![agg_count_star("n"), agg_count(uref("d"), "c")];
@@ -246,7 +246,7 @@ fn bare_orders_stay_ambiguous_in_join_on_and_exact_refs_read_through_joins_and_a
 fn numeric_amounts(amounts: &[Option<&str>]) -> SymTable {
     let row = |(idx, &amount)| sym_row(true, vec![int_val(Some(idx % 2)), numeric_val(amount)]);
     let rows = (0_i64..).zip(amounts).map(row).collect();
-    sym_table(columns(Some("t"), &[("k", SqlType::Int), ("amt", SqlType::Numeric)]), rows)
+    sym_table(output_columns(Some("t"), &[("k", SqlType::Int), ("amt", SqlType::Numeric)]), rows)
 }
 
 fn key(name: &str, direction: SortDirection, nulls: NullPlacement) -> OrderKey {
@@ -285,7 +285,8 @@ fn ordered_limits_cross_ties_legally_keep_bag_multiplicities_and_rank_nan_first_
     }
     let rows = [(None, Some(true)), (None, Some(false)), (None, Some(false)), (Some(7), None)]
         .map(|(x, y)| sym_row(true, vec![int_val(x), bool_val(y)]));
-    let data = sym_table(columns(None, &[("x", SqlType::Int), ("y", SqlType::Bool)]), rows.into());
+    let data =
+        sym_table(output_columns(None, &[("x", SqlType::Int), ("y", SqlType::Bool)]), rows.into());
     let keys = vec![
         key("x", SortDirection::Desc, NullPlacement::First),
         key("y", SortDirection::Asc, NullPlacement::Last),
@@ -308,7 +309,7 @@ fn ordered_limits_cross_ties_legally_keep_bag_multiplicities_and_rank_nan_first_
 
 #[test]
 fn count_distinct_is_local_to_groups_skips_absent_and_null_values_and_compares_by_value() {
-    let schema = columns(None, &[("k", SqlType::Int), ("v", SqlType::Int)]);
+    let schema = output_columns(None, &[("k", SqlType::Int), ("v", SqlType::Int)]);
     let rows = [
         (false, None, Some(5)),
         (true, Some(1), Some(5)),
@@ -336,7 +337,7 @@ fn count_distinct_is_local_to_groups_skips_absent_and_null_values_and_compares_b
     for (row, values) in present.iter().zip(expected) {
         assert_ints(&row.vals, &values);
     }
-    let schema = columns(None, &[("a", SqlType::Numeric), ("b", SqlType::Text)]);
+    let schema = output_columns(None, &[("a", SqlType::Numeric), ("b", SqlType::Text)]);
     let ops = ["a", "b"].map(|name| count_distinct(uref(name), &format!("n{name}")));
     let empty = sym_table(schema.clone(), vec![]);
     let out = encode_aggregate(&empty, &[], &ops).unwrap();

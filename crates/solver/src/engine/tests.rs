@@ -6,7 +6,7 @@ use crate::test_support::*;
 use super::{Encoded, Engine};
 
 #[test]
-fn refinements_bound_fractional_digits_then_magnitude_of_input_and_law_probe_cells() {
+fn decimal_refinement_constraints_and_engine_refinement_constraints_bound_digits_then_magnitude() {
     let free = Real::new_const("free");
     let cell = SymNumericVal::finite(free.clone());
     let cells = [(String::from("free"), &cell)];

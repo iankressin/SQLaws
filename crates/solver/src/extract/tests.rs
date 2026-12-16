@@ -46,7 +46,7 @@ fn out_of_domain_values() -> [(SymVal, SqlType, i128); 6] {
 }
 
 #[test]
-fn cells_tables_and_smt_integers_decode_and_reject_out_of_domain_misaligned_or_malformed_input() {
+fn cells_and_tables_decode_by_type_and_position_and_reject_out_of_domain_or_misaligned_input() {
     with_empty_extractor(|extractor| {
         for (val, expected) in decoded_cells() {
             assert_eq!(extractor.cell(&val, "t[0].c"), Ok(expected));
@@ -73,6 +73,10 @@ fn cells_tables_and_smt_integers_decode_and_reject_out_of_domain_misaligned_or_m
         assert_eq!(extracted.rows.len(), 1);
         assert_eq!(extracted.rows[0].cells, vec![CellValue::Int(10), CellValue::Int(20)]);
     });
+}
+
+#[test]
+fn smt_integers_parse_as_i128_reject_malformed_numerals_and_evaluate_beyond_i64() {
     for (raw, expected) in [
         ("0", 0),
         ("123456789012345678901234567890", 123_456_789_012_345_678_901_234_567_890),
@@ -169,7 +173,7 @@ fn smt_reals_parse_plain_and_fraction_numerals_and_terminate_only_within_postgre
 }
 
 #[test]
-fn numeric_cells_and_plain_decimals_decode_postgresql_values_and_request_needed_refinements() {
+fn numeric_cells_decode_postgresql_values_reject_other_kinds_and_request_needed_refinements() {
     with_empty_extractor(|extractor| {
         let cell_of = |value: SymNumericVal| SymVal::Numeric(SymNumeric::non_null(value));
         let huge = format!("-{}.{}", "9".repeat(45), "0".repeat(20) + "1");
@@ -195,6 +199,10 @@ fn numeric_cells_and_plain_decimals_decode_postgresql_values_and_request_needed_
         assert_eq!(extractor.cell(&seventh, "t[0].n"), Ok(CellValue::Null));
         assert_eq!(extractor.refinement, Some(DecimalRefinement::ScaleAndMagnitude));
     });
+}
+
+#[test]
+fn plain_decimals_beyond_postgresql_limits_name_the_refinement_that_excludes_them() {
     let repeat = |digit: &str, count: u32| digit.repeat(usize::try_from(count).expect("fits"));
     let widest =
         format!("{}.{}", repeat("9", MAX_INTEGER_DIGITS), repeat("9", MAX_FRACTIONAL_DIGITS));
