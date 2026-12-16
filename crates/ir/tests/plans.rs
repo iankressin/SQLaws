@@ -274,11 +274,9 @@ fn left_join_forces_right_columns_nullable_and_inner_join_preserves_nullability(
 #[test]
 fn self_join_requires_distinct_aliases() {
     let aliased = join(Inner, scan("orders o1"), scan("orders o2"), eq(col("o1.id"), col("o2.id")));
-    assert_eq!(
-        validate_plan(&sample_catalog(), &aliased)
-            .map(|s| (s.columns[0].qualifier.clone(), s.columns[6].qualifier.clone())),
-        Ok((Some(qualifier("o1")), Some(qualifier("o2"))))
-    );
+    let qualifiers = columns(&sample_catalog(), &aliased)
+        .map(|columns| (columns[0].qualifier.clone(), columns[6].qualifier.clone()));
+    assert_eq!(qualifiers, Ok((Some(qualifier("o1")), Some(qualifier("o2")))));
     let unaliased = join_on_true(scan("orders"), scan("orders"));
     assert_outcomes(&sample_catalog(), vec![(unaliased, duplicate_scope("public.orders"))]);
 }
@@ -615,10 +613,9 @@ fn numeric_catalog_typmod_validation() {
     assert_eq!(validate_catalog(&numeric_catalog()), Ok(()));
     let int_with_typmod = ColumnType { typmod: fixed(10, 2).typmod, ..Int.into() };
     let bad = catalog([("bad", vec![def("id", int_with_typmod, false)])]);
-    assert_eq!(
-        validate_catalog(&bad),
-        Err(IrError::TypmodOnNonNumericColumn { column: ColumnName::new("id"), ty: Int })
-    );
+    let typmod_on_int =
+        IrError::TypmodOnNonNumericColumn { column: ColumnName::new("id"), ty: Int };
+    assert_eq!(validate_catalog(&bad), Err(typmod_on_int));
 }
 
 #[test]
