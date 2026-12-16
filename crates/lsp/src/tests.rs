@@ -1,12 +1,14 @@
 use std::fs;
 use std::io::ErrorKind;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 #[cfg(windows)]
 use std::os::windows::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
 use std::process::{ExitStatus, Output};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -123,7 +125,7 @@ fn assert_edits(schema: &Path, steps: &[EditStep]) {
 }
 
 #[test]
-fn activation_recovery_and_missing_explicit_schema() {
+fn activation_and_recovery() {
     let project = Project::new("recovery");
     let typo = "-- 🦀\r\n-- comment\r\n-- @law not_null(ordr_id)\r\nSELECT order_id FROM orders";
     let fixed = typo.replace("ordr_id", "order_id");
@@ -134,6 +136,11 @@ fn activation_recovery_and_missing_explicit_schema() {
         ("SELECT )", &[]),
     ];
     assert_edits(&project.write("schema.toml", SCHEMA), steps);
+}
+
+#[test]
+fn missing_explicit_schema() {
+    let project = Project::new("missing");
     let path = project.0.join("missing file.toml");
     let malformed = "-- @law unique(order_id)\r\nSELECT 'é🦀', ) FROM orders";
     let steps: &[EditStep] = &[
@@ -281,7 +288,7 @@ fn positions_round_trip() {
 }
 
 #[test]
-fn counterexample_hover_and_fence() {
+fn counterexample_hover() {
     let row = json!({"cells": [
         "Null", {"Text": "NULL"}, {"Numeric": "12345678901234567890.123456789"},
         {"Timestamp": "2026-11-01 10:11:12.5"}, {"TimestampTz": "2026-11-01 10:11:12.5+00"}
@@ -305,14 +312,17 @@ fn counterexample_hover_and_fence() {
             "public.orders\nnote\\tx\n\"a\\nb\\t\\\"quoted\\\"\"\n\npublic.payments\nid\n(empty)\n\nQuery output\na\tb\tc\td\te\n{line}\n{line}"
         )
     );
+}
+
+#[test]
+fn counterexample_cannot_close_markdown_fence() {
     let content = "order_id\n````\n[link](x)";
     assert_eq!(code_block(content, ""), format!("`````\n{content}\n`````"));
 }
 
 #[test]
-fn quiet_buffers_invalid_placement_and_duplicate_law_sites() {
-    let schema = parse_schema_toml(SCHEMA).unwrap();
-    let ready = SchemaState::Ready(schema.clone());
+fn quiet_buffers_and_invalid_placement() {
+    let schema = SchemaState::Ready(parse_schema_toml(SCHEMA).unwrap());
     for (text, count) in [
         ("SELECT )", 0),
         ("SELECT $$-- @law unique(id)$$", 0),
@@ -324,18 +334,23 @@ fn quiet_buffers_invalid_placement_and_duplicate_law_sites() {
         ("/* @bound 2 */ SELECT 1", 1),
         ("-- @bound 4\nSELECT 1", 1),
     ] {
-        let analysis = analyze(text, &ready);
+        let analysis = analyze(text, &schema);
         assert_eq!(analysis.diagnostics.len(), count, "{text}");
         assert!(analysis.check_input.is_none());
     }
-    let unsupported = analyze("-- @law unique(order_id)\nDELETE FROM orders", &ready);
+    let unsupported = analyze("-- @law unique(order_id)\nDELETE FROM orders", &schema);
     assert!(unsupported.diagnostics[0].message.contains("unsupported SQL construct"));
-    let unlocated = analyze("-- @law unique(order_id)", &ready);
+    let unlocated = analyze("-- @law unique(order_id)", &schema);
     assert_eq!(unlocated.diagnostics[0].range, Range::default());
+}
+
+#[test]
+fn law_sites_preserve_duplicates() {
     let sql = "-- @bound 4\n-- @law unique(order_id)\n-- comment\n-- @law unique(order_id)\nSELECT order_id FROM orders";
+    let schema = parse_schema_toml(SCHEMA).unwrap();
     let directives = parse_sql_directives(sql).unwrap();
     let spec = prepare_query(sql, &schema, None).unwrap().spec;
-    let input = analyze(sql, &ready).check_input.unwrap();
+    let input = analyze(sql, &SchemaState::Ready(schema)).check_input.unwrap();
     assert_eq!(input.bound.get(), 4);
     let labels = input.sites.iter().map(|site| &site.label).collect::<Vec<_>>();
     assert_eq!(labels, [&spec.laws[0].label, &spec.laws[0].label]);
@@ -410,7 +425,7 @@ fn single(mut updates: Vec<PublishDiagnosticsParams>, uri: &Uri) -> PublishDiagn
 }
 
 #[test]
-fn per_buffer_debounce_and_save_flushing_a_pending_edit() {
+fn per_buffer_debounce() {
     let project = Project::new("timers");
     let (a, b) = (project.uri("a.sql"), project.uri("b.sql"));
     let untitled = "untitled:///untitled.sql".parse().unwrap();
@@ -425,7 +440,14 @@ fn per_buffer_debounce_and_save_flushing_a_pending_edit() {
     single(session.tick(at(150)), &b);
     assert!(session.tick(at(249)).is_empty());
     assert_eq!(single(session.tick(at(250)), &a).version, Some(2));
+}
+
+#[test]
+fn save_refreshes_schema_and_flushes_pending_edit() {
+    let project = Project::new("save");
+    let a = project.uri("a.sql");
     let mut session = Session::default();
+    let at = clock();
     open_buffer(&mut session, &a, VALID, at(0));
     assert!(session.tick(at(150))[0].diagnostics[0].message.contains("not found"));
     edit(&mut session, &a, 3, VALID, at(300));
@@ -444,7 +466,7 @@ fn per_buffer_debounce_and_save_flushing_a_pending_edit() {
 }
 
 #[test]
-fn schema_selection_and_bounded_reads() {
+fn schema_selection() {
     let project = Project::new("selection");
     let root = project.0.join("root");
     let query = root.join("child").join("query.sql");
@@ -456,9 +478,14 @@ fn schema_selection_and_bounded_reads() {
     assert_eq!(resolve(&query, &root, None), Some(child_schema));
     assert_eq!(resolve(&query, &root, Some(&override_path)), Some(override_path));
     assert_eq!(resolve(&query, &root, Some(Path::new("absent"))), Some(root.join("absent")));
+}
+
+#[test]
+fn bounded_reads_detect_growth_and_oversized_files() {
     assert_eq!(read_limited(b"abcd".as_slice(), 4).unwrap(), b"abcd");
     assert_eq!(read_limited(b"abcde".as_slice(), 4), Err(ErrorKind::FileTooLarge));
-    let path = project.0.join("limits.toml");
+    let project = Project::new("limits");
+    let path = project.0.join("schema.toml");
     fs::File::create(&path).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
     assert_eq!(read_schemas([path.as_path()].into())[&path], Err(ErrorKind::FileTooLarge));
     assert_eq!(read_query(&path, VALID.len()), Err(ErrorKind::FileTooLarge));
@@ -502,7 +529,7 @@ fn targeted_schema_refresh() {
 }
 
 #[test]
-fn shared_schema_refresh_respects_pending_edits_and_never_applies_a_superseded_one() {
+fn shared_schema_refresh_respects_pending_edits() {
     let project = Project::new("shared");
     let schema = project.write("schema.toml", SCHEMA);
     let mut session = Session::default();
@@ -522,10 +549,15 @@ fn shared_schema_refresh_respects_pending_edits_and_never_applies_a_superseded_o
     session.close(&b);
     assert!(session.tick(at(2000)).is_empty());
     assert!(session.deadline().is_none());
+}
+
+#[test]
+fn saving_a_peer_never_applies_a_superseded_schema() {
     let project = Project::new("switch");
     let parent = project.write("schema.toml", SCHEMA);
     let mut session = workspace(json!({"capabilities": {}, "rootUri": project.uri("")}));
     let (a, b) = (project.uri("a.sql"), project.uri("child/b.sql"));
+    let at = clock();
     open_all(&mut session, &[&a, &b], at(0));
     assert_eq!(session.tick(at(150)).len(), 2);
     let previous = session.documents[&b].schema_revision;
@@ -542,33 +574,32 @@ fn shared_schema_refresh_respects_pending_edits_and_never_applies_a_superseded_o
 }
 
 #[test]
-fn schema_path_uses_the_deepest_folder_or_the_external_query_directory() {
-    let at = clock();
-    let assert_missing = |session: &mut Session, uri: &Uri, expected: &Path| {
-        open_buffer(session, uri, VALID, at(0));
-        let updates = session.tick(at(150));
-        assert_eq!(session.documents[uri].schema_path.as_deref(), Some(expected));
-        assert!(updates[0].diagnostics[0].message.contains(expected.to_str().unwrap()));
-        assert!(session.documents[uri].analysis.check_input.is_none());
-    };
-    let roots = Project::new("roots");
-    roots.write("child/schema.toml", SCHEMA);
-    roots.write("custom.toml", SCHEMA);
+fn relative_schema_uses_deepest_workspace_folder() {
+    let project = Project::new("roots");
+    let root = project.0.join("child");
+    project.write("child/schema.toml", SCHEMA);
+    project.write("custom.toml", SCHEMA);
     let mut session = workspace(json!({
-        "capabilities": {}, "rootUri": roots.uri(""),
+        "capabilities": {}, "rootUri": project.uri(""),
         "workspaceFolders": [
-            {"uri": roots.uri("child"), "name": "child"},
-            {"uri": roots.uri(""), "name": "parent"}
+            {"uri": project.uri("child"), "name": "child"},
+            {"uri": project.uri(""), "name": "parent"}
         ],
         "initializationOptions": {"schemaPath": "custom.toml"}
     }));
-    let uri = roots.uri("child/queries/query.sql");
-    let expected = roots.0.join("child").join("custom.toml");
-    assert_missing(&mut session, &uri, &expected);
+    let uri = project.uri("child/queries/query.sql");
+    let at = clock();
+    open_buffer(&mut session, &uri, VALID, at(0));
+    let expected = root.join("custom.toml");
+    assert!(session.tick(at(150))[0].diagnostics[0].message.contains(expected.to_str().unwrap()));
     fs::create_dir(&expected).unwrap();
     save(&mut session, &uri, at(151));
     assert!(session.tick(at(151))[0].diagnostics[0].message.contains("read"));
     assert!(session.documents[&uri].analysis.check_input.is_none());
+}
+
+#[test]
+fn external_query_uses_its_own_directory_unless_configured() {
     let project = Project::new("external");
     let (root, outside) = (project.0.join("root"), project.0.join("outside"));
     fs::create_dir_all(root.join("folder")).unwrap();
@@ -579,12 +610,21 @@ fn schema_path_uses_the_deepest_folder_or_the_external_query_directory() {
         "workspaceFolders": [{"uri": project.uri("root/folder"), "name": "folder"}]
     });
     let uri = project.uri("outside/query.sql");
+    let at = clock();
+    let assert_missing = |session: &mut Session, expected: &Path| {
+        open_buffer(session, &uri, VALID, at(0));
+        let updates = session.tick(at(150));
+        assert_eq!(session.documents[&uri].schema_path.as_deref(), Some(expected));
+        assert!(updates[0].diagnostics[0].message.contains(expected.to_str().unwrap()));
+        assert!(session.documents[&uri].analysis.check_input.is_none());
+    };
     let mut session = workspace(params.clone());
-    assert_missing(&mut session, &uri, &outside.join("schema.toml"));
+    let local = outside.join("schema.toml");
+    assert_missing(&mut session, &local);
     project.write("outside/schema.toml", SCHEMA);
     assert!(session.tick(at(1000))[0].diagnostics.is_empty());
     params["initializationOptions"] = json!({"schemaPath": "configured.toml"});
-    assert_missing(&mut workspace(params), &uri, &root.join("configured.toml"));
+    assert_missing(&mut workspace(params), &root.join("configured.toml"));
 }
 
 #[test]
@@ -934,7 +974,7 @@ fn only_latest_saved_job_waits_per_uri() {
 }
 
 #[test]
-fn skipped_saves_and_unavailable_checkers_warn_once_and_recover() {
+fn skipped_saves_warn_once_clear_proofs_and_recover() {
     let (project, _, uri) = checking_project("skipped", VALID);
     let query = project.0.join("query.sql");
     let (client, handle) = editor_client(&json!({}), proven);
@@ -961,6 +1001,11 @@ fn skipped_saves_and_unavailable_checkers_warn_once_and_recover() {
     }
     recheck();
     shutdown(&client, handle);
+}
+
+#[test]
+fn unavailable_checker_warns_once_and_retries() {
+    let (project, _, uri) = checking_project("retry", VALID);
     let missing = project.0.join("missing checker's binary");
     let options = json!({"sqlwsPath": missing});
     let mut session = workspace(json!({"capabilities": {}, "initializationOptions": options}));
@@ -987,9 +1032,6 @@ fn skipped_saves_and_unavailable_checkers_warn_once_and_recover() {
 #[cfg(unix)]
 #[test]
 fn fifo_inputs_do_not_block_diagnostics_or_requests() {
-    use std::os::unix::fs::symlink;
-    use std::process::Command;
-
     let project = Project::new("fifo");
     let fifo = project.0.join("pipe");
     assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
@@ -1011,16 +1053,31 @@ fn fifo_inputs_do_not_block_diagnostics_or_requests() {
 }
 
 #[cfg(unix)]
-#[test]
-fn checker_drains_both_pipes_stops_oversized_output_and_reaps_on_cancellation() {
-    use std::process::Command;
+fn stub_checker(project: &Project, script: &str) -> PathBuf {
+    let stub = project.write("test checker", script);
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+    stub
+}
 
+#[cfg(unix)]
+#[test]
+fn oversized_checker_output_stops_the_child() {
+    let (project, mut session, uri) = checking_project("oversize", VALID);
+    let script = "#!/bin/sh\nhead -c 67108865 /dev/zero\nexec /bin/sleep 5\n";
+    let (mut job, cancel) = start_check(&mut session, &uri);
+    job.sqlws_path = Some(stub_checker(&project, script));
+    let (sent, received) = bounded(1);
+    let handle = thread::spawn(move || sent.send(worker::run(&job, &cancel)));
+    let result = received.recv_timeout(Duration::from_secs(3));
+    session.shutdown();
+    handle.join().unwrap().unwrap();
+    assert!(result.unwrap().unwrap_err().to_string().contains("64 MiB"));
+}
+
+#[cfg(unix)]
+#[test]
+fn checker_drains_both_pipes_and_reaps_on_cancellation() {
     let (project, mut session, uri) = checking_project("subprocess", VALID);
-    let stub_checker = |script: &str| {
-        let stub = project.write("test checker", script);
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
-        stub
-    };
     let script = r#"#!/bin/sh
 if [ -f "$6.json" ]; then
     /bin/cat "$6.json" >&2
@@ -1031,7 +1088,7 @@ echo "$$" > "$6.pid"
 exec /bin/sleep 5
 "#;
     let (mut job, cancel) = start_check(&mut session, &uri);
-    job.sqlws_path = Some(stub_checker(script));
+    job.sqlws_path = Some(stub_checker(&project, script));
     let mut data = violation(&job);
     data["extra"] = json!("x".repeat(512 * 1024));
     let path = project.write("query.sql.json", &serde_json::to_string(&data).unwrap());
@@ -1053,17 +1110,6 @@ exec /bin/sleep 5
     assert!(matches!(handle.join().unwrap(), Err(CheckError::Cancelled)));
     let probe = Command::new("/bin/kill").arg("-0").arg(pid.to_string()).output().unwrap();
     assert!(!probe.status.success());
-    let mut session = workspace(json!({"capabilities": {}, "rootUri": project.uri("")}));
-    open_buffer(&mut session, &uri, VALID, Instant::now());
-    let script = "#!/bin/sh\nhead -c 67108865 /dev/zero\nexec /bin/sleep 5\n";
-    let (mut job, cancel) = start_check(&mut session, &uri);
-    job.sqlws_path = Some(stub_checker(script));
-    let (sent, received) = bounded(1);
-    let handle = thread::spawn(move || sent.send(worker::run(&job, &cancel)));
-    let result = received.recv_timeout(Duration::from_secs(3));
-    session.shutdown();
-    handle.join().unwrap().unwrap();
-    assert!(result.unwrap().unwrap_err().to_string().contains("64 MiB"));
 }
 
 #[test]
@@ -1092,7 +1138,7 @@ fn a_read_before_a_new_save_or_reopen_cannot_validate_it() {
 }
 
 #[test]
-fn ready_reply_progresses_under_client_traffic_but_follows_a_queued_save() {
+fn ready_reply_makes_progress_under_continuous_client_traffic() {
     let (_project, mut session, uri) = checking_project("fairness", VALID);
     let (server, client) = Connection::memory();
     let (jobs, _pending) = bounded(1);
@@ -1112,6 +1158,12 @@ fn ready_reply_progresses_under_client_traffic_but_follows_a_queued_save() {
         thread::yield_now();
     }
     assert!(published(&client, &uri, 1).is_empty());
+}
+
+#[test]
+fn queued_save_precedes_ready_check_reply() {
+    let (_project, mut session, uri) = checking_project("priority", VALID);
+    let (server, client) = Connection::memory();
     for success in [false, true] {
         let (jobs, _pending) = bounded(1);
         let (completed, replies) = bounded(1);
@@ -1233,7 +1285,23 @@ fn assistance_while_typing() {
 }
 
 #[test]
-fn snippets_and_ordered_utf16_tokens() {
+fn ordered_tokens_across_long_unicode_headers() {
+    let text = "-- 🦀\r\n-- @law unique(\"🦀\")\r\n".repeat(1_000);
+    let mut session = Session::default();
+    let uri = test_uri();
+    open_buffer(&mut session, &uri, &text, Instant::now());
+    let tokens = crate::tokens::tokens(&session.documents[&uri]);
+    assert_eq!(tokens.data.len(), 3_000);
+    assert_eq!(tokens.data[0].delta_line, 1);
+    for line in tokens.data.chunks_exact(3).skip(1) {
+        assert_eq!((line[0].delta_line, line[0].delta_start), (2, 3));
+        assert_eq!((line[1].delta_line, line[1].delta_start), (0, 5));
+        assert_eq!((line[2].delta_start, line[2].length), (7, 4));
+    }
+}
+
+#[test]
+fn snippets_and_utf16_tokens() {
     let caps =
         json!({"textDocument": {"completion": {"completionItem": {"snippetSupport": true}}}});
     let (client, handle) = editor_client(&caps, |_| panic!("typing started a check"));
@@ -1255,17 +1323,6 @@ fn snippets_and_ordered_utf16_tokens() {
     assert_eq!(items.as_array().unwrap().len(), 2);
     assert_eq!(items[0]["textEdit"]["newText"], items[0]["label"]);
     shutdown(&client, handle);
-    let text = "-- 🦀\r\n-- @law unique(\"🦀\")\r\n".repeat(1_000);
-    let mut session = Session::default();
-    open_buffer(&mut session, &uri, &text, Instant::now());
-    let ordered = crate::tokens::tokens(&session.documents[&uri]);
-    assert_eq!(ordered.data.len(), 3_000);
-    assert_eq!(ordered.data[0].delta_line, 1);
-    for line in ordered.data.chunks_exact(3).skip(1) {
-        assert_eq!((line[0].delta_line, line[0].delta_start), (2, 3));
-        assert_eq!((line[1].delta_line, line[1].delta_start), (0, 5));
-        assert_eq!((line[2].delta_start, line[2].length), (7, 4));
-    }
 }
 
 const WORKED: &str = "-- @law unique(order_id)
