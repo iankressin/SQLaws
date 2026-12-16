@@ -1,3 +1,4 @@
+-- check: schema.toml => Proven, Proven, Violated
 -- @law preserves_count(orders, filtered = true)
 -- @law preserves_sum(orders.amount -> amount, filtered = true)
 -- @law preserves_count(orders)

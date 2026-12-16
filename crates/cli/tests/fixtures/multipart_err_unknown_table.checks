@@ -1,0 +1,3 @@
+-- check: multipart_preserves_sum.toml => error: unknown table `analytics.ghost`
+--   text: tests/fixtures/multipart_err_unknown_table.sql:3:6
+--   line:    ·      ───────────────

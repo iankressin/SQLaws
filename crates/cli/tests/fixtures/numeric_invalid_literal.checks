@@ -1,0 +1,3 @@
+-- check: schema_numeric.toml => error: invalid input syntax for type numeric: "abc"
+--   text: tests/fixtures/numeric_invalid_literal.sql
+--   snapshot: numeric_invalid_literal_stderr

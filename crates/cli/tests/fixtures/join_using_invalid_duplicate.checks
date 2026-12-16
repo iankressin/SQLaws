@@ -1,0 +1,3 @@
+-- check: schema.toml => error: column name `order_id` appears more than once in USING clause
+--   text: tests/fixtures/join_using_invalid_duplicate.sql:4:
+--   text: USING (order_id, order_id)

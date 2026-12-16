@@ -1,3 +1,4 @@
+-- check: schema_events_new_york.toml => Violated
 -- @law unique(event_day)
 SELECT event_id, event_day, logged_at
 FROM events

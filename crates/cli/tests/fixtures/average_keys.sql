@@ -1,3 +1,4 @@
+-- check: schema_numeric.toml => Proven
 -- @law not_null(marker)
 WITH means AS (
   SELECT order_id, fee_rate, AVG(order_id) AS mean_id, AVG(fee_rate) AS mean_rate

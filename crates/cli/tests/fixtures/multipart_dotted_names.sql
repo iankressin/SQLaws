@@ -1,3 +1,6 @@
+-- check: multipart_dotted_names.toml => Violated
+--   text: Input table: "a.b".c
+--   text: Input table: a."b.c"
 -- @law unique(left_id)
 SELECT l.id AS left_id, r.id AS right_id
 FROM "a.b".c l

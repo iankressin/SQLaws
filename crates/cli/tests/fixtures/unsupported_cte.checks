@@ -1,0 +1,3 @@
+-- check: schema.toml => error: WITH
+--   text: tests/fixtures/unsupported_cte.sql
+--   snapshot: unsupported_cte_stderr

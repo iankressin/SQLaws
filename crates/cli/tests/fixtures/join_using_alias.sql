@@ -1,3 +1,4 @@
+-- check: schema.toml => Proven, Proven, Proven, Violated
 -- @law unique(order_id)
 -- @law not_null(order_id)
 -- @law not_null(merged_id)

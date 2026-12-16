@@ -1,0 +1,3 @@
+-- check: schema.toml => error: `foreign_key`
+--   text: tests/fixtures/law_without_law_form.sql
+--   snapshot: law_without_law_form_stderr

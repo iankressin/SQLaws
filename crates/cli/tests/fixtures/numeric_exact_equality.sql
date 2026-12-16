@@ -1,3 +1,4 @@
+-- check: schema_numeric.toml => Proven, Proven
 -- @law preserves_sum(orders.amount -> amount)
 -- @law preserves_sum(orders.order_id -> order_id_as_numeric)
 SELECT o.amount, o.order_id + 0.00 AS order_id_as_numeric

@@ -1,3 +1,4 @@
+-- check: schema.toml => Proven, Violated, Violated
 -- @law unique(order_id)
 -- @law preserves_count(orders)
 -- @law not_null(marker)

@@ -1,3 +1,4 @@
+-- check: schema_join_using.toml => Violated, Violated
 -- @law not_null(marker)
 -- @law not_null(tracking_code)
 SELECT s.tracking_code, NULL AS marker FROM shipments s

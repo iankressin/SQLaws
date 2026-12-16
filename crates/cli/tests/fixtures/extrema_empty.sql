@@ -1,3 +1,4 @@
+-- check: schema.toml => Violated, Violated, Proven
 -- @law not_null(lowest)
 -- @law not_null(highest)
 -- @law not_null(n)

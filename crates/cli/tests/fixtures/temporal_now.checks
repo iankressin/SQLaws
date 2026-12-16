@@ -1,0 +1,3 @@
+-- check: schema_temporal.toml => error: `now`, which depends on the current time
+--   text: tests/fixtures/temporal_now.sql
+--   snapshot: temporal_now_stderr
