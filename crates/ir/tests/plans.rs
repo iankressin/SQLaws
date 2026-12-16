@@ -763,7 +763,7 @@ mod names {
 
     #[test]
     fn table_qualifier_formats_and_round_trips_canonically() {
-        let table = |schema, name| TableQualifier::from_table(&TableName::qualified(schema, name));
+        let table = |schema, name| TableName::qualified(schema, name).qualifier();
         let cases = vec![
             (TableQualifier::unqualified(RelationName::new("orders")), "orders"),
             (TableQualifier::unqualified(RelationName::new("a.b")), r#""a.b""#),
