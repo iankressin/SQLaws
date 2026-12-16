@@ -181,158 +181,106 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    use sqlws_ir::{
-        ClaimResult, Counterexample, Outcome, Row, TableInstance, VerificationBound, Witness,
-    };
+    use sqlws_ir::{ClaimResult, Counterexample, Outcome, TableInstance, VerificationBound};
 
     use super::{
         CliError, SourceKind, check, display_path, prepare_query, read_source, report_result,
         verify_with_workers,
     };
-    use crate::render::ReportedResult;
+    use crate::render::{FileReport, ReportedResult};
+    use crate::tests::{law_claims, witness};
     use crate::violation::ViolationError;
     use crate::{CheckArgs, ExitStatus, OutputFormat, QueryInput};
 
-    fn outcome_status(result: &ReportedResult) -> ExitStatus {
-        match result.outcome {
+    const FIXTURE_SCHEMA: &str = "tests/fixtures/schema.toml";
+    const FIXTURE_QUERIES: [&str; 3] = [
+        "tests/fixtures/failing_left_join_fanout.sql",
+        "tests/fixtures/passing_order_totals.sql",
+        "tests/fixtures/bound_override.sql",
+    ];
+
+    fn check_args(schema: &str, queries: &[&str]) -> CheckArgs {
+        let queries = queries.iter().map(|path| QueryInput::File(PathBuf::from(path))).collect();
+        let schema = PathBuf::from(schema);
+        CheckArgs { schema, bound: None, format: OutputFormat::Text, query: None, queries }
+    }
+
+    fn summary(files: &[FileReport]) -> Vec<(&str, usize, Vec<ExitStatus>)> {
+        let status = |result: &ReportedResult| match result.outcome {
             Outcome::Proven { .. } => ExitStatus::Pass,
             Outcome::Violated { .. } => ExitStatus::Violated,
-        }
+        };
+        let statuses = |file: &FileReport| file.results.iter().map(status).collect();
+        files.iter().map(|file| (file.query.as_str(), file.bound.get(), statuses(file))).collect()
     }
 
     fn violated(probe: usize) -> Outcome {
         let counterexample =
             Counterexample { inputs: BTreeMap::new(), output: TableInstance::default() };
-        Outcome::Violated { counterexample, witness: Witness { probe, row: Row::default() } }
+        Outcome::Violated { counterexample, witness: witness(probe, Vec::new()) }
     }
 
     #[test]
     fn display_path_normalizes_windows_backslashes_to_forward_slashes() {
-        assert_eq!(
-            display_path(Path::new(r"queries\nested\check.sql"), true),
-            "queries/nested/check.sql"
-        );
-        assert_eq!(
-            display_path(Path::new(r"queries\nested\check.sql"), false),
-            r"queries\nested\check.sql"
-        );
-        assert_eq!(
-            display_path(Path::new("queries/check.sql"), cfg!(windows)),
-            "queries/check.sql"
-        );
+        let cases = [
+            (r"queries\nested\check.sql", true, "queries/nested/check.sql"),
+            (r"queries\nested\check.sql", false, r"queries\nested\check.sql"),
+            ("queries/check.sql", cfg!(windows), "queries/check.sql"),
+        ];
+        for (path, is_windows, expected) in cases {
+            assert_eq!(display_path(Path::new(path), is_windows), expected, "{path} {is_windows}");
+        }
     }
 
     #[test]
     fn missing_schema_file_returns_read_source_error() {
-        let missing = PathBuf::from("definitely_missing_schema_file_for_cli_runner_test.toml");
-        let args = CheckArgs {
-            schema: missing,
-            bound: None,
-            format: OutputFormat::Json,
-            query: None,
-            queries: vec![QueryInput::File("queries/sample.sql".into())],
-        };
-
-        let err = check(args).unwrap_err();
-        let CliError::ReadSource { kind, path, .. } = err else {
-            panic!("expected ReadSource error, got: {err:?}");
-        };
-        assert_eq!(kind, SourceKind::Schema);
-        assert!(path.contains("definitely_missing_schema_file_for_cli_runner_test.toml"));
+        let missing = "definitely_missing_schema_file_for_cli_runner_test.toml";
+        let err = check(check_args(missing, &["queries/sample.sql"])).unwrap_err();
+        let read_schema = matches!(&err, CliError::ReadSource { kind: SourceKind::Schema, path, .. }
+            if path.contains(missing));
+        assert!(read_schema, "expected a schema ReadSource error naming {missing}, got: {err:?}");
     }
 
     #[test]
-    fn multi_file_verification_preserves_exact_input_order() {
-        let queries = vec![
-            QueryInput::File("tests/fixtures/failing_left_join_fanout.sql".into()),
-            QueryInput::File("tests/fixtures/passing_order_totals.sql".into()),
-            QueryInput::File("tests/fixtures/bound_override.sql".into()),
+    fn check_and_a_single_calling_thread_worker_verify_files_in_exact_input_order() {
+        use ExitStatus::{Pass, Violated};
+        let [left_join, totals, bound_override] = FIXTURE_QUERIES;
+        let expected = vec![
+            (left_join, 3, vec![Violated, Violated]),
+            (totals, 3, vec![Pass, Pass, Pass]),
+            (bound_override, 4, vec![Pass, Pass]),
         ];
-        let args = CheckArgs {
-            schema: PathBuf::from("tests/fixtures/schema.toml"),
-            bound: None,
-            format: OutputFormat::Text,
-            query: None,
-            queries,
-        };
+        let report = check(check_args(FIXTURE_SCHEMA, &FIXTURE_QUERIES)).unwrap();
+        assert_eq!(summary(&report.files), expected);
+        assert_eq!(report.exit_status(), Violated);
 
-        let report = check(args).expect("multi-file check should succeed");
-        let ordered_queries: Vec<&str> =
-            report.files.iter().map(|file| file.query.as_str()).collect();
-        assert_eq!(
-            ordered_queries,
-            vec![
-                "tests/fixtures/failing_left_join_fanout.sql",
-                "tests/fixtures/passing_order_totals.sql",
-                "tests/fixtures/bound_override.sql",
-            ]
-        );
-        assert_eq!(report.exit_status(), ExitStatus::Violated);
-    }
-
-    #[test]
-    fn verify_with_single_worker_drains_multiple_files_on_calling_thread_in_order() {
-        let schema = read_source(Path::new("tests/fixtures/schema.toml"), SourceKind::Schema)
-            .expect("fixture schema should load");
-        let spec =
-            sqlws_frontend::parse_schema_toml(&schema.text).expect("fixture schema should parse");
-        let paths = [
-            "tests/fixtures/failing_left_join_fanout.sql",
-            "tests/fixtures/passing_order_totals.sql",
-            "tests/fixtures/bound_override.sql",
-        ];
-        let prepared: Vec<_> = paths
-            .into_iter()
-            .map(|path| {
-                prepare_query(QueryInput::File(path.into()), &spec, None)
-                    .expect("query should prepare")
-            })
-            .collect();
-
-        let files = verify_with_workers(prepared, 1)
-            .expect("calling-thread fallback should verify all files");
-        let ordered_queries: Vec<&str> = files.iter().map(|file| file.query.as_str()).collect();
-        assert_eq!(ordered_queries, paths);
-        assert_eq!(files[0].bound.get(), 3);
-        assert_eq!(files[1].bound.get(), 3);
-        assert_eq!(files[2].bound.get(), 4);
-        let statuses =
-            |index: usize| files[index].results.iter().map(outcome_status).collect::<Vec<_>>();
-        assert_eq!(statuses(0), vec![ExitStatus::Violated, ExitStatus::Violated]);
-        assert_eq!(statuses(1), vec![ExitStatus::Pass, ExitStatus::Pass, ExitStatus::Pass]);
-        assert_eq!(statuses(2), vec![ExitStatus::Pass, ExitStatus::Pass]);
+        let schema = read_source(Path::new(FIXTURE_SCHEMA), SourceKind::Schema).unwrap();
+        let spec = sqlws_frontend::parse_schema_toml(&schema.text).unwrap();
+        let prepare =
+            |path: &str| prepare_query(QueryInput::File(path.into()), &spec, None).unwrap();
+        let files = verify_with_workers(FIXTURE_QUERIES.map(prepare).into(), 1).unwrap();
+        assert_eq!(summary(&files), expected);
         for result in files.iter().flat_map(|file| &file.results) {
-            let violated = outcome_status(result) == ExitStatus::Violated;
+            let violated = matches!(result.outcome, Outcome::Violated { .. });
             assert_eq!(result.violation.is_some(), violated, "{result:?}");
         }
     }
 
     #[test]
     fn report_result_describes_violations_only() {
-        let schema = sqlws_frontend::parse_schema_toml(
-            "[[tables]]\nname = \"t\"\ncolumns = [{ name = \"a\", type = \"int\", nullable = true }]\n",
-        )
-        .expect("schema should parse");
-        let prepared =
-            sqlws_frontend::prepare_query("-- @law not_null(a)\nSELECT a FROM t", &schema, None)
-                .expect("query should prepare");
-        let (catalog, [claim]) = (&prepared.spec.catalog, prepared.spec.laws.as_slice()) else {
-            panic!("expected one law claim, got: {:?}", prepared.spec.laws);
-        };
-        let result = |outcome| ClaimResult { label: claim.label.clone(), outcome };
-
+        let (catalog, claims) = law_claims("-- @law not_null(a)\nSELECT a FROM t");
+        let [claim] = claims.as_slice() else { panic!("expected one law claim, got: {claims:?}") };
         let proven = Outcome::Proven { bound: VerificationBound::MIN, uses: Vec::new() };
-        let reported = report_result(catalog, claim, result(proven.clone())).unwrap();
-        assert_eq!(
-            reported,
-            ReportedResult { label: claim.label.clone(), outcome: proven, violation: None }
-        );
-
-        let reported = report_result(catalog, claim, result(violated(0))).unwrap();
-        assert_eq!(reported.violation.as_deref(), Some("a is NULL"));
-        assert_eq!(reported.outcome, violated(0));
-
-        let error = report_result(catalog, claim, result(violated(1))).unwrap_err();
-        assert_eq!(error, ViolationError::MissingProbe { probe: 1 });
+        let cases = [
+            (proven, Ok(None)),
+            (violated(0), Ok(Some(String::from("a is NULL")))),
+            (violated(1), Err(ViolationError::MissingProbe { probe: 1 })),
+        ];
+        for (outcome, expected) in cases {
+            let label = claim.label.clone();
+            let result = ClaimResult { label: label.clone(), outcome: outcome.clone() };
+            let expected = expected.map(|violation| ReportedResult { label, outcome, violation });
+            assert_eq!(report_result(&catalog, claim, result), expected);
+        }
     }
 }

@@ -702,39 +702,22 @@ mod tests {
 
     #[test]
     fn typmod_enforcement_matches_postgres_16() {
-        assert_eq!(
-            Numeric::Finite(dec("99.99")).apply_typmod(typmod(4, 2)),
-            Ok(Numeric::Finite(dec("99.99")))
-        );
-        assert_eq!(
-            Numeric::Finite(dec("100")).apply_typmod(typmod(4, 2)),
-            Err(NumericFieldOverflow::Magnitude(typmod(4, 2)))
-        );
-        assert_eq!(
-            Numeric::Finite(dec("99.995")).apply_typmod(typmod(4, 2)),
-            Err(NumericFieldOverflow::Magnitude(typmod(4, 2)))
-        );
-        assert_eq!(
-            Numeric::Finite(dec("0.0012")).apply_typmod(typmod(3, 5)),
-            Ok(Numeric::Finite(dec("0.0012")))
-        );
-        assert_eq!(
-            Numeric::Finite(dec("1.5")).apply_typmod(typmod(3, 5)),
-            Err(NumericFieldOverflow::Magnitude(typmod(3, 5)))
-        );
-        assert_eq!(
-            Numeric::Finite(dec("12345")).apply_typmod(typmod(2, -3)),
-            Ok(Numeric::Finite(dec("12000")))
-        );
-        assert_eq!(Numeric::NaN.apply_typmod(typmod(5, 0)), Ok(Numeric::NaN));
-        assert_eq!(
-            Numeric::Infinity.apply_typmod(typmod(5, 0)),
-            Err(NumericFieldOverflow::Infinite(typmod(5, 0)))
-        );
-        assert_eq!(
-            Numeric::NegInfinity.apply_typmod(typmod(5, 2)),
-            Err(NumericFieldOverflow::Infinite(typmod(5, 2)))
-        );
+        use NumericFieldOverflow::{Infinite, Magnitude};
+        let finite = |text| Numeric::Finite(dec(text));
+        let cases = [
+            (finite("99.99"), typmod(4, 2), Ok(finite("99.99"))),
+            (finite("100"), typmod(4, 2), Err(Magnitude(typmod(4, 2)))),
+            (finite("99.995"), typmod(4, 2), Err(Magnitude(typmod(4, 2)))),
+            (finite("0.0012"), typmod(3, 5), Ok(finite("0.0012"))),
+            (finite("1.5"), typmod(3, 5), Err(Magnitude(typmod(3, 5)))),
+            (finite("12345"), typmod(2, -3), Ok(finite("12000"))),
+            (Numeric::NaN, typmod(5, 0), Ok(Numeric::NaN)),
+            (Numeric::Infinity, typmod(5, 0), Err(Infinite(typmod(5, 0)))),
+            (Numeric::NegInfinity, typmod(5, 2), Err(Infinite(typmod(5, 2)))),
+        ];
+        for (value, typmod, expected) in cases {
+            assert_eq!(value.apply_typmod(typmod), expected, "{value} as {typmod}");
+        }
     }
 
     #[test]

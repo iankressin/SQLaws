@@ -194,61 +194,43 @@ impl Scanner<'_> {
 mod tests {
     use super::*;
 
-    fn kinds_and_texts(input: &str) -> Vec<(FieldKind, String)> {
-        split_fields(input, FieldBuffer::TIMESTAMP)
-            .unwrap()
-            .into_iter()
-            .map(|field| (field.kind, field.text))
-            .collect()
-    }
-
-    fn field(kind: FieldKind, text: &str) -> (FieldKind, String) {
-        (kind, text.to_owned())
-    }
-
     #[test]
-    fn iso_timestamp_with_offset() {
-        assert_eq!(
-            kinds_and_texts("2026-11-01T10:00:00.5+05:30"),
-            vec![
-                field(FieldKind::Date, "2026-11-01"),
-                field(FieldKind::Word, "t"),
-                field(FieldKind::Time, "10:00:00.5"),
-                field(FieldKind::SignedNumber, "+05:30"),
-            ]
-        );
-    }
-
-    #[test]
-    fn month_names_and_zone_names() {
-        assert_eq!(
-            kinds_and_texts("Nov-01-2026 America/New_York"),
-            vec![field(FieldKind::Date, "nov-01-2026"), field(FieldKind::Date, "america/new_york")]
-        );
-        assert_eq!(
-            kinds_and_texts("J2451545 - infinity"),
-            vec![
-                field(FieldKind::Word, "j"),
-                field(FieldKind::Number, "2451545"),
-                field(FieldKind::SignedWord, "-infinity"),
-            ]
-        );
-    }
-
-    #[test]
-    fn dotted_numbers() {
-        assert_eq!(kinds_and_texts("2026.305"), vec![field(FieldKind::Number, "2026.305")]);
-        assert_eq!(kinds_and_texts("2026.11.01"), vec![field(FieldKind::Date, "2026.11.01")]);
-        assert_eq!(kinds_and_texts(".5"), vec![field(FieldKind::Number, ".5")]);
+    fn splits_iso_timestamps_month_and_zone_names_and_dotted_numbers() {
+        use FieldKind::{Date, Number, SignedNumber, SignedWord, Time, Word};
+        let cases: [(&str, &[(FieldKind, &str)]); 6] = [
+            (
+                "2026-11-01T10:00:00.5+05:30",
+                &[
+                    (Date, "2026-11-01"),
+                    (Word, "t"),
+                    (Time, "10:00:00.5"),
+                    (SignedNumber, "+05:30"),
+                ],
+            ),
+            ("Nov-01-2026 America/New_York", &[(Date, "nov-01-2026"), (Date, "america/new_york")]),
+            ("J2451545 - infinity", &[(Word, "j"), (Number, "2451545"), (SignedWord, "-infinity")]),
+            ("2026.305", &[(Number, "2026.305")]),
+            ("2026.11.01", &[(Date, "2026.11.01")]),
+            (".5", &[(Number, ".5")]),
+        ];
+        for (input, expected) in cases {
+            let fields = split_fields(input, FieldBuffer::TIMESTAMP).unwrap();
+            let found: Vec<_> =
+                fields.iter().map(|field| (field.kind, field.text.as_str())).collect();
+            assert_eq!(found, expected, "{input}");
+        }
     }
 
     #[test]
     fn rejects_stray_bytes_and_overlong_input() {
-        assert_eq!(split_fields("2026-11-01 \u{e9}", FieldBuffer::TIMESTAMP), Err(MalformedInput));
-        assert_eq!(split_fields("+", FieldBuffer::TIMESTAMP), Err(MalformedInput));
-        let long = "1 ".repeat(26);
-        assert_eq!(split_fields(&long, FieldBuffer::TIMESTAMP), Err(MalformedInput));
-        let wide = "1".repeat(153);
-        assert_eq!(split_fields(&wide, FieldBuffer::TIMESTAMP), Err(MalformedInput));
+        for input in
+            ["2026-11-01 \u{e9}".to_owned(), "+".to_owned(), "1 ".repeat(26), "1".repeat(153)]
+        {
+            assert_eq!(
+                split_fields(&input, FieldBuffer::TIMESTAMP),
+                Err(MalformedInput),
+                "{input}"
+            );
+        }
     }
 }

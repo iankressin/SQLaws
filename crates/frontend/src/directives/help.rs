@@ -80,7 +80,7 @@ mod tests {
     use crate::{directive_help, directive_laws, parse_sql_directives};
 
     #[test]
-    fn help_tracks_directive_laws() {
+    fn help_tracks_directive_laws_and_the_readme_with_parsing_examples() {
         let help = directive_help().unwrap();
         let names: Vec<_> = help.iter().map(|item| item.name.clone()).collect();
         assert_eq!(names, directive_laws());
@@ -92,12 +92,6 @@ mod tests {
         for item in help {
             let row = format!("| `-- @law {}` | {} |", item.signature, item.meaning);
             assert!(table.lines().any(|line| line == row), "{}", item.name);
-        }
-    }
-
-    #[test]
-    fn examples_parse() {
-        for item in directive_help().unwrap() {
             assert!(parse_sql_directives(&format!("-- @law {}", item.example)).is_ok(), "{item:?}");
         }
     }
@@ -117,11 +111,8 @@ mod tests {
         ];
         for (example, expected) in cases {
             let item = help.iter().find(|item| item.example == example).expect(example);
-            let identifiers: Vec<_> = item
-                .arguments
-                .iter()
-                .map(|span| &example[span.offset..span.offset + span.len])
-                .collect();
+            let identifiers: Vec<_> =
+                item.arguments.iter().map(|span| &example[span.offset..][..span.len]).collect();
             assert_eq!(identifiers, expected, "{example}");
         }
     }

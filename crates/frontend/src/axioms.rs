@@ -212,35 +212,25 @@ mod tests {
     use std::collections::BTreeSet;
 
     use serde::de::value::Error;
-    use sqlws_ir::{ColumnName, LawName};
-    use sqlws_laws::{Call, Form, Param, Params, SubjectFields, Value, forms, names, params};
+    use sqlws_ir::LawName;
+    use sqlws_laws::{Call, Form, Params, Value, forms, names, params};
 
     use super::{axiom_call, axiom_fields, read_call};
-
-    const KEYED: Params =
-        Params { positional: &[], options: &[Param::KeyMap("by")], subject: SubjectFields::TABLE };
-
-    const INTERVAL: Params = Params {
-        positional: &[Param::Column("start"), Param::Column("end")],
-        options: &[Param::Columns("by")],
-        subject: SubjectFields::TABLE,
-    };
-
-    const COUNTED: Params = Params {
-        positional: &[Param::OptionalArrow(
-            &Param::Table { table: "input_table", schema: "input_schema" },
-            &Param::Column("output_column"),
-        )],
-        options: &[Param::Flag("filtered")],
-        subject: SubjectFields::OUTPUT,
-    };
+    use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
 
     fn entry(text: &str) -> toml::Table {
         toml::from_str(text).unwrap()
     }
 
-    fn pairs(names: &[(&str, &str)]) -> Value {
-        Value::Pairs(names.iter().map(|&(a, b)| (ColumnName::new(a), ColumnName::new(b))).collect())
+    type Case = (&'static str, Result<Call, &'static str>);
+
+    /// Reads `base` plus each case's extra lines as a `law` axiom with `params`.
+    fn assert_reads<const N: usize>(params: &Params, base: &str, cases: [Case; N]) {
+        for (extra, expected) in cases {
+            let text = format!("{base}\n{extra}");
+            let call = read_call::<Error>(law(), params, entry(&text)).map_err(|e| e.to_string());
+            assert_eq!(call, expected.map_err(str::to_owned), "{text:?}");
+        }
     }
 
     #[test]
@@ -256,99 +246,68 @@ mod tests {
     }
 
     #[test]
-    fn axiom_key_map_and_flag_kinds() {
-        let flag = entry("kind = 'unique'\ntable = 't'\ncolumns = ['a']\nnulls_distinct = 'yes'");
-        let err = axiom_call::<Error>(flag).unwrap_err();
-        assert_eq!(err.to_string(), "invalid type for `nulls_distinct`: expected a boolean");
-
-        let law = LawName::new("keyed");
-        let call = read_call::<Error>(law.clone(), &KEYED, entry("table = 't'\nby = [['a', 'x']]"))
-            .unwrap();
-        let expected = Call::new(law.clone())
-            .with("table", Value::table("t"))
-            .with("schema", Value::schema("public"))
-            .with("by", pairs(&[("a", "x")]));
-        assert_eq!(call, expected);
-
-        let absent = read_call::<Error>(law.clone(), &KEYED, entry("table = 't'")).unwrap();
-        assert_eq!(absent.get("by"), None);
-
-        let err = read_call::<Error>(law, &KEYED, entry("table = 't'\nby = [['a']]")).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "invalid type for `by`: expected an array of [from, to] string pairs"
-        );
+    fn read_call_fills_public_schemas_and_reads_optional_key_map_columns_and_arrow_fields() {
+        let table = call(&[&("table", Value::table("t")), &("schema", Value::schema("public"))]);
+        let bounds =
+            table.clone().with("start", Value::column("a")).with("end", Value::column("b"));
+        let by = |names: &[&str]| Ok(bounds.clone().with("by", Value::columns(names)));
+        let tables = Call::new(law())
+            .with("output_table", Value::table("blocks"))
+            .with("output_schema", Value::schema("public"))
+            .with("input_table", Value::table("transactions"))
+            .with("input_schema", Value::schema("public"));
+        let named = tables.clone().with("output_column", Value::column("n"));
+        let pairs = "invalid type for `by`: expected an array of [from, to] string pairs";
+        let strings = "invalid type for `by`: expected an array of strings";
+        let number = "invalid type for `output_column`: expected a string";
+        let keyed = [
+            ("", Ok(table.clone())),
+            ("by = [['a', 'x']]", Ok(table.with("by", Value::pairs(&[("a", "x")])))),
+            ("by = [['a']]", Err(pairs)),
+        ];
+        let interval = [
+            ("", Ok(bounds.clone())),
+            ("by = ['token', 'interval']", by(&["token", "interval"])),
+            ("by = []", by(&[])),
+            ("by = [['token', 'token']]", Err(strings)),
+        ];
+        let counted = [
+            ("input_table = 'transactions'", Ok(tables)),
+            ("input_table = 'transactions'\noutput_column = 'n'", Ok(named)),
+            ("input_table = 'transactions'\noutput_column = 1", Err(number)),
+            ("output_column = 'n'", Err("missing field `input_table`")),
+        ];
+        assert_reads(&KEYED, "table = 't'", keyed);
+        assert_reads(&INTERVAL, "table = 't'\nstart = 'a'\nend = 'b'", interval);
+        assert_reads(&COUNTED, "output_table = 'blocks'", counted);
     }
 
     #[test]
-    fn axiom_columns_option_is_optional_string_list() {
-        let law = LawName::new("interval");
-        let bounds = "table = 't'\nstart = 'a'\nend = 'b'";
-        let expected = Call::new(law.clone())
-            .with("table", Value::table("t"))
-            .with("schema", Value::schema("public"))
-            .with("start", Value::column("a"))
-            .with("end", Value::column("b"));
-
-        let absent = read_call::<Error>(law.clone(), &INTERVAL, entry(bounds)).unwrap();
-        assert_eq!(absent.get("by"), None);
-        assert_eq!(absent, expected);
-
-        let listed = entry(&format!("{bounds}\nby = ['token', 'interval']"));
-        let call = read_call::<Error>(law.clone(), &INTERVAL, listed).unwrap();
-        assert_eq!(call, expected.clone().with("by", Value::columns(&["token", "interval"])));
-
-        let empty = entry(&format!("{bounds}\nby = []"));
-        let call = read_call::<Error>(law.clone(), &INTERVAL, empty).unwrap();
-        assert_eq!(call, expected.with("by", Value::columns(&[])));
-
-        let nested = entry(&format!("{bounds}\nby = [['token', 'token']]"));
-        let err = read_call::<Error>(law, &INTERVAL, nested).unwrap_err();
-        assert_eq!(err.to_string(), "invalid type for `by`: expected an array of strings");
-    }
-
-    #[test]
-    fn axiom_call_keeps_raw_names_and_fills_public_schemas() {
-        let fk = entry(
-            "kind = 'foreign_key'\nchild_table = 'Line.Items'\nchild_column = 'Order ID'\n\
-             parent_schema = 'Billing'\nparent_table = 'orders'\nparent_column = 'id'",
-        );
-        let call = axiom_call::<Error>(fk).unwrap();
-        let expected = Call::new(LawName::new("foreign_key"))
+    fn axiom_call_keeps_raw_names_fills_public_schemas_and_reads_flags() {
+        let foreign_key = Call::new(LawName::new("foreign_key"))
             .with("child_table", Value::table("Line.Items"))
             .with("child_schema", Value::schema("public"))
             .with("child_column", Value::column("Order ID"))
             .with("parent_schema", Value::schema("Billing"))
             .with("parent_table", Value::table("orders"))
             .with("parent_column", Value::column("id"));
-        assert_eq!(call, expected);
-
-        let unique = axiom_call::<Error>(entry("kind = 'unique'\ntable = 't'\ncolumns = ['a']"));
-        assert_eq!(unique.unwrap().get("nulls_distinct"), None);
-    }
-
-    #[test]
-    fn optional_arrow_target_is_an_optional_field() {
-        let law = LawName::new("counted");
-        let tables = "output_table = 'blocks'\ninput_table = 'transactions'";
-        let bare = read_call::<Error>(law.clone(), &COUNTED, entry(tables)).unwrap();
-        let expected = Call::new(law.clone())
-            .with("output_table", Value::table("blocks"))
-            .with("output_schema", Value::schema("public"))
-            .with("input_table", Value::table("transactions"))
-            .with("input_schema", Value::schema("public"));
-        assert_eq!(bare, expected);
-
-        let named = entry(&format!("{tables}\noutput_column = 'n'"));
-        let target = read_call::<Error>(law.clone(), &COUNTED, named).unwrap();
-        assert_eq!(target, expected.with("output_column", Value::column("n")));
-
-        let number = entry(&format!("{tables}\noutput_column = 1"));
-        let err = read_call::<Error>(law.clone(), &COUNTED, number).unwrap_err();
-        assert_eq!(err.to_string(), "invalid type for `output_column`: expected a string");
-
-        let no_input = entry("output_table = 'blocks'\noutput_column = 'n'");
-        let err = read_call::<Error>(law, &COUNTED, no_input).unwrap_err();
-        assert_eq!(err.to_string(), "missing field `input_table`");
+        let unique = Call::new(LawName::new("unique"))
+            .with("table", Value::table("t"))
+            .with("schema", Value::schema("public"))
+            .with("columns", Value::columns(&["a"]));
+        let flag = "invalid type for `nulls_distinct`: expected a boolean";
+        let cases: [Case; 3] = [
+            (
+                "kind = 'foreign_key'\nchild_table = 'Line.Items'\nchild_column = 'Order ID'\n\
+                 parent_schema = 'Billing'\nparent_table = 'orders'\nparent_column = 'id'",
+                Ok(foreign_key),
+            ),
+            ("kind = 'unique'\ntable = 't'\ncolumns = ['a']", Ok(unique)),
+            ("kind = 'unique'\ntable = 't'\ncolumns = ['a']\nnulls_distinct = 'yes'", Err(flag)),
+        ];
+        for (text, expected) in cases {
+            let call = axiom_call::<Error>(entry(text)).map_err(|error| error.to_string());
+            assert_eq!(call, expected.map_err(str::to_owned), "{text:?}");
+        }
     }
 }

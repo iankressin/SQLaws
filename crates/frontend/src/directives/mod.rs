@@ -2,6 +2,8 @@ mod editor;
 mod grammar;
 mod help;
 mod scan;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 use sqlws_ir::{LawName, VerificationBound};
 use sqlws_laws::{Call, Form, forms, names, params};

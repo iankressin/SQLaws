@@ -39,59 +39,35 @@ mod tests {
         Catalog { tables: tables.collect() }
     }
 
-    fn session(search_path: &[&str]) -> SessionSettings {
-        SessionSettings {
-            search_path: search_path.iter().copied().map(SchemaName::new).collect(),
-            ..SessionSettings::default()
-        }
-    }
-
     fn orders(schema: Option<&str>) -> TableRef {
         TableRef { schema: schema.map(SchemaName::new), name: RelationName::new("orders") }
     }
 
-    fn resolved(host: &SessionHost<'_>, name: &TableRef) -> Result<Option<TableName>, HostError> {
-        host.relation(name).map(|relation| relation.table().cloned())
-    }
+    /// Catalog schemas holding `orders`, the search path, the name's schema, the resolution.
+    type Case = (&'static [&'static str], &'static [&'static str], Option<&'static str>, Resolved);
+
+    type Resolved = Result<Option<TableName>, HostError>;
 
     #[test]
-    fn unqualified_names_take_the_first_search_path_schema_that_holds_them() {
-        let catalog = orders_in(&["billing", "public"]);
-        let billing_first = session(&["nope", "billing", "public"]);
-        let host = SessionHost { catalog: &catalog, session: &billing_first };
-        assert_eq!(
-            resolved(&host, &orders(None)),
-            Ok(Some(TableName::qualified("billing", "orders")))
-        );
-
-        let public_only = session(&["public"]);
-        let host = SessionHost { catalog: &catalog, session: &public_only };
-        assert_eq!(resolved(&host, &orders(None)), Ok(Some(TableName::public("orders"))));
-    }
-
-    #[test]
-    fn qualified_names_skip_the_search_path() {
-        let catalog = orders_in(&["billing", "public"]);
-        let settings = session(&["public"]);
-        let host = SessionHost { catalog: &catalog, session: &settings };
-        assert_eq!(
-            resolved(&host, &orders(Some("billing"))),
-            Ok(Some(TableName::qualified("billing", "orders")))
-        );
-    }
-
-    #[test]
-    fn missing_tables_are_unknown_table_errors() {
-        let catalog = orders_in(&["public"]);
-        let settings = session(&["nope"]);
-        let host = SessionHost { catalog: &catalog, session: &settings };
-        assert_eq!(
-            resolved(&host, &orders(None)),
-            Err(HostError::Ir(IrError::UnknownTable(orders(None).qualifier())))
-        );
-        assert_eq!(
-            resolved(&host, &orders(Some("billing"))),
-            Err(HostError::Ir(IrError::UnknownTable(orders(Some("billing")).qualifier())))
-        );
+    fn resolves_through_the_search_path_unless_qualified_and_reports_unknown_tables() {
+        let in_billing = Ok(Some(TableName::qualified("billing", "orders")));
+        let unknown =
+            |schema| Err(HostError::Ir(IrError::UnknownTable(orders(schema).qualifier())));
+        let cases: [Case; 5] = [
+            (&["billing", "public"], &["nope", "billing", "public"], None, in_billing.clone()),
+            (&["billing", "public"], &["public"], None, Ok(Some(TableName::public("orders")))),
+            (&["billing", "public"], &["public"], Some("billing"), in_billing),
+            (&["public"], &["nope"], None, unknown(None)),
+            (&["public"], &["nope"], Some("billing"), unknown(Some("billing"))),
+        ];
+        for (schemas, search_path, schema, expected) in cases {
+            let catalog = orders_in(schemas);
+            let search_path = search_path.iter().copied().map(SchemaName::new).collect();
+            let session = SessionSettings { search_path, ..SessionSettings::default() };
+            let host = SessionHost { catalog: &catalog, session: &session };
+            let resolved = host.relation(&orders(schema)).map(|relation| relation.table().cloned());
+            let path = &session.search_path;
+            assert_eq!(resolved, expected, "{schema:?} via {path:?} in {schemas:?}");
+        }
     }
 }
