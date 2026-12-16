@@ -3,7 +3,7 @@
   "displayName": "SQLWS — SQL Query Verification",
   "description": "Check SQL queries for duplicate rows, missing records and incorrect totals. See proofs and counterexamples on save using a local schema.",
   "publisher": "iankressin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "icon": "icon.png",
   "galleryBanner": {
