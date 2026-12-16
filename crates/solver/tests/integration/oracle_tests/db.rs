@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{CellValue, ColumnName, Counterexample, SqlType, TableName};
+use sqlws_ir::{Catalog, CellValue, ColumnName, Counterexample, SqlType, TableName};
 
 use super::{
     Inputs, LEFT_JOIN_SQL, NULL, SUM_SQL, fan_out_inputs, int, oracle_spec, orders,
@@ -14,7 +14,7 @@ use crate::support::dsl::{catalog, inputs, not_null_col, null_col, table_schema,
 fn assert_batch_matches_oracle(
     session: &mut DuckDbSession,
     sql: &str,
-    catalog: &sqlws_ir::Catalog,
+    catalog: &Catalog,
     datasets: &[Inputs],
 ) {
     let actuals =

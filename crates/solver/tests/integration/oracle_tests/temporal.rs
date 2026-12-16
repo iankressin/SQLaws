@@ -87,18 +87,8 @@ fn duckdb_orders_both_infinities_around_every_finite_pool_value() {
 }
 
 fn is_finite_temporal(cell: &CellValue) -> bool {
-    match cell {
-        CellValue::Date(date) => date.is_finite(),
-        CellValue::Timestamp(timestamp) | CellValue::TimestampTz(timestamp) => {
-            timestamp.is_finite()
-        }
-        CellValue::Null
-        | CellValue::Int(_)
-        | CellValue::Bool(_)
-        | CellValue::Text(_)
-        | CellValue::Numeric(_)
-        | CellValue::Opaque(_) => false,
-    }
+    matches!(cell, CellValue::Date(date) if date.is_finite())
+        || matches!(cell, CellValue::Timestamp(ts) | CellValue::TimestampTz(ts) if ts.is_finite())
 }
 
 #[test]

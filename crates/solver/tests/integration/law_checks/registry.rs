@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sqlws_ir::{LawName, SqlType, TableName};
+use sqlws_ir::SqlType::{Int, Numeric, Text};
+use sqlws_ir::{LawName, SqlType, TableName, TableSchema};
 use sqlws_laws::{Relation, Site, bind, candidates, forms, names, readme_table};
 
 use super::duck::duckdb_judges;
@@ -21,22 +22,10 @@ const MODULE_PATHS: [&str; 2] = ["super::", "laws::"];
 #[test]
 fn every_law_offers_candidates_that_bind() {
     let catalog = catalog(vec![
-        table_schema(
-            "parent",
-            vec![
-                null_col("id", SqlType::Int),
-                null_col("amount", SqlType::Numeric),
-                null_col("label", SqlType::Text),
-            ],
-        ),
-        table_schema(
+        nullable_table("parent", &[("id", Int), ("amount", Numeric), ("label", Text)]),
+        nullable_table(
             "child",
-            vec![
-                null_col("id", SqlType::Int),
-                null_col("parent_id", SqlType::Int),
-                null_col("amount", SqlType::Int),
-                null_col("rate", SqlType::Numeric),
-            ],
+            &[("id", Int), ("parent_id", Int), ("amount", Int), ("rate", Numeric)],
         ),
     ]);
     let child = TableName::public("child");
@@ -49,6 +38,10 @@ fn every_law_offers_candidates_that_bind() {
             assert_candidates_bind(&law, &site, &child);
         }
     }
+}
+
+fn nullable_table(name: &str, columns: &[(&str, SqlType)]) -> (TableName, TableSchema) {
+    table_schema(name, columns.iter().map(|(column, ty)| null_col(column, *ty)).collect())
 }
 
 fn assert_candidates_bind(law: &LawName, site: &Site<'_>, subject: &TableName) {

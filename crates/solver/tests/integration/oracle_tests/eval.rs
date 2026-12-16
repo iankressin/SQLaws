@@ -1,4 +1,4 @@
-use sqlws_ir::{Catalog, CellValue, ColumnName, RelationalExpression, SqlType, TableName};
+use sqlws_ir::{Catalog, CellValue, ColumnName, RelationalExpression, Row, SqlType, TableName};
 use sqlws_laws::Call;
 
 use super::{Inputs, NULL, int, oracle_spec, orders, orders_only_catalog, sum_plan, tbl};
@@ -58,19 +58,11 @@ fn input_checks_and_duckdb_reject_misshapen_tables() {
         actual: columns(&["amount", "id"]),
     };
     let row_shape = OracleError::RowShapeMismatch { table: orders_table, row_index: 0 };
+    let orders_rows = |rows: Vec<Row>| inputs([("orders", table_rows(&["id", "amount"], rows))]);
     let cases = [
         (inputs([("orders", tbl(["amount", "id"], []))]), reordered),
-        (
-            inputs([("orders", table_rows(&["id", "amount"], vec![row([int(1)])]))]),
-            row_shape.clone(),
-        ),
-        (
-            inputs([(
-                "orders",
-                table_rows(&["id", "amount"], vec![row([int(1), int(2), int(3)])]),
-            )]),
-            row_shape,
-        ),
+        (orders_rows(vec![row([int(1)])]), row_shape.clone()),
+        (orders_rows(vec![row([int(1), int(2), int(3)])]), row_shape),
     ];
     for (dataset, expected) in cases {
         let checked = check_schema_and_axioms(&spec, &dataset);
@@ -84,14 +76,11 @@ fn input_checks_and_duckdb_reject_misshapen_tables() {
 fn bag_equality_ignores_row_order_but_not_multiplicities_or_columns() {
     let forward = tbl(["order_id", "payment_id"], [[int(1), int(10)], [int(1), int(20)]]);
     let reversed = tbl(["order_id", "payment_id"], [[int(1), int(20)], [int(1), int(10)]]);
+    let keys = |values: [i128; 3]| tbl(["k"], values.map(|value| [int(value)]));
     let cases = [
         // SQL tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
         (tbl(["amount"], [[int(50)]]), tbl(["amount"], [[int(50)], [int(50)]]), Bags::RowsDiffer),
-        (
-            tbl(["k"], [[int(1)], [int(1)], [int(2)]]),
-            tbl(["k"], [[int(1)], [int(2)], [int(2)]]),
-            Bags::RowsDiffer,
-        ),
+        (keys([1, 1, 2]), keys([1, 2, 2]), Bags::RowsDiffer),
         (reversed, forward, Bags::Equal),
         (tbl(["order_id"], [[int(1)]]), tbl(["id"], [[int(1)]]), Bags::ColumnsDiffer),
     ];
