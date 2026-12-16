@@ -97,9 +97,10 @@ impl Preimage {
             if first == last {
                 return atom(ComparisonOp::Eq, first);
             }
-            let lower =
-                (first > self.ty.neg_infinity_ordinal()).then(|| self.ty.bound(interval.lower));
-            let upper = (last < self.ty.infinity_ordinal()).then(|| self.ty.bound(interval.upper));
+            let lower = (first > self.ty.neg_infinity_ordinal())
+                .then(|| self.ty.range_bound(interval.lower));
+            let upper =
+                (last < self.ty.infinity_ordinal()).then(|| self.ty.range_bound(interval.upper));
             in_range(ConstRange::Bounded { lower, upper })
         });
         fold(BinaryOp::Or, members).unwrap_or_else(|| in_range(ConstRange::Empty))
@@ -164,7 +165,7 @@ impl TemporalType {
         }
     }
 
-    fn bound(self, edge: Edge) -> RangeBound {
+    fn range_bound(self, edge: Edge) -> RangeBound {
         match edge {
             Edge::Closed(ordinal) => RangeBound { value: self.value_at(ordinal), inclusive: true },
             Edge::Open(ordinal) => RangeBound { value: self.value_at(ordinal), inclusive: false },

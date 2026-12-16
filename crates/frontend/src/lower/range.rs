@@ -280,7 +280,8 @@ mod tests {
             Some(RangeBound { value, inclusive })
         };
         let lower = bound(lower, flags.lower_inclusive);
-        ConstRange::Bounded { lower, upper: bound(upper, flags.upper_inclusive) }
+        let upper = bound(upper, flags.upper_inclusive);
+        ConstRange::Bounded { lower, upper }
     }
 
     fn made(range_type: RangeType, text: &str) -> Result<ConstRange, RangeBuildError> {
@@ -361,19 +362,22 @@ mod tests {
 
     #[test]
     fn keeps_continuous_ranges_and_detects_empty_and_reversed_bounds() {
-        let made = |text| made(RangeType::TstzRange, text);
+        let tstz_made = |text| made(RangeType::TstzRange, text);
         let non_empty = [
             "[2000-01-01 12:00+00,2000-01-01 12:00+00]",
             "(2000-01-01 00:00+00,2000-01-01 12:00+00)",
         ];
         for text in non_empty {
-            assert!(matches!(made(text), Ok(ConstRange::Bounded { .. })), "{text}");
+            assert!(matches!(tstz_made(text), Ok(ConstRange::Bounded { .. })), "{text}");
         }
-        assert!(matches!(made("(2000-01-01 12:00+00,2000-01-01 12:00+00]"), Ok(ConstRange::Empty)));
+        assert!(matches!(
+            tstz_made("(2000-01-01 12:00+00,2000-01-01 12:00+00]"),
+            Ok(ConstRange::Empty)
+        ));
         let reversed_bounds =
             ["[2000-01-01 12:00+00,2000-01-01 00:00+00]", "[infinity,2000-01-01 12:00+00)"];
         for text in reversed_bounds {
-            let reversed = made(text);
+            let reversed = tstz_made(text);
             assert!(matches!(reversed, Err(RangeBuildError::Range(RangeError::LowerAboveUpper))));
         }
     }
