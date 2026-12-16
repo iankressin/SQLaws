@@ -17,7 +17,7 @@ const FALLBACK: &str = "rename it, or load the file with `Verifier::from_toml(in
 enum KeyError {
     ManifestDir(env::VarError),
     Read { path: String, source: io::Error },
-    Schema { location: String, source: FrontendError },
+    Schema { location: String, source: Box<FrontendError> },
     InvalidName { sql: String, rust: String },
     Collision { first: String, second: String, rust: String },
 }
@@ -70,7 +70,7 @@ impl SchemaFile {
             Err(source) => {
                 let position = source.span().map(|span| position(toml, span.offset));
                 let location = format!("{path}{}", position.unwrap_or_default());
-                Err(KeyError::Schema { location, source })
+                Err(KeyError::Schema { location, source: Box::new(source) })
             }
         }
     }
@@ -336,7 +336,7 @@ mod tests {
             ("tables = []", "invalid schema `schema.toml`: schema must define at least one table"),
             (
                 "max_bound = 2\n[[tables]]\nnme = \"t\"",
-                "invalid schema `schema.toml:3:1`: unknown field `nme`",
+                "invalid schema `schema.toml:3:1`: TOML parse error: unknown field `nme`",
             ),
         ];
         for (toml, expected) in cases {
