@@ -219,9 +219,6 @@ impl Timestamp {
 
     #[must_use]
     pub fn civil(self) -> Option<(CivilDate, CivilTime)> {
-        if !self.is_finite() {
-            return None;
-        }
         let date = self.date()?.civil()?;
         let time = CivilTime::from_micros_of_day(self.0.rem_euclid(MICROS_PER_DAY))?;
         Some((date, time))

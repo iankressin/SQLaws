@@ -152,11 +152,7 @@ impl Decimal {
 
     #[must_use]
     pub fn from_i128(value: i128) -> Self {
-        let digits = value.unsigned_abs().to_string();
-        let Ok(exponent) = i64::try_from(digits.len()) else {
-            return Self::zero();
-        };
-        Self::from_parts(value.is_negative(), &digits, exponent).unwrap_or_else(|_| Self::zero())
+        Self::from_plain_str(&value.to_string()).unwrap_or_else(|_| Self::zero())
     }
 
     /// Constructs a canonical decimal from unnormalized digits representing
@@ -223,9 +219,6 @@ impl Decimal {
 
     #[must_use]
     pub fn fractional_digits(&self) -> u32 {
-        if self.is_zero() {
-            return 0;
-        }
         let len = i64::try_from(self.digits.len()).unwrap_or(i64::MAX);
         let frac = len.saturating_sub(i64::from(self.exponent)).max(0);
         u32::try_from(frac).unwrap_or(u32::MAX)
@@ -233,10 +226,7 @@ impl Decimal {
 
     #[must_use]
     pub fn negate(&self) -> Self {
-        if self.is_zero() {
-            return Self::zero();
-        }
-        Self { negative: !self.negative, digits: self.digits.clone(), exponent: self.exponent }
+        Self { negative: !self.negative && !self.is_zero(), ..self.clone() }
     }
 
     /// Rounds half away from zero to `scale` fractional digits (`PostgreSQL` `numeric` rounding).
@@ -297,9 +287,6 @@ impl Decimal {
 
     #[must_use]
     pub fn to_i128_if_integer(&self) -> Option<i128> {
-        if self.is_zero() {
-            return Some(0);
-        }
         if self.fractional_digits() > 0 || self.exponent > 39 {
             return None;
         }
