@@ -512,10 +512,7 @@ mod tests {
     fn timestamp_range_limits_match_postgres() {
         assert_eq!(timestamp(-4713, 11, 24, CivilTime::default()), Timestamp::MIN);
         assert_eq!(timestamp(294_276, 12, 31, hms(23, 59, 59, 999_999)), Timestamp::MAX);
-        assert_eq!(
-            Timestamp::from_civil(CivilDate::new(294_277, 1, 1), CivilTime::default()),
-            None
-        );
+        assert_eq!(Timestamp::from_civil(CivilDate::new(294_277, 1, 1), hms(0, 0, 0, 0)), None);
         assert_eq!(Timestamp::from_micros(Timestamp::MIN.micros() - 1), None);
         assert_eq!(Timestamp::from_micros(i64::MIN), Some(Timestamp::NEG_INFINITY));
         assert_eq!(Timestamp::from_micros(i64::MAX), Some(Timestamp::INFINITY));
@@ -534,10 +531,8 @@ mod tests {
         let next_midnight = timestamp(2000, 1, 2, CivilTime::default());
         assert_eq!(Timestamp::from_civil(day, hms(24, 0, 0, 0)), Some(next_midnight));
         assert_eq!(Timestamp::from_civil(day, hms(23, 59, 60, 0)), Some(next_midnight));
-        assert_eq!(
-            Timestamp::from_civil(day, hms(12, 30, 60, 999_999)),
-            Some(timestamp(2000, 1, 1, hms(12, 31, 0, 999_999)))
-        );
+        let after_leap_second = timestamp(2000, 1, 1, hms(12, 31, 0, 999_999));
+        assert_eq!(Timestamp::from_civil(day, hms(12, 30, 60, 999_999)), Some(after_leap_second));
         let rejected = [
             hms(0, 60, 0, 0),
             hms(0, 99, 0, 0),
@@ -585,10 +580,8 @@ mod tests {
         assert_eq!(round(hms(0, 0, 0, 1_500), 3), timestamp(2026, 11, 1, hms(0, 0, 0, 2_000)));
         assert_eq!(round(hms(0, 0, 0, 499_999), 0), timestamp(2026, 11, 1, hms(0, 0, 0, 0)));
         let before_epoch = timestamp(1999, 12, 31, hms(23, 59, 59, 999_500));
-        assert_eq!(
-            before_epoch.round_to_precision(3),
-            Some(timestamp(1999, 12, 31, hms(23, 59, 59, 999_000)))
-        );
+        let rounded_toward_2000 = timestamp(1999, 12, 31, hms(23, 59, 59, 999_000));
+        assert_eq!(before_epoch.round_to_precision(3), Some(rounded_toward_2000));
         assert_eq!(Timestamp::INFINITY.round_to_precision(0), Some(Timestamp::INFINITY));
         assert_eq!(Timestamp::MAX.round_to_precision(0), None);
     }
