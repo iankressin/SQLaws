@@ -166,18 +166,11 @@ mod tests {
 
     #[test]
     fn example_keeps_an_empty_table_and_duplicate_rows() {
-        let duplicate = vec![CellValue::Int(1)];
-        let example = Example {
-            tables: vec![
-                ExampleTable::public("empty", &[("a", SqlType::Int)], Vec::new()),
-                ExampleTable::public(
-                    "t",
-                    &[("a", SqlType::Int)],
-                    vec![duplicate.clone(), duplicate],
-                ),
-            ],
-            ..null_cell()
-        };
+        let int_a = [("a", SqlType::Int)];
+        let duplicates = vec![vec![CellValue::Int(1)]; 2];
+        let empty = ExampleTable::public("empty", &int_a, Vec::new());
+        let tables = vec![empty, ExampleTable::public("t", &int_a, duplicates)];
+        let example = Example { tables, ..null_cell() };
         let dataset = example.dataset();
         let rows = |name: &str| dataset.get(&TableName::public(name)).map(|table| table.rows.len());
         assert_eq!(rows("empty"), Some(0));

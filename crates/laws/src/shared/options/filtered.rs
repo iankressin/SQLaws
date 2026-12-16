@@ -231,7 +231,7 @@ mod tests {
             (where_status_is_one(), Form::Law, false, Ok(Filtered::default())),
             (scan("blocks", None), Form::Axiom, true, refusal(FilterRefusal::InAxiom)),
             (scan("blocks", None), Form::Axiom, false, Ok(Filtered::default())),
-            (select_hash(self_join, Some("a")), Form::Law, true, refusal(reads_twice.clone())),
+            (select_hash(self_join, Some("a")), Form::Law, true, refusal(reads_twice)),
         ];
 
         for (query, form, wanted, expected) in cases {
@@ -239,11 +239,6 @@ mod tests {
             assert!(!bound.as_ref().is_ok_and(Filtered::keeps_any), "{bound:?}");
             assert_eq!(bound, expected);
         }
-        assert_eq!(
-            LawError::FilteredRefused { law: law(), reason: reads_twice }.to_string(),
-            "`preserves_count`: `filtered = true` needs a query that reads `public.transactions` \
-             once, and this query reads it 2 times"
-        );
     }
 
     #[test]

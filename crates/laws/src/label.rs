@@ -141,6 +141,7 @@ mod tests {
 
     use super::label;
     use crate::call::{Call, Value};
+    use crate::params::Form::{Axiom, Law};
     use crate::params::{Form, Param, Params, SubjectFields};
     use crate::testing::fixture;
 
@@ -165,26 +166,13 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
-    fn two_columns(law: &str, first: &str, second: &str, by: Option<Value>) -> Call {
-        let call = Call::new(LawName::new(law))
-            .with(first, Value::column("a"))
-            .with(second, Value::column("b"));
-        match by {
-            Some(by) => call.with("by", by),
-            None => call,
-        }
+    fn two_columns(law: &str, first: &str, second: &str) -> Call {
+        let call = Call::new(LawName::new(law)).with(first, Value::column("a"));
+        call.with(second, Value::column("b"))
     }
 
-    fn mapped(by: Option<Value>) -> Call {
-        two_columns("mapped", "from", "to", by)
-    }
-
-    fn ranges(by: Option<Value>) -> Call {
-        two_columns("no_overlap", "start", "end", by)
-    }
-
-    fn flagged(call: Call, field: &str) -> Call {
-        call.with(field, Value::Flag(true))
+    fn flagged(call: &Call, field: &str) -> Call {
+        call.clone().with(field, Value::Flag(true))
     }
 
     fn assert_printed(params: &Params, cases: &[(Form, &Call, &str)]) {
@@ -197,70 +185,51 @@ mod tests {
 
     #[test]
     fn label_prints_arrows_flags_and_key_maps() {
-        let by = Value::pairs(&[("a", "x"), ("b", "b")]);
-        let one_pair = Some(Value::pairs(&[("a", "x")]));
-        assert_printed(
-            &MAPPED,
-            &[
-                (Form::Law, &mapped(None), "mapped(a -> b)"),
-                (Form::Law, &mapped(Some(Value::pairs(&[]))), "mapped(a -> b)"),
-                (Form::Law, &mapped(Some(by.clone())), "mapped(a -> b, by = (a -> x, b))"),
-                (Form::Law, &mapped(one_pair.clone()), "mapped(a -> b, by = (a -> x))"),
-                (Form::Law, &mapped(Some(Value::pairs(&[("b", "b")]))), "mapped(a -> b, by = b)"),
-                (Form::Law, &flagged(mapped(None), "flag"), "mapped(a -> b, flag = true)"),
-                (
-                    Form::Law,
-                    &flagged(mapped(Some(by)), "flag"),
-                    "mapped(a -> b, flag = true, by = (a -> x, b))",
-                ),
-                (
-                    Form::Axiom,
-                    &flagged(mapped(one_pair), "flag"),
-                    "mapped(public.t.a -> public.t.b, flag = true, by = (a -> x))",
-                ),
-            ],
-        );
+        let mapped = two_columns("mapped", "from", "to");
+        let by = |pairs: &[(&str, &str)]| mapped.clone().with("by", Value::pairs(pairs));
+        let (two_pairs, one_pair) = (by(&[("a", "x"), ("b", "b")]), by(&[("a", "x")]));
+        let axiom = "mapped(public.t.a -> public.t.b, flag = true, by = (a -> x))";
+        let cases = [
+            (Law, &mapped, "mapped(a -> b)"),
+            (Law, &by(&[]), "mapped(a -> b)"),
+            (Law, &two_pairs, "mapped(a -> b, by = (a -> x, b))"),
+            (Law, &one_pair, "mapped(a -> b, by = (a -> x))"),
+            (Law, &by(&[("b", "b")]), "mapped(a -> b, by = b)"),
+            (Law, &flagged(&mapped, "flag"), "mapped(a -> b, flag = true)"),
+            (Law, &flagged(&two_pairs, "flag"), "mapped(a -> b, flag = true, by = (a -> x, b))"),
+            (Axiom, &flagged(&one_pair, "flag"), axiom),
+        ];
+        assert_printed(&MAPPED, &cases);
     }
 
     #[test]
     fn label_prints_an_optional_arrow_with_and_without_its_target() {
         let counted = Call::new(LawName::new("law")).with("input_table", Value::table("t"));
         let target = counted.clone().with("output_column", Value::column("b"));
-        assert_printed(
-            &COUNTED,
-            &[
-                (Form::Law, &counted, "law(public.t)"),
-                (Form::Law, &target, "law(public.t -> b)"),
-                (
-                    Form::Law,
-                    &flagged(counted.clone(), "filtered"),
-                    "law(public.t, filtered = true)",
-                ),
-                (Form::Axiom, &target, "law(public.t -> public.t.b)"),
-                (Form::Axiom, &counted, "law(public.t)"),
-            ],
-        );
+        let cases = [
+            (Law, &counted, "law(public.t)"),
+            (Law, &target, "law(public.t -> b)"),
+            (Law, &flagged(&counted, "filtered"), "law(public.t, filtered = true)"),
+            (Axiom, &target, "law(public.t -> public.t.b)"),
+            (Axiom, &counted, "law(public.t)"),
+        ];
+        assert_printed(&COUNTED, &cases);
     }
 
     #[test]
     fn label_prints_columns_options_unqualified_in_both_forms() {
+        let ranges = two_columns("no_overlap", "start", "end");
+        let by = |columns: &[&str]| ranges.clone().with("by", Value::columns(columns));
         let cases = [
-            (None, "no_overlap(a, b)", "no_overlap(public.t.a, public.t.b)"),
-            (Some(Value::columns(&[])), "no_overlap(a, b)", "no_overlap(public.t.a, public.t.b)"),
-            (
-                Some(Value::columns(&["a"])),
-                "no_overlap(a, b, by = a)",
-                "no_overlap(public.t.a, public.t.b, by = a)",
-            ),
-            (
-                Some(Value::columns(&["a", "b"])),
-                "no_overlap(a, b, by = (a, b))",
-                "no_overlap(public.t.a, public.t.b, by = (a, b))",
-            ),
+            (Law, &ranges, "no_overlap(a, b)"),
+            (Axiom, &ranges, "no_overlap(public.t.a, public.t.b)"),
+            (Law, &by(&[]), "no_overlap(a, b)"),
+            (Axiom, &by(&[]), "no_overlap(public.t.a, public.t.b)"),
+            (Law, &by(&["a"]), "no_overlap(a, b, by = a)"),
+            (Axiom, &by(&["a"]), "no_overlap(public.t.a, public.t.b, by = a)"),
+            (Law, &by(&["a", "b"]), "no_overlap(a, b, by = (a, b))"),
+            (Axiom, &by(&["a", "b"]), "no_overlap(public.t.a, public.t.b, by = (a, b))"),
         ];
-        for (by, law, axiom) in cases {
-            let call = ranges(by);
-            assert_printed(&RANGES, &[(Form::Law, &call, law), (Form::Axiom, &call, axiom)]);
-        }
+        assert_printed(&RANGES, &cases);
     }
 }

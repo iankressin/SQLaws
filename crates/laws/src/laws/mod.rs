@@ -189,10 +189,8 @@ mod tests {
     use super::*;
     use crate::host::HostError;
     use crate::law::FilterRefusal;
-    use crate::params::{Param, SubjectFields};
     use crate::relation::Relation;
     use crate::shared::logic::always;
-    use crate::shared::world::WorldError;
     use crate::testing::{Fixture, LawSubject, PublicHost, fixture, says};
 
     const LAW: Form = Form::Law;
@@ -367,41 +365,13 @@ mod tests {
         }
     }
 
-    #[derive(Debug, Clone)]
-    struct ReadsNothing;
-
-    impl Law for ReadsNothing {
-        const DOC: LawDoc = LawDoc { name: "reads_nothing", meaning: "Reads no argument." };
-        const PARAMS: Params = Params {
-            positional: &[Param::Column("column")],
-            options: &[],
-            subject: SubjectFields::TABLE,
-        };
-
-        fn bind(_: &mut Args<'_>, _: &Site<'_>) -> Result<Self, LawError> {
-            Ok(Self)
-        }
-
-        fn probes(&self, _: &Site<'_>) -> Result<Vec<Probe>, LawError> {
-            Ok(Vec::new())
-        }
-
-        fn holds(&self, _: &World<'_>) -> Result<bool, WorldError> {
-            Ok(true)
-        }
-
-        fn candidates(_: &Site<'_>) -> Vec<Call> {
-            Vec::new()
-        }
-
-        fn examples() -> Vec<Example> {
-            Vec::new()
-        }
+    fn not_null_reading_nothing(forms: Forms) -> LawDef {
+        LawDef { probes: |_, _| Ok(Vec::new()), ..LawDef::of::<not_null::NotNull>(forms) }
     }
 
     #[test]
     fn duckdb_judges_a_law_that_does_not_say_otherwise() {
-        assert_eq!(LawDef::of::<ReadsNothing>(Forms::Both).duckdb, DuckDb::Judges);
+        assert_eq!(LawDef::of::<not_null::NotNull>(Forms::Both).duckdb, DuckDb::Judges);
         assert_eq!(duckdb(&law("unique")), Ok(DuckDb::Judges));
         assert_eq!(duckdb(&law("nope")), Err(LawError::UnknownLaw { law: law("nope") }));
     }
@@ -415,7 +385,7 @@ mod tests {
             (Forms::Axiom, "nope", LawError::FormNotOpen { law: reads_nothing, form: LAW }),
         ];
         for (forms, field, expected) in cases {
-            let def = LawDef::of::<ReadsNothing>(forms);
+            let def = not_null_reading_nothing(forms);
             let call = call("reads_nothing", vec![(field, Value::column("a"))]);
             let result = table_t()
                 .site(LAW, |site| bound(&def, &call, site, |args| (def.probes)(args, site)));
@@ -483,16 +453,6 @@ mod tests {
         }
     }
 
-    fn first_form(law: &LawName, example: &Example) -> Form {
-        if example.query.is_some() {
-            return LAW;
-        }
-        match forms(law).unwrap() {
-            Forms::Law | Forms::Both => LAW,
-            Forms::Axiom => AXIOM,
-        }
-    }
-
     fn verdict_from_holds(form: Form, example: &Example) -> Result<bool, LawError> {
         let catalog = example.catalog();
         let host = PublicHost { catalog: &catalog };
@@ -531,7 +491,8 @@ mod tests {
             assert!(!examples.is_empty(), "`{law}` has no example");
             for example in &examples {
                 assert_eq!(example.call.law(), &law, "{}", example.name);
-                let verdict = verdict_from_holds(first_form(&law, example), example);
+                let first_form = example.forms(forms(&law).unwrap())[0];
+                let verdict = verdict_from_holds(first_form, example);
                 assert_eq!(verdict, Ok(example.holds), "`{law}` example `{}`", example.name);
             }
         }

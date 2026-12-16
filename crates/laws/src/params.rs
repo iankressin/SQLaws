@@ -143,19 +143,9 @@ impl Params {
 
 #[cfg(test)]
 mod tests {
+    use sqlws_ir::LawName;
+
     use super::{Form, Forms, Param, Params, SubjectFields};
-
-    const UNIQUE: Params = Params {
-        positional: &[Param::Columns("columns")],
-        options: &[Param::Flag("nulls_distinct")],
-        subject: SubjectFields::TABLE,
-    };
-
-    const NOT_NULL: Params = Params {
-        positional: &[Param::Column("column")],
-        options: &[],
-        subject: SubjectFields::TABLE,
-    };
 
     const PRESERVES_SUM: Params = Params {
         positional: &[Param::Arrow(
@@ -168,19 +158,6 @@ mod tests {
         )],
         options: &[],
         subject: SubjectFields::OUTPUT,
-    };
-
-    const FOREIGN_KEY: Params = Params {
-        positional: &[Param::Arrow(
-            &Param::Column("child_column"),
-            &Param::TableColumn {
-                table: "parent_table",
-                schema: "parent_schema",
-                column: "parent_column",
-            },
-        )],
-        options: &[],
-        subject: SubjectFields::CHILD,
     };
 
     const TABLE_AND_KEY_MAP: Params = Params {
@@ -200,22 +177,24 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
-    const RANGES: Params = Params {
-        positional: &[Param::Column("start"), Param::Column("end")],
-        options: &[Param::Columns("by")],
-        subject: SubjectFields::TABLE,
-    };
+    fn law_params(law: &str) -> Params {
+        crate::laws::params(&LawName::new(law)).unwrap()
+    }
+
+    fn syntax(law: &str) -> String {
+        law_params(law).syntax(law)
+    }
 
     #[test]
     fn syntax_prints_each_kind() {
-        assert_eq!(UNIQUE.syntax("unique"), "unique(columns[, nulls_distinct = true])");
-        assert_eq!(NOT_NULL.syntax("not_null"), "not_null(column)");
+        assert_eq!(syntax("unique"), "unique(columns[, nulls_distinct = true])");
+        assert_eq!(syntax("not_null"), "not_null(column)");
         assert_eq!(
             PRESERVES_SUM.syntax("preserves_sum"),
             "preserves_sum([input_schema.]input_table.input_column -> output_column)"
         );
         assert_eq!(
-            FOREIGN_KEY.syntax("foreign_key"),
+            syntax("foreign_key"),
             "foreign_key(child_column -> [parent_schema.]parent_table.parent_column)"
         );
         assert_eq!(
@@ -230,25 +209,20 @@ mod tests {
             OPTIONAL_ARROW.fields(Form::Axiom),
             ["input_table", "input_schema", "output_column", "filtered", "table", "schema"]
         );
-        assert_eq!(RANGES.syntax("no_overlap"), "no_overlap(start, end[, by = (a, b)])");
-        assert_eq!(RANGES.fields(Form::Axiom), ["start", "end", "by", "table", "schema"]);
+        assert_eq!(syntax("no_overlap"), "no_overlap(start, end[, by = (a, b)])");
+        let no_overlap = law_params("no_overlap");
+        assert_eq!(no_overlap.fields(Form::Axiom), ["start", "end", "by", "table", "schema"]);
     }
 
     #[test]
     fn fields_follow_declared_order() {
-        assert_eq!(UNIQUE.fields(Form::Law), ["columns", "nulls_distinct"]);
-        assert_eq!(UNIQUE.fields(Form::Axiom), ["columns", "nulls_distinct", "table", "schema"]);
-        assert_eq!(
-            FOREIGN_KEY.fields(Form::Axiom),
-            [
-                "child_column",
-                "parent_table",
-                "parent_schema",
-                "parent_column",
-                "child_table",
-                "child_schema"
-            ]
-        );
+        let unique = law_params("unique");
+        assert_eq!(unique.fields(Form::Law), ["columns", "nulls_distinct"]);
+        assert_eq!(unique.fields(Form::Axiom), ["columns", "nulls_distinct", "table", "schema"]);
+        let foreign_key =
+            "child_column parent_table parent_schema parent_column child_table child_schema";
+        let foreign_key_fields: Vec<&str> = foreign_key.split(' ').collect();
+        assert_eq!(law_params("foreign_key").fields(Form::Axiom), foreign_key_fields);
         assert_eq!(
             PRESERVES_SUM.fields(Form::Law),
             ["input_table", "input_schema", "input_column", "output_column"]

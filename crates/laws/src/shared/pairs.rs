@@ -128,12 +128,8 @@ mod tests {
         let pairs = two_rows(table_relation(catalog, "t"), below("lo")).unwrap();
         let pieces = says.iter().map(|column| Piece::Value(pairs.left(&name(column)).unwrap()));
         let message = Message(pieces.collect());
-        let label = ClaimLabel {
-            law: LawName::new("pairs"),
-            text: "pairs".to_owned(),
-            part_of: None,
-            on: None,
-        };
+        let (law, text) = (LawName::new("pairs"), "pairs".to_owned());
+        let label = ClaimLabel { law, text, part_of: None, on: None };
         let claim = Claim { label, probes: pairs.into_probes(message) };
         assert_eq!(validate_claim(catalog, &claim), Ok(()));
         claim
