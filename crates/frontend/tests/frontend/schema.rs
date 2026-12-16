@@ -7,7 +7,7 @@ use sqlws_ir::{
     TableName, TableSchema,
 };
 
-use crate::common::{ColumnSummary, col, parse_schema, rows, schema_toml, span_text};
+use crate::common::{ColumnSummary, cases, col, parse_schema, rows, schema_toml, span_text};
 
 fn table(name: &str, column: &str, ty: &str) -> String {
     format!(
@@ -43,12 +43,6 @@ fn axiom_labels(spec: &SchemaSpec) -> Vec<String> {
         format!("{text} on {on}")
     };
     spec.axioms().iter().map(label).collect()
-}
-
-/// Splits `text` into cases of two lines: the fields of an axiom, then its indented label.
-fn axiom_cases(text: &str) -> Vec<[&str; 2]> {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    lines.chunks(2).map(|case| case.try_into().expect("an axiom and its label")).collect()
 }
 
 fn assert_axiom_labels(tables: &str, axioms: &[[&str; 2]]) -> SchemaSpec {
@@ -129,7 +123,7 @@ fn parses_valid_multi_table_schema_with_all_types_and_axioms_regardless_of_searc
     let search_path =
         format!("{MULTI_TABLE_SCHEMA_TOML}\n[session]\nsearch_path = [\"analytics\"]\n");
     for tables in [MULTI_TABLE_SCHEMA_TOML, &search_path] {
-        let spec = assert_axiom_labels(tables, &axiom_cases(MULTI_TABLE_AXIOMS));
+        let spec = assert_axiom_labels(tables, &cases(MULTI_TABLE_AXIOMS));
         assert_eq!(spec.catalog(), &expected_catalog);
         assert_eq!(spec.default_max_bound().get(), 5);
     }
@@ -384,7 +378,7 @@ fn parses_explicit_schemas_and_cross_schema_axioms_defaulting_an_omitted_parent_
     let omitted_parent_schema = CROSS_SCHEMA_AXIOMS.replace("parent_schema = \"public\"; ", "");
     assert_ne!(omitted_parent_schema, CROSS_SCHEMA_AXIOMS);
     for axioms in [CROSS_SCHEMA_AXIOMS, &omitted_parent_schema] {
-        let spec = assert_axiom_labels(&schema_toml(CROSS_SCHEMA_TABLES), &axiom_cases(axioms));
+        let spec = assert_axiom_labels(&schema_toml(CROSS_SCHEMA_TABLES), &cases(axioms));
         let expected_tables = [
             TableName::qualified("analytics", "int_binance_token_prices"),
             TableName::qualified("billing", "invoices"),
@@ -510,7 +504,7 @@ kind = "finite"; table = "readings"; column = "total"
 
 #[test]
 fn law_axioms_bind_with_their_labels() {
-    assert_axiom_labels(&schema_toml(LAW_TABLES), &axiom_cases(LAW_AXIOMS));
+    assert_axiom_labels(&schema_toml(LAW_TABLES), &cases(LAW_AXIOMS));
 }
 
 /// Law axioms over [`LAW_TABLES`] that their law refuses: each line of fields (`; ` stands for a
@@ -537,7 +531,7 @@ kind = "at_least_once"; input_table = "transactions"; output_table = "blocks"; f
 #[test]
 fn law_axioms_on_mistyped_or_repeated_columns_or_with_filtered_totals_are_refused() {
     let law_tables = schema_toml(LAW_TABLES);
-    for [axiom, message] in axiom_cases(REFUSED_LAW_AXIOMS) {
+    for [axiom, message] in cases(REFUSED_LAW_AXIOMS) {
         let err = schema_err(&with_axioms(&law_tables, &[axiom]));
         assert_eq!(err.to_string(), message);
         assert!(matches!(err, FrontendError::Law { span: None, .. }), "{err:?}");

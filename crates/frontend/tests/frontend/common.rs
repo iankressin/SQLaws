@@ -67,6 +67,13 @@ pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
         .collect()
 }
 
+/// Groups every `N` consecutive non-blank lines of `text`, trimmed, into one case.
+pub(crate) fn cases<const N: usize>(text: &str) -> Vec<[&str; N]> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    assert_eq!(lines.len() % N, 0, "expected cases of {N} lines, got {} lines", lines.len());
+    lines.chunks(N).map(|case| case.try_into().expect("a case of N lines")).collect()
+}
+
 /// Joins named report sections into the body of one batched snapshot.
 pub(crate) fn sections<'a>(parts: impl IntoIterator<Item = (&'a str, String)>) -> String {
     let parts: Vec<String> =
@@ -101,6 +108,7 @@ pub(crate) fn assert_plan_report(schema: &str, report: &str) {
         writeln!(entry, "{line}").expect("writing to a String succeeds");
         previous_indented = indented;
     }
+    assert!(!entries.is_empty(), "a plan report lists at least one query");
     for entry in entries {
         let query: Vec<&str> = entry.lines().take_while(|line| !line.starts_with(' ')).collect();
         assert_eq!(plan_report(schema, &[&query.join("\n")]), entry);

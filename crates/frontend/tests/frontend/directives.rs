@@ -9,7 +9,7 @@ use sqlws_ir::{
 };
 use sqlws_laws::{Call, Value};
 
-use crate::common::{ir_source, parse_schema, rows, span_slice, span_text};
+use crate::common::{cases, ir_source, parse_schema, rows, span_slice, span_text};
 
 const CATALOG: &str = "
 orders(id int not null, amount int not null)
@@ -17,12 +17,6 @@ transactions(hash text not null, block_hash text, status int)
 listed_tokens(symbol text not null, active int)
 candles(token text, interval int, open_time int, close_time numeric, open_date date, close_at timestamp)
 ";
-
-/// Splits `text` into cases of `N` consecutive non-empty lines.
-fn cases<const N: usize>(text: &str) -> Vec<[&str; N]> {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    lines.chunks(N).map(|case| case.try_into().expect("cases of N lines")).collect()
-}
 
 /// Renders a parsed call as its law and `field=Kind(value)` items, quoting names as SQL does.
 fn rendered(call: &Call) -> String {

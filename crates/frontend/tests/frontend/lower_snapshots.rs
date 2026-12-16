@@ -48,19 +48,22 @@ fn collated(schema: &str) -> String {
 /// `unknown column` or `ambiguous column` (a spanned IR error), `rejected` (any error), or else the
 /// output columns of the lowered query.
 fn assert_outcome(schema: &str, sql: &str, outcome: &str) {
-    let err = match common::lower(schema, sql) {
-        Ok(lowered) => {
-            assert_eq!(columns(&lowered.output_schema.columns), outcome, "`{sql}`");
+    let err = match (common::lower(schema, sql), outcome) {
+        (Ok(_), "rejected" | "unsupported" | "unknown column" | "ambiguous column") => {
+            panic!("`{sql}` should be {outcome}, but it lowered")
+        }
+        (Ok(lowered), expected_columns) => {
+            assert_eq!(columns(&lowered.output_schema.columns), expected_columns, "`{sql}`");
             return;
         }
-        Err(err) => err,
+        (Err(_), "rejected") => return,
+        (Err(err), _) => err,
     };
     let is_expected_error = match outcome {
-        "rejected" => return,
         "unsupported" => matches!(err, FrontendError::UnsupportedConstruct { .. }),
         "unknown column" => matches!(ir_source(&err), IrError::UnknownColumn(_)),
         "ambiguous column" => matches!(ir_source(&err), IrError::AmbiguousColumn(_)),
-        columns => panic!("`{sql}` should lower to `{columns}`, got {err:?}"),
+        expected_columns => panic!("`{sql}` should lower to `{expected_columns}`, got {err:?}"),
     };
     assert!(is_expected_error, "`{sql}` should be {outcome}, got {err:?}");
     span_text(sql, &err);
@@ -68,13 +71,17 @@ fn assert_outcome(schema: &str, sql: &str, outcome: &str) {
 
 /// Asserts every `sql | outcome` row of `table` with [`assert_outcome`], skipping `## ` headings.
 fn assert_outcomes(schema: &str, table: &str) {
-    for line in table.lines().filter(|line| !line.is_empty() && !line.starts_with("## ")) {
+    let rows: Vec<&str> =
+        table.lines().filter(|line| !line.is_empty() && !line.starts_with("## ")).collect();
+    assert!(!rows.is_empty(), "an outcome table lists at least one row");
+    for line in rows {
         let (sql, outcome) = line.split_once(" | ").expect("a row is `sql | outcome`");
         assert_outcome(schema, sql, outcome);
     }
 }
 
 const SAMPLE_PLANS: &str = "
+## select
 SELECT order_id AS id, amount AS order_amount, note AS order_note FROM orders WHERE amount > 100 AND note IS NOT NULL
   Project [order_id AS id, amount AS order_amount, note AS order_note]
     Filter [(amount > 100) AND (note IS NOT NULL)]
@@ -179,6 +186,7 @@ SELECT o.order_id AS oid, SUM(p.amount) AS order_id FROM orders o LEFT JOIN paym
         Scan public.orders AS o
         Scan public.payments AS p
   columns: oid int not null, order_id int
+## with
 WITH big AS (SELECT order_id, amount FROM orders WHERE amount > 100) SELECT order_id, amount FROM big WHERE amount < 500
   Project [order_id AS order_id, amount AS amount]
     Filter [amount < 500]
@@ -290,6 +298,7 @@ WITH r AS (SELECT order_id FROM orders), s AS (WITH r AS (SELECT payment_id FROM
           Project [payment_id AS payment_id]
             Scan public.payments
   columns: payment_id int not null
+## laws
 -- @bound 4
 -- @law unique(order_id)
 -- @law not_null(order_id)
@@ -352,6 +361,9 @@ const LAWS_ON_A_CTE: &str = "-- @law unique(order_id)\n\
 #[test]
 fn queries_lower_to_their_plans_and_output_columns() {
     assert_plan_report(SAMPLE_SCHEMA_TOML, SAMPLE_PLANS);
+    for laws in [LAWS_ON_A_JOIN, LAWS_ON_A_CTE] {
+        assert!(SAMPLE_PLANS.contains(&format!("\n{laws}\n  ")), "SAMPLE_PLANS lists `{laws}`");
+    }
 }
 
 fn prepare(sql: &str) -> PreparedQuery {
@@ -374,12 +386,10 @@ fn preparation_follows_foreign_keys_from_children_to_parents() {
     let names: Vec<_> = prepared.spec.catalog.tables.keys().cloned().collect();
     assert_eq!(names, [TableName::public("customers"), TableName::public("orders")]);
     let labels: Vec<_> = prepared.spec.axioms.iter().map(|a| a.label.text.as_str()).collect();
-    assert_eq!(
-        labels.join(", "),
-        "unique(public.orders.order_id), unique(public.customers.customer_id), \
-         not_null(public.orders.amount), \
-         foreign_key(public.orders.customer_id -> public.customers.customer_id)"
-    );
+    let orders_key = "unique(public.orders.order_id)";
+    let customers_key = "unique(public.customers.customer_id)";
+    let foreign_key = "foreign_key(public.orders.customer_id -> public.customers.customer_id)";
+    assert_eq!(labels, [orders_key, customers_key, "not_null(public.orders.amount)", foreign_key]);
     let prepared = prepare("-- @law unique(payment_id)\nSELECT payment_id FROM payments");
     assert_eq!(prepared.spec.catalog, *schema.catalog());
     assert_eq!(prepared.spec.axioms, schema.axioms());
@@ -400,6 +410,7 @@ fn totals_connect_both_sides_even_when_only_one_side_is_queried() {
         );
         let axioms = SAMPLE_SCHEMA_TOML.replacen("axioms = [", &format!("axioms = [{total},"), 1);
         let schema = parse_schema(&format!("{axioms}archive.orders(id int)"));
+        assert_eq!(schema.axioms().len(), original.axioms().len() + 1);
         let sql = "-- @law unique(order_id)\nSELECT order_id FROM orders";
         let prepared = prepare_query(sql, &schema, None).unwrap();
         assert_eq!(prepared.spec.axioms, schema.axioms());
@@ -453,6 +464,7 @@ fn cte_materialized_hints_do_not_change_the_plan() {
         "WITH big AS (SELECT order_id FROM orders WHERE amount > 100) SELECT order_id FROM big";
     for hint in ["MATERIALIZED", "NOT MATERIALIZED"] {
         let hinted = sql.replace("big AS", &format!("big AS {hint}"));
+        assert_ne!(hinted, sql);
         assert_eq!(lower_ok(&hinted), lower_ok(sql), "{hint}");
     }
 }
