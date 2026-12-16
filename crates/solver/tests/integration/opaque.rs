@@ -173,60 +173,50 @@ fn ungrouped_aggregate_over_no_matching_opaque_rows_sums_to_null_and_counts_zero
     accounts().proves(&plan, &not_null_law("owners"));
 }
 
-fn account(id: &str, owner: Option<&str>, n: i128) -> Row {
-    row([opaque_cell(id), owner.map_or(CellValue::Null, opaque_cell), CellValue::Int(n)])
+const SAMPLE_ACCOUNTS: &str = "'v0' 'v1' 1; 'v0' 'v1' 1; 'v1' NULL 2; 'v2' NULL 2; 'v3' 'v0' 3";
+
+/// A table as in [`rows`], whose `'token'` cells are opaque tokens instead of text.
+fn opaque_rows(columns: &str, data: &str) -> TableInstance {
+    let mut table = rows(columns, data);
+    for cell in table.rows.iter_mut().flat_map(|row| row.cells.iter_mut()) {
+        let CellValue::Text(token) = cell else { continue };
+        *cell = CellValue::Opaque(std::mem::take(token));
+    }
+    table
 }
 
-fn sample_accounts() -> TableInstance {
-    table_rows(
-        &["id", "owner", "n"],
-        vec![
-            account("v0", Some("v1"), 1),
-            account("v0", Some("v1"), 1),
-            account("v1", None, 2),
-            account("v2", None, 2),
-            account("v3", Some("v0"), 3),
-        ],
-    )
+fn accounts_dataset(accounts: &str) -> Dataset {
+    inputs([("accounts", opaque_rows("id owner n", accounts))])
 }
 
-fn run_hinted(plan: &RelationalExpression, sql: &str, accounts: TableInstance) -> TableInstance {
+fn run_hinted(plan: &RelationalExpression, sql: &str, accounts: &str) -> TableInstance {
     let cat = accounts_catalog();
     let output = validate_plan(&cat, plan).expect("opaque plan validates");
     let hints = OutputTypeHints::from_schema(&output);
     let mut session = DuckDbSession::open().expect("DuckDB session opens");
     session
-        .execute_one_with_hints(sql, &cat, &inputs([("accounts", accounts)]), &hints)
+        .execute_one_with_hints(sql, &cat, &accounts_dataset(accounts), &hints)
         .unwrap_or_else(|err| panic!("DuckDB failed for `{sql}`: {err:?}"))
 }
 
 #[test]
 fn duckdb_groups_deduplicates_and_decodes_opaque_tokens_only_under_an_opaque_hint() {
-    let grouped = run_hinted(&owner_groups(), OWNER_GROUPS_SQL, sample_accounts());
-    let group = |owner: CellValue, total: i128, counted: i128| {
-        row([owner, CellValue::Int(total), CellValue::Int(counted)])
-    };
-    let (v0, v1, null) = (opaque_cell("v0"), opaque_cell("v1"), CellValue::Null);
-    let groups = vec![group(v1.clone(), 2, 2), group(null.clone(), 2, 0), group(v0.clone(), 1, 1)];
-    let expected = table_rows(&["owner", "total_rows", "owners"], groups);
+    let grouped = run_hinted(&owner_groups(), OWNER_GROUPS_SQL, SAMPLE_ACCOUNTS);
+    let expected = opaque_rows("owner total_rows owners", "'v1' 2 2; NULL 2 0; 'v0' 1 1");
     assert_eq!(assert_bag_eq(&expected, &grouped), Ok(()));
     let sql = "SELECT DISTINCT owner FROM accounts";
-    let deduplicated = run_hinted(&distinct(owners()), sql, sample_accounts());
-    let expected = table_rows(&["owner"], vec![row([v1]), row([null]), row([v0])]);
+    let deduplicated = run_hinted(&distinct(owners()), sql, SAMPLE_ACCOUNTS);
+    let expected = opaque_rows("owner", "'v1'; NULL; 'v0'");
     assert_eq!(assert_bag_eq(&expected, &deduplicated), Ok(()));
-    let empty = table_rows(&["id", "owner", "n"], Vec::new());
-    let no_groups = run_hinted(&owner_groups(), OWNER_GROUPS_SQL, empty);
-    let expected = table_rows(&["owner", "total_rows", "owners"], Vec::new());
-    assert_eq!(assert_bag_eq(&expected, &no_groups), Ok(()));
+    let no_groups = run_hinted(&owner_groups(), OWNER_GROUPS_SQL, "");
+    assert_eq!(assert_bag_eq(&rows("owner total_rows owners", ""), &no_groups), Ok(()));
 
-    let one_account = || table_rows(&["id", "owner", "n"], vec![account("v0", None, 1)]);
     let sql = "SELECT id FROM accounts";
-    let untyped =
-        execute_in_duckdb(sql, &accounts_catalog(), &inputs([("accounts", one_account())]))
-            .unwrap_or_else(|err| panic!("DuckDB failed for `{sql}`: {err:?}"));
+    let untyped = execute_in_duckdb(sql, &accounts_catalog(), &accounts_dataset("'v0' NULL 1"))
+        .unwrap_or_else(|err| panic!("DuckDB failed for `{sql}`: {err:?}"));
     assert_eq!(untyped.rows, vec![row([text_cell("v0")])]);
     let ids = project_columns(scan("accounts", None), &["id"]);
-    let hinted = run_hinted(&ids, sql, one_account());
+    let hinted = run_hinted(&ids, sql, "'v0' NULL 1");
     assert_eq!(hinted.rows, vec![row([opaque_cell("v0")])]);
 }
 
@@ -238,7 +228,7 @@ fn oracle_checks_opaque_foreign_keys_and_cell_types() {
     let dataset = |account_id: CellValue| {
         let sessions =
             table_rows(&["sid", "account_id"], vec![row([CellValue::Int(1), account_id])]);
-        inputs([("accounts", sample_accounts()), ("sessions", sessions)])
+        inputs([("accounts", opaque_rows("id owner n", SAMPLE_ACCOUNTS)), ("sessions", sessions)])
     };
     for valid in [opaque_cell("v3"), CellValue::Null] {
         assert_eq!(check_schema_and_axioms(&verification, &dataset(valid)), Ok(()));

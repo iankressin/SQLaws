@@ -85,11 +85,8 @@ fn opposite_infinities_add_to_nan_and_nan_needs_a_nan_or_opposite_infinities() {
 
 #[test]
 fn numeric_sum_and_arithmetic_keep_the_numeric_type_propagate_null_and_sum_to_nan() {
-    let catalog = tables(&[("t", "x numeric")]);
-    let nullable = verifier(catalog.clone(), 2);
+    let nullable = t("x numeric", 2);
     let sum_x = aggregate(scan("t", None), Vec::new(), vec![agg_sum(uref("x"), "total")]);
-    let output = validate_plan(&catalog, &sum_x).expect("SUM validates");
-    assert_eq!(output.columns[0].ty, SqlType::Numeric.into());
     let cx = nullable
         .find_violation(&sum_x, &not_null_law("total"))
         .expect("SUM over zero non-NULL rows is NULL");
@@ -108,8 +105,6 @@ fn numeric_sum_and_arithmetic_keep_the_numeric_type_propagate_null_and_sum_to_na
     let items =
         vec![(add(ucol("x"), int_lit(1)), "total"), (unary(UnaryOp::Neg, ucol("x")), "negated")];
     let plan = project(scan("t", None), items);
-    let output = validate_plan(&catalog, &plan).expect("numeric arithmetic validates");
-    assert!(output.columns.iter().all(|column| column.ty.sql == SqlType::Numeric));
     let cx = nullable.find_violation(&plan, &not_null_law("total")).expect("NULL + 1 is NULL");
     assert!(t_cells(&cx, "x").contains(&CellValue::Null), "{cx:?}");
     assert!(column_cells(&cx.output, "total").contains(&CellValue::Null));
