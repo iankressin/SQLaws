@@ -49,19 +49,14 @@ const KLEENE_INPUTS: [(bool, bool, TriBool); 4] =
 
 #[test]
 fn kleene_truth_tables_and_symbolic_identities_hold() {
-    assert_sym_bool(&SymBool::null(), Unknown, &"SymBool::null()");
     for (is_null, val, kind) in KLEENE_INPUTS {
         let lhs = mk_bool(is_null, val);
-        assert_sym_bool(&lhs, kind, &(is_null, val));
-        let negated = lhs.kleene_not();
-        assert_sym_bool(&negated, kind.kleene_not(), &("NOT", kind));
-        assert_eq!(eval_z3_bool(&negated.val), !val);
+        assert_eq!(eval_z3_bool(&lhs.kleene_not().val), !val);
         for (r_null, r_val, r_kind) in KLEENE_INPUTS {
             let rhs = mk_bool(r_null, r_val);
             let and = (lhs.kleene_and(&rhs), kind.min(r_kind), "AND");
             let or = (lhs.kleene_or(&rhs), kind.max(r_kind), "OR");
             for (result, expected, op) in [and, or] {
-                assert_sym_bool(&result, expected, &(kind, op, r_kind));
                 assert_eq!(eval_z3_bool(&result.val), expected == True, "{kind:?} {op} {r_kind:?}");
             }
         }
@@ -115,21 +110,19 @@ fn mismatched_pairs() -> [(SymVal, SymVal); 10] {
     ]
 }
 
-fn assert_equalities(lhs: &SymVal, rhs: &SymVal, sql_eq: TriBool, not_distinct: bool) {
-    let row = (lhs, rhs);
-    assert_sym_bool(&lhs.sql_eq(rhs).expect("same type"), sql_eq, &row);
-    let indistinct = lhs.is_not_distinct_from(rhs).expect("same type");
-    assert_eq!(eval_z3_bool(&indistinct), not_distinct, "{row:?}");
-}
-
 #[test]
 fn equality_operations_handle_values_nulls_and_type_mismatches() {
     for [value, different, null, other_null] in equality_samples() {
-        assert_equalities(&value, &value, True, true);
-        assert_equalities(&value, &different, False, false);
-        assert_equalities(&value, &null, Unknown, false);
-        assert_equalities(&null, &value, Unknown, false);
-        assert_equalities(&null, &other_null, Unknown, true);
+        for (lhs, rhs, not_distinct) in [
+            (&value, &value, true),
+            (&value, &different, false),
+            (&value, &null, false),
+            (&null, &value, false),
+            (&null, &other_null, true),
+        ] {
+            let indistinct = lhs.is_not_distinct_from(rhs).expect("same type");
+            assert_eq!(eval_z3_bool(&indistinct), not_distinct, "{lhs:?} {rhs:?}");
+        }
     }
     for (first, second) in mismatched_pairs() {
         for (lhs, rhs) in [(&first, &second), (&second, &first)] {

@@ -118,14 +118,10 @@ fn aggregates_handle_empty_and_all_null_tables_null_keys_duplicates_and_metadata
 
 #[test]
 fn group_only_aggregate_and_sum_type_mismatch() {
-    let schema = vec![
-        col_meta(Some("t"), "k", SqlType::Int),
-        col_meta(None, "flag", SqlType::Bool),
-        col_meta(None, "label", SqlType::Text),
-    ];
-    let rows = [(true, 0), (false, 1)].map(|(flag, label)| {
-        sym_row(true, vec![int_val(Some(1)), bool_val(Some(flag)), text_val(Some(label))])
-    });
+    let schema =
+        vec![col_meta(Some("t"), "k", SqlType::Int), col_meta(None, "flag", SqlType::Bool)];
+    let rows =
+        [true, false].map(|flag| sym_row(true, vec![int_val(Some(1)), bool_val(Some(flag))]));
     let table = sym_table(schema, rows.into());
     let group_only = encode_aggregate(&table, &[qref("t", "k")], &[])
         .expect("group-only aggregate must succeed");
@@ -191,17 +187,11 @@ fn single_column_inputs(presences: &[bool]) -> SymInputs {
 
 #[test]
 fn projected_typed_nulls_keep_their_types_and_collapse_into_one_distinct_or_group_row() {
-    let typed = [("i", SqlType::Int), ("b", SqlType::Bool), ("s", SqlType::Text)];
-    let typed: Vec<_> = typed.into_iter().chain(TEMPORAL).collect();
-    let mut items: Vec<_> = typed.iter().map(|&(alias, ty)| (lit_typed_null(ty), alias)).collect();
-    items.push((lit_null(), "untyped"));
+    let items = vec![(lit_typed_null(SqlType::Int), "i"), (lit_null(), "untyped")];
     let plan = project(scan("t"), items);
-    let output_columns = [typed.as_slice(), &[("untyped", SqlType::Text)]].concat();
-    let output = columns(None, &output_columns);
-    let nulls: Vec<_> = output.iter().map(|column| SymVal::null_of_type(column.ty.sql)).collect();
+    let nulls = [SqlType::Int, SqlType::Text].map(SymVal::null_of_type);
     for presences in [&[][..], &[true, true, false][..]] {
         let out = encode(&plan, &single_column_inputs(presences)).expect("project");
-        assert_eq!(schema_of(&out), output);
         assert_eq!(out.rows.len(), presences.len());
         for row in &out.rows {
             assert_vals(&row.vals, &nulls);

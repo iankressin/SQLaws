@@ -4,12 +4,6 @@ use crate::test_support::*;
 
 use super::{alloc_input_tables, decimal_refinement_constraints, unconstrained_numeric_cells};
 
-fn sample_catalog() -> Catalog {
-    let children =
-        vec![column_def("code", SqlType::Text, true), column_def("flag", SqlType::Bool, false)];
-    catalog([("parents", vec![column_def("code", SqlType::Text, false)]), ("children", children)])
-}
-
 fn temporal_catalog() -> Catalog {
     let columns = vec![
         column_def("d", SqlType::Date, true),
@@ -66,7 +60,11 @@ fn assert_temporal_domain(domain: InputDomain, timestamp_cases: &[(i128, bool)])
 
 #[test]
 fn alloc_input_tables_adds_symmetry_not_null_temporal_domain_and_no_opaque_constraints() {
-    let (inputs, constraints) = alloc_input_tables(&sample_catalog(), 2, InputDomain::POSTGRES);
+    let children =
+        vec![column_def("code", SqlType::Text, true), column_def("flag", SqlType::Bool, false)];
+    let parents = vec![column_def("code", SqlType::Text, false)];
+    let tables = catalog([("parents", parents), ("children", children)]);
+    let (inputs, constraints) = alloc_input_tables(&tables, 2, InputDomain::POSTGRES);
     let (symmetry_per_table, not_null_cells) = (2, 2 * 2);
     assert_eq!(constraints.len(), symmetry_per_table + not_null_cells);
     let parents = &inputs[&TableName::public("parents")];

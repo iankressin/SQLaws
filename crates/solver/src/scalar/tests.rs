@@ -35,7 +35,13 @@ impl Env {
 
     fn assert_truth(&self, expr: &Expr, expected: TriBool) {
         let value = self.value_of(expr, SqlType::Bool);
-        assert_sym_bool(value.as_bool().expect("bool"), expected, expr);
+        let actual = value.as_bool().expect("bool");
+        assert_eq!(eval_z3_bool(&actual.is_null), expected == Unknown, "is_null: {expr:?}");
+        assert_eq!(eval_z3_bool(&actual.is_true()), expected == True, "is_true: {expr:?}");
+        assert_eq!(eval_z3_bool(&actual.is_false()), expected == False, "is_false: {expr:?}");
+        if expected != Unknown {
+            assert_eq!(eval_z3_bool(&actual.val), expected == True, "val: {expr:?}");
+        }
         self.assert_filter(expr, expected == True);
     }
 
@@ -49,17 +55,13 @@ impl Env {
     }
 }
 
-fn text_domain_with(literals: &[&str]) -> TextDomain {
-    let predicate = literals
-        .iter()
-        .fold(lit_bool(true), |all, text| bin(BinaryOp::And, all, eq(col("s"), lit_text(text))));
-    TextDomain::from_plans([&filter(scan("t"), predicate)])
-}
-
 /// A column of every type. Int, bool and text NULLs carry a non-NULL neighbour's payload, so
 /// comparing a NULL by its payload would be caught; `text_id_7` shares `token`'s raw id.
 fn sample_row() -> Env {
-    let domain = text_domain_with(&["alpha", "beta", "2026-11-01"]);
+    let predicate = ["alpha", "beta", "2026-11-01"]
+        .iter()
+        .fold(lit_bool(true), |all, text| bin(BinaryOp::And, all, eq(col("s"), lit_text(text))));
+    let domain = TextDomain::from_plans([&filter(scan("t"), predicate)]);
     let alpha = domain.id_for_literal("alpha").expect("alpha must be interned");
     let columns = [
         ("five", SymVal::Int(mk_int(false, 5))),
@@ -147,29 +149,28 @@ fn comparable_operands(ty: SqlType) -> (Vec<Vec<Expr>>, Vec<Expr>) {
         SqlType::Date => (ladder(dates.map(Literal::Date)), vec![col("d")]),
         SqlType::Timestamp => (ladder(instants.map(Literal::Timestamp)), vec![col("ts")]),
         SqlType::TimestampTz => (ladder(instants.map(Literal::TimestampTz)), vec![col("tz")]),
-        SqlType::Numeric => (numeric_classes(), Vec::new()),
+        SqlType::Numeric => (
+            vec![
+                vec![lit_numeric("-Infinity")],
+                vec![lit_numeric("-1000000")],
+                vec![lit_numeric("-2.5")],
+                vec![lit_numeric("-2.4")],
+                vec![lit_numeric("0")],
+                vec![lit_numeric("1.0"), lit_int(1)],
+                vec![lit_numeric("1.5"), col("amount")],
+                vec![lit_numeric("2.5"), lit_numeric("2.50")],
+                vec![lit_numeric("3"), lit_int(3)],
+                vec![lit_numeric("9223372036854775807"), lit_int(i64::MAX)],
+                vec![lit_numeric("Infinity")],
+                vec![lit_numeric("NaN")],
+            ],
+            Vec::new(),
+        ),
         SqlType::Opaque => (
             vec![vec![col("token"), col("same_token")], vec![col("other_token")]],
             vec![col("null_token")],
         ),
     }
-}
-
-fn numeric_classes() -> Vec<Vec<Expr>> {
-    vec![
-        vec![lit_numeric("-Infinity")],
-        vec![lit_numeric("-1000000")],
-        vec![lit_numeric("-2.5")],
-        vec![lit_numeric("-2.4")],
-        vec![lit_numeric("0")],
-        vec![lit_numeric("1.0"), lit_int(1)],
-        vec![lit_numeric("1.5"), col("amount")],
-        vec![lit_numeric("2.5"), lit_numeric("2.50")],
-        vec![lit_numeric("3"), lit_int(3)],
-        vec![lit_numeric("9223372036854775807"), lit_int(i64::MAX)],
-        vec![lit_numeric("Infinity")],
-        vec![lit_numeric("NaN")],
-    ]
 }
 
 /// `NULL::type` keeps its type, equal operands compare equal and the others by class order,
@@ -228,7 +229,7 @@ fn qualified_columns_read_their_value_and_symbolic_equality_excludes_nulls() {
         (col_meta(None, "x", SqlType::Int), SymVal::Int(x.clone())),
         (col_meta(None, "y", SqlType::Int), SymVal::Int(y.clone())),
     ];
-    let env = Env::new(text_domain_with(&[]), columns);
+    let env = Env::new(TextDomain::from_plans([]), columns);
     env.assert_value(&qcol("orders", "amount"), &int_val(Some(25)));
     let x_eq_y = env.predicate(&bin(BinaryOp::Eq, col("x"), col("y"))).expect("x = y predicate");
     assert_unsat([x_eq_y, Bool::or(&[&x.is_null, &y.is_null])]);

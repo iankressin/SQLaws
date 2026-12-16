@@ -11,9 +11,7 @@ use z3::ast::{Ast, Bool, Int, Real};
 use crate::domain::DecimalRefinement;
 use crate::engine::Encoded;
 use crate::error::{Result, SolverError};
-use crate::sym::{
-    NumericKind, SymInputs, SymInt, SymNumericVal, SymRow, SymTable, SymVal, lookup_table,
-};
+use crate::sym::{NumericKind, SymInt, SymNumericVal, SymRow, SymTable, SymVal, lookup_table};
 use crate::text_domain::{SyntheticLabels, TextDecoder, TextDomain};
 
 #[derive(Debug)]
@@ -45,32 +43,21 @@ impl<'a> Extractor<'a> {
         output_schema: &OutputSchema,
         encoded: &Encoded,
     ) -> Result<ViolationReading> {
-        let counterexample =
-            self.inputs_and_output(catalog, output_schema, &encoded.inputs, &encoded.output)?;
+        let mut inputs = BTreeMap::new();
+        for (table_name, schema) in &catalog.tables {
+            let columns = schema.columns.iter().map(|col| col.name.clone()).collect();
+            let sym_table = lookup_table(&encoded.inputs, table_name)?;
+            let instance = self.table(sym_table, &table_name.to_string(), columns)?;
+            inputs.insert(table_name.clone(), instance);
+        }
+        let output_columns = output_schema.columns.iter().map(|col| col.name.clone());
+        let output = self.table(&encoded.output, "output", output_columns.collect())?;
+        let counterexample = Counterexample { inputs, output };
         let witness = self.witness(&encoded.probes)?;
         Ok(match self.refinement {
             Some(refinement) => ViolationReading::NeedsRefinement(refinement),
             None => ViolationReading::Found { counterexample, witness },
         })
-    }
-
-    fn inputs_and_output(
-        &mut self,
-        catalog: &Catalog,
-        output_schema: &OutputSchema,
-        inputs: &SymInputs,
-        output: &SymTable,
-    ) -> Result<Counterexample> {
-        let mut input_instances = BTreeMap::new();
-        for (table_name, schema) in &catalog.tables {
-            let columns = schema.columns.iter().map(|col| col.name.clone()).collect();
-            let sym_table = lookup_table(inputs, table_name)?;
-            let instance = self.table(sym_table, &table_name.to_string(), columns)?;
-            input_instances.insert(table_name.clone(), instance);
-        }
-        let output_columns = output_schema.columns.iter().map(|col| col.name.clone());
-        let output = self.table(output, "output", output_columns.collect())?;
-        Ok(Counterexample { inputs: input_instances, output })
     }
 
     fn witness(&mut self, probes: &[SymTable]) -> Result<Witness> {

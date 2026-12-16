@@ -75,7 +75,10 @@ impl TextDomain {
     ) -> Result<Self> {
         let mut collected = Vocabulary::default();
         for plan in plans {
-            collect_plan_literals(plan, &mut collected);
+            collected.ordered |= plan.nodes().into_iter().any(needs_text_order);
+            for scalar in plan.scalar_nodes() {
+                collect_scalar_literal(scalar, &mut collected);
+            }
         }
         if !collected.patterns.is_empty() {
             let slots = ranks::text_slots(catalog, bound)?;
@@ -136,13 +139,6 @@ impl TextDecoder<'_> {
         }
         let literal = |name: &str| self.domain.id_for_literal(name).is_some();
         self.extras.label(id, 's', literal)
-    }
-}
-
-fn collect_plan_literals(plan: &RelationalExpression, out: &mut Vocabulary) {
-    out.ordered |= plan.nodes().into_iter().any(needs_text_order);
-    for scalar in plan.scalar_nodes() {
-        collect_scalar_literal(scalar, out);
     }
 }
 
