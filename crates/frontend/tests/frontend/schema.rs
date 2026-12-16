@@ -71,6 +71,7 @@ fn assert_toml_error(input: &str, fragment: &str, spanned: &str) {
     assert_eq!(actual_spanned, spanned, "span of `{message}`");
 }
 
+/// A schema whose `users` table spells out every column key, followed by [`MULTI_TABLE_ORDERS`].
 const MULTI_TABLE_SCHEMA_TOML: &str = r#"
 max_bound = 5
 
@@ -81,18 +82,10 @@ columns = [
   { name = "email", type = "text", nullable = false },
   { name = "active", type = "bool", nullable = true },
 ]
-
-[[tables]]
-name = "orders"
-columns = [
-  { name = "id", type = "int", nullable = false },
-  { name = "user_id", type = "int", nullable = false },
-  { name = "note", type = "text" },
-  { name = "placed_on", type = "date", nullable = false },
-  { name = "placed_at", type = "timestamp" },
-  { name = "settled_at", type = "timestamptz" },
-]
 "#;
+
+const MULTI_TABLE_ORDERS: &str = "orders(id int not null, user_id int not null, note text, \
+    placed_on date not null, placed_at timestamp, settled_at timestamptz)";
 
 /// Axioms over [`MULTI_TABLE_SCHEMA_TOML`]: each line of fields (`; ` stands for a newline) is
 /// followed by the indented label of the axiom.
@@ -120,9 +113,9 @@ fn parses_valid_multi_table_schema_with_all_types_and_axioms_regardless_of_searc
     ];
     let expected_catalog =
         catalog(&[(TableName::public("users"), users), (TableName::public("orders"), orders)]);
-    let search_path =
-        format!("{MULTI_TABLE_SCHEMA_TOML}\n[session]\nsearch_path = [\"analytics\"]\n");
-    for tables in [MULTI_TABLE_SCHEMA_TOML, &search_path] {
+    let schema = MULTI_TABLE_SCHEMA_TOML.to_owned() + &schema_toml(MULTI_TABLE_ORDERS);
+    let search_path = format!("{schema}\n[session]\nsearch_path = [\"analytics\"]\n");
+    for tables in [&schema, &search_path] {
         let spec = assert_axiom_labels(tables, &cases(MULTI_TABLE_AXIOMS));
         assert_eq!(spec.catalog(), &expected_catalog);
         assert_eq!(spec.default_max_bound().get(), 5);
