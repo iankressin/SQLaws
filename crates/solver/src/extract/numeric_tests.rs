@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use sqlws_ir::numeric::{MAX_FRACTIONAL_DIGITS, MAX_INTEGER_DIGITS};
 
-use crate::test_support::test_prelude::*;
+use crate::test_support::*;
 
 use super::{DecimalReading, SmtReal, parse_smt_real, read_plain_decimal, terminating_scale};
 
@@ -68,22 +68,14 @@ fn smt_reals_parse_plain_and_fraction_numerals_and_terminate_only_within_postgre
     {
         assert_eq!(parse_smt_real(bad), Err(SolverError::RealParseFailed { raw: bad.to_owned() }));
     }
+    for (denominator, scale) in [("1", 0), ("2", 1), ("8", 3), ("5", 1), ("40", 3), ("1024", 10)] {
+        assert_eq!(terminating_scale(denominator), Some(scale), "{denominator}");
+    }
     let max_scale = format!("1{}", "0".repeat(16_383));
+    assert_eq!(terminating_scale(&max_scale), Some(MAX_FRACTIONAL_DIGITS));
     let beyond = format!("1{}", "0".repeat(16_384));
-    for (denominator, expected) in [
-        ("1", Some(0)),
-        ("2", Some(1)),
-        ("8", Some(3)),
-        ("5", Some(1)),
-        ("40", Some(3)),
-        ("1024", Some(10)),
-        ("3", None),
-        ("6", None),
-        ("0", None),
-        (max_scale.as_str(), Some(MAX_FRACTIONAL_DIGITS)),
-        (beyond.as_str(), None),
-    ] {
-        assert_eq!(terminating_scale(denominator), expected, "{denominator:.8}");
+    for denominator in ["3", "6", "0", beyond.as_str()] {
+        assert_eq!(terminating_scale(denominator), None, "{denominator:.8}");
     }
 }
 
@@ -105,44 +97,32 @@ fn plain_decimals_beyond_postgresql_limits_name_the_refinement_that_excludes_the
     assert_eq!(read_plain_decimal("1.2.3", "raw"), malformed);
 }
 
-fn numeric_cell(value: SymNumericVal) -> SymVal {
-    SymVal::Numeric(SymNumeric::non_null(value))
-}
-
 #[test]
-fn numeric_cells_decode_the_four_postgresql_categories_and_reject_other_kinds() {
+fn numeric_cells_decode_postgresql_values_reject_other_kinds_and_request_needed_refinements() {
     with_empty_extractor(|extractor| {
+        let cell_of = |value: SymNumericVal| SymVal::Numeric(SymNumeric::non_null(value));
         let huge = format!("-{}.{}", "9".repeat(45), "0".repeat(20) + "1");
         for text in ["-Infinity", "0", "12.5", "-0.001", "7", "Infinity", "NaN", huge.as_str()] {
             let cell = extractor.cell(&numeric_val(Some(text)), "t[0].n");
             assert_eq!(cell, Ok(CellValue::Numeric(numeric(text))), "{text}");
         }
         assert_eq!(extractor.cell(&numeric_val(None), "t[0].n"), Ok(CellValue::Null));
-        let nan = numeric_cell(SymNumericVal::special(NumericKind::NaN));
+        let nan = cell_of(SymNumericVal::special(NumericKind::NaN));
         assert_eq!(extractor.cell(&nan, "t[0].n"), Ok(CellValue::Numeric(numeric("NaN"))));
         assert_eq!(extractor.refinement, None);
         for raw in [-1, 4, 7] {
-            let bad = numeric_cell(SymNumericVal { kind: Int::from_i64(raw), finite: real_zero() });
+            let bad = cell_of(SymNumericVal { kind: Int::from_i64(raw), finite: real_zero() });
             let out_of_domain = SolverError::NumericKindOutOfDomain { raw: i128::from(raw) };
             assert_eq!(extractor.cell(&bad, "t[0].n"), Err(out_of_domain));
         }
-    });
-}
-
-#[test]
-fn numeric_cells_postgresql_cannot_store_request_refinement() {
-    with_empty_extractor(|extractor| {
-        let finite = |value| numeric_cell(SymNumericVal::finite(value));
         let tiny = Real::from_rational_str("1", &format!("1{}", "0".repeat(16_384))).expect("tiny");
-        for (value, refinement) in [
-            (Real::from_rational(1, 3), DecimalRefinement::Scale),
-            (tiny, DecimalRefinement::Scale),
-        ] {
-            assert_eq!(extractor.cell(&finite(value), "t[0].n"), Ok(CellValue::Null));
-            assert_eq!(extractor.refinement, Some(refinement));
+        for value in [Real::from_rational(1, 3), tiny] {
+            let unstorable = cell_of(SymNumericVal::finite(value));
+            assert_eq!(extractor.cell(&unstorable, "t[0].n"), Ok(CellValue::Null));
+            assert_eq!(extractor.refinement, Some(DecimalRefinement::Scale));
         }
         extractor.placeholder_pending_refinement(DecimalRefinement::ScaleAndMagnitude);
-        let seventh = finite(Real::from_rational(1, 7));
+        let seventh = cell_of(SymNumericVal::finite(Real::from_rational(1, 7)));
         assert_eq!(extractor.cell(&seventh, "t[0].n"), Ok(CellValue::Null));
         assert_eq!(extractor.refinement, Some(DecimalRefinement::ScaleAndMagnitude));
     });

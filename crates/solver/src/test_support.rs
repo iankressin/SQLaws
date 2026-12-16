@@ -3,6 +3,7 @@ use std::fmt::Debug;
 pub(crate) use std::collections::BTreeSet;
 
 pub(crate) use sqlws_ir::*;
+use z3::Model;
 pub(crate) use z3::ast::{Ast, Bool, Int, Real};
 pub(crate) use z3::{SatResult, Solver};
 
@@ -16,26 +17,26 @@ pub(crate) use crate::sym::{
 pub(crate) use crate::text_domain::TextDomain;
 pub(crate) use crate::z3_ops::{pow10_int, real_zero};
 
-pub(crate) fn eval_z3_bool(ast: &Bool) -> bool {
+fn empty_model() -> Model {
     let solver = Solver::new();
     assert_eq!(solver.check(), SatResult::Sat);
-    let model = solver.get_model().expect("satisfiable solver must yield a model");
-    let value = model.eval(ast, true).and_then(|value| value.as_bool()).expect("bool model");
-    let uniqueness = Solver::new();
-    uniqueness.assert(if value { ast.not() } else { ast.clone() });
-    assert_eq!(uniqueness.check(), SatResult::Unsat);
-    value
+    solver.get_model().expect("satisfiable solver must yield a model")
+}
+
+pub(crate) fn eval_z3_bool(ast: &Bool) -> bool {
+    ast.simplify().as_bool().unwrap_or_else(|| {
+        let value = empty_model().eval(ast, true).and_then(|value| value.as_bool()).expect("bool");
+        assert_unsat(&[&ast.eq(Bool::from_bool(value)).not()]);
+        value
+    })
 }
 
 pub(crate) fn eval_z3_int(ast: &Int) -> i64 {
-    let solver = Solver::new();
-    assert_eq!(solver.check(), SatResult::Sat);
-    let model = solver.get_model().expect("satisfiable solver must yield a model");
-    let value = model.eval(ast, true).and_then(|evaluated| evaluated.as_i64()).expect("int model");
-    let uniqueness = Solver::new();
-    uniqueness.assert(ast.eq(Int::from_i64(value)).not());
-    assert_eq!(uniqueness.check(), SatResult::Unsat);
-    value
+    ast.simplify().as_i64().unwrap_or_else(|| {
+        let value = empty_model().eval(ast, true).and_then(|value| value.as_i64()).expect("int");
+        assert_unsat(&[&ast.eq(Int::from_i64(value)).not()]);
+        value
+    })
 }
 
 pub(crate) fn check(constraints: &[Bool], extra: impl IntoIterator<Item = Bool>) -> SatResult {
@@ -47,11 +48,8 @@ pub(crate) fn check(constraints: &[Bool], extra: impl IntoIterator<Item = Bool>)
 }
 
 pub(crate) fn assert_unsat(constraints: &[&Bool]) {
-    let solver = Solver::new();
-    for constraint in constraints {
-        solver.assert(*constraint);
-    }
-    assert_eq!(solver.check(), SatResult::Unsat);
+    let constraints = constraints.iter().map(|&constraint| constraint.clone());
+    assert_eq!(check(&[], constraints), SatResult::Unsat);
 }
 
 pub(crate) fn mk_bool(is_null: bool, val: bool) -> SymBool {
@@ -103,33 +101,26 @@ pub(crate) fn numeric_sym(text: &str) -> SymNumericVal {
 }
 
 pub(crate) fn numeric_val(text: Option<&str>) -> SymVal {
-    SymVal::Numeric(
-        text.map_or_else(SymNumeric::null, |text| SymNumeric::non_null(numeric_sym(text))),
-    )
+    let value = text.map_or_else(SymNumeric::null, |text| SymNumeric::non_null(numeric_sym(text)));
+    SymVal::Numeric(value)
 }
 
 pub(crate) fn assert_numeric_eq(actual: &SymNumericVal, expected: &str) {
-    let differs = Solver::new();
-    differs.assert(actual.equals(&numeric_sym(expected)).not());
-    assert_eq!(differs.check(), SatResult::Unsat, "numeric value must equal {expected}");
-    let non_canonical = Solver::new();
-    non_canonical.assert(actual.is_kind(NumericKind::Finite).not());
-    non_canonical.assert(actual.finite.eq(real_zero()).not());
-    assert_eq!(non_canonical.check(), SatResult::Unsat, "special values keep finite = 0");
+    let equal = actual.equals(&numeric_sym(expected));
+    assert!(eval_z3_bool(&equal), "numeric value must equal {expected}");
+    let canonical =
+        Bool::or(&[&actual.is_kind(NumericKind::Finite), &actual.finite.eq(real_zero())]);
+    assert!(eval_z3_bool(&canonical), "special values keep finite = 0");
 }
 
-pub(crate) fn assert_int_sym(actual: &SymInt, expected: Option<i64>, row: &dyn Debug) {
-    assert_eq!(eval_z3_bool(&actual.is_null), expected.is_none(), "is_null: {row:?}");
-    if let Some(expected) = expected {
-        assert_eq!(eval_z3_int(&actual.val), expected, "value: {row:?}");
-    }
+pub(crate) fn assert_same_val(actual: &SymVal, expected: &SymVal) {
+    let same = actual.is_not_distinct_from(expected).expect("values of the same type");
+    assert!(eval_z3_bool(&same), "{actual:?} is distinct from {expected:?}");
 }
 
-pub(crate) fn assert_numeric_sym(actual: &SymNumeric, expected: Option<&str>, row: &dyn Debug) {
-    assert_eq!(eval_z3_bool(&actual.is_null), expected.is_none(), "is_null: {row:?}");
-    if let Some(text) = expected {
-        assert_numeric_eq(&actual.val, text);
-    }
+pub(crate) fn assert_vals(actual: &[SymVal], expected: &[SymVal]) {
+    assert_eq!(actual.len(), expected.len());
+    actual.iter().zip(expected).for_each(|(actual, expected)| assert_same_val(actual, expected));
 }
 
 pub(crate) fn civil_date(year: i32, month: u8, day: u8) -> Date {
@@ -151,14 +142,7 @@ pub(crate) fn catalog<const N: usize>(tables: [(&str, Vec<ColumnDef>); N]) -> Ca
 }
 
 pub(crate) fn col_meta(qualifier: Option<&str>, name: &str, ty: SqlType) -> OutputColumn {
-    col_meta_qualified(qualifier.map(|table| TableName::public(table).qualifier()), name, ty)
-}
-
-pub(crate) fn col_meta_qualified(
-    qualifier: Option<TableQualifier>,
-    name: &str,
-    ty: SqlType,
-) -> OutputColumn {
+    let qualifier = qualifier.map(|table| TableName::public(table).qualifier());
     OutputColumn { qualifier, name: ColumnName::new(name), ty: ty.into(), nullable: true }
 }
 
@@ -168,14 +152,6 @@ pub(crate) fn sym_row(present: bool, vals: Vec<SymVal>) -> SymRow {
 
 pub(crate) fn sym_table(schema: Vec<OutputColumn>, rows: Vec<SymRow>) -> SymTable {
     SymTable { schema: OutputSchema::from_columns(schema), rows }
-}
-
-pub(crate) fn sym_table_with_scopes(
-    schema: Vec<OutputColumn>,
-    scopes: BTreeSet<TableQualifier>,
-    rows: Vec<SymRow>,
-) -> SymTable {
-    SymTable { schema: OutputSchema::with_scopes(schema, scopes), rows }
 }
 
 pub(crate) fn uref(name: &str) -> ColumnRef {
@@ -249,14 +225,18 @@ pub(crate) fn filter(input: Plan, predicate: Expr) -> Plan {
     RelationalExpression::Filter { input: Box::new(input), predicate }
 }
 
-pub(crate) fn project(input: Plan, items: Vec<(Expr, &str)>) -> Plan {
-    let item = |(expr, alias): (_, &str)| ProjectionItem { expr, alias: ColumnName::new(alias) };
+pub(crate) fn project(input: Plan, items: Vec<(Expr, impl Into<String>)>) -> Plan {
+    let item = |(expr, alias)| ProjectionItem { expr, alias: ColumnName::new(alias) };
     let items = items.into_iter().map(item).collect();
     RelationalExpression::Project { input: Box::new(input), items }
 }
 
 pub(crate) fn join(kind: JoinKind, left: Plan, right: Plan, on: Expr) -> Plan {
     RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on }
+}
+
+pub(crate) fn count_star(alias: &str) -> AggregateExpression {
+    AggregateExpression { op: AggOp::count_star(), alias: ColumnName::new(alias) }
 }
 
 pub(crate) fn assert_invariant_err<T>(result: &Result<T, SolverError>) {
@@ -279,6 +259,22 @@ pub(crate) enum TriBool {
     True,
 }
 
+impl TriBool {
+    pub(crate) fn kleene_not(self) -> Self {
+        match self {
+            Self::False => Self::True,
+            Self::Unknown => Self::Unknown,
+            Self::True => Self::False,
+        }
+    }
+}
+
+impl From<bool> for TriBool {
+    fn from(holds: bool) -> Self {
+        if holds { Self::True } else { Self::False }
+    }
+}
+
 pub(crate) fn assert_sym_bool(actual: &SymBool, expected: TriBool, row: &dyn Debug) {
     assert_eq!(eval_z3_bool(&actual.is_null), expected == TriBool::Unknown, "is_null: {row:?}");
     assert_eq!(eval_z3_bool(&actual.is_true()), expected == TriBool::True, "is_true: {row:?}");
@@ -289,14 +285,5 @@ pub(crate) fn assert_sym_bool(actual: &SymBool, expected: TriBool, row: &dyn Deb
 }
 
 pub(crate) fn with_empty_extractor<R>(check: impl FnOnce(&mut Extractor<'_>) -> R) -> R {
-    let solver = Solver::new();
-    assert_eq!(solver.check(), SatResult::Sat);
-    let model = solver.get_model().expect("empty solver must produce a model");
-    let text_domain = TextDomain::from_plans([]);
-    check(&mut Extractor::new(&model, &text_domain))
-}
-
-/// Every helper above, for `use crate::test_support::test_prelude::*;` in unit tests.
-pub(crate) mod test_prelude {
-    pub(crate) use super::*;
+    check(&mut Extractor::new(&empty_model(), &TextDomain::from_plans([])))
 }

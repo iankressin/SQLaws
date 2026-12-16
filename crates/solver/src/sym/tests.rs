@@ -1,12 +1,9 @@
 use crate::test_support::TriBool::{False, True, Unknown};
-use crate::test_support::test_prelude::*;
+use crate::test_support::*;
 
 use super::{SymBool, SymInt, SymTable, SymVal};
 
-fn assert_null_of_type(ty: SqlType) {
-    let null = SymVal::null_of_type(ty);
-    assert_eq!(null.sql_type(), ty);
-    assert!(eval_z3_bool(null.is_null()), "{ty}");
+fn assert_zero_payload(null: &SymVal) {
     match null {
         SymVal::Int(sym)
         | SymVal::Text(sym)
@@ -22,8 +19,9 @@ fn assert_null_of_type(ty: SqlType) {
 #[test]
 fn values_report_type_and_nullness_and_typed_nulls_expose_only_their_own_accessors() {
     for ty in ALL_SQL_TYPES {
-        assert_null_of_type(ty);
         let null = SymVal::null_of_type(ty);
+        assert_eq!(null.sql_type(), ty);
+        assert!(eval_z3_bool(null.is_null()), "{ty}");
         let int_encoded_orderable = ty.is_orderable() && ty != SqlType::Numeric;
         assert_eq!(null.as_int_orderable().is_ok(), int_encoded_orderable, "{ty}");
         assert_eq!(null.as_int().is_ok(), ty == SqlType::Int, "{ty}");
@@ -32,6 +30,7 @@ fn values_report_type_and_nullness_and_typed_nulls_expose_only_their_own_accesso
         assert_eq!(null.is_numeric(), ty == SqlType::Numeric, "{ty}");
         let promotable = matches!(ty, SqlType::Int | SqlType::Numeric);
         assert_eq!(null.to_numeric().is_ok(), promotable, "{ty}");
+        assert_zero_payload(&null);
     }
     for (value, ty) in [
         (int_val(Some(42)), SqlType::Int),
@@ -50,18 +49,12 @@ const KLEENE_INPUTS: [(bool, bool, TriBool); 4] =
 
 #[test]
 fn kleene_truth_tables_and_symbolic_identities_hold() {
-    let kleene_not = |input| match input {
-        True => False,
-        False => True,
-        Unknown => Unknown,
-    };
     assert_sym_bool(&SymBool::null(), Unknown, &"SymBool::null()");
     for (is_null, val, kind) in KLEENE_INPUTS {
         let lhs = mk_bool(is_null, val);
-        assert_eq!(eval_z3_bool(&lhs.is_true()), kind == True);
-        assert_eq!(eval_z3_bool(&lhs.is_false()), kind == False);
+        assert_sym_bool(&lhs, kind, &(is_null, val));
         let negated = lhs.kleene_not();
-        assert_sym_bool(&negated, kleene_not(kind), &("NOT", kind));
+        assert_sym_bool(&negated, kind.kleene_not(), &("NOT", kind));
         assert_eq!(eval_z3_bool(&negated.val), !val);
         for (r_null, r_val, r_kind) in KLEENE_INPUTS {
             let rhs = mk_bool(r_null, r_val);
@@ -150,7 +143,8 @@ fn equality_operations_handle_values_nulls_and_type_mismatches() {
     }
 }
 
-fn assert_resolves(table: &SymTable, cases: &[(ColumnRef, Result<usize, &str>)]) {
+fn assert_resolves(schema: OutputSchema, cases: &[(ColumnRef, Result<usize, &str>)]) {
+    let table = SymTable { schema, rows: Vec::new() };
     for (column, expected) in cases {
         let resolved = table.resolve(column);
         assert!(matches!(resolved, Ok(_) | Err(SolverError::Ir(_))), "{column:?}: {resolved:?}");
@@ -160,19 +154,13 @@ fn assert_resolves(table: &SymTable, cases: &[(ColumnRef, Result<usize, &str>)])
 }
 
 #[test]
-fn sym_table_resolve_handles_qualified_unqualified_unknown_and_ambiguous() {
-    let null_row = [SqlType::Int, SqlType::Text, SqlType::Bool, SqlType::Int]
-        .map(SymVal::null_of_type)
-        .to_vec();
-    let table = sym_table(
-        vec![
-            col_meta(Some("users"), "id", SqlType::Int),
-            col_meta(Some("orders"), "id", SqlType::Text),
-            col_meta(Some("users"), "active", SqlType::Bool),
-            col_meta(None, "total", SqlType::Int),
-        ],
-        vec![sym_row(true, null_row)],
-    );
+fn sym_table_resolve_checks_qualifiers_scopes_and_unknown_or_ambiguous_tables_and_columns() {
+    let schema = vec![
+        col_meta(Some("users"), "id", SqlType::Int),
+        col_meta(Some("orders"), "id", SqlType::Text),
+        col_meta(Some("users"), "active", SqlType::Bool),
+        col_meta(None, "total", SqlType::Int),
+    ];
     let cases = [
         (qref("users", "id"), Ok(0)),
         (qref("orders", "id"), Ok(1)),
@@ -183,19 +171,15 @@ fn sym_table_resolve_handles_qualified_unqualified_unknown_and_ambiguous() {
         (uref("missing"), Err("unknown column `missing`")),
         (uref("id"), Err("ambiguous column `id`")),
     ];
-    assert_resolves(&table, &cases);
+    assert_resolves(OutputSchema::from_columns(schema), &cases);
     let id_twice = [SqlType::Int, SqlType::Text].map(|ty| col_meta(Some("users"), "id", ty));
-    let duplicated = sym_table(id_twice.to_vec(), Vec::new());
-    assert_resolves(&duplicated, &[(qref("users", "id"), Err("ambiguous column `id`"))]);
-}
-
-#[test]
-fn sym_table_resolve_checks_table_qualifier_ambiguity_and_scopes_before_column_lookup() {
+    let duplicated = OutputSchema::from_columns(id_twice.into());
+    assert_resolves(duplicated, &[(qref("users", "id"), Err("ambiguous column `id`"))]);
+    let int_column = |name| col_meta(None, name, SqlType::Int);
     let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
-    let s1_column = |name| col_meta_qualified(Some(s1.qualifier()), name, SqlType::Int);
-    let s2_id = col_meta_qualified(Some(s2.qualifier()), "id", SqlType::Int);
+    let s1_column = |name| OutputColumn { qualifier: Some(s1.qualifier()), ..int_column(name) };
+    let s2_id = OutputColumn { qualifier: Some(s2.qualifier()), ..int_column("id") };
     let ambiguous = Err("ambiguous table reference `orders`");
-    let two_schemas = sym_table(vec![s1_column("id"), s1_column("only_s1"), s2_id], Vec::new());
     let cases = [
         (qref_in(s1.clone(), "only_s1"), Ok(1)),
         (qref_in(s2.clone(), "id"), Ok(2)),
@@ -203,14 +187,15 @@ fn sym_table_resolve_checks_table_qualifier_ambiguity_and_scopes_before_column_l
         (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
         (qref_in(RelationName::new("ghost"), "id"), Err("unknown column `ghost.id`")),
     ];
-    assert_resolves(&two_schemas, &cases);
+    let two_schemas = vec![s1_column("id"), s1_column("only_s1"), s2_id];
+    assert_resolves(OutputSchema::from_columns(two_schemas), &cases);
     let scopes = BTreeSet::from([s1.qualifier(), s2.qualifier()]);
-    let with_empty_s2_scope = sym_table_with_scopes(vec![s1_column("only_s1")], scopes, Vec::new());
+    let with_empty_s2_scope = OutputSchema::with_scopes(vec![s1_column("only_s1")], scopes);
     let cases = [
         (qref_in(s1, "only_s1"), Ok(0)),
         (uref("only_s1"), Ok(0)),
         (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
         (qref_in(s2, "only_s1"), Err("unknown column `s2.orders.only_s1`")),
     ];
-    assert_resolves(&with_empty_s2_scope, &cases);
+    assert_resolves(with_empty_s2_scope, &cases);
 }
