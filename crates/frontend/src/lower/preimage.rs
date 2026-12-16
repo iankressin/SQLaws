@@ -381,7 +381,6 @@ impl Piece {
 
 #[cfg(test)]
 mod tests {
-    use std::cmp::Ordering;
     use std::collections::BTreeSet;
 
     use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
@@ -517,19 +516,28 @@ mod tests {
         dates.into_iter().map(TemporalValue::Date).collect()
     }
 
+    /// Asserts that `c OP instant` lowers, for every `OP`, to a predicate that holds for exactly
+    /// the probed values of `ty` that compare with `instant` as `OP` in the session zone.
     fn assert_lowering_matches(
         session: &SessionSettings,
+        rules: &ZoneRules,
         ty: TemporalType,
         instant: Timestamp,
-        values: &[TemporalValue],
-        ordering: impl Fn(TemporalValue) -> Ordering,
     ) {
+        let values = match ty {
+            TemporalType::Date => probed_dates(instant),
+            TemporalType::Timestamp => probed_locals(rules, instant),
+            TemporalType::TimestampTz => panic!("a timestamptz column compares without a preimage"),
+        };
+        let as_instant =
+            |value: &TemporalValue| value.cmp_as_instant(instant, session).expect("comparable");
+        let orderings: Vec<_> = values.iter().map(as_instant).collect();
         for op in OPS {
             let predicate = lowered(ty, op, instant, session);
-            for value in values {
+            for (value, ordering) in values.iter().zip(&orderings) {
                 assert_eq!(
                     holds(&predicate, *value),
-                    op.holds(ordering(*value)),
+                    op.holds(*ordering),
                     "{:?}: c {op:?} {} lowered to {predicate}, at c = {value:?}",
                     session.time_zone,
                     instant.display_utc()
@@ -538,59 +546,39 @@ mod tests {
         }
     }
 
-    fn assert_timestamp_preimages(zone: &str, from: Timestamp, to: Timestamp) {
+    fn assert_transitions(zone: &str, ty: TemporalType, from: Timestamp, to: Timestamp) {
         let session = session(zone);
         let rules = session.zone_rules().expect("bundled zone");
         let instants = probed_instants(&rules, from, to);
         assert!(!instants.is_empty(), "{zone} has no transitions in range");
         for instant in instants {
-            let ordering = |value: TemporalValue| match rules.local_to_instant(timestamp_of(value))
-            {
-                Ok(converted) => converted.cmp(&instant),
-                Err(_) => value.cmp_as_instant(instant, &session).expect("comparable"),
-            };
-            let locals = probed_locals(&rules, instant);
-            assert_lowering_matches(&session, TemporalType::Timestamp, instant, &locals, ordering);
-        }
-    }
-
-    fn timestamp_of(value: TemporalValue) -> Timestamp {
-        let TemporalValue::Timestamp(timestamp) = value else { panic!("not a timestamp") };
-        timestamp
-    }
-
-    fn assert_date_preimages(zone: &str, from: Timestamp, to: Timestamp) {
-        let session = session(zone);
-        let rules = session.zone_rules().expect("bundled zone");
-        for instant in probed_instants(&rules, from, to) {
-            let ordering =
-                |value: TemporalValue| value.cmp_as_instant(instant, &session).expect("comparable");
-            let dates = probed_dates(instant);
-            assert_lowering_matches(&session, TemporalType::Date, instant, &dates, ordering);
+            assert_lowering_matches(&session, &rules, ty, instant);
         }
     }
 
     #[test]
     fn timestamp_preimages_match_the_conversion_around_transitions() {
+        let ty = TemporalType::Timestamp;
         let zones_over_2026 = ["America/New_York", "Australia/Lord_Howe", "Europe/Dublin"];
         for zone in zones_over_2026.into_iter().chain(LARGE_OFFSET_DAYLIGHT_ZONES) {
-            assert_timestamp_preimages(zone, utc(2026, 1, 1), utc(2027, 1, 1));
+            assert_transitions(zone, ty, utc(2026, 1, 1), utc(2027, 1, 1));
         }
-        assert_timestamp_preimages("America/Sao_Paulo", utc(2018, 10, 1), utc(2019, 3, 1));
-        assert_timestamp_preimages("Pacific/Apia", utc(2011, 9, 1), utc(2012, 1, 1));
-        assert_timestamp_preimages("Europe/Moscow", utc(2011, 3, 1), utc(2011, 4, 1));
-        assert_timestamp_preimages("Europe/Moscow", utc(2014, 10, 1), utc(2014, 11, 1));
-        assert_timestamp_preimages("Asia/Kathmandu", utc(1985, 1, 1), utc(1987, 1, 1));
+        assert_transitions("America/Sao_Paulo", ty, utc(2018, 10, 1), utc(2019, 3, 1));
+        assert_transitions("Pacific/Apia", ty, utc(2011, 9, 1), utc(2012, 1, 1));
+        assert_transitions("Europe/Moscow", ty, utc(2011, 3, 1), utc(2011, 4, 1));
+        assert_transitions("Europe/Moscow", ty, utc(2014, 10, 1), utc(2014, 11, 1));
+        assert_transitions("Asia/Kathmandu", ty, utc(1985, 1, 1), utc(1987, 1, 1));
     }
 
     #[test]
     fn date_preimages_match_the_conversion_around_transitions() {
+        let ty = TemporalType::Date;
         let zones_over_2026 = ["America/Santiago", "America/New_York", "America/Havana"];
         for zone in zones_over_2026.into_iter().chain(LARGE_OFFSET_DAYLIGHT_ZONES) {
-            assert_date_preimages(zone, utc(2026, 1, 1), utc(2027, 1, 1));
+            assert_transitions(zone, ty, utc(2026, 1, 1), utc(2027, 1, 1));
         }
-        assert_date_preimages("America/Sao_Paulo", utc(2018, 10, 1), utc(2019, 3, 1));
-        assert_date_preimages("Pacific/Apia", utc(2011, 9, 1), utc(2012, 1, 1));
+        assert_transitions("America/Sao_Paulo", ty, utc(2018, 10, 1), utc(2019, 3, 1));
+        assert_transitions("Pacific/Apia", ty, utc(2011, 9, 1), utc(2012, 1, 1));
     }
 
     #[test]
@@ -600,20 +588,13 @@ mod tests {
         let week_later = 6 * MICROS_PER_DAY + 23 * MICROS_PER_HOUR;
         let instants = [0, week_later, week_later + 1, week_later - MICROS_PER_HOUR].map(after);
         for zone in FIXED_POSIX_ZONES {
+            let session = session(zone);
+            let rules = session.zone_rules().expect("known zone");
             for instant in instants {
-                assert_conversions_match(&session(zone), instant);
+                assert_lowering_matches(&session, &rules, TemporalType::Date, instant);
+                assert_lowering_matches(&session, &rules, TemporalType::Timestamp, instant);
             }
         }
-    }
-
-    fn assert_conversions_match(session: &SessionSettings, instant: Timestamp) {
-        let rules = session.zone_rules().expect("known zone");
-        let ordering =
-            |value: TemporalValue| value.cmp_as_instant(instant, session).expect("comparable");
-        let dates = probed_dates(instant);
-        assert_lowering_matches(session, TemporalType::Date, instant, &dates, ordering);
-        let locals = probed_locals(&rules, instant);
-        assert_lowering_matches(session, TemporalType::Timestamp, instant, &locals, ordering);
     }
 
     #[test]
