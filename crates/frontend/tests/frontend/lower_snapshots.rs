@@ -1,11 +1,17 @@
 use sqlws_frontend::{
-    FrontendError, LoweredQuery, PreparedQuery, QueryDirectives, SchemaSpec, SpannedLaw, TextSpan,
-    parse_and_lower_sql, parse_schema_toml, parse_sql_directives, prepare_query,
+    FrontendError, LoweredQuery, PreparedQuery, QueryDirectives, TextSpan, parse_sql_directives,
+    prepare_query,
 };
+use sqlws_ir::SqlType::{Int, Numeric, Text};
 use sqlws_ir::{
-    AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, JoinKind, OutputColumn,
-    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
-    TableQualifier, VerificationBound,
+    AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, JoinKind, ProjectionItem,
+    RelationName, RelationalExpression, ScalarExpression, TableName, TableQualifier,
+    VerificationBound,
+};
+
+use crate::common::{
+    self, ColumnSummary, assert_unsupported, ir_source, parse_schema, schema_summary, span_slice,
+    span_text,
 };
 
 const SAMPLE_SCHEMA_TOML: &str = r#"
@@ -71,246 +77,163 @@ parent_table = "customers"
 parent_column = "customer_id"
 "#;
 
-fn sample_schema() -> SchemaSpec {
-    parse_schema_toml(SAMPLE_SCHEMA_TOML).expect("sample schema should parse")
-}
+const SHARED_ID_SCHEMA_TOML: &str = r#"
+[[tables]]
+name = "orders"
+columns = [
+  { name = "id", type = "int", nullable = false },
+  { name = "customer_id", type = "int", nullable = true },
+  { name = "amount", type = "int", nullable = false },
+]
+
+[[tables]]
+name = "customers"
+columns = [
+  { name = "id", type = "int", nullable = false },
+]
+"#;
 
 fn lower_ok(sql: &str) -> LoweredQuery {
-    let schema = sample_schema();
-    parse_and_lower_sql(sql, schema.catalog(), schema.session())
-        .expect("query should parse and lower")
+    common::lower_ok(SAMPLE_SCHEMA_TOML, sql)
 }
 
 fn lower_err(sql: &str) -> FrontendError {
-    let schema = sample_schema();
-    parse_and_lower_sql(sql, schema.catalog(), schema.session())
-        .expect_err("query should fail lowering")
+    common::lower_err(SAMPLE_SCHEMA_TOML, sql)
 }
 
-fn schema_summary(columns: &[OutputColumn]) -> Vec<(&str, SqlType, bool)> {
-    columns.iter().map(|col| (col.name.as_str(), col.ty, col.nullable)).collect()
-}
-
-fn assert_span_in_bounds(sql: &str, span: TextSpan) {
-    let end = span.offset + span.len;
-    assert!(end <= sql.len(), "span {span:?} exceeds sql len {}", sql.len());
-    assert!(sql.is_char_boundary(span.offset), "span offset {span:?} not on char boundary");
-    assert!(sql.is_char_boundary(end), "span end {span:?} not on char boundary");
-}
-
-fn assert_spanned_laws_in_bounds(sql: &str, laws: &[SpannedLaw]) {
-    for entry in laws {
-        assert!(entry.span.len > 0, "expected non-empty law directive span");
-        assert_span_in_bounds(sql, entry.span);
-    }
-}
-
-fn assert_unsupported_with_span(sql: &str) -> TextSpan {
+fn unsupported_span(sql: &str) -> TextSpan {
     let err = lower_err(sql);
-    let FrontendError::UnsupportedConstruct { span, .. } = err else {
-        panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
+    let FrontendError::UnsupportedConstruct { span: Some(span), .. } = err else {
+        panic!("expected a spanned UnsupportedConstruct for `{sql}`, got {err:?}");
     };
-    let text_span = span.expect("expected non-empty span for unsupported construct");
-    assert!(text_span.len > 0, "expected non-zero span length for `{sql}`");
-    assert_span_in_bounds(sql, text_span);
-    text_span
+    assert!(!span_slice(sql, span).is_empty(), "expected a non-empty span for `{sql}`");
+    span
 }
 
-fn lower_ir_err(sql: &str) -> (IrError, TextSpan) {
+fn ir_error(sql: &str) -> (IrError, &str) {
     let err = lower_err(sql);
-    let FrontendError::Ir { source, span } = err else {
-        panic!("expected Ir for `{sql}`, got {err:?}");
-    };
-    let text_span = span.expect("expected span on IR error");
-    assert_span_in_bounds(sql, text_span);
-    (source, text_span)
+    (ir_source(&err).clone(), span_text(sql, &err))
 }
 
-fn span_text(sql: &str, span: TextSpan) -> &str {
-    &sql[span.offset..span.offset + span.len]
-}
-
-fn assert_missing_alias_with_span(sql: &str) {
-    let err = lower_err(sql);
-    let FrontendError::MissingAlias { span, .. } = err else {
-        panic!("expected MissingAlias for `{sql}`, got {err:?}");
-    };
-    let text_span = span.expect("expected non-empty span for missing alias");
-    assert!(text_span.len > 0, "expected non-zero span length for `{sql}`");
-    assert_span_in_bounds(sql, text_span);
-}
-
-#[test]
-fn snapshot_simple_select_where_with_aliases() {
-    let lowered = lower_ok(
+const PLAN_SNAPSHOTS: [(&str, &str, &[ColumnSummary]); 12] = [
+    (
+        "snapshot_simple_select_where_with_aliases",
         "SELECT order_id AS id, amount AS order_amount, note AS order_note \
-         FROM orders \
-         WHERE amount > 100 AND note IS NOT NULL",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("id", SqlType::Int, false),
-            ("order_amount", SqlType::Int, false),
-            ("order_note", SqlType::Text, true),
-        ]
-    );
-}
-
-#[test]
-fn snapshot_select_star_single_table() {
-    let lowered = lower_ok("SELECT * FROM orders");
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("order_id", SqlType::Int, false),
-            ("customer_id", SqlType::Int, true),
-            ("amount", SqlType::Int, false),
-            ("note", SqlType::Text, true),
-        ]
-    );
-}
-
-#[test]
-fn snapshot_qualified_wildcard_with_left_join() {
-    let lowered = lower_ok(
+         FROM orders WHERE amount > 100 AND note IS NOT NULL",
+        &[("id", Int, false), ("order_amount", Int, false), ("order_note", Text, true)],
+    ),
+    (
+        "snapshot_select_star_single_table",
+        "SELECT * FROM orders",
+        &[
+            ("order_id", Int, false),
+            ("customer_id", Int, true),
+            ("amount", Int, false),
+            ("note", Text, true),
+        ],
+    ),
+    (
+        "snapshot_qualified_wildcard_with_left_join",
         "SELECT o.*, p.amount AS payment_amount \
-         FROM orders o \
-         LEFT JOIN payments p ON o.order_id = p.order_id",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("order_id", SqlType::Int, false),
-            ("customer_id", SqlType::Int, true),
-            ("amount", SqlType::Int, false),
-            ("note", SqlType::Text, true),
-            ("payment_amount", SqlType::Int, true),
-        ]
-    );
-}
-
-#[test]
-fn snapshot_left_join_with_aliases_and_on_predicate() {
-    let lowered = lower_ok(
-        "SELECT o.order_id, o.amount, p.payment_id, p.amount AS paid_amount \
-         FROM orders AS o \
+         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id",
+        &[
+            ("order_id", Int, false),
+            ("customer_id", Int, true),
+            ("amount", Int, false),
+            ("note", Text, true),
+            ("payment_amount", Int, true),
+        ],
+    ),
+    (
+        "snapshot_left_join_with_aliases_and_on_predicate",
+        "SELECT o.order_id, o.amount, p.payment_id, p.amount AS paid_amount FROM orders AS o \
          LEFT JOIN payments AS p ON o.order_id = p.order_id AND p.amount > 0",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-}
-
-#[test]
-fn snapshot_chained_three_table_join() {
-    let lowered = lower_ok(
-        "SELECT c.name AS customer_name, o.order_id, o.amount, p.payment_id \
-         FROM orders o \
+        &[
+            ("order_id", Int, false),
+            ("amount", Int, false),
+            ("payment_id", Int, true),
+            ("paid_amount", Int, true),
+        ],
+    ),
+    (
+        "snapshot_chained_three_table_join",
+        "SELECT c.name AS customer_name, o.order_id, o.amount, p.payment_id FROM orders o \
          INNER JOIN customers c ON o.customer_id = c.customer_id \
          LEFT JOIN payments p ON o.order_id = p.order_id",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-}
-
-#[test]
-fn snapshot_self_join() {
-    let lowered = lower_ok(
+        &[
+            ("customer_name", Text, false),
+            ("order_id", Int, false),
+            ("amount", Int, false),
+            ("payment_id", Int, true),
+        ],
+    ),
+    (
+        "snapshot_self_join",
         "SELECT o1.order_id AS primary_order_id, o2.order_id AS related_order_id, \
-         o2.amount AS related_amount \
-         FROM orders o1 \
+         o2.amount AS related_amount FROM orders o1 \
          LEFT JOIN orders o2 ON o1.customer_id = o2.customer_id AND o1.order_id <> o2.order_id",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-}
-
-#[test]
-fn snapshot_where_boolean_arithmetic_and_i64_min() {
-    let lowered = lower_ok(
-        "SELECT order_id, amount \
-         FROM orders \
+        &[
+            ("primary_order_id", Int, false),
+            ("related_order_id", Int, true),
+            ("related_amount", Int, true),
+        ],
+    ),
+    (
+        "snapshot_where_boolean_arithmetic_and_i64_min",
+        "SELECT order_id, amount FROM orders \
          WHERE (note IS NULL OR (note IS NOT NULL AND NOT (amount <> 0))) \
          AND (amount + 10 - 5) > -9223372036854775808",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-}
-
-#[test]
-fn snapshot_group_by_with_sum_and_counts() {
-    let lowered = lower_ok(
+        &[("order_id", Int, false), ("amount", Int, false)],
+    ),
+    (
+        "snapshot_group_by_with_sum_and_counts",
         "SELECT o.order_id, SUM(p.amount) AS total, COUNT(*) AS cnt, \
          COUNT(p.payment_id) AS non_null_cnt \
-         FROM orders o \
-         LEFT JOIN payments p ON o.order_id = p.order_id \
-         GROUP BY o.order_id",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("order_id", SqlType::Int, false),
-            ("total", SqlType::Int, true),
-            ("cnt", SqlType::Int, false),
-            ("non_null_cnt", SqlType::Int, false),
-        ]
-    );
-}
-
-#[test]
-fn snapshot_ungrouped_global_aggregate() {
-    let lowered = lower_ok("SELECT SUM(amount) AS total, COUNT(*) AS cnt FROM orders");
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![("total", SqlType::Int, true), ("cnt", SqlType::Int, false)]
-    );
-}
-
-#[test]
-fn snapshot_compound_aggregate_expression() {
-    let lowered = lower_ok(
+         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id",
+        &[
+            ("order_id", Int, false),
+            ("total", Int, true),
+            ("cnt", Int, false),
+            ("non_null_cnt", Int, false),
+        ],
+    ),
+    (
+        "snapshot_ungrouped_global_aggregate",
+        "SELECT SUM(amount) AS total, COUNT(*) AS cnt FROM orders",
+        &[("total", Int, true), ("cnt", Int, false)],
+    ),
+    (
+        "snapshot_compound_aggregate_expression",
         "SELECT o.order_id, SUM(p.amount) + 1 AS adjusted \
-         FROM orders o \
-         LEFT JOIN payments p ON o.order_id = p.order_id \
-         GROUP BY o.order_id",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-}
-
-#[test]
-fn snapshot_select_distinct_with_where_and_left_join() {
-    let lowered = lower_ok(
+         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id",
+        &[("order_id", Int, false), ("adjusted", Int, true)],
+    ),
+    (
+        "snapshot_select_distinct_with_where_and_left_join",
         "SELECT DISTINCT o.customer_id, p.order_id \
-         FROM orders o \
-         LEFT JOIN payments p ON o.order_id = p.order_id \
-         WHERE o.amount >= 50",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-}
+         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id WHERE o.amount >= 50",
+        &[("customer_id", Int, true), ("order_id", Int, true)],
+    ),
+    (
+        "snapshot_literals_negation_and_bool_predicate",
+        "SELECT o.order_id, -o.amount AS negated_amount, NULL AS empty_tag FROM orders o \
+         INNER JOIN customers c ON o.customer_id = c.customer_id WHERE c.active AND c.name = 'vip'",
+        &[("order_id", Int, false), ("negated_amount", Int, false), ("empty_tag", Text, true)],
+    ),
+];
 
 #[test]
-fn snapshot_literals_negation_and_bool_predicate() {
-    let lowered = lower_ok(
-        "SELECT o.order_id, -o.amount AS negated_amount, NULL AS empty_tag \
-         FROM orders o \
-         INNER JOIN customers c ON o.customer_id = c.customer_id \
-         WHERE c.active AND c.name = 'vip'",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("order_id", SqlType::Int, false),
-            ("negated_amount", SqlType::Int, false),
-            ("empty_tag", SqlType::Text, true),
-        ]
-    );
+fn snapshot_query_plans_and_output_schemas() {
+    for (name, sql, schema) in PLAN_SNAPSHOTS {
+        let lowered = lower_ok(sql);
+        insta::assert_snapshot!(name, lowered.plan.to_string());
+        assert_eq!(schema_summary(&lowered.output_schema.columns), schema, "{name}");
+    }
 }
 
 #[test]
 fn preparation_follows_foreign_keys_from_children_to_parents() {
-    let schema = sample_schema();
+    let schema = parse_schema(SAMPLE_SCHEMA_TOML);
     let sql = "-- @law not_null(order_id)\n\
                WITH recent AS (SELECT order_id FROM orders WHERE amount > 0)\n\
                SELECT DISTINCT order_id FROM recent";
@@ -336,14 +259,14 @@ fn preparation_follows_foreign_keys_from_children_to_parents() {
 #[test]
 fn totals_connect_both_sides_even_when_only_one_side_is_queried() {
     let keyed = "by = [['order_id', 'order_id']]";
-    let original = sample_schema();
+    let original = parse_schema(SAMPLE_SCHEMA_TOML);
     for (input, output, by) in [
         ("orders", "payments", ""),
         ("payments", "orders", ""),
         ("orders", "payments", keyed),
         ("payments", "orders", keyed),
     ] {
-        let schema = parse_schema_toml(&format!(
+        let schema = parse_schema(&format!(
             "{SAMPLE_SCHEMA_TOML}
              [[axioms]]
              kind = 'preserves_count'
@@ -354,8 +277,7 @@ fn totals_connect_both_sides_even_when_only_one_side_is_queried() {
              schema = 'archive'
              name = 'orders'
              columns = [{{ name = 'id', type = 'int' }}]"
-        ))
-        .unwrap();
+        ));
         let sql = "-- @law unique(order_id)\nSELECT order_id FROM orders";
         let prepared = prepare_query(sql, &schema, None).unwrap();
         assert_eq!(prepared.spec.axioms, schema.axioms());
@@ -369,7 +291,7 @@ fn totals_connect_both_sides_even_when_only_one_side_is_queried() {
 
 #[test]
 fn snapshot_prepare_query_end_to_end_with_directives() {
-    let schema = sample_schema();
+    let schema = parse_schema(SAMPLE_SCHEMA_TOML);
     let sql = concat!(
         "-- @bound 4\n",
         "-- @law unique(order_id)\n",
@@ -384,10 +306,12 @@ fn snapshot_prepare_query_end_to_end_with_directives() {
     let directives: QueryDirectives = parse_sql_directives(sql).expect("directives should parse");
     assert_eq!(directives.bound_override.map(|(bound, _)| bound.get()), Some(4));
     assert_eq!(directives.laws.len(), 3);
-    assert_spanned_laws_in_bounds(sql, &directives.laws);
+    for law in &directives.laws {
+        assert!(!span_slice(sql, law.span).is_empty(), "expected non-empty law directive span");
+    }
 
     let prepared: PreparedQuery = prepare_query(sql, &schema, None).expect("query should prepare");
-    insta::assert_snapshot!(format!("{}", prepared.plan));
+    insta::assert_snapshot!(prepared.plan.to_string());
     assert_eq!(prepared.spec.max_bound.get(), 4);
     assert_eq!(&prepared.spec.catalog, schema.catalog());
     assert_eq!(prepared.spec.axioms.as_slice(), schema.axioms());
@@ -403,11 +327,7 @@ fn snapshot_prepare_query_end_to_end_with_directives() {
     );
     assert_eq!(
         schema_summary(&prepared.output_schema.columns),
-        vec![
-            ("order_id", SqlType::Int, false),
-            ("total_amount", SqlType::Int, false),
-            ("payment_count", SqlType::Int, false),
-        ]
+        [("order_id", Int, false), ("total_amount", Int, false), ("payment_count", Int, false)]
     );
 
     let cli_bound = VerificationBound::new(6).expect("non-zero bound");
@@ -416,14 +336,60 @@ fn snapshot_prepare_query_end_to_end_with_directives() {
     assert_eq!(overridden.spec.max_bound.get(), 6);
 }
 
+const EXACT_PLANS: [(&str, &str); 5] = [
+    (
+        "SELECT (SUM(amount)) AS total FROM orders",
+        "Project [total AS total]\n  \
+         Aggregate [aggs: SUM(amount) AS total]\n    Scan public.orders",
+    ),
+    ("SELECT 1.5 AS ratio FROM orders", "Project [NUMERIC '1.5' AS ratio]\n  Scan public.orders"),
+    ("SELECT 1e5 AS sci FROM orders", "Project [NUMERIC '100000' AS sci]\n  Scan public.orders"),
+    (
+        "SELECT customer_id FROM orders GROUP BY customer_id",
+        "Project [customer_id AS customer_id]\n  \
+         Aggregate [group_by: customer_id]\n    Scan public.orders",
+    ),
+    (
+        "SELECT o.order_id AS oid, SUM(p.amount) AS order_id \
+         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id \
+         GROUP BY o.order_id",
+        "Project [o.order_id AS oid, __agg_0 AS order_id]\n  \
+         Aggregate [group_by: o.order_id; aggs: SUM(p.amount) AS __agg_0]\n    \
+         Join [LEFT ON o.order_id = p.order_id]\n      \
+         Scan public.orders AS o\n      Scan public.payments AS p",
+    ),
+];
+
+const OUTPUT_SCHEMAS: [(&str, &[ColumnSummary]); 4] = [
+    ("SELECT (SUM(amount)) AS total FROM orders", &[("total", Int, true)]),
+    ("SELECT 1.5 AS ratio FROM orders", &[("ratio", Numeric, false)]),
+    (
+        "SELECT ORDER_ID, AMOUNT FROM ORDERS WHERE AMOUNT != 0",
+        &[("order_id", Int, false), ("amount", Int, false)],
+    ),
+    ("SELECT public.orders.order_id FROM public.orders", &[("order_id", Int, false)]),
+];
+
 #[test]
-fn parenthesized_aliased_aggregate_uses_explicit_item_alias() {
-    let lowered = lower_ok("SELECT (SUM(amount)) AS total FROM orders");
-    assert_eq!(
-        format!("{}", lowered.plan),
-        "Project [total AS total]\n  Aggregate [aggs: SUM(amount) AS total]\n    Scan public.orders"
-    );
-    assert_eq!(schema_summary(&lowered.output_schema.columns), vec![("total", SqlType::Int, true)]);
+fn lowers_numeric_literals_aliases_grouping_and_identifiers_exactly() {
+    for value in ["1.5", "9223372036854775808", "-9223372036854775809"] {
+        let sql = format!("SELECT order_id FROM orders WHERE amount > {value}");
+        let expected = format!(
+            "Project [order_id AS order_id]\n  Filter [amount > NUMERIC '{value}']\n    \
+             Scan public.orders"
+        );
+        assert_eq!(lower_ok(&sql).plan.to_string(), expected, "`{sql}`");
+    }
+    for (sql, plan) in EXACT_PLANS {
+        assert_eq!(lower_ok(sql).plan.to_string(), plan, "`{sql}`");
+    }
+    for (sql, schema) in OUTPUT_SCHEMAS {
+        assert_eq!(schema_summary(&lower_ok(sql).output_schema.columns), schema, "`{sql}`");
+    }
+    let cased_schema = "[[tables]]\nname = \"Orders\"\n\
+                        columns = [{ name = \"OrderId\", type = \"int\", nullable = false }]\n";
+    let quoted = common::lower_ok(cased_schema, r#"SELECT "OrderId" FROM "Orders""#);
+    assert_eq!(schema_summary(&quoted.output_schema.columns), [("OrderId", Int, false)]);
 }
 
 const CTE_PLAN_CASES: [(&str, &str); 12] = [
@@ -447,15 +413,13 @@ const CTE_PLAN_CASES: [(&str, &str); 12] = [
     (
         "snapshot_cte_self_join_with_two_aliases",
         "WITH big AS (SELECT order_id, customer_id FROM orders WHERE amount > 100) \
-         SELECT a.order_id AS first_id, b.order_id AS second_id \
-         FROM big a INNER JOIN big b \
+         SELECT a.order_id AS first_id, b.order_id AS second_id FROM big a INNER JOIN big b \
          ON a.customer_id = b.customer_id AND a.order_id <> b.order_id",
     ),
     (
         "snapshot_cte_with_group_by_aggregate_body",
         "WITH totals AS (SELECT order_id, SUM(amount) AS total, COUNT(*) AS cnt \
-         FROM payments GROUP BY order_id) \
-         SELECT o.order_id, t.total, t.cnt \
+         FROM payments GROUP BY order_id) SELECT o.order_id, t.total, t.cnt \
          FROM orders o LEFT JOIN totals t ON o.order_id = t.order_id",
     ),
     (
@@ -465,8 +429,7 @@ const CTE_PLAN_CASES: [(&str, &str); 12] = [
     ),
     (
         "snapshot_cte_star_wildcard",
-        "WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) \
-         SELECT * FROM paid",
+        "WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) SELECT * FROM paid",
     ),
     (
         "snapshot_cte_qualified_wildcard_with_left_join",
@@ -479,8 +442,7 @@ const CTE_PLAN_CASES: [(&str, &str); 12] = [
     ),
     (
         "snapshot_cte_body_naming_itself_reads_the_catalog_table",
-        "WITH orders AS (SELECT order_id FROM orders WHERE amount > 0) \
-         SELECT order_id FROM orders",
+        "WITH orders AS (SELECT order_id FROM orders WHERE amount > 0) SELECT order_id FROM orders",
     ),
     (
         "snapshot_nested_with_inside_cte_body_sees_outer_cte",
@@ -523,30 +485,20 @@ fn cte_materialized_hints_do_not_change_the_plan() {
 
 #[test]
 fn snapshot_cte_joined_to_base_table_sharing_column_name() {
-    let schema = parse_schema_toml(SHARED_ID_SCHEMA_TOML).expect("shared-id schema should parse");
     let sql = "WITH r AS (SELECT id, customer_id FROM orders WHERE amount > 0) \
                SELECT r.id AS cte_id, o.id AS base_id, o.amount \
                FROM r INNER JOIN orders o ON r.id = o.id";
-    let lowered =
-        parse_and_lower_sql(sql, schema.catalog(), schema.session()).expect("query should lower");
-    insta::assert_snapshot!(format!("{}", lowered.plan));
+    let lowered = common::lower_ok(SHARED_ID_SCHEMA_TOML, sql);
+    insta::assert_snapshot!(lowered.plan.to_string());
     assert_eq!(
         schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("cte_id", SqlType::Int, false),
-            ("base_id", SqlType::Int, false),
-            ("amount", SqlType::Int, false),
-        ]
+        [("cte_id", Int, false), ("base_id", Int, false), ("amount", Int, false)]
     );
 
     let ambiguous =
         "WITH r AS (SELECT id FROM orders) SELECT id FROM r INNER JOIN orders o ON r.id = o.id";
-    let err = parse_and_lower_sql(ambiguous, schema.catalog(), schema.session())
-        .expect_err("bare id is ambiguous");
-    let FrontendError::Ir { source, .. } = err else {
-        panic!("expected Ir, got {err:?}");
-    };
-    assert_eq!(source, IrError::AmbiguousColumn(ColumnName::new("id")));
+    let err = common::lower_err(SHARED_ID_SCHEMA_TOML, ambiguous);
+    assert_eq!(*ir_source(&err), IrError::AmbiguousColumn(ColumnName::new("id")));
 }
 
 #[test]
@@ -560,59 +512,148 @@ fn snapshot_prepare_query_with_laws_over_cte_output_columns() {
         ")\n",
         "SELECT t.order_id, t.total FROM totals t",
     );
-    let prepared = prepare_query(sql, &sample_schema(), None).expect("query should prepare");
-    insta::assert_snapshot!(format!("{}", prepared.plan));
+    let prepared =
+        prepare_query(sql, &parse_schema(SAMPLE_SCHEMA_TOML), None).expect("query should prepare");
+    insta::assert_snapshot!(prepared.plan.to_string());
     assert_eq!(prepared.spec.laws.len(), 3);
     assert_eq!(
         schema_summary(&prepared.output_schema.columns),
-        vec![("order_id", SqlType::Int, false), ("total", SqlType::Int, true)]
+        [("order_id", Int, false), ("total", Int, true)]
     );
 }
 
-#[test]
-fn rejects_recursive_and_column_list_ctes_at_their_declaration() {
-    let recursive = "WITH RECURSIVE r AS (SELECT order_id FROM orders) SELECT order_id FROM r";
-    let span = assert_unsupported_with_span(recursive);
-    assert!(span_text(recursive, span).starts_with("WITH RECURSIVE"));
+const WINDOW: &str = "window function (OVER)";
+const LOWER_IN_SELECT: &str = "function `LOWER` (only COUNT, SUM, AVG, MIN and MAX are supported)";
+const WILDCARD_IN_AGGREGATE: &str = "wildcard in aggregate query";
 
-    let column_list = "WITH r(id) AS (SELECT order_id FROM orders) SELECT id FROM r";
-    let span = assert_unsupported_with_span(column_list);
-    assert!(span_text(column_list, span).starts_with("r(id"));
+const UNSUPPORTED_CONSTRUCTS: [(&str, &str, &str); 16] = [
+    (
+        "WITH RECURSIVE r AS (SELECT order_id FROM orders) SELECT order_id FROM r",
+        "WITH RECURSIVE",
+        "WITH RECURSIVE r AS (SELECT order_id FROM orders)",
+    ),
+    (
+        "WITH r(id) AS (SELECT order_id FROM orders) SELECT id FROM r",
+        "table column aliases",
+        "r(id",
+    ),
+    ("SELECT order_id, SUM(amount) OVER () AS running_total FROM orders", WINDOW, "SUM(amount"),
+    ("SELECT *, SUM(amount) OVER () AS running_total FROM orders", WINDOW, "SUM(amount"),
+    ("SELECT SUM(amount) OVER () FROM orders", WINDOW, "SUM(amount"),
+    ("SELECT order_id, LOWER(note) AS lower_note FROM orders", LOWER_IN_SELECT, "LOWER(note"),
+    (
+        "SELECT order_id, LOWER(note) AS lower_note FROM orders GROUP BY order_id",
+        LOWER_IN_SELECT,
+        "LOWER(note",
+    ),
+    (
+        "SELECT order_id FROM orders WHERE LOWER(note) = 'x'",
+        "function `LOWER` outside SELECT",
+        "LOWER(note",
+    ),
+    (
+        "SELECT o.order_id FROM orders o LEFT JOIN payments p ON COUNT(*) > 0",
+        "function `COUNT` outside SELECT",
+        "COUNT",
+    ),
+    ("SELECT 1L AS long_lit FROM orders", "long integer literal suffix", "1L"),
+    ("SELECT 0x1E AS hex_val FROM orders", "non-decimal integer literal", "0x1E"),
+    ("SELECT *, COUNT(*) AS cnt FROM orders", WILDCARD_IN_AGGREGATE, "*"),
+    (
+        "SELECT o.*, SUM(p.amount) AS total FROM orders o \
+         LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id",
+        WILDCARD_IN_AGGREGATE,
+        "o.*",
+    ),
+    ("SELECT ghost.*, COUNT(*) AS cnt FROM orders", WILDCARD_IN_AGGREGATE, "ghost.*"),
+    ("SELECT a.b.c.d FROM orders", "multi-part identifier with more than three parts", "a.b.c.d"),
+    ("SELECT order_id FROM db.public.orders", "catalog-qualified table name", "db.public.orders"),
+];
+
+#[test]
+fn rejects_unsupported_constructs_with_their_spans() {
+    for (sql, construct, spanned) in UNSUPPORTED_CONSTRUCTS {
+        assert_unsupported(sql, &lower_err(sql), construct, spanned);
+    }
+}
+
+const UNSUPPORTED_CLAUSES_AND_JOINS: [&str; 9] = [
+    "SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1",
+    "SELECT order_id FROM orders LIMIT 5",
+    "SELECT order_id FROM orders UNION SELECT order_id FROM payments",
+    "DELETE FROM orders WHERE order_id = 1",
+    "SELECT o.order_id, p.payment_id FROM orders o RIGHT JOIN payments p ON o.order_id = p.order_id",
+    "SELECT o.order_id, p.payment_id FROM orders o FULL OUTER JOIN payments p ON o.order_id = p.order_id",
+    "SELECT o.order_id, p.payment_id FROM orders o CROSS JOIN payments p",
+    "SELECT o.order_id, p.payment_id FROM orders o NATURAL JOIN payments p",
+    "SELECT o.order_id, p.payment_id FROM orders o, payments p",
+];
+
+const UNSUPPORTED_AGGREGATE_SHAPES: [&str; 13] = [
+    "SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY order_id",
+    "SELECT order_id, COUNT(*) AS cnt FROM orders",
+    "SELECT SUM(COUNT(amount)) AS nested FROM orders",
+    "SELECT SUM(amount + 1) AS compound FROM orders",
+    "SELECT COUNT(amount + 1) AS compound FROM orders",
+    "SELECT SUM(DISTINCT amount) AS total FROM orders",
+    "SELECT SUM(DISTINCT amount) FROM orders",
+    "SELECT COUNT(DISTINCT *) AS n FROM orders",
+    "SELECT COUNT(ALL *) AS n FROM orders",
+    "SELECT COUNT(DISTINCT amount, order_id) AS n FROM orders",
+    "SELECT COUNT(DISTINCT amount + 1) AS n FROM orders",
+    "SELECT COUNT(DISTINCT amount ORDER BY amount) AS n FROM orders",
+    "SELECT COUNT(*) FILTER (WHERE amount > 0) AS positive_cnt FROM orders",
+];
+
+#[test]
+fn rejects_unsupported_clauses_joins_statements_and_aggregate_shapes() {
+    for sql in UNSUPPORTED_CLAUSES_AND_JOINS.into_iter().chain(UNSUPPORTED_AGGREGATE_SHAPES) {
+        unsupported_span(sql);
+    }
 }
 
 #[test]
-fn rejects_out_of_scope_and_duplicate_cte_names() {
+fn rejects_unknown_duplicate_and_ambiguous_names_with_spans() {
+    let unqualified = |name: &str| TableQualifier::unqualified(RelationName::new(name));
+    let unknown = |name: &str| IrError::UnknownTable(unqualified(name));
     let duplicate = "WITH r AS (SELECT order_id FROM orders), r AS (SELECT order_id FROM ghost) \
                      SELECT order_id FROM r";
-    let (source, span) = lower_ir_err(duplicate);
-    assert_eq!(
-        source,
-        IrError::DuplicateTableScope(TableQualifier::unqualified(RelationName::new("r")))
-    );
-    assert_eq!(Some(span.offset), duplicate.find("r AS (SELECT order_id FROM ghost"));
-
-    let unknown_tables = [
-        ("ghost", "WITH ghost AS (SELECT order_id FROM ghost) SELECT order_id FROM ghost"),
+    let cases = [
+        (duplicate, IrError::DuplicateTableScope(unqualified("r")), "r"),
         (
-            "b",
+            "WITH ghost AS (SELECT order_id FROM ghost) SELECT order_id FROM ghost",
+            unknown("ghost"),
+            "ghost",
+        ),
+        (
             "WITH a AS (SELECT order_id FROM b), b AS (SELECT order_id FROM orders) \
              SELECT order_id FROM a",
+            unknown("b"),
+            "b",
         ),
         (
-            "inner_cte",
             "WITH s AS (WITH inner_cte AS (SELECT order_id FROM orders) \
              SELECT order_id FROM inner_cte) SELECT order_id FROM inner_cte",
+            unknown("inner_cte"),
+            "inner_cte",
+        ),
+        ("SELECT ghost.* FROM orders", unknown("ghost"), "ghost"),
+        (
+            "SELECT order_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id",
+            IrError::AmbiguousColumn(ColumnName::new("order_id")),
+            "order_id",
+        ),
+        (
+            "SELECT order_id FROM orders LEFT JOIN orders ON orders.order_id = orders.order_id",
+            IrError::DuplicateTableScope(TableName::public("orders").qualifier()),
+            "orders",
         ),
     ];
-    for (table, sql) in unknown_tables {
-        let (source, span) = lower_ir_err(sql);
-        assert_eq!(
-            source,
-            IrError::UnknownTable(TableQualifier::unqualified(RelationName::new(table))),
-            "{sql}"
-        );
-        assert_eq!(span_text(sql, span), table, "{sql}");
+    for (sql, expected, spanned) in cases {
+        assert_eq!(ir_error(sql), (expected, spanned), "`{sql}`");
     }
+    let duplicate_offset = lower_err(duplicate).span().map(|span| span.offset);
+    assert_eq!(duplicate_offset, duplicate.find("r AS (SELECT order_id FROM ghost"));
 }
 
 #[test]
@@ -626,7 +667,7 @@ fn rejects_unsupported_clause_inside_cte_body_with_span() {
         "WITH r AS (SELECT o.order_id FROM orders o, payments p) SELECT order_id FROM r",
     ];
     for sql in cases {
-        let span = assert_unsupported_with_span(sql);
+        let span = unsupported_span(sql);
         let body_start = sql.find('(').expect("CTE body opens a parenthesis");
         let body_end = sql.find(") SELECT").expect("CTE body closes before outer SELECT");
         assert!(
@@ -637,10 +678,23 @@ fn rejects_unsupported_clause_inside_cte_body_with_span() {
 }
 
 #[test]
-fn rejects_having_clause() {
-    assert_unsupported_with_span(
-        "SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1",
-    );
+fn rejects_missing_aliases_multiple_statements_and_empty_queries() {
+    for (sql, spanned) in [
+        ("SELECT SUM(amount) FROM orders", "SUM(amount"),
+        ("SELECT amount + 1 FROM orders", "amount + 1"),
+        ("SELECT COUNT(DISTINCT customer_id) FROM orders", "COUNT(DISTINCT customer_id"),
+    ] {
+        let err = lower_err(sql);
+        assert!(matches!(err, FrontendError::MissingAlias { .. }), "`{sql}`: {err:?}");
+        assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
+    }
+    let sql = "SELECT order_id FROM orders; SELECT payment_id FROM payments";
+    let err = lower_err(sql);
+    assert!(matches!(err, FrontendError::MultipleStatements { count: 2, .. }), "{err:?}");
+    assert_eq!(span_text(sql, &err), "SELECT payment_id FROM payments");
+    for sql in ["", "   \n\t  ", "-- comment only\n"] {
+        assert_eq!(lower_err(sql), FrontendError::EmptyQuery);
+    }
 }
 
 #[test]
@@ -674,7 +728,7 @@ fn order_by_binds_hidden_aggregates_and_checks_grouping() {
         "SELECT customer_id FROM orders GROUP BY customer_id ORDER BY orders.amount",
         "SELECT order_id FROM orders ORDER BY amount, COUNT(*)",
     ] {
-        assert_unsupported_with_span(sql);
+        unsupported_span(sql);
     }
 }
 
@@ -691,135 +745,20 @@ fn rejects_invalid_or_unsupported_sort_keys() {
         "order_id OFFSET 1",
         "order_id FETCH FIRST 1 ROW ONLY",
     ] {
-        assert_unsupported_with_span(&format!("SELECT order_id FROM orders ORDER BY {key}"));
+        unsupported_span(&format!("SELECT order_id FROM orders ORDER BY {key}"));
     }
-    assert_unsupported_with_span("SELECT DISTINCT order_id FROM orders ORDER BY amount");
-    let (err, _) = lower_ir_err("SELECT order_id FROM orders ORDER BY absent");
+    unsupported_span("SELECT DISTINCT order_id FROM orders ORDER BY amount");
+    let (err, _) = ir_error("SELECT order_id FROM orders ORDER BY absent");
     assert!(matches!(err, IrError::UnknownColumn(_)));
-    let (err, _) = lower_ir_err(
+    let (err, _) = ir_error(
         "SELECT o.order_id FROM orders o JOIN payments p ON o.order_id=p.order_id ORDER BY amount",
     );
     assert!(matches!(err, IrError::AmbiguousColumn(_)));
 }
 
 #[test]
-fn rejects_limit_clause() {
-    assert_unsupported_with_span("SELECT order_id FROM orders LIMIT 5");
-}
-
-#[test]
-fn rejects_unsupported_join_kinds() {
-    assert_unsupported_with_span(
-        "SELECT o.order_id, p.payment_id FROM orders o RIGHT JOIN payments p ON o.order_id = p.order_id",
-    );
-    assert_unsupported_with_span(
-        "SELECT o.order_id, p.payment_id FROM orders o FULL OUTER JOIN payments p ON o.order_id = p.order_id",
-    );
-    assert_unsupported_with_span(
-        "SELECT o.order_id, p.payment_id FROM orders o CROSS JOIN payments p",
-    );
-}
-
-#[test]
-fn rejects_natural_and_implicit_comma_join() {
-    assert_unsupported_with_span(
-        "SELECT o.order_id, p.payment_id FROM orders o NATURAL JOIN payments p",
-    );
-    assert_unsupported_with_span("SELECT o.order_id, p.payment_id FROM orders o, payments p");
-}
-
-#[test]
-fn rejects_window_function_over() {
-    let cases = [
-        "SELECT order_id, SUM(amount) OVER () AS running_total FROM orders",
-        "SELECT *, SUM(amount) OVER () AS running_total FROM orders",
-        "SELECT SUM(amount) OVER () FROM orders",
-    ];
-    for sql in cases {
-        let err = lower_err(sql);
-        let FrontendError::UnsupportedConstruct { construct, span } = err else {
-            panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
-        };
-        assert!(construct.contains("window function"), "unexpected construct `{construct}`");
-        let text_span = span.expect("expected non-empty span for window function");
-        assert_span_in_bounds(sql, text_span);
-        assert!(
-            sql[text_span.offset..text_span.offset + text_span.len].starts_with("SUM(amount"),
-            "expected span to point at window function, got `{}`",
-            &sql[text_span.offset..text_span.offset + text_span.len]
-        );
-    }
-}
-
-#[test]
-fn rejects_unsupported_functions_uniformly_in_select_and_row_clauses() {
-    let select_cases = [
-        "SELECT order_id, LOWER(note) AS lower_note FROM orders",
-        "SELECT order_id, LOWER(note) AS lower_note FROM orders GROUP BY order_id",
-    ];
-    for sql in select_cases {
-        let err = lower_err(sql);
-        let FrontendError::UnsupportedConstruct { construct, span } = err else {
-            panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
-        };
-        assert_eq!(construct, "function `LOWER` (only COUNT, SUM, AVG, MIN and MAX are supported)");
-        let text_span = span.expect("expected non-empty span for unsupported function");
-        assert_span_in_bounds(sql, text_span);
-        assert!(
-            sql[text_span.offset..text_span.offset + text_span.len].starts_with("LOWER(note"),
-            "expected span to point at LOWER(note), got `{}`",
-            &sql[text_span.offset..text_span.offset + text_span.len]
-        );
-    }
-
-    let row_cases = [
-        "SELECT order_id FROM orders WHERE LOWER(note) = 'x'",
-        "SELECT o.order_id FROM orders o LEFT JOIN payments p ON COUNT(*) > 0",
-    ];
-    for sql in row_cases {
-        let err = lower_err(sql);
-        let FrontendError::UnsupportedConstruct { construct, span } = err else {
-            panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
-        };
-        assert!(construct.contains("outside SELECT"), "unexpected construct `{construct}`");
-        let text_span = span.expect("expected non-empty span for function outside SELECT");
-        assert_span_in_bounds(sql, text_span);
-    }
-}
-
-#[test]
-fn rejects_unsupported_aggregate_modifiers_and_filter_clause() {
-    assert_unsupported_with_span("SELECT SUM(DISTINCT amount) AS total FROM orders");
-    assert_unsupported_with_span("SELECT SUM(DISTINCT amount) FROM orders");
-    for arg in [
-        "DISTINCT *",
-        "ALL *",
-        "DISTINCT amount, order_id",
-        "DISTINCT amount + 1",
-        "DISTINCT amount ORDER BY amount",
-    ] {
-        assert_unsupported_with_span(&format!("SELECT COUNT({arg}) AS n FROM orders"));
-    }
-    assert_unsupported_with_span(
-        "SELECT COUNT(*) FILTER (WHERE amount > 0) AS positive_cnt FROM orders",
-    );
-}
-
-#[test]
-fn rejects_nested_and_compound_aggregate_arguments() {
-    assert_unsupported_with_span("SELECT SUM(COUNT(amount)) AS nested FROM orders");
-    assert_unsupported_with_span("SELECT SUM(amount + 1) AS compound FROM orders");
-    assert_unsupported_with_span("SELECT COUNT(amount + 1) AS compound FROM orders");
-}
-
-#[test]
-fn rejects_union_query() {
-    assert_unsupported_with_span("SELECT order_id FROM orders UNION SELECT order_id FROM payments");
-}
-
-#[test]
 fn rejects_derived_tables_and_potentially_multirow_scalar_subqueries() {
-    assert_unsupported_with_span("SELECT sub.order_id FROM (SELECT order_id FROM orders) sub");
+    unsupported_span("SELECT sub.order_id FROM (SELECT order_id FROM orders) sub");
     for query in [
         "SELECT amount FROM payments",
         "SELECT DISTINCT amount FROM payments",
@@ -827,9 +766,7 @@ fn rejects_derived_tables_and_potentially_multirow_scalar_subqueries() {
         "SELECT SUM(amount) FROM payments GROUP BY order_id",
         "SELECT order_id, amount FROM payments ORDER BY order_id LIMIT 1",
     ] {
-        assert_unsupported_with_span(&format!(
-            "SELECT order_id FROM orders WHERE amount > ({query})"
-        ));
+        unsupported_span(&format!("SELECT order_id FROM orders WHERE amount > ({query})"));
     }
 }
 
@@ -883,32 +820,21 @@ fn scalar_comparison_rejects_outer_references_and_other_expression_contexts() {
 
 #[test]
 fn scalar_comparison_rejects_opaque_operands() {
-    let schema = parse_schema_toml(
-        r#"[[tables]]
+    let schema = r#"[[tables]]
            name = "t"
-           columns = [{name="x", type="opaque"}, {name="id", type="int"}]"#,
-    )
-    .unwrap();
+           columns = [{name="x", type="opaque"}, {name="id", type="int"}]"#;
     let sql = "SELECT id FROM t WHERE x = (SELECT x FROM t ORDER BY id LIMIT 1)";
-    assert!(
-        parse_and_lower_sql(sql, schema.catalog(), schema.session())
-            .unwrap_err()
-            .to_string()
-            .contains("opaque")
-    );
+    assert!(common::lower_err(schema, sql).to_string().contains("opaque"));
 }
 
 #[test]
 fn scalar_comparison_requires_matching_temporal_column_types() {
-    let schema = parse_schema_toml(
-        r#"[[tables]]
+    let schema = r#"[[tables]]
            name = "t"
-           columns = [{name="d", type="date"}, {name="ts", type="timestamp"}]"#,
-    )
-    .unwrap();
+           columns = [{name="d", type="date"}, {name="ts", type="timestamp"}]"#;
     for (col, valid) in [("ts", true), ("d", false)] {
         let sql = format!("SELECT d FROM t WHERE ts < (SELECT MAX({col}) FROM t)");
-        assert_eq!(parse_and_lower_sql(&sql, schema.catalog(), schema.session()).is_ok(), valid);
+        assert_eq!(common::lower(schema, &sql).is_ok(), valid);
     }
 }
 
@@ -925,12 +851,8 @@ fn semijoin_binds_names_at_the_innermost_matching_query_level() {
         "order_id IN (SELECT o.order_id FROM customers)",
         "order_id IN (SELECT customer_id FROM customers WHERE customer_id > 1) AND amount > 0",
     ] {
-        let sql = format!("SELECT o.order_id FROM orders o WHERE {predicate}");
-        let lowered = lower_ok(&sql);
-        assert_eq!(
-            schema_summary(&lowered.output_schema.columns),
-            [("order_id", SqlType::Int, false)]
-        );
+        let lowered = lower_ok(&format!("SELECT o.order_id FROM orders o WHERE {predicate}"));
+        assert_eq!(schema_summary(&lowered.output_schema.columns), [("order_id", Int, false)]);
     }
     let query = lower_ok(
         "SELECT order_id FROM orders __sqlws_inner WHERE EXISTS (SELECT 1 FROM payments WHERE order_id = __sqlws_inner.order_id)",
@@ -948,10 +870,10 @@ fn semijoin_rejects_ambiguous_missing_shadowed_and_leaked_columns() {
         "EXISTS (SELECT 1 FROM payments p) AND p.order_id > 0",
     ] {
         let sql = format!("SELECT o.order_id FROM orders o WHERE {predicate}");
-        assert!(matches!(lower_ir_err(&sql).0, IrError::UnknownColumn(_)));
+        assert!(matches!(ir_error(&sql).0, IrError::UnknownColumn(_)));
     }
     let sql = "SELECT order_id FROM orders WHERE EXISTS (SELECT 1 FROM orders a JOIN payments b ON a.order_id = b.order_id WHERE amount > 0)";
-    assert!(matches!(lower_ir_err(sql).0, IrError::AmbiguousColumn(_)));
+    assert!(matches!(ir_error(sql).0, IrError::AmbiguousColumn(_)));
 }
 
 #[test]
@@ -980,7 +902,7 @@ fn semijoin_system_columns_do_not_capture_an_outer_cte_column() {
              SELECT NULL AS marker FROM q WHERE {system} IS NULL
              AND EXISTS (SELECT 1 FROM payments p WHERE {system} IS NOT NULL)"
         );
-        assert!(matches!(lower_ir_err(&query).0, IrError::UnknownColumn(_)));
+        assert!(matches!(ir_error(&query).0, IrError::UnknownColumn(_)));
     }
     for (source, column) in [
         ("payments p", "q.ctid"),
@@ -1006,257 +928,29 @@ fn semijoin_rejects_shapes_that_would_change_presence_or_multiplicity() {
         "order_id IN (SELECT order_id FROM payments) OR amount > 0",
         "EXISTS (SELECT 1 FROM payments WHERE EXISTS (SELECT 1 FROM customers))",
     ] {
-        let sql = format!("SELECT order_id FROM orders WHERE {predicate}");
-        assert_unsupported_with_span(&sql);
+        unsupported_span(&format!("SELECT order_id FROM orders WHERE {predicate}"));
     }
-    assert_unsupported_with_span(
+    unsupported_span(
         "WITH p AS (SELECT order_id FROM payments ORDER BY amount LIMIT 1) SELECT order_id FROM orders WHERE EXISTS (SELECT 1 FROM p)",
     );
 }
 
 #[test]
-fn rejects_missing_alias_for_aggregate_and_expression() {
-    assert_missing_alias_with_span("SELECT SUM(amount) FROM orders");
-    assert_missing_alias_with_span("SELECT amount + 1 FROM orders");
-}
-
-#[test]
-fn rejects_ambiguous_unqualified_column() {
-    let sql = "SELECT order_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id";
-    let err = lower_err(sql);
-    let FrontendError::Ir { source, span } = err else {
-        panic!("expected Ir, got {err:?}");
-    };
-    assert_eq!(source, IrError::AmbiguousColumn(ColumnName::new("order_id")));
-    if let Some(text_span) = span {
-        assert_span_in_bounds(sql, text_span);
-    }
-}
-
-#[test]
-fn rejects_multiple_statements() {
-    let sql = "SELECT order_id FROM orders; SELECT payment_id FROM payments";
-    let err = lower_err(sql);
-    let FrontendError::MultipleStatements { count, span } = err else {
-        panic!("expected MultipleStatements, got {err:?}");
-    };
-    assert_eq!(count, 2);
-    let text_span = span.expect("expected non-empty span for extra statement");
-    assert!(text_span.len > 0);
-    assert_span_in_bounds(sql, text_span);
-}
-
-#[test]
-fn rejects_empty_query() {
-    for sql in ["", "   \n\t  ", "-- comment only\n"] {
-        let err = lower_err(sql);
-        assert_eq!(err, FrontendError::EmptyQuery);
-    }
-}
-
-#[test]
-fn rejects_non_select_delete_statement() {
-    assert_unsupported_with_span("DELETE FROM orders WHERE order_id = 1");
-}
-
-#[test]
-fn rejects_ungrouped_column_in_aggregate_select() {
-    assert_unsupported_with_span(
-        "SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY order_id",
-    );
-    assert_unsupported_with_span("SELECT order_id, COUNT(*) AS cnt FROM orders");
-}
-
-#[test]
-fn lowers_decimal_literals_as_numeric() {
-    let compared = lower_ok("SELECT order_id FROM orders WHERE amount > 1.5");
-    assert_eq!(
-        format!("{}", compared.plan),
-        "Project [order_id AS order_id]\n  Filter [amount > NUMERIC '1.5']\n    Scan public.orders"
-    );
-
-    let projected = lower_ok("SELECT 1.5 AS ratio FROM orders");
-    assert_eq!(
-        format!("{}", projected.plan),
-        "Project [NUMERIC '1.5' AS ratio]\n  Scan public.orders"
-    );
-    assert_eq!(
-        schema_summary(&projected.output_schema.columns),
-        vec![("ratio", SqlType::Numeric, false)]
-    );
-
-    let scientific = lower_ok("SELECT 1e5 AS sci FROM orders");
-    assert_eq!(
-        format!("{}", scientific.plan),
-        "Project [NUMERIC '100000' AS sci]\n  Scan public.orders"
-    );
-}
-
-#[test]
-fn rejects_long_suffix_and_non_decimal_literals() {
-    assert_unsupported_with_span("SELECT 1L AS long_lit FROM orders");
-
-    let hex_sql = "SELECT 0x1E AS hex_val FROM orders";
-    let FrontendError::UnsupportedConstruct { construct, .. } = lower_err(hex_sql) else {
-        panic!("expected UnsupportedConstruct for hex literal");
-    };
-    assert!(construct.contains("non-decimal"), "unexpected construct `{construct}`");
-}
-
-#[test]
-fn lowers_identifier_casing_group_by_without_aggs_and_alias_collision() {
-    let folded = lower_ok("SELECT ORDER_ID, AMOUNT FROM ORDERS WHERE AMOUNT != 0");
-    assert_eq!(
-        schema_summary(&folded.output_schema.columns),
-        vec![("order_id", SqlType::Int, false), ("amount", SqlType::Int, false)]
-    );
-
-    let grouped_only = lower_ok("SELECT customer_id FROM orders GROUP BY customer_id");
-    assert_eq!(
-        format!("{}", grouped_only.plan),
-        "Project [customer_id AS customer_id]\n  Aggregate [group_by: customer_id]\n    Scan public.orders"
-    );
-
-    let colliding = lower_ok(
-        "SELECT o.order_id AS oid, SUM(p.amount) AS order_id \
-         FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id \
-         GROUP BY o.order_id",
-    );
-    assert_eq!(
-        format!("{}", colliding.plan),
-        "Project [o.order_id AS oid, __agg_0 AS order_id]\n  \
-         Aggregate [group_by: o.order_id; aggs: SUM(p.amount) AS __agg_0]\n    \
-         Join [LEFT ON o.order_id = p.order_id]\n      Scan public.orders AS o\n      Scan public.payments AS p"
-    );
-
-    let cased_schema = parse_schema_toml(
-        "[[tables]]\nname = \"Orders\"\ncolumns = [{ name = \"OrderId\", type = \"int\", nullable = false }]\n",
-    )
-    .expect("cased schema should parse");
-    let quoted = parse_and_lower_sql(
-        r#"SELECT "OrderId" FROM "Orders""#,
-        cased_schema.catalog(),
-        cased_schema.session(),
-    )
-    .expect("quoted identifiers should preserve exact case");
-    assert_eq!(
-        schema_summary(&quoted.output_schema.columns),
-        vec![("OrderId", SqlType::Int, false)]
-    );
-
-    let qualified = lower_ok("SELECT public.orders.order_id FROM public.orders");
-    assert_eq!(
-        schema_summary(&qualified.output_schema.columns),
-        vec![("order_id", SqlType::Int, false)]
-    );
-
-    let four_part = "SELECT a.b.c.d FROM orders";
-    assert_eq!(span_text(four_part, assert_unsupported_with_span(four_part)), "a.b.c.d");
-
-    let catalog_qualified = "SELECT order_id FROM db.public.orders";
-    assert_eq!(
-        span_text(catalog_qualified, assert_unsupported_with_span(catalog_qualified)),
-        "db.public.orders"
-    );
-}
-
-#[test]
-fn rejects_unaliased_self_join_duplicate_table_scope() {
-    let sql = "SELECT order_id FROM orders LEFT JOIN orders ON orders.order_id = orders.order_id";
-    let err = lower_err(sql);
-    let FrontendError::Ir { source, span } = err else {
-        panic!("expected Ir, got {err:?}");
-    };
-    assert_eq!(source, IrError::DuplicateTableScope(TableName::public("orders").qualifier()));
-    let text_span = span.expect("expected span on duplicate table scope");
-    assert_span_in_bounds(sql, text_span);
-}
-
-#[test]
-fn lowers_integer_literals_beyond_bigint_as_numeric() {
-    let cases = [
-        ("SELECT order_id FROM orders WHERE amount > 9223372036854775808", "9223372036854775808"),
-        ("SELECT order_id FROM orders WHERE amount > -9223372036854775809", "-9223372036854775809"),
-    ];
-    for (sql, value) in cases {
-        let lowered = lower_ok(sql);
-        assert_eq!(
-            format!("{}", lowered.plan),
-            format!(
-                "Project [order_id AS order_id]\n  Filter [amount > NUMERIC '{value}']\n    \
-                 Scan public.orders"
-            ),
-            "`{sql}`"
-        );
-    }
-}
-
-#[test]
-fn rejects_wildcard_in_aggregate_query() {
-    assert_unsupported_with_span("SELECT *, COUNT(*) AS cnt FROM orders");
-    assert_unsupported_with_span(
-        "SELECT o.*, SUM(p.amount) AS total FROM orders o \
-         LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id",
-    );
-
-    let ghost_sql = "SELECT ghost.*, COUNT(*) AS cnt FROM orders";
-    let FrontendError::UnsupportedConstruct { construct, span } = lower_err(ghost_sql) else {
-        panic!("expected UnsupportedConstruct for `{ghost_sql}`");
-    };
-    assert_eq!(construct, "wildcard in aggregate query");
-    let text_span = span.expect("expected span on wildcard in aggregate query");
-    assert_eq!(&ghost_sql[text_span.offset..text_span.offset + text_span.len], "ghost.*");
-}
-
-#[test]
-fn rejects_unknown_table_in_qualified_wildcard() {
-    let sql = "SELECT ghost.* FROM orders";
-    let err = lower_err(sql);
-    let FrontendError::Ir { source, span } = err else {
-        panic!("expected Ir, got {err:?}");
-    };
-    assert_eq!(
-        source,
-        IrError::UnknownTable(TableQualifier::unqualified(RelationName::new("ghost")))
-    );
-    let text_span = span.expect("expected non-empty span for unknown table wildcard");
-    assert!(text_span.len > 0);
-    assert_span_in_bounds(sql, text_span);
-}
-const SHARED_ID_SCHEMA_TOML: &str = r#"
-[[tables]]
-name = "orders"
-columns = [
-  { name = "id", type = "int", nullable = false },
-  { name = "customer_id", type = "int", nullable = true },
-  { name = "amount", type = "int", nullable = false },
-]
-
-[[tables]]
-name = "customers"
-columns = [
-  { name = "id", type = "int", nullable = false },
-]
-"#;
-
-#[test]
 fn lowers_group_by_qualified_columns_sharing_bare_name_with_distinct_aliases() {
-    let schema = parse_schema_toml(SHARED_ID_SCHEMA_TOML).expect("shared-id schema should parse");
     let sql = "SELECT o.id AS order_id, c.id AS customer_id, \
                COUNT(*) AS row_count, SUM(o.amount) AS total_amount \
                FROM orders o \
                LEFT JOIN customers c ON o.customer_id = c.id \
                GROUP BY o.id, c.id";
-    let lowered = parse_and_lower_sql(sql, schema.catalog(), schema.session())
-        .expect("query should parse and lower");
-
+    let lowered = common::lower_ok(SHARED_ID_SCHEMA_TOML, sql);
     let qref = |t: &str, c: &str| ColumnRef::qualified(RelationName::new(t), ColumnName::new(c));
     let uref = |c: &str| ColumnRef::unqualified(ColumnName::new(c));
     let item = |col_ref: ColumnRef, alias: &str| ProjectionItem {
         expr: ScalarExpression::Column(col_ref),
         alias: ColumnName::new(alias),
     };
-
+    let aggregate =
+        |op: AggOp, alias: &str| AggregateExpression { op, alias: ColumnName::new(alias) };
     let RelationalExpression::Project { input, items } = &lowered.plan else {
         panic!("expected Project root, got {:?}", lowered.plan);
     };
@@ -1269,11 +963,8 @@ fn lowers_group_by_qualified_columns_sharing_bare_name_with_distinct_aliases() {
     assert_eq!(
         aggregates,
         &[
-            AggregateExpression { op: AggOp::CountStar, alias: ColumnName::new("row_count") },
-            AggregateExpression {
-                op: AggOp::Sum(qref("o", "amount")),
-                alias: ColumnName::new("total_amount"),
-            },
+            aggregate(AggOp::CountStar, "row_count"),
+            aggregate(AggOp::Sum(qref("o", "amount")), "total_amount"),
         ]
     );
     assert_eq!(
@@ -1287,33 +978,28 @@ fn lowers_group_by_qualified_columns_sharing_bare_name_with_distinct_aliases() {
     );
     assert_eq!(
         schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("order_id", SqlType::Int, false),
-            ("customer_id", SqlType::Int, true),
-            ("row_count", SqlType::Int, false),
-            ("total_amount", SqlType::Int, true),
+        [
+            ("order_id", Int, false),
+            ("customer_id", Int, true),
+            ("row_count", Int, false),
+            ("total_amount", Int, true)
         ]
     );
 }
 
 #[test]
 fn order_by_distinct_matches_expressions_before_removing_casts() {
-    let schema = parse_schema_toml(
-        r#"
+    let schema = r#"
         [[tables]]
         name = "t"
         columns = [
           { name = "n", type = "numeric(10,2)" },
           { name = "ts", type = "timestamp" },
         ]
-    "#,
-    )
-    .unwrap();
+    "#;
     for (expr, source) in [("n::numeric", "t.n"), ("ts::timestamp", "ts")] {
         let sql = format!("SELECT DISTINCT {expr} AS m FROM t ORDER BY ");
-        let lower = |key: &str| {
-            parse_and_lower_sql(&format!("{sql}{key}"), schema.catalog(), schema.session())
-        };
+        let lower = |key: &str| common::lower(schema, &format!("{sql}{key}"));
         assert!(lower(source).is_err());
         assert!(lower("m").is_ok());
         assert!(lower("1").is_ok());
@@ -1378,7 +1064,7 @@ fn ordered_limit_rejects_unsupported_counts_collations_and_inlined_choices() {
         "SELECT order_id FROM orders ORDER BY note LIMIT 1",
         "WITH r AS NOT MATERIALIZED (SELECT order_id FROM orders ORDER BY order_id LIMIT 1) SELECT order_id FROM r",
     ] {
-        assert_unsupported_with_span(sql);
+        unsupported_span(sql);
     }
 }
 
@@ -1393,7 +1079,7 @@ fn ordered_limit_rejects_transitive_inlining_of_tied_choices() {
         let sql = format!(
             "WITH {a}, {definition} SELECT NULL AS marker FROM b x JOIN b y ON x.order_id <> y.order_id"
         );
-        assert_unsupported_with_span(&sql);
+        unsupported_span(&sql);
         lower_ok(&sql.replace("NOT MATERIALIZED", "MATERIALIZED"));
     }
 }
@@ -1402,16 +1088,15 @@ fn ordered_limit_rejects_transitive_inlining_of_tied_choices() {
 fn count_distinct_resolves_qualified_sort_keys_without_conflating_plain_counts() {
     let sql = "SELECT DISTINCT COUNT(DISTINCT customer_id) AS n FROM orders";
     let lowered = lower_ok(sql);
-    assert_eq!(schema_summary(&lowered.output_schema.columns), [("n", SqlType::Int, false)]);
+    assert_eq!(schema_summary(&lowered.output_schema.columns), [("n", Int, false)]);
     assert!(lowered.plan.to_string().contains("COUNT(DISTINCT customer_id)"));
     assert_eq!(lowered, lower_ok(&format!("{sql} ORDER BY COUNT(DISTINCT orders.customer_id)")));
-    assert_unsupported_with_span(&format!("{sql} ORDER BY COUNT(customer_id)"));
+    unsupported_span(&format!("{sql} ORDER BY COUNT(customer_id)"));
     assert_eq!(
         lower_ok("SELECT COUNT(ALL amount) AS n FROM orders"),
         lower_ok("SELECT COUNT(amount) AS n FROM orders")
     );
-    assert_missing_alias_with_span("SELECT COUNT(DISTINCT customer_id) FROM orders");
-    let (err, _) = lower_ir_err("SELECT COUNT(DISTINCT missing) AS n FROM orders");
+    let (err, _) = ir_error("SELECT COUNT(DISTINCT missing) AS n FROM orders");
     assert!(matches!(err, IrError::UnknownColumn(_)));
 }
 
@@ -1437,7 +1122,7 @@ fn in_list_compares_columns_at_their_own_types_and_resolves_numeric_constants() 
 
 #[test]
 fn in_list_rejects_invalid_columns_types_and_row_values() {
-    let (err, _) = lower_ir_err("SELECT note FROM orders WHERE note IN ('a', absent)");
+    let (err, _) = ir_error("SELECT note FROM orders WHERE note IN ('a', absent)");
     assert!(matches!(err, IrError::UnknownColumn(_)));
     for expr in [
         "amount IN (1, note)",
@@ -1458,8 +1143,7 @@ fn in_list_has_bounded_expression_depth_for_long_lists() {
 #[test]
 fn text_order_requires_a_known_collation_when_row_membership_depends_on_it() {
     let toml = format!("{SAMPLE_SCHEMA_TOML}\n[session]\ntext_collation = \"builtin_c_utf8\"");
-    let schema = parse_schema_toml(&toml).expect("text collation");
-    let check = |sql| parse_and_lower_sql(sql, schema.catalog(), schema.session());
+    let check = |sql| common::lower(&toml, sql);
     for sql in [
         "SELECT note FROM orders WHERE note BETWEEN 'A' AND 'z'",
         "SELECT note FROM orders WHERE NULL <= note OR note > 'a'",
@@ -1500,8 +1184,7 @@ fn text_order_rejects_nul_input_and_identifies_a_missing_collation() {
 #[test]
 fn text_patterns_require_supported_literal_patterns_and_inputs() {
     let toml = format!("{SAMPLE_SCHEMA_TOML}\n[session]\ntext_collation = \"builtin_c_utf8\"");
-    let schema = parse_schema_toml(&toml).unwrap();
-    let check = |sql: &str| parse_and_lower_sql(sql, schema.catalog(), schema.session());
+    let check = |sql: &str| common::lower(&toml, sql);
     for predicate in [
         "note LIKE '%é_'",
         "note NOT ILIKE '%b%c%'",
@@ -1534,21 +1217,20 @@ fn average_supports_all_grouping_and_ordering_but_rejects_unsupported_arguments(
     );
     assert_eq!(
         schema_summary(&query.output_schema.columns),
-        [("customer_id", SqlType::Int, true), ("mean", SqlType::Numeric, true),]
+        [("customer_id", Int, true), ("mean", Numeric, true),]
     );
     for arg in ["*", "amount + 1", "DISTINCT amount", "COUNT(*)"] {
-        assert_unsupported_with_span(&format!("SELECT AVG({arg}) AS mean FROM orders"));
+        unsupported_span(&format!("SELECT AVG({arg}) AS mean FROM orders"));
     }
     assert!(matches!(
-        lower_ir_err("WITH m AS (SELECT AVG(amount) AS a FROM orders) SELECT AVG(a) AS v FROM m").0,
+        ir_error("WITH m AS (SELECT AVG(amount) AS a FROM orders) SELECT AVG(a) AS v FROM m").0,
         IrError::UnknownAverageScale(_)
     ));
 }
 
 #[test]
 fn average_uses_postgresql_numeric_sources_for_merged_join_columns() {
-    let schema = parse_schema_toml(
-        r#"
+    let schema = r#"
         [[tables]]
         name = "a"
         columns = [{ name = "v", type = "numeric(10,2)" }]
@@ -1558,10 +1240,8 @@ fn average_uses_postgresql_numeric_sources_for_merged_join_columns() {
         [[tables]]
         name = "c"
         columns = [{ name = "v", type = "numeric(30,24)" }]
-        "#,
-    )
-    .unwrap();
-    let lower = |sql: &str| parse_and_lower_sql(sql, schema.catalog(), schema.session());
+        "#;
+    let lower = |sql: &str| common::lower(schema, sql);
     for query in [
         "SELECT AVG(v) AS m FROM a JOIN b USING (v)",
         "SELECT AVG(j.v) AS m FROM a JOIN b USING (v) AS j",
@@ -1587,7 +1267,7 @@ fn average_uses_postgresql_numeric_sources_for_merged_join_columns() {
         ("WITH x AS (SELECT v FROM a JOIN c USING (v))", "x JOIN b USING (v)", "x.v"),
     ] {
         let plan = |col: &str| {
-            lower(&format!("{prefix} SELECT AVG({col}) AS m FROM {join}")).unwrap().plan
+            common::lower_ok(schema, &format!("{prefix} SELECT AVG({col}) AS m FROM {join}")).plan
         };
         assert_eq!(plan("v"), plan(source), "{prefix} {join}");
     }
@@ -1606,18 +1286,15 @@ fn extrema_require_known_order_and_keep_a_known_numeric_scale() {
             {name="unknown", type="opaque"},
         ]
     "#;
-    let schema = parse_schema_toml(toml).unwrap();
-    let lower = |sql: &str| parse_and_lower_sql(sql, schema.catalog(), schema.session());
-    let ordered =
-        parse_schema_toml(&format!("{toml}\n[session]\ntext_collation = \"builtin_c_utf8\""))
-            .unwrap();
+    let lower = |sql: &str| common::lower(toml, sql);
+    let ordered = format!("{toml}\n[session]\ntext_collation = \"builtin_c_utf8\"");
     for op in ["MIN", "MAX"] {
         for sql in [
             format!("SELECT {op}(category) AS x FROM t"),
             format!("SELECT active FROM t GROUP BY active ORDER BY {op}(category) LIMIT 1"),
         ] {
-            assert!(lower(&sql).unwrap_err().to_string().contains("text_collation"));
-            parse_and_lower_sql(&sql, ordered.catalog(), ordered.session()).unwrap();
+            assert!(common::lower_err(toml, &sql).to_string().contains("text_collation"));
+            common::lower_ok(&ordered, &sql);
         }
         for invalid in ["*", "price + 1", "COUNT(*)", "active", "unknown", "missing", "t.*"] {
             let query = format!("SELECT {op}({invalid}) AS x FROM t");
@@ -1627,7 +1304,7 @@ fn extrema_require_known_order_and_keep_a_known_numeric_scale() {
             "WITH p AS (SELECT {op}((price)) AS x FROM t GROUP BY category)
              SELECT AVG(x) AS avg_price FROM p"
         );
-        lower(&query).unwrap();
+        common::lower_ok(toml, &query);
     }
 }
 
@@ -1640,8 +1317,8 @@ fn extrema_distinct_sort_keys_match_duplicate_treatment_before_folding() {
             let sql = format!(
                 "SELECT DISTINCT customer_id, {op}({projected}) AS n FROM orders GROUP BY customer_id ORDER BY {op}({sorted})"
             );
-            assert_unsupported_with_span(&sql);
-            assert_unsupported_with_span(&format!("{sql} LIMIT 1"));
+            unsupported_span(&sql);
+            unsupported_span(&format!("{sql} LIMIT 1"));
             lower_ok(&sql.replacen("SELECT DISTINCT", "SELECT", 1));
         }
         for (projected, sorted) in [
@@ -1658,23 +1335,16 @@ fn extrema_distinct_sort_keys_match_duplicate_treatment_before_folding() {
 
 #[test]
 fn extrema_merged_numeric_columns_match_postgresql_relabels_before_simplification() {
-    let schema = parse_schema_toml(
-        r#"
+    let schema = r#"
         [[tables]]
         name = "a"
         columns = [{name="k",type="int"}, {name="v",type="numeric(10,2)"}]
         [[tables]]
         name = "b"
         columns = [{name="v",type="numeric(12,4)"}]
-    "#,
-    )
-    .unwrap();
+    "#;
     let check = |select: &str, tail: &str| {
-        parse_and_lower_sql(
-            &format!("SELECT {select} FROM a JOIN b USING (v) AS j {tail}"),
-            schema.catalog(),
-            schema.session(),
-        )
+        common::lower(schema, &format!("SELECT {select} FROM a JOIN b USING (v) AS j {tail}"))
     };
     for (select, tail) in [
         ("DISTINCT MIN(v) AS m", "GROUP BY k ORDER BY MIN(a.v)"),
@@ -1699,23 +1369,18 @@ fn extrema_merged_numeric_columns_match_postgresql_relabels_before_simplificatio
 
 #[test]
 fn extrema_do_not_capture_session_role_as_a_bare_column() {
-    let schema = parse_schema_toml(
-        r#"
+    let schema = r#"
         [session]
         text_collation = "builtin_c_utf8"
         [[tables]]
         name = "t"
         columns = [{name="current_role",type="text"},{name="end",type="int"}]
-    "#,
-    )
-    .unwrap();
+    "#;
     for name in ["current_role", "end"] {
         for template in
             ["SELECT @ AS v FROM t", "SELECT MIN(@) AS v FROM t", "SELECT MAX(@) AS v FROM t"]
         {
-            let check = |arg: &str| {
-                parse_and_lower_sql(&template.replace('@', arg), schema.catalog(), schema.session())
-            };
+            let check = |arg: &str| common::lower(schema, &template.replace('@', arg));
             assert!(check(name).is_err(), "{name} {template}");
             check(&format!("t.{name}")).unwrap();
             check(&format!("\"{name}\"")).unwrap();
@@ -1727,8 +1392,8 @@ fn extrema_do_not_capture_session_role_as_a_bare_column() {
 fn extrema_require_postgresql_null_test_syntax() {
     for arg in ["MIN(amount)", "order_id", "(MAX(amount))"] {
         let select = |suffix: &str| format!("SELECT {arg} {suffix} AS known FROM orders");
-        assert_unsupported_with_span(&select("NOT NULL"));
-        assert_unsupported_with_span(&select("NOT /* testing */ NULL"));
+        unsupported_span(&select("NOT NULL"));
+        unsupported_span(&select("NOT /* testing */ NULL"));
         lower_ok(&select("IS /* testing */ NOT NULL"));
         lower_ok(&select("NOTNULL"));
     }
