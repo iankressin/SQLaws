@@ -93,11 +93,8 @@ mod tests {
             ("", (1, 1), (1, 1), Some((0, ""))),
             (multiline, (2, 6), (3, 20), Some((22, "orders\r\nWHERE note = 'café'"))),
         ];
-        for (sql, (start_line, start_column), (end_line, end_column), expected) in cases {
-            let span = Span::new(
-                Location::new(start_line, start_column),
-                Location::new(end_line, end_column),
-            );
+        for (sql, start, end, expected) in cases {
+            let span = Span::new(Location::from(start), Location::from(end));
             let found =
                 from_sqlparser_span(sql, span).map(|found| (found.offset, slice_span(sql, found)));
             assert_eq!(found, expected, "{sql:?} {span:?}");

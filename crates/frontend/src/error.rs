@@ -166,13 +166,9 @@ mod tests {
 
     const SPAN: TextSpan = TextSpan { offset: 3, len: 9 };
 
-    fn column(name: &str) -> ColumnName {
-        ColumnName::new(name)
-    }
-
     fn missing_using_column() -> FrontendError {
-        let source =
-            JoinUsingError::MissingColumn { column: column("order_id"), side: JoinSide::Right };
+        let column = ColumnName::new("order_id");
+        let source = JoinUsingError::MissingColumn { column, side: JoinSide::Right };
         FrontendError::InvalidJoinUsing { source, span: Some(SPAN) }
     }
 
@@ -230,8 +226,8 @@ mod tests {
     #[test]
     fn law_error_wraps_registry_and_range_bound_errors() {
         use SqlType::{Date, Int, Text, Timestamp};
-        let law = LawName::new;
-        let count = law("preserves_count");
+        let (law, column) = (LawName::new, ColumnName::new);
+        let (count, overlap) = (law("preserves_count"), law("no_overlap"));
         let cases = [
             form_not_open(),
             LawError::NotSummable { law: count.clone(), column: column("label"), actual: Text },
@@ -244,13 +240,9 @@ mod tests {
                 output: column("number"),
                 output_type: Int,
             },
-            LawError::NotOrderable {
-                law: law("no_overlap"),
-                column: column("token"),
-                actual: Text,
-            },
+            LawError::NotOrderable { law: overlap.clone(), column: column("token"), actual: Text },
             LawError::BoundTypeMismatch {
-                law: law("no_overlap"),
+                law: overlap,
                 start: column("open_date"),
                 start_type: Date,
                 end: column("close_time"),

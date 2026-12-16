@@ -181,24 +181,18 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    use sqlws_ir::{
-        ClaimResult, Counterexample, Outcome, Row, TableInstance, VerificationBound, Witness,
-    };
+    use sqlws_ir::{ClaimResult, Counterexample, Outcome, TableInstance, VerificationBound};
 
     use super::{
         CliError, SourceKind, check, display_path, prepare_query, read_source, report_result,
         verify_with_workers,
     };
     use crate::render::{FileReport, ReportedResult};
+    use crate::tests::{law_claims, witness};
     use crate::violation::ViolationError;
     use crate::{CheckArgs, ExitStatus, OutputFormat, QueryInput};
 
     const FIXTURE_SCHEMA: &str = "tests/fixtures/schema.toml";
-    const ONE_NULLABLE_COLUMN_SCHEMA: &str = r#"
-[[tables]]
-name = "t"
-columns = [{ name = "a", type = "int", nullable = true }]
-"#;
     const FIXTURE_QUERIES: [&str; 3] = [
         "tests/fixtures/failing_left_join_fanout.sql",
         "tests/fixtures/passing_order_totals.sql",
@@ -223,7 +217,7 @@ columns = [{ name = "a", type = "int", nullable = true }]
     fn violated(probe: usize) -> Outcome {
         let counterexample =
             Counterexample { inputs: BTreeMap::new(), output: TableInstance::default() };
-        Outcome::Violated { counterexample, witness: Witness { probe, row: Row::default() } }
+        Outcome::Violated { counterexample, witness: witness(probe, Vec::new()) }
     }
 
     #[test]
@@ -242,11 +236,9 @@ columns = [{ name = "a", type = "int", nullable = true }]
     fn missing_schema_file_returns_read_source_error() {
         let missing = "definitely_missing_schema_file_for_cli_runner_test.toml";
         let err = check(check_args(missing, &["queries/sample.sql"])).unwrap_err();
-        let CliError::ReadSource { kind, path, .. } = err else {
-            panic!("expected ReadSource error, got: {err:?}");
-        };
-        assert_eq!(kind, SourceKind::Schema);
-        assert!(path.contains(missing));
+        let read_schema = matches!(&err, CliError::ReadSource { kind: SourceKind::Schema, path, .. }
+            if path.contains(missing));
+        assert!(read_schema, "expected a schema ReadSource error naming {missing}, got: {err:?}");
     }
 
     #[test]
@@ -258,21 +250,15 @@ columns = [{ name = "a", type = "int", nullable = true }]
             (totals, 3, vec![Pass, Pass, Pass]),
             (bound_override, 4, vec![Pass, Pass]),
         ];
-        let report = check(check_args(FIXTURE_SCHEMA, &FIXTURE_QUERIES))
-            .expect("multi-file check should succeed");
+        let report = check(check_args(FIXTURE_SCHEMA, &FIXTURE_QUERIES)).unwrap();
         assert_eq!(summary(&report.files), expected);
         assert_eq!(report.exit_status(), Violated);
 
-        let schema = read_source(Path::new(FIXTURE_SCHEMA), SourceKind::Schema)
-            .expect("fixture schema should load");
-        let spec =
-            sqlws_frontend::parse_schema_toml(&schema.text).expect("fixture schema should parse");
-        let prepare = |path: &str| {
-            prepare_query(QueryInput::File(path.into()), &spec, None).expect("query should prepare")
-        };
-        let prepared = FIXTURE_QUERIES.map(prepare).into_iter().collect();
-        let files = verify_with_workers(prepared, 1)
-            .expect("calling-thread fallback should verify all files");
+        let schema = read_source(Path::new(FIXTURE_SCHEMA), SourceKind::Schema).unwrap();
+        let spec = sqlws_frontend::parse_schema_toml(&schema.text).unwrap();
+        let prepare =
+            |path: &str| prepare_query(QueryInput::File(path.into()), &spec, None).unwrap();
+        let files = verify_with_workers(FIXTURE_QUERIES.map(prepare).into(), 1).unwrap();
         assert_eq!(summary(&files), expected);
         for result in files.iter().flat_map(|file| &file.results) {
             let violated = matches!(result.outcome, Outcome::Violated { .. });
@@ -282,14 +268,8 @@ columns = [{ name = "a", type = "int", nullable = true }]
 
     #[test]
     fn report_result_describes_violations_only() {
-        let schema = sqlws_frontend::parse_schema_toml(ONE_NULLABLE_COLUMN_SCHEMA)
-            .expect("schema should parse");
-        let prepared =
-            sqlws_frontend::prepare_query("-- @law not_null(a)\nSELECT a FROM t", &schema, None)
-                .expect("query should prepare");
-        let (catalog, [claim]) = (&prepared.spec.catalog, prepared.spec.laws.as_slice()) else {
-            panic!("expected one law claim, got: {:?}", prepared.spec.laws);
-        };
+        let (catalog, claims) = law_claims("-- @law not_null(a)\nSELECT a FROM t");
+        let [claim] = claims.as_slice() else { panic!("expected one law claim, got: {claims:?}") };
         let proven = Outcome::Proven { bound: VerificationBound::MIN, uses: Vec::new() };
         let cases = [
             (proven, Ok(None)),
@@ -300,7 +280,7 @@ columns = [{ name = "a", type = "int", nullable = true }]
             let label = claim.label.clone();
             let result = ClaimResult { label: label.clone(), outcome: outcome.clone() };
             let expected = expected.map(|violation| ReportedResult { label, outcome, violation });
-            assert_eq!(report_result(catalog, claim, result), expected);
+            assert_eq!(report_result(&catalog, claim, result), expected);
         }
     }
 }

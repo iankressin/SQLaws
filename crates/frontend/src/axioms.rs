@@ -213,31 +213,10 @@ mod tests {
 
     use serde::de::value::Error;
     use sqlws_ir::LawName;
-    use sqlws_laws::{Call, Form, Param, Params, SubjectFields, Value, forms, names, params};
+    use sqlws_laws::{Call, Form, Params, Value, forms, names, params};
 
     use super::{axiom_call, axiom_fields, read_call};
-
-    const KEYED: Params =
-        Params { positional: &[], options: &[Param::KeyMap("by")], subject: SubjectFields::TABLE };
-
-    const INTERVAL: Params = Params {
-        positional: &[Param::Column("start"), Param::Column("end")],
-        options: &[Param::Columns("by")],
-        subject: SubjectFields::TABLE,
-    };
-
-    const COUNTED: Params = Params {
-        positional: &[Param::OptionalArrow(
-            &Param::Table { table: "input_table", schema: "input_schema" },
-            &Param::Column("output_column"),
-        )],
-        options: &[Param::Flag("filtered")],
-        subject: SubjectFields::OUTPUT,
-    };
-
-    fn law() -> LawName {
-        LawName::new("law")
-    }
+    use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
 
     fn entry(text: &str) -> toml::Table {
         toml::from_str(text).unwrap()
@@ -268,8 +247,7 @@ mod tests {
 
     #[test]
     fn read_call_fills_public_schemas_and_reads_optional_key_map_columns_and_arrow_fields() {
-        let table = Call::new(law()).with("table", Value::table("t"));
-        let table = table.with("schema", Value::schema("public"));
+        let table = call(&[&("table", Value::table("t")), &("schema", Value::schema("public"))]);
         let bounds =
             table.clone().with("start", Value::column("a")).with("end", Value::column("b"));
         let by = |names: &[&str]| Ok(bounds.clone().with("by", Value::columns(names)));

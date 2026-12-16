@@ -126,27 +126,31 @@ fn parse_positive_bound(raw: &str) -> Result<VerificationBound, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
     use std::path::PathBuf;
 
     use clap::{CommandFactory, Parser};
-    use sqlws_ir::VerificationBound;
+    use sqlws_ir::{Catalog, CellValue, Claim, Row, VerificationBound, Witness};
 
     use super::{CheckArgs, Cli, ExitStatus, OutputFormat, QueryInput, run};
 
-    pub(crate) struct FailingWriter;
+    const TABLE_T_SCHEMA: &str = r#"[[tables]]
+name = "t"
+columns = [{ name = "a", type = "int", nullable = true },
+  { name = "b", type = "text", nullable = true }]"#;
 
-    impl io::Write for FailingWriter {
-        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-            Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
+    pub(crate) fn law_claims(sql: &str) -> (Catalog, Vec<Claim>) {
+        let schema = sqlws_frontend::parse_schema_toml(TABLE_T_SCHEMA).unwrap();
+        let prepared = sqlws_frontend::prepare_query(sql, &schema, None).unwrap();
+        (prepared.spec.catalog, prepared.spec.laws)
     }
 
-    type ParsedCheck = (PathBuf, Option<VerificationBound>, OutputFormat, Vec<QueryInput>);
+    pub(crate) fn text(value: &str) -> CellValue {
+        CellValue::Text(String::from(value))
+    }
+
+    pub(crate) fn witness(probe: usize, cells: Vec<CellValue>) -> Witness {
+        Witness { probe, row: Row { cells } }
+    }
 
     const REJECTED_CHECKS: &[(&[&str], &str)] = &[
         (&["--schema", "s.toml", "q.sql", "--format", "yaml"], "invalid value 'yaml'"),
@@ -167,10 +171,6 @@ mod tests {
         Ok(check)
     }
 
-    fn files(paths: &[&str]) -> Vec<QueryInput> {
-        paths.iter().map(|path| QueryInput::File(PathBuf::from(path))).collect()
-    }
-
     #[test]
     fn run_writes_help_and_version_to_stdout_and_usage_errors_to_stderr() {
         let (status, out, err) = run_captured(&["sqlws", "--help"]);
@@ -181,10 +181,11 @@ mod tests {
         let (status, out, err) = run_captured(&["sqlws"]);
         assert_eq!((status, out.as_str(), err.is_empty()), (ExitStatus::Error, "", false));
 
+        let mut full_buffer: &mut [u8] = &mut [];
         let mut err = Vec::new();
-        let status = run(["sqlws", "--help"], &mut FailingWriter, &mut err);
-        assert_eq!(status, ExitStatus::Error);
-        assert!(String::from_utf8(err).unwrap().contains("failed to write output"));
+        assert_eq!(run(["sqlws", "--help"], &mut full_buffer, &mut err), ExitStatus::Error);
+        let failed_write = "failed to write output: failed to write whole buffer\n";
+        assert_eq!(String::from_utf8(err).unwrap(), failed_write);
     }
 
     #[test]
@@ -195,25 +196,23 @@ mod tests {
     #[test]
     fn check_accepts_flags_anywhere_with_defaults_and_a_bare_dash_for_stdin() {
         use OutputFormat::{Json, Text};
-        let two = VerificationBound::new(2);
-        let stdin_then_file = vec![QueryInput::Stdin, QueryInput::File("./-".into())];
-        let cases: [(&[&str], ParsedCheck); 4] = [
-            (
-                &["--schema", "schema.toml", "a.sql", "b.sql", "--bound", "2", "--format", "json"],
-                ("schema.toml".into(), two, Json, files(&["a.sql", "b.sql"])),
-            ),
-            (&["--schema", "s.toml", "q.sql"], ("s.toml".into(), None, Text, files(&["q.sql"]))),
-            (
-                &["a.sql", "--schema", "s.toml", "b.sql", "--bound", "2"],
-                ("s.toml".into(), two, Text, files(&["a.sql", "b.sql"])),
-            ),
-            (&["--schema", "s.toml", "-", "./-"], ("s.toml".into(), None, Text, stdin_then_file)),
+        let cases = [
+            ("--schema s.toml a.sql b.sql --bound 2 --format json", Some(2), Json, "a.sql b.sql"),
+            ("--schema s.toml q.sql", None, Text, "q.sql"),
+            ("a.sql --schema s.toml b.sql --bound 2", Some(2), Text, "a.sql b.sql"),
         ];
-        for (args, expected) in cases {
-            let check = parse_check(args).unwrap();
+        let file_inputs = |paths: &str| -> Vec<QueryInput> {
+            paths.split_whitespace().map(|path| QueryInput::File(path.into())).collect()
+        };
+        for (args, bound, format, files) in cases {
+            let check = parse_check(&args.split_whitespace().collect::<Vec<_>>()).unwrap();
+            let bound = bound.and_then(VerificationBound::new);
+            let expected = (PathBuf::from("s.toml"), bound, format, file_inputs(files));
             let parsed = (check.schema, check.bound, check.format, check.queries);
-            assert_eq!(parsed, expected, "{args:?}");
+            assert_eq!(parsed, expected, "{args}");
         }
+        let stdin = parse_check(&["--schema", "s.toml", "-", "./-"]).unwrap();
+        assert_eq!(stdin.queries, [QueryInput::Stdin, QueryInput::File("./-".into())]);
     }
 
     #[test]

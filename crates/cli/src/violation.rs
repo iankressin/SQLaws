@@ -86,51 +86,21 @@ fn sentence_cell(value: &CellValue) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use sqlws_ir::{
-        AggOp, AggregateExpression, Catalog, CellValue, Claim, ClaimLabel, ColumnDef, ColumnName,
-        ColumnRef, IrError, LawName, Message, Piece, Probe, ProjectionItem, RelationalExpression,
-        Row, ScalarExpression, SqlType, TableName, TableSchema, Witness,
+        AggOp, AggregateExpression, CellValue, Claim, ClaimLabel, ColumnName, ColumnRef, IrError,
+        LawName, Message, Piece, Probe, ProjectionItem, RelationalExpression, ScalarExpression,
+        TableName,
     };
 
     use super::{ViolationError, violation};
+    use crate::tests::{law_claims, text, witness};
 
-    const SCHEMA: &str = r#"
-[[tables]]
-name = "t"
-columns = [
-  { name = "a", type = "int", nullable = true },
-  { name = "b", type = "text", nullable = true },
-]
-"#;
     const THREE_LAWS: &str =
         "-- @law unique(a)\n-- @law not_null(a)\n-- @law unique(b)\nSELECT a, b FROM t";
     const SUM_LAW: &str = "-- @law preserves_sum(t.a -> total)\nSELECT SUM(a) AS total FROM t";
 
-    fn law_claims(sql: &str) -> (Catalog, Vec<Claim>) {
-        let schema = sqlws_frontend::parse_schema_toml(SCHEMA).expect("schema should parse");
-        let prepared =
-            sqlws_frontend::prepare_query(sql, &schema, None).expect("query should prepare");
-        (prepared.spec.catalog, prepared.spec.laws)
-    }
-
-    fn witness(probe: usize, cells: Vec<CellValue>) -> Witness {
-        Witness { probe, row: Row { cells } }
-    }
-
-    fn text(value: &str) -> CellValue {
-        CellValue::Text(String::from(value))
-    }
-
     fn column(name: &str) -> ColumnName {
         ColumnName::new(name)
-    }
-
-    fn table_t() -> Catalog {
-        let a = ColumnDef { name: column("a"), ty: SqlType::Int.into(), nullable: true };
-        let tables = BTreeMap::from([(TableName::public("t"), TableSchema { columns: vec![a] })]);
-        Catalog { tables }
     }
 
     fn scan(table: &str) -> RelationalExpression {
@@ -178,6 +148,7 @@ columns = [
     fn violation_reads_cells_by_probe_column_and_reports_missing_probes_cells_and_tables() {
         use CellValue::{Int, Null};
         use ViolationError::{Ir, MissingCell, MissingProbe};
+        let (catalog, _) = law_claims(THREE_LAWS);
         let full_row = || witness(0, vec![Int(2), Null]);
         let missing = |name| Err(MissingCell { column: column(name) });
         let unknown_table = IrError::UnknownTable(TableName::public("ghost").qualifier());
@@ -189,22 +160,16 @@ columns = [
             (scan("ghost"), "a", full_row(), Err(Ir(unknown_table))),
         ];
         for (rows, value_column, witness, expected) in cases {
-            let claim = duplicate_a_claim(rows, value_column);
-            let described = violation(&table_t(), &claim, &witness);
+            let described = violation(&catalog, &duplicate_a_claim(rows, value_column), &witness);
             assert_eq!(described, expected.map(String::from), "{witness:?}");
         }
     }
 
     #[test]
-    fn violation_error_texts_name_the_probe_and_the_column() {
-        use ViolationError::{MissingCell, MissingProbe};
-        let cases = [
-            (MissingProbe { probe: 3 }, "the witness names probe 3, which the claim lacks"),
-            (MissingCell { column: column("a") }, "the witness row has no cell for `a`"),
-            (IrError::EmptyProjection.into(), "projection must contain at least one item"),
-        ];
-        for (error, expected) in cases {
-            assert_eq!(error.to_string(), expected);
-        }
+    fn violation_error_texts_name_the_column_and_forward_ir_errors() {
+        let missing_cell = ViolationError::MissingCell { column: column("a") };
+        assert_eq!(missing_cell.to_string(), "the witness row has no cell for `a`");
+        let ir = ViolationError::from(IrError::EmptyProjection);
+        assert_eq!(ir.to_string(), "projection must contain at least one item");
     }
 }

@@ -411,10 +411,10 @@ fn table_ref(schema: Option<&str>, table: &str) -> TableRef {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::LawName;
-    use sqlws_laws::{Call, Param, Params, SubjectFields, Value, names, params};
+    use sqlws_laws::{Param, Params, SubjectFields, Value, names, params};
 
     use super::{GrammarError, Token, parse_args};
+    use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
 
     const SPREAD: Params = Params {
         positional: &[Param::Column("a"), Param::Columns("rest")],
@@ -422,41 +422,14 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
-    const KEYED: Params =
-        Params { positional: &[], options: &[Param::KeyMap("by")], subject: SubjectFields::TABLE };
-
-    const INTERVAL: Params = Params {
-        positional: &[Param::Column("start"), Param::Column("end")],
-        options: &[Param::Columns("by")],
-        subject: SubjectFields::TABLE,
-    };
-
     const TABLED: Params = Params {
-        positional: &[Param::Table { table: "t", schema: "s" }],
+        positional: &[Param::Table { table: "input_table", schema: "input_schema" }],
         options: &[],
         subject: SubjectFields::TABLE,
     };
 
-    const COUNTED: Params = Params {
-        positional: &[Param::OptionalArrow(
-            &Param::Table { table: "t", schema: "s" },
-            &Param::Column("c"),
-        )],
-        options: &[Param::Flag("filtered")],
-        subject: SubjectFields::OUTPUT,
-    };
-
-    type Field = (&'static str, Value);
-
-    fn law() -> LawName {
-        LawName::new("law")
-    }
-
-    fn call(fields: &[&Field]) -> Call {
-        fields.iter().fold(Call::new(law()), |call, (field, value)| call.with(field, value.clone()))
-    }
-
-    fn cases() -> Vec<(&'static Params, &'static str, Result<Call, GrammarError>)> {
+    #[test]
+    fn parses_arguments_for_every_param_kind_across_lines() {
         use GrammarError::{
             CatalogQualifiedTable, Expected, ExpectedIdentifier, UnterminatedQuotedIdentifier,
         };
@@ -465,9 +438,10 @@ mod tests {
         let (start, end) = (("start", column("a")), ("end", column("b")));
         let by = |names: &[&str]| ("by", columns(names));
         let mapped = ("by", Value::pairs(&[("a", "x"), ("b", "b")]));
-        let (orders, billing) = (("t", table("orders")), ("s", Value::schema("billing")));
-        let (n, filtered) = (("c", column("n")), ("filtered", Value::Flag(true)));
-        vec![
+        let (orders, quoted) = (("input_table", table("orders")), ("input_table", table("Orders")));
+        let billing = ("input_schema", Value::schema("billing"));
+        let (n, filtered) = (("output_column", column("n")), ("filtered", Value::Flag(true)));
+        let cases = [
             (
                 &SPREAD,
                 "(x, y, z)",
@@ -489,24 +463,20 @@ mod tests {
             (&INTERVAL, "(a, b, by = (x -> y))", Err(Expected(Token::Close))),
             (&INTERVAL, "(\n  \"a\n  b\", c\n)", Err(UnterminatedQuotedIdentifier)),
             (&TABLED, "(orders)", Ok(call(&[&orders]))),
-            (&TABLED, "(Billing.\"Orders\")", Ok(call(&[&("t", table("Orders")), &billing]))),
+            (&TABLED, "(Billing.\"Orders\")", Ok(call(&[&quoted, &billing]))),
             (&TABLED, "(a.b.c)", Err(CatalogQualifiedTable)),
             (&COUNTED, "(orders)", Ok(call(&[&orders]))),
             (&COUNTED, "(billing.orders -> n)", Ok(call(&[&orders, &billing, &n]))),
             (&COUNTED, "(orders ->)", Err(ExpectedIdentifier)),
             (&COUNTED, "(orders -> n, filtered = true)", Ok(call(&[&orders, &n, &filtered]))),
-            (&COUNTED, "()", missing("t")),
+            (&COUNTED, "()", missing("input_table")),
             (
                 &COUNTED,
                 "(\n    billing.orders\n    -> n,\n    filtered = true\n )",
                 Ok(call(&[&orders, &billing, &n, &filtered])),
             ),
-        ]
-    }
-
-    #[test]
-    fn parses_arguments_for_every_param_kind_across_lines() {
-        for (params, text, expected) in cases() {
+        ];
+        for (params, text, expected) in cases {
             assert_eq!(parse_args(&law(), params, text), expected, "{text:?}");
         }
     }

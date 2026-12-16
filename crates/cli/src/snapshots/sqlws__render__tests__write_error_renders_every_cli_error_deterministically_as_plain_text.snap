@@ -2,20 +2,30 @@
 source: crates/cli/src/render.rs
 expression: reports.concat()
 ---
---- spanned query error
+--- repeated stdin
+use '-' for stdin only once per check
+--- unreadable schema
+failed to read schema `missing.toml`: not found
+--- solver failure
+solver error for `queries/a.sql`: solver reported SAT without a model
+--- undescribable violation
+queries/a.sql: cannot describe the violation: the witness names probe 3, which the claim lacks
+--- failed output write
+failed to write output: failed to write whole buffer
+--- spanned query
   × unknown directive `@bogus`
    ╭─[queries/bad.sql:1:4]
  1 │ -- @bogus
    ·    ──────
  2 │ SELECT 1;
    ╰────
---- unspanned query error
+--- unspanned query
 source: queries/empty.sql
   × query contains no SQL statement
---- unspanned schema error
+--- unspanned schema
 source: schemas/empty.toml
   × schema must define at least one table
---- multi-line directive span
+--- multi-line span
   × invalid directive syntax: `preserves_sum` takes no option `sorted`
    ╭─[queries/multiline.sql:1:4]
  1 │ ╭─▶ -- @law preserves_sum(

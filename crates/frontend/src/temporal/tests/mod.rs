@@ -8,36 +8,16 @@ use super::{
 };
 use crate::tsv;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum Expect {
-    V(i64),
-    PosInf,
-    NegInf,
-    Syntax,
-    FieldRange,
-    ZoneRange,
-    Range,
-    Clock,
-    Named,
-}
-
 /// A session of the recorded cases: its name in the `sessions` column and its settings.
 type Session = (&'static str, SessionSettings);
 
-impl Expect {
-    fn parse(token: &str) -> Self {
-        match token {
-            "+inf" => Self::PosInf,
-            "-inf" => Self::NegInf,
-            "syntax" => Self::Syntax,
-            "field_range" => Self::FieldRange,
-            "zone_range" => Self::ZoneRange,
-            "range" => Self::Range,
-            "clock" => Self::Clock,
-            "named" => Self::Named,
-            value => Self::V(tsv::number(value)),
-        }
-    }
+/// Normalizes a recorded outcome: a value (days or microseconds since 2000-01-01, digits
+/// grouped with `_`), `+inf`, `-inf`, or an error kind such as `syntax` or `field_range`.
+fn outcome(token: &str) -> String {
+    token
+        .replace('_', "")
+        .parse::<i64>()
+        .map_or_else(|_| token.to_owned(), |value| value.to_string())
 }
 
 fn session(time_zone: SessionTimeZone, date_order: DateOrder) -> SessionSettings {
@@ -97,7 +77,7 @@ fn assert_matches_postgres(table: &str, sessions: &[Session], min_checks: usize)
         tsv::rows(table, ["input", "sessions", "date", "timestamp", "timestamptz"])
     {
         let input = tsv::unescape(input);
-        let expected = [date, timestamp, timestamptz].map(Expect::parse);
+        let expected = [date, timestamp, timestamptz].map(outcome);
         for (name, settings) in parse_sessions(names, sessions) {
             checks += expected.len();
             covered.insert(*name);
@@ -114,7 +94,7 @@ fn assert_matches_postgres(table: &str, sessions: &[Session], min_checks: usize)
 }
 
 /// Classifies an error after checking its message against `PostgreSQL`'s and its reported type.
-fn error_kind(error: &TemporalError, ty: SqlType, input: &str) -> Expect {
+fn error_kind(error: &TemporalError, ty: SqlType, input: &str) -> &'static str {
     let type_name = match ty {
         SqlType::Date => "date",
         SqlType::Timestamp => "timestamp",
@@ -127,53 +107,56 @@ fn error_kind(error: &TemporalError, ty: SqlType, input: &str) -> Expect {
     let (kind, reported, message) = match error {
         TemporalError::InvalidSyntax { ty: reported, .. } => {
             let message = format!("invalid input syntax for type {type_name}: \"{input}\"");
-            (Expect::Syntax, Some(reported), Some(message))
+            ("syntax", Some(reported), message)
         }
         TemporalError::FieldOutOfRange { ty: reported, .. } => {
             let message = format!("date/time field value out of range: \"{input}\"");
-            (Expect::FieldRange, Some(reported), Some(message))
+            ("field_range", Some(reported), message)
         }
         TemporalError::TimeZoneDisplacementOutOfRange { ty: reported, .. } => {
             let message = format!("time zone displacement out of range: \"{input}\"");
-            (Expect::ZoneRange, Some(reported), Some(message))
+            ("zone_range", Some(reported), message)
         }
         TemporalError::OutOfRange { ty: reported, .. } => {
             let message = format!("{range_subject} out of range: \"{input}\"");
-            (Expect::Range, Some(reported), Some(message))
+            ("range", Some(reported), message)
         }
         TemporalError::NamedTimeZone { zone } => {
-            (Expect::Named, None, Some(format!("time zone \"{zone}\" not recognized")))
+            ("named", None, format!("time zone \"{zone}\" not recognized"))
         }
-        TemporalError::ClockDependent { ty: reported, .. } => (Expect::Clock, Some(reported), None),
+        TemporalError::ClockDependent { ty: reported, .. } => {
+            let message = format!(
+                "{type_name} input \"{input}\" depends on the current time, which sqlws does not model"
+            );
+            ("clock", Some(reported), message)
+        }
     };
-    if let Some(message) = message {
-        assert_eq!(error.to_string(), message, "message for {input:?} as {ty}");
-    }
+    assert_eq!(error.to_string(), message, "message for {input:?} as {ty}");
     if let Some(reported) = reported {
         assert_eq!(*reported, ty, "reported type for {input:?}");
     }
     kind
 }
 
-fn observe_date(input: &str, session: &SessionSettings) -> Expect {
+fn observe_date(input: &str, session: &SessionSettings) -> String {
     match parse_date(input, session) {
-        Ok(Date::INFINITY) => Expect::PosInf,
-        Ok(Date::NEG_INFINITY) => Expect::NegInf,
-        Ok(date) => Expect::V(i64::from(date.days())),
-        Err(error) => error_kind(&error, SqlType::Date, input),
+        Ok(Date::INFINITY) => "+inf".to_owned(),
+        Ok(Date::NEG_INFINITY) => "-inf".to_owned(),
+        Ok(date) => date.days().to_string(),
+        Err(error) => error_kind(&error, SqlType::Date, input).to_owned(),
     }
 }
 
-fn observe_timestamp(result: Result<Timestamp, TemporalError>, ty: SqlType, input: &str) -> Expect {
+fn observe_timestamp(result: Result<Timestamp, TemporalError>, ty: SqlType, input: &str) -> String {
     match result {
-        Ok(Timestamp::INFINITY) => Expect::PosInf,
-        Ok(Timestamp::NEG_INFINITY) => Expect::NegInf,
-        Ok(timestamp) => Expect::V(timestamp.micros()),
-        Err(error) => error_kind(&error, ty, input),
+        Ok(Timestamp::INFINITY) => "+inf".to_owned(),
+        Ok(Timestamp::NEG_INFINITY) => "-inf".to_owned(),
+        Ok(timestamp) => timestamp.micros().to_string(),
+        Err(error) => error_kind(&error, ty, input).to_owned(),
     }
 }
 
-fn observe(input: &str, settings: &SessionSettings) -> [Expect; 3] {
+fn observe(input: &str, settings: &SessionSettings) -> [String; 3] {
     [
         observe_date(input, settings),
         observe_timestamp(parse_timestamp(input, settings), SqlType::Timestamp, input),
@@ -193,16 +176,15 @@ fn matches_postgres_16_under_named_time_zones() {
 
 #[test]
 fn named_session_zone_reads_zoneless_timestamptz() {
-    use Expect::{PosInf, V};
     let session = named_session("America/Sao_Paulo");
     let cases = [
-        ("2026-11-01", [V(9_801), V(846_806_400_000_000), V(846_817_200_000_000)]),
-        ("2026-11-01 10:00", [V(9_801), V(846_842_400_000_000), V(846_853_200_000_000)]),
-        ("2026-11-01 10:00-03", [V(9_801), V(846_842_400_000_000), V(846_853_200_000_000)]),
-        ("infinity", [PosInf, PosInf, PosInf]),
+        ("2026-11-01", ["9_801", "846_806_400_000_000", "846_817_200_000_000"]),
+        ("2026-11-01 10:00", ["9_801", "846_842_400_000_000", "846_853_200_000_000"]),
+        ("2026-11-01 10:00-03", ["9_801", "846_842_400_000_000", "846_853_200_000_000"]),
+        ("infinity", ["+inf", "+inf", "+inf"]),
     ];
     for (input, expected) in cases {
-        assert_eq!(observe(input, &session), expected, "{input}");
+        assert_eq!(observe(input, &session), expected.map(outcome), "{input}");
     }
 }
 
@@ -230,22 +212,14 @@ fn named_session_zones_resolve_gaps_and_overlaps_like_postgres() {
 
 #[test]
 fn zone_errors_name_the_zone() {
-    let session = SessionSettings::default();
-    let message = |input| parse_timestamptz(input, &session).map_err(|error| error.to_string());
-    assert_eq!(
-        parse_timestamp("2026-11-01 10:00 Mars/Olympus", &session),
-        Err(TemporalError::NamedTimeZone { zone: "mars/olympus".to_owned() })
-    );
-    assert_eq!(
-        message("2026-11-01 10:00 UTC+168"),
-        Err("time zone \"utc+168\" not recognized".to_owned())
-    );
-    assert_eq!(
-        message("now"),
-        Err("timestamp with time zone input \"now\" depends on the current time, which sqlws \
-             does not model"
-            .to_owned())
-    );
+    let cases = [
+        ("2026-11-01 10:00 Mars/Olympus", ["named", "named", "named"]),
+        ("2026-11-01 10:00 UTC+168", ["named", "named", "named"]),
+        ("now", ["clock", "clock", "clock"]),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(observe(input, &SessionSettings::default()), expected, "{input}");
+    }
 }
 
 fn assert_fixed(settings: &[(&str, i32)]) {
@@ -269,7 +243,7 @@ fn assert_rejected(settings: &[&str]) {
 }
 
 #[test]
-fn session_time_zone_settings() {
+fn session_settings_read_time_zones_numbers_posix_specs_and_date_orders() {
     let utc =
         ["UTC", "utc", " GMT ", "Z", "Zulu", "Etc/UTC", "Etc/GMT", "Universal", "UCT", "Greenwich"];
     assert_fixed(&utc.map(|setting| (setting, 0)));
@@ -278,10 +252,6 @@ fn session_time_zone_settings() {
     assert_named(&["America/Sao_Paulo", "america/new_york", ":Europe/Moscow"]);
     assert_rejected(&["::Europe/Moscow", ":UTC+05", ":", "+25:00", "-5:3x", "+", "", "   "]);
     assert_rejected(&["Mars/Olympus", "Etc/Unknown", "America/"]);
-}
-
-#[test]
-fn session_time_zone_numbers_and_posix_specs() {
     assert_fixed(&[("5", 18_000), ("5.5", 19_800), ("0.1", 360), ("5.123", 18_442)]);
     assert_fixed(&[("167.9", 604_440), (".5", 1_800), ("00005.5000", 19_800)]);
     assert_fixed(&[("0.0002777778", 1), ("0.000277777", 0), ("0.0005555556", 2)]);
@@ -295,10 +265,6 @@ fn session_time_zone_numbers_and_posix_specs() {
     );
     assert_rejected(&["UTC+05:30:30", "UTC+167:59:59", "<+05>-0:00:30", "EST5:00:01EDT"]);
     assert_rejected(&["168", "167.99999999999999", "0530", "5:30", "1e1", "UTC+168", "abc25def"]);
-}
-
-#[test]
-fn date_order_settings() {
     assert_eq!(DateOrder::from_setting(" dmy "), Some(DateOrder::Dmy));
     assert_eq!(DateOrder::from_setting("YMD"), Some(DateOrder::Ymd));
     assert_eq!(DateOrder::from_setting("MDY"), Some(DateOrder::Mdy));
