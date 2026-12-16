@@ -4,10 +4,6 @@ use super::sql_render::render_sql;
 use super::temporal_pool::{date_pool, timestamp_pool};
 use crate::support::prelude::*;
 
-fn scan_table(table: &TableName) -> RelationalExpression {
-    RelationalExpression::Scan { table: table.clone(), alias: None }
-}
-
 fn lit(literal: Literal) -> ScalarExpression {
     ScalarExpression::Literal(literal)
 }

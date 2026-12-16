@@ -1,7 +1,7 @@
 use std::slice;
 
 use super::duck::{duckdb_judges, probe_row_counts};
-use super::pin::{count_rows, label, largest_table, pin_dataset, table_scan};
+use super::pin::{count_rows, label, largest_table, pin_dataset};
 use crate::support::prelude::*;
 
 type TableColumn = (TableName, ColumnName);
@@ -122,7 +122,7 @@ fn bound_claim(call: &Call, site: &Site<'_>, example: &Example) -> Claim {
 fn check_solver(claim: &Claim, example: &Example) {
     let (catalog, dataset) = (example.catalog(), example.dataset());
     let (axioms, max_bound) = (pin_dataset(&catalog, &dataset), largest_table(&dataset));
-    let plan = example.query.clone().unwrap_or_else(|| table_scan(&example.subject));
+    let plan = example.query.clone().unwrap_or_else(|| scan_table(&example.subject));
     let solve = |law: Claim| {
         let (catalog, axioms) = (catalog.clone(), axioms.clone());
         let spec = VerificationSpec { catalog, axioms, laws: vec![law], max_bound };
@@ -141,7 +141,7 @@ fn check_solver(claim: &Claim, example: &Example) {
     let proven_at_max = matches!(&outcome, Outcome::Proven { bound, .. } if *bound == max_bound);
     let (name, law) = (example.name, &claim.label.text);
     assert!(proven_at_max, "{name}: the solver must prove {law}: {outcome:#?}");
-    let rows = count_rows(table_scan(&example.subject));
+    let rows = count_rows(scan_table(&example.subject));
     let label = label("count", format!("count({})", example.subject), None);
     let counted = solve(Claim { label, probes: vec![Probe { rows, says: Message(vec![]) }] });
     assert_inputs_are_the_dataset(counted, &dataset, example);
