@@ -165,6 +165,9 @@ GROUP BY order_id;
 
 ### `finite`
 
+The [healthcare example](examples/healthcare/README.md) uses one schema for six outpatient clinic queries, from the daily schedule to insurance claims with multiple payments.
+
+## Check your own SQL
 A table can use `NOT NULL` and `CHECK` to restrict stored amounts. This law also checks calculated `numeric` results. It rejects `NULL` and PostgreSQL's [special numeric values](https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-NUMERIC-DECIMAL) `NaN`, `Infinity` and `-Infinity`.
 
 - `-- @law finite(amount)` accepts a payment of `12.50` and rejects `NaN`, which would pass `not_null(amount)`.
