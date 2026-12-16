@@ -107,8 +107,8 @@ fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> 
     let label = &result.label.text;
     let counterexample = match &result.outcome {
         Outcome::Proven { bound, .. } => {
-            let rows = row_word(bound.get());
-            return writeln!(out, "PASS  {label}  [proven up to {bound} {rows}/table]");
+            let row_unit = row_word(bound.get());
+            return writeln!(out, "PASS  {label}  [proven up to {bound} {row_unit}/table]");
         }
         Outcome::Violated { counterexample, .. } => counterexample,
     };
