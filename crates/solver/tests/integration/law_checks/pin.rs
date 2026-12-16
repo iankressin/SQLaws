@@ -4,9 +4,8 @@ pub(crate) fn pin_dataset(catalog: &Catalog, dataset: &Dataset) -> Vec<Claim> {
     catalog.tables.keys().map(|table| pin_table(table, dataset.get(table))).collect()
 }
 
-pub(super) fn largest_table(dataset: &Dataset) -> VerificationBound {
-    let largest = dataset.values().map(|instance| instance.rows.len()).max().unwrap_or(1);
-    bound(largest.max(1))
+pub(super) fn largest_table(dataset: &Dataset) -> usize {
+    dataset.values().map(|instance| instance.rows.len()).fold(1, usize::max)
 }
 
 fn pin_table(table: &TableName, instance: Option<&TableInstance>) -> Claim {

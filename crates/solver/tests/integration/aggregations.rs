@@ -155,9 +155,7 @@ fn group_by_nullable_and_qualified_shared_name_keys_collapse_null_keys_and_prese
     for (data, groups) in [(data.emptied(), ""), (data, "1 10 2 50; 2 NULL 2 10")] {
         let grouped = execute_in_duckdb(sql, &data.catalog, &data.tables)
             .expect("DuckDB must execute the grouped shared-bare-name query");
-        assert_bag_eq(&rows(output_cols, groups), &grouped).expect(
-            "duplicate matched and unmatched NULL-key rows must collapse into single groups",
-        );
+        assert_bag_eq(&rows(output_cols, groups), &grouped).expect("equal keys form one group");
     }
 
     let catalog = tables(&[("orders", "order_id int not null, customer_id int, amount int")]);

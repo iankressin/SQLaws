@@ -79,10 +79,6 @@ fn bind_axiom(host: CatalogHost<'_>, call: &Call) -> Result<Vec<Claim>, LawError
     bind(call, &Site { subject: &subject, host: &host, form: Form::Axiom })
 }
 
-pub(crate) fn verified(plan: &RelationalExpression, spec: &CallSpec) -> Vec<(Call, ClaimResult)> {
-    verified_in_domain(plan, spec, InputDomain::POSTGRES)
-}
-
 pub(crate) fn verified_in_domain(
     plan: &RelationalExpression,
     spec: &CallSpec,

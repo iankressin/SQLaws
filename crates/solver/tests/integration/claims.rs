@@ -131,10 +131,8 @@ fn no_overlap_and_token_bounds_follow_postgres_nan_and_infinity_order() {
         ("at_most_once", "NaN", false),
     ];
     for (law, amount, holds) in cases {
-        let dataset = inputs([
-            ("tokens", table_rows(&["id"], vec![row([CellValue::Int(1)])])),
-            ("totals", table_rows(&["amount"], vec![row([numeric_cell(amount)])])),
-        ]);
+        let totals = table_rows(&["amount"], vec![row([numeric_cell(amount)])]);
+        let dataset = inputs([("tokens", rows("id", "1")), ("totals", totals)]);
         let call = Call::new(LawName::new(law))
             .with("input_table", Value::table("tokens"))
             .with("output_column", Value::column("amount"));

@@ -160,7 +160,7 @@ shard_tests! {
 
 #[test]
 fn a_query_site_reads_its_subject_rows_from_duckdb() {
-    let example = query_example(Vec::new(), eq(ucol("b"), int_lit(1)), Vec::new(), true);
+    let example = query_example("", eq(ucol("b"), int_lit(1)), "", true);
     assert_eq!(site_of(Form::Axiom, example.clone()), None);
     let site = site_of(Form::Law, example).expect("a query example gives a law site");
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");

@@ -12,10 +12,6 @@ fn x() -> ScalarExpression {
     ucol("x")
 }
 
-fn y() -> ScalarExpression {
-    ucol("y")
-}
-
 fn marker(input: RelationalExpression) -> RelationalExpression {
     project(input, vec![(typed_null_lit(SqlType::Int), "marker")])
 }
@@ -64,15 +60,15 @@ fn typmods_store_rounded_fitting_values_and_nan_above_them_and_only_unconstraine
 }
 
 #[test]
-fn numeric_arithmetic_and_sums_propagate_null_and_reach_nan_only_by_nan_or_opposite_infinities() {
+fn numeric_arithmetic_propagates_null_and_nan_and_grouped_sums_preserve_totals_in_a_snapshot() {
     let columns = "x numeric not null, y numeric not null";
-    let opposite = and(eq(x(), numeric_lit("Infinity")), eq(y(), numeric_lit("-Infinity")));
-    let not_nan_sum = neq(add(x(), y()), numeric_lit("NaN"));
+    let opposite = and(eq(x(), numeric_lit("Infinity")), eq(ucol("y"), numeric_lit("-Infinity")));
+    let not_nan_sum = neq(add(x(), ucol("y")), numeric_lit("NaN"));
     assert!(row_satisfying(columns, and(opposite, not_nan_sum)).is_none());
-    let same_infinities = and(eq(x(), numeric_lit("Infinity")), eq(y(), x()));
-    let not_nan_difference = neq(sub(x(), y()), numeric_lit("NaN"));
+    let same_infinities = and(eq(x(), numeric_lit("Infinity")), eq(ucol("y"), x()));
+    let not_nan_difference = neq(sub(x(), ucol("y")), numeric_lit("NaN"));
     assert!(row_satisfying(columns, and(same_infinities, not_nan_difference)).is_none());
-    let nan_sum = and(eq(add(x(), y()), numeric_lit("NaN")), and(not_nan("x"), not_nan("y")));
+    let nan_sum = and(eq(add(x(), ucol("y")), numeric_lit("NaN")), and(not_nan("x"), not_nan("y")));
     let (cx, _) = row_satisfying(columns, nan_sum).expect("opposite infinities sum to NaN");
     let pairs: Vec<_> = t_cells(&cx, "x").into_iter().zip(t_cells(&cx, "y")).collect();
     let (inf, neg_inf) = (numeric_cell("Infinity"), numeric_cell("-Infinity"));
@@ -103,6 +99,22 @@ fn numeric_arithmetic_and_sums_propagate_null_and_reach_nan_only_by_nan_or_oppos
     assert!(t_cells(&cx, "x").contains(&CellValue::Null), "{cx:?}");
     assert!(column_cells(&cx.output, "total").contains(&CellValue::Null));
     t("x numeric not null", 2).proves(&plan, &not_null_law("negated"));
+
+    let columns = "k int, amount numeric";
+    let grouped =
+        aggregate(scan("t", None), vec![uref("k")], vec![agg_sum(uref("amount"), "total")]);
+    let law = preserves_sum_law("t", "amount", "total");
+    t(columns, 3).proves(&grouped, &law);
+    let positive_rows = scan_where("t", gt(ucol("amount"), numeric_lit("0")));
+    let positive = project(positive_rows, vec![(ucol("amount"), "total")]);
+    let (cx, _) = t(columns, 2).violation(&positive, &law).expect("dropping rows changes SUM");
+    assert!(!input_table(&cx, "t").rows.is_empty());
+    let orders = tables(&[("orders", "customer_id int, amount numeric(10,2), fee numeric")]);
+    let total = vec![agg_sum(uref("amount"), "total")];
+    let grouped = aggregate(rename(scan("orders", None), "o"), vec![uref("customer_id")], total);
+    let law = preserves_sum_law("orders", "amount", "total");
+    let snapshot = "numeric__grouped_sum_preserves_sum_bound2";
+    verifier(orders, 2).assert_smt2_snapshot(&grouped, &law, snapshot);
 }
 
 #[test]
@@ -180,23 +192,4 @@ fn int_and_numeric_mixes_compare_after_promotion_and_models_refine_to_exact_post
     qty.proves(&shifted("0.00"), &law);
     let (cx, _) = qty.violation(&shifted("0.5"), &law).expect("+0.5 changes the sum");
     assert!(t_cells(&cx, "qty").iter().any(|cell| !cell.is_null()), "{cx:?}");
-}
-
-#[test]
-fn grouped_numeric_sums_preserve_the_total_with_nan_and_infinities_and_match_the_smt2_snapshot() {
-    let columns = "k int, amount numeric";
-    let grouped =
-        aggregate(scan("t", None), vec![uref("k")], vec![agg_sum(uref("amount"), "total")]);
-    let law = preserves_sum_law("t", "amount", "total");
-    t(columns, 3).proves(&grouped, &law);
-    let positive_rows = scan_where("t", gt(ucol("amount"), numeric_lit("0")));
-    let positive = project(positive_rows, vec![(ucol("amount"), "total")]);
-    let (cx, _) = t(columns, 2).violation(&positive, &law).expect("dropping rows changes SUM");
-    assert!(!input_table(&cx, "t").rows.is_empty());
-    let orders = tables(&[("orders", "customer_id int, amount numeric(10,2), fee numeric")]);
-    let total = vec![agg_sum(uref("amount"), "total")];
-    let grouped = aggregate(rename(scan("orders", None), "o"), vec![uref("customer_id")], total);
-    let law = preserves_sum_law("orders", "amount", "total");
-    let snapshot = "numeric__grouped_sum_preserves_sum_bound2";
-    verifier(orders, 2).assert_smt2_snapshot(&grouped, &law, snapshot);
 }

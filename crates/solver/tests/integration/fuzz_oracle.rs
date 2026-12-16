@@ -173,7 +173,8 @@ fn committed_regression_case_replays_postgres_domain_witnesses_in_duckdb() {
             "a PostgreSQL-domain witness replays or lies above DuckDB's maximum: {replay:?}\n{cx:#?}"
         );
     };
-    let [(law, result)]: [_; 1] = verified(&case.plan, &case.spec).try_into().expect("one law");
+    let verified = verified_in_domain(&case.plan, &case.spec, InputDomain::POSTGRES);
+    let [(law, result)]: [_; 1] = verified.try_into().expect("one law");
     let (counterexample, _) = violated(result.outcome);
     assert_replays_or_exceeds_duckdb(&law, &counterexample);
 
