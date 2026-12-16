@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
@@ -13,6 +15,7 @@ use sqlws_laws::{
 
 use super::dedup_ordered;
 use crate::law_checks::duck::duckdb_judges;
+use crate::support::dsl::catalog;
 use crate::support::host::CatalogHost;
 
 const MAX_FUZZ_NUMERIC_PRECISION: i16 = 12;
@@ -93,19 +96,15 @@ fn table_schema_strategy(
         .boxed()
 }
 
-fn catalog_from_tables(tables: Vec<(TableName, TableSchema)>) -> Catalog {
-    Catalog { tables: tables.into_iter().collect() }
-}
-
 pub(super) fn single_table_catalog_strategy() -> BoxedStrategy<Catalog> {
-    table_schema_strategy("t0", "c1", "c2").prop_map(|t0| catalog_from_tables(vec![t0])).boxed()
+    table_schema_strategy("t0", "c1", "c2").prop_map(|t0| catalog(vec![t0])).boxed()
 }
 
 pub(super) fn join_setup_strategy() -> BoxedStrategy<JoinSetup> {
     let two_table =
         (table_schema_strategy("t0", "c1", "c2"), table_schema_strategy("t1", "d1", "d2"))
             .prop_map(|(t0, t1)| JoinSetup {
-                catalog: catalog_from_tables(vec![t0, t1]),
+                catalog: catalog(vec![t0, t1]),
                 right_table: TableName::public("t1"),
             });
     let self_join = single_table_catalog_strategy()
@@ -157,27 +156,29 @@ fn on_table(call: &Call, table: &TableName) -> Call {
 
 fn site_candidates(catalog: &Catalog, site: &Site<'_>, place: impl Fn(&Call) -> Call) -> Vec<Call> {
     let mut calls = Vec::new();
+    let mut known_to_bind = BTreeSet::new();
     let judged = names().into_iter().filter(duckdb_judges);
     for law in judged.filter(|law| law_forms(law).has(site.form)) {
         let offered = candidates(&law, site)
             .unwrap_or_else(|err| panic!("`{law}` offers candidates: {err:?}"));
-        let flagged: Vec<Call> = offered
-            .iter()
-            .flat_map(|call| flag_copies(&law, call))
-            .map(|call| place(&call))
-            .filter(|call| !refuses_its_filter(site, call))
-            .collect();
-        calls.extend(offered.iter().map(&place).chain(flagged));
+        calls.extend(offered.iter().map(&place));
+        for flagged in offered.iter().flat_map(|call| flag_copies(&law, call)) {
+            let flagged = place(&flagged);
+            let bound = bind(&flagged, site);
+            if matches!(bound, Err(LawError::FilteredRefused { .. })) {
+                continue;
+            }
+            if bound.is_ok() {
+                known_to_bind.insert(flagged.clone());
+            }
+            calls.push(flagged);
+        }
     }
     let calls = dedup_ordered(calls);
-    for call in &calls {
+    for call in calls.iter().filter(|call| !known_to_bind.contains(*call)) {
         assert_binds(catalog, site, call);
     }
     calls
-}
-
-fn refuses_its_filter(site: &Site<'_>, call: &Call) -> bool {
-    matches!(bind(call, site), Err(LawError::FilteredRefused { .. }))
 }
 
 fn assert_binds(catalog: &Catalog, site: &Site<'_>, call: &Call) {

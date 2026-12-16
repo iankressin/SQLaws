@@ -7,7 +7,7 @@ use std::fmt::Debug;
 
 use proptest::prelude::{BoxedStrategy, Just, Strategy};
 use proptest::strategy::Union;
-use sqlws_ir::{RelationalExpression, VerificationBound, validate_plan};
+use sqlws_ir::{RelationalExpression, validate_plan};
 
 use plan::{join_plan_strategy, single_table_plan_strategy};
 pub(crate) use schema::{axiom_candidates, law_candidates};
@@ -16,6 +16,7 @@ use schema::{
 };
 
 use crate::support::case::{BoundSpec, CallSpec};
+use crate::support::dsl::bound;
 
 #[derive(Clone, Debug)]
 pub(crate) struct FuzzCase {
@@ -39,13 +40,6 @@ impl FuzzCase {
 pub(super) enum JoinShape {
     Plain,
     Aggregated,
-}
-
-const fn bound(value: usize) -> VerificationBound {
-    match VerificationBound::new(value) {
-        Some(bound) => bound,
-        None => VerificationBound::MIN,
-    }
 }
 
 #[must_use = "proptest strategies do nothing unless executed"]
