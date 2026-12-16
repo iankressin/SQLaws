@@ -79,7 +79,7 @@ fn syntax_check_needs_no_schema_or_lowering() {
 }
 
 #[test]
-fn parser_locations_count_unicode_scalars() {
+fn diagnostic_spans_count_unicode_scalars_keep_directive_spans_and_skip_bad_messages() {
     let located = |sql: &str| diagnostic_span(sql, &check_sql_syntax(sql).unwrap_err());
     let sql = "-- @law unique(order_id)\nSELECT ) FROM orders";
     assert_eq!(check_sql_syntax(sql).unwrap_err().span(), None);

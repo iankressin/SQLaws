@@ -208,6 +208,8 @@ const LITERALS_AND_BODY_COMMENTS: &str = "-- @law unique(id)\n\
     /* @lawyer not a directive */\n\
     /* @boundary not a directive */\n";
 
+const NO_LAWS: [[&str; 2]; 0] = [];
+
 const LITERALS_WITHOUT_DIRECTIVES: &[&str] = &[
     "SELECT E'it\\'s -- @law unique(id)' FROM orders",
     "SELECT e'it''s \\' -- @bound 4' FROM orders",
@@ -244,7 +246,7 @@ fn header_and_editor_scan_skip_comments_and_literals_and_keep_utf8_byte_spans() 
     assert_header(utf8, Some((2, "@bound 2")), &[not_null_id]);
     assert_header(LITERALS_AND_BODY_COMMENTS, None, &[unique_id]);
     for sql in LITERALS_WITHOUT_DIRECTIVES {
-        assert_header(sql, None, &[] as &[[&str; 2]]);
+        assert_header(sql, None, &NO_LAWS);
         assert!(scan_directives(sql).is_empty(), "{sql}");
     }
 
@@ -387,12 +389,12 @@ fn late_block_comment_unknown_and_repeated_or_zero_bound_directives_are_refused_
     assert_refused(zero, "@bound 0", expected);
 }
 
-/// Multi-line laws and their parsed calls: each law line, where `\n` stands for a newline, is
-/// followed by its indented call.
-const MULTILINE_LAWS: &str = "
-preserves_sum(\\n--    orders.amount -> total_amount,\\n--    by = token,\\n--    filtered = true\\n-- )
+/// Multi-line laws and their parsed calls: each law line is followed by its indented call; `\n`
+/// stands for a newline.
+const MULTILINE_LAWS: &str = r"
+preserves_sum(\n--    orders.amount -> total_amount,\n--    by = token,\n--    filtered = true\n-- )
   preserves_sum by=Pairs(token -> token) filtered=Flag(true) input_column=Column(amount) input_table=Table(orders) output_column=Column(total_amount)
-preserves_sum(\\n--   analytics.orders.amount -> total_amount,\\n--\\n--   by = (\\n--     a -> x,\\n--     b\\n--   )\\n-- )
+preserves_sum(\n--   analytics.orders.amount -> total_amount,\n--\n--   by = (\n--     a -> x,\n--     b\n--   )\n-- )
   preserves_sum by=Pairs(a -> x, b -> b) input_column=Column(amount) input_schema=Schema(analytics) input_table=Table(orders) output_column=Column(total_amount)
 ";
 
@@ -493,12 +495,12 @@ fn directive_tables_resolve_through_the_catalog_and_search_path() {
 
 /// Laws over [`CATALOG`] refused at their directive: the error kind (an unresolvable argument
 /// or the law's own refusal), the law, the query and the message; `\n` stands for a newline.
-const REFUSED_LAWS: &str = "
+const REFUSED_LAWS: &str = r"
 Ir | not_null(ordr_id) | SELECT id FROM orders | unknown column `ordr_id`
-Ir | preserves_sum(\\n--   orders.amount -> missing_total,\\n--   by = id\\n-- ) | SELECT id, SUM(amount) AS total_amount FROM orders GROUP BY id | unknown column `missing_total`
+Ir | preserves_sum(\n--   orders.amount -> missing_total,\n--   by = id\n-- ) | SELECT id, SUM(amount) AS total_amount FROM orders GROUP BY id | unknown column `missing_total`
 Ir | preserves_sum(analytics.orders.amount -> total) | SELECT id, amount AS total FROM orders | unknown table `analytics.orders`
 Ir | preserves_sum(o.amount -> total) | SELECT o.id, o.amount AS total FROM orders AS o | unknown table `o`
-Ir | preserves_sum(staging.amount -> total) | WITH staging AS (SELECT id, amount FROM orders)\\nSELECT id, amount AS total FROM staging | unknown table `staging`
+Ir | preserves_sum(staging.amount -> total) | WITH staging AS (SELECT id, amount FROM orders)\nSELECT id, amount AS total FROM staging | unknown table `staging`
 Ir | preserves_sum(orders.amount -> label) | SELECT id, 'tag' AS label FROM orders | type mismatch in PreservesSum output column: expected INT, found TEXT
 Ir | no_overlap(open_time, close_time, by = (token, token)) | SELECT * FROM candles | duplicate column name `token`
 Law | finite(status) | SELECT hash, status FROM transactions | `finite`: `status` is INT, but the law needs NUMERIC

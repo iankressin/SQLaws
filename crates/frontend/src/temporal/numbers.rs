@@ -91,14 +91,15 @@ mod tests {
 
     #[test]
     fn int_prefix_rejects_values_beyond_c_int() {
-        let prefixes = ["2147483647", "2147483648"].map(int_prefix);
-        assert_eq!(prefixes, [Ok((i32::MAX, "")), Err(IntegerOverflow)]);
+        assert_eq!(int_prefix("2147483647"), Ok((i32::MAX, "")));
+        assert_eq!(int_prefix("2147483648"), Err(IntegerOverflow));
     }
 
     #[test]
     fn wrapping_atoi_truncates_like_c() {
-        let wrapped = ["2026", "2999999999", "99999999999999999999"].map(wrapping_atoi);
-        assert_eq!(wrapped, [2026, -1_294_967_297, -1]);
+        assert_eq!(wrapping_atoi("2026"), 2026);
+        assert_eq!(wrapping_atoi("2999999999"), -1_294_967_297);
+        assert_eq!(wrapping_atoi("99999999999999999999"), -1);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use crate::common::{lower_ok, rows, where_predicate};
+use crate::common::{assert_where_rows, lower_ok, rows, where_predicate};
 
 fn zone_schema(zone: &str) -> String {
     let events = "events(id int not null, event_day date, local_ts timestamp, instant timestamptz)";
@@ -10,9 +10,22 @@ fn join_wrapped_cells(table: &str) -> String {
     table.replace("\n  => ", " | ")
 }
 
-/// Each case starts with a `## name | zone` header. Every `condition | predicate` row holds the
-/// predicate a `WHERE` condition lowers to in that session time zone; a long predicate wraps onto
-/// an indented `=> ` line.
+/// Splits `table` into the heading and the rows of each of its `## heading` sections.
+pub(crate) fn split_sections(table: &str) -> Vec<(&str, &str)> {
+    let sections = table.split("\n## ").skip(1);
+    sections.map(|section| section.split_once('\n').expect("a `## heading` line")).collect()
+}
+
+/// Asserts the `condition | predicate` rows of every `## heading` section of `table` with
+/// [`assert_where_rows`].
+pub(crate) fn assert_where_sections(schema_toml: &str, select_from: &str, table: &str) {
+    for (_, rows) in split_sections(table) {
+        assert_where_rows(schema_toml, select_from, rows);
+    }
+}
+
+/// Every `## name | zone` section holds `condition | predicate` rows for that session time zone;
+/// a long predicate wraps onto an indented `=> ` line.
 const ZONE_CASES: &str = "
 ## new_york_spring_forward_gap_doubles_converted_timestamps | America/New_York
 local_ts < TIMESTAMPTZ '2026-03-08 07:30+00'
@@ -179,8 +192,7 @@ instant = TIMESTAMP '2026-03-29 01:30' | instant = TIMESTAMPTZ '2026-03-29 01:30
 
 #[test]
 fn where_predicates_follow_each_named_zone() {
-    for case in ZONE_CASES.split("\n## ").skip(1) {
-        let (header, table) = case.split_once('\n').expect("a `## name | zone` header");
+    for (header, table) in split_sections(ZONE_CASES) {
         let (_, zone) = header.split_once(" | ").expect("a `## name | zone` header");
         for [condition, expected] in rows(&join_wrapped_cells(table)) {
             let predicate = where_predicate(&zone_schema(zone), "SELECT id FROM events", condition);

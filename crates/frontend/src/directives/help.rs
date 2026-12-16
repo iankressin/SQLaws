@@ -99,6 +99,7 @@ mod tests {
             ("finite(amount)", &["amount"]),
         ];
         let table = sqlws_laws::readme_table();
+        assert_eq!(help.len(), examples.len());
         for (item, (example, required)) in help.iter().zip(examples) {
             let row = format!("| `-- @law {}` | {} |", item.signature, item.meaning);
             assert!(table.lines().any(|line| line == row), "{}", item.name);

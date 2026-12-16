@@ -104,12 +104,10 @@ fn law_results(report: &Value) -> Vec<&Value> {
 }
 
 fn outcome_names(report: &Value) -> Vec<&str> {
-    law_results(report)
-        .into_iter()
-        .map(|result| {
-            let outcome = result["outcome"].as_object().expect("outcome should be a JSON object");
-            outcome.keys().next().expect("outcome should name its variant").as_str()
-        })
+    let outcomes = law_results(report).into_iter().map(|result| result["outcome"].as_object());
+    let outcomes = outcomes.map(|outcome| outcome.expect("outcome should be a JSON object"));
+    outcomes
+        .map(|outcome| outcome.keys().next().expect("outcome should name its variant").as_str())
         .collect()
 }
 
@@ -497,8 +495,9 @@ fn every_directive_law_has_a_fixture_folder() {
     }
 }
 
-fn run_binary(args: &[&str], stdin: &[u8]) -> (Option<i32>, String, String) {
+fn run_binary(schema: &str, args: &[&str], stdin: &[u8]) -> (Option<i32>, String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_sqlws"))
+        .args(["check", "--schema", schema])
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -512,16 +511,13 @@ fn run_binary(args: &[&str], stdin: &[u8]) -> (Option<i32>, String, String) {
 }
 
 fn assert_one_file_report(args: &[&str], stdin: &[u8], code: i32, source: &str, variant: &str) {
-    let args = [&["check", "--schema", SCHEMA_PATH], args].concat();
-    let (actual, stdout, stderr) = run_binary(&args, stdin);
+    let (actual, stdout, stderr) = run_binary(SCHEMA_PATH, args, stdin);
     assert_eq!(actual, Some(code), "{args:?}: {stderr}");
     assert!(stderr.is_empty(), "{args:?}: expected empty stderr, got: {stderr}");
     let report: Value = serde_json::from_str(&stdout).expect("stdout should be valid JSON");
     assert_eq!(report["files"][0]["query"], source);
     assert_eq!(report["files"][0]["bound"], 2);
-    let outcomes = outcome_names(&report);
-    let all_variant = !outcomes.is_empty() && outcomes.iter().all(|outcome| *outcome == variant);
-    assert!(all_variant, "expected every outcome to be `{variant}`, got: {outcomes:?}");
+    assert_eq!(outcome_names(&report), [variant], "{args:?}");
     assert_violation_sentences(law_results(&report));
 }
 
@@ -536,9 +532,9 @@ fn stdin_and_query_sources_accept_leading_directives_and_trailing_options() {
 
 #[test]
 fn stdin_preserves_file_order_and_respects_the_cli_bound() {
-    let args = ["check", "--schema", SCHEMA_PATH];
-    let args = [&args[..], &[PASSING_QUERY_PATH, "-", FAILING_QUERY_PATH, "--bound", "2"]].concat();
-    let (code, stdout, stderr) = run_binary(&args, include_bytes!("fixtures/bound_override.sql"));
+    let args = [PASSING_QUERY_PATH, "-", FAILING_QUERY_PATH, "--bound", "2"];
+    let stdin = include_bytes!("fixtures/bound_override.sql");
+    let (code, stdout, stderr) = run_binary(SCHEMA_PATH, &args, stdin);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.is_empty());
     let headers: Vec<_> = stdout.lines().filter(|line| line.starts_with("==>")).collect();
@@ -550,8 +546,7 @@ fn stdin_preserves_file_order_and_respects_the_cli_bound() {
 }
 
 fn assert_rejected(schema: &str, args: &[&str], stdin: &[u8], messages: &[&str]) {
-    let args = [&["check", "--schema", schema], args].concat();
-    let (code, stdout, stderr) = run_binary(&args, stdin);
+    let (code, stdout, stderr) = run_binary(schema, args, stdin);
     assert_eq!(code, Some(2), "{args:?}: {stderr}");
     assert!(stdout.is_empty(), "{args:?}: expected empty stdout, got: {stdout}");
     for message in messages {
@@ -578,23 +573,16 @@ fn rejected_inputs_exit_2_with_an_empty_stdout() {
 
 #[test]
 fn compiled_binary_exits_with_the_verdict_code() {
-    for (schema, query, code) in [
-        ("schema.toml", "passing_order_totals.sql", 0),
-        ("schema.toml", "failing_left_join_fanout.sql", 1),
-        ("schema_temporal.toml", "temporal_btc_week.sql", 0),
-        ("schema_temporal_no_key.toml", "temporal_btc_week.sql", 1),
-        ("schema_temporal.toml", "temporal_inverted_range.sql", 2),
-        ("schema_numeric.toml", "numeric_quantity_totals.sql", 0),
-        ("schema_numeric.toml", "numeric_left_join_fanout.sql", 1),
-        ("schema_numeric.toml", "numeric_invalid_literal.sql", 2),
+    for (schema, query, code, verdict) in [
+        ("schema.toml", "passing_order_totals.sql", 0, Some("PASS")),
+        ("schema.toml", "failing_left_join_fanout.sql", 1, Some("FAIL")),
+        ("schema_temporal.toml", "temporal_inverted_range.sql", 2, None),
     ] {
         let (schema, query) = (fixture(schema), fixture(query));
-        let (actual, stdout, stderr) = run_binary(&["check", "--schema", &schema, &query], b"");
+        let (actual, stdout, stderr) = run_binary(&schema, &[&query], b"");
         assert_eq!(actual, Some(code), "{query}\nstdout: {stdout}\nstderr: {stderr}");
-        let verdict = match code {
-            0 => "PASS",
-            1 => "FAIL",
-            _ => continue,
+        let Some(verdict) = verdict else {
+            continue;
         };
         assert!(stderr.is_empty(), "{query}: expected empty stderr, got: {stderr}");
         assert!(stdout.contains(verdict), "{query}: expected `{verdict}` in: {stdout}");

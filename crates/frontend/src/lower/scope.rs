@@ -300,12 +300,12 @@ mod tests {
         lower(sql).expect("query should lower")
     }
 
-    fn plan(sql: &str) -> String {
-        lower_ok(sql).plan.to_string()
-    }
-
     fn lower_err(sql: &str) -> FrontendError {
         lower(sql).expect_err("query should fail")
+    }
+
+    fn plan(sql: &str) -> String {
+        lower_ok(sql).plan.to_string()
     }
 
     fn ir_error(sql: &str) -> IrError {
@@ -377,10 +377,10 @@ mod tests {
 
     #[test]
     fn lowers_using_star_order_chaining_and_alias() {
-        let single = lower_ok("SELECT * FROM a INNER JOIN c USING (x, y)");
-        assert_eq!(output_names(&single), ["x", "y", "a_only", "day", "z", "c_only"]);
+        let single = "SELECT * FROM a INNER JOIN c USING (x, y)";
+        assert_eq!(output_names(&lower_ok(single)), ["x", "y", "a_only", "day", "z", "c_only"]);
         assert_eq!(
-            single.plan.to_string(),
+            plan(single),
             "Project [public.a.x AS x, public.a.y AS y, public.a.a_only AS a_only, public.a.day AS day, public.c.z AS z, public.c.c_only AS c_only]\n  \
              Join [INNER ON (public.a.x = public.c.x) AND (public.a.y = public.c.y)]\n    Scan public.a\n    Scan public.c"
         );
@@ -396,10 +396,9 @@ mod tests {
             plan("SELECT x, c_only FROM a LEFT JOIN b USING (x) LEFT OUTER JOIN c USING (x)");
         assert!(same_key.contains("Join [LEFT ON public.a.x = public.c.x]"));
 
-        let aliased =
-            lower_ok("SELECT j.*, b.x AS bx FROM a LEFT JOIN b USING (x) AS j WHERE j.x > 0");
-        assert_eq!(output_names(&aliased), ["x", "bx"]);
-        assert!(aliased.plan.to_string().contains("Filter [public.a.x > 0]"));
+        let aliased = "SELECT j.*, b.x AS bx FROM a LEFT JOIN b USING (x) AS j WHERE j.x > 0";
+        assert_eq!(output_names(&lower_ok(aliased)), ["x", "bx"]);
+        assert!(plan(aliased).contains("Filter [public.a.x > 0]"));
     }
 
     #[test]

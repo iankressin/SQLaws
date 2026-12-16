@@ -144,10 +144,19 @@ mod tests {
 
     #[test]
     fn rejects_what_postgres_rejects_or_sqlws_does_not_support() {
-        let rejected =
-            ["UTC", "UTC+168", "UTC+5:", "UTC+5:60", "UTC+5:30:61", "ABC5DEF4X", "<ABC5"];
-        let unsupported_rules = "EST5EDT,M3.2.0,M11.1.0";
-        for spec in rejected.into_iter().chain([":UTC5", unsupported_rules, "-FOO", "A5<>"]) {
+        for spec in [
+            "UTC",
+            "UTC+168",
+            "UTC+5:",
+            "UTC+5:60",
+            "UTC+5:30:61",
+            "ABC5DEF4X",
+            "<ABC5",
+            ":UTC5",
+            "EST5EDT,M3.2.0,M11.1.0",
+            "-FOO",
+            "A5<>",
+        ] {
             assert_eq!(parse(spec), None, "{spec}");
         }
     }

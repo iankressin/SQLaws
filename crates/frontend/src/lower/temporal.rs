@@ -504,8 +504,10 @@ mod tests {
         let before_epoch = Timestamp::from_micros(-500_000).expect("valid");
         let rounded_away = Timestamp::from_micros(-1_000_000).expect("valid");
         assert_eq!(round(before_epoch, 0), Ok(TemporalValue::Timestamp(rounded_away)));
-        let precisions = [None, Some(3), Some(6), Some(7)].map(rounding_precision);
-        assert_eq!(precisions, [None, Some(3), None, None]);
+        let precision_cases = [(None, None), (Some(3), Some(3)), (Some(6), None), (Some(7), None)];
+        for (precision, expected) in precision_cases {
+            assert_eq!(rounding_precision(precision), expected, "precision {precision:?}");
+        }
     }
 
     #[test]

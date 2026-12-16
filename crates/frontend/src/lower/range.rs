@@ -378,8 +378,9 @@ mod tests {
     #[test]
     fn parses_bound_flags_like_postgres_range_parse_flags() {
         let lower_exclusive = BoundFlags { lower_inclusive: false, upper_inclusive: true };
-        let parsed = ["[)", "(]"].map(BoundFlags::parse);
-        assert_eq!(parsed, [Ok(BoundFlags::DEFAULT), Ok(lower_exclusive)]);
+        for (flags, expected) in [("[)", BoundFlags::DEFAULT), ("(]", lower_exclusive)] {
+            assert_eq!(BoundFlags::parse(flags), Ok(expected), "flags {flags:?}");
+        }
         for invalid in ["", "[", "[)]", "{}", "])", "[ )"] {
             let error = RangeError::InvalidBoundFlags { flags: invalid.to_owned() };
             assert_eq!(BoundFlags::parse(invalid), Err(error));
@@ -405,6 +406,7 @@ mod tests {
             assert_eq!(date_range(Some(lower), Some(upper)), expected, "{lower:?}, {upper:?}");
         }
         assert_eq!(date_range(None, Some(inclusive(nov1))), bounded(None, Some(exclusive(nov2))));
+
         let last = TemporalValue::Date(Date::MAX);
         assert!(matches!(
             make_range(RangeType::DateRange, Some(exclusive(last)), None),
