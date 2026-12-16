@@ -8,12 +8,13 @@ pub(super) struct IntegerOverflow;
 pub(super) fn long_prefix(text: &str) -> Result<(i64, &str), IntegerOverflow> {
     let (negative, unsigned) = split_sign(text);
     let digit_count = unsigned.bytes().take_while(u8::is_ascii_digit).count();
-    let Some((digits, rest)) = unsigned.split_at_checked(digit_count).filter(|_| digit_count > 0)
-    else {
+    let (digits, rest) = unsigned.split_at_checked(digit_count).unwrap_or(("", unsigned));
+    if digits.is_empty() {
         return Ok((0, text));
-    };
+    }
     let magnitude: i64 = digits.parse().map_err(|_| IntegerOverflow)?;
-    Ok((if negative { -magnitude } else { magnitude }, rest))
+    let value = if negative { -magnitude } else { magnitude };
+    Ok((value, rest))
 }
 
 pub(super) fn split_sign(text: &str) -> (bool, &str) {
@@ -26,7 +27,8 @@ pub(super) fn split_sign(text: &str) -> (bool, &str) {
 /// `strtol` narrowed to a C `int`, failing when the value does not fit.
 pub(super) fn int_prefix(text: &str) -> Result<(i32, &str), IntegerOverflow> {
     let (value, rest) = long_prefix(text)?;
-    Ok((i32::try_from(value).map_err(|_| IntegerOverflow)?, rest))
+    let narrowed = i32::try_from(value).map_err(|_| IntegerOverflow)?;
+    Ok((narrowed, rest))
 }
 
 /// C's `atoi` on leading digits: the value saturates at `i64::MAX` and is then truncated to

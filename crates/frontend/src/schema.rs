@@ -131,7 +131,10 @@ fn trim_ascii_whitespace(text: &str) -> &str {
 
 fn parse_unsigned(text: &str) -> Option<u64> {
     let digits = trim_ascii_whitespace(text);
-    digits.parse().ok().filter(|_| is_ascii_digits(digits))
+    if !is_ascii_digits(digits) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 fn is_ascii_digits(text: &str) -> bool {

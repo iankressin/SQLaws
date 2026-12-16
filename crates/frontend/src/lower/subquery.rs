@@ -214,7 +214,7 @@ impl Lowerer<'_> {
             {
                 continue;
             }
-            let expr = self.target(item, "EXISTS target")?;
+            let expr = self.select_item_expr(item, "EXISTS target")?;
             if !matches!(expr, Expr::Value(_)) && self.column_ref(expr)?.is_none() {
                 return Err(self
                     .unsupported("EXISTS target other than a column, literal or *", expr.span()));
@@ -237,7 +237,7 @@ impl Lowerer<'_> {
         let [item] = select.projection.as_slice() else {
             return Err(self.unsupported("multi-column IN subquery", select.span()));
         };
-        let expr = self.target(item, "IN subquery target")?;
+        let expr = self.select_item_expr(item, "IN subquery target")?;
         if self.column_ref(expr)?.is_none() {
             return Err(self.unsupported("non-column IN subquery target", expr.span()));
         }
@@ -250,7 +250,7 @@ impl Lowerer<'_> {
         self.lower_comparison(ComparisonOp::Eq, operands, expr.span(), cx.scope)
     }
 
-    fn target<'i>(&self, item: &'i SelectItem, construct: &str) -> Result<&'i Expr> {
+    fn select_item_expr<'i>(&self, item: &'i SelectItem, construct: &str) -> Result<&'i Expr> {
         let (SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. }) = item else {
             return Err(self.unsupported(construct, item.span()));
         };

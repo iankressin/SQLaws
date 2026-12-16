@@ -147,8 +147,10 @@ impl ParenState {
 
 fn block_comment(sql: &str, start: usize) -> (Segment<'_>, usize) {
     let interior_start = start + 2;
-    let (interior_end, end) =
-        block_comment_end(sql, interior_start).map_or((sql.len(), sql.len()), |end| (end - 2, end));
+    let (interior_end, end) = match block_comment_end(sql, interior_start) {
+        Some(end) => (end - 2, end),
+        None => (sql.len(), sql.len()),
+    };
     let interior = sql.get(interior_start..interior_end).unwrap_or("").trim();
     (Segment::BlockComment(interior, from_byte_range(start..end)), end)
 }

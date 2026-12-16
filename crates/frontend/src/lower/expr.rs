@@ -96,16 +96,20 @@ impl Lowerer<'_> {
         let lowered = self.lower_expr(inner, cx)?;
         // PostgreSQL folds a minus sign applied to a numeric constant (or -i64::MIN, which
         // overflows bigint into numeric) into the constant.
-        if op == UnaryOp::Neg
-            && let ScalarExpression::Literal(Literal::Numeric(value)) = &lowered
-        {
-            return Ok(ScalarExpression::Literal(Literal::Numeric(value.negate())));
-        }
-        if op == UnaryOp::Neg
-            && let ScalarExpression::Literal(Literal::Int(i64::MIN)) = &lowered
-        {
-            let positive = Numeric::from_i128(-i128::from(i64::MIN));
-            return Ok(ScalarExpression::Literal(Literal::Numeric(positive)));
+        if op == UnaryOp::Neg {
+            match &lowered {
+                ScalarExpression::Literal(Literal::Numeric(value)) => {
+                    return Ok(ScalarExpression::Literal(Literal::Numeric(value.negate())));
+                }
+                ScalarExpression::Literal(Literal::Int(i64::MIN)) => {
+                    let positive = Numeric::from_i128(-i128::from(i64::MIN));
+                    return Ok(ScalarExpression::Literal(Literal::Numeric(positive)));
+                }
+                ScalarExpression::Literal(_)
+                | ScalarExpression::Column(_)
+                | ScalarExpression::Unary { .. }
+                | ScalarExpression::Binary { .. } => {}
+            }
         }
         Ok(ScalarExpression::unary(op, lowered))
     }

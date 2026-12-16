@@ -3,7 +3,7 @@ use std::fmt;
 use serde::de;
 use sqlws_ir::{Catalog, Claim, ColumnName, LawName, RelationName, SchemaName};
 use sqlws_laws::{
-    Call, Form, Host, LawError, Param, Params, Site, Value, axiom_subject, bind, params,
+    Call, Form, Host, LawError, Param, Params, Site, Value, axiom_subject, bind, forms, params,
 };
 
 use crate::directives::laws_with_form;
@@ -64,8 +64,9 @@ fn axiom_law<E: de::Error>(kind: Option<&toml::Value>) -> Result<(LawName, Param
         return Err(E::custom(format!("invalid type for `{KIND}`: expected a string")));
     };
     let law = LawName::new(name);
-    let laws = laws_with_form(Form::Axiom);
-    let Some(params) = params(&law).ok().filter(|_| laws.contains(&law)) else {
+    let has_axiom_form = forms(&law).is_ok_and(|forms| forms.has(Form::Axiom));
+    let Some(params) = params(&law).ok().filter(|_| has_axiom_form) else {
+        let laws = laws_with_form(Form::Axiom);
         return Err(E::custom(format!("unknown variant `{name}`, {}", one_of(&laws, "variants"))));
     };
     Ok((law, params))

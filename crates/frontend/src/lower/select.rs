@@ -327,9 +327,11 @@ impl Lowerer<'_> {
     }
 
     fn bare_column_alias(&self, expr: &Expr) -> Result<ColumnName> {
-        let span = self.span(expr.span());
-        let missing = || FrontendError::MissingAlias { expr: expr.to_string(), span };
-        Ok(self.column_ref(expr)?.ok_or_else(missing)?.column)
+        let Some(col_ref) = self.column_ref(expr)? else {
+            let span = self.span(expr.span());
+            return Err(FrontendError::MissingAlias { expr: expr.to_string(), span });
+        };
+        Ok(col_ref.column)
     }
 }
 

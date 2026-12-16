@@ -155,7 +155,8 @@ fn disjunction(mut comparisons: Vec<ScalarExpression>) -> Option<ScalarExpressio
     if comparisons.len() < 2 {
         return comparisons.pop();
     }
-    let right = comparisons.split_off(comparisons.len() / 2);
+    let right_half = comparisons.split_off(comparisons.len() / 2);
     let left = disjunction(comparisons)?;
-    Some(ScalarExpression::binary(BinaryOp::Or, left, disjunction(right)?))
+    let right = disjunction(right_half)?;
+    Some(ScalarExpression::binary(BinaryOp::Or, left, right))
 }

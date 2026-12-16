@@ -109,8 +109,8 @@ impl Lowerer<'_> {
                 let expr = self.sort_expr(unwrap_nested(&key.expr), scope, aggs)?;
                 let descending = matches!(key.options.sort, Some(OrderBySort::Desc));
                 let direction = if descending { SortDirection::Desc } else { SortDirection::Asc };
-                let first = key.options.nulls_first.unwrap_or(descending);
-                let nulls = if first { NullPlacement::First } else { NullPlacement::Last };
+                let nulls_first = key.options.nulls_first.unwrap_or(descending);
+                let nulls = if nulls_first { NullPlacement::First } else { NullPlacement::Last };
                 Ok(SortKey { key: OrderKey { expr, direction, nulls }, span: key.expr.span() })
             })
             .collect()

@@ -315,10 +315,11 @@ fn timestamp_preimage(
 /// instants below and above the compared instant respectively.
 fn outer_intervals(op: ComparisonOp, domain: Domain, first: i64, last: i64) -> Vec<Interval> {
     let (lowest, highest) = (domain.negative_infinity(), domain.infinity());
-    let below = Interval::new(Edge::Closed(lowest), Edge::Closed(first.saturating_sub(1)));
-    let above = Interval::new(Edge::Closed(last.saturating_add(1)), Edge::Closed(highest));
-    let below = below.filter(|_| op.holds(Ordering::Less));
-    below.into_iter().chain(above.filter(|_| op.holds(Ordering::Greater))).collect()
+    let below = Interval::new(Edge::Closed(lowest), Edge::Closed(first.saturating_sub(1)))
+        .filter(|_| op.holds(Ordering::Less));
+    let above = Interval::new(Edge::Closed(last.saturating_add(1)), Edge::Closed(highest))
+        .filter(|_| op.holds(Ordering::Greater));
+    below.into_iter().chain(above).collect()
 }
 
 // A forward transition skips the local times from `instant + offset before` up to

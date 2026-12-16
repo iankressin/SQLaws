@@ -127,10 +127,7 @@ impl Lowerer<'_> {
     }
 
     // PostgreSQL resolves an unknown-typed string literal compared with a typed operand as a value
-    // of that operand's type. It reads a string literal compared with an opaque operand through the
-    // input function of the unmodelled type, which can give distinct spellings one value (`uuid`
-    // ignores letter case, `jsonb` key order, `inet` a `/32` suffix), so the literal's value cannot
-    // be modelled.
+    // of that operand's type.
     pub(super) fn resolve_operand(
         &self,
         operand: Operand,
@@ -140,6 +137,10 @@ impl Lowerer<'_> {
             Operand::Untyped { text, span } => (text, span),
             Operand::Typed(expr) => return Ok(expr),
         };
+        // PostgreSQL reads a string literal compared with an opaque operand through the input
+        // function of the unmodelled type, which can give distinct spellings one value (`uuid`
+        // ignores letter case, `jsonb` key order, `inet` a `/32` suffix), so the literal's value
+        // cannot be modelled.
         self.reject_opaque([counterpart], OPAQUE_LITERAL_COMPARISON, span)?;
         if counterpart == Some(SqlType::Numeric) {
             return self.untyped_numeric(&text, span);

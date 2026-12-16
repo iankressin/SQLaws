@@ -58,8 +58,10 @@ pub(super) fn aggregate_named(name: &str) -> Option<(AggFunc, Duplicates)> {
 pub(super) fn supported_aggregates() -> String {
     let names: Vec<_> = FUNCTIONS
         .iter()
-        .filter_map(|(name, _)| aggregate_named(name))
-        .map(|(func, _)| func.name())
+        .filter_map(|(_, function)| match function {
+            SqlFunction::Aggregate(func, _) => Some(func.name()),
+            SqlFunction::Clock | SqlFunction::RangeConstructor(_) => None,
+        })
         .collect();
     match names.split_last() {
         Some((last, [])) => (*last).to_owned(),

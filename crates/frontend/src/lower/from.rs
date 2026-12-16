@@ -256,8 +256,10 @@ impl Lowerer<'_> {
         let qualifier = self.table_qualifier(name, QualifiedNameRole::TABLE)?;
         let name_span = name.span();
         let alias = alias.as_ref().map(|alias| self.lower_table_alias(alias)).transpose()?;
-        let scope_span = alias.as_ref().map_or(name_span, |(_, alias_span)| *alias_span);
-        let alias_name = alias.map(|(alias_name, _)| alias_name);
+        let (alias_name, scope_span) = match alias {
+            Some((alias_name, alias_span)) => (Some(alias_name), alias_span),
+            None => (None, name_span),
+        };
         let (plan, table_scope) = self.resolve_table_relation(&qualifier, alias_name, name_span)?;
         Ok((plan, table_scope, scope_span))
     }

@@ -118,6 +118,7 @@ impl fmt::Display for MalformedRangeDetail {
 
 impl BoundFlags {
     pub(super) const DEFAULT: Self = Self { lower_inclusive: true, upper_inclusive: false };
+    const DATERANGE_CANONICAL: Self = Self { lower_inclusive: true, upper_inclusive: false };
 
     // PostgreSQL's range_parse_flags: exactly two bytes, `[` or `(` then `]` or `)`.
     pub(super) fn parse(flags: &str) -> Result<Self, RangeError> {
@@ -219,7 +220,7 @@ pub(super) fn make_range(
     let (ConstRange::Bounded { lower, upper }, RangeType::DateRange) = (range, range_type) else {
         return Ok(range);
     };
-    let BoundFlags { lower_inclusive, upper_inclusive } = BoundFlags::DEFAULT;
+    let BoundFlags { lower_inclusive, upper_inclusive } = BoundFlags::DATERANGE_CANONICAL;
     let lower = lower.map(|bound| canonical_date_bound(bound, lower_inclusive)).transpose()?;
     let upper = upper.map(|bound| canonical_date_bound(bound, upper_inclusive)).transpose()?;
     serialize_range(lower, upper).map_err(RangeBuildError::Range)
@@ -241,15 +242,17 @@ fn serialize_range(
 
 // PostgreSQL's daterange_canonical: a finite exclusive lower bound becomes the next day inclusive,
 // a finite inclusive upper bound the next day exclusive; `infinity` values are left unchanged.
-// `inclusive` is the side's inclusivity in that canonical `[)` form.
-fn canonical_date_bound(bound: RangeBound, inclusive: bool) -> Result<RangeBound, RangeBuildError> {
+fn canonical_date_bound(
+    bound: RangeBound,
+    canonical_inclusive: bool,
+) -> Result<RangeBound, RangeBuildError> {
     let TemporalValue::Date(date) = bound.value else { return Ok(bound) };
-    if bound.inclusive == inclusive || !date.is_finite() {
+    if bound.inclusive == canonical_inclusive || !date.is_finite() {
         return Ok(bound);
     }
     let next_day = date.checked_add_days(1).ok_or_else(|| out_of_range(SqlType::Date, date));
     let value = TemporalValue::Date(next_day.map_err(RangeBuildError::Temporal)?);
-    Ok(RangeBound { value, inclusive })
+    Ok(RangeBound { value, inclusive: canonical_inclusive })
 }
 
 // SQL range containment: elem <@ range is NULL for a NULL element, FALSE for the empty range, and

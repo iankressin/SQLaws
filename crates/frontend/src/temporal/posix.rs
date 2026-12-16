@@ -25,7 +25,8 @@ pub(super) fn parse(spec: &str) -> Option<PosixZone> {
     if spec.len() > LONGEST_ZONE_NAME || spec.starts_with(':') {
         return None;
     }
-    let (standard_west, rest) = offset(skip_abbreviation(spec)?.1)?;
+    let (_, after_standard) = skip_abbreviation(spec)?;
+    let (standard_west, rest) = offset(after_standard)?;
     if rest.is_empty() {
         return Some(PosixZone { standard_west, daylight_west: None });
     }

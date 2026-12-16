@@ -59,7 +59,9 @@ fn axioms_by_table(axioms: &[Claim]) -> BTreeMap<&TableName, Vec<(usize, &Claim)
         let mut inputs = BTreeSet::new();
         for probe in &claim.probes {
             match required_row_source(&probe.rows) {
-                Some(table) => inputs.extend([table]),
+                Some(table) => {
+                    inputs.insert(table);
+                }
                 None => inputs.extend(probe.rows.scanned_tables()),
             }
         }

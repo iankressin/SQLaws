@@ -185,10 +185,11 @@ impl FromScope {
     pub(super) fn resolve_ref(&self, col_ref: ColumnRef) -> Result<ColumnRef, IrError> {
         let Some(qualifier) = &col_ref.table else {
             let mut matches = self.visible.iter().filter(|col| col.name == col_ref.column);
-            if let (Some(only), None) = (matches.next(), matches.next())
-                && only.merged
+            if let Some(first) = matches.next()
+                && first.merged
+                && matches.next().is_none()
             {
-                return Ok(only.target.clone());
+                return Ok(first.target.clone());
             }
             return Ok(col_ref);
         };

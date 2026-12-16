@@ -181,7 +181,10 @@ impl Reader<'_> {
             }
             Param::OptionalArrow(from, to) => {
                 self.value(from)?;
-                return if self.cursor.eat(Token::Arrow) { self.value(to) } else { Ok(()) };
+                if self.cursor.eat(Token::Arrow) {
+                    self.value(to)?;
+                }
+                return Ok(());
             }
         };
         self.values.insert(field, value);

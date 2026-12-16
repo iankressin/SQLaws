@@ -102,7 +102,8 @@ impl Lowerer<'_> {
         fallback: Span,
         clauses: impl IntoIterator<Item = (Option<Span>, &'c str)>,
     ) -> Result<()> {
-        let present = clauses.into_iter().find_map(|(span, construct)| Some((span?, construct)));
+        let present =
+            clauses.into_iter().find_map(|(span, construct)| span.map(|span| (span, construct)));
         let Some((span, construct)) = present else { return Ok(()) };
         Err(self.unsupported_or(construct, span, fallback))
     }

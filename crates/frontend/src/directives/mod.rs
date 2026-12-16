@@ -43,6 +43,7 @@ pub fn parse_sql_directives(sql: &str) -> Result<QueryDirectives, FrontendError>
     let mut pos = 0;
     while let Some((segment, mut next_pos)) = next_segment(sql, pos) {
         match (segment, region) {
+            (Segment::Blank, _) => {}
             (Segment::Code, _) => region = Region::Body,
             (Segment::LineDirective(text, span), Region::Header) => {
                 next_pos = directives.add_header(sql, text, span, next_pos)?;
@@ -52,13 +53,15 @@ pub fn parse_sql_directives(sql: &str) -> Result<QueryDirectives, FrontendError>
                     return Err(FrontendError::DirectiveAfterSql { span });
                 }
             }
-            (Segment::BlockComment(text, span), Region::Header) if text.starts_with('@') => {
-                return Err(FrontendError::UnsupportedDirectiveStyle { span });
+            (Segment::BlockComment(text, span), _) => {
+                let is_directive = match region {
+                    Region::Header => text.starts_with('@'),
+                    Region::Body => is_known_directive(text),
+                };
+                if is_directive {
+                    return Err(FrontendError::UnsupportedDirectiveStyle { span });
+                }
             }
-            (Segment::BlockComment(text, span), Region::Body) if is_known_directive(text) => {
-                return Err(FrontendError::UnsupportedDirectiveStyle { span });
-            }
-            (Segment::Blank | Segment::BlockComment(..), _) => {}
         }
         pos = next_pos;
     }
