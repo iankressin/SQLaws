@@ -264,10 +264,8 @@ fn sample_unconstrained_value(ty: ColumnType, rng: &mut SplitMix64) -> CellValue
         }
         SqlType::Numeric => {
             let domain = NUMERIC_DOMAIN.iter().filter_map(|text| Numeric::parse_output(text).ok());
-            let fitting: Vec<CellValue> = domain
-                .map(CellValue::Numeric)
-                .filter(|value| fits_column(value, ty.typmod))
-                .collect();
+            let cells = domain.map(CellValue::Numeric);
+            let fitting: Vec<_> = cells.filter(|value| fits_column(value, ty.typmod)).collect();
             rng.pick(&fitting, CellValue::Null)
         }
         SqlType::Opaque => CellValue::Opaque(rng.pick(&OPAQUE_DOMAIN, "v0").to_owned()),
