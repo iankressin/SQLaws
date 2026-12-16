@@ -91,19 +91,18 @@ fn multi_part_references_lower_to_schema_qualified_plans() {
 }
 
 const UNKNOWN_COLUMNS: &str = r#"
-SELECT s2.orders.id FROM s1.orders | s2.orders.id
-SELECT s1.o.id FROM s1.orders AS o | s1.o.id
-SELECT s1.orders.id FROM s1.orders AS o | s1.orders.id
-SELECT s1.orders.id FROM s1.orders AS orders | s1.orders.id
-WITH orders AS (SELECT 1 AS cte_col FROM s1.orders) SELECT public.orders.cte_col FROM orders | public.orders.cte_col
-SELECT a.b.id FROM "a.b"."c.d" | a.b.id
+SELECT s2.orders.id FROM s1.orders | unknown column s2.orders.id
+SELECT s1.o.id FROM s1.orders AS o | unknown column s1.o.id
+SELECT s1.orders.id FROM s1.orders AS o | unknown column s1.orders.id
+SELECT s1.orders.id FROM s1.orders AS orders | unknown column s1.orders.id
+WITH orders AS (SELECT 1 AS cte_col FROM s1.orders) SELECT public.orders.cte_col FROM orders | unknown column public.orders.cte_col
+SELECT a.b.id FROM "a.b"."c.d" | unknown column a.b.id
 "#;
 
 #[test]
 fn wrong_schema_aliased_and_cte_qualifiers_reject_column_references() {
-    for [sql, reference] in rows(UNKNOWN_COLUMNS) {
-        let expected = described_ir_error(&format!("unknown column {reference}"));
-        assert_eq!(ir_source(&lower_err(SCHEMA, sql)), &expected, "`{sql}`");
+    for [sql, error] in rows(UNKNOWN_COLUMNS) {
+        assert_eq!(ir_source(&lower_err(SCHEMA, sql)), &described_ir_error(error), "`{sql}`");
     }
 }
 

@@ -1,9 +1,9 @@
-use sqlws_frontend::JoinSide::{self, Left, Right};
+use sqlws_frontend::JoinSide::{Left, Right};
 use sqlws_frontend::{FrontendError, JoinUsingError};
 use sqlws_ir::{ColumnName, IrError, SqlType, TypeContext};
 
 use crate::common::{
-    assert_ir_error, assert_ir_error_rows, assert_plan_report, assert_unsupported_rows, columns,
+    assert_ir_error, assert_ir_error_rows, assert_plan_report, assert_unsupported_rows,
     described_ir_error, ir_source, lower_err, lower_ok, rows, span_text,
 };
 
@@ -29,14 +29,6 @@ mismatch_ts(event_day timestamp not null, extra int)
 fn assert_span_is_last_occurrence(sql: &str, err: &FrontendError, spanned: &str) {
     assert_eq!(span_text(sql, err), spanned, "`{sql}`");
     assert_eq!(err.span().map(|span| span.offset), sql.rfind(spanned), "`{sql}`");
-}
-
-fn missing(column: &str, side: JoinSide) -> JoinUsingError {
-    JoinUsingError::MissingColumn { column: ColumnName::new(column), side }
-}
-
-fn ambiguous(column: &str, side: JoinSide) -> JoinUsingError {
-    JoinUsingError::AmbiguousColumn { column: ColumnName::new(column), side }
 }
 
 const PLANS: &str = r#"
@@ -293,22 +285,22 @@ SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY x | SELECT x, CO
 
 #[test]
 fn equivalent_join_and_group_by_spellings_lower_identically() {
-    let plan_and_columns = |sql| {
-        let lowered = lower_ok(SCHEMA, sql);
-        (lowered.plan.to_string(), columns(&lowered.output_schema.columns))
-    };
     for [canonical, variant] in rows(EQUIVALENT_SPELLINGS) {
-        assert_eq!(plan_and_columns(variant), plan_and_columns(canonical), "`{variant}`");
+        assert_eq!(lower_ok(SCHEMA, variant), lower_ok(SCHEMA, canonical), "`{variant}`");
     }
 }
 
 #[test]
-fn join_using_clause_errors_point_at_the_last_spelling_of_the_column() {
+fn join_using_errors_point_at_the_last_spelling_and_display_postgresql_messages() {
+    let missing =
+        |column, side| JoinUsingError::MissingColumn { column: ColumnName::new(column), side };
+    let ambiguous =
+        |column, side| JoinUsingError::AmbiguousColumn { column: ColumnName::new(column), side };
     let duplicate = JoinUsingError::DuplicateColumn(ColumnName::new("x"));
     let rejoined_b = "SELECT a.x FROM a JOIN b USING (x) JOIN d ON a.x = d.x JOIN b b2 USING (x)";
     let cases = [
         ("SELECT a.x FROM a JOIN b USING (x, x)", duplicate.clone(), "x"),
-        ("SELECT a.x FROM a JOIN b USING (x, X)", duplicate, "X"),
+        ("SELECT a.x FROM a JOIN b USING (x, X)", duplicate.clone(), "X"),
         ("SELECT a.x FROM a JOIN b USING (b_only)", missing("b_only", Left), "b_only"),
         ("SELECT a.x FROM a JOIN b USING (a_only)", missing("a_only", Right), "a_only"),
         ("SELECT * FROM left_items INNER JOIN right_items USING (Id)", missing("id", Left), "Id"),
@@ -325,13 +317,8 @@ fn join_using_clause_errors_point_at_the_last_spelling_of_the_column() {
         assert_eq!(err.to_string(), expected.to_string(), "`{sql}`");
         assert_span_is_last_occurrence(sql, &err, spanned);
     }
-}
-
-#[test]
-fn join_using_errors_display_postgresql_messages() {
     assert_eq!([Left, Right].map(|side| side.to_string()), ["left", "right"]);
-    let duplicate = JoinUsingError::DuplicateColumn(ColumnName::new("x"));
-    let cases = [
+    let messages = [
         (duplicate, "column name `x` appears more than once in USING clause"),
         (missing("id", Left), "column `id` specified in USING clause does not exist in left table"),
         (
@@ -346,7 +333,7 @@ fn join_using_errors_display_postgresql_messages() {
         (ambiguous("y", Left), "common column name `y` appears more than once in left table"),
         (ambiguous("x", Right), "common column name `x` appears more than once in right table"),
     ];
-    for (error, message) in cases {
+    for (error, message) in messages {
         assert_eq!(error.to_string(), message);
     }
 }

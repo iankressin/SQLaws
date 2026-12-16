@@ -148,7 +148,8 @@ pub(crate) fn lower_err(schema_toml: &str, sql: &str) -> FrontendError {
     lower(schema_toml, sql).err().unwrap_or_else(|| panic!("`{sql}` should fail lowering"))
 }
 
-pub(crate) fn filter_predicate(plan: &RelationalExpression) -> String {
+pub(crate) fn where_predicate(schema_toml: &str, select_from: &str, condition: &str) -> String {
+    let plan = lower_ok(schema_toml, &format!("{select_from} WHERE {condition}")).plan;
     let predicate = plan.nodes().into_iter().find_map(|node| {
         if let RelationalExpression::Filter { predicate, .. } = node {
             Some(predicate)
@@ -157,10 +158,6 @@ pub(crate) fn filter_predicate(plan: &RelationalExpression) -> String {
         }
     });
     predicate.unwrap_or_else(|| panic!("expected a Filter in {plan}")).to_string()
-}
-
-pub(crate) fn where_predicate(schema_toml: &str, select_from: &str, condition: &str) -> String {
-    filter_predicate(&lower_ok(schema_toml, &format!("{select_from} WHERE {condition}")).plan)
 }
 
 /// Asserts every `condition | predicate` row of `table` on `{select_from} WHERE {condition}`.

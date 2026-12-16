@@ -23,10 +23,6 @@ payments(payment_id int not null, order_id int not null, amount int not null)
 customers(customer_id int not null, name text not null, active bool not null)
 "#;
 
-const SHARED_ID_SCHEMA_TOML: &str = "
-orders(id int not null, customer_id int, amount int not null)
-customers(id int not null)";
-
 fn lower_ok(sql: &str) -> LoweredQuery {
     common::lower_ok(SAMPLE_SCHEMA_TOML, sql)
 }
@@ -71,11 +67,9 @@ fn assert_outcome(schema: &str, sql: &str, outcome: &str) {
 
 /// Asserts every `sql | outcome` row of `table` with [`assert_outcome`], skipping `## ` headings.
 fn assert_outcomes(schema: &str, table: &str) {
-    let rows: Vec<&str> =
-        table.lines().filter(|line| !line.is_empty() && !line.starts_with("## ")).collect();
-    assert!(!rows.is_empty(), "an outcome table lists at least one row");
-    for line in rows {
-        let (sql, outcome) = line.split_once(" | ").expect("a row is `sql | outcome`");
+    let without_headings: Vec<&str> =
+        table.lines().filter(|line| !line.starts_with("## ")).collect();
+    for [sql, outcome] in rows(&without_headings.join("\n")) {
         assert_outcome(schema, sql, outcome);
     }
 }
@@ -298,32 +292,6 @@ WITH r AS (SELECT order_id FROM orders), s AS (WITH r AS (SELECT payment_id FROM
           Project [payment_id AS payment_id]
             Scan public.payments
   columns: payment_id int not null
-## laws
--- @bound 4
--- @law unique(order_id)
--- @law not_null(order_id)
--- @law preserves_sum(orders.amount -> total_amount)
-SELECT o.order_id, o.amount AS total_amount, COUNT(p.payment_id) AS payment_count
-FROM orders o
-LEFT JOIN payments p ON o.order_id = p.order_id
-GROUP BY o.order_id, o.amount
-  Project [o.order_id AS order_id, o.amount AS total_amount, payment_count AS payment_count]
-    Aggregate [group_by: o.order_id, o.amount; aggs: COUNT(p.payment_id) AS payment_count]
-      Join [LEFT ON o.order_id = p.order_id]
-        Scan public.orders AS o
-        Scan public.payments AS p
-  columns: order_id int not null, total_amount int not null, payment_count int not null
--- @law unique(order_id)
--- @law not_null(order_id)
--- @law preserves_sum(payments.amount -> total)
-WITH totals AS (SELECT order_id, SUM(amount) AS total FROM payments GROUP BY order_id)
-SELECT t.order_id, t.total FROM totals t
-  Project [t.order_id AS order_id, t.total AS total]
-    Rename AS t
-      Project [order_id AS order_id, total AS total]
-        Aggregate [group_by: order_id; aggs: SUM(amount) AS total]
-          Scan public.payments
-  columns: order_id int not null, total int
 ## hidden sort keys sit below the projection, DISTINCT sort keys above it
 SELECT customer_id FROM orders GROUP BY customer_id ORDER BY SUM(amount)
   Project [customer_id AS customer_id]
@@ -352,18 +320,35 @@ const LAWS_ON_A_JOIN: &str = "-- @bound 4\n\
     LEFT JOIN payments p ON o.order_id = p.order_id\n\
     GROUP BY o.order_id, o.amount";
 
+const LAWS_ON_A_JOIN_PLAN: &str = "
+  Project [o.order_id AS order_id, o.amount AS total_amount, payment_count AS payment_count]
+    Aggregate [group_by: o.order_id, o.amount; aggs: COUNT(p.payment_id) AS payment_count]
+      Join [LEFT ON o.order_id = p.order_id]
+        Scan public.orders AS o
+        Scan public.payments AS p
+  columns: order_id int not null, total_amount int not null, payment_count int not null
+";
+
 const LAWS_ON_A_CTE: &str = "-- @law unique(order_id)\n\
     -- @law not_null(order_id)\n\
     -- @law preserves_sum(payments.amount -> total)\n\
     WITH totals AS (SELECT order_id, SUM(amount) AS total FROM payments GROUP BY order_id)\n\
     SELECT t.order_id, t.total FROM totals t";
 
+const LAWS_ON_A_CTE_PLAN: &str = "
+  Project [t.order_id AS order_id, t.total AS total]
+    Rename AS t
+      Project [order_id AS order_id, total AS total]
+        Aggregate [group_by: order_id; aggs: SUM(amount) AS total]
+          Scan public.payments
+  columns: order_id int not null, total int
+";
+
 #[test]
 fn queries_lower_to_their_plans_and_output_columns() {
     assert_plan_report(SAMPLE_SCHEMA_TOML, SAMPLE_PLANS);
-    for laws in [LAWS_ON_A_JOIN, LAWS_ON_A_CTE] {
-        assert!(SAMPLE_PLANS.contains(&format!("\n{laws}\n  ")), "SAMPLE_PLANS lists `{laws}`");
-    }
+    assert_plan_report(SAMPLE_SCHEMA_TOML, &format!("{LAWS_ON_A_JOIN}{LAWS_ON_A_JOIN_PLAN}"));
+    assert_plan_report(SAMPLE_SCHEMA_TOML, &format!("{LAWS_ON_A_CTE}{LAWS_ON_A_CTE_PLAN}"));
 }
 
 fn prepare(sql: &str) -> PreparedQuery {
@@ -492,10 +477,12 @@ LEFT JOIN customers c ON o.customer_id = c.id GROUP BY o.id, c.id
 
 #[test]
 fn cte_and_base_table_sharing_a_column_name_need_qualified_references() {
-    assert_plan_report(SHARED_ID_SCHEMA_TOML, SHARED_ID_PLANS);
+    let schema =
+        "orders(id int not null, customer_id int, amount int not null)\ncustomers(id int not null)";
+    assert_plan_report(schema, SHARED_ID_PLANS);
     let ambiguous =
         "WITH r AS (SELECT id FROM orders) SELECT id FROM r INNER JOIN orders o ON r.id = o.id";
-    let err = common::lower_err(SHARED_ID_SCHEMA_TOML, ambiguous);
+    let err = common::lower_err(schema, ambiguous);
     assert_eq!(*ir_source(&err), IrError::AmbiguousColumn(ColumnName::new("id")));
 }
 
@@ -954,14 +941,13 @@ fn average_uses_postgresql_numeric_sources_for_nested_averages_and_merged_join_c
 #[test]
 fn extrema_require_known_order_and_keep_a_known_numeric_scale() {
     let toml = "t(category text, price numeric(12,4), active bool, unknown opaque)";
-    let ordered = collated(toml);
     for op in ["MIN", "MAX"] {
         for sql in [
             format!("SELECT {op}(category) AS x FROM t"),
             format!("SELECT active FROM t GROUP BY active ORDER BY {op}(category) LIMIT 1"),
         ] {
             assert!(common::lower_err(toml, &sql).to_string().contains("text_collation"));
-            common::lower_ok(&ordered, &sql);
+            common::lower_ok(&collated(toml), &sql);
         }
         for invalid in ["*", "price + 1", "COUNT(*)", "active", "unknown", "missing", "t.*"] {
             let query = format!("SELECT {op}({invalid}) AS x FROM t");
