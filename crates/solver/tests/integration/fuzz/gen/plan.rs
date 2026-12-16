@@ -40,13 +40,9 @@ impl PlanState {
 }
 
 pub(super) fn single_table_plan_strategy(catalog: &Catalog) -> BoxedStrategy<PlanState> {
-    let t0 = TableName::public("t0");
-    let scan_catalog = catalog.clone();
-    of(Just(RelationName::new("a")))
-        .prop_map(move |alias| {
-            let scan = RelationalExpression::Scan { table: t0.clone(), alias };
-            PlanState::from_plan(scan_catalog.clone(), scan)
-        })
+    let catalog = catalog.clone();
+    of(Just("a"))
+        .prop_map(move |alias| PlanState::from_plan(catalog.clone(), scan("t0", alias)))
         .prop_flat_map(optional_filter_strategy)
         .prop_flat_map(optional_aggregate_strategy)
         .prop_flat_map(optional_rename_strategy)
@@ -73,10 +69,7 @@ pub(super) fn join_plan_strategy(setup: &JoinSetup, shape: JoinShape) -> BoxedSt
 fn join_stage_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
     let catalog = setup.catalog.clone();
     let left_plan = scan("t0", Some("a"));
-    let right_plan = RelationalExpression::Scan {
-        table: setup.right_table.clone(),
-        alias: Some(RelationName::new("b")),
-    };
+    let right_plan = scan(setup.right_table, Some("b"));
     let left_schema =
         validate_plan(&catalog, &left_plan).expect("left scan plan must validate against catalog");
     let right_schema = validate_plan(&catalog, &right_plan)

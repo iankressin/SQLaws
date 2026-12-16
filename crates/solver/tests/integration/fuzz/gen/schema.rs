@@ -19,7 +19,7 @@ const MAX_DRAWN_AXIOMS: usize = 3;
 #[derive(Clone, Debug)]
 pub(super) struct JoinSetup {
     pub(super) catalog: Catalog,
-    pub(super) right_table: TableName,
+    pub(super) right_table: &'static str,
 }
 
 fn sql_type_strategy() -> BoxedStrategy<SqlType> {
@@ -86,12 +86,9 @@ pub(super) fn single_table_catalog_strategy() -> BoxedStrategy<Catalog> {
 pub(super) fn join_setup_strategy() -> BoxedStrategy<JoinSetup> {
     let two_table =
         (table_schema_strategy("t0", "c1", "c2"), table_schema_strategy("t1", "d1", "d2"))
-            .prop_map(|(t0, t1)| JoinSetup {
-                catalog: catalog(vec![t0, t1]),
-                right_table: TableName::public("t1"),
-            });
+            .prop_map(|(t0, t1)| JoinSetup { catalog: catalog(vec![t0, t1]), right_table: "t1" });
     let self_join = single_table_catalog_strategy()
-        .prop_map(|catalog| JoinSetup { catalog, right_table: TableName::public("t0") });
+        .prop_map(|catalog| JoinSetup { catalog, right_table: "t0" });
     prop_oneof![3 => two_table, 1 => self_join].boxed()
 }
 

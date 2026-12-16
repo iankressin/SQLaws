@@ -156,13 +156,18 @@ impl SqlRenderer<'_> {
                 RenderedFrom::plain(self.render_subquery(input, alias.as_str()))
             }
             Rel::Join { kind, left, right, on } => {
-                let joined = self.render_join(*kind, left, right, on);
-                match position {
-                    FromPosition::Select => joined,
-                    FromPosition::JoinOperand => {
-                        RenderedFrom { sql: format!("({})", joined.sql), rewrites: joined.rewrites }
-                    }
-                }
+                let left = self.render_from(left, FromPosition::JoinOperand);
+                let right = self.render_from(right, FromPosition::JoinOperand);
+                let mut rewrites = left.rewrites;
+                rewrites.extend(right.rewrites);
+                let on_sql = render_scalar(on, ColumnScope::Qualified(&rewrites));
+                let sql =
+                    format!("{} {} {} ON ({on_sql})", left.sql, join_keyword(*kind), right.sql);
+                let sql = match position {
+                    FromPosition::Select => sql,
+                    FromPosition::JoinOperand => format!("({sql})"),
+                };
+                RenderedFrom { sql, rewrites }
             }
             Rel::Filter { .. } if position == FromPosition::JoinOperand => {
                 self.render_filtered_join_operand(source)
@@ -205,27 +210,14 @@ impl SqlRenderer<'_> {
         let inner = self.render_query(plan, SelectDistinct::All);
         format!("({inner}) AS {}", quote_ident(alias))
     }
+}
 
-    fn render_join(
-        &mut self,
-        kind: JoinKind,
-        left: &Rel,
-        right: &Rel,
-        on: &ScalarExpression,
-    ) -> RenderedFrom {
-        let left_rendered = self.render_from(left, FromPosition::JoinOperand);
-        let right_rendered = self.render_from(right, FromPosition::JoinOperand);
-        let mut rewrites = left_rendered.rewrites;
-        rewrites.extend(right_rendered.rewrites);
-        let kind_sql = match kind {
-            JoinKind::Inner => "INNER JOIN",
-            JoinKind::Left => "LEFT JOIN",
-            JoinKind::Semi => "SEMI JOIN",
-            JoinKind::Anti => "ANTI JOIN",
-        };
-        let on_sql = render_scalar(on, ColumnScope::Qualified(&rewrites));
-        let sql = format!("{} {kind_sql} {} ON ({on_sql})", left_rendered.sql, right_rendered.sql);
-        RenderedFrom { sql, rewrites }
+fn join_keyword(kind: JoinKind) -> &'static str {
+    match kind {
+        JoinKind::Inner => "INNER JOIN",
+        JoinKind::Left => "LEFT JOIN",
+        JoinKind::Semi => "SEMI JOIN",
+        JoinKind::Anti => "ANTI JOIN",
     }
 }
 

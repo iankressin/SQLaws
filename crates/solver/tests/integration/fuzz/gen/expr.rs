@@ -54,22 +54,18 @@ pub(super) fn any_proj_expr_strategy(schema: &OutputSchema) -> ExprStrategy {
         2 => bool_expr_strategy(schema, 1),
         1 => literal_strategy(SqlType::Int), 1 => literal_strategy(SqlType::Bool),
         1 => literal_strategy(SqlType::Text), 1 => literal_strategy(SqlType::Opaque),
-        1 => temporal_literal_strategy(), 1 => Just(null_lit()),
+        1 => prop_oneof![
+            literal_strategy(SqlType::Date),
+            literal_strategy(SqlType::Timestamp),
+            literal_strategy(SqlType::TimestampTz),
+        ],
+        1 => Just(null_lit()),
     ]
     .boxed()
 }
 
 pub(super) fn numeric_weight(schema: &OutputSchema) -> u32 {
     if col_ref_choices(schema, Some(SqlType::Numeric)).is_empty() { 1 } else { 3 }
-}
-
-fn temporal_literal_strategy() -> ExprStrategy {
-    prop_oneof![
-        literal_strategy(SqlType::Date),
-        literal_strategy(SqlType::Timestamp),
-        literal_strategy(SqlType::TimestampTz),
-    ]
-    .boxed()
 }
 
 fn literal_strategy(ty: SqlType) -> ExprStrategy {
