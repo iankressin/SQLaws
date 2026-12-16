@@ -177,9 +177,7 @@ fn generate_dataset(spec: &CallSpec, plan: &SamplingPlan, rng: &mut SplitMix64) 
         let row_count = rng.gen_range_usize(plan.bound.saturating_add(1));
         let source = |column| resolve_column_source(table_name, column, plan, &generated);
         let mut rows = Vec::with_capacity(row_count);
-        if row_count > 0
-            && let Some(sources) = schema.columns.iter().map(source).collect::<Option<Vec<_>>>()
-        {
+        if let Some(sources) = schema.columns.iter().map(source).collect::<Option<Vec<_>>>() {
             for _ in 0..row_count {
                 let cells = sources.iter().map(|source| sample_cell(source, rng)).collect();
                 rows.push(Row { cells });
