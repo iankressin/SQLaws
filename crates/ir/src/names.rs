@@ -88,7 +88,7 @@ impl TableName {
 
 impl fmt::Display for TableName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_qualified_name(Some(&self.schema), &self.name, f)
+        self.qualifier().fmt(f)
     }
 }
 
@@ -171,7 +171,10 @@ impl From<RelationName> for TableQualifier {
 
 impl fmt::Display for TableQualifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_qualified_name(self.schema.as_ref(), &self.name, f)
+        if let Some(schema) = &self.schema {
+            write!(f, "{}.", SqlIdent(schema.as_str()))?;
+        }
+        write!(f, "{}", SqlIdent(self.name.as_str()))
     }
 }
 
@@ -236,17 +239,6 @@ impl ColumnRef {
                 .as_ref()
                 .is_none_or(|table| qualifier.is_some_and(|scope| table.matches_scope(scope)))
     }
-}
-
-fn write_qualified_name(
-    schema: Option<&SchemaName>,
-    name: &RelationName,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    if let Some(schema) = schema {
-        write!(f, "{}.", SqlIdent(schema.as_str()))?;
-    }
-    write!(f, "{}", SqlIdent(name.as_str()))
 }
 
 /// Displays an identifier as SQL, double-quoted unless it is a plain lowercase identifier.
