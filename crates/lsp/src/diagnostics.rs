@@ -81,7 +81,7 @@ impl Analysis {
     ) {
         let directive_laws = directives.laws.iter().map(|directive| directive.call.law());
         if !directive_laws.eq(spec.laws.iter().map(|claim| &claim.label.law)) {
-            self.warn(text, "Check unavailable: prepared laws do not match the query directives");
+            self.check_unavailable(text, "prepared laws do not match the query directives");
             return;
         }
         let sites = directives
@@ -104,9 +104,9 @@ impl Analysis {
         self.diagnostics.push(diagnostic(range, severity, message));
     }
 
-    /// Issues a warning on the first directive marker.
-    pub(crate) fn warn(&mut self, text: &str, message: impl Into<String>) {
-        self.issue(text, self.first_marker(), DiagnosticSeverity::WARNING, message.into());
+    pub(crate) fn check_unavailable(&mut self, text: &str, message: impl std::fmt::Display) {
+        let message = format!("Check unavailable: {message}");
+        self.issue(text, self.first_marker(), DiagnosticSeverity::WARNING, message);
     }
 }
 

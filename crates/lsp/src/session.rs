@@ -28,6 +28,8 @@ pub(crate) struct Revision(u64);
 #[error("document revisions exhausted")]
 pub(crate) struct RevisionExhausted;
 
+pub(crate) type Update = Result<Option<PublishDiagnosticsParams>, RevisionExhausted>;
+
 impl Revision {
     fn advance(&mut self) -> Result<(), RevisionExhausted> {
         self.0 = self.0.checked_add(1).ok_or(RevisionExhausted)?;
@@ -41,7 +43,6 @@ pub(crate) struct Document {
     pub(crate) markdown: bool,
     pub(crate) version: i32,
     pub(crate) revision: Revision,
-    pub(crate) saved_revision: Option<Revision>,
     pub(crate) analysis: Analysis,
     pub(crate) schema_path: Option<PathBuf>,
     pub(crate) schema_revision: Revision,
@@ -232,20 +233,12 @@ impl Session {
         Ok(Some(format!("inlay-{}", self.last_revision.0)))
     }
 
-    pub(crate) fn open(
-        &mut self,
-        params: DidOpenTextDocumentParams,
-        now: Instant,
-    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
+    pub(crate) fn open(&mut self, params: DidOpenTextDocumentParams, now: Instant) -> Update {
         let item = params.text_document;
         self.replace(item.uri, item.version, item.text, now)
     }
 
-    pub(crate) fn change(
-        &mut self,
-        params: DidChangeTextDocumentParams,
-        now: Instant,
-    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
+    pub(crate) fn change(&mut self, params: DidChangeTextDocumentParams, now: Instant) -> Update {
         let item = params.text_document;
         let Some(current) = self.documents.get(&item.uri) else { return Ok(None) };
         if item.version <= current.version {
@@ -259,13 +252,7 @@ impl Session {
         self.replace(item.uri, item.version, last.text, now)
     }
 
-    fn replace(
-        &mut self,
-        uri: Uri,
-        version: i32,
-        text: String,
-        now: Instant,
-    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
+    fn replace(&mut self, uri: Uri, version: i32, text: String, now: Instant) -> Update {
         self.last_revision.advance()?;
         let analysis = Analysis::scan(&text);
         let query = analysis.first_marker().and_then(|_| file_path(&uri));
@@ -288,7 +275,6 @@ impl Session {
             markdown: self.markdown,
             version,
             revision: self.last_revision,
-            saved_revision: None,
             analysis,
             query,
             deadline,
@@ -308,14 +294,9 @@ impl Session {
         now: Instant,
     ) -> Result<(), RevisionExhausted> {
         let uri = params.text_document.uri;
-        let Some(doc) = self.documents.get_mut(&uri) else { return Ok(()) };
-        let trigger = if params.text.is_some_and(|text| !same_text(&text, &doc.text)) {
-            doc.saved_revision = None;
-            Trigger::Mismatch
-        } else {
-            doc.saved_revision = Some(doc.revision);
-            Trigger::Save
-        };
+        let Some(doc) = self.documents.get(&uri) else { return Ok(()) };
+        let mismatch = params.text.is_some_and(|text| !same_text(&text, &doc.text));
+        let trigger = if mismatch { Trigger::Mismatch } else { Trigger::Save };
         self.request_check(&uri, trigger, now)
     }
 
@@ -442,7 +423,7 @@ impl Session {
         job: &CheckJob,
         result: Result<FileReport, CheckError>,
         inputs: Inputs,
-    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
+    ) -> Update {
         if !self.checks.finish(job) || matches!(result, Err(CheckError::Cancelled)) {
             return Ok(None);
         }
@@ -451,7 +432,7 @@ impl Session {
             Ok(report) => doc.report = Some(report),
             Err(error) => {
                 doc.report = None;
-                doc.analysis.warn(&doc.text, error.warning(job));
+                doc.analysis.check_unavailable(&doc.text, error.warning(job));
             }
         }
         Ok(Some(doc.diagnostics(&job.uri)))
@@ -491,7 +472,6 @@ fn saved_query(
         Some(Ok(_) | Err(ErrorKind::FileTooLarge)) => CheckError::Unsaved,
         Some(Err(_)) | None => CheckError::Unreadable,
     };
-    doc.saved_revision = None;
     if !matches!(trigger, Trigger::Command(_)) && doc.analysis.diagnostics.is_empty() {
         let message = if matches!(error, CheckError::Unsaved) {
             "The saved query differs from the buffer. Check the final newline, then save again"
@@ -499,7 +479,7 @@ fn saved_query(
         } else {
             error.to_string()
         };
-        doc.analysis.warn(&doc.text, format!("Check unavailable: {message}"));
+        doc.analysis.check_unavailable(&doc.text, message);
     }
     Err(error)
 }
