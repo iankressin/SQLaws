@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer};
 use crate::aggregate::{AggArg, AggOp, AggregateExpression};
 use crate::error::TypeContext;
 use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
-use crate::names::{ColumnRef, write_quoted, write_sql_ident};
+use crate::names::{ColumnRef, SqlIdent, write_quoted};
 use crate::relational::{
     JoinKind, NullPlacement, OrderKey, ProjectionItem, RelationalExpression, SortDirection,
 };
@@ -227,38 +227,19 @@ pub(crate) fn deserialize_canonical<'de, D: Deserializer<'de>, T>(
         .ok_or_else(|| de::Error::invalid_value(Unexpected::Str(&text), &expected))
 }
 
-fn write_joined<T: fmt::Display>(
-    items: &[T],
-    separator: &str,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-            f.write_str(separator)?;
-        }
-        write!(f, "{item}")?;
-    }
-    Ok(())
-}
+/// Displays items separated by `, `.
+struct CommaSeparated<'a, T>(&'a [T]);
 
-fn write_aggregate_header(
-    group_by: &[ColumnRef],
-    aggregates: &[AggregateExpression],
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    f.write_str("Aggregate [")?;
-    if !group_by.is_empty() {
-        f.write_str("group_by: ")?;
-        write_joined(group_by, ", ", f)?;
+impl<T: fmt::Display> fmt::Display for CommaSeparated<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, item) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{item}")?;
+        }
+        Ok(())
     }
-    if !group_by.is_empty() && !aggregates.is_empty() {
-        f.write_str("; ")?;
-    }
-    if !aggregates.is_empty() {
-        f.write_str("aggs: ")?;
-        write_joined(aggregates, ", ", f)?;
-    }
-    f.write_str("]")
 }
 
 fn write_node(
@@ -267,48 +248,41 @@ fn write_node(
     depth: usize,
 ) -> fmt::Result {
     write!(f, "{:indent$}", "", indent = depth * 2)?;
+    write_node_header(expr, f)?;
+    for input in expr.inputs() {
+        writeln!(f)?;
+        write_node(input, f, depth + 1)?;
+    }
+    Ok(())
+}
+
+fn write_node_header(expr: &RelationalExpression, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match expr {
         RelationalExpression::Scan { table, alias: Some(alias) } => {
-            write!(f, "Scan {table} AS ")?;
-            write_sql_ident(alias.as_str(), f)
+            write!(f, "Scan {table} AS {}", SqlIdent(alias.as_str()))
         }
         RelationalExpression::Scan { table, alias: None } => write!(f, "Scan {table}"),
-        RelationalExpression::Filter { input, predicate } => {
-            writeln!(f, "Filter [{predicate}]")?;
-            write_node(input, f, depth + 1)
+        RelationalExpression::Filter { predicate, .. } => write!(f, "Filter [{predicate}]"),
+        RelationalExpression::Project { items, .. } => {
+            write!(f, "Project [{}]", CommaSeparated(items))
         }
-        RelationalExpression::Project { input, items } => {
-            f.write_str("Project [")?;
-            write_joined(items, ", ", f)?;
-            writeln!(f, "]")?;
-            write_node(input, f, depth + 1)
+        RelationalExpression::Join { kind, on, .. } => write!(f, "Join [{kind} ON {on}]"),
+        RelationalExpression::Aggregate { group_by, aggregates, .. } => {
+            let mut sections = Vec::new();
+            if !group_by.is_empty() {
+                sections.push(format!("group_by: {}", CommaSeparated(group_by)));
+            }
+            if !aggregates.is_empty() {
+                sections.push(format!("aggs: {}", CommaSeparated(aggregates)));
+            }
+            write!(f, "Aggregate [{}]", sections.join("; "))
         }
-        RelationalExpression::Join { kind, left, right, on } => {
-            writeln!(f, "Join [{kind} ON {on}]")?;
-            write_node(left, f, depth + 1)?;
-            writeln!(f)?;
-            write_node(right, f, depth + 1)
+        RelationalExpression::Distinct { .. } => f.write_str("Distinct"),
+        RelationalExpression::Limit { limit, .. } => {
+            write!(f, "Limit {} [{}]", limit.count, CommaSeparated(&limit.keys))
         }
-        RelationalExpression::Aggregate { input, group_by, aggregates } => {
-            write_aggregate_header(group_by, aggregates, f)?;
-            writeln!(f)?;
-            write_node(input, f, depth + 1)
-        }
-        RelationalExpression::Distinct { input } => {
-            writeln!(f, "Distinct")?;
-            write_node(input, f, depth + 1)
-        }
-        RelationalExpression::Limit { input, limit } => {
-            write!(f, "Limit {} [", limit.count)?;
-            write_joined(&limit.keys, ", ", f)?;
-            writeln!(f, "]")?;
-            write_node(input, f, depth + 1)
-        }
-        RelationalExpression::Rename { input, alias } => {
-            f.write_str("Rename AS ")?;
-            write_sql_ident(alias.as_str(), f)?;
-            writeln!(f)?;
-            write_node(input, f, depth + 1)
+        RelationalExpression::Rename { alias, .. } => {
+            write!(f, "Rename AS {}", SqlIdent(alias.as_str()))
         }
     }
 }

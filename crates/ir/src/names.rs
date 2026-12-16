@@ -249,17 +249,21 @@ fn write_qualified_name(
     f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
     if let Some(schema) = schema {
-        write_sql_ident(schema.as_str(), f)?;
-        f.write_str(".")?;
+        write!(f, "{}.", SqlIdent(schema.as_str()))?;
     }
-    write_sql_ident(name.as_str(), f)
+    write!(f, "{}", SqlIdent(name.as_str()))
 }
 
-pub(crate) fn write_sql_ident(name: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    if is_unquoted_sql_ident(name) {
-        return f.write_str(name);
+/// Displays an identifier as SQL, double-quoted unless it is a plain lowercase identifier.
+pub(crate) struct SqlIdent<'a>(pub(crate) &'a str);
+
+impl fmt::Display for SqlIdent<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if is_unquoted_sql_ident(self.0) {
+            return f.write_str(self.0);
+        }
+        write_quoted(self.0, '"', f)
     }
-    write_quoted(name, '"', f)
 }
 
 // SQL quotes identifiers in double quotes and string literals in single quotes, and doubles the

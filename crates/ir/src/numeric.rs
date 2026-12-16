@@ -157,16 +157,11 @@ impl Decimal {
 
     #[must_use]
     pub fn from_i128(value: i128) -> Self {
-        if value == 0 {
-            return Self::zero();
-        }
-        let negative = value.is_negative();
-        let raw = value.unsigned_abs().to_string();
-        let trimmed = raw.trim_end_matches('0');
-        let Ok(exponent) = i32::try_from(raw.len()) else {
+        let digits = value.unsigned_abs().to_string();
+        let Ok(exponent) = i64::try_from(digits.len()) else {
             return Self::zero();
         };
-        Self { negative, digits: trimmed.to_owned(), exponent }
+        Self::from_parts(value.is_negative(), &digits, exponent).unwrap_or_else(|_| Self::zero())
     }
 
     /// Constructs a canonical decimal from unnormalized digits representing
@@ -545,6 +540,10 @@ mod tests {
         Decimal::from_plain_str(text).expect("valid decimal")
     }
 
+    fn finite(text: &str) -> Numeric {
+        Numeric::Finite(dec(text))
+    }
+
     fn typmod(p: u16, s: i16) -> NumericTypmod {
         NumericTypmod::new(p, s).expect("valid typmod")
     }
@@ -584,29 +583,20 @@ mod tests {
 
     #[test]
     fn numeric_ordering_matches_postgres() {
-        let ordered = [
-            Numeric::NegInfinity,
-            Numeric::Finite(dec("-100")),
-            Numeric::Finite(dec("-12.51")),
-            Numeric::Finite(dec("-12.5")),
-            Numeric::Finite(dec("-1")),
-            Numeric::Finite(dec("-0.01")),
-            Numeric::Finite(dec("-0.009")),
-            Numeric::zero(),
-            Numeric::Finite(dec("0.009")),
-            Numeric::Finite(dec("0.01")),
-            Numeric::Finite(dec("1")),
-            Numeric::Finite(dec("12.5")),
-            Numeric::Finite(dec("12.51")),
-            Numeric::Finite(dec("100")),
-            Numeric::Infinity,
-            Numeric::NaN,
+        let finite_values = [
+            "-100", "-12.51", "-12.5", "-1", "-0.01", "-0.009", "0", "0.009", "0.01", "1", "12.5",
+            "12.51", "100",
         ];
+        let ordered = [Numeric::NegInfinity]
+            .into_iter()
+            .chain(finite_values.map(finite))
+            .chain([Numeric::Infinity, Numeric::NaN])
+            .collect::<Vec<_>>();
         for pair in ordered.windows(2) {
             assert!(pair[0] < pair[1], "expected {} < {}", pair[0], pair[1]);
         }
         assert_eq!(Numeric::NaN, Numeric::NaN);
-        assert_eq!(Numeric::Finite(dec("1.0")), Numeric::Finite(dec("1.00")));
+        assert_eq!(finite("1.0"), finite("1.00"));
     }
 
     #[test]
@@ -632,7 +622,6 @@ mod tests {
     #[test]
     fn typmod_enforcement_matches_postgres_16() {
         use NumericFieldOverflow::{Infinite, Magnitude};
-        let finite = |text| Numeric::Finite(dec(text));
         let cases = [
             (finite("99.99"), typmod(4, 2), Ok(finite("99.99"))),
             (finite("100"), typmod(4, 2), Err(Magnitude(typmod(4, 2)))),
@@ -664,29 +653,28 @@ mod tests {
 
     #[test]
     fn rational_parts_and_negation_are_exact() {
-        assert_eq!(Decimal::zero().to_rational_parts(), (String::from("0"), String::from("1")));
-        assert_eq!(dec("12.5").to_rational_parts(), (String::from("125"), String::from("10")));
-        assert_eq!(
-            dec("-0.0012").to_rational_parts(),
-            (String::from("-12"), String::from("10000"))
-        );
-        assert_eq!(dec("1000").to_rational_parts(), (String::from("1000"), String::from("1")));
+        let parts =
+            |numerator: &str, denominator: &str| (numerator.to_owned(), denominator.to_owned());
+        assert_eq!(Decimal::zero().to_rational_parts(), parts("0", "1"));
+        assert_eq!(dec("12.5").to_rational_parts(), parts("125", "10"));
+        assert_eq!(dec("-0.0012").to_rational_parts(), parts("-12", "10000"));
+        assert_eq!(dec("1000").to_rational_parts(), parts("1000", "1"));
 
         assert_eq!(-Numeric::Infinity, Numeric::NegInfinity);
         assert_eq!(-Numeric::NegInfinity, Numeric::Infinity);
         assert_eq!(-Numeric::NaN, Numeric::NaN);
         assert_eq!(-Numeric::zero(), Numeric::zero());
-        assert_eq!(-Numeric::Finite(dec("12.5")), Numeric::Finite(dec("-12.5")));
+        assert_eq!(-finite("12.5"), finite("-12.5"));
     }
 
     #[test]
     fn serde_round_trips_canonical_and_rejects_non_canonical() {
         for value in [
             Numeric::NegInfinity,
-            Numeric::Finite(dec("-0.0012")),
+            finite("-0.0012"),
             Numeric::zero(),
-            Numeric::Finite(dec("12.5")),
-            Numeric::Finite(dec("1000")),
+            finite("12.5"),
+            finite("1000"),
             Numeric::Infinity,
             Numeric::NaN,
         ] {
