@@ -36,7 +36,25 @@ struct Vocabulary {
 pub(crate) struct TextDecoder<'a> {
     domain: &'a TextDomain,
     extras: BTreeMap<i128, String>,
+    names: SyntheticNames,
+}
+
+/// Mints the labels `{prefix}0`, `{prefix}1`, ... in order, skipping labels already taken.
+#[derive(Debug, Default)]
+pub(crate) struct SyntheticNames {
     next_id: u64,
+}
+
+impl SyntheticNames {
+    pub(crate) fn mint(&mut self, prefix: char, taken: impl Fn(&str) -> bool) -> String {
+        loop {
+            let candidate = format!("{prefix}{}", self.next_id);
+            self.next_id = self.next_id.saturating_add(1);
+            if !taken(&candidate) {
+                return candidate;
+            }
+        }
+    }
 }
 
 impl TextDomain {
@@ -103,7 +121,7 @@ impl TextDomain {
     }
 
     pub(crate) fn decoder(&self) -> TextDecoder<'_> {
-        TextDecoder { domain: self, extras: BTreeMap::new(), next_id: 0 }
+        TextDecoder { domain: self, extras: BTreeMap::new(), names: SyntheticNames::default() }
     }
 }
 
@@ -118,22 +136,8 @@ impl TextDecoder<'_> {
         if let Some(known) = decoded {
             return known;
         }
-        if let Some(existing) = self.extras.get(&id) {
-            return existing.clone();
-        }
-        let fresh = self.next_synthetic_name();
-        self.extras.insert(id, fresh.clone());
-        fresh
-    }
-
-    fn next_synthetic_name(&mut self) -> String {
-        loop {
-            let candidate = format!("s{}", self.next_id);
-            self.next_id = self.next_id.saturating_add(1);
-            if self.domain.id_for_literal(&candidate).is_none() {
-                return candidate;
-            }
-        }
+        let literal = |name: &str| self.domain.id_for_literal(name).is_some();
+        self.extras.entry(id).or_insert_with(|| self.names.mint('s', literal)).clone()
     }
 }
 

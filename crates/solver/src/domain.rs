@@ -90,11 +90,7 @@ impl InputDomain {
         if min > max {
             return Err(InputDomainError::EmptyTimestampRange { min, max });
         }
-        Ok(Self {
-            finite_timestamp_min: min,
-            finite_timestamp_max: max,
-            numeric_domain: NumericDomain::Postgres,
-        })
+        Ok(Self { finite_timestamp_min: min, finite_timestamp_max: max, ..Self::POSTGRES })
     }
 
     /// Restricts `numeric` input cells to [`NumericDomain::BoundedDecimal`], keeping the

@@ -61,9 +61,12 @@ impl<'a> Engine<'a> {
         self.solve(law, bound.get(), &text_domain, |solver, _| Ok(solver.to_string()))
     }
 
+    fn axiom_probes(&self) -> impl Iterator<Item = &'a Probe> {
+        self.axioms.iter().flat_map(|axiom| &axiom.probes)
+    }
+
     fn text_domain(&self, law: &Claim, bound: VerificationBound) -> Result<TextDomain> {
-        let axiom_probes = self.axioms.iter().flat_map(|axiom| &axiom.probes);
-        let probe_plans = axiom_probes.chain(&law.probes).map(|probe| &probe.rows);
+        let probe_plans = self.axiom_probes().chain(&law.probes).map(|probe| &probe.rows);
         TextDomain::bounded(iter::once(self.plan).chain(probe_plans), self.catalog, bound)
     }
 
@@ -94,8 +97,7 @@ impl<'a> Engine<'a> {
     }
 
     fn axiom_terms(&self, inputs: &SymInputs, text_domain: &TextDomain) -> Result<Vec<Bool>> {
-        let axiom_probes = self.axioms.iter().flat_map(|axiom| &axiom.probes);
-        let tables = encode_probes(axiom_probes, inputs, text_domain)?;
+        let tables = encode_probes(self.axiom_probes(), inputs, text_domain)?;
         Ok(tables.iter().flat_map(|table| &table.rows).map(|row| row.present.not()).collect())
     }
 
@@ -149,8 +151,7 @@ impl<'a> Engine<'a> {
                 extractor.violation(self.catalog, &self.output_schema, encoded).map(Some)
             }
             SatResult::Unknown => {
-                let reason = solver.get_reason_unknown();
-                let reason = reason.unwrap_or_else(|| String::from("unspecified"));
+                let reason = solver.get_reason_unknown().unwrap_or_else(|| "unspecified".into());
                 Err(SolverError::SolverUnknown { reason })
             }
         }
@@ -163,12 +164,9 @@ impl<'a> Engine<'a> {
     ) -> Result<Vec<Bool>> {
         let cells = unconstrained_numeric_cells(self.catalog, &encoded.inputs, self.input_domain)?;
         let mut constraints = decimal_refinement_constraints(&cells, needed);
-        match needed {
-            DecimalRefinement::Scale => {}
-            DecimalRefinement::ScaleAndMagnitude => {
-                for table in iter::once(&encoded.output).chain(&encoded.probes) {
-                    constraints.extend(output_magnitude_constraints(table)?);
-                }
+        if needed >= DecimalRefinement::ScaleAndMagnitude {
+            for table in iter::once(&encoded.output).chain(&encoded.probes) {
+                constraints.extend(output_magnitude_constraints(table)?);
             }
         }
         Ok(constraints)

@@ -106,24 +106,21 @@ pub(crate) fn decimal_refinement_constraints(
     let shift = Real::from_int(&pow10_int(MAX_FRACTIONAL_DIGITS));
     let magnitude = match refinement {
         DecimalRefinement::Scale => None,
-        DecimalRefinement::ScaleAndMagnitude => {
-            Some(Real::from_int(&pow10_int(MAX_INTEGER_DIGITS)))
-        }
+        DecimalRefinement::ScaleAndMagnitude => Some(magnitude_limit()),
     };
     let mut constraints = Vec::with_capacity(cells.len() * 2);
     for (prefix, cell) in cells {
         let unscaled = Int::new_const(format!("{prefix}__decimal"));
         constraints.push(Real::mul(&[&cell.finite, &shift]).eq(Real::from_int(&unscaled)));
         if let Some(limit) = &magnitude {
-            let within = [&cell.finite.gt(limit.unary_minus()), &cell.finite.lt(limit)];
-            constraints.push(Bool::and(&within));
+            constraints.push(within_magnitude(&cell.finite, &limit.unary_minus(), limit));
         }
     }
     constraints
 }
 
 pub(crate) fn output_magnitude_constraints(output: &SymTable) -> Result<Vec<Bool>> {
-    let limit = Real::from_int(&pow10_int(MAX_INTEGER_DIGITS));
+    let limit = magnitude_limit();
     let neg_limit = limit.unary_minus();
     let mut constraints = Vec::new();
     for (col_idx, meta) in output.schema.columns.iter().enumerate() {
@@ -133,10 +130,17 @@ pub(crate) fn output_magnitude_constraints(output: &SymTable) -> Result<Vec<Bool
         for row in &output.rows {
             let sym_num = row.val(col_idx)?.as_numeric()?;
             let active = Bool::and(&[&row.present, &sym_num.is_null.not()]);
-            let within =
-                Bool::and(&[&sym_num.val.finite.gt(&neg_limit), &sym_num.val.finite.lt(&limit)]);
+            let within = within_magnitude(&sym_num.val.finite, &neg_limit, &limit);
             constraints.push(active.implies(&within));
         }
     }
     Ok(constraints)
+}
+
+fn magnitude_limit() -> Real {
+    Real::from_int(&pow10_int(MAX_INTEGER_DIGITS))
+}
+
+fn within_magnitude(value: &Real, neg_limit: &Real, limit: &Real) -> Bool {
+    Bool::and(&[&value.gt(neg_limit), &value.lt(limit)])
 }
