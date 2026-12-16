@@ -105,7 +105,9 @@ mod tests {
 
     use super::*;
     use crate::shared::logic::lt;
-    use crate::testing::{law, name, plan_columns, schema_catalog, table_relation};
+    use crate::testing::{
+        assert_probe_columns, law, name, projected_filter, schema_catalog, table_relation,
+    };
 
     fn below(column: &str) -> impl Fn(&Relation<'_>, &Relation<'_>) -> Result<TwoValued, IrError> {
         let column = name(column);
@@ -123,22 +125,6 @@ mod tests {
         claim
     }
 
-    fn assert_output_names(catalog: &Catalog, claim: &Claim, expected: &[&str]) {
-        for probe in &claim.probes {
-            assert_eq!(plan_columns(catalog, &probe.rows), expected);
-        }
-    }
-
-    fn equal_groups(plan: &RelationalExpression) -> (&RelationalExpression, &ScalarExpression) {
-        let RelationalExpression::Project { input, .. } = plan else {
-            panic!("the equal probe projects its slots: {plan:?}");
-        };
-        let RelationalExpression::Filter { input, predicate } = input.as_ref() else {
-            panic!("the equal probe filters its groups: {input:?}");
-        };
-        (input, predicate)
-    }
-
     #[test]
     fn two_rows_separates_single_rows_duplicate_rows_and_distinct_rows() {
         let catalog = schema_catalog(&["t: lo int, hi numeric"]);
@@ -149,7 +135,7 @@ mod tests {
         assert_eq!(slots("lo"), (Ok(name("a0")), Ok(name("b0"))));
         assert_eq!(slots("hi"), (Ok(name("a1")), Ok(name("b1"))));
         assert_eq!(slots("zz"), (unknown(), unknown()));
-        let (groups, predicate) = equal_groups(pairs.equal.plan());
+        let (groups, predicate, _) = projected_filter(pairs.equal.plan());
         assert!(matches!(groups, RelationalExpression::Aggregate { .. }), "{groups:?}");
         assert_eq!(
             predicate.to_string(),
@@ -166,7 +152,7 @@ mod tests {
         assert!(on.to_string().starts_with("(NOT ("), "{on}");
         assert!(on.to_string().contains("left.hi"), "{on}");
         let claim = claim_of(&catalog, &["lo", "hi"]);
-        assert_output_names(&catalog, &claim, &["a0", "a1", "b0", "b1"]);
+        assert_probe_columns(&catalog, &claim.probes, &["a0", "a1", "b0", "b1"]);
     }
 
     #[test]
@@ -177,10 +163,10 @@ mod tests {
 
         let claim = claim_of(&catalog, &["copies", "copies_1", "a0", "b0", "left", "right", "lo"]);
 
-        let (_, predicate) = equal_groups(&claim.probes[0].rows);
+        let (_, predicate, _) = projected_filter(&claim.probes[0].rows);
         assert!(predicate.to_string().contains("copies_2 > 1"), "{predicate}");
         let slots =
             ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "b0", "b1", "b2", "b3", "b4", "b5", "b6"];
-        assert_output_names(&catalog, &claim, &slots);
+        assert_probe_columns(&catalog, &claim.probes, &slots);
     }
 }

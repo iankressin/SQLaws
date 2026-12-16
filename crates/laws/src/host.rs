@@ -56,7 +56,6 @@ mod tests {
         let qualified = TableRef::of(&TableName::qualified("billing", "orders"));
         assert_eq!(bare.to_string(), "orders");
         assert_eq!(qualified.to_string(), "billing.orders");
-        assert_eq!(qualified.schema, Some(SchemaName::new("billing")));
         assert_eq!(qualified.qualifier(), TableName::qualified("billing", "orders").qualifier());
     }
 

@@ -343,8 +343,8 @@ mod tests {
     use crate::host::Host;
     use crate::params::Form;
     use crate::testing::{
-        PublicHost, binary, column, filter, plan_columns, project, qualified, says, scan,
-        schema_catalog, table_instance, table_relation,
+        PublicHost, assert_probe_columns, binary, column, filter, plan_columns, project,
+        projected_filter, qualified, says, scan, schema_catalog, table_instance, table_relation,
     };
 
     type KeyNames<'k> = &'k [(&'k str, &'k str)];
@@ -426,16 +426,6 @@ mod tests {
         for (input, output, expected) in cases {
             assert_eq!(holds(totals, columns, input, output), *expected, "{input:?} -> {output:?}");
         }
-    }
-
-    fn joined(probe: &Probe) -> (&ScalarExpression, &RelationalExpression, &[ProjectionItem]) {
-        let RelationalExpression::Project { input, items } = &probe.rows else {
-            panic!("probe is not a projection: {probe:?}");
-        };
-        let RelationalExpression::Filter { input, predicate } = input.as_ref() else {
-            panic!("probe projects no filter: {probe:?}");
-        };
-        (predicate, input.as_ref(), items)
     }
 
     fn renamed(plan: &RelationalExpression) -> &RelationName {
@@ -529,7 +519,7 @@ mod tests {
     }
 
     fn assert_lost_keys_join_null_keys(probe: &Probe) {
-        let (_, lost, _) = joined(probe);
+        let (lost, _, _) = projected_filter(&probe.rows);
         let RelationalExpression::Join { on, .. } = lost else { panic!("{lost:?}") };
         assert_eq!(
             on.to_string(),
@@ -539,7 +529,7 @@ mod tests {
     }
 
     fn assert_extra_keys_probe(probe: &Probe, breaks: BinaryOp) {
-        let (predicate, join, items) = joined(probe);
+        let (join, predicate, items) = projected_filter(&probe.rows);
         let RelationalExpression::Join { kind, left, right, .. } = join else { panic!("{join:?}") };
         let breaks = is_true(binary(breaks, qualified("output", "total"), int(0)));
         let extra_output_key = all([is_null(qualified("input", "hit")), breaks]);
@@ -561,9 +551,7 @@ mod tests {
 
         for (spec, columns) in [(summed, summed_slots), (counted, &["k0", "k1", "input", "output"])]
         {
-            for probe in bind(spec).1 {
-                assert_eq!(plan_columns(&catalog(), &probe.rows), columns);
-            }
+            assert_probe_columns(&catalog(), &bind(spec).1, columns);
         }
     }
 

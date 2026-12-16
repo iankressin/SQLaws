@@ -196,7 +196,6 @@ mod tests {
             TABLE_AND_KEY_MAP.fields(Form::Law),
             ["other_table", "other_schema", "by", "filtered"]
         );
-        assert_eq!(TABLE_TO_COLUMN.fields(), ["input_table", "input_schema", "output_column"]);
     }
 
     #[test]

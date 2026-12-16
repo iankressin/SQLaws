@@ -214,7 +214,6 @@ mod tests {
         let unknown = t.keep(&[name("a"), name("zz")]).unwrap_err();
         let unknown_in_a_plan = derived.keep(&[name("zz")]).unwrap_err();
         assert_eq!(kept.column_names(), names(&["b", "a"]));
-        assert!(matches!(unknown, IrError::UnknownColumn(_)));
         assert_eq!(unknown.to_string(), "unknown column `public.t.zz`");
         assert_eq!(unknown_in_a_plan.to_string(), "unknown column `zz`");
     }

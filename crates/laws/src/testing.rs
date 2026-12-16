@@ -1,5 +1,5 @@
 use sqlws_ir::{
-    BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, LawName, Message, Numeric, Piece,
+    BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, LawName, Message, Numeric, Piece, Probe,
     ProjectionItem, RelationName, RelationalExpression, Row, ScalarExpression, SchemaName, SqlType,
     TableInstance, TableName, TableSchema, UnaryOp, validate_plan,
 };
@@ -163,6 +163,12 @@ pub(crate) fn plan_columns(catalog: &Catalog, plan: &RelationalExpression) -> Ve
     output.columns.iter().map(|column| column.name.to_string()).collect()
 }
 
+pub(crate) fn assert_probe_columns(catalog: &Catalog, probes: &[Probe], expected: &[&str]) {
+    for probe in probes {
+        assert_eq!(plan_columns(catalog, &probe.rows), expected);
+    }
+}
+
 pub(crate) fn table_relation<'c>(catalog: &'c Catalog, table: &str) -> Relation<'c> {
     Relation::from_table(catalog, &TableName::public(table)).unwrap()
 }
@@ -188,6 +194,18 @@ pub(crate) fn project(
         .map(|(expr, alias)| ProjectionItem { expr: expr.clone(), alias: ColumnName::new(*alias) })
         .collect();
     RelationalExpression::Project { input: Box::new(input), items }
+}
+
+pub(crate) fn projected_filter(
+    plan: &RelationalExpression,
+) -> (&RelationalExpression, &ScalarExpression, &[ProjectionItem]) {
+    let RelationalExpression::Project { input, items } = plan else {
+        panic!("plan is not a projection: {plan:?}");
+    };
+    let RelationalExpression::Filter { input, predicate } = input.as_ref() else {
+        panic!("plan projects no filter: {plan:?}");
+    };
+    (input, predicate, items)
 }
 
 pub(crate) fn qualified(scope: &str, name: &str) -> ScalarExpression {
