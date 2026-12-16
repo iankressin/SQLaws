@@ -370,13 +370,9 @@ mod tests {
         let after_on = scope.extend_on(table("c", vec![col("c", "x")]));
         assert_eq!(after_on.resolve_ref(u("x")), Ok(u("x")));
         assert_eq!(after_on.resolve_ref(q("j", "x")), Ok(q("a", "x")));
-        assert_eq!(
-            resolve_unique_column(after_on.visible(), &ColumnName::new("x"), JoinSide::Left),
-            Err(JoinUsingError::AmbiguousColumn {
-                column: ColumnName::new("x"),
-                side: JoinSide::Left,
-            })
-        );
+        let x = ColumnName::new("x");
+        let ambiguous = JoinUsingError::AmbiguousColumn { column: x.clone(), side: JoinSide::Left };
+        assert_eq!(resolve_unique_column(after_on.visible(), &x, JoinSide::Left), Err(ambiguous));
     }
 
     #[test]

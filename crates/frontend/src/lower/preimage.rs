@@ -627,12 +627,7 @@ mod tests {
         let midnight = utc(2026, 1, 1);
         let after = |micros: i64| midnight.checked_add_micros(micros).expect("finite");
         let week_later = 6 * MICROS_PER_DAY + 23 * MICROS_PER_HOUR;
-        let instants = [
-            midnight,
-            after(week_later),
-            after(week_later + 1),
-            after(week_later - MICROS_PER_HOUR),
-        ];
+        let instants = [0, week_later, week_later + 1, week_later - MICROS_PER_HOUR].map(after);
         for zone in FIXED_POSIX_ZONES {
             for instant in instants {
                 assert_conversions_match(&session(zone), instant);

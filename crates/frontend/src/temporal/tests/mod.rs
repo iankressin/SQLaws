@@ -14,10 +14,8 @@ type Session = (&'static str, SessionSettings);
 /// Normalizes a recorded outcome: a value (days or microseconds since 2000-01-01, digits
 /// grouped with `_`), `+inf`, `-inf`, or an error kind such as `syntax` or `field_range`.
 fn outcome(token: &str) -> String {
-    token
-        .replace('_', "")
-        .parse::<i64>()
-        .map_or_else(|_| token.to_owned(), |value| value.to_string())
+    let ungrouped = token.replace('_', "");
+    ungrouped.parse::<i64>().map_or_else(|_| token.to_owned(), |value| value.to_string())
 }
 
 fn session(time_zone: SessionTimeZone, date_order: DateOrder) -> SessionSettings {
