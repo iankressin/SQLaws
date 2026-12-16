@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, bounded};
 use ls_types::{Diagnostic, DiagnosticSeverity, Position, PublishDiagnosticsParams, Range, Uri};
-use lsp_server::{Connection, Message, Notification, Request, Response};
+use lsp_server::{Connection, Message, Response};
 use serde_json::{Value, json};
 use sqlws_frontend::{
     TextSpan, check_sql_syntax, diagnostic_span, parse_schema_toml, parse_sql_directives,
@@ -22,11 +22,13 @@ use crate::server::{Worker, serve, serve_with_worker};
 use crate::session::{Session, Trigger};
 use crate::worker;
 
-const SCHEMA: &str = r#"
-[[tables]]
-name = "orders"
-columns = [{ name = "order_id", type = "int", nullable = false }]
-"#;
+mod support;
+
+use support::{
+    Project, SCHEMA, at, change_params, document, editor_open, editor_result, exit, initialize,
+    notify, open_params, published, range_of, receive, request, send_request,
+};
+
 const VALID: &str = "-- @law unique(order_id)\nSELECT order_id FROM orders";
 
 type CheckResult = Result<FileReport, CheckError>;
@@ -38,75 +40,13 @@ fn test_uri() -> Uri {
     Uri::from_file_path(root.join("query.sql")).unwrap()
 }
 
-fn range_of(start: (u32, u32), end: (u32, u32)) -> Range {
-    Range::new(Position::new(start.0, start.1), Position::new(end.0, end.1))
-}
-
 fn clock() -> impl Fn(u64) -> Instant {
     let start = Instant::now();
     move |ms| start + Duration::from_millis(ms)
 }
 
-struct Project(PathBuf);
-
-impl Project {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("sqlws {name} {}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn uri(&self, file: &str) -> Uri {
-        Uri::from_file_path(self.0.join(file)).unwrap()
-    }
-
-    fn write(&self, file: &str, text: &str) -> PathBuf {
-        let path = self.0.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
-        path
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn open_params(uri: &Uri, text: &str) -> Value {
-    json!({"textDocument": {"uri": uri, "languageId": "sql", "version": 1, "text": text}})
-}
-
-fn change_params(uri: &Uri, version: i32, text: &str) -> Value {
-    json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]})
-}
-
-fn document(uri: &Uri) -> Value {
-    json!({"textDocument": {"uri": uri}})
-}
-
-fn receive(client: &Connection) -> Message {
-    client.receiver.recv_timeout(Duration::from_secs(3)).unwrap()
-}
-
-fn send_request(client: &Connection, id: i32, method: &str, params: Value) {
-    client.sender.send(Request::new(id.into(), method.to_owned(), params).into()).unwrap();
-}
-
-fn request(client: &Connection, id: i32, method: &str, params: Value) -> Response {
-    send_request(client, id, method, params);
-    let Message::Response(response) = receive(client) else { panic!("expected a response") };
-    assert_eq!(response.id, id.into());
-    response
-}
-
 fn error_code(client: &Connection, id: i32, method: &str, params: Value) -> i32 {
     request(client, id, method, params).error.unwrap().code
-}
-
-fn notify(client: &Connection, method: &str, params: Value) {
-    client.sender.send(Notification::new(method.to_owned(), params).into()).unwrap();
 }
 
 fn connect(
@@ -115,8 +55,7 @@ fn connect(
 ) -> (Connection, JoinHandle<()>) {
     let (server, client) = Connection::memory();
     let handle = thread::spawn(move || run_server(&server));
-    assert!(request(&client, 1, "initialize", init).error.is_none());
-    notify(&client, "initialized", json!({}));
+    initialize(&client, init);
     (client, handle)
 }
 
@@ -131,33 +70,8 @@ fn editor_client(
 }
 
 fn shutdown(client: &Connection, handle: JoinHandle<()>) {
-    assert!(request(client, 2, "shutdown", Value::Null).error.is_none());
-    notify(client, "exit", Value::Null);
+    exit(client);
     handle.join().unwrap();
-}
-
-fn editor_open(client: &Connection, uri: &Uri, text: &str) {
-    notify(client, "textDocument/didOpen", open_params(uri, text));
-}
-
-fn published(client: &Connection, uri: &Uri, version: i32) -> Vec<Diagnostic> {
-    let Message::Notification(note) = receive(client) else { panic!("expected diagnostics") };
-    assert_eq!(note.method, "textDocument/publishDiagnostics");
-    let params: PublishDiagnosticsParams = serde_json::from_value(note.params).unwrap();
-    assert_eq!(params.uri.as_str(), uri.as_str());
-    assert_eq!(params.version, Some(version));
-    params.diagnostics
-}
-
-fn editor_result(client: &Connection, method: &str, params: Value) -> Value {
-    let response = request(client, 3, method, params);
-    assert!(response.error.is_none(), "{method}: {:?}", response.error);
-    response.result.unwrap()
-}
-
-fn at(client: &Connection, uri: &Uri, method: &str, line: u32, column: u32) -> Value {
-    let params = json!({"textDocument": {"uri": uri}, "position": Position::new(line, column)});
-    editor_result(client, method, params)
 }
 
 fn actions(client: &Connection, uri: &Uri) -> Value {
