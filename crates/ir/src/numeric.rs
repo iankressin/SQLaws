@@ -1,6 +1,5 @@
 use std::cmp::Ordering;
 use std::fmt;
-use std::ops::Neg;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -258,12 +257,6 @@ impl Decimal {
         Self::from_parts(self.negative, &incremented, new_exp)
     }
 
-    /// Returns whether an already-rounded value satisfies `|self| < 10^(p - s)`.
-    #[must_use]
-    pub fn fits_typmod(&self, typmod: NumericTypmod) -> bool {
-        self.is_zero() || self.exponent <= typmod.max_integer_digits()
-    }
-
     /// Rounds to `typmod.scale()` and enforces `|rounded| < 10^(p - s)`.
     ///
     /// # Errors
@@ -271,7 +264,7 @@ impl Decimal {
     pub fn apply_typmod(&self, typmod: NumericTypmod) -> Result<Self, NumericFieldOverflow> {
         let rounded = self.round_to_scale(typmod.scale()).ok();
         rounded
-            .filter(|rounded| rounded.fits_typmod(typmod))
+            .filter(|rounded| rounded.is_zero() || rounded.exponent <= typmod.max_integer_digits())
             .ok_or(NumericFieldOverflow::Magnitude(typmod))
     }
 
@@ -296,20 +289,6 @@ impl Decimal {
         self.to_string().parse::<i128>().ok()
     }
 }
-
-macro_rules! neg_via_negate {
-    ($($operand:ty => $output:ty),+ $(,)?) => {
-        $(impl Neg for $operand {
-            type Output = $output;
-
-            fn neg(self) -> $output {
-                self.negate()
-            }
-        })+
-    };
-}
-
-neg_via_negate!(Decimal => Decimal, &Decimal => Decimal, Numeric => Numeric, &Numeric => Numeric);
 
 impl Ord for Decimal {
     fn cmp(&self, other: &Self) -> Ordering {
@@ -588,11 +567,11 @@ mod tests {
         assert_eq!(dec("-0.0012").to_rational_parts(), ("-12".into(), "10000".into()));
         assert_eq!(dec("1000").to_rational_parts(), ("1000".into(), "1".into()));
 
-        assert_eq!(-Numeric::Infinity, Numeric::NegInfinity);
-        assert_eq!(-Numeric::NegInfinity, Numeric::Infinity);
-        assert_eq!(-Numeric::NaN, Numeric::NaN);
-        assert_eq!(-Numeric::zero(), Numeric::zero());
-        assert_eq!(-finite("12.5"), finite("-12.5"));
+        assert_eq!(Numeric::Infinity.negate(), Numeric::NegInfinity);
+        assert_eq!(Numeric::NegInfinity.negate(), Numeric::Infinity);
+        assert_eq!(Numeric::NaN.negate(), Numeric::NaN);
+        assert_eq!(Numeric::zero().negate(), Numeric::zero());
+        assert_eq!(finite("12.5").negate(), finite("-12.5"));
     }
 
     #[test]
