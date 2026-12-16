@@ -182,16 +182,18 @@ mod tests {
     use std::collections::BTreeMap;
 
     use sqlws_ir::{
-        CellValue, ClaimLabel, ColumnName, ColumnRef, IrError, JoinKind, Numeric, RelationName,
-        Row, SchemaName, SqlType, TableInstance, TypeContext, validate_claim, validate_plan,
+        ClaimLabel, ColumnName, ColumnRef, IrError, JoinKind, RelationName, SchemaName, SqlType,
+        TypeContext, validate_claim, validate_plan,
     };
 
     use super::*;
+    use crate::counts::filtered;
     use crate::host::HostError;
     use crate::law::FilterRefusal;
-    use crate::relation::Relation;
     use crate::shared::logic::always;
-    use crate::testing::{Fixture, LawSubject, PublicHost, fixture, says};
+    use crate::testing::{
+        Fixture, LawSubject, PublicHost, fixture, says, table_instance, table_relation,
+    };
 
     const LAW: Form = Form::Law;
     const AXIOM: Form = Form::Axiom;
@@ -283,26 +285,16 @@ mod tests {
         LawError::Ir(IrError::DuplicateColumnName(column(name)))
     }
 
-    fn call(law_name: &str, values: Vec<(&str, Value)>) -> Call {
-        values
-            .into_iter()
-            .fold(Call::new(law(law_name)), |call, (field, value)| call.with(field, value))
-    }
-
     fn unique(columns: &[&str]) -> Call {
-        call("unique", vec![("columns", Value::columns(columns))])
+        Call::new(law("unique")).with("columns", Value::columns(columns))
     }
 
     fn not_null(column: &str) -> Call {
-        call("not_null", vec![("column", Value::column(column))])
+        Call::new(law("not_null")).with("column", Value::column(column))
     }
 
     fn nulls_distinct(call: Call) -> Call {
         call.with("nulls_distinct", Value::Flag(true))
-    }
-
-    fn filtered(call: Call) -> Call {
-        call.with("filtered", Value::Flag(true))
     }
 
     fn by(call: Call, pairs: &[(&str, &str)]) -> Call {
@@ -337,10 +329,10 @@ mod tests {
             |field: &str| LawError::UnknownField { law: law("not_null"), field: field.to_owned() };
         let flag = Value::Flag(true);
         let mut cases = vec![
-            (LAW, call("nope", vec![]), LawError::UnknownLaw { law: law("nope") }),
+            (LAW, Call::new(law("nope")), LawError::UnknownLaw { law: law("nope") }),
             (LAW, nulls_distinct(not_null("a")), unknown_field("nulls_distinct")),
             (LAW, not_null("a").with("table", Value::table("t")), unknown_field("table")),
-            (LAW, call("not_null", vec![]), missing("not_null", "column")),
+            (LAW, Call::new(law("not_null")), missing("not_null", "column")),
             (LAW, not_null("a").with("column", flag), wrong_kind("not_null", "column", "a column")),
             (LAW, unique(&[]), LawError::Ir(IrError::EmptyUniqueColumns)),
             (LAW, unique(&["a", "zz", "a"]), duplicate("a")),
@@ -386,7 +378,7 @@ mod tests {
         ];
         for (forms, field, expected) in cases {
             let def = not_null_reading_nothing(forms);
-            let call = call("reads_nothing", vec![(field, Value::column("a"))]);
+            let call = Call::new(law("reads_nothing")).with(field, Value::column("a"));
             let result = table_t()
                 .site(LAW, |site| bound(&def, &call, site, |args| (def.probes)(args, site)));
             assert_eq!(result, Err(expected));
@@ -397,7 +389,7 @@ mod tests {
     fn bind_reports_an_ambiguous_output_column() {
         let catalog = table_t().catalog;
         let host = PublicHost { catalog: &catalog };
-        let left = Relation::from_table(&catalog, &TableName::public("t")).unwrap();
+        let left = table_relation(&catalog, "t");
         let right = left.clone().rename(&RelationName::new("r")).unwrap();
         let subject = left.join(JoinKind::Inner, right, always()).unwrap();
         let site = Site { subject: &subject, host: &host, form: LAW };
@@ -562,13 +554,6 @@ mod tests {
         fixture(&["orders: amount int", "out: total numeric"], "out")
     }
 
-    fn one_column(column: &str, cell: CellValue) -> TableInstance {
-        TableInstance {
-            columns: vec![ColumnName::new(column)],
-            rows: vec![Row { cells: vec![cell] }],
-        }
-    }
-
     #[test]
     fn preserves_sum_labels_in_both_forms() {
         let ledger = ledger();
@@ -642,11 +627,10 @@ mod tests {
         let mut ledger = ledger();
         let schema = ledger.catalog.tables[&public_orders].clone();
         ledger.catalog.tables.insert(billing_orders.clone(), schema);
-        let five = CellValue::Numeric(Numeric::parse_output("5").expect("a numeric literal"));
         let dataset = BTreeMap::from([
-            (billing_orders, one_column("amount", CellValue::Int(5))),
-            (public_orders, one_column("amount", CellValue::Int(9))),
-            (ledger.subject.clone(), one_column("total", five)),
+            (billing_orders, table_instance("amount", "5")),
+            (public_orders, table_instance("amount", "9")),
+            (ledger.subject.clone(), table_instance("total", "5.0")),
         ]);
         let world = World::new(&dataset[&ledger.subject], &dataset);
         let billing = amount_to_total().with("input_schema", Value::schema("billing"));
