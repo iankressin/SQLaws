@@ -4,13 +4,18 @@ mod schema;
 
 use proptest::prelude::{BoxedStrategy, Just, Strategy};
 
-use plan::{join_plan_strategy, single_table_plan_strategy};
-pub(crate) use schema::{axiom_candidates, law_candidates};
-use schema::{
-    axiom_draw_strategy, join_setup_strategy, law_draw_strategy, single_table_catalog_strategy,
+use plan::{
+    PlanState, join_aggregate_plan_strategy, join_plan_strategy, single_table_plan_strategy,
 };
+use schema::{
+    JoinSetup, axiom_draw_strategy, join_setup_strategy, law_draw_strategy,
+    single_table_catalog_strategy,
+};
+pub(crate) use schema::{axiom_candidates, law_candidates};
 
 use crate::support::prelude::*;
+
+type CaseSetup = (Catalog, VerificationBound, BoxedStrategy<PlanState>);
 
 #[derive(Clone, Debug)]
 pub(crate) struct FuzzCase {
@@ -30,17 +35,37 @@ impl FuzzCase {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum JoinShape {
-    Plain,
-    Aggregated,
+#[must_use = "proptest strategies do nothing unless executed"]
+pub(crate) fn single_table_case_strategy() -> BoxedStrategy<FuzzCase> {
+    let setups = (single_table_catalog_strategy(), (2_usize..=3_usize).prop_map(bound));
+    case_strategy(setups.prop_map(|(catalog, max_bound)| {
+        let plans = single_table_plan_strategy(&catalog);
+        (catalog, max_bound, plans)
+    }))
 }
 
 #[must_use = "proptest strategies do nothing unless executed"]
-pub(crate) fn single_table_case_strategy() -> BoxedStrategy<FuzzCase> {
-    (single_table_catalog_strategy(), (2_usize..=3_usize).prop_map(bound))
-        .prop_flat_map(|(catalog, max_bound)| {
-            let plans = single_table_plan_strategy(&catalog);
+pub(crate) fn join_case_strategy() -> BoxedStrategy<FuzzCase> {
+    join_setup_case_strategy(join_plan_strategy)
+}
+
+#[must_use = "proptest strategies do nothing unless executed"]
+pub(crate) fn join_aggregate_case_strategy() -> BoxedStrategy<FuzzCase> {
+    join_setup_case_strategy(join_aggregate_plan_strategy)
+}
+
+fn join_setup_case_strategy(
+    plans: fn(&JoinSetup) -> BoxedStrategy<PlanState>,
+) -> BoxedStrategy<FuzzCase> {
+    case_strategy(join_setup_strategy().prop_map(move |setup| {
+        let plans = plans(&setup);
+        (setup.catalog, bound(2), plans)
+    }))
+}
+
+fn case_strategy(setups: impl Strategy<Value = CaseSetup> + 'static) -> BoxedStrategy<FuzzCase> {
+    setups
+        .prop_flat_map(|(catalog, max_bound, plans)| {
             (Just(catalog.clone()), Just(max_bound), plans, axiom_draw_strategy(&catalog))
         })
         .prop_flat_map(|(catalog, max_bound, built, axioms)| {
@@ -48,41 +73,9 @@ pub(crate) fn single_table_case_strategy() -> BoxedStrategy<FuzzCase> {
             (Just(catalog), Just(max_bound), Just(built.plan), Just(axioms), laws)
         })
         .prop_map(|(catalog, max_bound, plan, axioms, laws)| {
-            finalize_case(plan, CallSpec { catalog, axioms, laws, max_bound })
+            let case = FuzzCase { plan, spec: CallSpec { catalog, axioms, laws, max_bound } };
+            case.bound_spec();
+            case
         })
         .boxed()
-}
-
-#[must_use = "proptest strategies do nothing unless executed"]
-pub(crate) fn join_case_strategy() -> BoxedStrategy<FuzzCase> {
-    build_join_case_strategy(JoinShape::Plain)
-}
-
-#[must_use = "proptest strategies do nothing unless executed"]
-pub(crate) fn join_aggregate_case_strategy() -> BoxedStrategy<FuzzCase> {
-    build_join_case_strategy(JoinShape::Aggregated)
-}
-
-fn build_join_case_strategy(shape: JoinShape) -> BoxedStrategy<FuzzCase> {
-    join_setup_strategy()
-        .prop_flat_map(move |setup| {
-            let plans = join_plan_strategy(&setup, shape);
-            (Just(setup.catalog.clone()), plans, axiom_draw_strategy(&setup.catalog))
-        })
-        .prop_flat_map(|(catalog, built, axioms)| {
-            let laws = law_draw_strategy(&catalog, &built.plan);
-            (Just(catalog), Just(built.plan), Just(axioms), laws)
-        })
-        .prop_map(|(catalog, plan, axioms, laws)| {
-            finalize_case(plan, CallSpec { catalog, axioms, laws, max_bound: bound(2) })
-        })
-        .boxed()
-}
-
-fn finalize_case(plan: RelationalExpression, spec: CallSpec) -> FuzzCase {
-    validate_plan(&spec.catalog, &plan)
-        .unwrap_or_else(|err| panic!("generated plan failed validate_plan: {err:?}"));
-    let case = FuzzCase { plan, spec };
-    case.bound_spec();
-    case
 }

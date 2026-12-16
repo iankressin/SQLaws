@@ -65,13 +65,6 @@ pub(super) fn numeric_weight(schema: &OutputSchema) -> u32 {
 
 fn literal_strategy(ty: SqlType) -> ExprStrategy {
     let typed_null = Just(typed_null_lit(ty));
-    let Some(values) = value_literal_strategy(ty) else {
-        return typed_null.boxed();
-    };
-    prop_oneof![6 => values, 1 => typed_null].boxed()
-}
-
-fn value_literal_strategy(ty: SqlType) -> Option<ExprStrategy> {
     let values = match ty {
         SqlType::Int => (-2_i64..=2_i64).prop_map(Literal::Int).boxed(),
         SqlType::Bool => any::<bool>().prop_map(Literal::Bool).boxed(),
@@ -82,9 +75,9 @@ fn value_literal_strategy(ty: SqlType) -> Option<ExprStrategy> {
         SqlType::Timestamp => select(timestamp_pool()).prop_map(Literal::Timestamp).boxed(),
         SqlType::TimestampTz => select(timestamp_pool()).prop_map(Literal::TimestampTz).boxed(),
         SqlType::Numeric => select(numeric_literal_pool()).prop_map(Literal::Numeric).boxed(),
-        SqlType::Opaque => return None,
+        SqlType::Opaque => return typed_null.boxed(),
     };
-    Some(values.prop_map(ScalarExpression::Literal).boxed())
+    prop_oneof![6 => values.prop_map(ScalarExpression::Literal), 1 => typed_null].boxed()
 }
 
 fn numeric_literal_pool() -> Vec<Numeric> {
