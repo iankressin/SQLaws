@@ -303,14 +303,7 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
 fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
     let (ty, context) = match op {
         UnaryOp::Not => (SqlType::Bool, TypeContext::NotOperand),
-        UnaryOp::Neg => {
-            let ty = if operand.sql() == Some(SqlType::Numeric) {
-                SqlType::Numeric
-            } else {
-                SqlType::Int
-            };
-            (ty, TypeContext::UnaryNegationOperand)
-        }
+        UnaryOp::Neg => (arithmetic_operand_type(&[operand]), TypeContext::UnaryNegationOperand),
         // SQL IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
         UnaryOp::IsNull | UnaryOp::IsNotNull => return Ok(Typed::known(SqlType::Bool, false)),
     };
@@ -350,7 +343,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
             TypeContext::OrderingComparison,
         ),
         BinaryOp::Add | BinaryOp::Sub => {
-            let ty = arithmetic_operand_type(left, right);
+            let ty = arithmetic_operand_type(&[left, right]);
             (Some(ty), ty, TypeContext::ArithmeticOperand)
         }
         BinaryOp::And | BinaryOp::Or => {
@@ -363,18 +356,16 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
     Ok(Typed::known(result_ty, nullable))
 }
 
-fn has_numeric(left: Option<SqlType>, right: Option<SqlType>) -> bool {
-    left == Some(SqlType::Numeric) || right == Some(SqlType::Numeric)
-}
-
 // PostgreSQL implicitly casts an int operand to numeric when the other operand is numeric.
 fn promotes_to_numeric(left: Option<SqlType>, right: Option<SqlType>) -> bool {
-    has_numeric(left, right)
-        && [left, right].into_iter().all(|ty| ty.is_none_or(SqlType::is_numeric))
+    let operands = [left, right];
+    operands.contains(&Some(SqlType::Numeric))
+        && operands.into_iter().all(|ty| ty.is_none_or(SqlType::is_numeric))
 }
 
-fn arithmetic_operand_type(left: Typed, right: Typed) -> SqlType {
-    if has_numeric(left.sql(), right.sql()) { SqlType::Numeric } else { SqlType::Int }
+fn arithmetic_operand_type(operands: &[Typed]) -> SqlType {
+    let numeric = operands.iter().any(|operand| operand.sql() == Some(SqlType::Numeric));
+    if numeric { SqlType::Numeric } else { SqlType::Int }
 }
 
 fn ordering_operand_type(left: Typed, right: Typed) -> SqlType {
