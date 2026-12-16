@@ -94,8 +94,7 @@ fn standalone_stdio() {
     let (client, reader) = server.connect();
     assert_eq!(initialize(&client, init)["capabilities"]["positionEncoding"], "utf-16");
     editor_open(&client, &uri, invalid);
-    let error = (range_of((1, 14), (1, 15)), "SQL parse error");
-    assert_errors(&published(&client, &uri, 1), &[error]);
+    assert_errors(&published(&client, &uri, 1), &[(range_of((1, 14), (1, 15)), "SQL parse error")]);
     let items = at(&client, &uri, "textDocument/completion", 0, 11);
     assert_eq!(items[0]["label"], "unique");
 

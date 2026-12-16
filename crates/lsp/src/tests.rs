@@ -46,10 +46,9 @@ const VALID: &str = "-- @law unique(order_id)\nSELECT order_id FROM orders";
 type CheckResult = Result<FileReport, CheckError>;
 
 fn test_uri() -> Uri {
-    let root = std::path::absolute(std::env::temp_dir())
-        .unwrap()
-        .join(format!("sqlws tests {}", std::process::id()));
-    Uri::from_file_path(root.join("query.sql")).unwrap()
+    let temp = std::path::absolute(std::env::temp_dir()).unwrap();
+    let dir = format!("sqlws tests {}", std::process::id());
+    Uri::from_file_path(temp.join(dir).join("query.sql")).unwrap()
 }
 
 fn clock() -> impl Fn(u64) -> Instant {
