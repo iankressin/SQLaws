@@ -179,23 +179,6 @@ SELECT o.order_id AS oid, SUM(p.amount) AS order_id FROM orders o LEFT JOIN paym
         Scan public.orders AS o
         Scan public.payments AS p
   columns: oid int not null, order_id int
-## hidden sort keys sit below the projection, DISTINCT sort keys above it
-SELECT customer_id FROM orders GROUP BY customer_id ORDER BY SUM(amount)
-  Project [customer_id AS customer_id]
-    Aggregate [group_by: customer_id; aggs: SUM(amount) AS __agg_0]
-      Scan public.orders
-  columns: customer_id int
-SELECT amount FROM orders ORDER BY order_id DESC LIMIT 1
-  Project [amount AS amount]
-    Limit 1 [order_id DESC NULLS FIRST]
-      Scan public.orders
-  columns: amount int not null
-SELECT DISTINCT amount AS a FROM orders ORDER BY orders.amount LIMIT 2
-  Limit 2 [a ASC NULLS LAST]
-    Distinct
-      Project [amount AS a]
-        Scan public.orders
-  columns: a int not null
 WITH big AS (SELECT order_id, amount FROM orders WHERE amount > 100) SELECT order_id, amount FROM big WHERE amount < 500
   Project [order_id AS order_id, amount AS amount]
     Filter [amount < 500]
@@ -332,6 +315,23 @@ SELECT t.order_id, t.total FROM totals t
         Aggregate [group_by: order_id; aggs: SUM(amount) AS total]
           Scan public.payments
   columns: order_id int not null, total int
+## hidden sort keys sit below the projection, DISTINCT sort keys above it
+SELECT customer_id FROM orders GROUP BY customer_id ORDER BY SUM(amount)
+  Project [customer_id AS customer_id]
+    Aggregate [group_by: customer_id; aggs: SUM(amount) AS __agg_0]
+      Scan public.orders
+  columns: customer_id int
+SELECT amount FROM orders ORDER BY order_id DESC LIMIT 1
+  Project [amount AS amount]
+    Limit 1 [order_id DESC NULLS FIRST]
+      Scan public.orders
+  columns: amount int not null
+SELECT DISTINCT amount AS a FROM orders ORDER BY orders.amount LIMIT 2
+  Limit 2 [a ASC NULLS LAST]
+    Distinct
+      Project [amount AS a]
+        Scan public.orders
+  columns: a int not null
 ";
 
 const LAWS_ON_A_JOIN: &str = "-- @bound 4\n\
