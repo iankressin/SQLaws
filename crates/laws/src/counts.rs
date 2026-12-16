@@ -68,17 +68,14 @@ impl<K: CountKind> Law for Count<K> {
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
         let outputs = summable_columns(site.subject);
-        site.tables()
-            .iter()
-            .flat_map(|table| {
-                let rows = Self::candidate(table);
-                let sums = outputs.iter().map(move |output| {
-                    Self::candidate(table).with("output_column", Value::Column(output.clone()))
-                });
-                iter::once(rows).chain(sums)
-            })
-            .chain(Self::keyed_candidates(site, outputs.first()))
-            .collect()
+        let tables = site.tables();
+        let unkeyed = tables.iter().flat_map(|table| {
+            let sums = outputs.iter().map(move |output| {
+                Self::candidate(table).with("output_column", Value::Column(output.clone()))
+            });
+            iter::once(Self::candidate(table)).chain(sums)
+        });
+        unkeyed.chain(Self::keyed_candidates(site, outputs.first())).collect()
     }
 
     fn examples() -> Vec<Example> {

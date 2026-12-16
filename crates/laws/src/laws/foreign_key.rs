@@ -82,17 +82,12 @@ impl Law for ForeignKey {
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
         let parents = parent_columns(site);
-        site.subject
-            .columns()
-            .columns
-            .iter()
-            .flat_map(|child| {
-                parents
-                    .iter()
-                    .filter(|(_, parent)| parent.ty.sql == child.ty.sql)
-                    .map(|(table, parent)| candidate(&child.name, table, &parent.name))
-            })
-            .collect()
+        let children = site.subject.columns().columns.iter();
+        let pairs = children.flat_map(|child| {
+            let same_type = parents.iter().filter(|(_, parent)| parent.ty.sql == child.ty.sql);
+            same_type.map(|(table, parent)| candidate(&child.name, table, &parent.name))
+        });
+        pairs.collect()
     }
 
     fn examples() -> Vec<Example> {

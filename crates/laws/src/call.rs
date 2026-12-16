@@ -38,12 +38,8 @@ impl Value {
 
     #[must_use]
     pub fn pairs(pairs: &[(&str, &str)]) -> Self {
-        Self::Pairs(
-            pairs
-                .iter()
-                .map(|&(input, output)| (ColumnName::new(input), ColumnName::new(output)))
-                .collect(),
-        )
+        let pairs = pairs.iter().map(|&(from, to)| (ColumnName::new(from), ColumnName::new(to)));
+        Self::Pairs(pairs.collect())
     }
 }
 
