@@ -84,9 +84,7 @@ pub(crate) fn sample_valid_datasets(
             accepted.push(candidate);
         }
     }
-    if let Some(rest) = accepted.get_mut(usize::from(empty_included)..) {
-        rest.sort();
-    }
+    accepted[usize::from(empty_included)..].sort();
     accepted
 }
 

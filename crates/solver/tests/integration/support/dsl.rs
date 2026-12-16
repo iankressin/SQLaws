@@ -1,13 +1,5 @@
 use crate::support::prelude::*;
 
-pub(crate) fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable: false }
-}
-
-pub(crate) fn null_col(name: &str, ty: SqlType) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable: true }
-}
-
 pub(crate) fn numeric(text: &str) -> Numeric {
     Numeric::parse_output(text).expect("test numeric must be canonical PostgreSQL output")
 }
@@ -26,10 +18,6 @@ pub(crate) fn opaque_cell(label: &str) -> CellValue {
 
 pub(crate) fn bound(value: usize) -> VerificationBound {
     VerificationBound::new(value).expect("test bound must be non-zero")
-}
-
-pub(crate) fn table_schema(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
-    (TableName::public(name), TableSchema { columns })
 }
 
 pub(crate) fn catalog(tables: Vec<(TableName, TableSchema)>) -> Catalog {

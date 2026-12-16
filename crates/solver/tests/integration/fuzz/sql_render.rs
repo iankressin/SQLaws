@@ -116,29 +116,25 @@ impl SqlRenderer<'_> {
         let (base, predicates) = collect_filters(source);
         let RenderedFrom { sql: from_sql, rewrites } = self.render_from(base, FromPosition::Select);
         let scope = column_scope_for_source(base, &rewrites);
-        let projection = match select_list {
-            SelectList::Star => String::from("*"),
-            SelectList::Projection(items) => star_or_list(items.iter().map(|item| {
-                let alias = quote_ident(item.alias.as_str());
-                format!("{} AS {alias}", render_scalar(&item.expr, scope))
-            })),
+        let (projection, group_by_sql) = match select_list {
+            SelectList::Star => (String::from("*"), String::new()),
+            SelectList::Projection(items) => {
+                let items = items.iter().map(|item| {
+                    let alias = quote_ident(item.alias.as_str());
+                    format!("{} AS {alias}", render_scalar(&item.expr, scope))
+                });
+                (star_or_list(items), String::new())
+            }
             SelectList::Aggregate { group_by, aggregates } => {
                 let groups = group_by.iter().map(|col_ref| {
                     let name = quote_ident(col_ref.column.as_str());
                     format!("{} AS {name}", render_column_ref(col_ref, scope))
                 });
-                let aggregates = aggregates.iter().map(|agg| {
-                    let alias = quote_ident(agg.alias.as_str());
-                    format!("{} AS {alias}", InDialect(&agg.op, &DuckDb { scope }))
-                });
-                star_or_list(groups.chain(aggregates))
+                let aggregates = aggregates.iter().map(|agg| render_aggregate_expr(agg, scope));
+                (star_or_list(groups.chain(aggregates)), render_group_by_clause(group_by, scope))
             }
         };
         let where_sql = render_where_clause(&predicates, scope);
-        let group_by_sql = match select_list {
-            SelectList::Aggregate { group_by, .. } => render_group_by_clause(group_by, scope),
-            SelectList::Star | SelectList::Projection(_) => String::new(),
-        };
         let suffix = limit.map(|limit| render_limit(limit, scope)).unwrap_or_default();
         let keyword = match distinct {
             SelectDistinct::All => "SELECT",
@@ -230,6 +226,10 @@ fn star_or_list(items: impl Iterator<Item = String>) -> String {
 
 fn comma_separated(items: impl Iterator<Item = String>) -> String {
     items.collect::<Vec<_>>().join(", ")
+}
+
+fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope<'_>) -> String {
+    format!("{} AS {}", InDialect(&agg.op, &DuckDb { scope }), quote_ident(agg.alias.as_str()))
 }
 
 fn render_group_by_clause(group_by: &[ColumnRef], scope: ColumnScope<'_>) -> String {
@@ -332,12 +332,10 @@ fn resolve_rewrite<'a>(table: &TableQualifier, rewrites: &'a Rewrites) -> Option
 
 fn render_literal(literal: &Literal) -> String {
     match literal {
-        Literal::Null => String::from("NULL"),
+        Literal::Null | Literal::Int(_) | Literal::Bool(_) | Literal::Text(_) => {
+            literal.to_string()
+        }
         Literal::TypedNull(ty) => format!("CAST(NULL AS {})", sql_type_name(*ty)),
-        Literal::Int(value) => value.to_string(),
-        Literal::Bool(true) => String::from("TRUE"),
-        Literal::Bool(false) => String::from("FALSE"),
-        Literal::Text(text) => format!("'{}'", text.replace('\'', "''")),
         Literal::Date(date) => format!("DATE '{}'", duckdb_date_text(*date)),
         Literal::Timestamp(at) => format!("TIMESTAMP '{}'", duckdb_timestamp_text(*at, "")),
         Literal::TimestampTz(at) => format!("TIMESTAMPTZ '{}'", duckdb_timestamp_text(*at, "+00")),
@@ -351,25 +349,17 @@ fn render_literal(literal: &Literal) -> String {
     }
 }
 
+// DuckDB writes and parses astronomical year 0 as `0001-..-.. (BC)`, with the era right after the
+// date part even in a timestamp, where PostgreSQL writes ` BC` at the very end.
 fn duckdb_date_text(date: Date) -> String {
-    date.civil().map_or_else(|| date.to_string(), duckdb_civil_date_text)
+    date.to_string().replace(" BC", " (BC)")
 }
 
 fn duckdb_timestamp_text(timestamp: Timestamp, utc_offset: &str) -> String {
-    let Some((date, CivilTime { hour, minute, second, microsecond })) = timestamp.civil() else {
+    let (Some(date), Some((_, time))) = (timestamp.date(), timestamp.civil()) else {
         return timestamp.to_string();
     };
-    let date = duckdb_civil_date_text(date);
+    let CivilTime { hour, minute, second, microsecond } = time;
+    let date = duckdb_date_text(date);
     format!("{date} {hour:02}:{minute:02}:{second:02}.{microsecond:06}{utc_offset}")
-}
-
-// DuckDB writes and parses astronomical year 0 as `0001-..-.. (BC)` with the era right after the
-// date part, where PostgreSQL appends ` BC` after the time and offset.
-fn duckdb_civil_date_text(date: CivilDate) -> String {
-    let (year, era) = if date.year > 0 {
-        (i64::from(date.year), "")
-    } else {
-        (1 - i64::from(date.year), " (BC)")
-    };
-    format!("{year:04}-{:02}-{:02}{era}", date.month, date.day)
 }
