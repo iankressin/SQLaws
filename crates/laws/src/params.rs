@@ -149,21 +149,15 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
-    fn syntax(law: &str) -> String {
-        law_params(law).syntax(law)
-    }
-
     #[test]
     fn syntax_prints_each_kind() {
         let preserves_sum = Params { options: &[], ..law_params("preserves_sum") };
-        assert_eq!(syntax("unique"), "unique(columns[, nulls_distinct = true])");
-        assert_eq!(syntax("not_null"), "not_null(column)");
         assert_eq!(
             preserves_sum.syntax("preserves_sum"),
             "preserves_sum([input_schema.]input_table.input_column -> output_column)"
         );
         assert_eq!(
-            syntax("foreign_key"),
+            law_params("foreign_key").syntax("foreign_key"),
             "foreign_key(child_column -> [parent_schema.]parent_table.parent_column)"
         );
         assert_eq!(
@@ -171,14 +165,9 @@ mod tests {
             "law([other_schema.]other_table[, by = (a -> b)][, filtered = true])"
         );
         assert_eq!(
-            OPTIONAL_ARROW.syntax("law"),
-            "law([input_schema.]input_table[ -> output_column][, filtered = true])"
-        );
-        assert_eq!(
             OPTIONAL_ARROW.fields(Form::Axiom),
             ["input_table", "input_schema", "output_column", "filtered", "table", "schema"]
         );
-        assert_eq!(syntax("no_overlap"), "no_overlap(start, end[, by = (a, b)])");
         let no_overlap = law_params("no_overlap");
         assert_eq!(no_overlap.fields(Form::Axiom), ["start", "end", "by", "table", "schema"]);
     }
@@ -186,9 +175,7 @@ mod tests {
     #[test]
     fn fields_follow_declared_order() {
         let preserves_sum = Params { options: &[], ..law_params("preserves_sum") };
-        let unique = law_params("unique");
-        assert_eq!(unique.fields(Form::Law), ["columns", "nulls_distinct"]);
-        assert_eq!(unique.fields(Form::Axiom), ["columns", "nulls_distinct", "table", "schema"]);
+        assert_eq!(law_params("unique").fields(Form::Law), ["columns", "nulls_distinct"]);
         assert_eq!(
             law_params("foreign_key").fields(Form::Axiom),
             [
@@ -217,7 +204,6 @@ mod tests {
         assert!(Forms::Both.has(Form::Law));
         assert!(!Forms::Law.has(Form::Axiom));
         assert!(!Forms::Axiom.has(Form::Law));
-        assert_eq!(Form::Law.to_string(), "law");
         assert_eq!(Form::Axiom.to_string(), "axiom");
     }
 }

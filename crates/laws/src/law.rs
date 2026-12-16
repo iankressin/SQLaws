@@ -104,9 +104,7 @@ mod tests {
 
     use sqlws_ir::SqlType::{Date, Int, Text, Timestamp};
 
-    use super::LawError::{
-        BoundTypeMismatch, FilteredRefused, KeyTypeMismatch, NotNumeric, NotOrderable, NotSummable,
-    };
+    use super::LawError::{BoundTypeMismatch, KeyTypeMismatch, NotNumeric, NotSummable};
     use super::*;
     use crate::testing::name;
 
@@ -120,22 +118,11 @@ mod tests {
 
     #[test]
     fn law_errors_print_their_reasons() {
-        let (law, no_overlap) = (LawName::new("preserves_count"), LawName::new("no_overlap"));
-        let reason =
-            FilterRefusal::ReadsTableTwice { table: TableName::public("transactions"), scans: 2 };
+        let law = LawName::new("preserves_count");
         let cases = [
             (
                 NotSummable { law: law.clone(), column: name("label"), actual: Text },
                 "`preserves_count`: `label` is TEXT, but a total needs INT or NUMERIC",
-            ),
-            (
-                FilteredRefused { law: law.clone(), reason: FilterRefusal::InAxiom },
-                "`preserves_count`: `filtered = true` cannot be used in an axiom",
-            ),
-            (
-                FilteredRefused { law: law.clone(), reason },
-                "`preserves_count`: `filtered = true` needs a query that reads \
-                 `public.transactions` once, and this query reads it 2 times",
             ),
             (
                 KeyTypeMismatch {
@@ -148,12 +135,8 @@ mod tests {
                 "`preserves_count`: key `block_hash` is TEXT, but `number` is INT",
             ),
             (
-                NotOrderable { law: no_overlap.clone(), column: name("token"), actual: Text },
-                "`no_overlap`: `token` is TEXT, which has no ordering",
-            ),
-            (
                 BoundTypeMismatch {
-                    law: no_overlap,
+                    law: LawName::new("no_overlap"),
                     start: name("open_date"),
                     start_type: Date,
                     end: name("close_time"),

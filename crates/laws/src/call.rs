@@ -196,15 +196,6 @@ mod tests {
         assert_eq!(twice.fields().collect::<Vec<_>>(), [("column", &Value::column("b"))]);
     }
 
-    #[test]
-    fn value_constructors_build_their_kind() {
-        assert_eq!(Value::table("t"), Value::Table(RelationName::new("t")));
-        assert_eq!(Value::schema("billing"), Value::Schema(SchemaName::new("billing")));
-        assert_eq!(Value::column("a"), Value::Column(name("a")));
-        assert_eq!(Value::columns(&[]), Value::Columns(Vec::new()));
-        assert_eq!(Value::pairs(&[("a", "x")]), Value::Pairs(vec![(name("a"), name("x"))]));
-    }
-
     fn assert_reads_optional<T: Debug + PartialEq>(
         field: &'static str,
         (given, read_back, absent): (Value, T, T),

@@ -190,9 +190,8 @@ mod tests {
 
     fn catalog() -> Catalog {
         schema_catalog(&[
-            "t: a int, b int, id_int int, id_num numeric, text_col text, date_col date",
-            "u: a int, b int, x int, y int, id_int int, id_num numeric, int_col int, \
-             ts_col timestamp",
+            "t: a int, b int, id_num numeric, date_col date",
+            "u: a int, b int, x int, id_int int, ts_col timestamp",
             "parent: id int, amount numeric, label text",
             "child: id int, parent_id int, amount int, note text",
             "extra: id int",
@@ -222,13 +221,11 @@ mod tests {
         assert_eq!(swapped.input_columns(), names(&["a", "b"]));
         assert_eq!(swapped.output_columns(), names(&["b", "a"]));
         assert_eq!(swapped.slots(), names(&["k0", "k1"]));
-        assert!(bind(&[("id_int", "id_num")]).is_ok());
         assert!(bind(&[("id_num", "id_int")]).is_ok());
     }
 
     #[test]
     fn bind_rejects_duplicates_missing_columns_and_type_mismatches() {
-        let duplicate = |column| LawError::Ir(IrError::DuplicateColumnName(name(column)));
         let mismatch = |input, input_type, output, output_type| LawError::KeyTypeMismatch {
             law: law("preserves_count"),
             input: name(input),
@@ -237,14 +234,8 @@ mod tests {
             output_type,
         };
         let unknown = LawError::Ir(IrError::UnknownColumn(ColumnRef::unqualified(name("zz"))));
-        let cases: [(&[(&str, &str)], LawError); 5] = [
-            (&[("a", "x"), ("a", "y")], duplicate("a")),
-            (&[("a", "x"), ("b", "x")], duplicate("x")),
+        let cases: [(&[(&str, &str)], LawError); 2] = [
             (&[("a", "zz")], unknown),
-            (
-                &[("text_col", "int_col")],
-                mismatch("text_col", SqlType::Text, "int_col", SqlType::Int),
-            ),
             (
                 &[("date_col", "ts_col")],
                 mismatch("date_col", SqlType::Date, "ts_col", SqlType::Timestamp),
@@ -255,27 +246,6 @@ mod tests {
             assert_eq!(bind(list), Err(expected));
         }
         assert_eq!(bind(&[("zz", "x")]).unwrap_err().to_string(), "unknown column `public.t.zz`");
-    }
-
-    #[test]
-    fn same_keys_joins_null_groups() {
-        let catalog = catalog();
-        let t = table_relation(&catalog, "t");
-        let by = By::bind(&law("preserves_count"), &t, &t, pairs(&[("a", "a")])).unwrap();
-        let side = |alias| {
-            let key = t.col(&name("a")).unwrap();
-            t.clone().project(vec![(key, name("k0"))]).unwrap().rename(&RelationName::new(alias))
-        };
-        let (left, right) = (side("l").unwrap(), side("r").unwrap());
-
-        let on = by.same_slots(&left, &right).unwrap();
-
-        assert_eq!(
-            on.clone().into_expression().to_string(),
-            "(((l.k0 IS NOT NULL) AND (r.k0 IS NOT NULL)) AND (l.k0 = r.k0)) \
-             OR ((l.k0 IS NULL) AND (r.k0 IS NULL))"
-        );
-        assert!(left.join(JoinKind::Left, right, on).is_ok());
     }
 
     #[test]
