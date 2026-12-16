@@ -327,13 +327,6 @@ impl fmt::Display for Decimal {
     }
 }
 
-impl<'de> Deserialize<'de> for Decimal {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let parse = |text: &str| Self::from_plain_str(text).ok();
-        deserialize_canonical(deserializer, "a canonical decimal string", parse)
-    }
-}
-
 // PostgreSQL numeric ordering places -Infinity < finite values < Infinity < NaN, with NaN = NaN.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Numeric {

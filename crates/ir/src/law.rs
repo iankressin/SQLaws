@@ -27,12 +27,6 @@ impl VerificationBound {
     }
 }
 
-impl From<NonZeroUsize> for VerificationBound {
-    fn from(value: NonZeroUsize) -> Self {
-        Self(value)
-    }
-}
-
 impl fmt::Display for VerificationBound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
@@ -60,6 +54,5 @@ mod tests {
         let three = VerificationBound::new(3).expect("3 is non-zero");
         assert_eq!(three.get(), 3);
         assert_eq!(three.to_string(), "3");
-        assert_eq!(VerificationBound::from(NonZeroUsize::new(3).unwrap()), three);
     }
 }

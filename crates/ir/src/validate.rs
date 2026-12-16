@@ -8,9 +8,7 @@ use crate::law::VerificationSpec;
 use crate::names::{ColumnName, ColumnRef, RelationName, TableName, TableQualifier};
 use crate::pattern::TextPattern;
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
-use crate::schema::{Catalog, ColumnType, SqlType, TableSchema};
-
-pub use crate::schema::{OutputColumn, OutputSchema};
+use crate::schema::{Catalog, ColumnType, OutputColumn, OutputSchema, SqlType, TableSchema};
 
 /// # Errors
 /// Returns [`IrError`] if any catalog table defines duplicate column names.
