@@ -1,7 +1,7 @@
 use std::fmt;
 
 use serde::de::{self, Visitor};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 macro_rules! string_name {
     ($name:ident) => {
@@ -92,12 +92,6 @@ impl fmt::Display for TableName {
     }
 }
 
-impl Serialize for TableName {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
 impl<'de> Deserialize<'de> for TableName {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_str(CanonicalTextVisitor {
@@ -175,12 +169,6 @@ impl fmt::Display for TableQualifier {
             write!(f, "{}.", SqlIdent(schema.as_str()))?;
         }
         write!(f, "{}", SqlIdent(self.name.as_str()))
-    }
-}
-
-impl Serialize for TableQualifier {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
     }
 }
 

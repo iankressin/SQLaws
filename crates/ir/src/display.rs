@@ -1,16 +1,18 @@
 use std::fmt;
 
 use serde::de::{self, Unexpected};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::aggregate::{AggArg, AggOp, AggregateExpression};
 use crate::error::TypeContext;
 use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
-use crate::names::{ColumnRef, SqlIdent, write_quoted};
+use crate::names::{ColumnRef, SqlIdent, TableName, TableQualifier, write_quoted};
+use crate::numeric::{Decimal, Numeric};
 use crate::relational::{
     JoinKind, NullPlacement, OrderKey, ProjectionItem, RelationalExpression, SortDirection,
 };
 use crate::schema::SqlType;
+use crate::temporal::{Date, Timestamp};
 
 macro_rules! display_keywords {
     ($ty:ty { $($variant:ident => $keyword:literal),+ $(,)? }) => {
@@ -23,6 +25,18 @@ macro_rules! display_keywords {
         }
     };
 }
+
+macro_rules! serialize_as_display {
+    ($($ty:ty),+ $(,)?) => {
+        $(impl Serialize for $ty {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        })+
+    };
+}
+
+serialize_as_display!(Decimal, Numeric, Date, Timestamp, TableName, TableQualifier);
 
 display_keywords!(SqlType {
     Int => "INT", Bool => "BOOL", Text => "TEXT",
@@ -210,16 +224,15 @@ impl fmt::Display for RelationalExpression {
     }
 }
 
-/// Deserializes a value from its canonical text, rejecting any spelling `render` does not produce.
-pub(crate) fn deserialize_canonical<'de, D: Deserializer<'de>, T>(
+/// Deserializes a value from its canonical text, rejecting any spelling its `Display` does not write.
+pub(crate) fn deserialize_canonical<'de, D: Deserializer<'de>, T: fmt::Display>(
     deserializer: D,
     expected: &'static str,
     parse: fn(&str) -> Option<T>,
-    render: fn(&T) -> String,
 ) -> Result<T, D::Error> {
     let text = String::deserialize(deserializer)?;
     parse(&text)
-        .filter(|value| render(value) == text)
+        .filter(|value| value.to_string() == text)
         .ok_or_else(|| de::Error::invalid_value(Unexpected::Str(&text), &expected))
 }
 

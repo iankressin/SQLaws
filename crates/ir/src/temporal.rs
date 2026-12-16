@@ -1,6 +1,6 @@
 use std::fmt;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::display::deserialize_canonical;
 
@@ -377,22 +377,10 @@ fn parse_timestamp_output(text: &str, zone: &str) -> Option<Timestamp> {
     }
 }
 
-impl Serialize for Date {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
 impl<'de> Deserialize<'de> for Date {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let expected = "a date in PostgreSQL ISO output format";
-        deserialize_canonical(deserializer, expected, parse_date_output, Self::to_string)
-    }
-}
-
-impl Serialize for Timestamp {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+        deserialize_canonical(deserializer, expected, parse_date_output)
     }
 }
 
@@ -400,7 +388,7 @@ impl<'de> Deserialize<'de> for Timestamp {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let expected = "a timestamp in PostgreSQL ISO output format";
         let parse = |text: &str| parse_timestamp_output(text, "");
-        deserialize_canonical(deserializer, expected, parse, Self::to_string)
+        deserialize_canonical(deserializer, expected, parse)
     }
 }
 
@@ -425,9 +413,8 @@ pub(crate) mod utc_text {
         deserializer: D,
     ) -> Result<Timestamp, D::Error> {
         let expected = "a timestamptz in PostgreSQL ISO output format at UTC";
-        let parse = |text: &str| parse_timestamp_output(text, "+00");
-        let render = |timestamp: &Timestamp| timestamp.display_utc().to_string();
-        deserialize_canonical(deserializer, expected, parse, render)
+        let parse = |text: &str| parse_timestamp_output(text, "+00").map(Timestamp::display_utc);
+        deserialize_canonical(deserializer, expected, parse).map(|utc| utc.0)
     }
 }
 
