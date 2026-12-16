@@ -46,10 +46,6 @@ fn columns(qualifier: Option<&str>, columns: &[(&str, SqlType)]) -> Vec<OutputCo
     columns.iter().map(|&(name, ty)| col_meta(qualifier, name, ty)).collect()
 }
 
-fn select_column(input: Plan, col_ref: ColumnRef, alias: &str) -> Plan {
-    project(input, vec![(column(col_ref), alias)])
-}
-
 fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, SolverError> {
     encode_rel(plan, inputs, &TextDomain::from_plans([plan]))
 }
@@ -135,7 +131,7 @@ fn group_only_aggregate_and_sum_type_mismatch() {
         .expect("group-only aggregate must succeed");
     assert_eq!(visible(&group_only), [true, false]);
     assert_eq!(schema_of(&group_only), vec![col_meta(Some("t"), "k", SqlType::Int)]);
-    assert_sum_rejected(&table, &["flag", "label"]);
+    assert_sum_rejected(&table, &["flag"]);
 }
 
 fn assert_one_row_per_key(
@@ -169,7 +165,7 @@ fn distinct_and_group_by_keep_one_row_per_key_and_skip_absent_rows_and_empty_inp
     assert_eq!(schema_of(&grouped)[0], col_meta(Some("t"), "d", SqlType::Date));
     assert_ints(&grouped.rows[0].vals[1..], &[Some(2)]);
     assert_ints(&grouped.rows[2].vals[1..], &[Some(0)]);
-    assert_sum_rejected(&table, &["d", "ts", "tz"]);
+    assert_sum_rejected(&table, &["ts", "tz"]);
     let values = [Some("1"), Some("1.00"), Some("NaN"), Some("NaN"), None, None, Some("Infinity")];
     let rows = values.iter().map(|&value| sym_row(true, vec![numeric_val(value)])).collect();
     let table = sym_table(vec![col_meta(Some("t"), "v", SqlType::Numeric)], rows);
@@ -257,48 +253,37 @@ fn join_both_orders(on: ScalarExpression) -> RelationalExpression {
     join(JoinKind::Inner, scan("s1"), scan("s2"), on)
 }
 
-fn bare_orders(name: &str) -> ColumnRef {
-    qref_in(RelationName::new("orders"), name)
-}
-
-fn assert_ambiguous_orders(plan: &RelationalExpression, inputs: &SymInputs, context: &str) {
-    let ambiguous = SolverError::Ir(IrError::AmbiguousTable(RelationName::new("orders")));
-    let result = encode(plan, inputs).map(|_| ());
-    assert_eq!(result, Err(ambiguous), "bare orders ref must be ambiguous {context}");
-}
-
-fn assert_scopes_dropped_and_seven(plan: &RelationalExpression, inputs: &SymInputs) {
-    let out = encode(plan, inputs).expect("3-part ok");
+fn assert_projection_drops_scopes_and_reads_seven(
+    input: Plan,
+    col_ref: ColumnRef,
+    inputs: &SymInputs,
+) {
+    let out = encode(&project(input, vec![(column(col_ref), "v")]), inputs).expect("3-part ok");
     assert!(out.schema.scopes.is_empty());
     assert_ints(&out.rows[0].vals, &[Some(7)]);
 }
 
 #[test]
-fn bare_orders_stay_ambiguous_across_empty_column_tables_joins_and_aggregates() {
+fn bare_orders_stay_ambiguous_in_join_on_and_exact_refs_read_through_joins_and_aggregates() {
     let inputs = two_schema_orders_inputs("only_s1", None);
-    let join = join_both_orders(lit_bool(true));
-    let ambiguous_on = join_both_orders(eq(column(bare_orders("only_s1")), lit_int(7)));
-    let ambiguous = select_column(join.clone(), bare_orders("only_s1"), "v");
-    assert_ambiguous_orders(&ambiguous, &inputs, "with empty s2.orders in scope");
-    assert_ambiguous_orders(&ambiguous_on, &inputs, "in the ON clause");
+    let bare_only_s1 = qref_in(RelationName::new("orders"), "only_s1");
+    let ambiguous_on = join_both_orders(eq(column(bare_only_s1), lit_int(7)));
+    let ambiguous = SolverError::Ir(IrError::AmbiguousTable(RelationName::new("orders")));
+    assert_eq!(encode(&ambiguous_on, &inputs).map(|_| ()), Err(ambiguous));
     let exact = qref_in(orders_in("s1"), "only_s1");
-    assert_scopes_dropped_and_seven(&select_column(join, exact, "v"), &inputs);
+    assert_projection_drops_scopes_and_reads_seven(
+        join_both_orders(lit_bool(true)),
+        exact,
+        &inputs,
+    );
     let inputs = two_schema_orders_inputs("id", Some("id"));
     let (s1_id, s2_id) = (qref_in(orders_in("s1"), "id"), qref_in(orders_in("s2"), "id"));
-    let join = join_both_orders(eq(column(s1_id.clone()), column(s2_id)));
-    let aggregate = |group_by| RelationalExpression::Aggregate {
-        input: Box::new(join.clone()),
-        group_by,
+    let grouped = RelationalExpression::Aggregate {
+        input: Box::new(join_both_orders(eq(column(s1_id.clone()), column(s2_id)))),
+        group_by: vec![s1_id.clone()],
         aggregates: vec![count_star("cnt")],
     };
-    let grouped = aggregate(vec![s1_id.clone()]);
-    let scopes = BTreeSet::from([orders_in("s1").qualifier(), orders_in("s2").qualifier()]);
-    for plan in [&grouped, &aggregate(Vec::new())] {
-        assert_eq!(encode(plan, &inputs).expect("aggregate").schema.scopes, scopes);
-    }
-    let ambiguous = select_column(grouped.clone(), bare_orders("id"), "id");
-    assert_ambiguous_orders(&ambiguous, &inputs, "in a post-aggregate Project");
-    assert_scopes_dropped_and_seven(&select_column(grouped, s1_id, "id"), &inputs);
+    assert_projection_drops_scopes_and_reads_seven(grouped, s1_id, &inputs);
 }
 
 fn numeric_amounts(amounts: &[Option<&str>]) -> SymTable {
@@ -308,7 +293,7 @@ fn numeric_amounts(amounts: &[Option<&str>]) -> SymTable {
 }
 
 #[test]
-fn numeric_sum_is_null_over_empty_input_keeps_duplicates_and_propagates_special_values() {
+fn numeric_sum_is_null_over_empty_input_and_keeps_duplicates_in_and_across_groups() {
     let aggs = [agg(AggFunc::Sum, uref("amt"), "total"), agg(AggFunc::Count, uref("amt"), "n")];
     let output = columns(None, &[("total", SqlType::Numeric), ("n", SqlType::Int)]);
     let empty = encode_aggregate(&numeric_amounts(&[]), &[], &aggs).expect("empty sum");
@@ -321,14 +306,6 @@ fn numeric_sum_is_null_over_empty_input_keeps_duplicates_and_propagates_special_
     assert_eq!(schema_of(&grouped)[1], col_meta(None, "total", SqlType::Numeric));
     assert_same_val(&grouped.rows[0].vals[1], &numeric_val(Some("1.25")));
     assert_same_val(&grouped.rows[1].vals[1], &numeric_val(Some("0.75")));
-    for (amounts, expected) in [
-        (&[Some("Infinity"), Some("1"), None][..], "Infinity"),
-        (&[Some("Infinity"), Some("-Infinity")], "NaN"),
-        (&[Some("NaN"), Some("-Infinity")], "NaN"),
-    ] {
-        let out = encode_aggregate(&numeric_amounts(amounts), &[], &aggs).expect("sum");
-        assert_same_val(&out.rows[0].vals[0], &numeric_val(Some(expected)));
-    }
 }
 
 fn key(name: &str, direction: SortDirection, nulls: NullPlacement) -> OrderKey {

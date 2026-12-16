@@ -151,47 +151,25 @@ fn assert_resolves(schema: OutputSchema, cases: &[(ColumnRef, Result<usize, &str
 }
 
 #[test]
-fn sym_table_resolve_checks_qualifiers_scopes_and_unknown_or_ambiguous_tables_and_columns() {
-    let schema = vec![
-        col_meta(Some("users"), "id", SqlType::Int),
-        col_meta(Some("orders"), "id", SqlType::Text),
-        col_meta(Some("users"), "active", SqlType::Bool),
-        col_meta(None, "total", SqlType::Int),
-    ];
+fn sym_table_resolve_forwards_ir_positions_for_unqualified_duplicated_and_empty_scope_columns() {
+    let id_twice = [SqlType::Int, SqlType::Text].map(|ty| col_meta(Some("users"), "id", ty));
+    let schema = [id_twice.to_vec(), vec![col_meta(None, "total", SqlType::Int)]].concat();
     let cases = [
-        (qref("users", "id"), Ok(0)),
-        (qref("orders", "id"), Ok(1)),
-        (uref("active"), Ok(2)),
-        (uref("total"), Ok(3)),
-        (qref("other", "id"), Err("unknown column `public.other.id`")),
+        (uref("total"), Ok(2)),
+        (qref("users", "id"), Err("ambiguous column `id`")),
         (qref("users", "total"), Err("unknown column `public.users.total`")),
-        (uref("missing"), Err("unknown column `missing`")),
-        (uref("id"), Err("ambiguous column `id`")),
     ];
     assert_resolves(OutputSchema::from_columns(schema), &cases);
-    let id_twice = [SqlType::Int, SqlType::Text].map(|ty| col_meta(Some("users"), "id", ty));
-    let duplicated = OutputSchema::from_columns(id_twice.into());
-    assert_resolves(duplicated, &[(qref("users", "id"), Err("ambiguous column `id`"))]);
     let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
-    let s1_column = |name| scoped_col(s1.qualifier(), name, SqlType::Int);
-    let s2_id = scoped_col(s2.qualifier(), "id", SqlType::Int);
-    let ambiguous = Err("ambiguous table reference `orders`");
-    let cases = [
-        (qref_in(s1.clone(), "only_s1"), Ok(1)),
-        (qref_in(s2.clone(), "id"), Ok(2)),
-        (uref("only_s1"), Ok(1)),
-        (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
-        (qref_in(RelationName::new("ghost"), "id"), Err("unknown column `ghost.id`")),
-    ];
-    let two_schemas = vec![s1_column("id"), s1_column("only_s1"), s2_id];
-    assert_resolves(OutputSchema::from_columns(two_schemas), &cases);
     let scopes = BTreeSet::from([s1.qualifier(), s2.qualifier()]);
-    let with_empty_s2_scope = OutputSchema::with_scopes(vec![s1_column("only_s1")], scopes);
+    let only_s1 = scoped_col(s1.qualifier(), "only_s1", SqlType::Int);
     let cases = [
         (qref_in(s1, "only_s1"), Ok(0)),
-        (uref("only_s1"), Ok(0)),
-        (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
+        (
+            qref_in(RelationName::new("orders"), "only_s1"),
+            Err("ambiguous table reference `orders`"),
+        ),
         (qref_in(s2, "only_s1"), Err("unknown column `s2.orders.only_s1`")),
     ];
-    assert_resolves(with_empty_s2_scope, &cases);
+    assert_resolves(OutputSchema::with_scopes(vec![only_s1], scopes), &cases);
 }

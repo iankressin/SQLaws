@@ -45,4 +45,16 @@ fn verify_returns_one_result_per_law_in_order_after_axioms_and_dump_smt2_validat
         let unknown = matches!(result, Err(SolverError::Ir(IrError::UnknownTable(_))));
         assert!(unknown, "unexpected result: {result:?}");
     }
+    let law = claim("law", "t", is_null("a"));
+    let missing_plan = dump_smt2(&scan("nonexistent"), &empty, &law, VerificationBound::MIN);
+    let missing = IrError::UnknownTable(TableName::public("nonexistent").qualifier());
+    assert_eq!(missing_plan, Err(SolverError::Ir(missing)));
+    let mut duplicated = empty;
+    let x_twice = vec![column_def("x", SqlType::Int, false); 2];
+    duplicated.catalog.tables.insert(TableName::public("extra"), TableSchema { columns: x_twice });
+    let duplicate_columns = dump_smt2(&scan("t"), &duplicated, &law, VerificationBound::MIN);
+    assert_eq!(
+        duplicate_columns,
+        Err(SolverError::Ir(IrError::DuplicateColumnName(ColumnName::new("x"))))
+    );
 }
