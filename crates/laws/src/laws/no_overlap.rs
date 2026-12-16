@@ -221,13 +221,10 @@ fn table_example(name: &'static str, table: ExampleTable, call: Call, holds: boo
 }
 
 fn unkeyed_examples() -> Vec<Example> {
-    let ranges = |rows: &[(Option<i128>, Option<i128>)]| {
+    let example = |name, rows: &[(Option<i128>, Option<i128>)], holds| {
         let rows = rows.iter().map(|(start, end)| vec![int_cell(*start), int_cell(*end)]).collect();
         let columns = [("open_time", SqlType::Int), ("close_time", SqlType::Int)];
-        ExampleTable::public("ranges", &columns, rows)
-    };
-    let example = |name, rows: &[(Option<i128>, Option<i128>)], holds| {
-        table_example(name, ranges(rows), ranges_call(), holds)
+        table_example(name, ExampleTable::public("ranges", &columns, rows), ranges_call(), holds)
     };
     let (one, two, three, five) = (Some(1), Some(2), Some(3), Some(5));
     vec![
@@ -254,36 +251,25 @@ fn keyed_examples() -> Vec<Example> {
         ("close_time", SqlType::Int),
     ];
     let call = ranges_call().with("by", Value::columns(&["token", "interval"]));
-    let row = |token: Option<&str>, interval: i128, start: i128, end: i128| {
-        let token = token.map_or(CellValue::Null, text);
-        vec![token, CellValue::Int(interval), CellValue::Int(start), CellValue::Int(end)]
-    };
-    let example = |name, rows, holds| {
-        table_example(name, ExampleTable::public("candles", &columns, rows), call.clone(), holds)
+    let example = |name, candles: &[(Option<&str>, i128, i128, i128)], holds| {
+        let rows = candles.iter().map(|&(token, interval, start, end)| {
+            let token = token.map_or(CellValue::Null, text);
+            vec![token, CellValue::Int(interval), CellValue::Int(start), CellValue::Int(end)]
+        });
+        let candles = ExampleTable::public("candles", &columns, rows.collect());
+        table_example(name, candles, call.clone(), holds)
     };
     let (btc, eth) = (Some("BTC"), Some("ETH"));
     vec![
         example(
             "same_ranges_different_keys",
-            vec![row(btc, 60, 1, 5), row(btc, 300, 3, 7), row(eth, 60, 1, 5)],
+            &[(btc, 60, 1, 5), (btc, 300, 3, 7), (eth, 60, 1, 5)],
             true,
         ),
-        example(
-            "null_key_separate_from_present_key",
-            vec![row(btc, 60, 1, 5), row(None, 60, 1, 5)],
-            true,
-        ),
-        example(
-            "null_keys_form_one_group_and_fail",
-            vec![row(None, 60, 1, 5), row(None, 60, 3, 7)],
-            false,
-        ),
-        example("overlapping_same_key_fails", vec![row(btc, 60, 1, 5), row(btc, 60, 3, 7)], false),
-        example(
-            "duplicate_keyed_non_empty_fails",
-            vec![row(btc, 60, 1, 5), row(btc, 60, 1, 5)],
-            false,
-        ),
+        example("null_key_separate_from_present_key", &[(btc, 60, 1, 5), (None, 60, 1, 5)], true),
+        example("null_keys_form_one_group_and_fail", &[(None, 60, 1, 5), (None, 60, 3, 7)], false),
+        example("overlapping_same_key_fails", &[(btc, 60, 1, 5), (btc, 60, 3, 7)], false),
+        example("duplicate_keyed_non_empty_fails", &[(btc, 60, 1, 5), (btc, 60, 1, 5)], false),
     ]
 }
 
