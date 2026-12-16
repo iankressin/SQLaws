@@ -139,17 +139,17 @@ fn assert_proven(case: &FuzzCase, laws: &[(Call, &Claim)], seed: u64, session: &
 
 #[test]
 fn fuzz_single_table_queries() {
-    run_fuzz_suite(32, single_table_case_strategy());
+    run_fuzz_suite(48, single_table_case_strategy());
 }
 
 #[test]
 fn fuzz_join_queries() {
-    run_fuzz_suite(24, join_case_strategy());
+    run_fuzz_suite(36, join_case_strategy());
 }
 
 #[test]
 fn fuzz_join_aggregate_queries() {
-    run_fuzz_suite(20, join_aggregate_case_strategy());
+    run_fuzz_suite(30, join_aggregate_case_strategy());
 }
 
 #[test]

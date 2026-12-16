@@ -47,7 +47,7 @@ fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, S
 }
 
 #[test]
-fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_their_types() {
+fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_numeric() {
     let rows =
         vec![sym_row(true, vec![int_val(Some(10))]), sym_row(false, vec![int_val(Some(20))])];
     let orders = sym_table(output_columns(Some("orders"), &[("id", SqlType::Int)]), rows);
@@ -75,11 +75,20 @@ fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_t
     let joined = encode(&plan, &inputs).expect("left join");
     let padded = joined.rows.iter().find(|row| eval_z3_bool(&row.present)).expect("padded row");
     assert_same_val(&padded.vals[3], &numeric_val(None));
-    let items = vec![(typed_null_lit(SqlType::Int), "i"), (null_lit(), "untyped")];
+}
+
+#[test]
+fn null_projections_preserve_column_and_value_types_even_with_no_rows() {
+    let typed = [[("i", SqlType::Int), ("b", SqlType::Bool), ("s", SqlType::Text)], TEMPORAL];
+    let mut columns: Vec<_> = typed.into_iter().flatten().collect();
+    let mut items: Vec<_> = columns.iter().map(|&(name, ty)| (typed_null_lit(ty), name)).collect();
+    items.push((null_lit(), "untyped"));
+    columns.push(("untyped", SqlType::Text));
     let plan = project(scan("t"), items);
-    let nulls = [SqlType::Int, SqlType::Text].map(SymVal::null_of_type);
+    let nulls: Vec<_> = columns.iter().map(|&(_, ty)| SymVal::null_of_type(ty)).collect();
     for presences in [&[][..], &[true, true, false][..]] {
         let out = encode(&plan, &single_column_inputs(presences)).expect("project");
+        assert_eq!(schema_of(&out), output_columns(None, &columns));
         assert_eq!(out.rows.len(), presences.len());
         for row in &out.rows {
             assert_vals(&row.vals, &nulls);
@@ -185,6 +194,7 @@ fn distinct_and_group_by_keep_one_row_per_key_including_projected_typed_nulls_an
     assert_eq!(schema_of(&out), vec![col_meta(None, "d", SqlType::Date)]);
     let out = encode(&grouped, &duplicates).expect("group by");
     assert_eq!(visible(&out), [true, false, false, false]);
+    assert_eq!(schema_of(&out)[0], col_meta(None, "d", SqlType::Date));
     let date_null = SymVal::null_of_type(SqlType::Date);
     assert_vals(&out.rows[0].vals, &[date_null, int_val(Some(3)), int_val(Some(0))]);
     let empty = single_column_inputs(&[]);

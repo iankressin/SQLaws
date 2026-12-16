@@ -221,7 +221,7 @@ fn equality_negation_addition_and_subtraction_follow_postgresql_special_value_ru
 
 type SumRow<'a> = (bool, Option<&'a str>);
 
-const SUMS: [(&[SumRow<'_>], Option<&str>); 8] = [
+const SUMS: [(&[SumRow<'_>], Option<&str>); 9] = [
     (&[], None),
     (&[(true, None), (false, Some("5"))], None),
     (&[(true, Some("1.5")), (true, None), (true, Some("1.5")), (false, Some("9"))], Some("3")),
@@ -229,5 +229,6 @@ const SUMS: [(&[SumRow<'_>], Option<&str>); 8] = [
     (&[(true, Some("-Infinity")), (true, Some("3"))], Some("-Infinity")),
     (&[(true, Some("Infinity")), (true, Some("-Infinity"))], Some("NaN")),
     (&[(true, Some("NaN")), (true, Some("Infinity"))], Some("NaN")),
+    (&[(true, Some("NaN")), (true, Some("-Infinity"))], Some("NaN")),
     (&[(true, Some("1")), (false, Some("NaN"))], Some("1")),
 ];

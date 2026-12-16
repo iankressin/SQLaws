@@ -46,6 +46,18 @@ fn out_of_domain_values() -> [(SymVal, SqlType, i128); 6] {
 }
 
 #[test]
+fn opaque_cells_keep_first_seen_labels_across_the_entire_id_range() {
+    with_empty_extractor(|extractor| {
+        let ids = [42, -7, i128::MAX, i128::MIN, 0, -7, 42, 1];
+        let labels = ["v0", "v1", "v2", "v3", "v4", "v1", "v0", "v5"];
+        for (id, label) in ids.into_iter().zip(labels) {
+            let value = SymVal::Opaque(SymInt::non_null(Int::from_i128(id)));
+            assert_eq!(extractor.cell(&value, "t[0].c"), Ok(opaque_cell(label)));
+        }
+    });
+}
+
+#[test]
 fn cells_and_tables_decode_by_type_and_position_and_reject_out_of_domain_or_misaligned_input() {
     with_empty_extractor(|extractor| {
         for (val, expected) in decoded_cells() {

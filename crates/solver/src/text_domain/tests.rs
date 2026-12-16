@@ -29,7 +29,6 @@ fn build_composite_plan() -> Plan {
 type LiteralIds<'a> = &'a [(&'a str, Option<i64>)];
 type Decodings<'a> = &'a [(i128, &'a str)];
 
-/// Checks the literal ids, then decodes `sequence` twice: repeated ids must keep their names.
 fn assert_decodes(domain: &TextDomain, ids: LiteralIds<'_>, sequence: Decodings<'_>) {
     for &(literal, id) in ids {
         assert_eq!(domain.id_for_literal(literal), id, "id of {literal:?}");
@@ -81,6 +80,7 @@ fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_i
         assert_decodes(&domain, ids, sequence);
     }
     let scan_only = TextDomain::from_plans([&scan("empty")]);
+    assert_eq!(TextDomain::from_plans([]).id_for_literal("a"), None);
     let non_text_plan = filter(scan("empty"), eq(ucol("id"), int_lit(42)));
     assert_eq!(scan_only, TextDomain::from_plans([&non_text_plan]));
     assert_decodes(&scan_only, &[("s0", None), ("", None)], &[(0, "s0"), (-1, "s1"), (99, "s2")]);
