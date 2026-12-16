@@ -62,8 +62,8 @@ fn opaque_comparisons_drop_null_operands_and_keep_rows_by_token_equality() {
     let sql = "SELECT id, owner, n FROM accounts WHERE id <> owner";
     let cx = accounts().violates(&plan, &unique_law(&["n"], false), sql);
     assert!(cx.output.rows.len() >= 2, "{cx:?}");
-    for (id, owner) in column_cells(&cx.output, "id").iter().zip(&column_cells(&cx.output, "owner"))
-    {
+    let owner_cells = column_cells(&cx.output, "owner");
+    for (id, owner) in column_cells(&cx.output, "id").iter().zip(&owner_cells) {
         assert!(is_synthetic_token(id) && is_synthetic_token(owner), "{cx:?}");
         assert_ne!(id, owner, "{cx:?}");
     }
