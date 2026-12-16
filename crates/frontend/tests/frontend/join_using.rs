@@ -382,6 +382,7 @@ SELECT j.a_only::int AS bad FROM a JOIN b USING (x) AS j | unknown column j.a_on
 SELECT j.x FROM a JOIN d USING (x) AS j INNER JOIN k ON j.a_only = k.x | unknown column j.a_only | j.a_only
 SELECT x FROM a JOIN d USING (x) INNER JOIN k ON a.x = k.x | ambiguous column x | x
 SELECT y FROM a JOIN b USING (x) | ambiguous column y | y
+SELECT a.x, k.k_only FROM a JOIN d USING (x) INNER JOIN k ON x = k.x | ambiguous column x | SELECT a.x, k.k_only FROM a JOIN d USING (x) INNER JOIN k ON x = k.x
 SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY x, a.x | duplicate column x | a.x
 SELECT b.x FROM ghost JOIN b USING (x) | unknown table ghost | ghost
 SELECT a.x FROM a JOIN ghost USING (x) | unknown table ghost | ghost
@@ -390,13 +391,10 @@ SELECT a.x FROM a JOIN ghost USING (x) | unknown table ghost | ghost
 #[test]
 fn using_aliases_hide_non_using_columns_and_merged_references_reject_ambiguous_names() {
     assert_ir_error_rows(SCHEMA, NAME_ERRORS);
-    let ambiguous_on = "SELECT a.x, k.k_only FROM a JOIN d USING (x) INNER JOIN k ON x = k.x";
     let star = "SELECT * FROM a JOIN b USING (x)";
-    for (sql, error) in [(ambiguous_on, "ambiguous column x"), (star, "duplicate column y")] {
-        let err = lower_err(SCHEMA, sql);
-        assert_eq!(ir_source(&err), &described_ir_error(error), "`{sql}`");
-        assert!(!span_text(sql, &err).is_empty());
-    }
+    let err = lower_err(SCHEMA, star);
+    assert_eq!(ir_source(&err), &described_ir_error("duplicate column y"));
+    assert!(!span_text(star, &err).is_empty());
 }
 
 const ALIAS_COLLISIONS: [(&str, &str); 4] = [
