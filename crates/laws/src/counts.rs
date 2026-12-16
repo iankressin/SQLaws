@@ -1,3 +1,6 @@
+//! One law behind `preserves_count`, `at_most_once` and `at_least_once`, and the tables their
+//! examples read.
+
 use std::iter;
 use std::marker::PhantomData;
 
@@ -133,31 +136,31 @@ impl<K: CountKind> Count<K> {
 }
 
 /// An example's name, the input table's flags, the output's `int` counts, and whether it holds.
-pub(super) type TableCase = (&'static str, &'static [i128], &'static [Option<i128>], bool);
+pub(crate) type TableCase = (&'static str, &'static [i128], &'static [Option<i128>], bool);
 
 /// An example's name, the input's `(key, flag)` rows, the keys the query returns, and whether it
 /// holds.
-pub(super) type QueryCase =
+pub(crate) type QueryCase =
     (&'static str, &'static [(Option<i128>, Option<i128>)], &'static [Option<i128>], bool);
 
 /// An example's name, the input table's flags, and whether it holds.
-pub(super) type NumericCase = (&'static str, &'static [i128], bool);
+pub(crate) type NumericCase = (&'static str, &'static [i128], bool);
 
 /// An example's name, the input's `(symbol, flag)` rows, the output's `(token, count)` rows, and
 /// whether it holds.
-pub(super) type BySumCase = (
+pub(crate) type BySumCase = (
     &'static str,
     &'static [(Option<&'static str>, i128)],
     &'static [(Option<&'static str>, i128)],
     bool,
 );
 
-pub(super) const BTC: Option<&str> = Some("btc");
-pub(super) const ETH: Option<&str> = Some("eth");
-pub(super) const SOL: Option<&str> = Some("sol");
+pub(crate) const BTC: Option<&str> = Some("btc");
+pub(crate) const ETH: Option<&str> = Some("eth");
+pub(crate) const SOL: Option<&str> = Some("sol");
 
 /// The example of `filtered = true` with `by` that every count law gives.
-pub(super) const BY_FILTERED: QueryCase = (
+pub(crate) const BY_FILTERED: QueryCase = (
     "by_filtered_skips_null_and_false",
     &[(Some(1), Some(1)), (Some(1), None), (Some(2), Some(0)), (None, Some(1))],
     &[Some(1), None],
@@ -167,27 +170,27 @@ pub(super) const BY_FILTERED: QueryCase = (
 /// The tables of a count law's examples: `input`, with an `int` column `flag`, and `out`, whose
 /// `int` column `output` holds counts to sum.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Tables {
-    pub(super) law: &'static str,
-    pub(super) input: &'static str,
-    pub(super) flag: &'static str,
-    pub(super) output: &'static str,
+pub(crate) struct Tables {
+    pub(crate) law: &'static str,
+    pub(crate) input: &'static str,
+    pub(crate) flag: &'static str,
+    pub(crate) output: &'static str,
 }
 
 impl Tables {
-    pub(super) const fn tokens(law: &'static str) -> Self {
+    pub(crate) const fn tokens(law: &'static str) -> Self {
         Self { law, input: "listed_tokens", flag: "active", output: "match_count" }
     }
 
-    pub(super) fn counting(self) -> Call {
+    pub(crate) fn counting(self) -> Call {
         Call::new(LawName::new(self.law)).with("input_table", Value::table(self.input))
     }
 
-    pub(super) fn summing(self) -> Call {
+    pub(crate) fn summing(self) -> Call {
         self.counting().with("output_column", Value::column(self.output))
     }
 
-    pub(super) fn table_examples(self, call: &Call, cases: &[TableCase]) -> Vec<Example> {
+    pub(crate) fn table_examples(self, call: &Call, cases: &[TableCase]) -> Vec<Example> {
         let examples = cases.iter().map(|&(name, flags, counts, holds)| {
             let out = self.out(SqlType::Int, counts.iter().copied().map(int_cell));
             Example::new(name, vec![self.flags(flags)], out, call.clone(), holds)
@@ -196,7 +199,7 @@ impl Tables {
     }
 
     /// Examples whose output holds two copies of the `numeric` `count`.
-    pub(super) fn numeric_examples(
+    pub(crate) fn numeric_examples(
         self,
         count: &str,
         cases: &[NumericCase],
@@ -210,7 +213,7 @@ impl Tables {
     }
 
     /// Examples over `SELECT key FROM input t WHERE flag = 1`, where `input` holds `(key, flag)`.
-    pub(super) fn query_examples(
+    pub(crate) fn query_examples(
         self,
         key: &'static str,
         call: &Call,
@@ -229,7 +232,7 @@ impl Tables {
     }
 
     /// Query examples whose filtered row count holds per `key`.
-    pub(super) fn by_filtered_examples(
+    pub(crate) fn by_filtered_examples(
         self,
         key: &'static str,
         cases: &[QueryCase],
@@ -239,7 +242,7 @@ impl Tables {
     }
 
     /// Examples summing `out(token, output)` per `input(symbol, flag)` key.
-    pub(super) fn by_sum_examples(self, cases: &[BySumCase]) -> Vec<Example> {
+    pub(crate) fn by_sum_examples(self, cases: &[BySumCase]) -> Vec<Example> {
         let call = self.summing().with("by", Value::pairs(&[("symbol", "token")]));
         let input_columns = [("symbol", SqlType::Text), (self.flag, SqlType::Int)];
         let output_columns = [("token", SqlType::Text), (self.output, SqlType::Int)];
@@ -261,7 +264,7 @@ impl Tables {
     }
 }
 
-pub(super) fn filtered(call: Call) -> Call {
+pub(crate) fn filtered(call: Call) -> Call {
     call.with("filtered", Value::Flag(true))
 }
 

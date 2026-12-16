@@ -91,11 +91,8 @@ fn match_pattern(
     left: &CellValue,
     right: &CellValue,
 ) -> Result<CellValue, WorldError> {
-    if left.is_null() || right.is_null() {
+    let Some((value, source)) = text_operands(left, right)? else {
         return Ok(CellValue::Null);
-    }
-    let (CellValue::Text(value), CellValue::Text(source)) = (left, right) else {
-        return Err(not_comparable(left, right));
     };
     let pattern = op
         .pattern_case()
@@ -105,13 +102,22 @@ fn match_pattern(
 }
 
 fn text_before(left: &CellValue, right: &CellValue) -> Result<CellValue, WorldError> {
+    let operands = text_operands(left, right)?;
+    Ok(operands.map_or(CellValue::Null, |(a, b)| CellValue::Bool(a < b)))
+}
+
+// SQL text comparisons and pattern matches are NULL when an operand is NULL.
+fn text_operands<'a>(
+    left: &'a CellValue,
+    right: &'a CellValue,
+) -> Result<Option<(&'a str, &'a str)>, WorldError> {
     if left.is_null() || right.is_null() {
-        return Ok(CellValue::Null);
+        return Ok(None);
     }
-    let (CellValue::Text(a), CellValue::Text(b)) = (left, right) else {
+    let (CellValue::Text(left_text), CellValue::Text(right_text)) = (left, right) else {
         return Err(not_comparable(left, right));
     };
-    Ok(CellValue::Bool(a < b))
+    Ok(Some((left_text.as_str(), right_text.as_str())))
 }
 
 fn truth(value: CellValue) -> Result<Option<bool>, WorldError> {

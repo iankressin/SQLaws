@@ -1,11 +1,11 @@
 use sqlws_ir::{CellValue, SqlType};
 
 use crate::call::Value;
-use crate::example::{Example, ExampleTable, column, int_cell, select_where};
-use crate::law::LawDoc;
-use crate::laws::counts::{
+use crate::counts::{
     BTC, BY_FILTERED, BySumCase, CountKind, ETH, NumericCase, SOL, TableCase, Tables, filtered,
 };
+use crate::example::{Example, ExampleTable, column, int_cell, select_where};
+use crate::law::LawDoc;
 use crate::shared::logic::{eq, int};
 use crate::shared::totals::Compare;
 

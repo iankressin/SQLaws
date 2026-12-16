@@ -151,7 +151,7 @@ impl Totals {
         let total = ColumnName::new("total");
         let (i, o) = (input.col(&total)?, output.col(&total)?);
         let on = self.by.same_slots(&input, &output)?;
-        let mut items = self.slot_items(&input)?;
+        let mut items = key_items(&input, &self.slot_keys())?;
         items.extend([
             (i.clone(), ColumnName::new("input")),
             (o.clone(), ColumnName::new("output")),
@@ -169,7 +169,7 @@ impl Totals {
         let o = output.col(&ColumnName::new("total"))?;
         let hit = marked.col(&ColumnName::new("hit"))?;
         let on = self.by.same_slots(&output, &marked)?;
-        let mut items = self.slot_items(&output)?;
+        let mut items = key_items(&output, &self.slot_keys())?;
         items.extend([(int(0), ColumnName::new("input")), (o.clone(), ColumnName::new("output"))]);
         output
             .join(JoinKind::Left, marked, on)?
@@ -177,11 +177,8 @@ impl Totals {
             .project(items)
     }
 
-    fn slot_items(
-        &self,
-        rows: &Relation<'_>,
-    ) -> Result<Vec<(ScalarExpression, ColumnName)>, IrError> {
-        self.by.slots().into_iter().map(|slot| Ok((rows.col(&slot)?, slot))).collect()
+    fn slot_keys(&self) -> Keys {
+        Keys { columns: self.by.slots(), slots: self.by.slots() }
     }
 
     fn keyed_holds(

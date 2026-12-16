@@ -1,6 +1,5 @@
 mod at_least_once;
 mod at_most_once;
-mod counts;
 mod finite;
 mod foreign_key;
 mod no_overlap;
@@ -12,11 +11,11 @@ mod unique;
 use sqlws_ir::{Claim, LawName, Probe, TableName};
 
 use crate::call::{Args, Call, Value};
+use crate::counts::Count;
 use crate::example::Example;
 use crate::host::TableRef;
 use crate::label::label;
 use crate::law::{DuckDb, Law, LawDoc, LawError};
-use crate::laws::counts::Count;
 use crate::params::{Form, Forms, Params};
 use crate::shared::world::World;
 use crate::site::Site;
@@ -103,35 +102,21 @@ pub fn names() -> Vec<LawName> {
     REGISTRY.iter().map(|def| LawName::new(def.doc.name)).collect()
 }
 
-#[doc = "# Errors"]
-#[doc = "Returns [`LawError::UnknownLaw`] when no law has that name."]
-pub fn doc(law: &LawName) -> Result<LawDoc, LawError> {
-    Ok(entry(law)?.doc)
+macro_rules! registry_getter {
+    ($getter:ident -> $value:ty, $read:expr) => {
+        /// # Errors
+        /// Returns [`LawError::UnknownLaw`] when no law has that name.
+        pub fn $getter(law: &LawName) -> Result<$value, LawError> {
+            entry(law).map($read)
+        }
+    };
 }
 
-/// # Errors
-/// Returns [`LawError::UnknownLaw`] when no law has that name.
-pub fn params(law: &LawName) -> Result<Params, LawError> {
-    Ok(entry(law)?.params)
-}
-
-/// # Errors
-/// Returns [`LawError::UnknownLaw`] when no law has that name.
-pub fn forms(law: &LawName) -> Result<Forms, LawError> {
-    Ok(entry(law)?.forms)
-}
-
-/// # Errors
-/// Returns [`LawError::UnknownLaw`] when no law has that name.
-pub fn duckdb(law: &LawName) -> Result<DuckDb, LawError> {
-    Ok(entry(law)?.duckdb)
-}
-
-/// # Errors
-/// Returns [`LawError::UnknownLaw`] when no law has that name.
-pub fn examples(law: &LawName) -> Result<Vec<Example>, LawError> {
-    Ok((entry(law)?.examples)())
-}
+registry_getter!(doc -> LawDoc, |def| def.doc);
+registry_getter!(params -> Params, |def| def.params);
+registry_getter!(forms -> Forms, |def| def.forms);
+registry_getter!(duckdb -> DuckDb, |def| def.duckdb);
+registry_getter!(examples -> Vec<Example>, |def| (def.examples)());
 
 /// # Errors
 /// Returns [`LawError::UnknownLaw`] when no law has that name.

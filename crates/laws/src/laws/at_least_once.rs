@@ -1,9 +1,9 @@
-use crate::example::Example;
-use crate::law::LawDoc;
-use crate::laws::counts::{
+use crate::counts::{
     BTC, BY_FILTERED, BySumCase, CountKind, NumericCase, QueryCase, SOL, TableCase, Tables,
     filtered,
 };
+use crate::example::Example;
+use crate::law::LawDoc;
 use crate::shared::totals::Compare;
 
 #[derive(Debug, Clone)]

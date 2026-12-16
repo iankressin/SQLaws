@@ -89,20 +89,14 @@ impl<'c> Relation<'c> {
     /// Returns [`IrError`] when the filtered plan fails validation.
     pub fn filter(self, keep: TwoValued) -> Result<Self, IrError> {
         let predicate = keep.into_expression();
-        Self::from_plan(
-            self.catalog,
-            RelationalExpression::Filter { input: Box::new(self.plan), predicate },
-        )
+        self.wrap(|input| RelationalExpression::Filter { input, predicate })
     }
 
     /// # Errors
     /// Returns [`IrError`] when the projected plan fails validation.
     pub fn project(self, items: Vec<(ScalarExpression, ColumnName)>) -> Result<Self, IrError> {
         let items = items.into_iter().map(|(expr, alias)| ProjectionItem { expr, alias }).collect();
-        Self::from_plan(
-            self.catalog,
-            RelationalExpression::Project { input: Box::new(self.plan), items },
-        )
+        self.wrap(|input| RelationalExpression::Project { input, items })
     }
 
     /// # Errors
@@ -126,33 +120,27 @@ impl<'c> Relation<'c> {
             keys.iter().map(|key| self.col_ref(key)).collect::<Result<Vec<_>, IrError>>()?;
         let aggregates =
             aggregates.into_iter().map(|(op, alias)| AggregateExpression { op, alias }).collect();
-        Self::from_plan(
-            self.catalog,
-            RelationalExpression::Aggregate { input: Box::new(self.plan), group_by, aggregates },
-        )
+        self.wrap(|input| RelationalExpression::Aggregate { input, group_by, aggregates })
     }
 
     /// # Errors
     /// Returns [`IrError`] when the joined plan fails validation.
     pub fn join(self, kind: JoinKind, right: Relation<'c>, on: TwoValued) -> Result<Self, IrError> {
-        Self::from_plan(
-            self.catalog,
-            RelationalExpression::Join {
-                kind,
-                left: Box::new(self.plan),
-                right: Box::new(right.plan),
-                on: on.into_expression(),
-            },
-        )
+        let (right, on) = (Box::new(right.plan), on.into_expression());
+        self.wrap(|left| RelationalExpression::Join { kind, left, right, on })
     }
 
     /// # Errors
     /// Returns [`IrError`] when the renamed plan fails validation.
     pub fn rename(self, alias: &RelationName) -> Result<Self, IrError> {
-        Self::from_plan(
-            self.catalog,
-            RelationalExpression::Rename { input: Box::new(self.plan), alias: alias.clone() },
-        )
+        self.wrap(|input| RelationalExpression::Rename { input, alias: alias.clone() })
+    }
+
+    fn wrap(
+        self,
+        plan: impl FnOnce(Box<RelationalExpression>) -> RelationalExpression,
+    ) -> Result<Self, IrError> {
+        Self::from_plan(self.catalog, plan(Box::new(self.plan)))
     }
 
     fn has_column(&self, name: &ColumnName) -> bool {

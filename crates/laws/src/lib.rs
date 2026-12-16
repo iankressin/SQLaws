@@ -1,6 +1,7 @@
 //! Law definitions for the SQL verifier: violation queries and a plain check over rows.
 
 mod call;
+mod counts;
 mod example;
 mod host;
 mod label;

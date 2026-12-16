@@ -1,11 +1,9 @@
 use sqlws_ir::{CellValue, Numeric, SqlType};
 
 use crate::call::{Call, Value};
+use crate::counts::{BY_FILTERED, CountKind, NumericCase, QueryCase, TableCase, Tables, filtered};
 use crate::example::{Example, ExampleTable, text};
 use crate::law::LawDoc;
-use crate::laws::counts::{
-    BY_FILTERED, CountKind, NumericCase, QueryCase, TableCase, Tables, filtered,
-};
 use crate::shared::totals::Compare;
 
 #[derive(Debug, Clone)]

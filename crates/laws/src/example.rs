@@ -143,14 +143,9 @@ mod tests {
 
     fn null_cell() -> Example {
         let cells = vec![vec![CellValue::Int(1)], vec![CellValue::Null]];
-        Example {
-            name: "null_cell",
-            tables: vec![ExampleTable::public("t", &[("a", SqlType::Int)], cells)],
-            subject: TableName::public("t"),
-            query: None,
-            call: Call::new(LawName::new("not_null")).with("column", Value::column("a")),
-            holds: false,
-        }
+        let table = ExampleTable::public("t", &[("a", SqlType::Int)], cells);
+        let call = Call::new(LawName::new("not_null")).with("column", Value::column("a"));
+        Example::new("null_cell", Vec::new(), table, call, false)
     }
 
     #[test]
@@ -204,13 +199,8 @@ mod tests {
         let t = ExampleTable::public("t", &[("a", SqlType::Int), ("b", SqlType::Text)], t_rows);
         let out_rows = vec![vec![CellValue::Int(1)], vec![CellValue::Int(1)]];
         let out = ExampleTable::public("out", &[("a", SqlType::Int)], out_rows);
-        Example {
-            name: "ones_of_t",
-            subject: out.name.clone(),
-            tables: vec![t, out],
-            query: Some(select_where("t", "t", &["a"], a_is_one())),
-            ..null_cell()
-        }
+        let query = select_where("t", "t", &["a"], a_is_one());
+        Example::new("ones_of_t", vec![t], out, null_cell().call, false).with_query(query)
     }
 
     #[test]
@@ -219,6 +209,9 @@ mod tests {
         let expected = project(filter(scan("t", Some("t")), a_is_one()), &[(column("a"), "a")]);
         let example = ones_of_t();
         assert_eq!(example.query.as_ref(), Some(&expected));
+        let tables: Vec<&TableName> = example.tables.iter().map(|table| &table.name).collect();
+        assert_eq!(tables, [&TableName::public("t"), &TableName::public("out")]);
+        assert_eq!(example.subject, TableName::public("out"));
         let catalog = example.catalog();
         let subject = example.site_subject(&catalog).unwrap();
         assert_eq!(subject.plan(), &expected);

@@ -47,31 +47,34 @@ pub fn same(a: ScalarExpression, b: ScalarExpression) -> TwoValued {
     // SQL 3-valued logic: `a = b` is UNKNOWN when either side is NULL, so equal values need two
     // non-NULL sides, and two NULLs are the same only through IS NULL.
     let both_present = all([is_not_null(a.clone()), is_not_null(b.clone())]);
-    let equal = TwoValued(binary(BinaryOp::And, both_present.0, eq(a.clone(), b.clone())));
+    let equal = ScalarExpression::binary(BinaryOp::And, both_present.0, eq(a.clone(), b.clone()));
     let both_null = all([is_null(a), is_null(b)]);
-    any([equal, both_null])
+    any([TwoValued(equal), both_null])
 }
 
 #[must_use]
 pub fn is_true(p: ScalarExpression) -> TwoValued {
     // SQL 3-valued logic: FALSE AND UNKNOWN is FALSE, so the IS NOT NULL guard turns UNKNOWN into
     // FALSE.
-    TwoValued(binary(BinaryOp::And, unary(UnaryOp::IsNotNull, p.clone()), p))
+    let known = ScalarExpression::unary(UnaryOp::IsNotNull, p.clone());
+    TwoValued(ScalarExpression::binary(BinaryOp::And, known, p))
 }
 
 #[must_use]
 pub fn is_false(p: ScalarExpression) -> TwoValued {
-    TwoValued(binary(BinaryOp::And, unary(UnaryOp::IsNotNull, p.clone()), unary(UnaryOp::Not, p)))
+    let known = ScalarExpression::unary(UnaryOp::IsNotNull, p.clone());
+    let negated = ScalarExpression::unary(UnaryOp::Not, p);
+    TwoValued(ScalarExpression::binary(BinaryOp::And, known, negated))
 }
 
 #[must_use]
 pub fn is_null(p: ScalarExpression) -> TwoValued {
-    TwoValued(unary(UnaryOp::IsNull, p))
+    TwoValued(ScalarExpression::unary(UnaryOp::IsNull, p))
 }
 
 #[must_use]
 pub fn is_not_null(p: ScalarExpression) -> TwoValued {
-    TwoValued(unary(UnaryOp::IsNotNull, p))
+    TwoValued(ScalarExpression::unary(UnaryOp::IsNotNull, p))
 }
 
 #[must_use]
@@ -86,7 +89,7 @@ pub fn any(parts: impl IntoIterator<Item = TwoValued>) -> TwoValued {
 
 #[must_use]
 pub fn not(p: TwoValued) -> TwoValued {
-    TwoValued(unary(UnaryOp::Not, p.0))
+    TwoValued(ScalarExpression::unary(UnaryOp::Not, p.0))
 }
 
 #[must_use]
@@ -96,22 +99,22 @@ pub fn always() -> TwoValued {
 
 #[must_use]
 pub fn eq(a: ScalarExpression, b: ScalarExpression) -> ScalarExpression {
-    binary(BinaryOp::Eq, a, b)
+    ScalarExpression::binary(BinaryOp::Eq, a, b)
 }
 
 #[must_use]
 pub fn neq(a: ScalarExpression, b: ScalarExpression) -> ScalarExpression {
-    binary(BinaryOp::Neq, a, b)
+    ScalarExpression::binary(BinaryOp::Neq, a, b)
 }
 
 #[must_use]
 pub fn lt(a: ScalarExpression, b: ScalarExpression) -> ScalarExpression {
-    binary(BinaryOp::Lt, a, b)
+    ScalarExpression::binary(BinaryOp::Lt, a, b)
 }
 
 #[must_use]
 pub fn gt(a: ScalarExpression, b: ScalarExpression) -> ScalarExpression {
-    binary(BinaryOp::Gt, a, b)
+    ScalarExpression::binary(BinaryOp::Gt, a, b)
 }
 
 #[must_use]
@@ -127,20 +130,12 @@ fn joined(
     parts
         .into_iter()
         .map(TwoValued::into_expression)
-        .reduce(|left, right| binary(op, left, right))
+        .reduce(|left, right| ScalarExpression::binary(op, left, right))
         .map_or(of_nothing, TwoValued)
 }
 
 const fn boolean(value: bool) -> ScalarExpression {
     ScalarExpression::Literal(Literal::Bool(value))
-}
-
-fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
-    ScalarExpression::Unary { op, expr: Box::new(expr) }
-}
-
-fn binary(op: BinaryOp, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) }
 }
 
 #[cfg(test)]
