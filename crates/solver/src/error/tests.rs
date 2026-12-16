@@ -10,11 +10,6 @@ fn ir_errors_convert_and_chain_and_every_variant_formats_a_readable_message() {
     let solver_error: SolverError = ir_error.clone().into();
     assert_eq!(solver_error, SolverError::Ir(ir_error));
     assert!(solver_error.source().is_some());
-    let out_of_domain = SolverError::ValueOutOfDomain {
-        symbol: "t[0].d.val".to_owned(),
-        ty: SqlType::Date,
-        raw: -1,
-    };
     for (error, message) in [
         (solver_error, "unknown table `orders`"),
         (
@@ -30,7 +25,14 @@ fn ir_errors_convert_and_chain_and_every_variant_formats_a_readable_message() {
             SolverError::IntegerParseFailed { raw: "abc".to_owned() },
             "failed to parse integer value `abc` from model",
         ),
-        (out_of_domain, "model value `-1` for `t[0].d.val` is outside the DATE value domain"),
+        (
+            SolverError::ValueOutOfDomain {
+                symbol: "t[0].d.val".into(),
+                ty: SqlType::Date,
+                raw: -1,
+            },
+            "model value `-1` for `t[0].d.val` is outside the DATE value domain",
+        ),
         (
             SolverError::RealParseFailed { raw: "(root-obj x 1)".to_owned() },
             "failed to parse real value `(root-obj x 1)` from model",

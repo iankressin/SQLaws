@@ -47,8 +47,8 @@ fn cells_and_tables_decode_by_type_and_position_and_reject_out_of_domain_or_misa
             assert_eq!(extractor.cell(&val, "t[0].c"), Ok(expected));
         }
         for (val, ty, raw) in out_of_domain_values() {
-            let symbol = String::from("t[0].c.val");
-            let out_of_domain = SolverError::ValueOutOfDomain { symbol, ty, raw };
+            let out_of_domain =
+                SolverError::ValueOutOfDomain { symbol: "t[0].c.val".into(), ty, raw };
             assert_eq!(extractor.cell(&val, "t[0].c"), Err(out_of_domain));
         }
         let row = sym_row(true, vec![SymVal::null_of_type(SqlType::Int)]);

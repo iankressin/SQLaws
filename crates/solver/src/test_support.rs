@@ -26,7 +26,7 @@ fn empty_model() -> Model {
 pub(crate) fn eval_z3_bool(ast: &Bool) -> bool {
     ast.simplify().as_bool().unwrap_or_else(|| {
         let value = empty_model().eval(ast, true).and_then(|value| value.as_bool()).expect("bool");
-        assert_unsat(&[&ast.eq(Bool::from_bool(value)).not()]);
+        assert_unsat([ast.eq(Bool::from_bool(value)).not()]);
         value
     })
 }
@@ -34,7 +34,7 @@ pub(crate) fn eval_z3_bool(ast: &Bool) -> bool {
 pub(crate) fn eval_z3_int(ast: &Int) -> i64 {
     ast.simplify().as_i64().unwrap_or_else(|| {
         let value = empty_model().eval(ast, true).and_then(|value| value.as_i64()).expect("int");
-        assert_unsat(&[&ast.eq(Int::from_i64(value)).not()]);
+        assert_unsat([ast.eq(Int::from_i64(value)).not()]);
         value
     })
 }
@@ -47,8 +47,7 @@ pub(crate) fn check(constraints: &[Bool], extra: impl IntoIterator<Item = Bool>)
     solver.check()
 }
 
-pub(crate) fn assert_unsat(constraints: &[&Bool]) {
-    let constraints = constraints.iter().map(|&constraint| constraint.clone());
+pub(crate) fn assert_unsat(constraints: impl IntoIterator<Item = Bool>) {
     assert_eq!(check(&[], constraints), SatResult::Unsat);
 }
 
@@ -146,6 +145,10 @@ pub(crate) fn col_meta(qualifier: Option<&str>, name: &str, ty: SqlType) -> Outp
     OutputColumn { qualifier, name: ColumnName::new(name), ty: ty.into(), nullable: true }
 }
 
+pub(crate) fn scoped_col(qualifier: TableQualifier, name: &str, ty: SqlType) -> OutputColumn {
+    OutputColumn { qualifier: Some(qualifier), ..col_meta(None, name, ty) }
+}
+
 pub(crate) fn sym_row(present: bool, vals: Vec<SymVal>) -> SymRow {
     SymRow { present: Bool::from_bool(present), vals }
 }
@@ -197,12 +200,16 @@ pub(crate) fn lit_numeric(text: &str) -> Expr {
     lit(Literal::Numeric(numeric(text)))
 }
 
+pub(crate) fn column(col_ref: ColumnRef) -> Expr {
+    ScalarExpression::Column(col_ref)
+}
+
 pub(crate) fn col(name: &str) -> Expr {
-    ScalarExpression::Column(uref(name))
+    column(uref(name))
 }
 
 pub(crate) fn qcol(table: &str, name: &str) -> Expr {
-    ScalarExpression::Column(qref(table, name))
+    column(qref(table, name))
 }
 
 pub(crate) fn un(op: UnaryOp, expr: Expr) -> Expr {

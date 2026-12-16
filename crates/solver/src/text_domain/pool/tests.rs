@@ -26,8 +26,7 @@ fn text_patterns_keep_case_variants_and_ordered_triples_and_never_truncate_a_dom
     assert!(words.iter().filter(|s| long.matches(s)).count() >= 20);
     assert!(words.len() < 1000);
     assert_eq!(representatives(vec![like("_")], MAX_WORDS + 1), Err(SolverError::PatternLimit));
-    let too_long = like(&"_".repeat(1025));
-    assert_eq!(representatives(vec![too_long], 1), Err(SolverError::PatternLimit));
+    assert_eq!(representatives(vec![like(&"_".repeat(1025))], 1), Err(SolverError::PatternLimit));
     let wide = ('!'..=char::MAX)
         .take(2049)
         .map(|letter| TextPattern::literal(&letter.to_string()))
@@ -42,8 +41,7 @@ fn text_patterns_keep_case_variants_and_ordered_triples_and_never_truncate_a_dom
             let words = representatives(patterns.clone(), 3).unwrap();
             assert!(words.is_sorted_by(|a, b| a < b));
             let possible = sequences(&actual, &patterns);
-            let represented = sequences(&words, &patterns);
-            assert!(possible.is_subset(&represented), "{patterns:?}");
+            assert!(possible.is_subset(&sequences(&words, &patterns)), "{patterns:?}");
         }
     }
 }

@@ -88,14 +88,12 @@ fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_i
     let scan_only = TextDomain::from_plan(&scan("empty"));
     let non_text_plan = filter(scan("empty"), eq(col("id"), lit_int(42)));
     assert_eq!(scan_only, TextDomain::from_plan(&non_text_plan));
-    let ids = [("s0", None), ("", None)];
-    assert_decodes(&scan_only, &ids, &[(0, "s0"), (-1, "s1"), (99, "s2")]);
+    assert_decodes(&scan_only, &[("s0", None), ("", None)], &[(0, "s0"), (-1, "s1"), (99, "s2")]);
     let named = |value: &str| filter(scan("t"), text_eq("name", value));
     let (b, a) = (named("b"), named("a"));
     let domain = TextDomain::from_plans([&b, &a, &b]);
     assert_eq!(domain.id_for_literal("a"), Some(0));
     assert_eq!(domain.id_for_literal("b"), Some(1));
     assert_eq!(TextDomain::from_plans([&a]), TextDomain::from_plan(&a));
-    let none: [&RelationalExpression; 0] = [];
-    assert_eq!(TextDomain::from_plans(none).id_for_literal("a"), None);
+    assert_eq!(TextDomain::from_plans([]).id_for_literal("a"), None);
 }
