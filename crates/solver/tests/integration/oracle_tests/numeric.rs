@@ -41,10 +41,13 @@ fn numeric_columns_use_full_width_decimals_and_round_trip_canonically() {
         "typeof(two) AS t2, typeof(whole) AS t0, typeof(free) AS tf FROM t",
     );
     let types = "'DECIMAL(38,1)' 'DECIMAL(38,2)' 'DECIMAL(38,0)' 'DECIMAL(38,6)'";
-    let outputs = input_rows.iter().zip(["true", "false", "NULL"]);
-    let lines: Vec<String> = outputs.map(|(row, same)| format!("{row} {same} {types}")).collect();
+    let expected = [
+        format!("1.0 1.0 -7.0 -0.000001 true {types}"),
+        format!("-0.5 -12345678.99 99999.0 999999999999.999999 false {types}"),
+        format!("NULL NULL NULL NULL NULL {types}"),
+    ];
     let actual = scales(&input_rows.join(";")).execute(sql);
-    assert_eq!(actual, Ok(rows("one two whole free same t1 t2 t0 tf", &lines.join(";"))));
+    assert_eq!(actual, Ok(rows("one two whole free same t1 t2 t0 tf", &expected.join(";"))));
 }
 
 #[test]

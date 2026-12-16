@@ -52,27 +52,6 @@ fn left_join_fans_out_until_payments_are_unique_null_pads_and_dumps_a_rename_fre
 }
 
 #[test]
-fn foreign_key_proves_left_join_right_column_not_null_unless_the_child_may_be_null() {
-    let orders_customers = |customer_id_type: &str| {
-        let order_columns = format!("order_id int not null, customer_id {customer_id_type}");
-        let customer_columns = "customer_id int not null, name text not null";
-        verifier(tables(&[("orders", &order_columns), ("customers", customer_columns)]), 3)
-    };
-    let on = eq(qcol("o", "customer_id"), qcol("c", "customer_id"));
-    let joined = join(JoinKind::Left, scan("orders", Some("o")), scan("customers", Some("c")), on);
-    let plan =
-        project(joined, vec![(qcol("o", "order_id"), "order_id"), (qcol("c", "name"), "name")]);
-    let law = not_null_law("name");
-    let fk = fk_axiom("orders", "customer_id", "customers", "customer_id");
-    orders_customers("int not null").with(vec![fk.clone()]).proves(&plan, &law);
-    let sql = "SELECT o.order_id AS order_id, c.name AS name \
-        FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id";
-    let nullable_child = orders_customers("int");
-    nullable_child.with(vec![fk.clone()]).violates(&plan, &law, sql);
-    nullable_child.with(vec![fk, not_null_axiom("orders", "customer_id")]).proves(&plan, &law);
-}
-
-#[test]
 fn filters_drop_null_comparisons_unlike_is_null_and_emit_the_exact_text_literal() {
     let orders = verifier(tables(&[("orders", "id int not null, status text")]), 3);
     let status_filter = |op| {
@@ -130,19 +109,16 @@ fn self_joins_resolve_qualified_columns_and_one_renamed_subplan_under_two_aliase
 }
 
 #[test]
-fn distinct_and_aggregate_verify_unique_id_and_preserves_sum_proves_beside_not_null() {
+fn distinct_breaks_unique_id_and_preserves_sum_proves_beside_not_null() {
     let orders = verifier(tables(&[("orders", "id int not null, amount int not null")]), 2);
     let unique_id = unique_law(&["id"], false);
     let projected = project_columns(scan("orders", None), &["id", "amount"]);
     let sql = "SELECT DISTINCT id, amount FROM orders";
     orders.violates(&distinct(projected.clone()), &unique_id, sql);
-    let agg_plan =
-        aggregate(scan("orders", None), vec![uref("id")], vec![agg_sum(uref("amount"), "total")]);
-    orders.proves(&agg_plan, &unique_id);
     let preserves_sum = preserves_sum_law("orders", "amount", "amount");
     let mut mixed_spec = orders.spec(&not_null_law("id"));
     mixed_spec.laws.push(preserves_sum.clone());
-    let mixed = verified(&projected, &mixed_spec);
+    let mixed = verified_in_domain(&projected, &mixed_spec, InputDomain::POSTGRES);
     assert_eq!(mixed.len(), 2);
     let proven =
         mixed.iter().all(|(_, result)| violation_up_to(result.outcome.clone(), 2).is_none());

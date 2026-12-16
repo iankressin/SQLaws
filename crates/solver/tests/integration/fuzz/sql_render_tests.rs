@@ -5,8 +5,11 @@ use super::temporal_pool::{date_pool, timestamp_pool};
 use crate::support::prelude::*;
 
 #[test]
-fn renders_literals_escaping_and_operators() {
+fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
     let col = |name| qcol("t\"1", name);
+    let bc_date = Date::from_civil(CivilDate::new(0, 12, 31)).expect("valid date");
+    let half_second = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 500_000 };
+    let instant = Timestamp::from_civil(CivilDate::new(2026, 11, 1), half_second).expect("valid");
     let plan = project(
         scan("a\"b", Some("t\"1")),
         vec![
@@ -15,6 +18,13 @@ fn renders_literals_escaping_and_operators() {
             (bool_lit(true), "bt"),
             (bool_lit(false), "bf"),
             (text_lit("it's"), "s"),
+            (date_lit(bc_date), "d"),
+            (timestamp_lit(Timestamp::INFINITY), "ts"),
+            (timestamptz_lit(instant), "tz"),
+            (numeric_lit("12.5"), "a"),
+            (numeric_lit("-0.001"), "b"),
+            (numeric_lit("7"), "c"),
+            (typed_null_lit(SqlType::Numeric), "tn"),
             (unary(UnaryOp::Not, col("f")), "un"),
             (unary(UnaryOp::Neg, col("x")), "ug"),
             (is_null(col("x")), "in"),
@@ -23,10 +33,13 @@ fn renders_literals_escaping_and_operators() {
         ],
     );
     let expected = concat!(
-        r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", NOT "#,
-        r#""t""1"."f" AS "un", -"t""1"."x" AS "ug", "t""1"."x" IS NULL AS "in", "t""1"."x" IS "#,
-        r#"NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy" FROM "public"."a""b" AS "#,
-        r#""t""1""#,
+        r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", DATE "#,
+        r#"'0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", TIMESTAMPTZ '2026-11-01 "#,
+        r#"12:00:00.500000+00' AS "tz", CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS "#,
+        r#"DECIMAL(38, 3)) AS "b", CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, "#,
+        r#"6)) AS "tn", NOT "t""1"."f" AS "un", -"t""1"."x" AS "ug", "t""1"."x" IS NULL AS "in", "#,
+        r#""t""1"."x" IS NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy" FROM "#,
+        r#""public"."a""b" AS "t""1""#,
     );
     db(&[("a\"b", "f bool, x int, y int", "")]).assert_renders(&plan, expected);
 }
@@ -187,32 +200,6 @@ fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
     );
     db.assert_renders(&plan, expected);
     db.assert_replays(&plan, "id total", "10 10; 20 7; 30 NULL");
-}
-
-#[test]
-fn renders_temporal_and_numeric_literals_in_duckdb_syntax() {
-    let bc_date = Date::from_civil(CivilDate::new(0, 12, 31)).expect("valid date");
-    let half_second = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 500_000 };
-    let instant = Timestamp::from_civil(CivilDate::new(2026, 11, 1), half_second).expect("valid");
-    let literals = project(
-        scan("t", None),
-        vec![
-            (date_lit(bc_date), "d"),
-            (timestamp_lit(Timestamp::INFINITY), "ts"),
-            (timestamptz_lit(instant), "tz"),
-            (numeric_lit("12.5"), "a"),
-            (numeric_lit("-0.001"), "b"),
-            (numeric_lit("7"), "c"),
-            (typed_null_lit(SqlType::Numeric), "n"),
-        ],
-    );
-    let expected = concat!(
-        r#"SELECT DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
-        r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz", CAST('12.5' AS DECIMAL(38, 1)) "#,
-        r#"AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", CAST('7' AS DECIMAL(38, 0)) AS "c", "#,
-        r#"CAST(NULL AS DECIMAL(38, 6)) AS "n" FROM "public"."t""#,
-    );
-    db(&[("t", "x int", "")]).assert_renders(&literals, expected);
 }
 
 #[test]

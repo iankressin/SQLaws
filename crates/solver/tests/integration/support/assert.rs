@@ -1,4 +1,4 @@
-use crate::law_checks::pin::pin_dataset;
+use super::pin::pin_dataset;
 use crate::support::prelude::*;
 
 /// The counterexample of a violated law and the probe row that witnesses it.
@@ -64,6 +64,15 @@ impl Verifier {
         violation_up_to(self.outcome_in(plan, law, InputDomain::POSTGRES), self.max_bound)
     }
 
+    /// The counterexample of [`Self::violation`].
+    pub(crate) fn find_violation(
+        &self,
+        plan: &RelationalExpression,
+        law: &Call,
+    ) -> Option<Counterexample> {
+        self.violation(plan, law).map(|(counterexample, _)| counterexample)
+    }
+
     /// The SMT-LIB dump of the claim `law` binds at `plan`, up to this verifier's bound.
     pub(crate) fn smt2(
         &self,
@@ -120,8 +129,12 @@ pub(crate) fn claim_outcome(
     law: &Claim,
     max_bound: usize,
 ) -> Outcome {
-    let (catalog, axioms, laws) = (catalog.clone(), axioms.to_vec(), vec![law.clone()]);
-    let spec = VerificationSpec { catalog, axioms, laws, max_bound: bound(max_bound) };
+    let spec = VerificationSpec {
+        catalog: catalog.clone(),
+        axioms: axioms.to_vec(),
+        laws: vec![law.clone()],
+        max_bound: bound(max_bound),
+    };
     let results = verify(plan, &spec)
         .unwrap_or_else(|err| panic!("verify must succeed for `{}`: {err:?}", law.label.text));
     let [result]: [ClaimResult; 1] = results.try_into().unwrap_or_else(|results: Vec<_>| {

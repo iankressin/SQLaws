@@ -1,10 +1,12 @@
 use super::*;
 
 #[test]
-fn input_checks_judge_nullable_axioms_and_reject_misshapen_tables_like_duckdb() {
+fn input_checks_judge_axioms_over_nullable_columns() {
     let not_null_k = not_null_axiom("items", "k");
     let nulls_equal = unique_axiom("t", &["a"], false);
     let nulls_distinct = unique_axiom("t", &["a"], true);
+    let outside_catalog = not_null_axiom("ghost", "a");
+    let ghost = HostError::UnknownTable(TableRef::of(&TableName::public("ghost")));
     let violated = |axiom: Call| Err(OracleError::AxiomViolated { axiom: Box::new(axiom) });
     let cases = [
         (("items", "k int", "7"), &not_null_k, Ok(())),
@@ -14,6 +16,7 @@ fn input_checks_judge_nullable_axioms_and_reject_misshapen_tables_like_duckdb() 
         (("t", "a int", "NULL; NULL"), &nulls_distinct, Ok(())),
         (("t", "a int", ""), &nulls_equal, Ok(())),
         (("t", "a int", ""), &nulls_distinct, Ok(())),
+        (("t", "a int", "1"), &outside_catalog, Err(OracleError::Law(LawError::Host(ghost)))),
     ];
     for (table, axiom, expected) in cases {
         let Db { catalog, tables } = db(&[table]);
@@ -21,6 +24,10 @@ fn input_checks_judge_nullable_axioms_and_reject_misshapen_tables_like_duckdb() 
         let result = check_schema_and_axioms(&spec, &tables);
         assert_eq!(result, expected, "{axiom:?} over {tables:?}");
     }
+}
+
+#[test]
+fn input_checks_and_duckdb_reject_misshapen_tables() {
     let orders_catalog = orders("").catalog;
     let spec = oracle_spec(orders_catalog.clone(), vec![], vec![]);
     let orders_table = TableName::public("orders");
@@ -28,12 +35,12 @@ fn input_checks_judge_nullable_axioms_and_reject_misshapen_tables_like_duckdb() 
     let (expected, actual) = (names(["id", "amount"]), names(["amount", "id"]));
     let reordered = OracleError::ColumnMismatch { table: orders_table.clone(), expected, actual };
     let row_shape = OracleError::RowShapeMismatch { table: orders_table, row_index: 0 };
-    let misshapen = [
+    let cases = [
         (rows("amount id", ""), reordered),
         (rows("id amount", "1"), row_shape.clone()),
         (rows("id amount", "1 2 3"), row_shape),
     ];
-    for (table, expected) in misshapen {
+    for (table, expected) in cases {
         let dataset = inputs([("orders", table)]);
         let checked = check_schema_and_axioms(&spec, &dataset);
         assert_eq!(checked, Err(expected.clone()), "{dataset:?}");

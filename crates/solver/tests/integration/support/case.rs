@@ -79,10 +79,6 @@ fn bind_axiom(host: CatalogHost<'_>, call: &Call) -> Result<Vec<Claim>, LawError
     bind(call, &Site { subject: &subject, host: &host, form: Form::Axiom })
 }
 
-pub(crate) fn verified(plan: &RelationalExpression, spec: &CallSpec) -> Vec<(Call, ClaimResult)> {
-    verified_in_domain(plan, spec, InputDomain::POSTGRES)
-}
-
 pub(crate) fn verified_in_domain(
     plan: &RelationalExpression,
     spec: &CallSpec,
@@ -96,6 +92,41 @@ pub(crate) fn verified_in_domain(
     });
     assert_eq!(results.len(), bound.law_calls.len(), "one result per law claim");
     bound.law_calls.into_iter().zip(results).collect()
+}
+
+/// Whether `call` sets the law parameter `param`.
+pub(crate) fn sets(call: &Call, param: &Param) -> bool {
+    match param {
+        Param::Flag(field) => call.get(field) == Some(&Value::Flag(true)),
+        Param::Column(field) => call.get(field).is_some(),
+        Param::Columns(field) => {
+            matches!(call.get(field), Some(Value::Columns(columns)) if !columns.is_empty())
+        }
+        Param::KeyMap(field) => {
+            matches!(call.get(field), Some(Value::Pairs(pairs)) if !pairs.is_empty())
+        }
+        Param::Table { table, .. } => call.get(table).is_some(),
+        Param::TableColumn { table, column, .. } => {
+            call.get(table).is_some() && call.get(column).is_some()
+        }
+        Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
+            sets(call, left) && sets(call, right)
+        }
+    }
+}
+
+/// The field an option `param` sets, or `None` for a parameter that is not an option.
+pub(crate) const fn option_field(param: &Param) -> Option<&'static str> {
+    match *param {
+        Param::Column(field)
+        | Param::Columns(field)
+        | Param::Flag(field)
+        | Param::KeyMap(field) => Some(field),
+        Param::Table { .. }
+        | Param::TableColumn { .. }
+        | Param::Arrow(..)
+        | Param::OptionalArrow(..) => None,
+    }
 }
 
 #[test]

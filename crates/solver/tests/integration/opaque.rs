@@ -48,14 +48,14 @@ fn opaque_comparisons_drop_null_operands_and_keep_rows_by_token_equality() {
     }
 
     let plan = accounts_where(id_versus_owner(BinaryOp::Eq), &["id", "owner"]);
-    let law = unique_law(&["id"], false);
+    let unique_id = unique_law(&["id"], false);
     let sql = "SELECT id, owner FROM accounts WHERE id = owner";
-    let cx = accounts().violates(&plan, &law, sql);
+    let cx = accounts().violates(&plan, &unique_id, sql);
     assert!(cx.output.rows.len() >= 2, "bag semantics keep duplicate rows: {cx:?}");
     let ids = column_cells(&cx.output, "id");
     assert_eq!(ids, column_cells(&cx.output, "owner"), "{cx:?}");
     assert!(ids.iter().all(is_synthetic_token), "{cx:?}");
-    accounts().with(vec![unique_axiom("accounts", &["id"], false)]).proves(&plan, &law);
+    accounts().with(vec![unique_axiom("accounts", &["id"], false)]).proves(&plan, &unique_id);
 
     let plan = accounts_where(id_versus_owner(BinaryOp::Neq), &["id", "owner", "n"]);
     let sql = "SELECT id, owner, n FROM accounts WHERE id <> owner";

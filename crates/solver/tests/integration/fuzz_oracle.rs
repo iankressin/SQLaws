@@ -10,7 +10,6 @@ use crate::fuzz::r#gen::{
     single_table_case_strategy,
 };
 use crate::law_checks::duck::probe_row_counts;
-use crate::law_checks::examples::{option_field, sets};
 use crate::support::prelude::*;
 
 const PROVEN_SAMPLE_COUNT: usize = 25;
@@ -34,13 +33,15 @@ fn run_fuzz_suite(default_cases: u32, case_strategy: BoxedStrategy<FuzzCase>) {
 }
 
 fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &mut DuckDbSession) {
-    let claims = case.bound_spec().spec.laws;
-    let verified = verified_in_domain(&case.plan, &case.spec, duckdb_input_domain());
+    let bound = case.bound_spec();
+    let results = verify_in_domain(&case.plan, &bound.spec, duckdb_input_domain())
+        .unwrap_or_else(|err| panic!("verification must succeed: {err:?}\n{}", case.fmt_context()));
+    assert_eq!(results.len(), bound.law_calls.len(), "one result per law claim");
     let mut proven = Vec::new();
-    for ((law, result), claim) in verified.into_iter().zip(&claims) {
+    for ((law, claim), result) in bound.law_calls.iter().zip(&bound.spec.laws).zip(results) {
         match result.outcome {
             Outcome::Violated { counterexample, witness } => {
-                assert_violated(case, (&law, claim), (&counterexample, &witness), session);
+                assert_violated(case, (law, claim), (&counterexample, &witness), session);
             }
             Outcome::Proven { bound, .. } => {
                 assert_eq!(
@@ -49,7 +50,7 @@ fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &m
                     "proven bound mismatch:\n{}\nlaw: {law:#?}",
                     case.fmt_context(),
                 );
-                proven.push((law, claim));
+                proven.push((law.clone(), claim));
             }
         }
     }
@@ -79,7 +80,8 @@ fn assert_violated(
             context(),
         );
     }
-    let (spec, query) = (&case.spec, Query { sql: &case.sql, plan: &case.plan });
+    let spec = &case.spec;
+    let query = Query { sql: &case.sql, plan: &case.plan };
     if let Err(err) = verify_counterexample_with(session, query, spec, law, cx) {
         panic!("counterexample rejected by DuckDB oracle: {err:?}\n{}", context());
     }
@@ -93,7 +95,8 @@ fn assert_violated(
 }
 
 fn assert_proven(case: &FuzzCase, laws: &[(Call, &Claim)], seed: u64, session: &mut DuckDbSession) {
-    let (spec, sql) = (&case.spec, case.sql.as_str());
+    let spec = &case.spec;
+    let sql = case.sql.as_str();
     let bound = spec.max_bound.get();
     let context = || format!("{}\nlaws: {laws:#?}\nbound: {bound}", case.fmt_context());
     let datasets = sample_valid_datasets(spec, bound, seed, PROVEN_SAMPLE_COUNT, |data| {
@@ -173,7 +176,8 @@ fn committed_regression_case_replays_postgres_domain_witnesses_in_duckdb() {
             "a PostgreSQL-domain witness replays or lies above DuckDB's maximum: {replay:?}\n{cx:#?}"
         );
     };
-    let [(law, result)]: [_; 1] = verified(&case.plan, &case.spec).try_into().expect("one law");
+    let verified = verified_in_domain(&case.plan, &case.spec, InputDomain::POSTGRES);
+    let [(law, result)]: [_; 1] = verified.try_into().expect("one law");
     let (counterexample, _) = violated(result.outcome);
     assert_replays_or_exceeds_duckdb(&law, &counterexample);
 

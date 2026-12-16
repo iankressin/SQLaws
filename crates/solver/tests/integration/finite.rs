@@ -18,23 +18,31 @@ fn x_minus_x(input: RelationalExpression) -> RelationalExpression {
     project(input, vec![(sub(ucol("x"), ucol("x")), "total")])
 }
 
-#[test]
-fn tables_of_up_to_two_rows_agree_in_holds_and_solver_and_sum_to_finite_unless_null_or_special() {
-    let catalog = tables(&[("t", "x numeric")]);
+fn bags_of_up_to_two_rows() -> Vec<Vec<Option<&'static str>>> {
     let x_values =
         [None, Some("-Infinity"), Some("-1.5"), Some("0"), Some("Infinity"), Some("NaN")];
     let singles = x_values.iter().map(|value| vec![*value]);
     let pairs = x_values.iter().enumerate().flat_map(|(index, first)| {
         x_values.iter().skip(index).map(move |second| vec![*first, *second])
     });
-    let bags: Vec<_> = std::iter::once(Vec::new()).chain(singles).chain(pairs).collect();
+    std::iter::once(Vec::new()).chain(singles).chain(pairs).collect()
+}
+
+#[test]
+fn holds_agrees_with_the_solver_on_every_table_of_up_to_two_rows() {
+    let catalog = tables(&[("t", "x numeric")]);
+    let bags = bags_of_up_to_two_rows();
     assert_eq!(bags.len(), 28);
     let mut holding = 0;
     for values in &bags {
         holding += usize::from(holds_on_scan(&catalog, "t", &finite_law("x"), &x_rows(values)));
     }
     assert_eq!(holding, 6);
+}
 
+#[test]
+fn a_sum_is_finite_unless_it_is_null_or_a_special_value_reaches_it() {
+    let catalog = tables(&[("t", "x numeric")]);
     let special = |text| Some(numeric_cell(text));
     let cases: [(&[Option<&str>], Option<CellValue>); 8] = [
         (&[], Some(CellValue::Null)),

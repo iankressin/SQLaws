@@ -36,16 +36,14 @@ fn execute_in_duckdb_returns_query_rows_or_rejects_coercions_duplicates_and_unsu
 #[test]
 fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
     let table_name = r#"order "items" table"#;
-    let columns = [r#"item "id""#, "unit price", r#"is "active""#, "note text"];
-    let column_defs = vec![
-        not_null_col(columns[0], SqlType::Int),
-        not_null_col(columns[1], SqlType::Int),
-        not_null_col(columns[2], SqlType::Bool),
-        null_col(columns[3], SqlType::Text),
-    ];
-    let quoted_catalog = catalog(vec![table_schema(table_name, column_defs)]);
-    let cells = rows("id price active note", "1 50 true 'paid'; 1 75 false NULL");
-    let items = TableInstance { columns: columns.map(ColumnName::new).to_vec(), ..cells };
+    let names = [r#"item "id""#, "unit price", r#"is "active""#, "note text"];
+    let plain_defs =
+        columns("id int not null, price int not null, active bool not null, note text");
+    let quoted = |(def, name): (ColumnDef, &str)| ColumnDef { name: ColumnName::new(name), ..def };
+    let schema = TableSchema { columns: plain_defs.into_iter().zip(names).map(quoted).collect() };
+    let quoted_catalog = catalog(vec![(TableName::public(table_name), schema)]);
+    let cells = rows("id price active note", "1 50 true 'paid'; 1 75 false NULL").rows;
+    let items = table_rows(&names, cells);
     let input_tables = inputs([(table_name, items.clone())]);
     let sql = concat!(
         r#"SELECT "item ""id""", "unit price", "is ""active""", "note text" "#,
@@ -54,15 +52,15 @@ fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
     );
     assert_eq!(execute_in_duckdb(sql, &quoted_catalog, &input_tables), Ok(items.clone()));
 
-    let law = unique_law(&[columns[0]], false);
+    let law = unique_law(&[names[0]], false);
     let verification_spec = oracle_spec(quoted_catalog, vec![], vec![law.clone()]);
     let cx = Counterexample { inputs: input_tables, output: items };
-    let plan = project_columns(scan(table_name, None), &columns);
+    let plan = project_columns(scan(table_name, None), &names);
     assert_eq!(verify_counterexample(sql, &plan, &verification_spec, &law, &cx), Ok(()));
 }
 
 #[test]
-fn duckdb_session_matches_oracle_across_batches_errors_and_catalog_changes() {
+fn duckdb_session_reuse_matches_fresh_runs_and_survives_failed_loads() {
     let mut session = DuckDbSession::open().expect("session must open");
     let dataset = |orders: &str, payments: &str| orders_and_payments(orders, payments).tables;
     let Db { catalog: cat, tables: empty } = orders_and_payments("", "");
@@ -79,14 +77,10 @@ fn duckdb_session_matches_oracle_across_batches_errors_and_catalog_changes() {
     let orders_sql = "SELECT id, amount FROM orders";
     let datasets = [smaller.tables, orders("").tables];
     assert_batch(&mut session, orders_sql, &smaller.catalog, &datasets);
-}
 
-#[test]
-fn duckdb_session_failed_second_row_preserves_previously_loaded_rows() {
-    let mut session = DuckDbSession::open().expect("session must open");
     let sql = "SELECT id, amount FROM orders ORDER BY id ASC";
     let payments_sql = "SELECT id, order_id FROM payments ORDER BY id ASC";
-    let Db { catalog: cat, tables: initial } = orders_and_payments("1 10; 2 20", "100 1");
+    let initial = orders_and_payments("1 10; 2 20", "100 1").tables;
     let loaded = |table: &str| Ok(initial[&table_name(table)].clone());
     assert_eq!(session.execute_one(sql, &cat, &initial), loaded("orders"));
 
