@@ -81,13 +81,7 @@ fn counting_probes_find_empty_inputs_and_duplicate_rows() {
     let law = claim("the result is never empty", vec![probe(no_rows)]);
     let catalog = orders_catalog();
     let (counterexample, witness) = violated(outcome(&orders(), &catalog, &[], &law, 3));
-    for table in catalog.tables.keys() {
-        let instance = counterexample.inputs.get(table);
-        assert!(
-            instance.is_some_and(|instance| instance.rows.is_empty()),
-            "input table `{table}` must be present and empty: {counterexample:#?}"
-        );
-    }
+    assert!(input_table(&counterexample, "orders").rows.is_empty(), "{counterexample:#?}");
     assert_eq!(witness.row.cells, vec![CellValue::Int(0)]);
 
     let law = claim("id is unique", vec![probe(counted(orders()))]);
@@ -158,21 +152,18 @@ fn invalid_claims_are_rejected_before_solving() {
 fn assert_no_overlap_agrees(ty: &str, rows: Vec<Row>, expected: bool) {
     let shown = format!("{rows:?}");
     let catalog = tables(&[("spans", &format!("lo {ty}, hi {ty}"))]);
-    let spans = TableName::public("spans");
-    let dataset = BTreeMap::from([(spans.clone(), table_rows(&["lo", "hi"], rows))]);
-    let host = CatalogHost { catalog: &catalog };
-    let subject = Relation::from_table(&catalog, &spans).expect("spans is in the catalog");
-    let site = Site { subject: &subject, host: &host, form: Form::Law };
+    let dataset = inputs([("spans", table_rows(&["lo", "hi"], rows))]);
     let call = Call::new(LawName::new("no_overlap"))
         .with("start", Value::column("lo"))
         .with("end", Value::column("hi"));
-    let world = World::new(&dataset[&spans], &dataset);
-    let verdict = holds(&call, &site, &world).expect("holds reads the spans");
+    let plan = scan("spans", None);
+    let checked = spec(catalog.clone(), Vec::new(), vec![call.clone()], 2);
+    let spans = &dataset[&TableName::public("spans")];
+    let verdict = checked.law_holds(&plan, &call, &dataset, spans).expect("holds reads the spans");
     assert_eq!(verdict, expected, "holds on {shown}");
-    let claims = bind(&call, &site).expect("no_overlap(lo, hi) binds");
+    let claims = checked.bind(&plan).expect("no_overlap(lo, hi) binds").spec.laws;
     let [law]: [Claim; 1] = claims.try_into().expect("one call gives one claim");
-    let axioms = pin_dataset(&catalog, &dataset);
-    let result = outcome(&scan("spans", None), &catalog, &axioms, &law, 2);
+    let result = outcome(&plan, &catalog, &pin_dataset(&catalog, &dataset), &law, 2);
     let solver_agrees = match &result {
         Outcome::Proven { bound: proven, .. } => expected && *proven == bound(2),
         Outcome::Violated { .. } => !expected,
@@ -210,16 +201,14 @@ fn one_token_and_amount(law: &str, amount: &str) -> Outcome {
         ("tokens", table_rows(&["id"], vec![row([CellValue::Int(1)])])),
         ("totals", table_rows(&["amount"], vec![row([numeric_cell(amount)])])),
     ]);
-    let subject = Relation::from_table(&catalog, &TableName::public("totals"))
-        .expect("totals is in the catalog");
-    let host = CatalogHost { catalog: &catalog };
-    let site = Site { subject: &subject, host: &host, form: Form::Law };
     let call = Call::new(LawName::new(law))
         .with("input_table", Value::table("tokens"))
         .with("output_column", Value::column("amount"));
-    let claims = bind(&call, &site).unwrap_or_else(|err| panic!("{law} must bind: {err:?}"));
-    let [claim] = <[Claim; 1]>::try_from(claims).expect("one claim");
-    outcome(&scan("totals", None), &catalog, &pin_dataset(&catalog, &dataset), &claim, 1)
+    let plan = scan("totals", None);
+    let checked = spec(catalog.clone(), Vec::new(), vec![call], 1);
+    let bound_spec = checked.bind(&plan).unwrap_or_else(|err| panic!("{law} must bind: {err:?}"));
+    let [claim] = <[Claim; 1]>::try_from(bound_spec.spec.laws).expect("one claim");
+    outcome(&plan, &catalog, &pin_dataset(&catalog, &dataset), &claim, 1)
 }
 
 #[test]
@@ -234,7 +223,7 @@ fn at_most_once_and_at_least_once_follow_postgres_numeric_special_values() {
     for (law, amount, holds) in cases {
         let outcome = one_token_and_amount(law, amount);
         assert_eq!(
-            matches!(outcome, Outcome::Proven { .. }),
+            is_proven_up_to(&outcome, 1),
             holds,
             "{law} over one token and SUM(amount) = {amount}: {outcome:#?}"
         );

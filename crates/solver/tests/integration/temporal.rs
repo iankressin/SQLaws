@@ -19,18 +19,15 @@ fn date_of(value: &CellValue) -> Date {
 }
 
 #[test]
-fn timestamptz_filter_proves_not_null_because_null_comparisons_are_unknown() {
-    let events = events("timestamptz");
+fn timestamp_filters_drop_unknown_null_comparisons_and_keep_duplicate_rows_inside_the_range() {
+    let nullable_events = events("timestamptz");
     let law = not_null_law("seen_at");
     let since = gte(ucol("seen_at"), timestamptz_lit(midnight(2026, 11, 1)));
-    events.proves(&project_columns(scan_where("events", since), &["seen_at"]), &law);
+    nullable_events.proves(&project_columns(scan_where("events", since), &["seen_at"]), &law);
     let unfiltered = project_columns(scan("events", None), &["seen_at"]);
-    let cx = events.violates(&unfiltered, &law, "SELECT seen_at FROM events");
+    let cx = nullable_events.violates(&unfiltered, &law, "SELECT seen_at FROM events");
     assert!(cx.output.rows.iter().any(|row| row.cells == [CellValue::Null]));
-}
 
-#[test]
-fn timestamp_range_filter_violates_unique_with_duplicate_rows_inside_the_range() {
     let (from, until) = (midnight(2026, 11, 1), midnight(2026, 11, 8));
     let in_range =
         and(gte(ucol("seen_at"), timestamp_lit(from)), lt(ucol("seen_at"), timestamp_lit(until)));

@@ -42,11 +42,10 @@ fn is_synthetic_token(value: &CellValue) -> bool {
 #[test]
 fn opaque_comparisons_drop_null_operands_and_keep_rows_by_token_equality() {
     let law = not_null_law("owner");
-    for op in [BinaryOp::Eq, BinaryOp::Neq] {
-        accounts().proves(&accounts_where(id_versus_owner(op), &["owner"]), &law);
-    }
     let negated = unary(UnaryOp::Not, id_versus_owner(BinaryOp::Eq));
-    accounts().proves(&accounts_where(negated, &["owner"]), &law);
+    for predicate in [id_versus_owner(BinaryOp::Eq), id_versus_owner(BinaryOp::Neq), negated] {
+        accounts().proves(&accounts_where(predicate, &["owner"]), &law);
+    }
 
     let plan = accounts_where(id_versus_owner(BinaryOp::Eq), &["id", "owner"]);
     let law = unique_law(&["id"], false);
@@ -120,6 +119,7 @@ fn left_join_on_an_opaque_key_pads_and_fans_out_until_foreign_and_unique_keys_ho
 fn group_by_and_distinct_collapse_opaque_tokens_and_nulls_into_single_rows() {
     for nulls_distinct in [false, true] {
         accounts().proves(&owner_groups(), &unique_law(&["owner"], nulls_distinct));
+        accounts().proves(&distinct(owners()), &unique_law(&["owner"], nulls_distinct));
     }
     let cx = accounts().violates(&owner_groups(), &not_null_law("owner"), OWNER_GROUPS_SQL);
     let owner_cells = column_cells(&cx.output, "owner");
@@ -133,9 +133,6 @@ fn group_by_and_distinct_collapse_opaque_tokens_and_nulls_into_single_rows() {
         column_cells(&cx.output, "owner").into_iter().filter(|value| !value.is_null()).collect();
     assert!(tokens.iter().all(is_synthetic_token), "{cx:?}");
     assert!(tokens.iter().collect::<BTreeSet<_>>().len() < tokens.len(), "{cx:?}");
-    for nulls_distinct in [false, true] {
-        accounts().proves(&distinct(owners()), &unique_law(&["owner"], nulls_distinct));
-    }
     let sql = "SELECT DISTINCT owner FROM accounts";
     let cx = accounts().violates(&distinct(owners()), &not_null_law("owner"), sql);
     assert_eq!(cx.output.rows, vec![row([CellValue::Null])], "{cx:?}");

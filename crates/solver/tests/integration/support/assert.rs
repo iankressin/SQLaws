@@ -24,13 +24,8 @@ impl Verifier {
 
     /// Asserts that `law` is proven over the `PostgreSQL` input domain up to this verifier's bound.
     pub(crate) fn proves(&self, plan: &RelationalExpression, law: &Call) {
-        match self.outcome_in(plan, law, InputDomain::POSTGRES) {
-            Outcome::Proven { bound: actual, uses: _ } => assert_eq!(actual, bound(self.max_bound)),
-            Outcome::Violated { counterexample, witness } => panic!(
-                "expected Proven {{ bound: {} }}, got Violated({counterexample:?}, {witness:?})",
-                self.max_bound
-            ),
-        }
+        let violation = self.find_violation(plan, law);
+        assert_eq!(violation, None, "expected Proven {{ bound: {} }}", self.max_bound);
     }
 
     /// The counterexample over the `DuckDB` input domain, which must replay in `DuckDB` as `sql`.
@@ -40,12 +35,7 @@ impl Verifier {
         law: &Call,
         sql: &str,
     ) -> Counterexample {
-        let cx = match self.outcome_in(plan, law, duckdb_input_domain()) {
-            Outcome::Violated { counterexample, witness: _ } => counterexample,
-            Outcome::Proven { bound, uses: _ } => {
-                panic!("expected Violated, got Proven {{ bound: {bound} }}")
-            }
-        };
+        let (cx, _) = violated(self.outcome_in(plan, law, duckdb_input_domain()));
         verify_counterexample(sql, plan, &self.spec(law), law, &cx).unwrap_or_else(|err| {
             panic!("DuckDB oracle rejected counterexample for `{sql}`: {err:?}")
         });
