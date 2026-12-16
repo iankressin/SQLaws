@@ -47,13 +47,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug, Write as _};
 use std::io::Write;
-use std::ops::RangeBounds;
+use std::ops::{Range, RangeBounds};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::str::Lines;
 use std::{fs, panic};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlws::ExitStatus;
 
 const FIXTURES: &str = "tests/fixtures";
@@ -528,15 +528,15 @@ fn every_directive_law_has_a_fixture_folder() {
     }
 }
 
-fn check(schema: &str, query: &str, format: &str) -> CliRun {
+fn check(schema: &str, query: &str, format: &str) -> String {
     let query = fixture(query);
     let run = run_check(&fixture(schema), &["--format", format, &query]);
     assert!(run.stderr.is_empty(), "`{query}`: expected empty stderr, got: {}", run.stderr);
-    run
+    run.stdout
 }
 
 fn json_report(schema: &str, query: &str) -> Value {
-    serde_json::from_str(&check(schema, query, "json").stdout).expect("stdout should be valid JSON")
+    serde_json::from_str(&check(schema, query, "json")).expect("stdout should be valid JSON")
 }
 
 fn counterexamples(schema: &str, query: &str) -> Vec<Value> {
@@ -580,33 +580,39 @@ fn cells<'a>(table: &'a Value, column: &str) -> Vec<&'a Value> {
     rows.iter().map(|row| &row["cells"][index]).collect()
 }
 
-fn typed_cells(table: &Value, column: &str, cell_type: &str) -> Vec<String> {
-    cells(table, column)
-        .into_iter()
+fn typed_cells<'a>(table: &'a Value, column: &str, cell_type: &str) -> Vec<&'a str> {
+    let cells = cells(table, column).into_iter();
+    cells
         .map(|cell| {
             let value = cell[cell_type].as_str();
             value.unwrap_or_else(|| panic!("`{column}` should hold {cell_type}, got: {cell}"))
         })
-        .map(str::to_owned)
         .collect()
 }
 
-fn utc_wall_clocks(timestamptz_values: &[String]) -> Vec<String> {
-    timestamptz_values
-        .iter()
-        .map(|value| {
-            let wall_clock = value.strip_suffix("+00");
-            wall_clock.unwrap_or_else(|| panic!("`{value}` should render in UTC as `...+00`"))
-        })
-        .map(str::to_owned)
-        .collect()
-}
-
-fn assert_iso_values_within(values: &[String], range: &(impl RangeBounds<&'static str> + Debug)) {
-    for value in values {
+/// Asserts that every cell of `column` is an AD value in `range`, reading a `TimestampTz` as its
+/// UTC wall clock.
+fn assert_cells_within(
+    table: &Value,
+    column: &str,
+    cell_type: &str,
+    range: impl RangeBounds<&'static str> + Debug,
+) {
+    for value in typed_cells(table, column, cell_type) {
+        let value = match cell_type {
+            "TimestampTz" => value.strip_suffix("+00").unwrap_or_else(|| {
+                panic!("`{value}` should render in UTC as `...+00`");
+            }),
+            _ => value,
+        };
         assert!(!value.ends_with(" BC"), "`{value}` should be an AD value");
-        assert!(range.contains(&value.as_str()), "`{value}` should lie in {range:?}");
+        assert!(range.contains(&value), "`{value}` should lie in {range:?}");
     }
+}
+
+fn assert_repeats<T: ToString + Debug>(values: &[T], what: &str) {
+    let distinct: BTreeSet<String> = values.iter().map(T::to_string).collect();
+    assert!(distinct.len() < values.len(), "{what} should repeat, got: {values:?}");
 }
 
 fn run_binary(args: &[&str], stdin: &[u8]) -> (Option<i32>, String, String) {
@@ -712,12 +718,14 @@ fn compiled_binary_exits_with_the_verdict_code() {
 
 #[test]
 fn each_failure_renders_only_its_own_inputs() {
-    let text = check("schema.toml", "law_inputs.sql", "text").stdout;
+    let text = check("schema.toml", "law_inputs.sql", "text");
     let (first, second) = text.split_once("FAIL  preserves_count").unwrap();
     assert!(first.contains("FAIL  unique(amount)  [counterexample found: 2 input rows]"));
     assert!(!first.contains("public.payments"));
     assert!(second.contains("Input table: public.payments"));
 }
+
+const NOVEMBER_WEEK: Range<&str> = "2026-11-01 00:00:00".."2026-11-08 00:00:00";
 
 #[test]
 fn btc_week_counterexamples_lie_in_the_requested_week() {
@@ -734,9 +742,8 @@ fn btc_week_counterexamples_lie_in_the_requested_week() {
         let output = &example["output"];
         assert!(rows(output).len() >= 2, "expected colliding BTC rows: {output}");
         let tokens = typed_cells(output, "token", "Text");
-        assert!(tokens.iter().all(|token| token == "BTC"), "tokens should be BTC, got: {tokens:?}");
-        let open_times = utc_wall_clocks(&typed_cells(output, "open_time", "TimestampTz"));
-        assert_iso_values_within(&open_times, &("2026-11-01 00:00:00".."2026-11-08 00:00:00"));
+        assert!(tokens.iter().all(|token| *token == "BTC"), "tokens should be BTC: {tokens:?}");
+        assert_cells_within(output, "open_time", "TimestampTz", NOVEMBER_WEEK);
     }
 }
 
@@ -744,26 +751,23 @@ fn btc_week_counterexamples_lie_in_the_requested_week() {
 fn date_and_timestamp_columns_with_between_casts_and_range_literal() {
     let example = counterexample("schema_events.toml", "temporal_events_week.sql", 0);
     let output = &example["output"];
-    let event_days = typed_cells(output, "event_day", "Date");
-    assert_iso_values_within(&event_days, &("2026-11-01"..="2026-11-07"));
-    let logged_ats = typed_cells(output, "logged_at", "Timestamp");
-    assert_iso_values_within(&logged_ats, &("2026-11-01 08:00:00".."2026-11-02 00:00:00"));
-    let seen_ats = utc_wall_clocks(&typed_cells(output, "seen_at", "TimestampTz"));
-    assert_iso_values_within(&seen_ats, &("2026-11-01 00:00:00".."2026-11-08 00:00:00"));
+    assert_cells_within(output, "event_day", "Date", "2026-11-01"..="2026-11-07");
+    let first_day_from_eight = "2026-11-01 08:00:00".."2026-11-02 00:00:00";
+    assert_cells_within(output, "logged_at", "Timestamp", first_day_from_eight);
+    assert_cells_within(output, "seen_at", "TimestampTz", NOVEMBER_WEEK);
 }
 
 #[test]
 fn session_date_order_decides_numeric_date_literals() {
     let example = counterexample("schema_events_dmy.toml", "session_date_order.sql", 0);
-    let event_days = typed_cells(&example["output"], "event_day", "Date");
-    assert_iso_values_within(&event_days, &("2026-02-03"..="2026-03-02"));
+    assert_cells_within(&example["output"], "event_day", "Date", "2026-02-03"..="2026-03-02");
 }
 
 #[test]
 fn session_time_zone_shifts_date_to_timestamptz_coercion() {
     let example = counterexample("schema_events_kolkata.toml", "session_time_zone.sql", 0);
-    let seen_ats = utc_wall_clocks(&typed_cells(&example["output"], "seen_at", "TimestampTz"));
-    assert_iso_values_within(&seen_ats, &("2026-10-31 18:30:00".."2026-11-01 00:00:00"));
+    let kolkata_november_first = "2026-10-31 18:30:00".."2026-11-01 00:00:00";
+    assert_cells_within(&example["output"], "seen_at", "TimestampTz", kolkata_november_first);
 }
 
 #[test]
@@ -772,23 +776,12 @@ fn session_dst_gap_keeps_both_local_windows_postgres_maps_into_the_instant_range
     let gap_window = "2026-03-08 02:00:00".."2026-03-08 02:30:00";
     let daylight_window = "2026-03-08 03:00:00".."2026-03-08 03:30:00";
     for logged_at in typed_cells(&example["output"], "logged_at", "Timestamp") {
-        let value = logged_at.as_str();
         assert!(
-            gap_window.contains(&value) || daylight_window.contains(&value),
+            gap_window.contains(&logged_at) || daylight_window.contains(&logged_at),
             "`{logged_at}` should be a New York wall clock that PostgreSQL maps into \
              [07:00, 07:30) UTC"
         );
     }
-}
-
-fn assert_has_duplicate_rows(table: &Value) {
-    let bag_rows = rows(table);
-    let distinct_rows: BTreeSet<String> = bag_rows.iter().map(Value::to_string).collect();
-    assert!(
-        distinct_rows.len() < bag_rows.len(),
-        "bag-semantics fanout counterexample should contain identical duplicate rows, \
-         got: {bag_rows:?}",
-    );
 }
 
 #[test]
@@ -797,28 +790,16 @@ fn join_using_left_fanout_violates_uniqueness_and_sum_preservation() {
     for example in &examples {
         assert_eq!(column_names(&example["output"]), ["order_id", "amount", "payment_id"]);
     }
-    let rendered_ids: Vec<String> = cells(&examples[0]["output"], "order_id")
-        .into_iter()
-        .map(|cell| {
-            assert!(cell["Int"].is_number(), "order_id should be an Int cell, got: {cell}");
-            cell["Int"].to_string()
-        })
-        .collect();
-    let distinct_ids: BTreeSet<&str> = rendered_ids.iter().map(String::as_str).collect();
-    assert!(
-        distinct_ids.len() < rendered_ids.len(),
-        "fanout should duplicate an order_id, got: {rendered_ids:?}",
-    );
-    assert_has_duplicate_rows(&examples[2]["inputs"]["public.payments"]);
+    let order_ids = cells(&examples[0]["output"], "order_id");
+    let all_int = order_ids.iter().all(|order_id| order_id["Int"].is_number());
+    assert!(all_int, "order_id should hold Int cells, got: {order_ids:?}");
+    assert_repeats(&order_ids, "a fanout order_id");
+    assert_repeats(rows(&examples[2]["inputs"]["public.payments"]), "a bag-semantics payments row");
 }
 
 fn assert_anti_join_counterexample(output: &Value) {
     let order_ids = cells(output, "order_id");
     let right_keys = cells(output, "right_key");
-    assert!(
-        !order_ids.is_empty(),
-        "anti-join counterexample must produce at least one surviving row, got: {output}",
-    );
     assert_eq!(order_ids.len(), right_keys.len());
     for (order_id, right_key) in order_ids.iter().zip(&right_keys) {
         assert!(order_id["Int"].is_number(), "merged order_id must be non-null Int: {order_id}");
@@ -852,17 +833,12 @@ fn join_using_nullable_key_contrasts_left_and_inner_join_with_select_star() {
     let tracking_codes = cells(output, "tracking_code");
     let carrier_ids = cells(output, "carrier_id");
     assert!(
-        tracking_codes.iter().any(|cell| cell.as_str() == Some("Null")),
+        tracking_codes.iter().any(|cell| *cell == "Null"),
         "expected a NULL tracking_code in LEFT JOIN counterexample, got: {tracking_codes:?}",
     );
     for (tracking_code, carrier_id) in tracking_codes.into_iter().zip(carrier_ids) {
-        if tracking_code.as_str() == Some("Null") {
-            assert_eq!(
-                carrier_id.as_str(),
-                Some("Null"),
-                "NULL join key must not match carriers row, got carrier_id: {carrier_id}",
-            );
-        }
+        let unmatched = *tracking_code != "Null" || *carrier_id == "Null";
+        assert!(unmatched, "NULL join key must not match carriers row, got: {carrier_id}");
     }
 }
 
@@ -883,7 +859,7 @@ fn numeric_nan_quantity_breaks_a_filter_that_holds_for_int() {
     // PostgreSQL: NaN + 1 is NaN and NaN > NaN is false, so the filter drops a NaN quantity.
     let example = counterexample("schema_numeric_stock.toml", "numeric_nan_quantity.sql", 0);
     let quantities = typed_cells(&example["inputs"]["public.stock"], "quantity", "Numeric");
-    assert!(quantities.iter().any(|quantity| quantity == "NaN"), "got: {quantities:?}");
+    assert!(quantities.contains(&"NaN"), "got: {quantities:?}");
 }
 
 #[test]
@@ -930,6 +906,10 @@ fn extrema_text_can_have_a_third_value_between_the_endpoints() {
     assert!("a" < words[1] && words[1] < "b", "{words:?}");
 }
 
+fn has_null_cell(rows: &[Value], index: usize) -> bool {
+    rows.iter().any(|row| row["cells"][index] == "Null")
+}
+
 #[test]
 fn cross_schema_inner_join_on_colliding_names_handles_nulls_and_bag_duplicates() {
     let schema = "multipart_search_path_orders.toml";
@@ -937,12 +917,8 @@ fn cross_schema_inner_join_on_colliding_names_handles_nulls_and_bag_duplicates()
     assert_eq!(input_tables(&example), BTreeSet::from(["billing.orders", "public.orders"]));
     let output_rows = rows(&example["output"]);
     assert!(output_rows.len() >= 2, "bag duplicates should yield colliding rows: {output_rows:?}");
-    let unique_ids: BTreeSet<String> =
-        output_rows.iter().map(|row| row["cells"][0].to_string()).collect();
-    assert!(
-        unique_ids.len() < output_rows.len(),
-        "expected at least two output rows sharing cells[0]: {output_rows:?}"
-    );
+    let first_cells: Vec<&Value> = output_rows.iter().map(|row| &row["cells"][0]).collect();
+    assert_repeats(&first_cells, "an output cells[0]");
 }
 
 #[test]
@@ -950,10 +926,8 @@ fn cross_schema_left_join_on_colliding_names_exposes_null_padding_and_fanout() {
     let schema = "multipart_search_path_orders.toml";
     let examples = counterexamples(schema, "multipart_cross_schema_left_join.sql");
     let padded_rows = rows(&examples[0]["output"]);
-    assert!(
-        padded_rows.iter().any(|row| row["cells"][1] == json!("Null")),
-        "LEFT JOIN should NULL-pad unmatched right columns: {padded_rows:?}"
-    );
+    let padded = has_null_cell(padded_rows, 1);
+    assert!(padded, "LEFT JOIN should NULL-pad unmatched right columns: {padded_rows:?}");
     let fanout_rows = rows(&examples[1]["output"]);
     assert!(fanout_rows.len() >= 2, "duplicate rows should violate unique: {fanout_rows:?}");
 }
@@ -962,10 +936,8 @@ fn cross_schema_left_join_on_colliding_names_exposes_null_padding_and_fanout() {
 fn cross_schema_foreign_key_allows_null_children() {
     let example = counterexample("multipart_fk.toml", "multipart_fk_nullable.sql", 0);
     let invoice_rows = rows(&example["inputs"]["billing.invoices"]);
-    assert!(
-        invoice_rows.iter().any(|row| row["cells"][1] == json!("Null")),
-        "NULL child value must satisfy the foreign key: {invoice_rows:?}"
-    );
+    let null_child = has_null_cell(invoice_rows, 1);
+    assert!(null_child, "NULL child value must satisfy the foreign key: {invoice_rows:?}");
 }
 
 #[test]
@@ -979,7 +951,7 @@ fn schema_qualified_preserves_sum_fails_with_canonical_rendering() {
     let names_both_totals = violation.starts_with("SUM(total) = ")
         && violation.contains(", SUM(analytics.orders.amount) = ");
     assert!(names_both_totals, "{violation}");
-    let text = check(schema, query, "text").stdout;
+    let text = check(schema, query, "text");
     assert!(text.contains(&format!("]\n  Violation: {violation}\n")), "{text}");
     let example = &result["outcome"]["Violated"]["counterexample"];
     assert_eq!(input_tables(example), BTreeSet::from(["analytics.orders"]));
