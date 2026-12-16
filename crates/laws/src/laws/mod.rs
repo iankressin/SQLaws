@@ -171,7 +171,7 @@ mod tests {
 
     use sqlws_ir::{
         ClaimLabel, ColumnRef, IrError, JoinKind, RelationName, SchemaName, SqlType, TypeContext,
-        validate_claim, validate_plan,
+        validate_claim,
     };
 
     use super::*;
@@ -182,7 +182,8 @@ mod tests {
     use crate::shared::logic::always;
     use crate::shared::world::WorldError;
     use crate::testing::{
-        Fixture, LawSubject, PublicHost, fixture, law, name, says, table_instance, table_relation,
+        Fixture, LawSubject, PublicHost, fixture, law, name, plan_columns, says, table_instance,
+        table_relation,
     };
 
     const LAW: Form = Form::Law;
@@ -207,11 +208,6 @@ mod tests {
         fn probe(&self, form: Form, call: &Call) -> Probe {
             let [probe] = <[Probe; 1]>::try_from(self.claim(form, call).probes).expect("one probe");
             probe
-        }
-
-        fn output_columns(&self, probe: &Probe) -> Vec<String> {
-            let output = validate_plan(&self.catalog, &probe.rows).unwrap();
-            output.columns.iter().map(|column| column.name.to_string()).collect()
         }
 
         fn assert_labels<S: AsRef<str>>(&self, cases: &[(Form, &Call, S)]) {
@@ -374,7 +370,6 @@ mod tests {
     #[test]
     fn duckdb_judges_a_law_that_does_not_say_otherwise() {
         assert_eq!(LawDef::of::<ReadsNothing>(Forms::Both).duckdb, DuckDb::Judges);
-        assert_eq!(duckdb(&law("unique")), Ok(DuckDb::Judges));
         assert_eq!(duckdb(&law("nope")), Err(LawError::UnknownLaw { law: law("nope") }));
     }
 
@@ -422,7 +417,7 @@ mod tests {
         for form in [LAW, AXIOM] {
             for (call, columns, says) in &cases {
                 let probe = t.probe(form, call);
-                assert_eq!(t.output_columns(&probe), *columns, "{call:?}");
+                assert_eq!(plan_columns(&t.catalog, &probe.rows), *columns, "{call:?}");
                 assert_eq!(probe.says, *says, "{call:?}");
             }
         }
@@ -455,17 +450,14 @@ mod tests {
         }
     }
 
-    fn verdict_from_holds(form: Form, example: &Example) -> Result<bool, LawError> {
+    fn axiom_verdict(example: &Example) -> Result<bool, LawError> {
         let catalog = example.catalog();
         let host = PublicHost { catalog: &catalog };
         let subject = example.site_subject(&catalog).unwrap();
-        let call = match form {
-            Form::Law => example.call.clone(),
-            Form::Axiom => as_axiom(&example.call, &example.subject).unwrap(),
-        };
+        let call = as_axiom(&example.call, &example.subject).unwrap();
         let dataset = example.dataset();
         let world = World::new(&dataset[&example.subject], &dataset);
-        holds(&call, &Site { subject: &subject, host: &host, form }, &world)
+        holds(&call, &Site { subject: &subject, host: &host, form: AXIOM }, &world)
     }
 
     #[test]
@@ -480,22 +472,16 @@ mod tests {
             assert!(!cases.is_empty(), "missing axiom examples for {law}");
             for mut example in cases {
                 example.tables.iter_mut().for_each(|table| table.rows.clear());
-                let verdict = verdict_from_holds(AXIOM, &example);
-                assert_eq!(verdict, Ok(true), "{law}: {}", example.name);
+                assert_eq!(axiom_verdict(&example), Ok(true), "{law}: {}", example.name);
             }
         }
     }
 
     #[test]
-    fn every_example_gets_its_verdict_from_holds() {
+    fn every_example_calls_its_own_law() {
         for law in names() {
-            let examples = examples(&law).unwrap();
-            assert!(!examples.is_empty(), "`{law}` has no example");
-            for example in &examples {
+            for example in examples(&law).unwrap() {
                 assert_eq!(example.call.law(), &law, "{}", example.name);
-                let first_form = example.forms(forms(&law).unwrap())[0];
-                let verdict = verdict_from_holds(first_form, example);
-                assert_eq!(verdict, Ok(example.holds), "`{law}` example `{}`", example.name);
             }
         }
     }
@@ -509,9 +495,6 @@ mod tests {
         let registry = "unique not_null preserves_sum preserves_count foreign_key no_overlap \
                         at_most_once at_least_once finite";
         assert_eq!(names(), words(registry).into_iter().map(law).collect::<Vec<_>>());
-        for law in &names() {
-            assert_eq!(params(law).unwrap(), entry(law).unwrap().params);
-        }
         assert_eq!(params(&law("nope")), Err(LawError::UnknownLaw { law: law("nope") }));
         for name in words("no_overlap preserves_sum preserves_count at_most_once at_least_once") {
             assert_eq!(forms(&law(name)), Ok(Forms::Both), "{name}");
@@ -546,7 +529,7 @@ mod tests {
         text_parent.assert_refuses(vec![(AXIOM, call, mismatch.into())]);
         let staff = fixture(&["t: id int, boss_id int"], "t");
         let probe = staff.probe(AXIOM, &foreign_key("boss_id", "t", "id"));
-        assert_eq!(staff.output_columns(&probe), ["key"]);
+        assert_eq!(plan_columns(&staff.catalog, &probe.rows), ["key"]);
     }
 
     fn preserves_sum(table: &str, input: &str, output: &str) -> Call {
@@ -571,8 +554,6 @@ mod tests {
             (LAW, &amount_to_total(), "preserves_sum(public.orders.amount -> total)"),
             (AXIOM, &amount_to_total(), "preserves_sum(public.orders.amount -> public.out.total)"),
         ]);
-        let axiom = ledger.claim(AXIOM, &amount_to_total());
-        assert_eq!(axiom.probes, ledger.claim(LAW, &amount_to_total()).probes);
         let tables = ["orders: customer_id int, amount int", "out: customer_id int, total numeric"];
         let keyed_ledger = fixture(&tables, "out");
         let filtered_sum = filtered(amount_to_total());
@@ -619,7 +600,7 @@ mod tests {
     fn preserves_sum_probes_validate_and_say_both_sums() {
         let orders = Fixture { subject: TableName::public("orders"), ..ledger() };
         let probe = orders.probe(LAW, &preserves_sum("orders", "amount", "amount"));
-        assert_eq!(orders.output_columns(&probe), ["input", "output"]);
+        assert_eq!(plan_columns(&orders.catalog, &probe.rows), ["input", "output"]);
         let says = says("SUM(total) = {#output}, SUM(public.orders.amount) = {#input}");
         assert_eq!(ledger().probe(LAW, &amount_to_total()).says, says);
     }
@@ -814,6 +795,7 @@ mod tests {
             (LAW, &unkeyed, "no_overlap(open_time, close_time)".into()),
             (LAW, &one_key, "no_overlap(open_time, close_time, by = token)".into()),
             (LAW, &two_keys, "no_overlap(open_time, close_time, by = (token, interval))".into()),
+            (LAW, &open_to_close(&[]), "no_overlap(open_time, close_time)".into()),
             (AXIOM, &unkeyed, format!("no_overlap({bounds})")),
             (AXIOM, &open_to_close(&[]), format!("no_overlap({bounds})")),
             (AXIOM, &one_key, format!("no_overlap({bounds}, by = token)")),

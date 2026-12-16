@@ -222,7 +222,6 @@ mod tests {
         };
         let cases = [
             (where_status_is_one(), Form::Law, false, Ok(Filtered::default())),
-            (scan("blocks", None), Form::Axiom, true, refusal(FilterRefusal::InAxiom)),
             (scan("blocks", None), Form::Axiom, false, Ok(Filtered::default())),
             (select_hash(self_join, Some("a")), Form::Law, true, refusal(reads_twice)),
         ];

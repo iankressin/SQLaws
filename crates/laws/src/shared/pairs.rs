@@ -108,12 +108,11 @@ fn right_slot(index: usize) -> ColumnName {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{Catalog, Claim, ClaimLabel, Piece, RelationalExpression};
-    use sqlws_ir::{validate_claim, validate_plan};
+    use sqlws_ir::{Catalog, Claim, ClaimLabel, Piece, RelationalExpression, validate_claim};
 
     use super::*;
     use crate::shared::logic::lt;
-    use crate::testing::{law, name, schema_catalog, table_relation};
+    use crate::testing::{law, name, plan_columns, schema_catalog, table_relation};
 
     fn below(column: &str) -> impl Fn(&Relation<'_>, &Relation<'_>) -> Result<TwoValued, IrError> {
         let column = name(column);
@@ -133,10 +132,7 @@ mod tests {
 
     fn assert_output_names(catalog: &Catalog, claim: &Claim, expected: &[&str]) {
         for probe in &claim.probes {
-            let output = validate_plan(catalog, &probe.rows).unwrap();
-            let names: Vec<&str> =
-                output.columns.iter().map(|column| column.name.as_str()).collect();
-            assert_eq!(names, expected);
+            assert_eq!(plan_columns(catalog, &probe.rows), expected);
         }
     }
 

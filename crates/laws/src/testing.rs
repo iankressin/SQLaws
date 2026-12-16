@@ -1,7 +1,7 @@
 use sqlws_ir::{
     BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, LawName, Message, Numeric, Piece,
     ProjectionItem, RelationName, RelationalExpression, Row, ScalarExpression, SchemaName, SqlType,
-    TableInstance, TableName, TableSchema, UnaryOp,
+    TableInstance, TableName, TableSchema, UnaryOp, validate_plan,
 };
 
 pub(crate) use crate::example::column;
@@ -156,6 +156,11 @@ pub(crate) fn name(text: &str) -> ColumnName {
 
 pub(crate) fn names(list: &[&str]) -> Vec<ColumnName> {
     list.iter().copied().map(ColumnName::new).collect()
+}
+
+pub(crate) fn plan_columns(catalog: &Catalog, plan: &RelationalExpression) -> Vec<String> {
+    let output = validate_plan(catalog, plan).unwrap();
+    output.columns.iter().map(|column| column.name.to_string()).collect()
 }
 
 pub(crate) fn table_relation<'c>(catalog: &'c Catalog, table: &str) -> Relation<'c> {

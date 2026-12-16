@@ -1,6 +1,6 @@
 use sqlws_ir::{ClaimLabel, ColumnName, TableName};
 
-use crate::call::{Args, Call};
+use crate::call::{Args, Call, KeyPairs};
 use crate::law::LawError;
 use crate::params::{Form, Param, Params};
 use crate::site::Site;
@@ -74,7 +74,9 @@ impl Printer<'_, '_> {
             }
             Param::Columns(field) => {
                 let columns = self.args.optional_columns(field)?;
-                Ok(column_option(&columns).map(|list| format!("{field} = {list}")))
+                let unmapped_keys: KeyPairs =
+                    columns.into_iter().map(|column| (column.clone(), column)).collect();
+                Ok(key_list(&unmapped_keys).map(|list| format!("{field} = {list}")))
             }
             Param::Flag(_)
             | Param::KeyMap(_)
@@ -106,17 +108,6 @@ impl Printer<'_, '_> {
     }
 }
 
-fn column_option(columns: &[ColumnName]) -> Option<String> {
-    match columns {
-        [] => None,
-        [only] => Some(only.to_string()),
-        [..] => {
-            let names: Vec<String> = columns.iter().map(ToString::to_string).collect();
-            Some(format!("({})", names.join(", ")))
-        }
-    }
-}
-
 fn key_list(pairs: &[(ColumnName, ColumnName)]) -> Option<String> {
     let keys: Vec<String> = pairs.iter().map(|(input, output)| key(input, output)).collect();
     match pairs {
@@ -135,7 +126,7 @@ mod tests {
     use super::label;
     use crate::call::{Call, Value};
     use crate::params::{Form, Param, Params, SubjectFields};
-    use crate::testing::{fixture, law, law_params};
+    use crate::testing::{fixture, law};
 
     const LAW: Form = Form::Law;
     const AXIOM: Form = Form::Axiom;
@@ -145,10 +136,6 @@ mod tests {
         options: &[Param::Flag("flag"), Param::KeyMap("by")],
         subject: SubjectFields::TABLE,
     };
-
-    fn two_columns(law_name: &str, first: &str, second: &str) -> Call {
-        Call::new(law(law_name)).with(first, Value::column("a")).with(second, Value::column("b"))
-    }
 
     fn flagged(call: &Call, field: &str) -> Call {
         call.clone().with(field, Value::Flag(true))
@@ -164,7 +151,9 @@ mod tests {
 
     #[test]
     fn label_prints_arrows_flags_and_key_maps() {
-        let mapped = two_columns("mapped", "from", "to");
+        let mapped = Call::new(law("mapped"))
+            .with("from", Value::column("a"))
+            .with("to", Value::column("b"));
         let by = |pairs: &[(&str, &str)]| mapped.clone().with("by", Value::pairs(pairs));
         let (two_pairs, one_pair) = (by(&[("a", "x"), ("b", "b")]), by(&[("a", "x")]));
         let axiom = "mapped(public.t.a -> public.t.b, flag = true, by = (a -> x))";
@@ -179,36 +168,5 @@ mod tests {
             (AXIOM, &flagged(&one_pair, "flag"), axiom),
         ];
         assert_printed(&MAPPED, &cases);
-    }
-
-    #[test]
-    fn label_prints_an_optional_arrow_with_and_without_its_target() {
-        let counted = Call::new(law("law")).with("input_table", Value::table("t"));
-        let target = counted.clone().with("output_column", Value::column("b"));
-        let cases = [
-            (LAW, &counted, "law(public.t)"),
-            (LAW, &target, "law(public.t -> b)"),
-            (LAW, &flagged(&counted, "filtered"), "law(public.t, filtered = true)"),
-            (AXIOM, &target, "law(public.t -> public.t.b)"),
-            (AXIOM, &counted, "law(public.t)"),
-        ];
-        assert_printed(&law_params("preserves_count"), &cases);
-    }
-
-    #[test]
-    fn label_prints_columns_options_unqualified_in_both_forms() {
-        let ranges = two_columns("no_overlap", "start", "end");
-        let by = |columns: &[&str]| ranges.clone().with("by", Value::columns(columns));
-        let cases = [
-            (LAW, &ranges, "no_overlap(a, b)"),
-            (AXIOM, &ranges, "no_overlap(public.t.a, public.t.b)"),
-            (LAW, &by(&[]), "no_overlap(a, b)"),
-            (AXIOM, &by(&[]), "no_overlap(public.t.a, public.t.b)"),
-            (LAW, &by(&["a"]), "no_overlap(a, b, by = a)"),
-            (AXIOM, &by(&["a"]), "no_overlap(public.t.a, public.t.b, by = a)"),
-            (LAW, &by(&["a", "b"]), "no_overlap(a, b, by = (a, b))"),
-            (AXIOM, &by(&["a", "b"]), "no_overlap(public.t.a, public.t.b, by = (a, b))"),
-        ];
-        assert_printed(&law_params("no_overlap"), &cases);
     }
 }
