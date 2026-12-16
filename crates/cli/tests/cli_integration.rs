@@ -576,7 +576,12 @@ fn compiled_binary_exits_with_the_verdict_code() {
     for (schema, query, code, verdict) in [
         ("schema.toml", "passing_order_totals.sql", 0, Some("PASS")),
         ("schema.toml", "failing_left_join_fanout.sql", 1, Some("FAIL")),
+        ("schema_temporal.toml", "temporal_btc_week.sql", 0, Some("PASS")),
+        ("schema_temporal_no_key.toml", "temporal_btc_week.sql", 1, Some("FAIL")),
         ("schema_temporal.toml", "temporal_inverted_range.sql", 2, None),
+        ("schema_numeric.toml", "numeric_quantity_totals.sql", 0, Some("PASS")),
+        ("schema_numeric.toml", "numeric_left_join_fanout.sql", 1, Some("FAIL")),
+        ("schema_numeric.toml", "numeric_invalid_literal.sql", 2, None),
     ] {
         let (schema, query) = (fixture(schema), fixture(query));
         let (actual, stdout, stderr) = run_binary(&schema, &[&query], b"");
