@@ -5,21 +5,19 @@ expression: batch
 ## axiom_unknown_field_stderr
   × TOML parse error: unknown field `extra_axiom_key`, expected one of `columns`,
   │ `nulls_distinct`, `table`, `schema`
-   ╭─[tests/fixtures/schema_axiom_unknown_field.toml:8:1]
- 7 │ 
- 8 │ [[axioms]]
+   ╭─[tests/fixtures/schema_axiom_unknown_field.toml:1:1]
+ 1 │ [[axioms]]
    · ──────────
- 9 │ kind = "unique"
+ 2 │ kind = "unique"
    ╰────
 ## axiom_unknown_kind_stderr
   × TOML parse error: unknown variant `uniq`, expected one of `unique`, `not_null`,
   │ `preserves_sum`, `preserves_count`, `foreign_key`, `no_overlap`, `at_most_once`,
   │ `at_least_once`, `finite`
-   ╭─[tests/fixtures/schema_axiom_unknown_kind.toml:8:1]
- 7 │ 
- 8 │ [[axioms]]
+   ╭─[tests/fixtures/schema_axiom_unknown_kind.toml:1:1]
+ 1 │ [[axioms]]
    · ──────────
- 9 │ kind = "uniq"
+ 2 │ kind = "uniq"
    ╰────
 ## bad_law_column_stderr
   × unknown column `ordr_id`
@@ -32,11 +30,10 @@ expression: batch
 ## invalid_schema_legacy_laws_stderr
   × TOML parse error: unknown field `laws`, expected one of `max_bound`, `session`, `tables`,
   │ `axioms`
-   ╭─[tests/fixtures/invalid_schema_legacy_laws.toml:8:3]
- 7 │ 
- 8 │ [[laws]]
+   ╭─[tests/fixtures/invalid_schema_legacy_laws.toml:1:3]
+ 1 │ [[laws]]
    ·   ────
- 9 │ kind = "unique"
+ 2 │ kind = "unique"
    ╰────
 ## law_without_law_form_stderr
   × `foreign_key` has no law form
@@ -258,7 +255,6 @@ FAIL  preserves_sum(public.orders.amount -> total_amount)  [counterexample found
  1 │ [session]
  2 │ time_zone = "Mars/Olympus_Mons"
    ·             ───────────────────
- 3 │ 
    ╰────
 ## single_file_pass_text
 ==> tests/fixtures/passing_order_totals.sql (bound: 3)

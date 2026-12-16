@@ -1,3 +1,2 @@
 -- check: schema.toml => error: unknown law `uniq`
---   text: tests/fixtures/unknown_law.sql
 --   snapshot: unknown_law_stderr

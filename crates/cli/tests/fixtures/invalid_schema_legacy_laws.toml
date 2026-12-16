@@ -1,10 +1,3 @@
-[[tables]]
-name = "orders"
-columns = [
-  { name = "order_id", type = "int", nullable = false },
-  { name = "amount", type = "int", nullable = false },
-]
-
 [[laws]]
 kind = "unique"
 columns = ["order_id"]

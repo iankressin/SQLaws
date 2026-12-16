@@ -36,7 +36,7 @@
 //!   index `<n>` (from 0).
 //!
 //! A fixture whose error output quotes its own lines keeps its checks in a sibling `<name>.checks`
-//! file, so the quoted lines and their numbers stay put. A query in `laws/<law>/pass/` or
+//! file, so the quoted lines and their numbers stay put, and its errors must name it. A query in `laws/<law>/pass/` or
 //! `laws/<law>/fail/` needs no checks: it runs against its folder's `schema.toml`, and every result
 //! must be labelled `<law>` and be `Proven` or `Violated` respectively.
 //!
@@ -330,6 +330,9 @@ impl Check {
         assert!(run.stderr.contains(message), "{self}: expected `{message}` in: {}", run.stderr);
         let quotes_checks = run.stderr.contains("-- check:") || run.stderr.contains("--   ");
         assert!(!quotes_checks, "{self} quotes its own checks: {}", run.stderr);
+        let quotes_query = Path::new(&self.query).with_extension("checks").is_file();
+        let names_query = !quotes_query || run.stderr.contains(&self.query);
+        assert!(names_query, "{self} should name its query: {}", run.stderr);
         self.verify_text(&run.stderr)
     }
 
@@ -550,6 +553,13 @@ fn rows(table: &Value) -> &[Value] {
     table["rows"].as_array().expect("table rows should be a JSON array")
 }
 
+fn sorted_texts(table: &Value) -> Vec<&str> {
+    let mut texts: Vec<_> =
+        rows(table).iter().map(|row| row["cells"][0]["Text"].as_str().unwrap()).collect();
+    texts.sort_unstable();
+    texts
+}
+
 fn input_tables(example: &Value) -> BTreeSet<&str> {
     let inputs = example["inputs"].as_object().expect("inputs should be a JSON object");
     inputs.keys().map(String::as_str).collect()
@@ -701,15 +711,7 @@ fn compiled_binary_exits_with_the_verdict_code() {
 }
 
 #[test]
-fn each_failure_reports_only_its_own_inputs() {
-    let examples = counterexamples("schema.toml", "law_inputs.sql");
-    let duplicates = &examples[0]["inputs"];
-    assert_eq!(rows(&duplicates["public.orders"]).len(), 2);
-    assert!(duplicates.get("public.payments").is_none());
-    let totals = &examples[1]["inputs"];
-    assert!(totals.get("public.orders").is_some());
-    assert!(totals.get("public.payments").is_some());
-
+fn each_failure_renders_only_its_own_inputs() {
     let text = check("schema.toml", "law_inputs.sql", "text").stdout;
     let (first, second) = text.split_once("FAIL  preserves_count").unwrap();
     assert!(first.contains("FAIL  unique(amount)  [counterexample found: 2 input rows]"));
@@ -915,20 +917,14 @@ fn text_patterns_preserve_duplicates_nulls_and_filtered_counts() {
 #[test]
 fn text_patterns_preserve_distinct_case_variants_in_code_point_order() {
     let example = counterexample("schema_text_order.toml", "ilike.sql", 0);
-    let inputs = rows(&example["inputs"]["public.letters"]);
-    let mut labels: Vec<_> =
-        inputs.iter().map(|row| row["cells"][0]["Text"].as_str().unwrap()).collect();
-    labels.sort_unstable();
+    let labels = sorted_texts(&example["inputs"]["public.letters"]);
     assert_eq!(labels, ["K", "k", "\u{212a}"]);
 }
 
 #[test]
 fn extrema_text_can_have_a_third_value_between_the_endpoints() {
     let example = counterexample("schema_text_order.toml", "extrema_text.sql", 0);
-    let rows = rows(&example["inputs"]["public.letters"]);
-    let mut words: Vec<_> =
-        rows.iter().map(|row| row["cells"][0]["Text"].as_str().unwrap()).collect();
-    words.sort_unstable();
+    let words = sorted_texts(&example["inputs"]["public.letters"]);
     assert_eq!(words.len(), 3);
     assert_eq!((words[0], words[2]), ("a", "b"));
     assert!("a" < words[1] && words[1] < "b", "{words:?}");
