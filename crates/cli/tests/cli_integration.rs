@@ -36,9 +36,10 @@
 //!   index `<n>` (from 0).
 //!
 //! A fixture whose error output quotes its own lines keeps its checks in a sibling `<name>.checks`
-//! file, so the quoted lines and their numbers stay put, and its errors must name it. A query in `laws/<law>/pass/` or
-//! `laws/<law>/fail/` needs no checks: it runs against its folder's `schema.toml`, and every result
-//! must be labelled `<law>` and be `Proven` or `Violated` respectively.
+//! file, so the quoted lines and their numbers stay put; its errors must name the fixture. A query
+//! in `laws/<law>/pass/` or `laws/<law>/fail/` needs no checks: it runs against its folder's
+//! `schema.toml`, and every result must be labelled `<law>` and be `Proven` or `Violated`
+//! respectively.
 //!
 //! The Rust tests cover the rest: stdin, `--query`, the compiled binary, and counterexample
 //! witnesses whose expected properties need more than a comparison.
@@ -96,13 +97,10 @@ fn fixture_files(dir: &Path, extension: &str) -> Vec<String> {
     files
 }
 
-fn file_results(file: &Value) -> &[Value] {
-    file["results"].as_array().expect("results should be a JSON array")
-}
-
 fn law_results(report: &Value) -> Vec<&Value> {
     let files = report["files"].as_array().expect("files should be a JSON array");
-    files.iter().flat_map(file_results).collect()
+    let results = files.iter().map(|file| file["results"].as_array());
+    results.flat_map(|results| results.expect("results should be a JSON array")).collect()
 }
 
 fn outcome_names(report: &Value) -> Vec<&str> {
@@ -127,16 +125,6 @@ fn assert_violation_sentences<'a>(results: impl IntoIterator<Item = &'a Value>) 
             "expected a violation sentence exactly on violated results, got: {result}",
         );
     }
-}
-
-fn assert_all_outcomes_have_variant(file: &Value, variant: &str) {
-    let results = file_results(file);
-    assert!(!results.is_empty(), "expected at least one law result");
-    assert!(
-        results.iter().all(|entry| entry["outcome"].get(variant).is_some()),
-        "expected every result to have outcome `{variant}`, got: {results:?}",
-    );
-    assert_violation_sentences(results);
 }
 
 /// Named outputs that become sections of the batched `fixture_outputs` snapshot.
@@ -608,7 +596,10 @@ fn assert_one_file_report(args: &[&str], stdin: &[u8], code: i32, source: &str, 
     let report: Value = serde_json::from_str(&stdout).expect("stdout should be valid JSON");
     assert_eq!(report["files"][0]["query"], source);
     assert_eq!(report["files"][0]["bound"], 2);
-    assert_all_outcomes_have_variant(&report["files"][0], variant);
+    let outcomes = outcome_names(&report);
+    let all_variant = !outcomes.is_empty() && outcomes.iter().all(|outcome| *outcome == variant);
+    assert!(all_variant, "expected every outcome to be `{variant}`, got: {outcomes:?}");
+    assert_violation_sentences(law_results(&report));
 }
 
 #[test]
