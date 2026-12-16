@@ -72,9 +72,8 @@ fn filtered_join_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
             let join_on = move |on| join(kind, left_plan.clone(), right_plan.clone(), on);
             let placeholder_join = join_on(ScalarExpression::Literal(Literal::Bool(true)));
             let combined = PlanState::from_plan(catalog.clone(), placeholder_join).schema;
-            let (left_schema, right_schema) = (&left.schema, &right.schema);
             let catalog = catalog.clone();
-            join_on_strategy(left_schema, right_schema, &combined)
+            join_on_strategy(&left.schema, &right.schema, &combined)
                 .prop_map(move |on| PlanState::from_plan(catalog.clone(), join_on(on)))
         })
         .prop_flat_map(optional_filter_strategy)
@@ -82,8 +81,7 @@ fn filtered_join_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
 }
 
 fn optional_filter_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
-    let pred_strategy = predicate_strategy(&input.schema, 1);
-    (any::<bool>(), pred_strategy)
+    (any::<bool>(), predicate_strategy(&input.schema, 1))
         .prop_map(move |(apply, predicate)| input.wrapped_if(apply, |plan| filter(plan, predicate)))
         .boxed()
 }

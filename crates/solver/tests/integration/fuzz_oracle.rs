@@ -166,13 +166,9 @@ fn committed_regression_case_replays_postgres_domain_witnesses_in_duckdb() {
             "a PostgreSQL-domain witness replays or lies above DuckDB's maximum: {replay:?}\n{cx:#?}"
         );
     };
-    let results = verified(&case.plan, &case.spec);
-    let [(law, ClaimResult { outcome: Outcome::Violated { counterexample, .. }, .. })] =
-        results.as_slice()
-    else {
-        panic!("one violated law: {results:#?}");
-    };
-    assert_replays_or_exceeds_duckdb(law, counterexample);
+    let [(law, result)]: [_; 1] = verified(&case.plan, &case.spec).try_into().expect("one law");
+    let (counterexample, _) = violated(result.outcome);
+    assert_replays_or_exceeds_duckdb(&law, &counterexample);
 
     let t0_row = |micros| {
         let at = Timestamp::from_micros(micros).expect("PostgreSQL timestamp");
@@ -271,7 +267,7 @@ fn counting_law(law: &str, input_table: &str) -> Call {
 #[test]
 fn candidates_offer_bindable_flag_copies_and_only_laws_duckdb_judges() {
     let catalog = tables(&[("t", "a int")]);
-    let on_t = |call: Call| as_axiom(&call, &TableName::public("t")).expect("an axiom subject");
+    let on_t = |call: Call| axiom_on(&call, &TableName::public("t"));
     let axioms = axiom_candidates(&catalog);
     let expected_axioms = [
         unique_axiom("t", &["a"], false),

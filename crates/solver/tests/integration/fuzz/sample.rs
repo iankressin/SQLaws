@@ -10,7 +10,6 @@ const NUMERIC_DOMAIN: [&str; 10] =
 const NULL_DENOMINATOR: u64 = 4;
 const ATTEMPTS_PER_TARGET: usize = 10;
 
-type Dataset = BTreeMap<TableName, TableInstance>;
 type ForeignKeys = BTreeMap<TableName, BTreeMap<ColumnName, BTreeSet<ForeignKeyTarget>>>;
 
 struct SplitMix64(u64);
@@ -71,12 +70,7 @@ pub(crate) fn sample_valid_datasets(
     if target_count == 0 {
         return Vec::new();
     }
-    let empty: Dataset = spec
-        .catalog
-        .tables
-        .iter()
-        .map(|(name, schema)| (name.clone(), table_rows_of(schema, Vec::new())))
-        .collect();
+    let empty = normalize_inputs(&spec.catalog, &Dataset::new());
     let empty_included = is_valid(&empty);
     let mut accepted = if empty_included { vec![empty] } else { Vec::new() };
     let plan = build_sampling_plan(spec, bound);
@@ -94,10 +88,6 @@ pub(crate) fn sample_valid_datasets(
         rest.sort();
     }
     accepted
-}
-
-fn table_rows_of(schema: &TableSchema, rows: Vec<Row>) -> TableInstance {
-    TableInstance { columns: schema.columns.iter().map(|def| def.name.clone()).collect(), rows }
 }
 
 fn build_sampling_plan(spec: &CallSpec, bound: usize) -> SamplingPlan {
@@ -183,7 +173,8 @@ fn generate_dataset(spec: &CallSpec, plan: &SamplingPlan, rng: &mut SplitMix64) 
                 rows.push(Row { cells });
             }
         }
-        generated.insert(table_name.clone(), table_rows_of(schema, rows));
+        let columns = schema.columns.iter().map(|def| def.name.clone()).collect();
+        generated.insert(table_name.clone(), TableInstance { columns, rows });
     }
     generated
 }
@@ -197,8 +188,7 @@ fn resolve_column_source(
     let not_null_axiom =
         plan.not_null_columns.get(table).is_some_and(|cols| cols.contains(&column.name));
     let nullable = column.nullable && !not_null_axiom;
-    let targets = plan.foreign_keys.get(table).and_then(|cols| cols.get(&column.name));
-    let Some(targets) = targets.filter(|targets| !targets.is_empty()) else {
+    let Some(targets) = plan.foreign_keys.get(table).and_then(|cols| cols.get(&column.name)) else {
         return Some(ColumnSource::Unconstrained { ty: column.ty, nullable });
     };
     let mut pools = targets.iter().map(|target| non_null_parent_values(target, generated));

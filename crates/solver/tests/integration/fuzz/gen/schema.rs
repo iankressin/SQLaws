@@ -113,11 +113,7 @@ pub(crate) fn axiom_candidates(catalog: &Catalog) -> Vec<Call> {
             panic!("`{table}` must be a relation: {err:?}\ncatalog: {catalog:#?}")
         });
         let site = Site { subject: &subject, host: &host, form: Form::Axiom };
-        calls.extend(site_candidates(catalog, &site, |call| {
-            as_axiom(call, table).unwrap_or_else(|err| {
-                panic!("{call:?} must turn into an axiom on {table}: {err:?}")
-            })
-        }));
+        calls.extend(site_candidates(catalog, &site, |call| axiom_on(call, table)));
     }
     calls
 }
