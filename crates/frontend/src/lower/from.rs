@@ -364,16 +364,5 @@ impl Lowerer<'_> {
 }
 
 pub(super) fn contains_limit(plan: &RelationalExpression) -> bool {
-    match plan {
-        RelationalExpression::Limit { .. } => true,
-        RelationalExpression::Scan { .. } => false,
-        RelationalExpression::Rename { input, .. }
-        | RelationalExpression::Distinct { input }
-        | RelationalExpression::Filter { input, .. }
-        | RelationalExpression::Project { input, .. }
-        | RelationalExpression::Aggregate { input, .. } => contains_limit(input),
-        RelationalExpression::Join { left, right, .. } => {
-            contains_limit(left) || contains_limit(right)
-        }
-    }
+    plan.nodes().into_iter().any(|node| matches!(node, RelationalExpression::Limit { .. }))
 }

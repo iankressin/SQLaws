@@ -56,30 +56,23 @@ struct SqlRenderer<'a> {
 
 #[must_use]
 pub(crate) fn render_sql(plan: &RelationalExpression) -> String {
-    let mut reserved_aliases = BTreeSet::new();
-    collect_exposed_aliases(plan, &mut reserved_aliases);
+    let reserved_aliases = plan.nodes().into_iter().filter_map(exposed_alias).collect();
     let mut renderer = SqlRenderer { next_subquery: 0, reserved_aliases };
     renderer.render_query(plan, SelectDistinct::All)
 }
 
-fn collect_exposed_aliases<'a>(plan: &'a RelationalExpression, aliases: &mut BTreeSet<&'a str>) {
-    match plan {
+fn exposed_alias(node: &RelationalExpression) -> Option<&str> {
+    match node {
         RelationalExpression::Scan { table, alias } => {
-            aliases.insert(alias.as_ref().unwrap_or_else(|| table.name()).as_str());
+            Some(alias.as_ref().unwrap_or_else(|| table.name()).as_str())
         }
-        RelationalExpression::Filter { input, .. }
-        | RelationalExpression::Project { input, .. }
-        | RelationalExpression::Aggregate { input, .. }
-        | RelationalExpression::Limit { input, .. }
-        | RelationalExpression::Distinct { input } => collect_exposed_aliases(input, aliases),
-        RelationalExpression::Join { left, right, .. } => {
-            collect_exposed_aliases(left, aliases);
-            collect_exposed_aliases(right, aliases);
-        }
-        RelationalExpression::Rename { input, alias } => {
-            aliases.insert(alias.as_str());
-            collect_exposed_aliases(input, aliases);
-        }
+        RelationalExpression::Rename { alias, .. } => Some(alias.as_str()),
+        RelationalExpression::Filter { .. }
+        | RelationalExpression::Project { .. }
+        | RelationalExpression::Aggregate { .. }
+        | RelationalExpression::Limit { .. }
+        | RelationalExpression::Distinct { .. }
+        | RelationalExpression::Join { .. } => None,
     }
 }
 
@@ -311,24 +304,12 @@ fn collect_filters(
     mut plan: &RelationalExpression,
 ) -> (&RelationalExpression, Vec<&ScalarExpression>) {
     let mut predicates = Vec::new();
-    loop {
-        match plan {
-            RelationalExpression::Filter { input, predicate } => {
-                predicates.push(predicate);
-                plan = input;
-            }
-            RelationalExpression::Scan { .. }
-            | RelationalExpression::Project { .. }
-            | RelationalExpression::Join { .. }
-            | RelationalExpression::Aggregate { .. }
-            | RelationalExpression::Limit { .. }
-            | RelationalExpression::Distinct { .. }
-            | RelationalExpression::Rename { .. } => {
-                predicates.reverse();
-                return (plan, predicates);
-            }
-        }
+    while let RelationalExpression::Filter { input, predicate } = plan {
+        predicates.push(predicate);
+        plan = input;
     }
+    predicates.reverse();
+    (plan, predicates)
 }
 
 fn column_scope_for_source<'a>(

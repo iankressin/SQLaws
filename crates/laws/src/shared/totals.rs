@@ -612,20 +612,7 @@ mod tests {
     }
 
     fn count_subplans(plan: &RelationalExpression, wanted: &RelationalExpression) -> usize {
-        let here = usize::from(plan == wanted);
-        let below = match plan {
-            RelationalExpression::Scan { .. } => 0,
-            RelationalExpression::Filter { input, .. }
-            | RelationalExpression::Project { input, .. }
-            | RelationalExpression::Aggregate { input, .. }
-            | RelationalExpression::Limit { input, .. }
-            | RelationalExpression::Distinct { input }
-            | RelationalExpression::Rename { input, .. } => count_subplans(input, wanted),
-            RelationalExpression::Join { left, right, .. } => {
-                count_subplans(left, wanted) + count_subplans(right, wanted)
-            }
-        };
-        here + below
+        plan.nodes().into_iter().filter(|node| *node == wanted).count()
     }
 
     #[test]

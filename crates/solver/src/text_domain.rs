@@ -138,68 +138,39 @@ impl TextDecoder<'_> {
 }
 
 fn collect_plan_literals(plan: &RelationalExpression, out: &mut Vocabulary) {
-    match plan {
-        RelationalExpression::Scan { .. } => {}
-        RelationalExpression::Filter { input, predicate } => {
-            collect_plan_literals(input, out);
-            collect_expr_literals(predicate, out);
-        }
-        RelationalExpression::Project { input, items } => {
-            collect_plan_literals(input, out);
-            for item in items {
-                collect_expr_literals(&item.expr, out);
-            }
-        }
-        RelationalExpression::Limit { input, limit } => {
-            out.ordered = true;
-            collect_plan_literals(input, out);
-            for key in &limit.keys {
-                collect_expr_literals(&key.expr, out);
-            }
-        }
-        RelationalExpression::Join { left, right, on, .. } => {
-            collect_plan_literals(left, out);
-            collect_plan_literals(right, out);
-            collect_expr_literals(on, out);
-        }
-        RelationalExpression::Aggregate { input, aggregates, .. } => {
-            out.ordered |=
-                aggregates.iter().any(|agg| matches!(agg.op, AggOp::Min(_) | AggOp::Max(_)));
-            collect_plan_literals(input, out);
-        }
-        RelationalExpression::Distinct { input } | RelationalExpression::Rename { input, .. } => {
-            collect_plan_literals(input, out);
-        }
+    out.ordered |= plan.nodes().into_iter().any(needs_text_order);
+    for scalar in plan.scalar_nodes() {
+        collect_scalar_literal(scalar, out);
     }
 }
 
-fn collect_expr_literals(scalar: &ScalarExpression, out: &mut Vocabulary) {
-    match scalar {
-        ScalarExpression::Literal(Literal::Text(text)) => {
-            out.words.insert(text.clone());
+fn needs_text_order(node: &RelationalExpression) -> bool {
+    match node {
+        RelationalExpression::Limit { .. } => true,
+        RelationalExpression::Aggregate { aggregates, .. } => {
+            aggregates.iter().any(|agg| matches!(agg.op, AggOp::Min(_) | AggOp::Max(_)))
         }
-        ScalarExpression::Column(_)
-        | ScalarExpression::Literal(
-            Literal::Null
-            | Literal::TypedNull(_)
-            | Literal::Int(_)
-            | Literal::Bool(_)
-            | Literal::Date(_)
-            | Literal::Timestamp(_)
-            | Literal::TimestampTz(_)
-            | Literal::Numeric(_),
-        ) => {}
-        ScalarExpression::Unary { expr, .. } => collect_expr_literals(expr, out),
-        ScalarExpression::Binary { op, left, right } => {
-            out.ordered |= *op == BinaryOp::TextBefore;
-            if op.pattern_case().is_some()
-                && let ScalarExpression::Literal(Literal::Text(pattern)) = right.as_ref()
-            {
-                out.patterns.insert((*op, pattern.clone()));
-            }
-            collect_expr_literals(left, out);
-            collect_expr_literals(right, out);
-        }
+        RelationalExpression::Scan { .. }
+        | RelationalExpression::Filter { .. }
+        | RelationalExpression::Project { .. }
+        | RelationalExpression::Join { .. }
+        | RelationalExpression::Distinct { .. }
+        | RelationalExpression::Rename { .. } => false,
+    }
+}
+
+fn collect_scalar_literal(scalar: &ScalarExpression, out: &mut Vocabulary) {
+    if let ScalarExpression::Literal(Literal::Text(text)) = scalar {
+        out.words.insert(text.clone());
+    }
+    let ScalarExpression::Binary { op, right, .. } = scalar else {
+        return;
+    };
+    out.ordered |= *op == BinaryOp::TextBefore;
+    if op.pattern_case().is_some()
+        && let ScalarExpression::Literal(Literal::Text(pattern)) = right.as_ref()
+    {
+        out.patterns.insert((*op, pattern.clone()));
     }
 }
 

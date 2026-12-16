@@ -9,8 +9,7 @@ pub(super) fn split_laws(
     if spec.laws.len() <= 1 {
         return vec![spec];
     }
-    let mut tables = BTreeSet::new();
-    collect_tables(plan, &mut tables);
+    let mut tables: BTreeSet<_> = plan.scanned_tables().into_iter().collect();
     let query_table_count = tables.len();
     for law in &spec.laws {
         collect_claim_tables(law, &mut tables);
@@ -34,8 +33,7 @@ pub(super) fn inputs(
     catalog: &Catalog,
     claims: &[Claim],
 ) -> (Catalog, Vec<Claim>) {
-    let mut pending = BTreeSet::new();
-    collect_tables(plan, &mut pending);
+    let mut pending: BTreeSet<_> = plan.scanned_tables().into_iter().collect();
     for law in laws {
         collect_claim_tables(law, &mut pending);
     }
@@ -73,7 +71,7 @@ fn axioms_by_table(axioms: &[Claim]) -> BTreeMap<&TableName, Vec<(usize, &Claim)
             if let Some(table) = required_row_source(&probe.rows) {
                 inputs.insert(table);
             } else {
-                collect_tables(&probe.rows, &mut inputs);
+                inputs.extend(probe.rows.scanned_tables());
             }
         }
         for table in inputs {
@@ -104,24 +102,6 @@ fn required_row_source(plan: &RelationalExpression) -> Option<&TableName> {
 
 fn collect_claim_tables<'a>(claim: &'a Claim, tables: &mut BTreeSet<&'a TableName>) {
     for probe in &claim.probes {
-        collect_tables(&probe.rows, tables);
-    }
-}
-
-fn collect_tables<'a>(plan: &'a RelationalExpression, tables: &mut BTreeSet<&'a TableName>) {
-    match plan {
-        RelationalExpression::Scan { table, .. } => {
-            tables.insert(table);
-        }
-        RelationalExpression::Filter { input, .. }
-        | RelationalExpression::Project { input, .. }
-        | RelationalExpression::Aggregate { input, .. }
-        | RelationalExpression::Limit { input, .. }
-        | RelationalExpression::Distinct { input }
-        | RelationalExpression::Rename { input, .. } => collect_tables(input, tables),
-        RelationalExpression::Join { left, right, .. } => {
-            collect_tables(left, tables);
-            collect_tables(right, tables);
-        }
+        tables.extend(probe.rows.scanned_tables());
     }
 }

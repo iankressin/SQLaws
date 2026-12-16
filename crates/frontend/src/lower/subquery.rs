@@ -130,7 +130,7 @@ impl Lowerer<'_> {
         let [value] = scalar.output_schema.columns.as_slice() else {
             return Err(self.unsupported("multi-column scalar subquery", test.query.span()));
         };
-        if !at_most_one_row(&scalar.plan) {
+        if scalar.plan.max_rows().is_none_or(|rows| rows > 1) {
             return Err(self
                 .unsupported("scalar subquery could return more than one row", test.query.span()));
         }
@@ -282,24 +282,6 @@ fn target(item: &SelectItem) -> Option<&Expr> {
         return None;
     };
     Some(unwrap_nested(expr))
-}
-
-fn at_most_one_row(plan: &RelationalExpression) -> bool {
-    match plan {
-        RelationalExpression::Scan { .. } => false,
-        RelationalExpression::Filter { input, .. }
-        | RelationalExpression::Project { input, .. }
-        | RelationalExpression::Distinct { input }
-        | RelationalExpression::Rename { input, .. } => at_most_one_row(input),
-        RelationalExpression::Aggregate { input, group_by, .. } => {
-            group_by.is_empty() || at_most_one_row(input)
-        }
-        RelationalExpression::Limit { input, limit } => limit.count <= 1 || at_most_one_row(input),
-        RelationalExpression::Join { kind, left, right, .. } => match kind {
-            JoinKind::Inner | JoinKind::Left => at_most_one_row(left) && at_most_one_row(right),
-            JoinKind::Semi | JoinKind::Anti => at_most_one_row(left),
-        },
-    }
 }
 
 fn inner_alias(outer: &FromScope) -> RelationName {

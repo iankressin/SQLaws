@@ -23,17 +23,14 @@ pub(crate) fn lower_err(schema_toml: &str, sql: &str) -> FrontendError {
 }
 
 pub(crate) fn filter_predicate(plan: &RelationalExpression) -> String {
-    match plan {
-        RelationalExpression::Filter { predicate, .. } => predicate.to_string(),
-        RelationalExpression::Project { input, .. }
-        | RelationalExpression::Limit { input, .. }
-        | RelationalExpression::Distinct { input }
-        | RelationalExpression::Aggregate { input, .. }
-        | RelationalExpression::Rename { input, .. } => filter_predicate(input),
-        RelationalExpression::Scan { .. } | RelationalExpression::Join { .. } => {
-            panic!("expected a Filter in {plan}")
+    let predicate = plan.nodes().into_iter().find_map(|node| {
+        if let RelationalExpression::Filter { predicate, .. } = node {
+            Some(predicate)
+        } else {
+            None
         }
-    }
+    });
+    predicate.unwrap_or_else(|| panic!("expected a Filter in {plan}")).to_string()
 }
 
 pub(crate) fn where_predicate(schema_toml: &str, select_from: &str, condition: &str) -> String {
