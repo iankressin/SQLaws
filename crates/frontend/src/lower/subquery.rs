@@ -83,8 +83,7 @@ impl Lowerer<'_> {
         if let Some(test) = self.scalar_comparison(predicate)? {
             return Ok((self.lower_scalar_comparison(input, from, &test)?, None));
         }
-        let term = self.lower_local_expr(predicate, schema, from, None)?;
-        Ok((input, Some(term)))
+        Ok((input, Some(self.lower_local_expr(predicate, schema, from, None)?)))
     }
 
     fn scalar_comparison<'a>(&self, expr: &'a Expr) -> Result<Option<ScalarComparison<'a>>> {

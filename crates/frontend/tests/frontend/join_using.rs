@@ -26,7 +26,6 @@ mismatch_text(id text not null, note text)
 mismatch_ts(event_day timestamp not null, extra int)
 ";
 
-/// Asserts that the error spans the last occurrence of `spanned` in `sql`.
 fn assert_span_is_last_occurrence(sql: &str, err: &FrontendError, spanned: &str) {
     assert_eq!(span_text(sql, err), spanned, "`{sql}`");
     assert_eq!(err.span().map(|span| span.offset), sql.rfind(spanned), "`{sql}`");
@@ -267,13 +266,20 @@ SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY a.x
         Scan public.a
         Scan public.b
   columns: x int not null, cnt int not null
-SELECT COUNT(x) AS c, COUNT(b.x) AS cb, SUM(x) AS s FROM a LEFT JOIN b USING (x)
-  Project [c AS c, cb AS cb, s AS s]
-    Aggregate [aggs: COUNT(public.a.x) AS c, COUNT(b.x) AS cb, SUM(public.a.x) AS s]
+SELECT COUNT(x) AS c, SUM(x) AS s FROM a LEFT JOIN b USING (x)
+  Project [c AS c, s AS s]
+    Aggregate [aggs: COUNT(public.a.x) AS c, SUM(public.a.x) AS s]
       Join [LEFT ON public.a.x = public.b.x]
         Scan public.a
         Scan public.b
-  columns: c int not null, cb int not null, s int
+  columns: c int not null, s int
+SELECT a.x, j.x AS jx, COUNT(x) AS cx, COUNT(b.x) AS cbx, SUM(j.x) AS sx FROM a LEFT JOIN b USING (x) AS j GROUP BY x
+  Project [a.x AS x, public.a.x AS jx, cx AS cx, cbx AS cbx, sx AS sx]
+    Aggregate [group_by: public.a.x; aggs: COUNT(public.a.x) AS cx, COUNT(b.x) AS cbx, SUM(public.a.x) AS sx]
+      Join [LEFT ON public.a.x = public.b.x]
+        Scan public.a
+        Scan public.b
+  columns: x int not null, jx int not null, cx int not null, cbx int not null, sx int
 ## temporal_predicates_and_same_type_casts_apply_to_merged_columns
 SELECT ta.id FROM ta JOIN tb USING (event_day) WHERE event_day = '2026-11-01'
   Project [ta.id AS id]

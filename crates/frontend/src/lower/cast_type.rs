@@ -135,11 +135,13 @@ impl CastTarget {
                 plain(CastType::Text)
             }
             DataType::Date => plain(CastType::Date),
-            DataType::Timestamp(precision, time_zone) => Ok(Some(Self {
-                ty: timestamp_type(*time_zone),
-                rounding: rounding_precision(*precision),
-                typmod: None,
-            })),
+            DataType::Timestamp(precision, time_zone) => {
+                let ty = match time_zone {
+                    TimezoneInfo::None | TimezoneInfo::WithoutTimeZone => CastType::Timestamp,
+                    TimezoneInfo::WithTimeZone | TimezoneInfo::Tz => CastType::TimestampTz,
+                };
+                Ok(Some(Self { ty, rounding: rounding_precision(*precision), typmod: None }))
+            }
             DataType::Numeric(info) | DataType::Decimal(info) | DataType::Dec(info) => {
                 let typmod = numeric_typmod(info)?;
                 Ok(Some(Self { ty: CastType::Numeric, rounding: None, typmod }))
@@ -185,11 +187,4 @@ fn numeric_typmod(info: &ExactNumberInfo) -> Result<Option<NumericTypmod>, Numer
         ExactNumberInfo::PrecisionAndScale(precision, scale) => (precision, scale),
     };
     Ok(Some(NumericTypmod::from_raw(precision, scale)?))
-}
-
-const fn timestamp_type(time_zone: TimezoneInfo) -> CastType {
-    match time_zone {
-        TimezoneInfo::None | TimezoneInfo::WithoutTimeZone => CastType::Timestamp,
-        TimezoneInfo::WithTimeZone | TimezoneInfo::Tz => CastType::TimestampTz,
-    }
 }

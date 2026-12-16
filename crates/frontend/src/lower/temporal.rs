@@ -354,7 +354,7 @@ America/Sao_Paulo | timestamptz -infinity | timestamp -infinity
 America/Sao_Paulo | timestamptz -infinity | date -infinity
 ";
 
-    // PostgreSQL 16 returns 4714-11-24 BC for the last cast, a value below the date range that
+    // PostgreSQL 16 returns 4714-11-23 BC for the last cast, a value below the date range that
     // DATE input rejects with "date out of range".
     const OUT_OF_RANGE_CASTS: &str = "
 +00 | date 294277-01-01 | timestamp 294277-01-01
@@ -387,8 +387,11 @@ America/Sao_Paulo | timestamptz infinity | timestamp infinity
 -05 | timestamptz 4714-11-24 00:00:00+00 BC | timestamp -infinity .. timestamp 4714-11-24 00:00:00 BC
 ";
 
+    const UTC: &str = "+00";
+
     /// The rows of `table`: a session zone (hours east of UTC, or a zone name), a typed value and
-    /// the last cell.
+    /// the expected result: a typed value in `CASTS`, a placement in `PLACEMENTS`, and the target
+    /// type and the rejected input in `OUT_OF_RANGE_CASTS`.
     fn rows(table: &str) -> impl Iterator<Item = (SessionSettings, TemporalValue, &str)> {
         table.lines().filter(|line| !line.is_empty()).map(|line| {
             let cells: Vec<&str> = line.split(" | ").collect();
@@ -419,7 +422,7 @@ America/Sao_Paulo | timestamptz infinity | timestamp infinity
     /// A value written as its type and its text, read in UTC.
     fn value(typed: &str) -> TemporalValue {
         let (ty, text) = typed.split_once(' ').expect("a type and a value");
-        TemporalValue::parse(temporal_type(ty), text, &session("0")).expect("valid value")
+        TemporalValue::parse(temporal_type(ty), text, &session(UTC)).expect("valid value")
     }
 
     /// One value, or two values with ` .. ` between them for a placement strictly between them.
@@ -441,8 +444,8 @@ America/Sao_Paulo | timestamptz infinity | timestamp infinity
 
     #[test]
     fn casts_past_the_timestamp_or_date_range_fail() {
-        for (session, source, error) in rows(OUT_OF_RANGE_CASTS) {
-            let (target, input) = error.split_once(' ').expect("a type and an input");
+        for (session, source, expected_error) in rows(OUT_OF_RANGE_CASTS) {
+            let (target, input) = expected_error.split_once(' ').expect("a type and an input");
             let target = temporal_type(target);
             let error = TemporalError::OutOfRange { ty: target.sql_type(), input: input.into() };
             assert_eq!(source.cast(target, &session), Err(error), "{source:?} as {target:?}");

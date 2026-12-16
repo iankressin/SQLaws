@@ -70,7 +70,7 @@ struct Decoder {
     day_of_year: i64,
     time: TimeOfDay,
     offset_east: i32,
-    zone_name: Option<InputZone>,
+    named_zone: Option<InputZone>,
     meridiem: Option<Meridiem>,
     era: Era,
     text_month: bool,
@@ -127,7 +127,7 @@ impl Decoder {
         }
         let zone = ZoneRules::named(text)
             .ok_or_else(|| DecodeError::UnknownTimeZone { name: text.to_owned() })?;
-        self.zone_name = Some(InputZone::Named { zone });
+        self.named_zone = Some(InputZone::Named { zone });
         Ok(FieldMask::ZONE)
     }
 
@@ -254,7 +254,7 @@ impl Decoder {
     // A DST modifier only adjusts a fixed zone given in the same literal.
     fn input_zone(&mut self) -> Result<InputZone, DecodeError> {
         let modified = self.seen.contains(FieldMask::DST_MODIFIER);
-        match self.zone_name.take() {
+        match self.named_zone.take() {
             Some(_) if modified => Err(DecodeError::Malformed),
             Some(zone) => Ok(zone),
             None if self.seen.contains(FieldMask::ZONE) => {

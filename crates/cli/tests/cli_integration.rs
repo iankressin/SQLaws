@@ -12,12 +12,13 @@
 //! --   snapshot: session_unknown_time_zone_stderr
 //! ```
 //!
-//! A `-- check:` line runs `sqlws check --schema tests/fixtures/<schema> [args] <fixture>`, where
-//! `<schema> with <key> = <value>` stands for a copy of `<schema>` that sets `<key>` this way in
-//! place of its own `<key> = ...` line. `=> A, B` adds `--format json` and expects these outcomes
-//! in law order, through every file of the run, a violation sentence on exactly the violated laws,
-//! an empty stderr, and exit 1 when a law is violated, else 0. `=> error: <message>` expects exit
-//! 2, an empty stdout, and `<message>` in stderr.
+//! A `-- check:` line runs `sqlws check --schema tests/fixtures/<schema> [args] <fixture>`. In
+//! `<schema> [args] with <key> = <value>`, the schema is a copy of `<schema>` that starts with the
+//! line `<key> = <value>` and drops its own one-line `<key> = ...` entry, if any. `=> A, B` adds
+//! `--format json` and expects these outcomes in law order, through every file of the run, a
+//! violation sentence on exactly the violated laws, an empty stderr, and exit 1 when a law is
+//! violated, else 0. `=> error: <message>` expects exit 2, an empty stdout, and `<message>` in
+//! stderr.
 //!
 //! The indented lines below a check assert on its output. For an error that is its stderr, which
 //! must not quote the check lines. Otherwise the JSON assertions read the JSON report, and the
@@ -52,7 +53,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{self, Command, Stdio};
 use std::{fs, panic, thread};
 
 use serde_json::Value;
@@ -140,6 +141,7 @@ type Sections = Vec<(String, String)>;
 struct Check {
     query: String,
     schema: String,
+    schema_file: String,
     args: Vec<String>,
     expected: Expected,
     text: Vec<TextAssertion>,
@@ -180,7 +182,8 @@ impl Check {
     fn new(query: &str, schema: String, args: Vec<String>, expected: Expected) -> Self {
         let query = query.to_owned();
         let (text, json, json_snapshot) = (Vec::new(), Vec::new(), None);
-        Self { query, schema, args, expected, text, json, json_snapshot }
+        let schema_file = schema.clone();
+        Self { query, schema, schema_file, args, expected, text, json, json_snapshot }
     }
 
     fn parse(query: &str, declaration: &str) -> Self {
@@ -193,12 +196,16 @@ impl Check {
         };
         let mut words = invocation.split_whitespace().map(str::to_owned);
         let schema = words.next().unwrap_or_else(|| panic!("`{query}`: a check needs a schema"));
-        let schema = overlay.map_or_else(|| fixture(&schema), |line| overlay_schema(&schema, line));
         let expected = match expected.strip_prefix("error: ") {
             Some(message) => Expected::Error(message.to_owned()),
             None => Expected::Outcomes(expected.split(", ").map(str::to_owned).collect()),
         };
-        Self::new(query, schema, words.collect(), expected)
+        let mut check = Self::new(query, fixture(&schema), words.collect(), expected);
+        if let Some(line) = overlay {
+            check.schema_file = overlay_schema(&schema, line);
+            check.schema = format!("{} with {line}", check.schema);
+        }
+        check
     }
 
     fn law_folder(query: &str) -> Option<Self> {
@@ -242,7 +249,7 @@ impl Check {
         let mut args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         args.extend(format.into_iter().flat_map(|format| ["--format", format]));
         args.push(&self.query);
-        run_sqlws(&self.schema, &args, b"")
+        run_sqlws(&self.schema_file, &args, b"")
     }
 
     fn verify(&self) -> Sections {
@@ -354,20 +361,27 @@ impl Check {
     }
 }
 
-/// Writes the copy of fixture `schema` in which `line` replaces the line setting the same key, or
-/// comes first when none does, and returns the path of the copy.
+/// Writes the copy of fixture `schema` that starts with `line`, which sets `<key>`, and drops the
+/// one-line `<key> = ...` entry of `schema` if it has one, and returns the path of the copy. The copy
+/// is renamed into place, so a sqlws run in another test process never reads it half-written.
 fn overlay_schema(schema: &str, line: &str) -> String {
     let (key, _) = line.split_once(" = ").unwrap_or_else(|| panic!("`{line}` should set a key"));
+    assert!(!line.contains(" --"), "`{line}`: arguments go before ` with `");
     let replaced = format!("{key} = ");
     let base = fs::read_to_string(fixture(schema)).expect("an overlaid schema should be readable");
-    let kept: Vec<&str> =
-        base.lines().filter(|base_line| !base_line.starts_with(&replaced)).collect();
-    let toml = format!("{line}\n{}", kept.join("\n"));
+    let (dropped, kept): (Vec<&str>, Vec<&str>) =
+        base.lines().partition(|base_line| base_line.starts_with(&replaced));
+    let one_line =
+        |entry: &&str| entry.matches(['[', '{']).count() == entry.matches([']', '}']).count();
+    assert!(dropped.iter().all(one_line), "`{schema}` should set `{key}` on one line");
+    let toml = format!("{line}\n{}\n", kept.join("\n"));
     let mut hasher = DefaultHasher::new();
     toml.hash(&mut hasher);
     let path =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{:x}-{schema}", hasher.finish()));
-    fs::write(&path, toml).expect("the overlaid schema should be writable");
+    let partial = path.with_extension(format!("{}.partial", process::id()));
+    fs::write(&partial, toml).expect("the overlaid schema should be writable");
+    fs::rename(&partial, &path).expect("the overlaid schema should move into place");
     path.to_str().expect("the overlaid schema path should be UTF-8").to_owned()
 }
 
@@ -531,9 +545,12 @@ fn every_directive_law_has_a_fixture_folder() {
             assert!(!queries.is_empty(), "`{law}/{verdict}` should hold at least one .sql file");
         }
     }
-    let entries = fs::read_dir(&laws).expect("the law fixtures should be listable");
-    let folders = entries.filter(|entry| entry.as_ref().is_ok_and(|entry| entry.path().is_dir()));
-    assert_eq!(folders.count(), directive_laws.len(), "a law folder names no directive law");
+    for entry in fs::read_dir(&laws).expect("the law fixtures should be listable") {
+        let path = entry.expect("a law fixture entry should be readable").path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let names_a_law = directive_laws.iter().any(|law| law.as_str() == name);
+        assert!(!path.is_dir() || names_a_law, "law folder `{name}` names no directive law");
+    }
 }
 
 fn assert_one_file_report(args: &[&str], stdin: &[u8], code: i32, source: &str, variant: &str) {

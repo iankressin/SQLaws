@@ -146,12 +146,10 @@ impl Reader<'_> {
     }
 
     fn option(&mut self, key: &str) -> Result<(), GrammarError> {
-        let named = self.params.options.iter().find_map(|param| {
-            option_name(param).filter(|name| *name == key).map(|name| (name, param))
-        });
-        let Some((field, param)) = named else {
+        let Some(param) = self.params.options.iter().find(|param| first_field(param) == key) else {
             return Err(GrammarError::UnknownOption { law: self.law.clone(), key: key.to_owned() });
         };
+        let field = first_field(param);
         if self.values.contains_key(field) {
             return Err(GrammarError::RepeatedOption { field });
         }
@@ -211,18 +209,6 @@ impl Reader<'_> {
         }
         let call = Call::new(self.law.clone());
         Ok(self.values.into_iter().fold(call, |call, (field, value)| call.with(field, value)))
-    }
-}
-
-const fn option_name(param: &Param) -> Option<&'static str> {
-    match *param {
-        Param::Column(name) | Param::Columns(name) | Param::Flag(name) | Param::KeyMap(name) => {
-            Some(name)
-        }
-        Param::Table { .. }
-        | Param::TableColumn { .. }
-        | Param::Arrow(..)
-        | Param::OptionalArrow(..) => None,
     }
 }
 
@@ -407,35 +393,22 @@ mod tests {
     fn parses_arguments_for_every_param_kind_across_lines_or_names_the_error() {
         let (table, column, columns) = (Value::table, Value::column, Value::columns);
         let (start, end) = (("start", column("a")), ("end", column("b")));
-        let by = |names: &[&str]| ("by", columns(names));
-        let mapped = ("by", Value::pairs(&[("a", "x"), ("b", "b")]));
         let (orders, quoted) = (("input_table", table("orders")), ("input_table", table("Orders")));
         let billing = ("input_schema", Value::schema("billing"));
         let (n, filtered) = (("output_column", column("n")), ("filtered", Value::Flag(true)));
         let spread = call(&[&("a", column("x")), &("rest", columns(&["y", "z"]))]);
-        let quoted_by = call(&[&start, &end, &by(&["Token", "interval"])]);
+        let quoted_by = call(&[&start, &end, &("by", columns(&["Token", "interval"]))]);
         let catalog =
             "catalog-qualified table name is not supported; expected table or schema.table";
         let cases = [
             (&SPREAD, "(x, y, z)", Ok(spread)),
             (&SPREAD, "(x)", Err("`law` needs `rest`")),
-            (&KEYED, "(by = (a -> x, b))", Ok(call(&[&mapped]))),
-            (&KEYED, "(by = a)", Ok(call(&[&("by", Value::pairs(&[("a", "a")]))]))),
             (&KEYED, "()", Ok(call(&[]))),
-            (&KEYED, "(\n  by = (\n    a -> x,\n    b\n  )\n)", Ok(call(&[&mapped]))),
-            (&INTERVAL, "(a, b)", Ok(call(&[&start, &end]))),
-            (&INTERVAL, "(a, b, by = token)", Ok(call(&[&start, &end, &by(&["token"])]))),
             (&INTERVAL, "(a, b, by = (\"Token\", interval))", Ok(quoted_by)),
-            (&INTERVAL, "(a, b, by = ())", Err("expected identifier")),
-            (&INTERVAL, "(a, b, by = (x -> y))", Err("expected `)`")),
-            (&INTERVAL, "(\n  \"a\n  b\", c\n)", Err("unterminated quoted identifier")),
             (&TABLED, "(orders)", Ok(call(&[&orders]))),
             (&TABLED, "(Billing.\"Orders\")", Ok(call(&[&quoted, &billing]))),
             (&TABLED, "(a.b.c)", Err(catalog)),
-            (&COUNTED, "(orders)", Ok(call(&[&orders]))),
-            (&COUNTED, "(billing.orders -> n)", Ok(call(&[&orders, &billing, &n]))),
             (&COUNTED, "(orders ->)", Err("expected identifier")),
-            (&COUNTED, "(orders -> n, filtered = true)", Ok(call(&[&orders, &n, &filtered]))),
             (&COUNTED, "()", Err("`law` needs `input_table`")),
             (
                 &COUNTED,

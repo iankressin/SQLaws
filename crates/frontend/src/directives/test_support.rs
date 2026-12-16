@@ -21,13 +21,11 @@ pub(crate) const COUNTED: Params = Params {
     subject: SubjectFields::OUTPUT,
 };
 
-pub(crate) type Field = (&'static str, Value);
-
 pub(crate) fn law() -> LawName {
     LawName::new("law")
 }
 
 /// A call of [`law`] with `fields`.
-pub(crate) fn call(fields: &[&Field]) -> Call {
+pub(crate) fn call(fields: &[&(&str, Value)]) -> Call {
     fields.iter().fold(Call::new(law()), |call, (field, value)| call.with(field, value.clone()))
 }

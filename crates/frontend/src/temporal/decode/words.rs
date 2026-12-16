@@ -18,7 +18,7 @@ impl Decoder {
             return self.keyword(keyword);
         }
         let zone = ZoneRules::named(word).ok_or(DecodeError::Malformed)?;
-        self.zone_name = Some(InputZone::Named { zone });
+        self.named_zone = Some(InputZone::Named { zone });
         Ok(FieldMask::ZONE)
     }
 
@@ -40,7 +40,7 @@ impl Decoder {
                 let zone = ZoneRules::named(name)
                     .ok_or_else(|| DecodeError::UnknownTimeZone { name: name.to_owned() })?;
                 let abbreviation = word.to_owned();
-                self.zone_name = Some(InputZone::Abbreviated { abbreviation, zone });
+                self.named_zone = Some(InputZone::Abbreviated { abbreviation, zone });
                 Ok(FieldMask::DYNAMIC_ZONE | FieldMask::ZONE)
             }
         }

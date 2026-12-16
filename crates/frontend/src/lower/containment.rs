@@ -206,11 +206,7 @@ impl Lowerer<'_> {
             ((!clauses.is_empty()).then_some(span), "clause inside a range constructor"),
         ];
         self.reject_clauses(span, modifiers)?;
-        args.iter().map(|arg| self.positional_arg(arg)).collect()
-    }
-
-    fn positional_arg<'f>(&self, arg: &'f FunctionArg) -> Result<&'f Expr> {
-        match arg {
+        let positional = |arg: &'f FunctionArg| match arg {
             FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => Ok(expr),
             FunctionArg::Unnamed(
                 FunctionArgExpr::QualifiedWildcard(_)
@@ -221,7 +217,8 @@ impl Lowerer<'_> {
             | FunctionArg::ExprNamed { .. } => {
                 Err(self.unsupported("named or wildcard range constructor argument", arg.span()))
             }
-        }
+        };
+        args.iter().map(positional).collect()
     }
 }
 

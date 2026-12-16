@@ -1,7 +1,3 @@
-axioms = [
-  { kind = "unique", schema = "public", table = "orders", columns = ["order_id"] },
-  { kind = "foreign_key", child_schema = "billing", child_table = "invoices", child_column = "order_id", parent_schema = "public", parent_table = "orders", parent_column = "order_id" },
-]
 tables = [
   { schema = "billing", name = "invoices", columns = [
     { name = "invoice_id", type = "int", nullable = false },
@@ -9,3 +5,18 @@ tables = [
   ] },
   { schema = "public", name = "orders", columns = [{ name = "order_id", type = "int", nullable = false }] },
 ]
+
+[[axioms]]
+kind = "unique"
+schema = "public"
+table = "orders"
+columns = ["order_id"]
+
+[[axioms]]
+kind = "foreign_key"
+child_schema = "billing"
+child_table = "invoices"
+child_column = "order_id"
+parent_schema = "public"
+parent_table = "orders"
+parent_column = "order_id"

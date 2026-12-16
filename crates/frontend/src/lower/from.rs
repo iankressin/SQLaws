@@ -112,8 +112,13 @@ impl Lowerer<'_> {
         using: UsingClause<'_>,
         kind: JoinKind,
     ) -> Result<(ScalarExpression, FromScope)> {
-        let alias_name =
-            self.check_using_alias(&left_scope, &right_table.scope_name, using.alias)?;
+        if let Some(ident) = using.alias {
+            let qualifier = TableQualifier::unqualified(relation_name(ident));
+            if left_scope.has_scope(&qualifier) || right_table.scope_name.conflicts_with(&qualifier)
+            {
+                return Err(self.ir_error(IrError::DuplicateTableScope(qualifier), ident.span));
+            }
+        }
         let mut seen = BTreeSet::new();
         let mut merged = Vec::with_capacity(using.cols.len());
         let mut equalities = Vec::with_capacity(using.cols.len());
@@ -131,23 +136,9 @@ impl Lowerer<'_> {
         }
         let on = fold(BinaryOp::And, equalities)
             .ok_or_else(|| self.unsupported("empty JOIN USING column list", using.span))?;
-        let next_scope = left_scope.extend_using(right_table, merged, alias_name);
+        let next_scope =
+            left_scope.extend_using(right_table, merged, using.alias.map(relation_name));
         Ok((on, next_scope))
-    }
-
-    fn check_using_alias(
-        &self,
-        left_scope: &FromScope,
-        right_scope_name: &TableQualifier,
-        alias: Option<&Ident>,
-    ) -> Result<Option<RelationName>> {
-        let Some(ident) = alias else { return Ok(None) };
-        let name = relation_name(ident);
-        let qualifier = TableQualifier::unqualified(name.clone());
-        if left_scope.has_scope(&qualifier) || right_scope_name.conflicts_with(&qualifier) {
-            return Err(self.ir_error(IrError::DuplicateTableScope(qualifier), ident.span));
-        }
-        Ok(Some(name))
     }
 
     fn lower_using_column(
@@ -179,8 +170,7 @@ impl Lowerer<'_> {
             kind == JoinKind::Inner && left.ty.typmod.is_some() && right.ty.typmod.is_none();
         let source = if prefer_right { right } else { left };
         let ty = ColumnType { typmod, ..left.ty };
-        let merged = BoundColumn { name, target: source.target.clone(), ty, merged: true };
-        Ok((merged, eq))
+        Ok((BoundColumn { name, target: source.target.clone(), ty, merged: true }, eq))
     }
 
     fn join_kind_and_constraint<'j>(

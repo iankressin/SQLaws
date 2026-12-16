@@ -13,13 +13,6 @@ type Case = (String, &'static str);
 const INTEGER_TARGETS: [IntegerTarget; 3] =
     [IntegerTarget::SmallInt, IntegerTarget::Int, IntegerTarget::BigInt];
 
-fn recorded_cases() -> Vec<Case> {
-    tsv::rows(include_str!("pg16_cases.tsv"), ["input", "expected"])
-        .into_iter()
-        .map(|[input, expected]| (tsv::unescape(input), expected))
-        .collect()
-}
-
 /// Cases whose input is `prefix + fill.repeat(count) + suffix`.
 fn long_cases(table: &'static str) -> Vec<Case> {
     tsv::rows(table, ["prefix", "fill", "count", "suffix", "expected"])
@@ -86,7 +79,9 @@ fn as_numeric((input, token): &Case) -> Option<String> {
 
 #[test]
 fn parses_like_postgres_16_with_every_recorded_outcome() {
-    let cases = recorded_cases();
+    let rows = tsv::rows(include_str!("pg16_cases.tsv"), ["input", "expected"]);
+    let cases: Vec<Case> =
+        rows.into_iter().map(|[input, expected]| (tsv::unescape(input), expected)).collect();
     assert!(cases.len() >= 200);
     let tokens: Vec<&str> = cases.iter().map(|(_, token)| *token).collect();
     for outcome in ["syntax", "overflow", "NaN", "Infinity", "-Infinity"] {
@@ -94,10 +89,6 @@ fn parses_like_postgres_16_with_every_recorded_outcome() {
     }
     assert!(tokens.iter().any(|token| token.starts_with("digest ")), "no digest case");
     tsv::assert_no_mismatches(&cases, as_numeric);
-}
-
-#[test]
-fn long_decimal_inputs_hit_postgres_16_digit_limits() {
     tsv::assert_no_mismatches(&long_cases(include_str!("pg16_long_decimal_cases.tsv")), as_numeric);
 }
 
