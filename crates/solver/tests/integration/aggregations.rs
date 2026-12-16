@@ -4,22 +4,20 @@ use sqlws_laws::Call;
 use crate::oracle::{assert_bag_eq, execute_in_duckdb};
 use crate::support::assert::{Verifier, assert_smt2_snapshot, law_smt2, verifier};
 use crate::support::dsl::{
-    agg_count, agg_count_star, agg_sum, aggregate, bin, cell, distinct, eq, filter, fk_axiom, gt,
-    input_table, inputs, int_lit, join, not_null_axiom, not_null_law, null_lit, preserves_sum_law,
-    project, project_columns, qcol, qref, row, scan, table_rows, tables, ucol, unique_axiom,
-    unique_law, uref,
+    agg_count, agg_count_star, agg_sum, aggregate, bin, cell, column_cells, distinct, eq, filter,
+    fk_axiom, gt, input_table, inputs, int_lit, join, not_null_axiom, not_null_law, null_lit,
+    preserves_sum_law, project, project_columns, qcol, qref, row, scan, table_rows, tables, ucol,
+    unique_axiom, unique_law, uref,
 };
 
 const LEFT_JOIN_ORDERS_AMOUNT_SQL: &str = concat!(
     "SELECT o.order_id AS order_id, o.amount AS total_amount ",
-    "FROM orders o ",
-    "LEFT JOIN payments p ON o.order_id = p.order_id",
+    "FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id",
 );
 
 const INNER_JOIN_ORDERS_CUSTOMERS_AMOUNT_SQL: &str = concat!(
     "SELECT o.order_id AS order_id, o.amount AS total_amount ",
-    "FROM orders o ",
-    "INNER JOIN customers c ON o.customer_id = c.customer_id",
+    "FROM orders o INNER JOIN customers c ON o.customer_id = c.customer_id",
 );
 
 const UNGROUPED_COUNT_DIVERGENCE_SQL: &str = concat!(
@@ -37,16 +35,14 @@ const GROUPED_COUNT_DIVERGENCE_SQL: &str = concat!(
 
 const CHAINED_LEFT_JOIN_GROUP_BY_SUM_SQL: &str = concat!(
     "SELECT o.order_id AS order_id, SUM(o.amount) AS total_amount ",
-    "FROM orders o ",
-    "LEFT JOIN payments p ON o.order_id = p.order_id ",
+    "FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id ",
     "GROUP BY o.order_id",
 );
 
 const GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL: &str = concat!(
     "SELECT o.id AS order_id, c.id AS customer_id, ",
     "COUNT(*) AS row_count, SUM(o.amount) AS total_amount ",
-    "FROM orders o ",
-    "LEFT JOIN customers c ON o.customer_id = c.id ",
+    "FROM orders o LEFT JOIN customers c ON o.customer_id = c.id ",
     "GROUP BY o.id, c.id",
 );
 
@@ -275,10 +271,7 @@ fn group_by_qualified_shared_bare_name_proves_laws_and_validates_null_key_counte
 
     let sql = GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL;
     let cx = keyed.violates(&plan, &not_null_law("customer_id"), sql);
-    assert!(
-        (0..cx.output.rows.len())
-            .any(|idx| cell(&cx.output, idx, "customer_id") == &CellValue::Null)
-    );
+    assert!(column_cells(&cx.output, "customer_id").contains(&CellValue::Null));
 }
 
 #[test]

@@ -245,18 +245,29 @@ pub(crate) fn tables(tables: &[(&str, &str)]) -> Catalog {
     catalog(tables.iter().map(|&(table, ddl)| table_schema(table, columns(ddl))).collect())
 }
 
-/// Columns written like SQL DDL, `"id int not null, note text"`: a column is nullable unless it
-/// says `not null`, as in SQL.
+/// Columns written like SQL DDL, `"id int not null, amount numeric(10,2)"`: a column is nullable
+/// unless it says `not null`, as in SQL.
 pub(crate) fn columns(ddl: &str) -> Vec<ColumnDef> {
     let definition = |text: &str| {
         let words: Vec<&str> = text.split_whitespace().collect();
-        match words.as_slice() {
-            [name, ty] => column(name, sql_type(ty), true),
-            [name, ty, "not", "null"] => column(name, sql_type(ty), false),
+        let (name, ty, nullable) = match words.as_slice() {
+            [name, ty] => (*name, *ty, true),
+            [name, ty, "not", "null"] => (*name, *ty, false),
             _ => panic!("expected `name type [not null]`, got `{text}`"),
-        }
+        };
+        ColumnDef { name: ColumnName::new(name), ty: column_type(ty), nullable }
     };
-    ddl.split(',').map(definition).collect()
+    ddl.split(", ").map(definition).collect()
+}
+
+fn column_type(name: &str) -> ColumnType {
+    let Some(typmod) = name.strip_prefix("numeric(").and_then(|rest| rest.strip_suffix(')')) else {
+        return sql_type(name).into();
+    };
+    let (precision, scale) = typmod.split_once(',').expect("numeric(precision,scale)");
+    let precision = precision.parse().expect("a numeric precision");
+    let scale = scale.parse().expect("a numeric scale");
+    ColumnType::numeric(Some(NumericTypmod::new(precision, scale).expect("a valid typmod")))
 }
 
 fn sql_type(name: &str) -> SqlType {

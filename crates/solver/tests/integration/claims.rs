@@ -10,9 +10,9 @@ use sqlws_solver::{SolverError, verify};
 
 use crate::law_checks::pin::pin_dataset;
 use crate::support::dsl::{
-    add, agg_count_star, agg_sum, aggregate, bound, eq, filter, gt, inputs, int_lit, is_null,
-    null_col, numeric_cell, numeric_col, project_columns, row, scan, table_catalog, table_rows,
-    tables, text_cell, text_lit, ucol, uref,
+    add, agg_count_star, agg_sum, aggregate, bound, eq, filter, gt, input_table, inputs, int_lit,
+    is_null, null_col, numeric_cell, project_columns, row, scan, table_catalog, table_rows, tables,
+    text_cell, text_lit, ucol, uref,
 };
 use crate::support::host::CatalogHost;
 
@@ -76,14 +76,6 @@ fn counted(input: RelationalExpression) -> RelationalExpression {
     filter(grouped, gt(ucol("n"), int_lit(1)))
 }
 
-fn input_rows<'a>(counterexample: &'a Counterexample, table: &str) -> &'a [Row] {
-    let instance = counterexample
-        .inputs
-        .get(&TableName::public(table))
-        .unwrap_or_else(|| panic!("counterexample has no `{table}` table: {counterexample:#?}"));
-    &instance.rows
-}
-
 #[test]
 fn null_probe_row_violates_and_fills_the_witness_until_an_axiom_claim_removes_it() {
     let law = claim("amount is never NULL", vec![probe(null_amount(orders()))]);
@@ -92,7 +84,7 @@ fn null_probe_row_violates_and_fills_the_witness_until_an_axiom_claim_removes_it
     assert_eq!(witness.row.cells.len(), 2, "the witness row follows the probe's columns");
     assert_eq!(witness.row.cells[1], CellValue::Null);
     assert!(
-        input_rows(&counterexample, "orders").contains(&witness.row),
+        input_table(&counterexample, "orders").rows.contains(&witness.row),
         "witness {witness:?} must be an `orders` row of {counterexample:#?}"
     );
 
@@ -126,7 +118,8 @@ fn duplicate_rows_are_found_by_a_grouped_count() {
     let (counterexample, witness) = violated(outcome(&orders(), &catalog, &[], &law, 3));
     assert_eq!(witness.row.cells[1], CellValue::Int(2));
     let id = &witness.row.cells[0];
-    let holders = input_rows(&counterexample, "orders")
+    let holders = input_table(&counterexample, "orders")
+        .rows
         .iter()
         .filter(|row| row.cells.first() == Some(id))
         .count();
@@ -167,7 +160,7 @@ fn total_is_one(sum_of_totals: ScalarExpression) -> RelationalExpression {
 
 #[test]
 fn numeric_witness_is_read_after_decimal_refinement() {
-    let catalog = table_catalog("t", vec![numeric_col("x", false)]);
+    let catalog = tables(&[("t", "x numeric not null")]);
     let plan = scan("t", None);
 
     let total = || ucol("total");

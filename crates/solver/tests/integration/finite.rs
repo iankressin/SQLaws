@@ -12,8 +12,8 @@ use crate::oracle::assert_bag_eq;
 use crate::support::assert::{Verifier, verifier};
 use crate::support::dsl::{
     agg_sum, aggregate, and, bin, bound, finite_axiom, finite_law, gt, inputs, neq, not_null_axiom,
-    numeric_cell, numeric_lit, numeric_typmod_col, project, row, scan, scan_where, spec,
-    table_catalog, table_rows, tables, ucol, uref,
+    numeric_cell, numeric_lit, project, row, scan, scan_where, spec, table_rows, tables, ucol,
+    uref,
 };
 
 type Dataset = BTreeMap<TableName, TableInstance>;
@@ -168,7 +168,7 @@ fn nan_breaks_finite_past_a_positive_filter_and_in_a_typmod_column() {
         "NaN sorts above every number"
     );
 
-    let typmod = verifier(table_catalog("t", vec![numeric_typmod_col("x", false, 10, 2)]), 2);
+    let typmod = verifier(tables(&[("t", "x numeric(10,2) not null")]), 2);
     assert_eq!(witness_of(&scan("t", None), &typmod, &law), Some(nan_witness()));
     typmod.proves(&t_without_nan(), &law);
 }

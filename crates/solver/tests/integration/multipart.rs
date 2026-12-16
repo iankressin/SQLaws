@@ -10,9 +10,9 @@ use crate::fuzz::sql_render::render_sql;
 use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
 use crate::support::assert::{law_smt2, verifier};
 use crate::support::dsl::{
-    agg_sum, aggregate, and, catalog, cell, columns, distinct, eq, fk_axiom, is_not_null, is_null,
-    join, neq, not_null_law, preserves_sum_law, project, q3col, q3ref, row, table_rows, text_cell,
-    unique_law,
+    agg_sum, aggregate, and, catalog, cell, column_cells, columns, distinct, eq, fk_axiom,
+    is_not_null, is_null, join, neq, not_null_law, preserves_sum_law, project, q3col, q3ref, row,
+    table_rows, text_cell, unique_law,
 };
 
 fn qtable(schema: &str, name: &str, ddl: &str) -> (TableName, TableSchema) {
@@ -22,6 +22,8 @@ fn qtable(schema: &str, name: &str, ddl: &str) -> (TableName, TableSchema) {
 fn qscan(table: &TableName) -> RelationalExpression {
     RelationalExpression::Scan { table: table.clone(), alias: None }
 }
+
+type Dataset = BTreeMap<TableName, TableInstance>;
 
 fn ids(id: i128) -> TableInstance {
     table_rows(&["id"], vec![row([CellValue::Int(id)])])
@@ -64,10 +66,7 @@ fn cross_schema_unaliased_inner_and_left_join_verify_and_replay() {
     let left_sql = render_sql(&left_plan);
     let left_cx = orders.violates(&left_plan, &not_null_note, &left_sql);
     assert_eq!(left_cx.inputs[&s1].rows.len(), 1);
-    assert!(
-        (0..left_cx.output.rows.len())
-            .any(|idx| cell(&left_cx.output, idx, "note") == &CellValue::Null)
-    );
+    assert!(column_cells(&left_cx.output, "note").contains(&CellValue::Null));
 
     let dup_cx = orders.violates(&left_plan, &unique_order, &left_sql);
     assert!(dup_cx.output.rows.len() >= 2);
@@ -235,27 +234,26 @@ fn duckdb_session_set_search_path_resolves_unqualified_tables_in_order() {
     ]);
 
     let mut session = DuckDbSession::open().expect("session must open");
-    let default_orders =
-        session.execute_one("SELECT id FROM orders", &cat, &data).expect("default public.orders");
-    assert_eq!(default_orders, ids(202));
+    assert_eq!(
+        query(&mut session, &cat, &data, "SELECT id FROM orders"),
+        ids(202),
+        "public.orders"
+    );
 
     session
         .set_search_path(&[SchemaName::new("billing"), SchemaName::public()])
         .expect("set search_path to billing, public");
-    let billing_first =
-        session.execute_one("SELECT id FROM orders", &cat, &data).expect("billing.orders first");
-    assert_eq!(billing_first, ids(101));
-    let explicit_public = session
-        .execute_one("SELECT id FROM public.orders", &cat, &data)
-        .expect("explicit public.orders");
-    assert_eq!(explicit_public, ids(202));
-    let fallback_public = session
-        .execute_one("SELECT id FROM customers", &cat, &data)
-        .expect("fallback to public.customers");
-    assert_eq!(fallback_public, ids(303));
+    let mut billing_first = |sql: &str| query(&mut session, &cat, &data, sql);
+    assert_eq!(billing_first("SELECT id FROM orders"), ids(101), "billing.orders first");
+    assert_eq!(billing_first("SELECT id FROM public.orders"), ids(202), "explicit public.orders");
+    assert_eq!(billing_first("SELECT id FROM customers"), ids(303), "fallback to public.customers");
 }
 
-fn special_search_path_fixture() -> (Catalog, BTreeMap<TableName, TableInstance>) {
+fn query(session: &mut DuckDbSession, cat: &Catalog, data: &Dataset, sql: &str) -> TableInstance {
+    session.execute_one(sql, cat, data).unwrap_or_else(|err| panic!("`{sql}` failed: {err:?}"))
+}
+
+fn special_search_path_fixture() -> (Catalog, Dataset) {
     let entries = [
         ("a,b", "orders", 1),
         ("o'reilly", "orders", 2),
@@ -281,28 +279,21 @@ fn duckdb_session_set_search_path_handles_empty_and_special_schema_names() {
         session.execute_one("SELECT id FROM orders", &cat, &data).is_err(),
         "empty search_path must not resolve unqualified public.orders"
     );
-    let explicit = session
-        .execute_one("SELECT id FROM public.orders", &cat, &data)
-        .expect("qualified table lookup must still work with empty search_path");
-    assert_eq!(explicit, ids(4));
+    let explicit = query(&mut session, &cat, &data, "SELECT id FROM public.orders");
+    assert_eq!(explicit, ids(4), "qualified lookup must still work with an empty search_path");
 
     for (schema, expected_id) in [("a,b", 1), ("o'reilly", 2), ("a\"b", 3)] {
         session
             .set_search_path(&[SchemaName::new(schema), SchemaName::public()])
             .unwrap_or_else(|err| panic!("set_search_path({schema:?}) failed: {err:?}"));
-        let actual = session
-            .execute_one("SELECT id FROM orders", &cat, &data)
-            .unwrap_or_else(|err| panic!("query with search_path={schema:?} failed: {err:?}"));
-        assert_eq!(actual, ids(expected_id));
+        let actual = query(&mut session, &cat, &data, "SELECT id FROM orders");
+        assert_eq!(actual, ids(expected_id), "search_path={schema:?}");
     }
 
     let special = [SchemaName::new("a,b"), SchemaName::new("o'reilly"), SchemaName::new("a\"b")];
     session.set_search_path(&special).expect("combined special schemas search_path must succeed");
     for (table, expected_id) in [("orders", 1), ("quote_only", 20), ("dquote_only", 30)] {
-        let sql = format!("SELECT id FROM {table}");
-        let actual = session
-            .execute_one(&sql, &cat, &data)
-            .unwrap_or_else(|err| panic!("{sql} failed: {err:?}"));
+        let actual = query(&mut session, &cat, &data, &format!("SELECT id FROM {table}"));
         assert_eq!(actual, ids(expected_id));
     }
 }

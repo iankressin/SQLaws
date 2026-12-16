@@ -111,12 +111,9 @@ pub(crate) fn verified_in_domain(
 
 #[test]
 fn bind_pairs_each_claim_with_its_call() {
-    use sqlws_ir::SqlType;
+    use crate::support::dsl::{not_null_law, scan, spec, tables, unique_axiom, unique_law};
 
-    use crate::support::dsl::{catalog, not_null_law, null_col, scan, spec, table_schema};
-    use crate::support::dsl::{unique_axiom, unique_law};
-
-    let catalog = catalog(vec![table_schema("t", vec![null_col("a", SqlType::Int)])]);
+    let catalog = tables(&[("t", "a int")]);
     let laws = vec![unique_law(&["a"], true), not_null_law("a")];
     let axioms = vec![unique_axiom("t", &["a"], false)];
     let spec = spec(catalog, axioms, laws.clone(), 2);

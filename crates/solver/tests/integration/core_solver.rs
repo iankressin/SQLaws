@@ -16,26 +16,22 @@ use crate::support::dsl::{
 
 const LEFT_JOIN_ORDERS_PAYMENTS_SQL: &str = concat!(
     "SELECT o.order_id AS order_id, p.payment_id AS payment_id ",
-    "FROM orders o ",
-    "LEFT JOIN payments p ON o.order_id = p.order_id",
+    "FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id",
 );
 
 const INNER_JOIN_ORDERS_PAYMENTS_SQL: &str = concat!(
     "SELECT o.order_id AS order_id, p.payment_id AS payment_id ",
-    "FROM orders o ",
-    "INNER JOIN payments p ON o.order_id = p.order_id",
+    "FROM orders o INNER JOIN payments p ON o.order_id = p.order_id",
 );
 
 const LEFT_JOIN_ORDERS_CUSTOMERS_SQL: &str = concat!(
     "SELECT o.order_id AS order_id, c.name AS name ",
-    "FROM orders o ",
-    "LEFT JOIN customers c ON o.customer_id = c.customer_id",
+    "FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id",
 );
 
 const SELF_JOIN_ORDERS_SQL: &str = concat!(
     "SELECT o1.order_id AS order_id, o2.order_id AS parent_order_id ",
-    "FROM orders o1 ",
-    "LEFT JOIN orders o2 ON o1.parent_id = o2.order_id",
+    "FROM orders o1 LEFT JOIN orders o2 ON o1.parent_id = o2.order_id",
 );
 
 fn orders_payments_catalog() -> Catalog {
@@ -95,11 +91,8 @@ fn id_amount_orders() -> Verifier {
 fn left_join_fan_out_breaks_unique_order_id_until_payments_are_unique() {
     let plan = orders_payments_join_plan(JoinKind::Left);
     let law = unique_law(&["order_id"], false);
-    let cx = orders_payments(3).with(vec![orders_key()]).violates(
-        &plan,
-        &law,
-        LEFT_JOIN_ORDERS_PAYMENTS_SQL,
-    );
+    let keyed = orders_payments(3).with(vec![orders_key()]);
+    let cx = keyed.violates(&plan, &law, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
     let orders = input_table(&cx, "orders");
     let payments = input_table(&cx, "payments");
     assert!(!orders.rows.is_empty() && orders.rows.len() <= 2);
@@ -233,15 +226,38 @@ fn preserves_sum_and_not_null_prove_together_on_projection() {
     );
 }
 
-#[test]
-fn bag_semantics_duplicate_rows_with_bool_and_text_break_unique() {
-    let items = tables(&[("items", "id int not null, active bool not null, tag text not null")]);
-    let plan = project_columns(scan("items", None), &["id", "active", "tag"]);
-    let law = unique_law(&["id", "active", "tag"], false);
-    let sql = "SELECT id, active, tag FROM items";
-    let cx = verifier(items, 3).violates(&plan, &law, sql);
+fn assert_two_identical_rows_break_unique(
+    items: &str,
+    plan: &RelationalExpression,
+    columns: &[&str],
+    sql: &str,
+) {
+    let cx =
+        verifier(tables(&[("items", items)]), 3).violates(plan, &unique_law(columns, false), sql);
     assert_eq!(cx.output.rows.len(), 2);
     assert_eq!(cx.output.rows[0], cx.output.rows[1]);
+}
+
+#[test]
+fn bag_semantics_keep_duplicate_bool_and_text_rows_even_through_a_rename() {
+    let all_columns = ["id", "active", "tag"];
+    let items = project_columns(scan("items", None), &all_columns);
+    let ddl = "id int not null, active bool not null, tag text not null";
+    assert_two_identical_rows_break_unique(
+        ddl,
+        &items,
+        &all_columns,
+        "SELECT id, active, tag FROM items",
+    );
+
+    let recent = rename(scan("items", None), "recent");
+    let sql = "WITH recent AS (SELECT * FROM items) SELECT * FROM recent";
+    assert_two_identical_rows_break_unique(
+        "id int not null, tag text",
+        &recent,
+        &["id", "tag"],
+        sql,
+    );
 }
 
 #[test]
@@ -279,7 +295,7 @@ fn dump_smt2_rejects_invalid_ir_inputs_and_zero_bound_is_unrepresentable() {
 }
 
 #[test]
-fn dump_smt2_left_join_unique_is_deterministic_and_matches_snapshot() {
+fn dump_smt2_left_join_unique_is_deterministic_ignores_a_rename_and_matches_snapshot() {
     let plan = orders_payments_join_plan(JoinKind::Left);
     let law = unique_law(&["order_id"], false);
     let test_spec = orders_payments(2).with(vec![orders_key()]).spec(&law);
@@ -287,26 +303,9 @@ fn dump_smt2_left_join_unique_is_deterministic_and_matches_snapshot() {
     let first = law_smt2(&plan, &test_spec, &law, 2).expect("dump_smt2 must succeed");
     let second = law_smt2(&plan, &test_spec, &law, 2).expect("second dump_smt2 must succeed");
     assert_eq!(first, second);
+    let renamed = law_smt2(&rename(plan, "renamed"), &test_spec, &law, 2);
+    assert_eq!(renamed, Ok(first.clone()), "a rename adds no SMT constraints");
     assert_smt2_snapshot("core_solver__left_join_unique_bound2", &first);
-}
-
-#[test]
-fn rename_keeps_duplicate_rows_and_adds_no_smt_constraints() {
-    let items = tables(&[("items", "id int not null, tag text")]);
-    let plan = rename(scan("items", None), "recent");
-    let law = unique_law(&["id", "tag"], false);
-    let sql = "WITH recent AS (SELECT * FROM items) SELECT * FROM recent";
-    let cx = verifier(items, 3).violates(&plan, &law, sql);
-    assert_eq!(cx.output.rows.len(), 2);
-    assert_eq!(cx.output.rows[0], cx.output.rows[1]);
-
-    let join_plan = orders_payments_join_plan(JoinKind::Left);
-    let join_law = unique_law(&["order_id"], false);
-    let join_spec = orders_payments(2).with(vec![orders_key()]).spec(&join_law);
-    assert_eq!(
-        law_smt2(&rename(join_plan.clone(), "renamed"), &join_spec, &join_law, 2),
-        law_smt2(&join_plan, &join_spec, &join_law, 2),
-    );
 }
 
 #[test]
