@@ -9,8 +9,13 @@ SQLWS works locally from a `schema.toml` file. It needs no database connection.
 
 ## Get started
 
-Install **SQLWS — SQL Query Verification** in the Extensions view. For a
-downloaded package, run **Extensions: Install from VSIX...** instead.
+Search for `@id:IanGuimaraes.sqlws` in the Extensions view and install
+**SQLWS — SQL Query Verification**. For a downloaded package, run
+**Extensions: Install from VSIX...** instead.
+
+If you installed `iankressin.sqlws` from the website, uninstall that copy
+first. The store release has a new publisher ID, so the editor treats it as
+a separate extension. Your `sqlws.*` settings still apply.
 
 The **Apple silicon Mac** package includes the language server and checker.
 If you use the **portable package** on any platform, install the tools with
