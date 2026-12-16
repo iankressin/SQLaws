@@ -1,13 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use sqlws_ir::{
-    Catalog, CellValue, ColumnDef, ColumnName, Date, Numeric, NumericTypmod, Row, SqlType,
-    TableInstance, TableName, TableSchema, Timestamp,
-};
-use sqlws_laws::{Call, Value};
+use sqlws_laws::Value;
 
 use super::temporal_pool::{date_pool, timestamp_pool};
-use crate::support::case::{CallSpec, subject_table};
+use crate::support::prelude::*;
 
 const INT_DOMAIN: [i128; 5] = [-2, -1, 0, 1, 2];
 const BOOL_DOMAIN: [bool; 2] = [false, true];
@@ -18,20 +14,15 @@ const NUMERIC_DOMAIN: [&str; 10] =
 const NULL_DENOMINATOR: u64 = 4;
 const ATTEMPTS_PER_TARGET: usize = 10;
 
+type Dataset = BTreeMap<TableName, TableInstance>;
 type ForeignKeys = BTreeMap<TableName, BTreeMap<ColumnName, BTreeSet<ForeignKeyTarget>>>;
 
-struct SplitMix64 {
-    state: u64,
-}
+struct SplitMix64(u64);
 
 impl SplitMix64 {
-    fn new(seed: u64) -> Self {
-        Self { state: seed }
-    }
-
     fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
@@ -45,26 +36,12 @@ impl SplitMix64 {
         usize::try_from(self.next_u64() % upper).unwrap_or(0)
     }
 
-    fn gen_inclusive_usize(&mut self, max_inclusive: usize) -> usize {
-        match max_inclusive.checked_add(1) {
-            Some(upper) => self.gen_range_usize(upper),
-            None => usize::try_from(self.next_u64()).unwrap_or(0),
-        }
+    fn null_coin(&mut self) -> bool {
+        self.next_u64().is_multiple_of(NULL_DENOMINATOR)
     }
 
-    fn one_in(&mut self, denominator: u64) -> bool {
-        if denominator <= 1 {
-            return true;
-        }
-        self.next_u64().is_multiple_of(denominator)
-    }
-
-    fn choose<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
-        if items.is_empty() {
-            return None;
-        }
-        let index = self.gen_range_usize(items.len());
-        items.get(index)
+    fn pick<T: Clone>(&mut self, items: &[T], fallback: T) -> T {
+        items.get(self.gen_range_usize(items.len())).cloned().unwrap_or(fallback)
     }
 }
 
@@ -81,23 +58,6 @@ struct SamplingPlan {
     foreign_keys: ForeignKeys,
 }
 
-impl SamplingPlan {
-    fn has_not_null_axiom(&self, table: &TableName, column: &ColumnName) -> bool {
-        self.not_null_columns.get(table).is_some_and(|columns| columns.contains(column))
-    }
-
-    fn foreign_key_targets(
-        &self,
-        table: &TableName,
-        column: &ColumnName,
-    ) -> Option<&BTreeSet<ForeignKeyTarget>> {
-        self.foreign_keys
-            .get(table)
-            .and_then(|columns| columns.get(column))
-            .filter(|targets| !targets.is_empty())
-    }
-}
-
 enum ColumnSource {
     AlwaysNull,
     ForeignKeyPool { values: Vec<CellValue>, nullable: bool },
@@ -110,38 +70,30 @@ pub(crate) fn sample_valid_datasets(
     bound: usize,
     seed: u64,
     target_count: usize,
-    is_valid: impl Fn(&BTreeMap<TableName, TableInstance>) -> bool,
-) -> Vec<BTreeMap<TableName, TableInstance>> {
+    is_valid: impl Fn(&Dataset) -> bool,
+) -> Vec<Dataset> {
     if target_count == 0 {
         return Vec::new();
     }
-    let mut accepted = Vec::new();
-    let mut accepted_set = BTreeSet::new();
-
-    let empty = empty_dataset(spec);
+    let empty: Dataset = spec
+        .catalog
+        .tables
+        .iter()
+        .map(|(name, schema)| (name.clone(), table_rows_of(schema, Vec::new())))
+        .collect();
     let empty_included = is_valid(&empty);
-    if empty_included {
-        accepted_set.insert(empty.clone());
-        accepted.push(empty);
-    }
+    let mut accepted = if empty_included { vec![empty] } else { Vec::new() };
     if accepted.len() >= target_count {
         return accepted;
     }
-
     let plan = build_sampling_plan(spec, bound);
-    let max_attempts = target_count.saturating_mul(ATTEMPTS_PER_TARGET);
-    let mut rng = SplitMix64::new(seed);
-
-    for _ in 0..max_attempts {
+    let mut rng = SplitMix64(seed);
+    for _ in 0..target_count.saturating_mul(ATTEMPTS_PER_TARGET) {
         if accepted.len() >= target_count {
             break;
         }
         let candidate = generate_dataset(spec, &plan, &mut rng);
-        if accepted_set.contains(&candidate) {
-            continue;
-        }
-        if is_valid(&candidate) {
-            accepted_set.insert(candidate.clone());
+        if !accepted.contains(&candidate) && is_valid(&candidate) {
             accepted.push(candidate);
         }
     }
@@ -151,27 +103,16 @@ pub(crate) fn sample_valid_datasets(
     accepted
 }
 
-fn empty_dataset(spec: &CallSpec) -> BTreeMap<TableName, TableInstance> {
-    spec.catalog
-        .tables
-        .iter()
-        .map(|(table_name, schema)| {
-            (
-                table_name.clone(),
-                TableInstance { columns: schema_column_names(schema), rows: Vec::new() },
-            )
-        })
-        .collect()
-}
-
-fn schema_column_names(schema: &TableSchema) -> Vec<ColumnName> {
-    schema.columns.iter().map(|column| column.name.clone()).collect()
+fn table_rows_of(schema: &TableSchema, rows: Vec<Row>) -> TableInstance {
+    TableInstance {
+        columns: schema.columns.iter().map(|column| column.name.clone()).collect(),
+        rows,
+    }
 }
 
 fn build_sampling_plan(spec: &CallSpec, bound: usize) -> SamplingPlan {
     let mut not_null_columns: BTreeMap<TableName, BTreeSet<ColumnName>> = BTreeMap::new();
     let mut foreign_keys: ForeignKeys = BTreeMap::new();
-
     for axiom in &spec.axioms {
         let law = axiom.law().as_str();
         if law == "not_null"
@@ -186,7 +127,6 @@ fn build_sampling_plan(spec: &CallSpec, bound: usize) -> SamplingPlan {
             child_columns.entry(child_column).or_default().insert(target);
         }
     }
-
     let table_order = topological_table_order(&spec.catalog, &foreign_keys);
     SamplingPlan { bound, table_order, not_null_columns, foreign_keys }
 }
@@ -248,58 +188,47 @@ fn topological_table_order(catalog: &Catalog, foreign_keys: &ForeignKeys) -> Vec
     ordered
 }
 
-fn generate_dataset(
-    spec: &CallSpec,
-    plan: &SamplingPlan,
-    rng: &mut SplitMix64,
-) -> BTreeMap<TableName, TableInstance> {
+fn generate_dataset(spec: &CallSpec, plan: &SamplingPlan, rng: &mut SplitMix64) -> Dataset {
     let mut generated = BTreeMap::new();
     for table_name in &plan.table_order {
         let Some(schema) = spec.catalog.table(table_name) else {
             continue;
         };
-        let instance = generate_table_instance(table_name, schema, plan, &generated, rng);
-        generated.insert(table_name.clone(), instance);
+        let row_count = rng.gen_range_usize(plan.bound.saturating_add(1));
+        let sources: Option<Vec<ColumnSource>> = match row_count {
+            0 => None,
+            _ => schema
+                .columns
+                .iter()
+                .map(|column| resolve_column_source(table_name, column, plan, &generated))
+                .collect(),
+        };
+        let rows = match sources {
+            Some(sources) => (0..row_count)
+                .map(|_| Row {
+                    cells: sources.iter().map(|source| sample_cell(source, rng)).collect(),
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        generated.insert(table_name.clone(), table_rows_of(schema, rows));
     }
     generated
-}
-
-fn generate_table_instance(
-    table_name: &TableName,
-    schema: &TableSchema,
-    plan: &SamplingPlan,
-    generated: &BTreeMap<TableName, TableInstance>,
-    rng: &mut SplitMix64,
-) -> TableInstance {
-    let row_count = rng.gen_inclusive_usize(plan.bound);
-    let sources: Option<Vec<ColumnSource>> = match row_count {
-        0 => None,
-        _ => schema
-            .columns
-            .iter()
-            .map(|column| resolve_column_source(table_name, column, plan, generated))
-            .collect(),
-    };
-    let rows = match sources {
-        Some(sources) => (0..row_count).map(|_| generate_row(&sources, rng)).collect(),
-        None => Vec::new(),
-    };
-    TableInstance { columns: schema_column_names(schema), rows }
 }
 
 fn resolve_column_source(
     table: &TableName,
     column: &ColumnDef,
     plan: &SamplingPlan,
-    generated: &BTreeMap<TableName, TableInstance>,
+    generated: &Dataset,
 ) -> Option<ColumnSource> {
-    let nullable = column.nullable && !plan.has_not_null_axiom(table, &column.name);
-    let Some(targets) = plan.foreign_key_targets(table, &column.name) else {
-        return Some(ColumnSource::Unconstrained {
-            ty: column.ty.sql,
-            numeric_typmod: column.ty.typmod,
-            nullable,
-        });
+    let not_null_axiom =
+        plan.not_null_columns.get(table).is_some_and(|cols| cols.contains(&column.name));
+    let nullable = column.nullable && !not_null_axiom;
+    let targets = plan.foreign_keys.get(table).and_then(|cols| cols.get(&column.name));
+    let Some(targets) = targets.filter(|targets| !targets.is_empty()) else {
+        let (ty, numeric_typmod) = (column.ty.sql, column.ty.typmod);
+        return Some(ColumnSource::Unconstrained { ty, numeric_typmod, nullable });
     };
     let mut pool = intersect_parent_pools(targets, generated);
     pool.retain(|value| fits_column(value, column.ty.typmod));
@@ -311,7 +240,7 @@ fn resolve_column_source(
 
 fn intersect_parent_pools(
     targets: &BTreeSet<ForeignKeyTarget>,
-    generated: &BTreeMap<TableName, TableInstance>,
+    generated: &Dataset,
 ) -> Vec<CellValue> {
     let mut iter = targets.iter();
     let Some(first) = iter.next() else {
@@ -330,7 +259,7 @@ fn intersect_parent_pools(
 
 fn collect_non_null_column_values(
     target: &ForeignKeyTarget,
-    generated: &BTreeMap<TableName, TableInstance>,
+    generated: &Dataset,
 ) -> BTreeSet<CellValue> {
     let Some(parent_instance) = generated.get(&target.parent_table) else {
         return BTreeSet::new();
@@ -342,23 +271,17 @@ fn collect_non_null_column_values(
     cells.filter(|cell| !cell.is_null()).cloned().collect()
 }
 
-fn generate_row(sources: &[ColumnSource], rng: &mut SplitMix64) -> Row {
-    Row { cells: sources.iter().map(|source| sample_cell(source, rng)).collect() }
-}
-
 fn sample_cell(source: &ColumnSource, rng: &mut SplitMix64) -> CellValue {
     match source {
         ColumnSource::AlwaysNull => CellValue::Null,
-        ColumnSource::ForeignKeyPool { values, nullable } => {
-            if *nullable && rng.one_in(NULL_DENOMINATOR) {
-                return CellValue::Null;
-            }
-            rng.choose(values).cloned().unwrap_or(CellValue::Null)
+        ColumnSource::ForeignKeyPool { nullable: true, .. }
+        | ColumnSource::Unconstrained { nullable: true, .. }
+            if rng.null_coin() =>
+        {
+            CellValue::Null
         }
-        ColumnSource::Unconstrained { ty, numeric_typmod, nullable } => {
-            if *nullable && rng.one_in(NULL_DENOMINATOR) {
-                return CellValue::Null;
-            }
+        ColumnSource::ForeignKeyPool { values, .. } => rng.pick(values, CellValue::Null),
+        ColumnSource::Unconstrained { ty, numeric_typmod, .. } => {
             sample_unconstrained_value(*ty, *numeric_typmod, rng)
         }
     }
@@ -371,40 +294,30 @@ fn fits_column(value: &CellValue, numeric_typmod: Option<NumericTypmod>) -> bool
     numeric.apply_typmod(typmod).is_ok_and(|stored| &stored == numeric)
 }
 
-fn numeric_domain(numeric_typmod: Option<NumericTypmod>) -> Vec<CellValue> {
-    NUMERIC_DOMAIN
-        .iter()
-        .filter_map(|text| Numeric::parse_output(text).ok())
-        .map(CellValue::Numeric)
-        .filter(|value| fits_column(value, numeric_typmod))
-        .collect()
-}
-
 fn sample_unconstrained_value(
     ty: SqlType,
     numeric_typmod: Option<NumericTypmod>,
     rng: &mut SplitMix64,
 ) -> CellValue {
     match ty {
-        SqlType::Int => CellValue::Int(rng.choose(&INT_DOMAIN).copied().unwrap_or(0)),
-        SqlType::Bool => CellValue::Bool(rng.choose(&BOOL_DOMAIN).copied().unwrap_or(false)),
-        SqlType::Text => {
-            CellValue::Text(rng.choose(&TEXT_DOMAIN).copied().unwrap_or("a").to_owned())
+        SqlType::Int => CellValue::Int(rng.pick(&INT_DOMAIN, 0)),
+        SqlType::Bool => CellValue::Bool(rng.pick(&BOOL_DOMAIN, false)),
+        SqlType::Text => CellValue::Text(rng.pick(&TEXT_DOMAIN, "a").to_owned()),
+        SqlType::Date => CellValue::Date(rng.pick(&date_pool(), Date::INFINITY)),
+        SqlType::Timestamp => {
+            CellValue::Timestamp(rng.pick(&timestamp_pool(), Timestamp::INFINITY))
         }
-        SqlType::Date => {
-            CellValue::Date(rng.choose(&date_pool()).copied().unwrap_or(Date::INFINITY))
+        SqlType::TimestampTz => {
+            CellValue::TimestampTz(rng.pick(&timestamp_pool(), Timestamp::INFINITY))
         }
-        SqlType::Timestamp => CellValue::Timestamp(sample_timestamp(rng)),
-        SqlType::TimestampTz => CellValue::TimestampTz(sample_timestamp(rng)),
         SqlType::Numeric => {
-            rng.choose(&numeric_domain(numeric_typmod)).cloned().unwrap_or(CellValue::Null)
+            let domain = NUMERIC_DOMAIN.iter().filter_map(|text| Numeric::parse_output(text).ok());
+            let fitting: Vec<CellValue> = domain
+                .map(CellValue::Numeric)
+                .filter(|value| fits_column(value, numeric_typmod))
+                .collect();
+            rng.pick(&fitting, CellValue::Null)
         }
-        SqlType::Opaque => {
-            CellValue::Opaque(rng.choose(&OPAQUE_DOMAIN).copied().unwrap_or("v0").to_owned())
-        }
+        SqlType::Opaque => CellValue::Opaque(rng.pick(&OPAQUE_DOMAIN, "v0").to_owned()),
     }
-}
-
-fn sample_timestamp(rng: &mut SplitMix64) -> Timestamp {
-    rng.choose(&timestamp_pool()).copied().unwrap_or(Timestamp::INFINITY)
 }
