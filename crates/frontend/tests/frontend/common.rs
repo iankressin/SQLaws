@@ -71,7 +71,7 @@ pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
 /// Groups every `N` consecutive non-blank lines of `text`, trimmed, into one case.
 pub(crate) fn cases<const N: usize>(text: &str) -> Vec<[&str; N]> {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    let complete = !lines.is_empty() && lines.len() % N == 0;
+    let complete = !lines.is_empty() && lines.len().is_multiple_of(N);
     assert!(complete, "expected cases of {N} lines, got {} lines", lines.len());
     lines.chunks(N).map(|case| case.try_into().expect("a case of N lines")).collect()
 }

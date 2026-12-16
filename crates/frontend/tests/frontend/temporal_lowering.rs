@@ -406,7 +406,7 @@ fn every_cast_pair_of_typed_null_follows_postgres_16() {
     }
 }
 
-/// Each `sql | message` row is rejected with the PostgreSQL cast error `message`, spanning `NULL`.
+/// Each `sql | message` row is rejected with the cast error `message` Postgres gives, spanning `NULL`.
 const INVALID_NULL_CASTS: &str = "
 SELECT id FROM events WHERE event_day = NULL::int::date | cannot cast type INT to DATE
 SELECT id FROM events WHERE id = CAST(CAST(NULL AS boolean) AS bigint) | cannot cast type BOOL to BIGINT

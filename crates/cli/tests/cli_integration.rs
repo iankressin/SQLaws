@@ -363,9 +363,11 @@ fn json_operand(root: &Value, operand: &str) -> Value {
         let index = index.unwrap_or_else(|| panic!("`{pointer}` has no column `{name}`"));
         let rows = table["rows"].as_array().filter(|rows| !rows.is_empty());
         let rows = rows.unwrap_or_else(|| panic!("`{pointer}` has no rows"));
-        let cell = |row: &Value| row["cells"].get(index).cloned();
-        let cells = rows.iter().map(|row| cell(row).unwrap_or_else(|| panic!("short row {row}")));
-        return cells.collect();
+        let cell_of = |row: &Value| {
+            let found = row["cells"].get(index).cloned();
+            found.unwrap_or_else(|| panic!("`{pointer}` has a row without column `{name}`: {row}"))
+        };
+        return rows.iter().map(cell_of).collect();
     }
     if operand.starts_with('/') {
         return at(operand).clone();
