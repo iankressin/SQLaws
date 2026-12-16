@@ -1,14 +1,16 @@
 use sqlws_frontend::FrontendError;
 
-use crate::common::{
-    assert_unsupported, assert_where_rows, columns, ir_source, lower_err, lower_ok, rows, span_text,
-};
+use crate::common::{assert_unsupported, columns, ir_source, lower_err, lower_ok, rows, span_text};
+use crate::temporal_named_zones::{assert_where_sections, split_sections};
 
 const LEDGER: &str = "
 ledger(id int not null, amount numeric(10,2), fee numeric, label text, flag bool, posted_on date)
 ";
 
-const UNTYPED_STRINGS_READ_AS_NUMERIC_ONLY_BESIDE_NUMERIC_OPERANDS: &str = "
+/// Every `## heading` section holds `condition | predicate` rows: the WHERE `condition` of
+/// `SELECT id FROM ledger` lowers to the filter `predicate`.
+const WHERE_CONDITIONS: &str = "
+## untyped_strings_read_as_numeric_only_beside_numeric_operands
 amount = '1.5' | amount = NUMERIC '1.5'
 '1.50' = amount | NUMERIC '1.5' = amount
 amount < '  -0.010  ' | amount < NUMERIC '-0.01'
@@ -22,9 +24,7 @@ NULL::numeric = '1.5' | NULL::NUMERIC = NUMERIC '1.5'
 '7' < NULL::decimal(5,2) | NUMERIC '7' < NULL::NUMERIC
 1.5 = '1.50' | NUMERIC '1.5' = NUMERIC '1.5'
 label = '1.5' | label = '1.5'
-";
-
-const UNTYPED_STRINGS_ADDED_TO_NUMERIC_OPERANDS_READ_AS_NUMERIC: &str = "
+## untyped_strings_added_to_numeric_operands_read_as_numeric
 amount + '0.5' > fee | (amount + NUMERIC '0.5') > fee
 '0.5' + amount > fee | (NUMERIC '0.5' + amount) > fee
 fee - '1' < amount | (fee - NUMERIC '1') < amount
@@ -33,18 +33,14 @@ NULL::numeric + '1' IS NULL | (NULL::NUMERIC + NUMERIC '1') IS NULL
 (amount + fee) - '2' = 0 | ((amount + fee) - NUMERIC '2') = 0
 (id + amount) + '1.5' = fee | ((id + amount) + NUMERIC '1.5') = fee
 -fee + '1' = amount | ((-fee) + NUMERIC '1') = amount
-";
-
-const ARITHMETIC_RESULTS_TAKE_NUMERIC_TYPE_FROM_ANY_NUMERIC_OPERAND: &str = "
+## arithmetic_results_take_numeric_type_from_any_numeric_operand
 (amount + fee) = '1.5' | (amount + fee) = NUMERIC '1.5'
 (id + amount) = '1.5' | (id + amount) = NUMERIC '1.5'
 '1.5' = (fee - id) | NUMERIC '1.5' = (fee - id)
 -amount < '0' | (-amount) < NUMERIC '0'
 -(id - fee) >= '-1.25' | (-(id - fee)) >= NUMERIC '-1.25'
 (id + 1.5) = '3' | (id + NUMERIC '1.5') = NUMERIC '3'
-";
-
-const INTEGER_AND_NUMERIC_OPERANDS_COMPARE_AND_ADD_WITHOUT_REWRITING: &str = "
+## integer_and_numeric_operands_compare_and_add_without_rewriting
 id = 1.5 | id = NUMERIC '1.5'
 id < amount | id < amount
 amount = 1 | amount = 1
@@ -53,9 +49,7 @@ NULL::int = 1.5 | NULL::INT = NUMERIC '1.5'
 NULL::numeric = 1 | NULL::NUMERIC = 1
 id + amount > 0 | (id + amount) > 0
 id BETWEEN 0.5 AND fee | (id >= NUMERIC '0.5') AND (id <= fee)
-";
-
-const NUMERIC_CONSTANTS_FOLLOW_POSTGRES_TYPING: &str = "
+## numeric_constants_follow_postgres_typing
 fee = 1_000 | fee = 1000
 fee = .5 | fee = NUMERIC '0.5'
 fee = 5. | fee = NUMERIC '5'
@@ -75,9 +69,7 @@ fee = -(1.5) | fee = NUMERIC '-1.5'
 fee = - -1.5 | fee = NUMERIC '1.5'
 fee = -0.0 | fee = NUMERIC '0'
 id = -5 | id = (-5)
-";
-
-const SCIENTIFIC_UNDERSCORED_AND_INF_NUMERIC_LITERALS_PARSE: &str = "
+## scientific_underscored_and_inf_numeric_literals_parse
 fee = 1e3 | fee = NUMERIC '1000'
 fee = 1.5E-3 | fee = NUMERIC '0.0015'
 fee = 1_000.5 | fee = NUMERIC '1000.5'
@@ -88,9 +80,7 @@ id = -09223372036854775808 | id = -9223372036854775808
 fee = -(-9223372036854775808) | fee = NUMERIC '9223372036854775808'
 fee = (- -1)::numeric | fee = NUMERIC '1'
 fee = (-(-1))::numeric | fee = NUMERIC '1'
-";
-
-const LITERAL_CASTS_TO_NUMERIC_APPLY_THE_TYPMOD: &str = "
+## literal_casts_to_numeric_apply_the_typmod
 fee = '1.5'::numeric | fee = NUMERIC '1.5'
 fee = ' 1.5 '::numeric | fee = NUMERIC '1.5'
 fee = '1.005'::numeric(5,2) | fee = NUMERIC '1.01'
@@ -121,9 +111,7 @@ fee = 'NaN'::numeric::numeric(2,1) | fee = NUMERIC 'NaN'
 fee = NULL::numeric(5,2) | fee = NULL::NUMERIC
 fee = NULL::int::numeric | fee = NULL::NUMERIC
 fee = NULL::text::numeric(3) | fee = NULL::NUMERIC
-";
-
-const LITERAL_CASTS_FROM_NUMERIC_TO_INTEGERS_ROUND_HALF_AWAY_FROM_ZERO: &str = "
+## literal_casts_from_numeric_to_integers_round_half_away_from_zero
 id = 1.5::int | id = 2
 id = 2.5::smallint | id = 3
 id = (-2.5)::bigint | id = -3
@@ -134,9 +122,7 @@ id = 32767.4::smallint | id = 32767
 id = (-32768.5)::bigint | id = -32769
 id = 9223372036854775807.4::bigint | id = 9223372036854775807
 id = (-9223372036854775808.4)::bigint | id = -9223372036854775808
-";
-
-const PLAIN_NUMERIC_CASTS_OF_NUMERIC_COLUMNS_ARE_NO_OPS: &str = "
+## plain_numeric_casts_of_numeric_columns_are_no_ops
 fee::numeric = 1 | fee = 1
 amount::numeric > 0 | amount > 0
 CAST(amount AS decimal) <= fee::dec | amount <= fee
@@ -144,20 +130,7 @@ CAST(amount AS decimal) <= fee::dec | amount <= fee
 
 #[test]
 fn numeric_where_conditions_lower_like_postgres() {
-    let tables = [
-        UNTYPED_STRINGS_READ_AS_NUMERIC_ONLY_BESIDE_NUMERIC_OPERANDS,
-        UNTYPED_STRINGS_ADDED_TO_NUMERIC_OPERANDS_READ_AS_NUMERIC,
-        ARITHMETIC_RESULTS_TAKE_NUMERIC_TYPE_FROM_ANY_NUMERIC_OPERAND,
-        INTEGER_AND_NUMERIC_OPERANDS_COMPARE_AND_ADD_WITHOUT_REWRITING,
-        NUMERIC_CONSTANTS_FOLLOW_POSTGRES_TYPING,
-        SCIENTIFIC_UNDERSCORED_AND_INF_NUMERIC_LITERALS_PARSE,
-        LITERAL_CASTS_TO_NUMERIC_APPLY_THE_TYPMOD,
-        LITERAL_CASTS_FROM_NUMERIC_TO_INTEGERS_ROUND_HALF_AWAY_FROM_ZERO,
-        PLAIN_NUMERIC_CASTS_OF_NUMERIC_COLUMNS_ARE_NO_OPS,
-    ];
-    for table in tables {
-        assert_where_rows(LEDGER, "SELECT id FROM ledger", table);
-    }
+    assert_where_sections(LEDGER, "SELECT id FROM ledger", WHERE_CONDITIONS);
 }
 
 #[test]
@@ -188,9 +161,10 @@ fn arithmetic_and_sum_results_take_numeric_types() {
     );
 }
 
-/// Each `condition | span | message` row: `SELECT id FROM ledger WHERE {condition}` is rejected
-/// with the numeric error `message` that Postgres gives, spanning `span`.
-const NUMERIC_CONVERSION_ERRORS: &str = r#"
+/// Every `## heading` section holds `condition | span | message` rows: lowering `SELECT id FROM
+/// ledger WHERE {condition}` fails with the Postgres numeric error `message`, spanning `span`.
+const NUMERIC_ERRORS: &str = r#"
+## conversion_errors
 fee = 'abc'::numeric | 'abc' | invalid input syntax for type numeric: "abc"
 fee = NUMERIC '' | '' | invalid input syntax for type numeric: ""
 fee = '1.2.3'::numeric(5,2) | '1.2.3' | invalid input syntax for type numeric: "1.2.3"
@@ -212,20 +186,17 @@ id = 2147483647.5::int | 2147483647.5 | integer out of range
 id = (-2147483648.5)::int4 | 2147483648.5 | integer out of range
 id = 9223372036854775807.5::bigint | 9223372036854775807.5 | bigint out of range
 id = 9223372036854775808::int8 | 9223372036854775808 | bigint out of range
-"#;
-
-/// Rows like [`NUMERIC_CONVERSION_ERRORS`] whose typmod fails before the operand is read.
-const INVALID_NUMERIC_TYPMODS: &str = "
+## invalid_typmods_fail_before_the_operand_is_read
 fee = NULL::numeric(0,0) | NULL | NUMERIC precision 0 must be between 1 and 1000
 fee = NULL::numeric(0) | NULL | NUMERIC precision 0 must be between 1 and 1000
 fee = 'abc'::numeric(1001) | 'abc' | NUMERIC precision 1001 must be between 1 and 1000
 fee = CAST(1 AS decimal(5,1001)) | 1 | NUMERIC scale 1001 must be between -1000 and 1000
 fee = 1.5::dec(5,-1001) | 1.5 | NUMERIC scale -1001 must be between -1000 and 1000
-";
+"#;
 
 #[test]
 fn numeric_errors_repeat_postgres_messages_and_spans() {
-    for table in [NUMERIC_CONVERSION_ERRORS, INVALID_NUMERIC_TYPMODS] {
+    for (_, table) in split_sections(NUMERIC_ERRORS) {
         for [condition, spanned, message] in rows(table) {
             let sql = format!("SELECT id FROM ledger WHERE {condition}");
             let err = lower_err(LEDGER, &sql);
