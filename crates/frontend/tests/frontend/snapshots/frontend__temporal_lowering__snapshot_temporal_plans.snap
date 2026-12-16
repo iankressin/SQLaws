@@ -1,0 +1,32 @@
+---
+source: crates/frontend/tests/frontend/temporal_lowering.rs
+expression: "sections([(\"motivating tstzrange query\",\nplan_report(UTC_PRICES, &[MOTIVATING_QUERY])),\n(\"temporal select lists\", plan_report(TEMPORAL, &SELECT_LIST_QUERIES)),])"
+---
+## motivating tstzrange query
+SELECT token, open_time, close_time, open, high, low, close FROM int_binance_token_prices WHERE token = 'BTC' AND open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')
+  Project [token AS token, open_time AS open_time, close_time AS close_time, open AS open, high AS high, low AS low, close AS close]
+    Filter [(token = 'BTC') AND ((open_time >= TIMESTAMPTZ '2026-11-01 00:00:00+00') AND (open_time < TIMESTAMPTZ '2026-11-08 00:00:00+00'))]
+      Scan public.int_binance_token_prices
+  columns: token text not null, open_time timestamptz not null, close_time timestamptz not null, open text, high text, low text, close text
+
+## temporal select lists
+SELECT e.id, s.starts_on >= '2026-11-01' AS upcoming, e.instant < '2026-11-01 12:00' AS before_noon FROM events e INNER JOIN shifts s ON e.id = s.event_id AND s.starts_at > '2026-11-01' WHERE e.local_ts BETWEEN '2026-11-01' AND '2026-11-02'
+  Project [e.id AS id, s.starts_on >= DATE '2026-11-01' AS upcoming, e.instant < TIMESTAMPTZ '2026-11-01 07:00:00+00' AS before_noon]
+    Filter [(e.local_ts >= TIMESTAMP '2026-11-01 00:00:00') AND (e.local_ts <= TIMESTAMP '2026-11-02 00:00:00')]
+      Join [INNER ON (e.id = s.event_id) AND (s.starts_at > TIMESTAMPTZ '2026-10-31 19:00:00+00')]
+        Scan public.events AS e
+        Scan public.shifts AS s
+  columns: id int not null, upcoming bool not null, before_noon bool
+SELECT starts_on, starts_on < '2026-11-01' AS early, COUNT(*) AS shifts FROM shifts GROUP BY starts_on
+  Project [starts_on AS starts_on, starts_on < DATE '2026-11-01' AS early, shifts AS shifts]
+    Aggregate [group_by: starts_on; aggs: COUNT(*) AS shifts]
+      Scan public.shifts
+  columns: starts_on date not null, early bool not null, shifts int not null
+SELECT id, instant <@ tstzrange('2026-11-01', NULL) AS since_november FROM events
+  Project [id AS id, instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00' AS since_november]
+    Scan public.events
+  columns: id int not null, since_november bool
+SELECT DATE '2026-11-01' AS d, '2026-11-01 10:00'::timestamp AS ts, CAST('2026-11-01' AS timestamptz) AS tz, '2026-11-01' AS untyped FROM events
+  Project [DATE '2026-11-01' AS d, TIMESTAMP '2026-11-01 10:00:00' AS ts, TIMESTAMPTZ '2026-10-31 19:00:00+00' AS tz, '2026-11-01' AS untyped]
+    Scan public.events
+  columns: d date not null, ts timestamp not null, tz timestamptz not null, untyped text not null

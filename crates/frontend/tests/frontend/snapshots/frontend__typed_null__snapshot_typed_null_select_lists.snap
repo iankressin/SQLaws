@@ -1,0 +1,13 @@
+---
+source: crates/frontend/tests/frontend/typed_null.rs
+expression: "plan_report(EVENTS, &SELECT_LISTS)"
+---
+SELECT NULL::date AS d, CAST(NULL AS timestamp(3)) AS ts, NULL::timestamptz AS tz, NULL::int AS i, NULL::bigint AS b, NULL::bool AS f, NULL::text AS t, NULL::varchar(5) AS v, NULL AS u, NULL::date::timestamptz AS nested, NULL::text::date AS from_text, NULL::date = '2026-11-01' AS compared FROM events
+  Project [NULL::DATE AS d, NULL::TIMESTAMP AS ts, NULL::TIMESTAMPTZ AS tz, NULL::INT AS i, NULL::INT AS b, NULL::BOOL AS f, NULL::TEXT AS t, NULL::TEXT AS v, NULL AS u, NULL::TIMESTAMPTZ AS nested, NULL::DATE AS from_text, NULL::DATE = DATE '2026-11-01' AS compared]
+    Scan public.events
+  columns: d date, ts timestamp, tz timestamptz, i int, b int, f bool, t text, v text, u text, nested timestamptz, from_text date, compared bool
+SELECT event_day, NULL::date AS no_day, COUNT(*) AS n FROM events GROUP BY event_day
+  Project [event_day AS event_day, NULL::DATE AS no_day, n AS n]
+    Aggregate [group_by: event_day; aggs: COUNT(*) AS n]
+      Scan public.events
+  columns: event_day date, no_day date, n int not null

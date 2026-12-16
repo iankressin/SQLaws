@@ -1,9 +1,0 @@
----
-source: crates/frontend/tests/frontend/temporal_lowering.rs
-expression: lowered.plan.to_string()
----
-Project [e.id AS id, s.starts_on >= DATE '2026-11-01' AS upcoming, e.instant < TIMESTAMPTZ '2026-11-01 07:00:00+00' AS before_noon]
-  Filter [(e.local_ts >= TIMESTAMP '2026-11-01 00:00:00') AND (e.local_ts <= TIMESTAMP '2026-11-02 00:00:00')]
-    Join [INNER ON (e.id = s.event_id) AND (s.starts_at > TIMESTAMPTZ '2026-10-31 19:00:00+00')]
-      Scan public.events AS e
-      Scan public.shifts AS s

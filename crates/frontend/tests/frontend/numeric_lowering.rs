@@ -4,22 +4,13 @@ use sqlws_ir::{
 };
 
 use crate::common::{
-    assert_unsupported, assert_where_predicates, ir_source, lower_err, lower_ok, schema_summary,
+    assert_unsupported, assert_where_predicates, columns, ir_source, lower_err, lower_ok, rows,
     span_text,
 };
 
-const LEDGER: &str = r#"
-[[tables]]
-name = "ledger"
-columns = [
-  { name = "id", type = "int", nullable = false },
-  { name = "amount", type = "numeric(10,2)" },
-  { name = "fee", type = "numeric" },
-  { name = "label", type = "text" },
-  { name = "flag", type = "bool" },
-  { name = "posted_on", type = "date" },
-]
-"#;
+const LEDGER: &str = "
+ledger(id int not null, amount numeric(10,2), fee numeric, label text, flag bool, posted_on date)
+";
 
 fn assert_where_cases(cases: &[(&str, &str)]) {
     assert_where_predicates(LEDGER, "SELECT id FROM ledger", cases);
@@ -95,17 +86,9 @@ fn arithmetic_results_take_numeric_type_from_any_numeric_operand() {
          -1.5 AS f, id - 1 AS g, -(id + fee) AS h FROM ledger",
     );
     assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("a", SqlType::Numeric, true),
-            ("b", SqlType::Numeric, true),
-            ("c", SqlType::Numeric, true),
-            ("d", SqlType::Int, false),
-            ("e", SqlType::Numeric, false),
-            ("f", SqlType::Numeric, false),
-            ("g", SqlType::Int, false),
-            ("h", SqlType::Numeric, true),
-        ]
+        columns(&lowered.output_schema.columns),
+        "a numeric, b numeric, c numeric, d int not null, e numeric not null, f numeric not null, \
+         g int not null, h numeric"
     );
 }
 
@@ -217,12 +200,9 @@ fn literal_casts_from_numeric_to_integers_round_half_away_from_zero() {
 #[test]
 fn numeric_conversion_errors_repeat_postgres_messages() {
     use IntegerTarget::{BigInt, Int, SmallInt};
-    let overflow = |precision, scale| {
-        NumericError::FieldOverflow(NumericFieldOverflow::Magnitude(typmod(precision, scale)))
-    };
-    let infinite = |precision, scale| {
-        NumericError::FieldOverflow(NumericFieldOverflow::Infinite(typmod(precision, scale)))
-    };
+    use NumericFieldOverflow::{Infinite, Magnitude};
+    let overflow = |p, s| NumericError::FieldOverflow(Magnitude(typmod(p, s)));
+    let infinite = |p, s| NumericError::FieldOverflow(Infinite(typmod(p, s)));
     let nan_to = |target| NumericError::NaNToInteger { target };
     let infinity_to = |target| NumericError::InfinityToInteger { target };
     let out_of_range = |target| NumericError::IntegerOutOfRange { target };
@@ -274,23 +254,15 @@ fn invalid_numeric_typmods_fail_before_the_operand_is_read() {
 
 #[test]
 fn casts_postgres_lacks_between_numeric_and_bool_or_temporal_types_are_invalid() {
+    use CastType as To;
+    use SqlType::{Bool, Date, Numeric};
     let cases = [
-        ("SELECT 1.5::bool AS f FROM ledger", SqlType::Numeric, CastType::Bool, "1.5"),
-        ("SELECT 1.5::date AS d FROM ledger", SqlType::Numeric, CastType::Date, "1.5"),
-        (
-            "SELECT 'NaN'::numeric::timestamptz AS t FROM ledger",
-            SqlType::Numeric,
-            CastType::TimestampTz,
-            "'NaN'",
-        ),
-        (
-            "SELECT DATE '2026-01-01'::numeric AS n FROM ledger",
-            SqlType::Date,
-            CastType::Numeric,
-            "'2026-01-01'",
-        ),
-        ("SELECT TRUE::numeric AS n FROM ledger", SqlType::Bool, CastType::Numeric, "TRUE"),
-        ("SELECT FALSE::decimal(5,2) AS n FROM ledger", SqlType::Bool, CastType::Numeric, "FALSE"),
+        ("SELECT 1.5::bool AS f FROM ledger", Numeric, To::Bool, "1.5"),
+        ("SELECT 1.5::date AS d FROM ledger", Numeric, To::Date, "1.5"),
+        ("SELECT 'NaN'::numeric::timestamptz AS t FROM ledger", Numeric, To::TimestampTz, "'NaN'"),
+        ("SELECT DATE '2026-01-01'::numeric AS n FROM ledger", Date, To::Numeric, "'2026-01-01'"),
+        ("SELECT TRUE::numeric AS n FROM ledger", Bool, To::Numeric, "TRUE"),
+        ("SELECT FALSE::decimal(5,2) AS n FROM ledger", Bool, To::Numeric, "FALSE"),
     ];
     for (sql, from, to, spanned) in cases {
         let err = lower_err(LEDGER, sql);
@@ -300,22 +272,19 @@ fn casts_postgres_lacks_between_numeric_and_bool_or_temporal_types_are_invalid()
     }
 }
 
+const UNMODELLED_NUMERIC_CASTS: &str = "
+SELECT 1.5::text AS t FROM ledger | cast of NUMERIC literal to TEXT | 1.5
+SELECT fee::numeric(5,2) AS n FROM ledger | cast of column `fee` to NUMERIC | fee
+SELECT id::numeric AS n FROM ledger | cast of column `id` to NUMERIC | id
+SELECT fee::int AS n FROM ledger | cast of column `fee` to INT | fee
+SELECT (fee + 1)::numeric AS n FROM ledger | cast of a non-constant expression to NUMERIC | fee + 1
+SELECT NULL::decimal unsigned AS n FROM ledger | cast to DECIMAL UNSIGNED | NULL
+SELECT NULL::bignumeric AS n FROM ledger | cast to BIGNUMERIC | NULL
+";
+
 #[test]
 fn unmodelled_numeric_casts_are_unsupported() {
-    let cases = [
-        ("SELECT 1.5::text AS t FROM ledger", "cast of NUMERIC literal to TEXT", "1.5"),
-        ("SELECT fee::numeric(5,2) AS n FROM ledger", "cast of column `fee` to NUMERIC", "fee"),
-        ("SELECT id::numeric AS n FROM ledger", "cast of column `id` to NUMERIC", "id"),
-        ("SELECT fee::int AS n FROM ledger", "cast of column `fee` to INT", "fee"),
-        (
-            "SELECT (fee + 1)::numeric AS n FROM ledger",
-            "cast of a non-constant expression to NUMERIC",
-            "fee + 1",
-        ),
-        ("SELECT NULL::decimal unsigned AS n FROM ledger", "cast to DECIMAL UNSIGNED", "NULL"),
-        ("SELECT NULL::bignumeric AS n FROM ledger", "cast to BIGNUMERIC", "NULL"),
-    ];
-    for (sql, construct, spanned) in cases {
+    for [sql, construct, spanned] in rows(UNMODELLED_NUMERIC_CASTS) {
         assert_unsupported(sql, &lower_err(LEDGER, sql), construct, spanned);
     }
 }
@@ -336,13 +305,8 @@ fn sum_of_a_numeric_column_is_a_nullable_numeric() {
         "SELECT id, SUM(amount) AS total, SUM(fee) AS fees, COUNT(fee) AS n FROM ledger GROUP BY id",
     );
     assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("id", SqlType::Int, false),
-            ("total", SqlType::Numeric, true),
-            ("fees", SqlType::Numeric, true),
-            ("n", SqlType::Int, false),
-        ]
+        columns(&lowered.output_schema.columns),
+        "id int not null, total numeric, fees numeric, n int not null"
     );
     let plan = lower_ok(LEDGER, "SELECT SUM(amount) AS total FROM ledger WHERE amount > '0'").plan;
     assert_eq!(
