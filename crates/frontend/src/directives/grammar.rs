@@ -413,7 +413,7 @@ fn table_ref(schema: Option<&str>, table: &str) -> TableRef {
 mod tests {
     use sqlws_laws::{Param, Params, SubjectFields, Value, names, params};
 
-    use super::{GrammarError, Token, parse_args};
+    use super::parse_args;
     use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
 
     const SPREAD: Params = Params {
@@ -429,11 +429,7 @@ mod tests {
     };
 
     #[test]
-    fn parses_arguments_for_every_param_kind_across_lines() {
-        use GrammarError::{
-            CatalogQualifiedTable, Expected, ExpectedIdentifier, UnterminatedQuotedIdentifier,
-        };
-        let missing = |field| Err(GrammarError::MissingArgument { law: law(), field });
+    fn parses_arguments_for_every_param_kind_across_lines_or_names_the_error() {
         let (table, column, columns) = (Value::table, Value::column, Value::columns);
         let (start, end) = (("start", column("a")), ("end", column("b")));
         let by = |names: &[&str]| ("by", columns(names));
@@ -441,13 +437,12 @@ mod tests {
         let (orders, quoted) = (("input_table", table("orders")), ("input_table", table("Orders")));
         let billing = ("input_schema", Value::schema("billing"));
         let (n, filtered) = (("output_column", column("n")), ("filtered", Value::Flag(true)));
+        let spread = call(&[&("a", column("x")), &("rest", columns(&["y", "z"]))]);
+        let catalog =
+            "catalog-qualified table name is not supported; expected table or schema.table";
         let cases = [
-            (
-                &SPREAD,
-                "(x, y, z)",
-                Ok(call(&[&("a", column("x")), &("rest", columns(&["y", "z"]))])),
-            ),
-            (&SPREAD, "(x)", missing("rest")),
+            (&SPREAD, "(x, y, z)", Ok(spread)),
+            (&SPREAD, "(x)", Err("`law` needs `rest`")),
             (&KEYED, "(by = (a -> x, b))", Ok(call(&[&mapped]))),
             (&KEYED, "(by = a)", Ok(call(&[&("by", Value::pairs(&[("a", "a")]))]))),
             (&KEYED, "()", Ok(call(&[]))),
@@ -459,17 +454,17 @@ mod tests {
                 "(a, b, by = (\"Token\", interval))",
                 Ok(call(&[&start, &end, &by(&["Token", "interval"])])),
             ),
-            (&INTERVAL, "(a, b, by = ())", Err(ExpectedIdentifier)),
-            (&INTERVAL, "(a, b, by = (x -> y))", Err(Expected(Token::Close))),
-            (&INTERVAL, "(\n  \"a\n  b\", c\n)", Err(UnterminatedQuotedIdentifier)),
+            (&INTERVAL, "(a, b, by = ())", Err("expected identifier")),
+            (&INTERVAL, "(a, b, by = (x -> y))", Err("expected `)`")),
+            (&INTERVAL, "(\n  \"a\n  b\", c\n)", Err("unterminated quoted identifier")),
             (&TABLED, "(orders)", Ok(call(&[&orders]))),
             (&TABLED, "(Billing.\"Orders\")", Ok(call(&[&quoted, &billing]))),
-            (&TABLED, "(a.b.c)", Err(CatalogQualifiedTable)),
+            (&TABLED, "(a.b.c)", Err(catalog)),
             (&COUNTED, "(orders)", Ok(call(&[&orders]))),
             (&COUNTED, "(billing.orders -> n)", Ok(call(&[&orders, &billing, &n]))),
-            (&COUNTED, "(orders ->)", Err(ExpectedIdentifier)),
+            (&COUNTED, "(orders ->)", Err("expected identifier")),
             (&COUNTED, "(orders -> n, filtered = true)", Ok(call(&[&orders, &n, &filtered]))),
-            (&COUNTED, "()", missing("input_table")),
+            (&COUNTED, "()", Err("`law` needs `input_table`")),
             (
                 &COUNTED,
                 "(\n    billing.orders\n    -> n,\n    filtered = true\n )",
@@ -477,22 +472,8 @@ mod tests {
             ),
         ];
         for (params, text, expected) in cases {
-            assert_eq!(parse_args(&law(), params, text), expected, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn errors_read_as_sentences() {
-        let cases = [
-            (GrammarError::MissingArgument { law: law(), field: "rest" }, "`law` needs `rest`"),
-            (GrammarError::ExpectedIdentifier, "expected identifier"),
-            (
-                GrammarError::CatalogQualifiedTable,
-                "catalog-qualified table name is not supported; expected table or schema.table",
-            ),
-        ];
-        for (error, message) in cases {
-            assert_eq!(error.to_string(), message);
+            let parsed = parse_args(&law(), params, text).map_err(|error| error.to_string());
+            assert_eq!(parsed, expected.map_err(str::to_owned), "{text:?}");
         }
     }
 
