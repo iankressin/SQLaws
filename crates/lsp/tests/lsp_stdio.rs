@@ -7,16 +7,15 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{RecvTimeoutError, unbounded};
-use ls_types::DiagnosticSeverity;
 use lsp_server::{Connection, Message, Notification, Request};
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[path = "../src/tests/support.rs"]
 mod support;
 
 use support::{
-    Project, SCHEMA, at, change_params, document, editor_open, exit, initialize, notify, published,
-    range_of,
+    Project, SCHEMA, assert_errors, assert_unavailable, at, change_params, document, editor_open,
+    exit, initialize, notify, published, range_of,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -40,7 +39,7 @@ impl Server {
         }
     }
 
-    fn connect(&mut self, init: Value) -> (Connection, JoinHandle<()>) {
+    fn connect(&mut self) -> (Connection, JoinHandle<()>) {
         let mut input = self.0.stdin.take().unwrap();
         let mut output = BufReader::new(self.0.stdout.take().unwrap());
         let (sender, outgoing) = unbounded::<Message>();
@@ -52,19 +51,7 @@ impl Server {
                 incoming.send(frame).unwrap();
             }
         });
-        let client = Connection { sender, receiver };
-        assert_eq!(initialize(&client, init)["capabilities"]["positionEncoding"], "utf-16");
-        (client, reader)
-    }
-
-    fn stop(mut self, client: Connection, reader: JoinHandle<()>) {
-        exit(&client);
-        drop(client.sender);
-        let stray = client.receiver.recv_timeout(TIMEOUT);
-        assert!(matches!(stray, Err(RecvTimeoutError::Disconnected)), "stray stdout");
-        reader.join().unwrap();
-        let status = self.wait(TIMEOUT, "server hung after exit");
-        assert!(status.success(), "{status}");
+        (Connection { sender, receiver }, reader)
     }
 }
 
@@ -104,13 +91,11 @@ fn standalone_stdio() {
         "capabilities": {"workspace": {"inlayHint": {"refreshSupport": true}}},
         "initializationOptions": {"sqlwsPath": project.0.join("missing-sqlws")}
     });
-    let (client, reader) = server.connect(init);
+    let (client, reader) = server.connect();
+    assert_eq!(initialize(&client, init)["capabilities"]["positionEncoding"], "utf-16");
     editor_open(&client, &uri, invalid);
-    let errors = published(&client, &uri, 1);
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].severity, Some(DiagnosticSeverity::ERROR));
-    assert_eq!(errors[0].range, range_of((1, 14), (1, 15)));
-    assert!(errors[0].message.contains("SQL parse error"));
+    let error = (range_of((1, 14), (1, 15)), "SQL parse error");
+    assert_errors(&published(&client, &uri, 1), &[error]);
     let items = at(&client, &uri, "textDocument/completion", 0, 11);
     assert_eq!(items[0]["label"], "unique");
 
@@ -120,16 +105,18 @@ fn standalone_stdio() {
     fs::write(&query, valid).unwrap();
     notify(&client, "textDocument/didSave", document(&uri));
     assert!(published(&client, &uri, 2).is_empty());
-    let warnings = published(&client, &uri, 2);
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0].severity, Some(DiagnosticSeverity::WARNING));
-    assert!(warnings[0].message.starts_with("Check unavailable:"));
-    assert!(warnings[0].message.contains("sqlwsPath"));
+    assert_unavailable(&published(&client, &uri, 2), "sqlwsPath");
 
     assert_eq!(at(&client, &uri, "textDocument/completion", 0, 11), items);
     let hover = at(&client, &uri, "textDocument/hover", 0, 11);
     assert!(hover["contents"]["value"].as_str().unwrap().contains("-- @law unique(order_id)"));
     notify(&client, "textDocument/didClose", document(&uri));
     assert!(published(&client, &uri, 2).is_empty());
-    server.stop(client, reader);
+    exit(&client);
+    drop(client.sender);
+    let stray = client.receiver.recv_timeout(TIMEOUT);
+    assert!(matches!(stray, Err(RecvTimeoutError::Disconnected)), "stray stdout");
+    reader.join().unwrap();
+    let status = server.wait(TIMEOUT, "server hung after exit");
+    assert!(status.success(), "{status}");
 }

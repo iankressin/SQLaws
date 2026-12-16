@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ls_types::{Diagnostic, Position, PublishDiagnosticsParams, Range, Uri};
+use ls_types::{Diagnostic, DiagnosticSeverity, Position, PublishDiagnosticsParams, Range, Uri};
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use serde_json::{Value, json};
 
@@ -110,4 +110,28 @@ pub(crate) fn editor_result(client: &Connection, method: &str, params: Value) ->
 pub(crate) fn at(client: &Connection, uri: &Uri, method: &str, line: u32, column: u32) -> Value {
     let params = json!({"textDocument": {"uri": uri}, "position": Position::new(line, column)});
     editor_result(client, method, params)
+}
+
+pub(crate) fn assert_errors(errors: &[Diagnostic], expected: &[(Range, &str)]) {
+    assert_eq!(errors.len(), expected.len(), "{errors:?}");
+    for (error, (range, part)) in errors.iter().zip(expected) {
+        assert_eq!(error.source.as_deref(), Some("sqlws"));
+        assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(error.range, *range);
+        assert!(error.message.contains(part), "{}", error.message);
+    }
+}
+
+pub(crate) fn assert_unavailable(diagnostics: &[Diagnostic], expected: &str) {
+    assert_eq!(diagnostics.len(), 1);
+    let warning = &diagnostics[0];
+    assert!(warning.message.starts_with("Check unavailable:"));
+    assert!(warning.message.contains(expected));
+    if expected.ends_with(" check") {
+        assert!(warning.message.contains('2'));
+        assert!(warning.message.contains("schema.toml"));
+        assert!(warning.message.contains("query.sql"));
+    }
+    assert_eq!(warning.severity, Some(DiagnosticSeverity::WARNING));
+    assert_eq!(warning.range.start, Position::new(0, 3));
 }

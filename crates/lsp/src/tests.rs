@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, bounded};
-use ls_types::{Diagnostic, DiagnosticSeverity, Position, PublishDiagnosticsParams, Range, Uri};
+use ls_types::{DiagnosticSeverity, Position, PublishDiagnosticsParams, Range, Uri};
 use lsp_server::{Connection, Message, Response};
 use serde_json::{Value, json};
 use sqlws_frontend::{
@@ -22,8 +22,10 @@ use sqlws_frontend::{
 
 use crate::check::{CheckError, CheckJob};
 use crate::diagnostics::{Analysis, analyze};
+use crate::help::code_block;
 use crate::position::{offset, range};
 use crate::report::{FileReport, decode};
+use crate::results::counterexample_text;
 use crate::schema::{SchemaState, read_limited, read_query, read_schemas, resolve};
 use crate::server::{Worker, serve, serve_with_worker};
 use crate::session::{Session, Trigger};
@@ -32,8 +34,9 @@ use crate::worker;
 mod support;
 
 use support::{
-    Project, SCHEMA, at, change_params, document, editor_open, editor_result, exit, initialize,
-    notify, open_params, published, range_of, receive, request, send_request,
+    Project, SCHEMA, assert_errors, assert_unavailable, at, change_params, document, editor_open,
+    editor_result, exit, initialize, notify, open_params, published, range_of, receive, request,
+    send_request,
 };
 
 const VALID: &str = "-- @law unique(order_id)\nSELECT order_id FROM orders";
@@ -114,20 +117,13 @@ fn assert_edits(schema: &Path, steps: &[EditStep]) {
     editor_open(&client, &uri, "SELECT 1");
     for (version, (text, expected)) in (2..).zip(steps) {
         notify(&client, "textDocument/didChange", change_params(&uri, version, text));
-        let errors = published(&client, &uri, version);
-        assert_eq!(errors.len(), expected.len(), "{text}");
-        for (error, (range, part)) in errors.iter().zip(*expected) {
-            assert_eq!(error.source.as_deref(), Some("sqlws"));
-            assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
-            assert_eq!(error.range, *range);
-            assert!(error.message.contains(part), "{}", error.message);
-        }
+        assert_errors(&published(&client, &uri, version), expected);
     }
     shutdown(&client, handle);
 }
 
 #[test]
-fn activation_and_recovery() {
+fn activation_recovery_and_missing_explicit_schema() {
     let project = Project::new("recovery");
     let typo = "-- 🦀\r\n-- comment\r\n-- @law not_null(ordr_id)\r\nSELECT order_id FROM orders";
     let fixed = typo.replace("ordr_id", "order_id");
@@ -138,11 +134,6 @@ fn activation_and_recovery() {
         ("SELECT )", &[]),
     ];
     assert_edits(&project.write("schema.toml", SCHEMA), steps);
-}
-
-#[test]
-fn missing_explicit_schema() {
-    let project = Project::new("missing");
     let path = project.0.join("missing file.toml");
     let malformed = "-- @law unique(order_id)\r\nSELECT 'é🦀', ) FROM orders";
     let steps: &[EditStep] = &[
@@ -248,10 +239,7 @@ fn overdue_polls_allow_queued_edits_and_shutdown() {
     };
     serve_with_worker(&server, overdue_clock, worker::run).unwrap();
     assert!(matches!(receive(&client), Message::Response(_)));
-    let errors = published(&client, &uri, 1);
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].source.as_deref(), Some("sqlws"));
-    assert_eq!(errors[0].severity, Some(DiagnosticSeverity::ERROR));
+    assert_errors(&published(&client, &uri, 1), &[(range_of((1, 7), (1, 8)), "SQL parse error")]);
     assert!(published(&client, &uri, 2).is_empty());
     let Message::Response(response) = receive(&client) else { panic!("expected shutdown") };
     assert_eq!((response.id, response.result), (2.into(), Some(Value::Null)));
@@ -290,6 +278,35 @@ fn positions_round_trip() {
     let expected = range_of((1, 14), (1, 15));
     assert_eq!(range(sql, span), Some(expected));
     assert_eq!(offset(sql, expected.start), Some(span.offset));
+}
+
+#[test]
+fn counterexample_hover_and_fence() {
+    let row = json!({"cells": [
+        "Null", {"Text": "NULL"}, {"Numeric": "12345678901234567890.123456789"},
+        {"Timestamp": "2026-11-01 10:11:12.5"}, {"TimestampTz": "2026-11-01 10:11:12.5+00"}
+    ]});
+    let example = serde_json::from_value(json!({
+        "inputs": {
+            "public.payments": {"columns": ["id"], "rows": []},
+            "public.orders": {"columns": ["note\tx"], "rows": [
+                {"cells": [{"Text": "a\nb\t\"quoted\""}]}
+            ]}
+        },
+        "output": {"columns": ["a", "b", "c", "d", "e"], "rows": [row, row]}
+    }))
+    .unwrap();
+    let text = counterexample_text(&example);
+    let line = "NULL\t\"NULL\"\t12345678901234567890.123456789\t2026-11-01 10:11:12.5\t2026-11-01 10:11:12.5+00";
+    assert_eq!(text.lines().filter(|&s| s == line).count(), 2);
+    assert_eq!(
+        text,
+        format!(
+            "public.orders\nnote\\tx\n\"a\\nb\\t\\\"quoted\\\"\"\n\npublic.payments\nid\n(empty)\n\nQuery output\na\tb\tc\td\te\n{line}\n{line}"
+        )
+    );
+    let content = "order_id\n````\n[link](x)";
+    assert_eq!(code_block(content, ""), format!("`````\n{content}\n`````"));
 }
 
 #[test]
@@ -377,9 +394,8 @@ fn open_all(session: &mut Session, uris: &[&Uri], now: Instant) {
 }
 
 fn edit(session: &mut Session, uri: &Uri, version: i32, text: &str, now: Instant) {
-    session
-        .change(serde_json::from_value(change_params(uri, version, text)).unwrap(), now)
-        .unwrap();
+    let params = serde_json::from_value(change_params(uri, version, text)).unwrap();
+    session.change(params, now).unwrap();
 }
 
 fn save(session: &mut Session, uri: &Uri, now: Instant) {
@@ -394,7 +410,7 @@ fn single(mut updates: Vec<PublishDiagnosticsParams>, uri: &Uri) -> PublishDiagn
 }
 
 #[test]
-fn per_buffer_debounce() {
+fn per_buffer_debounce_and_save_flushing_a_pending_edit() {
     let project = Project::new("timers");
     let (a, b) = (project.uri("a.sql"), project.uri("b.sql"));
     let untitled = "untitled:///untitled.sql".parse().unwrap();
@@ -409,14 +425,7 @@ fn per_buffer_debounce() {
     single(session.tick(at(150)), &b);
     assert!(session.tick(at(249)).is_empty());
     assert_eq!(single(session.tick(at(250)), &a).version, Some(2));
-}
-
-#[test]
-fn save_refreshes_schema_and_flushes_pending_edit() {
-    let project = Project::new("save");
-    let a = project.uri("a.sql");
     let mut session = Session::default();
-    let at = clock();
     open_buffer(&mut session, &a, VALID, at(0));
     assert!(session.tick(at(150))[0].diagnostics[0].message.contains("not found"));
     edit(&mut session, &a, 3, VALID, at(300));
@@ -493,7 +502,7 @@ fn targeted_schema_refresh() {
 }
 
 #[test]
-fn shared_schema_refresh_respects_pending_edits() {
+fn shared_schema_refresh_respects_pending_edits_and_never_applies_a_superseded_one() {
     let project = Project::new("shared");
     let schema = project.write("schema.toml", SCHEMA);
     let mut session = Session::default();
@@ -513,15 +522,10 @@ fn shared_schema_refresh_respects_pending_edits() {
     session.close(&b);
     assert!(session.tick(at(2000)).is_empty());
     assert!(session.deadline().is_none());
-}
-
-#[test]
-fn saving_a_peer_never_applies_a_superseded_schema() {
     let project = Project::new("switch");
     let parent = project.write("schema.toml", SCHEMA);
     let mut session = workspace(json!({"capabilities": {}, "rootUri": project.uri("")}));
     let (a, b) = (project.uri("a.sql"), project.uri("child/b.sql"));
-    let at = clock();
     open_all(&mut session, &[&a, &b], at(0));
     assert_eq!(session.tick(at(150)).len(), 2);
     let previous = session.documents[&b].schema_revision;
@@ -929,22 +933,8 @@ fn only_latest_saved_job_waits_per_uri() {
     assert!(session.next_check(now).is_some());
 }
 
-fn assert_unavailable(diagnostics: &[Diagnostic], expected: &str) {
-    assert_eq!(diagnostics.len(), 1);
-    let warning = &diagnostics[0];
-    assert!(warning.message.starts_with("Check unavailable"));
-    assert!(warning.message.contains(expected));
-    if expected.ends_with(" check") {
-        assert!(warning.message.contains('2'));
-        assert!(warning.message.contains("schema.toml"));
-        assert!(warning.message.contains("query.sql"));
-    }
-    assert_eq!(warning.severity, Some(DiagnosticSeverity::WARNING));
-    assert_eq!(warning.range.start, Position::new(0, 3));
-}
-
 #[test]
-fn skipped_saves_warn_once_clear_proofs_and_recover() {
+fn skipped_saves_and_unavailable_checkers_warn_once_and_recover() {
     let (project, _, uri) = checking_project("skipped", VALID);
     let query = project.0.join("query.sql");
     let (client, handle) = editor_client(&json!({}), proven);
@@ -971,38 +961,6 @@ fn skipped_saves_warn_once_clear_proofs_and_recover() {
     }
     recheck();
     shutdown(&client, handle);
-}
-
-#[cfg(unix)]
-#[test]
-fn fifo_inputs_do_not_block_diagnostics_or_requests() {
-    use std::os::unix::fs::symlink;
-    use std::process::Command;
-
-    let project = Project::new("fifo");
-    let fifo = project.0.join("pipe");
-    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-    let schema = project.0.join("schema.toml");
-    symlink(&fifo, &schema).unwrap();
-    let uri = project.uri("query.sql");
-    let (client, handle) = connect(json!({"capabilities": {}}), |server| serve(server).unwrap());
-    editor_open(&client, &uri, VALID);
-    let errors = published(&client, &uri, 1);
-    assert_eq!(errors.len(), 1);
-    assert!(errors[0].message.contains("Cannot read schema"));
-    assert!(law_hover(&client, &uri, 0).contains("unique"));
-    fs::remove_file(&schema).unwrap();
-    fs::write(&schema, SCHEMA).unwrap();
-    fs::rename(fifo, project.0.join("query.sql")).unwrap();
-    notify(&client, "textDocument/didSave", document(&uri));
-    assert_unavailable(&published(&client, &uri, 1), "Cannot read");
-    assert!(law_hover(&client, &uri, 0).contains("unique"));
-    shutdown(&client, handle);
-}
-
-#[test]
-fn unavailable_checker_warns_once_and_retries() {
-    let (project, _, uri) = checking_project("retry", VALID);
     let missing = project.0.join("missing checker's binary");
     let options = json!({"sqlwsPath": missing});
     let mut session = workspace(json!({"capabilities": {}, "initializationOptions": options}));
@@ -1027,10 +985,29 @@ fn unavailable_checker_warns_once_and_retries() {
 }
 
 #[cfg(unix)]
-fn stub_checker(project: &Project, script: &str) -> PathBuf {
-    let stub = project.write("test checker", script);
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
-    stub
+#[test]
+fn fifo_inputs_do_not_block_diagnostics_or_requests() {
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+
+    let project = Project::new("fifo");
+    let fifo = project.0.join("pipe");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let schema = project.0.join("schema.toml");
+    symlink(&fifo, &schema).unwrap();
+    let uri = project.uri("query.sql");
+    let (client, handle) = connect(json!({"capabilities": {}}), |server| serve(server).unwrap());
+    editor_open(&client, &uri, VALID);
+    let marker = range_of((0, 3), (0, 24));
+    assert_errors(&published(&client, &uri, 1), &[(marker, "Cannot read schema")]);
+    assert!(law_hover(&client, &uri, 0).contains("unique"));
+    fs::remove_file(&schema).unwrap();
+    fs::write(&schema, SCHEMA).unwrap();
+    fs::rename(fifo, project.0.join("query.sql")).unwrap();
+    notify(&client, "textDocument/didSave", document(&uri));
+    assert_unavailable(&published(&client, &uri, 1), "Cannot read");
+    assert!(law_hover(&client, &uri, 0).contains("unique"));
+    shutdown(&client, handle);
 }
 
 #[cfg(unix)]
@@ -1039,6 +1016,11 @@ fn checker_drains_both_pipes_stops_oversized_output_and_reaps_on_cancellation() 
     use std::process::Command;
 
     let (project, mut session, uri) = checking_project("subprocess", VALID);
+    let stub_checker = |script: &str| {
+        let stub = project.write("test checker", script);
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+        stub
+    };
     let script = r#"#!/bin/sh
 if [ -f "$6.json" ]; then
     /bin/cat "$6.json" >&2
@@ -1049,7 +1031,7 @@ echo "$$" > "$6.pid"
 exec /bin/sleep 5
 "#;
     let (mut job, cancel) = start_check(&mut session, &uri);
-    job.sqlws_path = Some(stub_checker(&project, script));
+    job.sqlws_path = Some(stub_checker(script));
     let mut data = violation(&job);
     data["extra"] = json!("x".repeat(512 * 1024));
     let path = project.write("query.sql.json", &serde_json::to_string(&data).unwrap());
@@ -1075,7 +1057,7 @@ exec /bin/sleep 5
     open_buffer(&mut session, &uri, VALID, Instant::now());
     let script = "#!/bin/sh\nhead -c 67108865 /dev/zero\nexec /bin/sleep 5\n";
     let (mut job, cancel) = start_check(&mut session, &uri);
-    job.sqlws_path = Some(stub_checker(&project, script));
+    job.sqlws_path = Some(stub_checker(script));
     let (sent, received) = bounded(1);
     let handle = thread::spawn(move || sent.send(worker::run(&job, &cancel)));
     let result = received.recv_timeout(Duration::from_secs(3));

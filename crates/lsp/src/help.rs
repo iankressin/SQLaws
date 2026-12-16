@@ -136,19 +136,8 @@ pub(crate) fn hover(doc: &Document, at: Position, catalog: &[DirectiveHelp]) -> 
     })
 }
 
-fn code_block(text: &str, language: &str) -> String {
+pub(crate) fn code_block(text: &str, language: &str) -> String {
     let longest = text.split(|ch| ch != '`').map(str::len).max().unwrap_or_default();
     let fence = "`".repeat(3.max(longest + 1));
     format!("{fence}{language}\n{text}\n{fence}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::code_block;
-
-    #[test]
-    fn counterexample_cannot_close_markdown_fence() {
-        let content = "order_id\n````\n[link](x)";
-        assert_eq!(code_block(content, ""), format!("`````\n{content}\n`````"));
-    }
 }
