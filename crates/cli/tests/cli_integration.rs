@@ -32,7 +32,7 @@
 //! - `json: <a> = <b>` and `json: <a> != <b>`: compares two values, each a JSON literal, a JSON
 //!   pointer into the report (`/files/0/bound`), `len(<pointer>)` (an array length),
 //!   `keys(<pointer>)` (the sorted keys of an object) or `column(<pointer>, <name>)` (the cells of
-//!   column `<name>` of the table at `<pointer>`, as an array).
+//!   column `<name>` of the table at `<pointer>`, which must have rows, as an array).
 //! - `counterexample <n>: <a> = <b>`: the same, with pointers into the counterexample of the law at
 //!   index `<n>` (from 0).
 //!
@@ -361,8 +361,11 @@ fn json_operand(root: &Value, operand: &str) -> Value {
             table["columns"].as_array().unwrap_or_else(|| panic!("`{pointer}` is no table"));
         let index = names.iter().position(|column| column == name);
         let index = index.unwrap_or_else(|| panic!("`{pointer}` has no column `{name}`"));
-        let rows = table["rows"].as_array().unwrap_or_else(|| panic!("`{pointer}` has no rows"));
-        return rows.iter().map(|row| row["cells"][index].clone()).collect();
+        let rows = table["rows"].as_array().filter(|rows| !rows.is_empty());
+        let rows = rows.unwrap_or_else(|| panic!("`{pointer}` has no rows"));
+        let cell = |row: &Value| row["cells"].get(index).cloned();
+        let cells = rows.iter().map(|row| cell(row).unwrap_or_else(|| panic!("short row {row}")));
+        return cells.collect();
     }
     if operand.starts_with('/') {
         return at(operand).clone();

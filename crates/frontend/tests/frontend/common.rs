@@ -58,29 +58,38 @@ pub(crate) fn columns(columns: &[OutputColumn]) -> String {
 /// Splits every non-blank line of a text table into its `N` cells, separated by ` | `.
 pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
     let lines = table.lines().map(str::trim).filter(|line| !line.is_empty());
-    lines
+    let rows: Vec<[&str; N]> = lines
         .map(|line| {
             let cells: Vec<&str> = line.split(" | ").collect();
             cells.try_into().unwrap_or_else(|cells| panic!("expected {N} cells, got {cells:?}"))
         })
-        .collect()
+        .collect();
+    assert!(!rows.is_empty(), "expected at least one row in {table:?}");
+    rows
 }
 
 /// Groups every `N` consecutive non-blank lines of `text`, trimmed, into one case.
 pub(crate) fn cases<const N: usize>(text: &str) -> Vec<[&str; N]> {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    assert_eq!(lines.len() % N, 0, "expected cases of {N} lines, got {} lines", lines.len());
+    let complete = !lines.is_empty() && lines.len() % N == 0;
+    assert!(complete, "expected cases of {N} lines, got {} lines", lines.len());
     lines.chunks(N).map(|case| case.try_into().expect("a case of N lines")).collect()
 }
 
-/// Splits `table` into the heading and the rows of each of its `## heading` sections.
+/// Splits `table`, which must start with a `## heading` line, into the heading and the rows of
+/// each of its sections.
 pub(crate) fn split_sections(table: &str) -> Vec<(&str, &str)> {
-    let sections = table.split("\n## ").skip(1);
-    sections.map(|section| section.split_once('\n').expect("a `## heading` line")).collect()
+    let mut sections = table.split("\n## ");
+    let preamble = sections.next().unwrap_or_default();
+    assert!(preamble.trim().is_empty(), "text before the first `## heading`: {preamble:?}");
+    let sections: Vec<(&str, &str)> =
+        sections.map(|section| section.split_once('\n').expect("a `## heading` line")).collect();
+    assert!(!sections.is_empty(), "expected `## heading` sections in {table:?}");
+    sections
 }
 
-/// Joins every indented `=> ` line of `table` onto the line above it as one more ` | ` cell, so
-/// that a long [`rows`] row can wrap.
+/// Joins every `=> ` line indented by two spaces onto the line above it as one more ` | ` cell,
+/// so that a long [`rows`] row can wrap.
 pub(crate) fn join_wrapped_cells(table: &str) -> String {
     table.replace("\n  => ", " | ")
 }

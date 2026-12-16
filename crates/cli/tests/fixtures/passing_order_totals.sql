@@ -10,9 +10,9 @@
 -- check: schema_axiom_unknown_field.toml => error: unknown field `extra_axiom_key`
 --   snapshot: axiom_unknown_field_stderr
 -- check: schema.toml --bound 0 => error: bound must be at least 1
+--   no text: tests/fixtures/passing_order_totals.sql
 -- check: schema.toml --bound abc => error: invalid verification bound `abc`
 -- check: schema.toml --format yaml => error: invalid value 'yaml'
---   no text: tests/fixtures/passing_order_totals.sql
 -- check: missing_schema.toml tests/fixtures/does_not_exist.sql => error: failed to read schema `tests/fixtures/missing_schema.toml`
 -- check: missing_schema.toml --bound 0 => error: bound must be at least 1
 --   no text: tests/fixtures/missing_schema.toml

@@ -1,3 +1,5 @@
+//! Lowering of temporal literals, casts and ranges, and of typed NULL casts to every type.
+
 use sqlws_frontend::{CastType, FrontendError, TemporalError};
 use sqlws_ir::SqlType;
 
@@ -404,6 +406,7 @@ fn every_cast_pair_of_typed_null_follows_postgres_16() {
     }
 }
 
+/// Each `sql | message` row is rejected with the PostgreSQL cast error `message`, spanning `NULL`.
 const INVALID_NULL_CASTS: &str = "
 SELECT id FROM events WHERE event_day = NULL::int::date | cannot cast type INT to DATE
 SELECT id FROM events WHERE id = CAST(CAST(NULL AS boolean) AS bigint) | cannot cast type BOOL to BIGINT
@@ -425,6 +428,7 @@ fn invalid_casts_of_typed_null_report_postgres_errors_and_spans() {
     }
 }
 
+/// Each `sql | message` row fails with the IR error `message`, spanning its SELECT.
 const TYPE_MISMATCHES: &str = "
 SELECT id FROM events WHERE NULL::int = label | type mismatch in equality comparison: expected INT, found TEXT
 SELECT id FROM events WHERE label = NULL::date | type mismatch in equality comparison: expected TEXT, found DATE
