@@ -20,7 +20,7 @@ fn marker(input: RelationalExpression) -> RelationalExpression {
     project(input, vec![(typed_null_lit(SqlType::Int), "marker")])
 }
 
-fn row_satisfying(columns: &str, predicate: ScalarExpression) -> Option<(Counterexample, Witness)> {
+fn row_satisfying(columns: &str, predicate: ScalarExpression) -> Option<Violation> {
     t(columns, 2).violation(&marker(scan_where("t", predicate)), &not_null_law("marker"))
 }
 

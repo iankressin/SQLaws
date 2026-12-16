@@ -8,11 +8,6 @@ fn days(max_bound: usize) -> Verifier {
     verifier(tables(&[("days", "id int not null, d date not null")]), max_bound)
 }
 
-fn timestamp_of(value: &CellValue) -> Timestamp {
-    let CellValue::Timestamp(at) = value else { panic!("expected a timestamp, got {value:?}") };
-    *at
-}
-
 fn date_of(value: &CellValue) -> Date {
     let CellValue::Date(date) = value else { panic!("expected a date, got {value:?}") };
     *date
@@ -35,6 +30,10 @@ fn timestamp_filters_drop_unknown_null_comparisons_and_keep_duplicate_rows_insid
     let sql = "SELECT seen_at FROM events WHERE seen_at >= TIMESTAMP '2026-11-01 00:00:00' \
         AND seen_at < TIMESTAMP '2026-11-08 00:00:00'";
     let cx = events("timestamp not null").violates(&plan, &unique_law(&["seen_at"], false), sql);
+    let timestamp_of = |value: &CellValue| {
+        let CellValue::Timestamp(at) = value else { panic!("expected a timestamp, got {value:?}") };
+        *at
+    };
     let output_instants: Vec<Timestamp> =
         column_cells(&cx.output, "seen_at").iter().map(timestamp_of).collect();
     assert!(output_instants.len() >= 2, "a duplicate needs two output rows: {cx:?}");

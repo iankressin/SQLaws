@@ -1,6 +1,9 @@
 use crate::law_checks::pin::pin_dataset;
 use crate::support::prelude::*;
 
+/// The counterexample of a violated law and the probe row that witnesses it.
+pub(crate) type Violation = (Counterexample, Witness);
+
 /// One catalog, axiom set and bound, checked against one law at a time.
 #[derive(Debug, Clone)]
 pub(crate) struct Verifier {
@@ -57,11 +60,7 @@ impl Verifier {
 
     /// The violation over the `PostgreSQL` input domain, or `None` once the law is proven up to
     /// this verifier's bound.
-    pub(crate) fn violation(
-        &self,
-        plan: &RelationalExpression,
-        law: &Call,
-    ) -> Option<(Counterexample, Witness)> {
+    pub(crate) fn violation(&self, plan: &RelationalExpression, law: &Call) -> Option<Violation> {
         violation_up_to(self.outcome_in(plan, law, InputDomain::POSTGRES), self.max_bound)
     }
 
@@ -95,7 +94,7 @@ impl Verifier {
 }
 
 /// The counterexample and witness of a violation; panics on a proof.
-pub(crate) fn violated(outcome: Outcome) -> (Counterexample, Witness) {
+pub(crate) fn violated(outcome: Outcome) -> Violation {
     let Outcome::Violated { counterexample, witness } = outcome else {
         panic!("expected Violated, got {outcome:#?}")
     };
@@ -103,10 +102,7 @@ pub(crate) fn violated(outcome: Outcome) -> (Counterexample, Witness) {
 }
 
 /// The counterexample and witness of a violation, or `None` for a proof up to `max_bound`.
-pub(crate) fn violation_up_to(
-    outcome: Outcome,
-    max_bound: usize,
-) -> Option<(Counterexample, Witness)> {
+pub(crate) fn violation_up_to(outcome: Outcome, max_bound: usize) -> Option<Violation> {
     match outcome {
         Outcome::Violated { counterexample, witness } => Some((counterexample, witness)),
         Outcome::Proven { bound: proven, uses: _ } => {

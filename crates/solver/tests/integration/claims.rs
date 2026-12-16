@@ -78,18 +78,16 @@ fn probe_literals_are_in_the_domain_and_numeric_witnesses_are_read_after_decimal
 
     let catalog = tables(&[("t", "x numeric not null")]);
     let plan = scan("t", None);
-    let total = || ucol("total");
-    let thrice = add(add(total(), total()), total());
-    let thirds = claim("three totals never make 1", vec![probe(total_is_one(thrice))]);
+    let totals_make_one = |copies: usize| {
+        let summed = aggregate(scan("t", None), Vec::new(), vec![agg_sum(uref("x"), "total")]);
+        let sum_of_totals = (1..copies).fold(ucol("total"), |acc, _| add(acc, ucol("total")));
+        filter(project_columns(summed, &["total"]), eq(sum_of_totals, int_lit(1)))
+    };
+    let thirds = claim("three totals never make 1", vec![probe(totals_make_one(3))]);
     assert_eq!(claim_outcome(&plan, &catalog, &[], &thirds, 2), proven(2), "no decimal is a third");
-    let halves = claim("two totals never make 1", vec![probe(total_is_one(add(total(), total())))]);
+    let halves = claim("two totals never make 1", vec![probe(totals_make_one(2))]);
     let (_, witness) = violated(claim_outcome(&plan, &catalog, &[], &halves, 2));
     assert_eq!(witness.row.cells, vec![numeric_cell("0.5")]);
-}
-
-fn total_is_one(sum_of_totals: ScalarExpression) -> RelationalExpression {
-    let summed = aggregate(scan("t", None), Vec::new(), vec![agg_sum(uref("x"), "total")]);
-    filter(project_columns(summed, &["total"]), eq(sum_of_totals, int_lit(1)))
 }
 
 fn assert_no_overlap_agrees(ty: &str, rows: Vec<Row>, expected: bool) {

@@ -1,11 +1,5 @@
 use crate::support::prelude::*;
 
-const LEFT_JOIN_ORDERS_PAYMENTS_SQL: &str = "SELECT o.order_id AS order_id, \
-    p.payment_id AS payment_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id";
-
-const INNER_JOIN_ORDERS_PAYMENTS_SQL: &str = "SELECT o.order_id AS order_id, \
-    p.payment_id AS payment_id FROM orders o INNER JOIN payments p ON o.order_id = p.order_id";
-
 fn orders_payments(max_bound: usize) -> Verifier {
     let catalog = tables(&[
         ("orders", "order_id int not null"),
@@ -28,9 +22,11 @@ fn orders_join(kind: JoinKind, paid: RelationalExpression, alias: &str) -> Relat
 #[test]
 fn left_join_fans_out_until_payments_are_unique_null_pads_and_dumps_a_rename_free_smt2_snapshot() {
     let left = orders_join(JoinKind::Left, scan("payments", Some("p")), "p");
+    let left_sql = "SELECT o.order_id AS order_id, \
+        p.payment_id AS payment_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id";
     let unique_order = unique_law(&["order_id"], false);
     let keyed = orders_payments(3).with(vec![order_id_key("orders")]);
-    let cx = keyed.violates(&left, &unique_order, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
+    let cx = keyed.violates(&left, &unique_order, left_sql);
     let order_ids = input_cells(&cx, "orders", "order_id");
     let paid_ids = input_cells(&cx, "payments", "order_id");
     assert!((1..=2).contains(&order_ids.len()));
@@ -38,13 +34,15 @@ fn left_join_fans_out_until_payments_are_unique_null_pads_and_dumps_a_rename_fre
     assert!(paid_ids[0] == paid_ids[1] && order_ids.contains(&paid_ids[0]), "{cx:?}");
     keyed.with(vec![order_id_key("orders"), order_id_key("payments")]).proves(&left, &unique_order);
     let not_null_payment = not_null_law("payment_id");
-    let cx = keyed.violates(&left, &not_null_payment, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
+    let cx = keyed.violates(&left, &not_null_payment, left_sql);
     assert_eq!(input_table(&cx, "orders").rows.len(), 1);
     assert!(input_table(&cx, "payments").rows.is_empty());
     assert_eq!(column_cells(&cx.output, "payment_id"), [CellValue::Null]);
     let inner = orders_join(JoinKind::Inner, scan("payments", Some("p")), "p");
     keyed.proves(&inner, &not_null_payment);
-    keyed.violates(&inner, &unique_order, INNER_JOIN_ORDERS_PAYMENTS_SQL);
+    let inner_sql = "SELECT o.order_id AS order_id, \
+        p.payment_id AS payment_id FROM orders o INNER JOIN payments p ON o.order_id = p.order_id";
+    keyed.violates(&inner, &unique_order, inner_sql);
 
     let bound_two = orders_payments(2).with(vec![order_id_key("orders")]);
     let snapshot = "core_solver__left_join_unique_bound2";
