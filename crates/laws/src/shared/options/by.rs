@@ -195,7 +195,7 @@ pub(crate) fn unique_columns(relation: &Relation<'_>) -> Vec<(ColumnName, SqlTyp
     columns
         .iter()
         .filter(|column| uses.get(&column.name) == Some(&1))
-        .map(|column| (column.name.clone(), column.ty))
+        .map(|column| (column.name.clone(), column.ty.sql))
         .collect()
 }
 

@@ -204,7 +204,7 @@ fn every_type_spelling_projects_its_sql_type() {
          CAST(NULL AS varchar(10485760)) AS l, NULL::numeric AS m, NULL::decimal AS n, \
          NULL::dec(3) AS o, NULL::numeric(5,2) AS p FROM events",
     );
-    let types: Vec<_> = lowered.output_schema.columns.iter().map(|col| col.ty).collect();
+    let types: Vec<_> = lowered.output_schema.columns.iter().map(|col| col.ty.sql).collect();
     assert_eq!(
         types,
         vec![

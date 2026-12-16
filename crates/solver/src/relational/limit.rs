@@ -53,7 +53,7 @@ fn candidates(
             let values = limit
                 .keys
                 .iter()
-                .map(|key| project_item(&key.expr, &table.schema, &table.scopes, &row.vals, domain))
+                .map(|key| project_item(&key.expr, &table.schema, &row.vals, domain))
                 .collect::<Result<_>>()?;
             let preferred = Bool::new_const(format!("limit_{}_slot_{slot}", limit.id.0));
             Ok(Candidate { slot, present: row.present.clone(), preferred, values })

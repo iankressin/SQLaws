@@ -13,7 +13,7 @@ pub(super) fn text_slots(catalog: &Catalog, bound: VerificationBound) -> Result<
         .tables
         .values()
         .flat_map(|table| &table.columns)
-        .filter(|col| col.ty == SqlType::Text)
+        .filter(|col| col.ty.sql == SqlType::Text)
         .count();
     columns.checked_mul(bound.get()).ok_or_else(too_many_ranks)
 }

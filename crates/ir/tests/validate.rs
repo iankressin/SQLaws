@@ -2,33 +2,31 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
     AggFunc, AggOp, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
-    ClaimLabel, ColumnDef, ColumnName, ColumnRef, Date, Decimal, IrError, JoinKind, LawName,
-    Literal, Numeric, NumericTypmod, OutputColumn, OutputSchema, ProjectionItem, RelationName,
-    RelationalExpression, ScalarExpression, SqlType, TableName, TableQualifier, TableSchema,
-    Timestamp, TypeContext, UnaryOp, VerificationBound, VerificationSpec, validate_catalog,
-    validate_plan, validate_spec,
+    ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date, Decimal, IrError, JoinKind,
+    LawName, Literal, Numeric, NumericTypmod, OutputColumn, OutputSchema, ProjectionItem,
+    RelationName, RelationalExpression, ScalarExpression, SqlType, TableName, TableQualifier,
+    TableSchema, Timestamp, TypeContext, UnaryOp, VerificationBound, VerificationSpec,
+    validate_catalog, validate_plan, validate_spec,
 };
 
 fn col_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty, nullable, numeric_typmod: None }
+    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable }
 }
 
 fn out_col(qualifier: Option<&str>, name: &str, ty: SqlType, nullable: bool) -> OutputColumn {
     OutputColumn {
-        numeric_typmod: None,
         qualifier: qualifier.map(|name| TableQualifier::unqualified(RelationName::new(name))),
         name: ColumnName::new(name),
-        ty,
+        ty: ty.into(),
         nullable,
     }
 }
 
 fn public_out_col(table: &str, name: &str, ty: SqlType, nullable: bool) -> OutputColumn {
     OutputColumn {
-        numeric_typmod: None,
         qualifier: Some(TableName::public(table).qualifier()),
         name: ColumnName::new(name),
-        ty,
+        ty: ty.into(),
         nullable,
     }
 }
@@ -1000,9 +998,8 @@ fn numeric_catalog() -> Catalog {
                 col_def("id", SqlType::Int, false),
                 ColumnDef {
                     name: ColumnName::new("amount"),
-                    ty: SqlType::Numeric,
+                    ty: ColumnType::numeric(NumericTypmod::new(10, 2).ok()),
                     nullable: false,
-                    numeric_typmod: NumericTypmod::new(10, 2).ok(),
                 },
                 col_def("fee", SqlType::Numeric, true),
                 col_def("note", SqlType::Text, true),
@@ -1014,9 +1011,8 @@ fn numeric_catalog() -> Catalog {
         TableSchema {
             columns: vec![ColumnDef {
                 name: ColumnName::new("amount"),
-                ty: SqlType::Numeric,
+                ty: ColumnType::numeric(NumericTypmod::new(12, 4).ok()),
                 nullable: false,
-                numeric_typmod: NumericTypmod::new(12, 4).ok(),
             }],
         },
     );
@@ -1035,9 +1031,8 @@ fn numeric_catalog_typmod_validation() {
             TableSchema {
                 columns: vec![ColumnDef {
                     name: ColumnName::new("id"),
-                    ty: SqlType::Int,
+                    ty: ColumnType { typmod: Some(typmod_10_2), ..SqlType::Int.into() },
                     nullable: false,
-                    numeric_typmod: Some(typmod_10_2),
                 }],
             },
         )]),
@@ -1312,7 +1307,7 @@ fn extrema_preserve_the_column_type_and_known_scale_but_allow_null() {
         {
             let mut expected = out_col(None, "extreme", ty, true);
             if column == "amount" {
-                expected.numeric_typmod = NumericTypmod::new(10, 2).ok();
+                expected.ty.typmod = NumericTypmod::new(10, 2).ok();
             }
             let output = validate_plan(&catalog, &select("ledger", column)).unwrap();
             assert_eq!(output.columns, [expected]);

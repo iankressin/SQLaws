@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
-
-use sqlws_ir::{Catalog, ColumnDef, ColumnName, Date, SqlType, TableName, TableSchema, Timestamp};
+use sqlws_ir::{
+    Catalog, ColumnDef, ColumnName, Date, OutputSchema, SqlType, TableName, TableSchema, Timestamp,
+};
 use z3::ast::{Bool, Int};
 
 use crate::domain::InputDomain;
-use crate::sym::{Nullable, SymColMeta, SymInputs, SymRow, SymTable, SymVal};
+use crate::sym::{Nullable, SymInputs, SymRow, SymTable, SymVal};
 
 mod numeric;
 
@@ -21,26 +21,13 @@ pub(crate) fn alloc_input_tables(
     let mut constraints = Vec::new();
     let mut tables = SymInputs::new();
     for (table_idx, (name, schema)) in catalog.tables.iter().enumerate() {
-        let qualifier = name.qualifier();
-        let col_meta = schema
-            .columns
-            .iter()
-            .map(|col| SymColMeta {
-                qualifier: Some(qualifier.clone()),
-                name: col.name.clone(),
-                ty: col.ty,
-                numeric_typmod: col.numeric_typmod,
-            })
-            .collect();
         let tbl_prefix = table_prefix(table_idx, name);
         let rows: Vec<SymRow> = (0..bound)
             .map(|row_idx| alloc_row(&tbl_prefix, schema, row_idx, domain, &mut constraints))
             .collect();
         constraints.extend(prefix_packed_symmetry_constraints(&rows));
-        tables.insert(
-            name.clone(),
-            SymTable { schema: col_meta, scopes: BTreeSet::from([qualifier]), rows },
-        );
+        tables
+            .insert(name.clone(), SymTable { schema: OutputSchema::of_table(name, schema), rows });
     }
     (tables, constraints)
 }
@@ -86,7 +73,7 @@ fn alloc_row(
 
 fn alloc_value(col: &ColumnDef, is_null: Bool, col_prefix: &str) -> SymVal {
     let val_name = format!("{col_prefix}__val");
-    match col.ty {
+    match col.ty.sql {
         SqlType::Int => SymVal::Int(Nullable { is_null, val: Int::new_const(val_name) }),
         SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
         SqlType::Text => SymVal::Text(Nullable { is_null, val: Int::new_const(val_name) }),
@@ -110,7 +97,7 @@ fn value_domain(val: &SymVal, col: &ColumnDef, col_prefix: &str, domain: InputDo
         }
         SymVal::Numeric(sym) => {
             let numeric_domain = domain.numeric_domain();
-            return numeric_cell_domain(&sym.val, col_prefix, col.numeric_typmod, numeric_domain);
+            return numeric_cell_domain(&sym.val, col_prefix, col.ty.typmod, numeric_domain);
         }
         SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) | SymVal::Opaque(_) => {
             return Vec::new();

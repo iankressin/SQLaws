@@ -32,9 +32,8 @@ fn nullable_columns(columns: &[(&str, SqlType)]) -> TableSchema {
         .iter()
         .map(|(name, ty)| ColumnDef {
             name: ColumnName::new(*name),
-            ty: *ty,
+            ty: (*ty).into(),
             nullable: true,
-            numeric_typmod: None,
         })
         .collect();
     TableSchema { columns }

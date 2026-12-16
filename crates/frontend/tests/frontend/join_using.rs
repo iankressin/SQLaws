@@ -139,7 +139,7 @@ fn plan_report(queries: &[&str]) -> String {
 
 fn column_line(column: &OutputColumn) -> String {
     let nullability = if column.nullable { "NULL" } else { "NOT NULL" };
-    format!("{} {:?} {nullability}", column.name, column.ty)
+    format!("{} {:?} {nullability}", column.name, column.ty.sql)
 }
 
 fn assert_span_is_last_occurrence(sql: &str, err: &FrontendError, spanned: &str) {

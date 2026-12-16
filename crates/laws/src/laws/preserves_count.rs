@@ -61,7 +61,7 @@ impl Law for PreservesCount {
             .columns()
             .columns
             .iter()
-            .filter(|output| summable(output.ty))
+            .filter(|output| summable(output.ty.sql))
             .map(|output| output.name.clone())
             .collect();
         site.tables()

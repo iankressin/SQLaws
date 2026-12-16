@@ -151,7 +151,7 @@ impl Lowerer<'_> {
             .from
             .lookup(&column)
             .map_err(|err| self.ir_error(err, span))?
-            .and_then(|col| col.numeric_typmod);
+            .and_then(|col| col.ty.typmod);
         let column = scope.from.resolve_ref(column).map_err(|err| self.ir_error(err, span))?;
         let resolved = scope.input.resolve(&column).map_err(|err| self.ir_error(err, span))?;
         aggs.record_column(column.clone(), span, form);
@@ -181,7 +181,7 @@ impl Lowerer<'_> {
             }
             let ScalarExpression::Column(column) = &key.key.expr else { continue };
             let resolved = scope.resolve(column).map_err(|err| self.ir_error(err, key.span))?;
-            if resolved.ty == SqlType::Opaque {
+            if resolved.ty.sql == SqlType::Opaque {
                 return Err(self.unsupported("ORDER BY on an opaque column", key.span));
             }
         }

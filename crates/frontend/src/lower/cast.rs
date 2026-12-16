@@ -121,7 +121,7 @@ impl Lowerer<'_> {
         let resolved = cx
             .resolve_ref(col_ref.clone())
             .map_err(|source| self.ir_error(source, operand.span()))?;
-        let source_type = cx.scope.resolve(&resolved).ok().map(|column| column.ty);
+        let source_type = cx.scope.resolve(&resolved).ok().map(|column| column.ty.sql);
         let is_noop = target.is_identity_on_own_type()
             && source_type.is_none_or(|ty| ty == target.ty.sql_type());
         if !is_noop {

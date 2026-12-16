@@ -99,6 +99,10 @@ fn assert_null_of_type(ty: SqlType) {
     }
 }
 
+fn assert_ir_err(result: &crate::error::Result<usize>) {
+    assert!(matches!(result, Err(SolverError::Ir(_))), "{result:?}");
+}
+
 #[test]
 fn null_of_type_encodes_typed_nulls_with_dummy_values() {
     with_z3_config(&Config::new(), || {
@@ -385,18 +389,18 @@ fn sym_table_resolve_handles_qualified_unqualified_unknown_and_ambiguous() {
         assert_eq!(table.resolve(&ColumnRef::unqualified(ColumnName::new("active"))), Ok(2));
         assert_eq!(table.resolve(&ColumnRef::unqualified(ColumnName::new("total"))), Ok(3));
 
-        assert_invariant_err(
+        assert_ir_err(
             &table
                 .resolve(&ColumnRef::qualified(TableName::public("other"), ColumnName::new("id"))),
         );
-        assert_invariant_err(
+        assert_ir_err(
             &table.resolve(&ColumnRef::qualified(
                 TableName::public("users"),
                 ColumnName::new("total"),
             )),
         );
-        assert_invariant_err(&table.resolve(&ColumnRef::unqualified(ColumnName::new("missing"))));
-        assert_invariant_err(&table.resolve(&ColumnRef::unqualified(ColumnName::new("id"))));
+        assert_ir_err(&table.resolve(&ColumnRef::unqualified(ColumnName::new("missing"))));
+        assert_ir_err(&table.resolve(&ColumnRef::unqualified(ColumnName::new("id"))));
 
         let dup_qual = sym_table(
             vec![
@@ -405,7 +409,7 @@ fn sym_table_resolve_handles_qualified_unqualified_unknown_and_ambiguous() {
             ],
             Vec::new(),
         );
-        assert_invariant_err(
+        assert_ir_err(
             &dup_qual
                 .resolve(&ColumnRef::qualified(TableName::public("users"), ColumnName::new("id"))),
         );
@@ -430,15 +434,19 @@ fn sym_table_resolve_checks_table_qualifier_ambiguity_before_column_lookup() {
         assert_eq!(table.resolve(&ColumnRef::qualified(s2, ColumnName::new("id"))), Ok(2));
         assert_eq!(table.resolve(&ColumnRef::unqualified(ColumnName::new("only_s1"))), Ok(1));
         assert_eq!(
-            table.resolve(&ColumnRef::qualified(
-                RelationName::new("orders"),
-                ColumnName::new("only_s1"),
-            )),
-            Err(SolverError::invariant("ambiguous table reference `orders`")),
+            table
+                .resolve(&ColumnRef::qualified(
+                    RelationName::new("orders"),
+                    ColumnName::new("only_s1"),
+                ))
+                .map_err(|error| error.to_string()),
+            Err("ambiguous table reference `orders`".to_owned()),
         );
         assert_eq!(
-            table.resolve(&ColumnRef::qualified(RelationName::new("ghost"), ColumnName::new("id"))),
-            Err(SolverError::invariant("unknown column `ghost.id`")),
+            table
+                .resolve(&ColumnRef::qualified(RelationName::new("ghost"), ColumnName::new("id")))
+                .map_err(|error| error.to_string()),
+            Err("unknown column `ghost.id`".to_owned()),
         );
     });
 }
@@ -457,15 +465,19 @@ fn sym_table_resolve_checks_scopes_including_empty_column_tables() {
         assert_eq!(table.resolve(&ColumnRef::qualified(s1, ColumnName::new("only_s1"))), Ok(0));
         assert_eq!(table.resolve(&ColumnRef::unqualified(ColumnName::new("only_s1"))), Ok(0));
         assert_eq!(
-            table.resolve(&ColumnRef::qualified(
-                RelationName::new("orders"),
-                ColumnName::new("only_s1"),
-            )),
-            Err(SolverError::invariant("ambiguous table reference `orders`")),
+            table
+                .resolve(&ColumnRef::qualified(
+                    RelationName::new("orders"),
+                    ColumnName::new("only_s1"),
+                ))
+                .map_err(|error| error.to_string()),
+            Err("ambiguous table reference `orders`".to_owned()),
         );
         assert_eq!(
-            table.resolve(&ColumnRef::qualified(s2, ColumnName::new("only_s1"))),
-            Err(SolverError::invariant("unknown column `s2.orders.only_s1`")),
+            table
+                .resolve(&ColumnRef::qualified(s2, ColumnName::new("only_s1")))
+                .map_err(|error| error.to_string()),
+            Err("unknown column `s2.orders.only_s1`".to_owned()),
         );
     });
 }

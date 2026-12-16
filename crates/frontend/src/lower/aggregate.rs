@@ -310,7 +310,11 @@ fn lower_aggregate_call(
     };
     if def.func.orders_values()
         && let AggArg::Column(column) = &arg
-        && from_scope.bound(column).map_err(|source| lowerer.ir_error(source, argument.span))?.ty
+        && from_scope
+            .bound(column)
+            .map_err(|source| lowerer.ir_error(source, argument.span))?
+            .ty
+            .sql
             == SqlType::Text
     {
         lowerer.require_text_order(argument.span)?;

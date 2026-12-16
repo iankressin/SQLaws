@@ -39,7 +39,7 @@ pub(super) fn column_ref_for(
 pub(super) fn col_ref_choices(schema: &OutputSchema, filter_ty: Option<SqlType>) -> Vec<ColumnRef> {
     let mut out = Vec::new();
     for col in &schema.columns {
-        if filter_ty.is_some_and(|expected| col.ty != expected) {
+        if filter_ty.is_some_and(|expected| col.ty.sql != expected) {
             continue;
         }
         let qualified = column_ref_for(schema, col, RefStyle::Qualified);
@@ -358,13 +358,13 @@ fn cross_table_predicate_strategy(
     let mut orderable_pairs = Vec::new();
     for l_col in &left_schema.columns {
         for r_col in &right_schema.columns {
-            if l_col.ty != r_col.ty {
+            if l_col.ty.sql != r_col.ty.sql {
                 continue;
             }
             let l_ref = column_ref_for(combined, l_col, RefStyle::Qualified);
             let r_ref = column_ref_for(combined, r_col, RefStyle::Qualified);
             eq_pairs.push((l_ref.clone(), r_ref.clone()));
-            if l_col.ty.is_orderable() {
+            if l_col.ty.sql.is_orderable() {
                 orderable_pairs.push((l_ref, r_ref));
             }
         }

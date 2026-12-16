@@ -84,7 +84,7 @@ pub(crate) fn unconstrained_numeric_cells<'a>(
         let sym_table = lookup_table(inputs, table_name)?;
         let tbl_prefix = table_prefix(table_idx, table_name);
         for (col_idx, col) in schema.columns.iter().enumerate() {
-            if col.ty != SqlType::Numeric || col.numeric_typmod.is_some() {
+            if col.ty.sql != SqlType::Numeric || col.ty.typmod.is_some() {
                 continue;
             }
             for (row_idx, row) in sym_table.rows.iter().enumerate() {
@@ -126,8 +126,8 @@ pub(crate) fn output_magnitude_constraints(output: &SymTable) -> Result<Vec<Bool
     let limit = Real::from_int(&pow10_int(MAX_INTEGER_DIGITS));
     let neg_limit = limit.unary_minus();
     let mut constraints = Vec::new();
-    for (col_idx, meta) in output.schema.iter().enumerate() {
-        if meta.ty != SqlType::Numeric {
+    for (col_idx, meta) in output.schema.columns.iter().enumerate() {
+        if meta.ty.sql != SqlType::Numeric {
             continue;
         }
         for row in &output.rows {

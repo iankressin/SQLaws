@@ -1,12 +1,15 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use sqlws_ir::{AggArg, AggFunc, AggOp, AggregateExpression, ColumnRef, SortDirection, SqlType};
+use sqlws_ir::{
+    AggFunc, AggOp, AggregateExpression, ColumnRef, OutputColumn, SortDirection, SqlType,
+    aggregate_schema,
+};
 use z3::ast::Bool;
 
 use crate::error::{Result, SolverError};
 use crate::scalar::sorts_before;
-use crate::sym::{SymColMeta, SymInt, SymRow, SymTable, SymVal, sum_ints, sum_numerics};
+use crate::sym::{SymInt, SymRow, SymTable, SymVal, sum_ints, sum_numerics};
 
 use super::average::Average;
 use super::{count_true, first_occurrence, group_keys_match};
@@ -19,20 +22,21 @@ pub(super) trait AggEncoder {
 /// The candidate rows of one group, starting with its representative, and whether each row
 /// belongs to the group. Derived member sets are computed once per column.
 pub(super) struct GroupView<'a> {
-    schema: &'a [SymColMeta],
+    schema: &'a [OutputColumn],
     rows: &'a [SymRow],
     members: Vec<Bool>,
     non_null: RefCell<BTreeMap<usize, Vec<Bool>>>,
 }
 
 impl<'a> GroupView<'a> {
-    pub(super) fn new(schema: &'a [SymColMeta], rows: &'a [SymRow], members: Vec<Bool>) -> Self {
+    pub(super) fn new(schema: &'a [OutputColumn], rows: &'a [SymRow], members: Vec<Bool>) -> Self {
         Self { schema, rows, members, non_null: RefCell::default() }
     }
 
     fn column_type(&self, column: usize) -> Result<SqlType> {
         let meta = self.schema.get(column);
-        meta.map(|meta| meta.ty).ok_or_else(|| SolverError::invariant("aggregate column missing"))
+        meta.map(|meta| meta.ty.sql)
+            .ok_or_else(|| SolverError::invariant("aggregate column missing"))
     }
 
     pub(super) const fn len(&self) -> usize {
@@ -189,32 +193,6 @@ fn encoder(table: &SymTable, op: &AggOp, group_keys: &[usize]) -> Result<Box<dyn
     })
 }
 
-fn output_meta(table: &SymTable, agg: &AggregateExpression) -> Result<SymColMeta> {
-    let argument = match &agg.op.arg {
-        AggArg::Star => None,
-        AggArg::Column(column) => {
-            let meta = column_meta(table, column)?;
-            Some((meta.ty, meta.numeric_typmod))
-        }
-    };
-    let result = agg.op.func.result(argument, agg.op.distinct).ok_or_else(|| {
-        SolverError::invariant(format!("{} over an unsupported argument", agg.op))
-    })?;
-    Ok(SymColMeta {
-        qualifier: None,
-        name: agg.alias.clone(),
-        ty: result.ty,
-        numeric_typmod: result.numeric_typmod,
-    })
-}
-
-fn column_meta<'t>(table: &'t SymTable, column: &ColumnRef) -> Result<&'t SymColMeta> {
-    let index = table.resolve(column)?;
-    table.schema.get(index).ok_or_else(|| {
-        SolverError::invariant(format!("aggregate column index {index} out of bounds"))
-    })
-}
-
 pub(crate) fn encode_aggregate(
     input: &SymTable,
     group_by: &[ColumnRef],
@@ -224,12 +202,7 @@ pub(crate) fn encode_aggregate(
         group_by.iter().map(|col_ref| input.resolve(col_ref)).collect::<Result<_>>()?;
     let encoders =
         aggregates.iter().map(|agg| encoder(input, &agg.op, &keys)).collect::<Result<Vec<_>>>()?;
-    let mut schema =
-        group_by.iter().map(|key| column_meta(input, key).cloned()).collect::<Result<Vec<_>>>()?;
-    for agg in aggregates {
-        schema.push(output_meta(input, agg)?);
-    }
-    let scopes = input.visible_scopes();
+    let schema = aggregate_schema(&input.schema, group_by, aggregates)?;
     let finalize = |group: &GroupView<'_>| -> Result<Vec<SymVal>> {
         encoders.iter().map(|encoder| encoder.finalize(group)).collect()
     };
@@ -237,9 +210,9 @@ pub(crate) fn encode_aggregate(
     if keys.is_empty() {
         // SQL ungrouped aggregation always emits one row even when the input relation is empty.
         let members = rows.iter().map(|row| row.present.clone()).collect();
-        let group = GroupView::new(&input.schema, rows, members);
+        let group = GroupView::new(&input.schema.columns, rows, members);
         let row = SymRow { present: Bool::from_bool(true), vals: finalize(&group)? };
-        return Ok(SymTable { schema, scopes, rows: vec![row] });
+        return Ok(SymTable { schema, rows: vec![row] });
     }
     let same_group = |a: &SymRow, b: &SymRow| group_keys_match(a, b, &keys);
     let out_rows = rows
@@ -255,11 +228,11 @@ pub(crate) fn encode_aggregate(
             }
             let mut vals: Vec<SymVal> =
                 keys.iter().map(|&col| rep.val(col).cloned()).collect::<Result<_>>()?;
-            vals.extend(finalize(&GroupView::new(&input.schema, candidates, members))?);
+            vals.extend(finalize(&GroupView::new(&input.schema.columns, candidates, members))?);
             Ok(SymRow { present, vals })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(SymTable { schema, scopes, rows: out_rows })
+    Ok(SymTable { schema, rows: out_rows })
 }
 
 #[cfg(test)]
@@ -268,7 +241,9 @@ mod tests {
     use z3::ast::Bool;
 
     use super::GroupView;
-    use crate::sym::{SymColMeta, SymVal};
+    use sqlws_ir::OutputColumn;
+
+    use crate::sym::SymVal;
     use crate::test_support::{
         date_val, eval_z3_bool, int_val, numeric_val, sym_row, timestamp_val, timestamptz_val,
     };
@@ -291,11 +266,11 @@ mod tests {
             (numeric_val(Some("Infinity")), numeric_val(Some("NaN"))),
         ] {
             let ty = lo.sql_type();
-            let schema = [SymColMeta {
+            let schema = [OutputColumn {
                 qualifier: None,
                 name: ColumnName::new("v"),
-                ty,
-                numeric_typmod: None,
+                ty: ty.into(),
+                nullable: true,
             }];
             let rows = [SymVal::null_of_type(ty), hi.clone(), lo.clone(), lo.clone()]
                 .map(|v| sym_row(true, vec![v]));

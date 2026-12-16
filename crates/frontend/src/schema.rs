@@ -4,8 +4,8 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use sqlws_ir::{
-    Catalog, Claim, ColumnDef, ColumnName, NumericTypmod, RelationName, SchemaName, SqlType,
-    TableName, TableSchema, VerificationBound, validate_catalog,
+    Catalog, Claim, Collation, ColumnDef, ColumnName, ColumnType, NumericTypmod, RelationName,
+    SchemaName, SqlType, TableName, TableSchema, VerificationBound, validate_catalog,
 };
 use sqlws_laws::Call;
 
@@ -83,46 +83,34 @@ struct RawColumn {
     nullable: bool,
 }
 
-#[derive(Debug)]
-struct ColumnType {
-    ty: SqlType,
-    numeric_typmod: Option<NumericTypmod>,
+fn parse_column_type<E: de::Error>(raw: &str) -> Result<ColumnType, E> {
+    match raw {
+        "int" => Ok(SqlType::Int.into()),
+        "bool" => Ok(SqlType::Bool.into()),
+        "text" => Ok(SqlType::Text.into()),
+        "date" => Ok(SqlType::Date.into()),
+        "timestamp" => Ok(SqlType::Timestamp.into()),
+        "timestamptz" => Ok(SqlType::TimestampTz.into()),
+        "numeric" => Ok(SqlType::Numeric.into()),
+        "opaque" => Ok(SqlType::Opaque.into()),
+        _ => parse_numeric_with_typmod(raw),
+    }
 }
 
-impl ColumnType {
-    const fn plain(ty: SqlType) -> Self {
-        Self { ty, numeric_typmod: None }
-    }
-
-    fn parse<E: de::Error>(raw: &str) -> Result<Self, E> {
-        match raw {
-            "int" => Ok(Self::plain(SqlType::Int)),
-            "bool" => Ok(Self::plain(SqlType::Bool)),
-            "text" => Ok(Self::plain(SqlType::Text)),
-            "date" => Ok(Self::plain(SqlType::Date)),
-            "timestamp" => Ok(Self::plain(SqlType::Timestamp)),
-            "timestamptz" => Ok(Self::plain(SqlType::TimestampTz)),
-            "numeric" => Ok(Self::plain(SqlType::Numeric)),
-            "opaque" => Ok(Self::plain(SqlType::Opaque)),
-            _ => Self::parse_numeric_with_typmod(raw),
-        }
-    }
-
-    fn parse_numeric_with_typmod<E: de::Error>(raw: &str) -> Result<Self, E> {
-        let Some(modifiers) = raw.strip_prefix("numeric(").and_then(|rest| rest.strip_suffix(')'))
-        else {
-            return Err(E::unknown_variant(raw, COLUMN_TYPE_NAMES));
-        };
-        let Some((precision, scale)) = parse_typmod_numbers(modifiers) else {
-            return Err(E::custom(format!(
-                "invalid type \"{raw}\": expected \"numeric(p)\" or \"numeric(p,s)\" with an \
-                 unsigned integer precision p and an integer scale s"
-            )));
-        };
-        let typmod = NumericTypmod::from_raw(precision, scale)
-            .map_err(|err| E::custom(format!("invalid type \"{raw}\": {err}")))?;
-        Ok(Self { ty: SqlType::Numeric, numeric_typmod: Some(typmod) })
-    }
+fn parse_numeric_with_typmod<E: de::Error>(raw: &str) -> Result<ColumnType, E> {
+    let Some(modifiers) = raw.strip_prefix("numeric(").and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return Err(E::unknown_variant(raw, COLUMN_TYPE_NAMES));
+    };
+    let Some((precision, scale)) = parse_typmod_numbers(modifiers) else {
+        return Err(E::custom(format!(
+            "invalid type \"{raw}\": expected \"numeric(p)\" or \"numeric(p,s)\" with an \
+             unsigned integer precision p and an integer scale s"
+        )));
+    };
+    let typmod = NumericTypmod::from_raw(precision, scale)
+        .map_err(|err| E::custom(format!("invalid type \"{raw}\": {err}")))?;
+    Ok(ColumnType::numeric(Some(typmod)))
 }
 
 fn deserialize_column_type<'de, D>(deserializer: D) -> Result<ColumnType, D::Error>
@@ -130,7 +118,7 @@ where
     D: Deserializer<'de>,
 {
     let raw = String::deserialize(deserializer)?;
-    ColumnType::parse(&raw)
+    parse_column_type(&raw)
 }
 
 // PostgreSQL's numeric(p) means numeric(p,0); the scale may be negative.
@@ -340,28 +328,34 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
     if raw.tables.is_empty() {
         return Err(FrontendError::EmptyCatalog);
     }
-    let catalog = build_catalog(raw.tables)?;
+    let session: SessionSettings = raw.session.into();
+    let catalog = build_catalog(raw.tables, session.text_collation.collation())?;
     validate_catalog(&catalog).map_err(|source| FrontendError::Ir { source, span: None })?;
-    let session = raw.session.into();
     let calls: Vec<Call> = raw.axioms.into_iter().map(|RawAxiom(call)| call).collect();
     let axioms = bind_axioms(&calls, &catalog, &session)?;
     Ok(SchemaSpec { catalog, axioms, default_max_bound, session })
 }
 
-fn build_catalog(raw_tables: Vec<RawTable>) -> Result<Catalog, FrontendError> {
+// Every text column takes the session's collation, as PostgreSQL columns take the database default.
+fn build_catalog(
+    raw_tables: Vec<RawTable>,
+    collation: Option<Collation>,
+) -> Result<Catalog, FrontendError> {
     let mut tables = BTreeMap::new();
     for RawTable { schema, name, columns } in raw_tables {
         let table = TableName::new(schema, name);
         if tables.contains_key(&table) {
             return Err(FrontendError::DuplicateTableName(table));
         }
-        let columns =
-            columns
-                .into_iter()
-                .map(|RawColumn { name, ty: ColumnType { ty, numeric_typmod }, nullable }| {
-                    ColumnDef { name, ty, nullable, numeric_typmod }
-                })
-                .collect();
+        let columns = columns
+            .into_iter()
+            .map(|RawColumn { name, mut ty, nullable }| {
+                if ty.sql == SqlType::Text {
+                    ty.collation = collation;
+                }
+                ColumnDef { name, ty, nullable }
+            })
+            .collect();
         tables.insert(table, TableSchema { columns });
     }
     Ok(Catalog { tables })

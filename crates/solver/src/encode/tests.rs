@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
 use sqlws_ir::{
-    Catalog, ColumnDef, ColumnName, Date, NumericTypmod, SqlType, TableName, TableSchema, Timestamp,
+    Catalog, ColumnDef, ColumnName, ColumnType, Date, NumericTypmod, SqlType, TableName,
+    TableSchema, Timestamp,
 };
 use z3::ast::{Bool, Int, Real};
 use z3::{Config, SatResult, Solver};
@@ -15,7 +16,7 @@ use crate::z3_ops::pow10_int;
 use super::{alloc_input_tables, decimal_refinement_constraints, unconstrained_numeric_cells};
 
 fn column_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty, nullable, numeric_typmod: None }
+    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable }
 }
 
 fn sample_catalog() -> Catalog {
@@ -243,7 +244,7 @@ fn narrowed_domain_bounds_only_finite_timestamps_and_keeps_infinities_and_dates(
 
 fn numeric_catalog() -> Catalog {
     let typmod_col = |name: &str, precision: u16, scale: i16| ColumnDef {
-        numeric_typmod: Some(NumericTypmod::new(precision, scale).expect("valid typmod")),
+        ty: ColumnType::numeric(Some(NumericTypmod::new(precision, scale).expect("valid typmod"))),
         ..column_def(name, SqlType::Numeric, true)
     };
     let columns = vec![

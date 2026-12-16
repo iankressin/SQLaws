@@ -156,7 +156,7 @@ fn sum_t(input_column: &str) -> RelationalExpression {
 fn sum_over_numeric_is_null_over_zero_non_null_rows() {
     let columns = t_catalog(vec![numeric_col("x", true)]);
     let output = validate_plan(&columns, &sum_t("x")).expect("SUM(numeric) validates");
-    assert_eq!(output.columns[0].ty, SqlType::Numeric);
+    assert_eq!(output.columns[0].ty, SqlType::Numeric.into());
     let cx = outcome(&sum_t("x"), columns, Vec::new(), &not_null_law("total"), 2)
         .expect("SUM over zero non-NULL rows is NULL");
     assert!(cells_of(t_rows(&cx), "x").iter().all(CellValue::is_null), "{cx:?}");
@@ -194,7 +194,7 @@ fn numeric_arithmetic_propagates_null_and_keeps_the_numeric_type() {
     );
     let nullable = t_catalog(vec![numeric_col("x", true)]);
     let output = validate_plan(&nullable, &plan).expect("numeric arithmetic validates");
-    assert!(output.columns.iter().all(|column| column.ty == SqlType::Numeric));
+    assert!(output.columns.iter().all(|column| column.ty.sql == SqlType::Numeric));
     let cx =
         outcome(&plan, nullable, Vec::new(), &not_null_law("total"), 2).expect("NULL + 1 is NULL");
     assert!(cells_of(t_rows(&cx), "x").contains(&CellValue::Null), "{cx:?}");

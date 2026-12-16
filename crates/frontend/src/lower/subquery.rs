@@ -134,7 +134,7 @@ impl Lowerer<'_> {
             return Err(self
                 .unsupported("scalar subquery could return more than one row", test.query.span()));
         }
-        if source.ty == SqlType::Opaque || value.ty == SqlType::Opaque {
+        if source.ty.sql == SqlType::Opaque || value.ty.sql == SqlType::Opaque {
             return Err(self.unsupported("opaque scalar comparison operand", span));
         }
         let alias = inner_alias(outer);

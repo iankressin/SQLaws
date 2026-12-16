@@ -60,11 +60,11 @@ pub(crate) fn where_report(schema_toml: &str, select_from: &str, conditions: &[&
 pub(crate) type ColumnSummary<'a> = (&'a str, SqlType, bool);
 
 pub(crate) fn schema_summary(columns: &[OutputColumn]) -> Vec<ColumnSummary<'_>> {
-    columns.iter().map(|col| (col.name.as_str(), col.ty, col.nullable)).collect()
+    columns.iter().map(|col| (col.name.as_str(), col.ty.sql, col.nullable)).collect()
 }
 
 pub(crate) fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty, nullable, numeric_typmod: None }
+    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable }
 }
 
 pub(crate) fn span_slice(source: &str, span: TextSpan) -> &str {

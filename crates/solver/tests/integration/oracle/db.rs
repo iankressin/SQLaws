@@ -23,7 +23,7 @@ pub(crate) struct OutputTypeHints(Vec<Option<SqlType>>);
 
 impl OutputTypeHints {
     pub(crate) fn from_schema(schema: &OutputSchema) -> Self {
-        Self(schema.columns.iter().map(|column| Some(column.ty)).collect())
+        Self(schema.columns.iter().map(|column| Some(column.ty.sql)).collect())
     }
 
     pub(crate) fn from_instance(instance: &TableInstance) -> Self {
@@ -234,7 +234,7 @@ fn catalog_ddl_shapes(catalog: &Catalog) -> BTreeMap<TableName, TableDdlShape> {
             let shape = schema
                 .columns
                 .iter()
-                .map(|col| (col.name.clone(), col.ty, col.numeric_typmod))
+                .map(|col| (col.name.clone(), col.ty.sql, col.ty.typmod))
                 .collect();
             (name.clone(), shape)
         })
@@ -338,9 +338,9 @@ fn build_unconstrained_create_table_ddl(
 }
 
 fn column_type_sql(column: &ColumnDef) -> Result<String, OracleError> {
-    match column.ty {
+    match column.ty.sql {
         SqlType::Numeric => {
-            let scale = duckdb_numeric_scale(column.numeric_typmod)?;
+            let scale = duckdb_numeric_scale(column.ty.typmod)?;
             Ok(duckdb_decimal_type_name(u32::from(scale)))
         }
         SqlType::Int
@@ -349,7 +349,7 @@ fn column_type_sql(column: &ColumnDef) -> Result<String, OracleError> {
         | SqlType::Date
         | SqlType::Timestamp
         | SqlType::TimestampTz
-        | SqlType::Opaque => Ok(sql_type_name(column.ty).to_owned()),
+        | SqlType::Opaque => Ok(sql_type_name(column.ty.sql).to_owned()),
     }
 }
 
@@ -479,7 +479,7 @@ fn cell_to_duckdb_value(cell: &CellValue, column: &ColumnDef) -> Result<Value, O
             timestamp_value(*timestamp)
         }
         CellValue::Numeric(numeric) => {
-            numeric_value(numeric, duckdb_numeric_scale(column.numeric_typmod)?)
+            numeric_value(numeric, duckdb_numeric_scale(column.ty.typmod)?)
         }
     };
     value.ok_or_else(|| OracleError::UnrepresentableInDuckDb { value: cell.clone() })

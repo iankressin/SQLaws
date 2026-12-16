@@ -30,9 +30,8 @@ mod tests {
     fn orders_in(schemas: &[&str]) -> Catalog {
         let columns = vec![ColumnDef {
             name: ColumnName::new("amount"),
-            ty: SqlType::Int,
+            ty: SqlType::Int.into(),
             nullable: true,
-            numeric_typmod: None,
         }];
         let tables = schemas.iter().map(|schema| {
             (TableName::qualified(*schema, "orders"), TableSchema { columns: columns.clone() })

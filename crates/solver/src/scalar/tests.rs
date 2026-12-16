@@ -1,13 +1,15 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
-    BinaryOp, ColumnName, ColumnRef, Date, Literal, RelationalExpression, ScalarExpression,
-    SqlType, TableName, Timestamp, UnaryOp,
+    BinaryOp, ColumnName, ColumnRef, Date, IrError, Literal, OutputColumn, OutputSchema,
+    RelationalExpression, ScalarExpression, SqlType, TableName, TableQualifier, Timestamp, UnaryOp,
+    expression_type,
 };
 use z3::ast::{Bool, Int};
 use z3::{Config, SatResult, Solver, with_z3_config};
 
-use crate::sym::{SymBool, SymColMeta, SymInt, SymVal};
+use crate::error::{Result, SolverError};
+use crate::sym::{SymBool, SymInt, SymVal};
 use crate::test_support::{
     assert_invariant_err, assert_numeric_eq, civil_date, civil_timestamp, col_meta, date_val,
     eval_z3_bool, eval_z3_int, mk_bool, mk_int, numeric, opaque_val, text_val, timestamp_val,
@@ -15,7 +17,37 @@ use crate::test_support::{
 };
 use crate::text_domain::TextDomain;
 
-use super::{eval_predicate, eval_scalar, infer_expr_type};
+fn scoped(schema: &[OutputColumn], scopes: &BTreeSet<TableQualifier>) -> OutputSchema {
+    OutputSchema::with_scopes(schema.to_vec(), scopes.clone())
+}
+
+fn infer_expr_type(
+    expr: &ScalarExpression,
+    schema: &[OutputColumn],
+    scopes: &BTreeSet<TableQualifier>,
+) -> std::result::Result<Option<SqlType>, IrError> {
+    expression_type(&scoped(schema, scopes), expr).map(|ty| ty.map(|ty| ty.sql))
+}
+
+fn eval_scalar(
+    expr: &ScalarExpression,
+    schema: &[OutputColumn],
+    scopes: &BTreeSet<TableQualifier>,
+    vals: &[SymVal],
+    domain: &TextDomain,
+) -> Result<Option<SymVal>> {
+    super::eval_scalar(expr, &scoped(schema, scopes), vals, domain)
+}
+
+fn eval_predicate(
+    expr: &ScalarExpression,
+    schema: &[OutputColumn],
+    scopes: &BTreeSet<TableQualifier>,
+    vals: &[SymVal],
+    domain: &TextDomain,
+) -> Result<Bool> {
+    super::eval_predicate(expr, &scoped(schema, scopes), vals, domain)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TriBool {
@@ -101,7 +133,7 @@ fn assert_sym_bool(actual: &SymBool, expected: TriBool) {
 
 fn assert_scalar_bool(
     expr: &ScalarExpression,
-    schema: &[SymColMeta],
+    schema: &[OutputColumn],
     vals: &[SymVal],
     domain: &TextDomain,
     expected: TriBool,
@@ -116,7 +148,7 @@ fn assert_scalar_bool(
 
 fn assert_scalar_int(
     expr: &ScalarExpression,
-    schema: &[SymColMeta],
+    schema: &[OutputColumn],
     vals: &[SymVal],
     domain: &TextDomain,
     expected: Option<i64>,
@@ -136,7 +168,7 @@ fn assert_scalar_int(
 
 fn assert_scalar_text(
     expr: &ScalarExpression,
-    schema: &[SymColMeta],
+    schema: &[OutputColumn],
     vals: &[SymVal],
     domain: &TextDomain,
     expected: Option<i64>,
@@ -156,7 +188,7 @@ fn assert_scalar_text(
 
 fn assert_predicate_eq(
     expr: &ScalarExpression,
-    schema: &[SymColMeta],
+    schema: &[OutputColumn],
     vals: &[SymVal],
     domain: &TextDomain,
     expected: bool,
@@ -424,10 +456,12 @@ fn scalar_operator_mismatches_column_resolution_and_symbolic_eq() {
             bin(BinaryOp::And, lit_null(), lit_int(5)),
             un(UnaryOp::Neg, lit_bool(true)),
             un(UnaryOp::Not, lit_int(5)),
-            col_expr(None, "missing"),
-            col_expr(Some("other"), "amount"),
         ] {
             assert_invariant_err(&eval_scalar(&expr, &schema, &scopes, &vals, &domain));
+        }
+        for expr in [col_expr(None, "missing"), col_expr(Some("other"), "amount")] {
+            let unresolved = eval_scalar(&expr, &schema, &scopes, &vals, &domain);
+            assert!(matches!(unresolved, Err(SolverError::Ir(IrError::UnknownColumn(_)))));
         }
 
         let x = SymInt { is_null: Bool::new_const("x_null"), val: Int::new_const("x_val") };
@@ -883,7 +917,7 @@ fn arithmetic_types_follow_numeric_promotion() {
     }
 }
 
-fn opaque_row() -> (Vec<SymColMeta>, Vec<SymVal>) {
+fn opaque_row() -> (Vec<OutputColumn>, Vec<SymVal>) {
     let schema = vec![
         col_meta(None, "a", SqlType::Opaque),
         col_meta(None, "b", SqlType::Opaque),

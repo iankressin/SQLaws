@@ -70,10 +70,15 @@ impl Law for PreservesSum {
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
         let inputs = input_columns(site);
-        let ungrouped =
-            site.subject.columns().columns.iter().filter(|output| summable(output.ty)).flat_map(
-                |output| inputs.iter().map(|(table, input)| candidate(table, input, &output.name)),
-            );
+        let ungrouped = site
+            .subject
+            .columns()
+            .columns
+            .iter()
+            .filter(|output| summable(output.ty.sql))
+            .flat_map(|output| {
+                inputs.iter().map(|(table, input)| candidate(table, input, &output.name))
+            });
         ungrouped.chain(keyed_candidates(site)).collect()
     }
 
@@ -109,7 +114,7 @@ fn input_columns(site: &Site<'_>) -> Vec<(TableName, ColumnName)> {
             Some(
                 columns
                     .into_iter()
-                    .filter(|column| summable(column.ty))
+                    .filter(|column| summable(column.ty.sql))
                     .map(move |column| (table.clone(), column.name)),
             )
         })
@@ -147,7 +152,7 @@ fn keyed_candidates(site: &Site<'_>) -> Vec<Call> {
 }
 
 fn first_summable(rows: &Relation<'_>) -> Option<ColumnName> {
-    let first = rows.columns().columns.iter().find(|column| summable(column.ty))?;
+    let first = rows.columns().columns.iter().find(|column| summable(column.ty.sql))?;
     Some(first.name.clone())
 }
 

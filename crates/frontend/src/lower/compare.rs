@@ -346,7 +346,9 @@ pub(super) fn single_quoted_value(value: &ValueWithSpan) -> Option<&str> {
 
 pub(super) fn static_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {
     match expr {
-        ScalarExpression::Column(col_ref) => scope.resolve(col_ref).ok().map(|column| column.ty),
+        ScalarExpression::Column(col_ref) => {
+            scope.resolve(col_ref).ok().map(|column| column.ty.sql)
+        }
         ScalarExpression::Literal(literal) => literal.sql_type(),
         ScalarExpression::Unary { op, expr } => Some(match op {
             UnaryOp::Not | UnaryOp::IsNull | UnaryOp::IsNotNull => SqlType::Bool,

@@ -1,14 +1,15 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
-    CivilDate, CivilTime, ColumnName, Date, Numeric, SqlType, TableName, TableQualifier, Timestamp,
+    CivilDate, CivilTime, ColumnName, Date, Numeric, OutputColumn, OutputSchema, SqlType,
+    TableName, TableQualifier, Timestamp,
 };
 use z3::ast::{Bool, Int};
 use z3::{SatResult, Solver};
 
 use crate::error::SolverError;
 use crate::sym::{
-    NumericKind, SymBool, SymColMeta, SymInt, SymNumeric, SymNumericVal, SymRow, SymTable, SymVal,
+    NumericKind, SymBool, SymInt, SymNumeric, SymNumericVal, SymRow, SymTable, SymVal,
     numeric_literal_val,
 };
 use crate::z3_ops::real_zero;
@@ -118,38 +119,32 @@ pub(crate) fn civil_timestamp(year: i32, month: u8, day: u8, hour: u8) -> Timest
     Timestamp::from_civil(CivilDate::new(year, month, day), time).expect("valid civil timestamp")
 }
 
-pub(crate) fn col_meta(qualifier: Option<&str>, name: &str, ty: SqlType) -> SymColMeta {
-    SymColMeta {
-        qualifier: qualifier.map(|table| TableName::public(table).qualifier()),
-        name: ColumnName::new(name),
-        ty,
-        numeric_typmod: None,
-    }
+pub(crate) fn col_meta(qualifier: Option<&str>, name: &str, ty: SqlType) -> OutputColumn {
+    col_meta_qualified(qualifier.map(|table| TableName::public(table).qualifier()), name, ty)
 }
 
 pub(crate) fn col_meta_qualified(
     qualifier: Option<TableQualifier>,
     name: &str,
     ty: SqlType,
-) -> SymColMeta {
-    SymColMeta { qualifier, name: ColumnName::new(name), ty, numeric_typmod: None }
+) -> OutputColumn {
+    OutputColumn { qualifier, name: ColumnName::new(name), ty: ty.into(), nullable: true }
 }
 
 pub(crate) fn sym_row(present: bool, vals: Vec<SymVal>) -> SymRow {
     SymRow { present: Bool::from_bool(present), vals }
 }
 
-pub(crate) fn sym_table(schema: Vec<SymColMeta>, rows: Vec<SymRow>) -> SymTable {
-    let scopes = schema.iter().filter_map(|col| col.qualifier.clone()).collect();
-    SymTable { schema, scopes, rows }
+pub(crate) fn sym_table(schema: Vec<OutputColumn>, rows: Vec<SymRow>) -> SymTable {
+    SymTable { schema: OutputSchema::from_columns(schema), rows }
 }
 
 pub(crate) fn sym_table_with_scopes(
-    schema: Vec<SymColMeta>,
+    schema: Vec<OutputColumn>,
     scopes: BTreeSet<TableQualifier>,
     rows: Vec<SymRow>,
 ) -> SymTable {
-    SymTable { schema, scopes, rows }
+    SymTable { schema: OutputSchema::with_scopes(schema, scopes), rows }
 }
 
 pub(crate) fn assert_invariant_err<T>(result: &Result<T, SolverError>) {

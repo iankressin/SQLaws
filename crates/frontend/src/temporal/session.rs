@@ -1,5 +1,7 @@
 use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
-use sqlws_ir::{Catalog, Date, IrError, SchemaName, SqlType, TableName, TableQualifier, Timestamp};
+use sqlws_ir::{
+    Catalog, Collation, Date, IrError, SchemaName, SqlType, TableName, TableQualifier, Timestamp,
+};
 
 use super::TemporalError;
 use super::numbers::integral_f64_to_i64;
@@ -13,6 +15,17 @@ pub enum TextCollation {
     Unspecified,
     #[serde(rename = "builtin_c_utf8")]
     BuiltinCUtf8,
+}
+
+impl TextCollation {
+    /// The collation that this setting confirms, if any.
+    #[must_use]
+    pub const fn collation(self) -> Option<Collation> {
+        match self {
+            Self::Unspecified => None,
+            Self::BuiltinCUtf8 => Some(Collation::BuiltinCUtf8),
+        }
+    }
 }
 
 /// `PostgreSQL` session settings that affect literal parsing and unqualified table resolution.

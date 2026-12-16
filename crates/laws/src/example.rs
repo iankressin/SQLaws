@@ -39,7 +39,7 @@ impl ExampleTable {
 }
 
 fn nullable_column(name: &str, ty: SqlType) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty, nullable: true, numeric_typmod: None }
+    ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable: true }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -139,12 +139,7 @@ mod tests {
         let schema = catalog.table(&TableName::public("t"));
         assert_eq!(
             schema.and_then(|schema| schema.column(&a)),
-            Some(&ColumnDef {
-                name: a.clone(),
-                ty: SqlType::Int,
-                nullable: true,
-                numeric_typmod: None
-            })
+            Some(&ColumnDef { name: a.clone(), ty: SqlType::Int.into(), nullable: true })
         );
         assert_eq!(catalog.tables.len(), 1);
 

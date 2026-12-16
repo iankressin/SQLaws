@@ -37,7 +37,7 @@ fn projected_date_null_violates_not_null_with_a_date_typed_column() {
     let plan = project_t(vec![(typed_null(SqlType::Date), "d")]);
     let output = validate_plan(&ids_catalog(), &plan).expect("NULL::date projection validates");
     let column = output.columns.first().expect("one output column");
-    assert_eq!((column.ty, column.nullable), (SqlType::Date, true));
+    assert_eq!((column.ty.sql, column.nullable), (SqlType::Date, true));
 
     let law = not_null_law("d");
     let verification = spec(ids_catalog(), Vec::new(), vec![law.clone()], 2);

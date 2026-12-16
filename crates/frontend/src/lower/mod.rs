@@ -361,7 +361,7 @@ impl Lowerer<'_> {
         // A cast or JOIN USING can drop the SQL type modifier without changing
         // the stored value's scale. Subsequent joins see the exposed modifier.
         for (column, modifier) in output_schema.columns.iter_mut().zip(modifiers) {
-            column.numeric_typmod = modifier;
+            column.ty.typmod = modifier;
         }
         Ok(LoweredQuery { plan, output_schema })
     }
@@ -505,7 +505,7 @@ impl Lowerer<'_> {
             return Ok(from_scope
                 .lookup(&column)
                 .map_err(|source| self.ir_error(source, expr.span()))?
-                .and_then(|bound| bound.numeric_typmod));
+                .and_then(|bound| bound.ty.typmod));
         }
         let Some(constant) = self.typed_constant(expr)? else {
             return Ok(None);
@@ -577,7 +577,7 @@ impl Lowerer<'_> {
                         expr: ScalarExpression::Column(col.target.clone()),
                         alias: col.name.clone(),
                     },
-                    col.numeric_typmod,
+                    col.ty.typmod,
                 )
             })
             .collect())

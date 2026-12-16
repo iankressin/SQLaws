@@ -2,8 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use sqlws_ir::{
-    ColumnName, ColumnRef, IrError, NumericTypmod, OutputSchema, RelationName, SqlType,
-    TableQualifier,
+    ColumnName, ColumnRef, ColumnType, IrError, OutputSchema, RelationName, TableQualifier,
 };
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -37,8 +36,7 @@ pub enum JoinUsingError {
 pub(super) struct BoundColumn {
     pub(super) name: ColumnName,
     pub(super) target: ColumnRef,
-    pub(super) ty: SqlType,
-    pub(super) numeric_typmod: Option<NumericTypmod>,
+    pub(super) ty: ColumnType,
     pub(super) merged: bool,
 }
 
@@ -81,7 +79,6 @@ impl TableScope {
                 name: col.name.clone(),
                 target: ColumnRef::qualified(scope_name.clone(), col.name.clone()),
                 ty: col.ty,
-                numeric_typmod: col.numeric_typmod,
                 merged: false,
             })
             .collect();
@@ -100,7 +97,7 @@ impl FromScope {
         if let Ok(column) = self.bound(name)
             && column.merged
             && let Ok(source) = self.bound(&column.target)
-            && column.numeric_typmod != source.numeric_typmod
+            && column.ty.typmod != source.ty.typmod
         {
             return ColumnForm::Relabeled;
         }
@@ -352,8 +349,7 @@ columns = [
         let col = |t: &str, c: &str| BoundColumn {
             name: ColumnName::new(c),
             target: q(t, c),
-            ty: SqlType::Int,
-            numeric_typmod: None,
+            ty: SqlType::Int.into(),
             merged: false,
         };
         let left = TableScope {
@@ -369,8 +365,7 @@ columns = [
         let merged = vec![BoundColumn {
             name: ColumnName::new("x"),
             target: q("a", "x"),
-            ty: SqlType::Int,
-            numeric_typmod: None,
+            ty: SqlType::Int.into(),
             merged: true,
         }];
         let scope =

@@ -134,9 +134,9 @@ fn assert_output_cells_match_plan_types(case: &FuzzCase, sql: &str, cx: &Counter
     for row in &cx.output.rows {
         for (cell, column) in row.cells.iter().zip(&schema.columns) {
             assert!(
-                cell.matches_type(column.ty),
+                cell.matches_type(column.ty.sql),
                 "counterexample cell {cell:?} is not of the plan's {} type for `{}`:\nsql: {sql}\n{}\ncounterexample: {cx:#?}",
-                column.ty,
+                column.ty.sql,
                 column.name,
                 case.fmt_context(),
             );
