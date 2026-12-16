@@ -1,24 +1,19 @@
 -- check: schema.toml => Proven, Proven, Proven
---   text: tests/fixtures/passing_order_totals.sql
---   text: (bound: 3)
---   text: PASS
---   text: [proven up to 3 rows/table]
 --   snapshot: single_file_pass_text
 --   json: /files/0/results/0/label/text = "unique(order_id)"
 --   json: /files/0/results/1/label/text = "not_null(order_id)"
 --   json: /files/0/results/2/label/text = "preserves_sum(public.orders.amount -> total_amount)"
 -- check: invalid_schema_legacy_laws.toml => error: laws
---   text: tests/fixtures/invalid_schema_legacy_laws.toml
 --   snapshot: invalid_schema_legacy_laws_stderr
 -- check: schema_axiom_unknown_kind.toml => error: unknown variant `uniq`
---   text: tests/fixtures/schema_axiom_unknown_kind.toml
 --   snapshot: axiom_unknown_kind_stderr
 -- check: schema_axiom_unknown_field.toml => error: unknown field `extra_axiom_key`
---   text: tests/fixtures/schema_axiom_unknown_field.toml
 --   snapshot: axiom_unknown_field_stderr
 -- check: schema.toml --bound 0 => error: bound must be at least 1
 --   no text: tests/fixtures/passing_order_totals.sql
--- check: missing_schema.toml => error: tests/fixtures/missing_schema.toml
+-- check: schema.toml --bound abc => error: invalid verification bound `abc`
+-- check: schema.toml --format yaml => error: invalid value 'yaml'
+-- check: missing_schema.toml tests/fixtures/does_not_exist.sql => error: failed to read schema `tests/fixtures/missing_schema.toml`
 -- check: missing_schema.toml --bound 0 => error: bound must be at least 1
 --   no text: tests/fixtures/missing_schema.toml
 --   no text: tests/fixtures/passing_order_totals.sql

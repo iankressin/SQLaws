@@ -128,12 +128,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn table_is_strictly_sorted() {
+    fn finds_keywords_exactly_in_a_strictly_sorted_table() {
         assert!(KEYWORDS.windows(2).all(|pair| pair[0].0 < pair[1].0));
-    }
-
-    #[test]
-    fn finds_keywords_exactly() {
         assert_eq!(lookup("sept"), Some(Keyword::Month(9)));
         assert_eq!(lookup("-infinity"), Some(Keyword::Reserved(Reserved::NegativeInfinity)));
         assert_eq!(lookup("septembe"), None);

@@ -1,273 +1,231 @@
-use sqlws_frontend::{CastType, FrontendError, IntegerTarget, NumericError};
-use sqlws_ir::{
-    IrError, NumericFieldOverflow, NumericTypmod, NumericTypmodError, SqlType, TypeContext,
-};
+use sqlws_frontend::FrontendError;
 
 use crate::common::{
-    assert_unsupported, assert_where_predicates, columns, ir_source, lower_err, lower_ok, rows,
-    span_text,
+    assert_unsupported_rows, assert_where_sections, columns, ir_source, lower_err, lower_ok, rows,
+    span_text, split_sections,
 };
 
 const LEDGER: &str = "
 ledger(id int not null, amount numeric(10,2), fee numeric, label text, flag bool, posted_on date)
 ";
 
-fn assert_where_cases(cases: &[(&str, &str)]) {
-    assert_where_predicates(LEDGER, "SELECT id FROM ledger", cases);
-}
+/// Every `## heading` section holds `condition | predicate` rows: the WHERE `condition` of
+/// `SELECT id FROM ledger` lowers to the filter `predicate`.
+const WHERE_CONDITIONS: &str = "
+## untyped_strings_read_as_numeric_only_beside_numeric_operands
+amount = '1.5' | amount = NUMERIC '1.5'
+'1.50' = amount | NUMERIC '1.5' = amount
+amount < '  -0.010  ' | amount < NUMERIC '-0.01'
+fee <> 'NaN' | fee != NUMERIC 'NaN'
+fee >= '-Infinity' | fee >= NUMERIC '-Infinity'
+'Infinity' > fee | NUMERIC 'Infinity' > fee
+fee <= '000.000' | fee <= NUMERIC '0'
+amount BETWEEN '1' AND '2.5' | (amount >= NUMERIC '1') AND (amount <= NUMERIC '2.5')
+'1.25' NOT BETWEEN fee AND amount | NOT ((NUMERIC '1.25' >= fee) AND (NUMERIC '1.25' <= amount))
+NULL::numeric = '1.5' | NULL::NUMERIC = NUMERIC '1.5'
+'7' < NULL::decimal(5,2) | NUMERIC '7' < NULL::NUMERIC
+1.5 = '1.50' | NUMERIC '1.5' = NUMERIC '1.5'
+label = '1.5' | label = '1.5'
+## untyped_strings_added_to_numeric_operands_read_as_numeric
+amount + '0.5' > fee | (amount + NUMERIC '0.5') > fee
+'0.5' + amount > fee | (NUMERIC '0.5' + amount) > fee
+fee - '1' < amount | (fee - NUMERIC '1') < amount
+1.5 + '2.5' = fee | (NUMERIC '1.5' + NUMERIC '2.5') = fee
+NULL::numeric + '1' IS NULL | (NULL::NUMERIC + NUMERIC '1') IS NULL
+(amount + fee) - '2' = 0 | ((amount + fee) - NUMERIC '2') = 0
+(id + amount) + '1.5' = fee | ((id + amount) + NUMERIC '1.5') = fee
+-fee + '1' = amount | ((-fee) + NUMERIC '1') = amount
+## arithmetic_results_take_numeric_type_from_any_numeric_operand
+(amount + fee) = '1.5' | (amount + fee) = NUMERIC '1.5'
+(id + amount) = '1.5' | (id + amount) = NUMERIC '1.5'
+'1.5' = (fee - id) | NUMERIC '1.5' = (fee - id)
+-amount < '0' | (-amount) < NUMERIC '0'
+-(id - fee) >= '-1.25' | (-(id - fee)) >= NUMERIC '-1.25'
+(id + 1.5) = '3' | (id + NUMERIC '1.5') = NUMERIC '3'
+## integer_and_numeric_operands_compare_and_add_without_rewriting
+id = 1.5 | id = NUMERIC '1.5'
+id < amount | id < amount
+amount = 1 | amount = 1
+fee >= id | fee >= id
+NULL::int = 1.5 | NULL::INT = NUMERIC '1.5'
+NULL::numeric = 1 | NULL::NUMERIC = 1
+id + amount > 0 | (id + amount) > 0
+id BETWEEN 0.5 AND fee | (id >= NUMERIC '0.5') AND (id <= fee)
+## numeric_constants_follow_postgres_typing
+fee = 1_000 | fee = 1000
+fee = .5 | fee = NUMERIC '0.5'
+fee = 5. | fee = NUMERIC '5'
+fee = 0.000 | fee = NUMERIC '0'
+fee = 00012.3400 | fee = NUMERIC '12.34'
+fee = 9223372036854775807 | fee = 9223372036854775807
+fee = 9223372036854775808 | fee = NUMERIC '9223372036854775808'
+fee = 9_223_372_036_854_775_808 | fee = NUMERIC '9223372036854775808'
+fee = -9223372036854775809 | fee = NUMERIC '-9223372036854775809'
+fee = 123456789012345678901234567890 | fee = NUMERIC '123456789012345678901234567890'
+id = -9223372036854775808 | id = -9223372036854775808
+id = -(9223372036854775808) | id = -9223372036854775808
+id = -((9223372036854775808)) | id = -9223372036854775808
+id = -9_223_372_036_854_775_808 | id = -9223372036854775808
+fee = -1.5 | fee = NUMERIC '-1.5'
+fee = -(1.5) | fee = NUMERIC '-1.5'
+fee = - -1.5 | fee = NUMERIC '1.5'
+fee = -0.0 | fee = NUMERIC '0'
+id = -5 | id = (-5)
+## scientific_underscored_and_inf_numeric_literals_parse
+fee = 1e3 | fee = NUMERIC '1000'
+fee = 1.5E-3 | fee = NUMERIC '0.0015'
+fee = 1_000.5 | fee = NUMERIC '1000.5'
+fee = '1_000.5'::numeric | fee = NUMERIC '1000.5'
+fee = ' inf '::numeric | fee = NUMERIC 'Infinity'
+fee = '0x1F'::numeric | fee = NUMERIC '31'
+id = -09223372036854775808 | id = -9223372036854775808
+fee = -(-9223372036854775808) | fee = NUMERIC '9223372036854775808'
+fee = (- -1)::numeric | fee = NUMERIC '1'
+fee = (-(-1))::numeric | fee = NUMERIC '1'
+## literal_casts_to_numeric_apply_the_typmod
+fee = '1.5'::numeric | fee = NUMERIC '1.5'
+fee = ' 1.5 '::numeric | fee = NUMERIC '1.5'
+fee = '1.005'::numeric(5,2) | fee = NUMERIC '1.01'
+fee = '-1.005'::numeric(5,2) | fee = NUMERIC '-1.01'
+fee = '1.004'::numeric(5,2) | fee = NUMERIC '1'
+fee = '0.0012'::numeric(3,5) | fee = NUMERIC '0.0012'
+fee = '12000'::numeric(2,-3) | fee = NUMERIC '12000'
+fee = '12500'::numeric(2,-3) | fee = NUMERIC '13000'
+fee = '1.5'::numeric(1) | fee = NUMERIC '2'
+fee = '0.5'::numeric(2,2) | fee = NUMERIC '0.5'
+fee = 'NaN'::numeric(3,1) | fee = NUMERIC 'NaN'
+fee = 'Infinity'::numeric | fee = NUMERIC 'Infinity'
+fee = '-Infinity'::numeric | fee = NUMERIC '-Infinity'
+fee = CAST('1.5' AS dec) | fee = NUMERIC '1.5'
+fee = CAST('1.25' AS decimal(2,1)) | fee = NUMERIC '1.3'
+fee = NUMERIC '1.5' | fee = NUMERIC '1.5'
+fee = DECIMAL(5,2) '1.234' | fee = NUMERIC '1.23'
+fee = DEC '7' | fee = NUMERIC '7'
+fee = 5::numeric | fee = NUMERIC '5'
+fee = 5::numeric(5,2) | fee = NUMERIC '5'
+fee = (-1)::numeric | fee = NUMERIC '-1'
+fee = (-1)::numeric(5,2) | fee = NUMERIC '-1'
+fee = -1::numeric | fee = NUMERIC '-1'
+fee = (-9223372036854775808)::numeric | fee = NUMERIC '-9223372036854775808'
+fee = 1.25::numeric(2,1) | fee = NUMERIC '1.3'
+fee = (-1.25)::numeric(2,1) | fee = NUMERIC '-1.3'
+fee = 'NaN'::numeric::numeric(2,1) | fee = NUMERIC 'NaN'
+fee = NULL::numeric(5,2) | fee = NULL::NUMERIC
+fee = NULL::int::numeric | fee = NULL::NUMERIC
+fee = NULL::text::numeric(3) | fee = NULL::NUMERIC
+## literal_casts_from_numeric_to_integers_round_half_away_from_zero
+id = 1.5::int | id = 2
+id = 2.5::smallint | id = 3
+id = (-2.5)::bigint | id = -3
+id = -2.5::int | id = (-3)
+id = 1.4999::integer | id = 1
+id = '2.5'::numeric::int8 | id = 3
+id = 32767.4::smallint | id = 32767
+id = (-32768.5)::bigint | id = -32769
+id = 9223372036854775807.4::bigint | id = 9223372036854775807
+id = (-9223372036854775808.4)::bigint | id = -9223372036854775808
+## plain_numeric_casts_of_numeric_columns_are_no_ops
+fee::numeric = 1 | fee = 1
+amount::numeric > 0 | amount > 0
+CAST(amount AS decimal) <= fee::dec | amount <= fee
+";
 
-fn typmod(precision: u16, scale: i16) -> NumericTypmod {
-    NumericTypmod::new(precision, scale).expect("valid typmod")
-}
-
-fn assert_numeric_error(condition: &str, expected: &NumericError, spanned: &str) {
-    let sql = format!("SELECT id FROM ledger WHERE {condition}");
-    let err = lower_err(LEDGER, &sql);
-    let FrontendError::InvalidNumeric { source, .. } = &err else {
-        panic!("expected InvalidNumeric for `{sql}`, got {err:?}");
-    };
-    assert_eq!(source, expected, "`{sql}`");
-    assert_eq!(err.to_string(), expected.to_string(), "`{sql}`");
-    assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
-}
-
-fn invalid_syntax(input: &str) -> NumericError {
-    NumericError::InvalidSyntax { input: input.to_owned() }
+#[test]
+fn numeric_where_conditions_lower_like_postgres() {
+    assert_where_sections(LEDGER, "SELECT id FROM ledger", WHERE_CONDITIONS);
 }
 
 #[test]
-fn untyped_strings_compared_with_numeric_operands_read_as_numeric() {
-    assert_where_cases(&[
-        ("amount = '1.5'", "amount = NUMERIC '1.5'"),
-        ("'1.50' = amount", "NUMERIC '1.5' = amount"),
-        ("amount < '  -0.010  '", "amount < NUMERIC '-0.01'"),
-        ("fee <> 'NaN'", "fee != NUMERIC 'NaN'"),
-        ("fee >= '-Infinity'", "fee >= NUMERIC '-Infinity'"),
-        ("'Infinity' > fee", "NUMERIC 'Infinity' > fee"),
-        ("fee <= '000.000'", "fee <= NUMERIC '0'"),
-        ("amount BETWEEN '1' AND '2.5'", "(amount >= NUMERIC '1') AND (amount <= NUMERIC '2.5')"),
-        (
-            "'1.25' NOT BETWEEN fee AND amount",
-            "NOT ((NUMERIC '1.25' >= fee) AND (NUMERIC '1.25' <= amount))",
-        ),
-        ("NULL::numeric = '1.5'", "NULL::NUMERIC = NUMERIC '1.5'"),
-        ("'7' < NULL::decimal(5,2)", "NUMERIC '7' < NULL::NUMERIC"),
-        ("1.5 = '1.50'", "NUMERIC '1.5' = NUMERIC '1.5'"),
-    ]);
-}
-
-#[test]
-fn untyped_strings_added_to_numeric_operands_read_as_numeric() {
-    assert_where_cases(&[
-        ("amount + '0.5' > fee", "(amount + NUMERIC '0.5') > fee"),
-        ("'0.5' + amount > fee", "(NUMERIC '0.5' + amount) > fee"),
-        ("fee - '1' < amount", "(fee - NUMERIC '1') < amount"),
-        ("1.5 + '2.5' = fee", "(NUMERIC '1.5' + NUMERIC '2.5') = fee"),
-        ("NULL::numeric + '1' IS NULL", "(NULL::NUMERIC + NUMERIC '1') IS NULL"),
-        ("(amount + fee) - '2' = 0", "((amount + fee) - NUMERIC '2') = 0"),
-        ("(id + amount) + '1.5' = fee", "((id + amount) + NUMERIC '1.5') = fee"),
-        ("-fee + '1' = amount", "((-fee) + NUMERIC '1') = amount"),
-    ]);
-}
-
-#[test]
-fn arithmetic_results_take_numeric_type_from_any_numeric_operand() {
-    assert_where_cases(&[
-        ("(amount + fee) = '1.5'", "(amount + fee) = NUMERIC '1.5'"),
-        ("(id + amount) = '1.5'", "(id + amount) = NUMERIC '1.5'"),
-        ("'1.5' = (fee - id)", "NUMERIC '1.5' = (fee - id)"),
-        ("-amount < '0'", "(-amount) < NUMERIC '0'"),
-        ("-(id - fee) >= '-1.25'", "(-(id - fee)) >= NUMERIC '-1.25'"),
-        ("(id + 1.5) = '3'", "(id + NUMERIC '1.5') = NUMERIC '3'"),
-    ]);
-    let lowered = lower_ok(
+fn arithmetic_and_sum_results_take_numeric_types() {
+    let arithmetic = lower_ok(
         LEDGER,
         "SELECT amount + fee AS a, id + amount AS b, -amount AS c, id + id AS d, 1.5 + 1 AS e, \
          -1.5 AS f, id - 1 AS g, -(id + fee) AS h FROM ledger",
     );
     assert_eq!(
-        columns(&lowered.output_schema.columns),
+        columns(&arithmetic.output_schema.columns),
         "a numeric, b numeric, c numeric, d int not null, e numeric not null, f numeric not null, \
          g int not null, h numeric"
     );
-}
-
-#[test]
-fn integer_and_numeric_operands_compare_and_add_without_rewriting() {
-    assert_where_cases(&[
-        ("id = 1.5", "id = NUMERIC '1.5'"),
-        ("id < amount", "id < amount"),
-        ("amount = 1", "amount = 1"),
-        ("fee >= id", "fee >= id"),
-        ("NULL::int = 1.5", "NULL::INT = NUMERIC '1.5'"),
-        ("NULL::numeric = 1", "NULL::NUMERIC = 1"),
-        ("id + amount > 0", "(id + amount) > 0"),
-        ("id BETWEEN 0.5 AND fee", "(id >= NUMERIC '0.5') AND (id <= fee)"),
-    ]);
-}
-
-#[test]
-fn untyped_strings_beside_non_numeric_operands_keep_their_existing_reading() {
-    assert_where_cases(&[("label = '1.5'", "label = '1.5'")]);
-    let err = lower_err(LEDGER, "SELECT id FROM ledger WHERE id + '1.5' = 0");
+    let sums = lower_ok(
+        LEDGER,
+        "SELECT id, SUM(amount) AS total, SUM(fee) AS fees, COUNT(fee) AS n FROM ledger GROUP BY id",
+    );
     assert_eq!(
-        ir_source(&err),
-        &IrError::TypeMismatch {
-            expected: SqlType::Int,
-            actual: SqlType::Text,
-            context: TypeContext::ArithmeticOperand,
-        }
+        columns(&sums.output_schema.columns),
+        "id int not null, total numeric, fees numeric, n int not null"
+    );
+    let plan = lower_ok(LEDGER, "SELECT SUM(amount) AS total FROM ledger WHERE amount > '0'").plan;
+    assert_eq!(
+        plan.to_string(),
+        "Project [total AS total]\n  Aggregate [aggs: SUM(amount) AS total]\n    \
+         Filter [amount > NUMERIC '0']\n      Scan public.ledger"
     );
 }
 
-#[test]
-fn numeric_constants_follow_postgres_typing() {
-    assert_where_cases(&[
-        ("fee = 1_000", "fee = 1000"),
-        ("fee = .5", "fee = NUMERIC '0.5'"),
-        ("fee = 5.", "fee = NUMERIC '5'"),
-        ("fee = 0.000", "fee = NUMERIC '0'"),
-        ("fee = 00012.3400", "fee = NUMERIC '12.34'"),
-        ("fee = 9223372036854775807", "fee = 9223372036854775807"),
-        ("fee = 9223372036854775808", "fee = NUMERIC '9223372036854775808'"),
-        ("fee = 9_223_372_036_854_775_808", "fee = NUMERIC '9223372036854775808'"),
-        ("fee = -9223372036854775809", "fee = NUMERIC '-9223372036854775809'"),
-        ("fee = 123456789012345678901234567890", "fee = NUMERIC '123456789012345678901234567890'"),
-        ("id = -9223372036854775808", "id = -9223372036854775808"),
-        ("id = -(9223372036854775808)", "id = -9223372036854775808"),
-        ("id = -((9223372036854775808))", "id = -9223372036854775808"),
-        ("id = -9_223_372_036_854_775_808", "id = -9223372036854775808"),
-        ("fee = -1.5", "fee = NUMERIC '-1.5'"),
-        ("fee = -(1.5)", "fee = NUMERIC '-1.5'"),
-        ("fee = - -1.5", "fee = NUMERIC '1.5'"),
-        ("fee = -0.0", "fee = NUMERIC '0'"),
-        ("id = -5", "id = (-5)"),
-    ]);
-}
+/// Every `## heading` section holds `condition | span | message` rows: lowering `SELECT id FROM
+/// ledger WHERE {condition}` fails with the Postgres numeric error `message`, spanning `span`.
+const NUMERIC_ERRORS: &str = r#"
+## conversion_errors
+fee = 'abc'::numeric | 'abc' | invalid input syntax for type numeric: "abc"
+fee = NUMERIC '' | '' | invalid input syntax for type numeric: ""
+fee = '1.2.3'::numeric(5,2) | '1.2.3' | invalid input syntax for type numeric: "1.2.3"
+amount = 'abc' | 'abc' | invalid input syntax for type numeric: "abc"
+'' < fee | '' | invalid input syntax for type numeric: ""
+amount + 'x' > 0 | 'x' | invalid input syntax for type numeric: "x"
+NULL::numeric = 'bogus' | 'bogus' | invalid input syntax for type numeric: "bogus"
+fee BETWEEN '1' AND 'two' | 'two' | invalid input syntax for type numeric: "two"
+fee = '1000'::numeric(3,0) | '1000' | numeric field overflow: A field with precision 3, scale 0 must round to an absolute value less than 10^3.
+fee = '9.995'::numeric(3,2) | '9.995' | numeric field overflow: A field with precision 3, scale 2 must round to an absolute value less than 10^1.
+fee = '0.995'::numeric(2,2) | '0.995' | numeric field overflow: A field with precision 2, scale 2 must round to an absolute value less than 1.
+fee = 1000::numeric(3) | 1000 | numeric field overflow: A field with precision 3, scale 0 must round to an absolute value less than 10^3.
+fee = 'Infinity'::numeric(5,2) | 'Infinity' | numeric field overflow: A field with precision 5, scale 2 cannot hold an infinite value.
+fee = '-Infinity'::numeric(1000) | '-Infinity' | numeric field overflow: A field with precision 1000, scale 0 cannot hold an infinite value.
+id = 'NaN'::numeric::int | 'NaN' | cannot convert NaN to integer
+id = 'Infinity'::numeric::bigint | 'Infinity' | cannot convert infinity to bigint
+id = 32767.5::smallint | 32767.5 | smallint out of range
+id = 2147483647.5::int | 2147483647.5 | integer out of range
+id = (-2147483648.5)::int4 | 2147483648.5 | integer out of range
+id = 9223372036854775807.5::bigint | 9223372036854775807.5 | bigint out of range
+id = 9223372036854775808::int8 | 9223372036854775808 | bigint out of range
+## invalid_typmods_fail_before_the_operand_is_read
+fee = NULL::numeric(0,0) | NULL | NUMERIC precision 0 must be between 1 and 1000
+fee = NULL::numeric(0) | NULL | NUMERIC precision 0 must be between 1 and 1000
+fee = 'abc'::numeric(1001) | 'abc' | NUMERIC precision 1001 must be between 1 and 1000
+fee = CAST(1 AS decimal(5,1001)) | 1 | NUMERIC scale 1001 must be between -1000 and 1000
+fee = 1.5::dec(5,-1001) | 1.5 | NUMERIC scale -1001 must be between -1000 and 1000
+"#;
 
 #[test]
-fn literal_casts_to_numeric_apply_the_typmod() {
-    assert_where_cases(&[
-        ("fee = '1.5'::numeric", "fee = NUMERIC '1.5'"),
-        ("fee = ' 1.5 '::numeric", "fee = NUMERIC '1.5'"),
-        ("fee = '1.005'::numeric(5,2)", "fee = NUMERIC '1.01'"),
-        ("fee = '-1.005'::numeric(5,2)", "fee = NUMERIC '-1.01'"),
-        ("fee = '1.004'::numeric(5,2)", "fee = NUMERIC '1'"),
-        ("fee = '0.0012'::numeric(3,5)", "fee = NUMERIC '0.0012'"),
-        ("fee = '12000'::numeric(2,-3)", "fee = NUMERIC '12000'"),
-        ("fee = '12500'::numeric(2,-3)", "fee = NUMERIC '13000'"),
-        ("fee = '1.5'::numeric(1)", "fee = NUMERIC '2'"),
-        ("fee = '0.5'::numeric(2,2)", "fee = NUMERIC '0.5'"),
-        ("fee = 'NaN'::numeric(3,1)", "fee = NUMERIC 'NaN'"),
-        ("fee = 'Infinity'::numeric", "fee = NUMERIC 'Infinity'"),
-        ("fee = '-Infinity'::numeric", "fee = NUMERIC '-Infinity'"),
-        ("fee = CAST('1.5' AS dec)", "fee = NUMERIC '1.5'"),
-        ("fee = CAST('1.25' AS decimal(2,1))", "fee = NUMERIC '1.3'"),
-        ("fee = NUMERIC '1.5'", "fee = NUMERIC '1.5'"),
-        ("fee = DECIMAL(5,2) '1.234'", "fee = NUMERIC '1.23'"),
-        ("fee = DEC '7'", "fee = NUMERIC '7'"),
-        ("fee = 5::numeric", "fee = NUMERIC '5'"),
-        ("fee = 5::numeric(5,2)", "fee = NUMERIC '5'"),
-        ("fee = (-1)::numeric", "fee = NUMERIC '-1'"),
-        ("fee = (-1)::numeric(5,2)", "fee = NUMERIC '-1'"),
-        ("fee = -1::numeric", "fee = NUMERIC '-1'"),
-        ("fee = (-9223372036854775808)::numeric", "fee = NUMERIC '-9223372036854775808'"),
-        ("fee = 1.25::numeric(2,1)", "fee = NUMERIC '1.3'"),
-        ("fee = (-1.25)::numeric(2,1)", "fee = NUMERIC '-1.3'"),
-        ("fee = 'NaN'::numeric::numeric(2,1)", "fee = NUMERIC 'NaN'"),
-        ("fee = NULL::numeric(5,2)", "fee = NULL::NUMERIC"),
-        ("fee = NULL::int::numeric", "fee = NULL::NUMERIC"),
-        ("fee = NULL::text::numeric(3)", "fee = NULL::NUMERIC"),
-    ]);
-}
-
-#[test]
-fn literal_casts_from_numeric_to_integers_round_half_away_from_zero() {
-    assert_where_cases(&[
-        ("id = 1.5::int", "id = 2"),
-        ("id = 2.5::smallint", "id = 3"),
-        ("id = (-2.5)::bigint", "id = -3"),
-        ("id = -2.5::int", "id = (-3)"),
-        ("id = 1.4999::integer", "id = 1"),
-        ("id = '2.5'::numeric::int8", "id = 3"),
-        ("id = 32767.4::smallint", "id = 32767"),
-        ("id = (-32768.5)::bigint", "id = -32769"),
-        ("id = 9223372036854775807.4::bigint", "id = 9223372036854775807"),
-        ("id = (-9223372036854775808.4)::bigint", "id = -9223372036854775808"),
-    ]);
-}
-
-#[test]
-fn numeric_conversion_errors_repeat_postgres_messages() {
-    use IntegerTarget::{BigInt, Int, SmallInt};
-    use NumericFieldOverflow::{Infinite, Magnitude};
-    let overflow = |p, s| NumericError::FieldOverflow(Magnitude(typmod(p, s)));
-    let infinite = |p, s| NumericError::FieldOverflow(Infinite(typmod(p, s)));
-    let nan_to = |target| NumericError::NaNToInteger { target };
-    let infinity_to = |target| NumericError::InfinityToInteger { target };
-    let out_of_range = |target| NumericError::IntegerOutOfRange { target };
-    let cases = [
-        ("fee = 'abc'::numeric", invalid_syntax("abc"), "'abc'"),
-        ("fee = NUMERIC ''", invalid_syntax(""), "''"),
-        ("fee = '1.2.3'::numeric(5,2)", invalid_syntax("1.2.3"), "'1.2.3'"),
-        ("amount = 'abc'", invalid_syntax("abc"), "'abc'"),
-        ("'' < fee", invalid_syntax(""), "''"),
-        ("amount + 'x' > 0", invalid_syntax("x"), "'x'"),
-        ("NULL::numeric = 'bogus'", invalid_syntax("bogus"), "'bogus'"),
-        ("fee BETWEEN '1' AND 'two'", invalid_syntax("two"), "'two'"),
-        ("fee = '1000'::numeric(3,0)", overflow(3, 0), "'1000'"),
-        ("fee = '9.995'::numeric(3,2)", overflow(3, 2), "'9.995'"),
-        ("fee = '0.995'::numeric(2,2)", overflow(2, 2), "'0.995'"),
-        ("fee = 1000::numeric(3)", overflow(3, 0), "1000"),
-        ("fee = 'Infinity'::numeric(5,2)", infinite(5, 2), "'Infinity'"),
-        ("fee = '-Infinity'::numeric(1000)", infinite(1000, 0), "'-Infinity'"),
-        ("id = 'NaN'::numeric::int", nan_to(Int), "'NaN'"),
-        ("id = 'Infinity'::numeric::bigint", infinity_to(BigInt), "'Infinity'"),
-        ("id = 32767.5::smallint", out_of_range(SmallInt), "32767.5"),
-        ("id = 2147483647.5::int", out_of_range(Int), "2147483647.5"),
-        ("id = (-2147483648.5)::int4", out_of_range(Int), "2147483648.5"),
-        ("id = 9223372036854775807.5::bigint", out_of_range(BigInt), "9223372036854775807.5"),
-        ("id = 9223372036854775808::int8", out_of_range(BigInt), "9223372036854775808"),
-    ];
-    for (condition, expected, spanned) in cases {
-        assert_numeric_error(condition, &expected, spanned);
-    }
-}
-
-#[test]
-fn invalid_numeric_typmods_fail_before_the_operand_is_read() {
-    let precision = |p| NumericError::InvalidTypmod(NumericTypmodError::PrecisionOutOfRange(p));
-    let scale = |s| NumericError::InvalidTypmod(NumericTypmodError::ScaleOutOfRange(s));
-    let cases = [
-        ("fee = NULL::numeric(0,0)", precision(0), "NULL"),
-        ("fee = NULL::numeric(0)", precision(0), "NULL"),
-        ("fee = 'abc'::numeric(1001)", precision(1001), "'abc'"),
-        ("fee = CAST(1 AS decimal(5,1001))", scale(1001), "1"),
-        ("fee = 1.5::dec(5,-1001)", scale(-1001), "1.5"),
-    ];
-    for (condition, expected, spanned) in cases {
-        assert_numeric_error(condition, &expected, spanned);
+fn numeric_errors_repeat_postgres_messages_and_spans() {
+    for (_, table) in split_sections(NUMERIC_ERRORS) {
+        for [condition, spanned, message] in rows(table) {
+            let sql = format!("SELECT id FROM ledger WHERE {condition}");
+            let err = lower_err(LEDGER, &sql);
+            assert!(matches!(err, FrontendError::InvalidNumeric { .. }), "`{sql}`: {err:?}");
+            assert_eq!(err.to_string(), message, "`{sql}`");
+            assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
+        }
     }
     let err = lower_err(LEDGER, "SELECT NULL::numeric(0,0) AS n FROM ledger");
     assert_eq!(err.to_string(), "NUMERIC precision 0 must be between 1 and 1000");
 }
 
+const INVALID_NUMERIC_CASTS: &str = "
+SELECT 1.5::bool AS f FROM ledger | 1.5 | cannot cast type NUMERIC to BOOL
+SELECT 1.5::date AS d FROM ledger | 1.5 | cannot cast type NUMERIC to DATE
+SELECT 'NaN'::numeric::timestamptz AS t FROM ledger | 'NaN' | cannot cast type NUMERIC to TIMESTAMPTZ
+SELECT DATE '2026-01-01'::numeric AS n FROM ledger | '2026-01-01' | cannot cast type DATE to NUMERIC
+SELECT TRUE::numeric AS n FROM ledger | TRUE | cannot cast type BOOL to NUMERIC
+SELECT FALSE::decimal(5,2) AS n FROM ledger | FALSE | cannot cast type BOOL to NUMERIC
+";
+
 #[test]
 fn casts_postgres_lacks_between_numeric_and_bool_or_temporal_types_are_invalid() {
-    use CastType as To;
-    use SqlType::{Bool, Date, Numeric};
-    let cases = [
-        ("SELECT 1.5::bool AS f FROM ledger", Numeric, To::Bool, "1.5"),
-        ("SELECT 1.5::date AS d FROM ledger", Numeric, To::Date, "1.5"),
-        ("SELECT 'NaN'::numeric::timestamptz AS t FROM ledger", Numeric, To::TimestampTz, "'NaN'"),
-        ("SELECT DATE '2026-01-01'::numeric AS n FROM ledger", Date, To::Numeric, "'2026-01-01'"),
-        ("SELECT TRUE::numeric AS n FROM ledger", Bool, To::Numeric, "TRUE"),
-        ("SELECT FALSE::decimal(5,2) AS n FROM ledger", Bool, To::Numeric, "FALSE"),
-    ];
-    for (sql, from, to, spanned) in cases {
+    for [sql, spanned, message] in rows(INVALID_NUMERIC_CASTS) {
         let err = lower_err(LEDGER, sql);
-        assert_eq!(err, FrontendError::InvalidCast { from, to, span: err.span() }, "`{sql}`");
-        assert_eq!(err.to_string(), format!("cannot cast type {from} to {to}"), "`{sql}`");
+        assert!(matches!(err, FrontendError::InvalidCast { .. }), "`{sql}`: {err:?}");
+        assert_eq!(err.to_string(), message, "`{sql}`");
         assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
     }
 }
@@ -284,65 +242,22 @@ SELECT NULL::bignumeric AS n FROM ledger | cast to BIGNUMERIC | NULL
 
 #[test]
 fn unmodelled_numeric_casts_are_unsupported() {
-    for [sql, construct, spanned] in rows(UNMODELLED_NUMERIC_CASTS) {
-        assert_unsupported(sql, &lower_err(LEDGER, sql), construct, spanned);
-    }
+    assert_unsupported_rows(LEDGER, UNMODELLED_NUMERIC_CASTS);
 }
 
-#[test]
-fn plain_numeric_casts_of_numeric_columns_are_no_ops() {
-    assert_where_cases(&[
-        ("fee::numeric = 1", "fee = 1"),
-        ("amount::numeric > 0", "amount > 0"),
-        ("CAST(amount AS decimal) <= fee::dec", "amount <= fee"),
-    ]);
-}
+/// An untyped string beside a non-numeric operand keeps its text reading, so `id + '1.5'` is a
+/// type mismatch.
+const MISMATCHED_OPERAND_TYPES: &str = "
+label = 1.5 | type mismatch in equality comparison: expected TEXT, found NUMERIC
+posted_on < fee | type mismatch in ordering comparison: expected DATE, found NUMERIC
+fee + flag = 1 | type mismatch in arithmetic operand: expected NUMERIC, found BOOL
+id + '1.5' = 0 | type mismatch in arithmetic operand: expected INT, found TEXT
+";
 
 #[test]
-fn sum_of_a_numeric_column_is_a_nullable_numeric() {
-    let lowered = lower_ok(
-        LEDGER,
-        "SELECT id, SUM(amount) AS total, SUM(fee) AS fees, COUNT(fee) AS n FROM ledger GROUP BY id",
-    );
-    assert_eq!(
-        columns(&lowered.output_schema.columns),
-        "id int not null, total numeric, fees numeric, n int not null"
-    );
-    let plan = lower_ok(LEDGER, "SELECT SUM(amount) AS total FROM ledger WHERE amount > '0'").plan;
-    assert_eq!(
-        plan.to_string(),
-        "Project [total AS total]\n  Aggregate [aggs: SUM(amount) AS total]\n    \
-         Filter [amount > NUMERIC '0']\n      Scan public.ledger"
-    );
-}
-
-#[test]
-fn numeric_operands_still_type_check_against_other_types() {
-    use SqlType::{Bool, Date, Numeric, Text};
-    let mismatch = |expected, actual, context| IrError::TypeMismatch { expected, actual, context };
-    let cases = [
-        ("label = 1.5", mismatch(Text, Numeric, TypeContext::EqualityComparison)),
-        ("posted_on < fee", mismatch(Date, Numeric, TypeContext::OrderingComparison)),
-        ("fee + flag = 1", mismatch(Numeric, Bool, TypeContext::ArithmeticOperand)),
-    ];
-    for (condition, expected) in cases {
+fn operands_still_type_check_against_other_types() {
+    for [condition, message] in rows(MISMATCHED_OPERAND_TYPES) {
         let sql = format!("SELECT id FROM ledger WHERE {condition}");
-        assert_eq!(ir_source(&lower_err(LEDGER, &sql)), &expected, "`{sql}`");
+        assert_eq!(ir_source(&lower_err(LEDGER, &sql)).to_string(), message, "`{sql}`");
     }
-}
-
-#[test]
-fn parses_scientific_underscored_and_inf_numeric_literals() {
-    assert_where_cases(&[
-        ("fee = 1e3", "fee = NUMERIC '1000'"),
-        ("fee = 1.5E-3", "fee = NUMERIC '0.0015'"),
-        ("fee = 1_000.5", "fee = NUMERIC '1000.5'"),
-        ("fee = '1_000.5'::numeric", "fee = NUMERIC '1000.5'"),
-        ("fee = ' inf '::numeric", "fee = NUMERIC 'Infinity'"),
-        ("fee = '0x1F'::numeric", "fee = NUMERIC '31'"),
-        ("id = -09223372036854775808", "id = -9223372036854775808"),
-        ("fee = -(-9223372036854775808)", "fee = NUMERIC '9223372036854775808'"),
-        ("fee = (- -1)::numeric", "fee = NUMERIC '1'"),
-        ("fee = (-(-1))::numeric", "fee = NUMERIC '1'"),
-    ]);
 }

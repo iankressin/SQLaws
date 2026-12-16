@@ -317,40 +317,31 @@ mod tests {
     }
 
     #[test]
-    fn parses_range_text_like_postgres_range_parse() {
+    fn parses_range_text_and_rejects_malformed_text_like_postgres_range_parse() {
         let cases = [
-            ("[2026-11-01,2026-11-08)", bounds(Some("2026-11-01"), Some("2026-11-08"), "[)")),
-            ("  (a,b]  ", bounds(Some("a"), Some("b"), "(]")),
-            ("[ a , b ]", bounds(Some(" a "), Some(" b "), "[]")),
-            ("(,)", bounds(None, None, "()")),
-            ("[,b)", bounds(None, Some("b"), "[)")),
-            ("[\"a,b\",\"c\"\"d\")", bounds(Some("a,b"), Some("c\"d"), "[)")),
-            ("[a\\,b,c\\)]", bounds(Some("a,b"), Some("c)"), "[]")),
-            ("[\"\",x)", bounds(Some(""), Some("x"), "[)")),
-            ("empty", RangeText::Empty),
-            (" EmPtY \t", RangeText::Empty),
+            ("[2026-11-01,2026-11-08)", Ok(bounds(Some("2026-11-01"), Some("2026-11-08"), "[)"))),
+            ("  (a,b]  ", Ok(bounds(Some("a"), Some("b"), "(]"))),
+            ("[ a , b ]", Ok(bounds(Some(" a "), Some(" b "), "[]"))),
+            ("(,)", Ok(bounds(None, None, "()"))),
+            ("[,b)", Ok(bounds(None, Some("b"), "[)"))),
+            ("[\"a,b\",\"c\"\"d\")", Ok(bounds(Some("a,b"), Some("c\"d"), "[)"))),
+            ("[a\\,b,c\\)]", Ok(bounds(Some("a,b"), Some("c)"), "[]"))),
+            ("[\"\",x)", Ok(bounds(Some(""), Some("x"), "[)"))),
+            ("empty", Ok(RangeText::Empty)),
+            (" EmPtY \t", Ok(RangeText::Empty)),
+            ("2026-11-03", Err(MalformedRangeDetail::MissingLeftBracket)),
+            ("", Err(MalformedRangeDetail::MissingLeftBracket)),
+            ("empty x", Err(MalformedRangeDetail::JunkAfterEmpty)),
+            ("emptyx", Err(MalformedRangeDetail::JunkAfterEmpty)),
+            ("[a)", Err(MalformedRangeDetail::MissingComma)),
+            ("[a,b", Err(MalformedRangeDetail::UnexpectedEnd)),
+            ("[a,b,c)", Err(MalformedRangeDetail::TooManyCommas)),
+            ("[a,b) x", Err(MalformedRangeDetail::JunkAfterRightBracket)),
+            ("[\"a,b)", Err(MalformedRangeDetail::UnexpectedEnd)),
+            ("[a\\", Err(MalformedRangeDetail::UnexpectedEnd)),
         ];
         for (input, expected) in cases {
-            assert_eq!(parse_range_text(input), Ok(expected), "input {input:?}");
-        }
-    }
-
-    #[test]
-    fn rejects_malformed_range_text_with_postgres_details() {
-        let cases = [
-            ("2026-11-03", MalformedRangeDetail::MissingLeftBracket),
-            ("", MalformedRangeDetail::MissingLeftBracket),
-            ("empty x", MalformedRangeDetail::JunkAfterEmpty),
-            ("emptyx", MalformedRangeDetail::JunkAfterEmpty),
-            ("[a)", MalformedRangeDetail::MissingComma),
-            ("[a,b", MalformedRangeDetail::UnexpectedEnd),
-            ("[a,b,c)", MalformedRangeDetail::TooManyCommas),
-            ("[a,b) x", MalformedRangeDetail::JunkAfterRightBracket),
-            ("[\"a,b)", MalformedRangeDetail::UnexpectedEnd),
-            ("[a\\", MalformedRangeDetail::UnexpectedEnd),
-        ];
-        for (input, expected) in cases {
-            assert_eq!(parse_range_text(input), Err(expected), "input {input:?}");
+            assert_eq!(parse_range_text(input), expected, "input {input:?}");
         }
     }
 
@@ -361,15 +352,13 @@ mod tests {
             assert_eq!(BoundFlags::parse(flags), Ok(expected), "flags {flags:?}");
         }
         for invalid in ["", "[", "[)]", "{}", "])", "[ )"] {
-            assert_eq!(
-                BoundFlags::parse(invalid),
-                Err(RangeError::InvalidBoundFlags { flags: invalid.to_owned() })
-            );
+            let error = RangeError::InvalidBoundFlags { flags: invalid.to_owned() };
+            assert_eq!(BoundFlags::parse(invalid), Err(error));
         }
     }
 
     #[test]
-    fn canonicalizes_dateranges_to_half_open_form_like_postgres() {
+    fn canonicalizes_dateranges_to_half_open_form_and_overflows_past_the_last_date() {
         let (nov1, nov2, nov3) = (day(2026, 11, 1), day(2026, 11, 2), day(2026, 11, 3));
         let neg_infinity = TemporalValue::Date(Date::NEG_INFINITY);
         let infinity = TemporalValue::Date(Date::INFINITY);
@@ -387,6 +376,12 @@ mod tests {
             assert_eq!(date_range(Some(lower), Some(upper)), expected, "{lower:?}, {upper:?}");
         }
         assert_eq!(date_range(None, Some(inclusive(nov1))), bounded(None, Some(exclusive(nov2))));
+
+        let last = TemporalValue::Date(Date::MAX);
+        assert!(matches!(
+            make_range(RangeType::DateRange, Some(exclusive(last)), None),
+            Err(RangeBuildError::Temporal(TemporalError::OutOfRange { ty: SqlType::Date, .. }))
+        ));
     }
 
     #[test]
@@ -412,27 +407,14 @@ mod tests {
     }
 
     #[test]
-    fn daterange_canonicalization_past_the_last_date_overflows() {
-        let last = TemporalValue::Date(Date::MAX);
-        assert!(matches!(
-            make_range(RangeType::DateRange, Some(exclusive(last)), None),
-            Err(RangeBuildError::Temporal(TemporalError::OutOfRange { ty: SqlType::Date, .. }))
-        ));
-    }
-
-    #[test]
     fn lowers_containment_to_null_preserving_comparisons() {
         let element = ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new("d")));
         let (nov1, nov8) = (day(2026, 11, 1), day(2026, 11, 8));
+        let closed_open = bounded(Some(inclusive(nov1)), Some(exclusive(nov8)));
+        let open_closed = bounded(Some(exclusive(nov1)), Some(inclusive(nov8)));
         let cases = [
-            (
-                bounded(Some(inclusive(nov1)), Some(exclusive(nov8))),
-                "(d >= DATE '2026-11-01') AND (d < DATE '2026-11-08')",
-            ),
-            (
-                bounded(Some(exclusive(nov1)), Some(inclusive(nov8))),
-                "(d > DATE '2026-11-01') AND (d <= DATE '2026-11-08')",
-            ),
+            (closed_open, "(d >= DATE '2026-11-01') AND (d < DATE '2026-11-08')"),
+            (open_closed, "(d > DATE '2026-11-01') AND (d <= DATE '2026-11-08')"),
             (bounded(Some(inclusive(nov1)), None), "d >= DATE '2026-11-01'"),
             (bounded(None, Some(exclusive(nov8))), "d < DATE '2026-11-08'"),
             (bounded(None, None), "d >= DATE '-infinity'"),

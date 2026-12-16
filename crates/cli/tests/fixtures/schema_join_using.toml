@@ -2,18 +2,14 @@ axioms = [
   { kind = "unique", table = "shipments", columns = ["shipment_id"] },
   { kind = "unique", table = "carriers", columns = ["tracking_code"], nulls_distinct = true },
 ]
-
-[[tables]]
-name = "shipments"
-columns = [
-  { name = "shipment_id", type = "int", nullable = false },
-  { name = "tracking_code", type = "int", nullable = true },
-  { name = "weight", type = "int", nullable = false },
-]
-
-[[tables]]
-name = "carriers"
-columns = [
-  { name = "carrier_id", type = "int", nullable = false },
-  { name = "tracking_code", type = "int", nullable = true },
+tables = [
+  { name = "shipments", columns = [
+    { name = "shipment_id", type = "int", nullable = false },
+    { name = "tracking_code", type = "int", nullable = true },
+    { name = "weight", type = "int", nullable = false },
+  ] },
+  { name = "carriers", columns = [
+    { name = "carrier_id", type = "int", nullable = false },
+    { name = "tracking_code", type = "int", nullable = true },
+  ] },
 ]

@@ -179,18 +179,18 @@ fn display_path(path: &Path, is_windows: bool) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use sqlws_ir::{ClaimResult, Counterexample, Outcome, TableInstance, VerificationBound};
 
     use super::{
-        CliError, SourceKind, check, display_path, prepare_query, read_source, report_result,
+        SourceKind, check, display_path, prepare_query, read_source, report_result,
         verify_with_workers,
     };
     use crate::render::{FileReport, ReportedResult};
-    use crate::tests::{law_claims, witness};
+    use crate::tests::{law_claims, parse_check, witness};
     use crate::violation::ViolationError;
-    use crate::{CheckArgs, ExitStatus, OutputFormat, QueryInput};
+    use crate::{ExitStatus, QueryInput};
 
     const FIXTURE_SCHEMA: &str = "tests/fixtures/schema.toml";
     const FIXTURE_QUERIES: [&str; 3] = [
@@ -198,12 +198,6 @@ mod tests {
         "tests/fixtures/passing_order_totals.sql",
         "tests/fixtures/bound_override.sql",
     ];
-
-    fn check_args(schema: &str, queries: &[&str]) -> CheckArgs {
-        let queries = queries.iter().map(|path| QueryInput::File(PathBuf::from(path))).collect();
-        let schema = PathBuf::from(schema);
-        CheckArgs { schema, bound: None, format: OutputFormat::Text, query: None, queries }
-    }
 
     fn summary(files: &[FileReport]) -> Vec<(&str, usize, Vec<ExitStatus>)> {
         let status = |result: &ReportedResult| match result.outcome {
@@ -233,15 +227,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_schema_file_returns_read_source_error() {
-        let missing = "definitely_missing_schema_file_for_cli_runner_test.toml";
-        let err = check(check_args(missing, &["queries/sample.sql"])).unwrap_err();
-        let read_schema = matches!(&err, CliError::ReadSource { kind: SourceKind::Schema, path, .. }
-            if path.contains(missing));
-        assert!(read_schema, "expected a schema ReadSource error naming {missing}, got: {err:?}");
-    }
-
-    #[test]
     fn check_and_a_single_calling_thread_worker_verify_files_in_exact_input_order() {
         use ExitStatus::{Pass, Violated};
         let [left_join, totals, bound_override] = FIXTURE_QUERIES;
@@ -250,7 +235,8 @@ mod tests {
             (totals, 3, vec![Pass, Pass, Pass]),
             (bound_override, 4, vec![Pass, Pass]),
         ];
-        let report = check(check_args(FIXTURE_SCHEMA, &FIXTURE_QUERIES)).unwrap();
+        let args = [&["--schema", FIXTURE_SCHEMA][..], &FIXTURE_QUERIES].concat();
+        let report = check(parse_check(&args).unwrap()).unwrap();
         assert_eq!(summary(&report.files), expected);
         assert_eq!(report.exit_status(), Violated);
 

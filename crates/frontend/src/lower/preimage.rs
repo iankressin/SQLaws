@@ -405,16 +405,12 @@ mod tests {
     use crate::lower::compare::comparison_bound;
     use crate::lower::operators::ComparisonOp;
     use crate::lower::temporal::{TemporalType, TemporalValue};
-    use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone, ZoneRules};
+    use crate::temporal::{SessionSettings, SessionTimeZone, UtcOffset, ZoneRules};
 
-    const OPS: [ComparisonOp; 6] = [
-        ComparisonOp::Eq,
-        ComparisonOp::Neq,
-        ComparisonOp::Lt,
-        ComparisonOp::Lte,
-        ComparisonOp::Gt,
-        ComparisonOp::Gte,
-    ];
+    const OPS: [ComparisonOp; 6] = {
+        use ComparisonOp::{Eq, Gt, Gte, Lt, Lte, Neq};
+        [Eq, Neq, Lt, Lte, Gt, Gte]
+    };
     const MICROS_PER_MINUTE: i64 = 60 * MICROS_PER_SECOND;
     const MICROS_PER_HOUR: i64 = 60 * MICROS_PER_MINUTE;
     const LARGE_OFFSET_DAYLIGHT_ZONES: [&str; 3] =
@@ -422,11 +418,7 @@ mod tests {
     const FIXED_POSIX_ZONES: [&str; 4] = ["UTC+167", "UTC-167", "UTC+167:59:60", "UTC+05"];
 
     fn session(zone: &str) -> SessionSettings {
-        SessionSettings {
-            time_zone: SessionTimeZone::Named(zone.into()),
-            date_order: DateOrder::Mdy,
-            ..SessionSettings::default()
-        }
+        SessionSettings { time_zone: SessionTimeZone::Named(zone.into()), ..Default::default() }
     }
 
     fn utc(year: i32, month: u8, day: u8) -> Timestamp {
@@ -509,10 +501,11 @@ mod tests {
 
     fn probed_locals(rules: &ZoneRules, instant: Timestamp) -> Vec<TemporalValue> {
         let x = instant.micros();
+        let at_micros = |micros| Timestamp::from_micros(micros).expect("in range");
         let near = transitions(
             rules,
-            Timestamp::from_micros(x - 4 * MICROS_PER_DAY).expect("finite"),
-            Timestamp::from_micros(x + 4 * MICROS_PER_DAY).expect("finite"),
+            at_micros(x - 4 * MICROS_PER_DAY),
+            at_micros(x + 4 * MICROS_PER_DAY),
         );
         let local_instant = rules.instant_to_local(instant).expect("local").micros();
         let mut edges = vec![x, local_instant, x - 26 * MICROS_PER_HOUR, x + 26 * MICROS_PER_HOUR];
@@ -525,10 +518,7 @@ mod tests {
         let step = 47 * MICROS_PER_MINUTE + 13;
         locals.extend((-150..=150).map(|index| x + index * step));
         locals.extend([i64::MIN, Timestamp::MIN.micros(), Timestamp::MAX.micros(), i64::MAX]);
-        locals
-            .into_iter()
-            .map(|local| TemporalValue::Timestamp(Timestamp::from_micros(local).expect("valid")))
-            .collect()
+        locals.into_iter().map(|local| TemporalValue::Timestamp(at_micros(local))).collect()
     }
 
     fn probed_dates(instant: Timestamp) -> Vec<TemporalValue> {
@@ -594,29 +584,25 @@ mod tests {
 
     #[test]
     fn timestamp_preimages_match_the_conversion_around_transitions() {
-        assert_timestamp_preimages("America/New_York", utc(2026, 1, 1), utc(2027, 1, 1));
+        let zones_over_2026 = ["America/New_York", "Australia/Lord_Howe", "Europe/Dublin"];
+        for zone in zones_over_2026.into_iter().chain(LARGE_OFFSET_DAYLIGHT_ZONES) {
+            assert_timestamp_preimages(zone, utc(2026, 1, 1), utc(2027, 1, 1));
+        }
         assert_timestamp_preimages("America/Sao_Paulo", utc(2018, 10, 1), utc(2019, 3, 1));
         assert_timestamp_preimages("Pacific/Apia", utc(2011, 9, 1), utc(2012, 1, 1));
-        assert_timestamp_preimages("Australia/Lord_Howe", utc(2026, 1, 1), utc(2027, 1, 1));
-        assert_timestamp_preimages("Europe/Dublin", utc(2026, 1, 1), utc(2027, 1, 1));
         assert_timestamp_preimages("Europe/Moscow", utc(2011, 3, 1), utc(2011, 4, 1));
         assert_timestamp_preimages("Europe/Moscow", utc(2014, 10, 1), utc(2014, 11, 1));
         assert_timestamp_preimages("Asia/Kathmandu", utc(1985, 1, 1), utc(1987, 1, 1));
-        for zone in LARGE_OFFSET_DAYLIGHT_ZONES {
-            assert_timestamp_preimages(zone, utc(2026, 1, 1), utc(2027, 1, 1));
-        }
     }
 
     #[test]
     fn date_preimages_match_the_conversion_around_transitions() {
-        assert_date_preimages("America/Sao_Paulo", utc(2018, 10, 1), utc(2019, 3, 1));
-        assert_date_preimages("America/Santiago", utc(2026, 1, 1), utc(2027, 1, 1));
-        assert_date_preimages("Pacific/Apia", utc(2011, 9, 1), utc(2012, 1, 1));
-        assert_date_preimages("America/New_York", utc(2026, 1, 1), utc(2027, 1, 1));
-        assert_date_preimages("America/Havana", utc(2026, 1, 1), utc(2027, 1, 1));
-        for zone in LARGE_OFFSET_DAYLIGHT_ZONES {
+        let zones_over_2026 = ["America/Santiago", "America/New_York", "America/Havana"];
+        for zone in zones_over_2026.into_iter().chain(LARGE_OFFSET_DAYLIGHT_ZONES) {
             assert_date_preimages(zone, utc(2026, 1, 1), utc(2027, 1, 1));
         }
+        assert_date_preimages("America/Sao_Paulo", utc(2018, 10, 1), utc(2019, 3, 1));
+        assert_date_preimages("Pacific/Apia", utc(2011, 9, 1), utc(2012, 1, 1));
     }
 
     #[test]
@@ -624,12 +610,7 @@ mod tests {
         let midnight = utc(2026, 1, 1);
         let after = |micros: i64| midnight.checked_add_micros(micros).expect("finite");
         let week_later = 6 * MICROS_PER_DAY + 23 * MICROS_PER_HOUR;
-        let instants = [
-            midnight,
-            after(week_later),
-            after(week_later + 1),
-            after(week_later - MICROS_PER_HOUR),
-        ];
+        let instants = [0, week_later, week_later + 1, week_later - MICROS_PER_HOUR].map(after);
         for zone in FIXED_POSIX_ZONES {
             for instant in instants {
                 assert_conversions_match(&session(zone), instant);
@@ -649,11 +630,8 @@ mod tests {
 
     #[test]
     fn fixed_offset_sessions_keep_the_shifted_comparison() {
-        let fixed = SessionSettings {
-            time_zone: SessionTimeZone::Fixed(crate::temporal::UtcOffset::from_seconds_east(3600)),
-            date_order: DateOrder::Mdy,
-            ..SessionSettings::default()
-        };
+        let one_hour_east = SessionTimeZone::Fixed(UtcOffset::from_seconds_east(3600));
+        let fixed = SessionSettings { time_zone: one_hour_east, ..Default::default() };
         let sessions = std::iter::once(fixed).chain(FIXED_POSIX_ZONES.map(session));
         let columns = [TemporalType::Date, TemporalType::Timestamp];
         for session in sessions {

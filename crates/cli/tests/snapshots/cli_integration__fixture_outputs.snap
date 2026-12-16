@@ -105,6 +105,17 @@ FAIL  preserves_sum(public.orders.amount -> total_amount)  [counterexample found
   ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
   │ 0        ┆ -1           │
   └──────────┴──────────────┘
+## multipart_preserves_sum_fail_text
+==> tests/fixtures/multipart_preserves_sum_fail.sql (bound: 3)
+FAIL  preserves_sum(analytics.orders.amount -> total)  [counterexample found: 1 input row]
+  Violation: SUM(total) = NULL, SUM(analytics.orders.amount) = -1
+  Input table: analytics.orders (1 row)
+  ┌──────────┬────────┐
+  │ order_id ┆ amount │
+  ╞══════════╪════════╡
+  │ 0        ┆ -1     │
+  └──────────┴────────┘
+  Query output (0 rows)
 ## numeric_cast_to_bool_stderr
   × cannot cast type NUMERIC to BOOL
    ╭─[tests/fixtures/numeric_cast_to_bool.sql:4:7]

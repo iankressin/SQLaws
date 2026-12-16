@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_time_zone_names_report_the_bundled_tzdb_release() {
+    fn toml_parse_errors_name_the_tzdb_release_and_hide_rust_type_names() {
         let (message, span) = toml_parse_error("[session]\ntime_zone = \"Europe/Atlantis\"");
         let expected = format!(
             "invalid time_zone \"Europe/Atlantis\": unknown time zone name; sqlws knows the \
@@ -336,10 +336,7 @@ mod tests {
         );
         assert_eq!(message, expected);
         assert_eq!(span, Some(TextSpan { offset: 22, len: 17 }));
-    }
 
-    #[test]
-    fn array_form_axiom_reports_user_facing_table_error_without_rust_names() {
         let (message, span) = toml_parse_error("axioms = [[\"unique\", \"t\"]]");
         assert!(!message.contains("RawAxiom"), "leaked internal Rust type in `{message}`");
         assert!(message.contains("expected an axiom table"), "got `{message}`");

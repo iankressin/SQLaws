@@ -30,8 +30,9 @@
 //! - `json snapshot: <name>`: so is the JSON report, which must use two-space indentation; the
 //!   section puts every block whose one-line form fits in 100 characters on one line.
 //! - `json: <a> = <b>` and `json: <a> != <b>`: compares two values, each a JSON literal, a JSON
-//!   pointer into the report (`/files/0/bound`), `len(<pointer>)` (an array length) or
-//!   `keys(<pointer>)` (the sorted keys of an object).
+//!   pointer into the report (`/files/0/bound`), `len(<pointer>)` (an array length),
+//!   `keys(<pointer>)` (the sorted keys of an object) or `column(<pointer>, <name>)` (the cells of
+//!   column `<name>` of the table at `<pointer>`, which must have rows, as an array).
 //! - `counterexample <n>: <a> = <b>`: the same, with pointers into the counterexample of the law at
 //!   index `<n>` (from 0).
 //!
@@ -41,14 +42,13 @@
 //! `schema.toml`, and every result must be labelled `<law>` and be `Proven` or `Violated`
 //! respectively.
 //!
-//! The Rust tests cover the rest: stdin, `--query`, the compiled binary, and counterexample
-//! witnesses whose expected properties need more than a comparison.
+//! The Rust tests cover the rest: stdin, `--query`, the compiled binary, and a text report read
+//! failure by failure.
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Debug, Write as _};
+use std::fmt::{self, Write as _};
 use std::io::Write;
-use std::ops::{Range, RangeBounds};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{fs, panic};
@@ -104,12 +104,10 @@ fn law_results(report: &Value) -> Vec<&Value> {
 }
 
 fn outcome_names(report: &Value) -> Vec<&str> {
-    law_results(report)
-        .into_iter()
-        .map(|result| {
-            let outcome = result["outcome"].as_object().expect("outcome should be a JSON object");
-            outcome.keys().next().expect("outcome should name its variant").as_str()
-        })
+    let outcomes = law_results(report).into_iter().map(|result| result["outcome"].as_object());
+    let outcomes = outcomes.map(|outcome| outcome.expect("outcome should be a JSON object"));
+    outcomes
+        .map(|outcome| outcome.keys().next().expect("outcome should name its variant").as_str())
         .collect()
 }
 
@@ -165,9 +163,7 @@ struct JsonComparison {
 impl fmt::Display for Check {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "sqlws check --schema {}", self.schema)?;
-        for arg in &self.args {
-            write!(f, " {arg}")?;
-        }
+        self.args.iter().try_for_each(|arg| write!(f, " {arg}"))?;
         write!(f, " {}", self.query)
     }
 }
@@ -297,11 +293,11 @@ impl Check {
                 .unwrap_or_else(|| panic!("{self}: law {law} has no counterexample")),
             None => report,
         };
-        let (left, compared) = comparison.split_once(' ').unwrap_or_default();
-        let (expect_equal, right) = match compared.split_once(' ') {
-            Some(("=", right)) => (true, right),
-            Some(("!=", right)) => (false, right),
-            _ => panic!("{self}: `{comparison}` should read `<a> = <b>` or `<a> != <b>`"),
+        let equal = comparison.split_once(" = ").map(|(left, right)| (left, true, right));
+        let unequal = comparison.split_once(" != ").map(|(left, right)| (left, false, right));
+        let operands = equal.into_iter().chain(unequal).min_by_key(|(left, ..)| left.len());
+        let Some((left, expect_equal, right)) = operands else {
+            panic!("{self}: `{comparison}` should read `<a> = <b>` or `<a> != <b>`");
         };
         let (left, right) = (json_operand(root, left), json_operand(root, right));
         let message = format!("{self}: `{comparison}` compares {left} with {right}");
@@ -355,6 +351,23 @@ fn json_operand(root: &Value, operand: &str) -> Value {
     if let Some(pointer) = call("keys(") {
         let object = at(pointer).as_object().unwrap_or_else(|| panic!("`{pointer}` is no object"));
         return object.keys().map(String::as_str).collect();
+    }
+    if let Some(arguments) = call("column(") {
+        let (pointer, name) = arguments.split_once(", ").unwrap_or_else(|| {
+            panic!("`{operand}` should read `column(<pointer>, <name>)`");
+        });
+        let table = at(pointer);
+        let names =
+            table["columns"].as_array().unwrap_or_else(|| panic!("`{pointer}` is no table"));
+        let index = names.iter().position(|column| column == name);
+        let index = index.unwrap_or_else(|| panic!("`{pointer}` has no column `{name}`"));
+        let rows = table["rows"].as_array().filter(|rows| !rows.is_empty());
+        let rows = rows.unwrap_or_else(|| panic!("`{pointer}` has no rows"));
+        let cell_of = |row: &Value| {
+            let found = row["cells"].get(index).cloned();
+            found.unwrap_or_else(|| panic!("`{pointer}` has a row without column `{name}`: {row}"))
+        };
+        return rows.iter().map(cell_of).collect();
     }
     if operand.starts_with('/') {
         return at(operand).clone();
@@ -487,95 +500,9 @@ fn every_directive_law_has_a_fixture_folder() {
     }
 }
 
-fn check(schema: &str, query: &str, format: &str) -> String {
-    let query = fixture(query);
-    let run = run_check(&fixture(schema), &["--format", format, &query]);
-    assert!(run.stderr.is_empty(), "`{query}`: expected empty stderr, got: {}", run.stderr);
-    run.stdout
-}
-
-fn json_report(schema: &str, query: &str) -> Value {
-    serde_json::from_str(&check(schema, query, "json")).expect("stdout should be valid JSON")
-}
-
-fn counterexamples(schema: &str, query: &str) -> Vec<Value> {
-    let report = json_report(schema, query);
-    let results = law_results(&report).into_iter();
-    results.map(|result| result["outcome"]["Violated"]["counterexample"].clone()).collect()
-}
-
-fn counterexample(schema: &str, query: &str, law: usize) -> Value {
-    counterexamples(schema, query).swap_remove(law)
-}
-
-fn rows(table: &Value) -> &[Value] {
-    table["rows"].as_array().expect("table rows should be a JSON array")
-}
-
-fn sorted_texts(table: &Value) -> Vec<&str> {
-    let mut texts: Vec<_> =
-        rows(table).iter().map(|row| row["cells"][0]["Text"].as_str().unwrap()).collect();
-    texts.sort_unstable();
-    texts
-}
-
-fn input_tables(example: &Value) -> BTreeSet<&str> {
-    let inputs = example["inputs"].as_object().expect("inputs should be a JSON object");
-    inputs.keys().map(String::as_str).collect()
-}
-
-fn column_names(table: &Value) -> Vec<&str> {
-    let columns = table["columns"].as_array().expect("table columns should be a JSON array");
-    columns.iter().map(|name| name.as_str().expect("column name should be a JSON string")).collect()
-}
-
-fn cells<'a>(table: &'a Value, column: &str) -> Vec<&'a Value> {
-    let index = column_names(table)
-        .iter()
-        .position(|name| *name == column)
-        .unwrap_or_else(|| panic!("table should have column `{column}`, got: {table}"));
-    let rows = rows(table);
-    assert!(!rows.is_empty(), "a counterexample table should have rows: {table}");
-    rows.iter().map(|row| &row["cells"][index]).collect()
-}
-
-fn typed_cells<'a>(table: &'a Value, column: &str, cell_type: &str) -> Vec<&'a str> {
-    let cells = cells(table, column).into_iter();
-    cells
-        .map(|cell| {
-            let value = cell[cell_type].as_str();
-            value.unwrap_or_else(|| panic!("`{column}` should hold {cell_type}, got: {cell}"))
-        })
-        .collect()
-}
-
-/// Asserts that every cell of `column` is an AD value in `range`, reading a `TimestampTz` as its
-/// UTC wall clock.
-fn assert_cells_within(
-    table: &Value,
-    column: &str,
-    cell_type: &str,
-    range: impl RangeBounds<&'static str> + Debug,
-) {
-    for value in typed_cells(table, column, cell_type) {
-        let value = match cell_type {
-            "TimestampTz" => value.strip_suffix("+00").unwrap_or_else(|| {
-                panic!("`{value}` should render in UTC as `...+00`");
-            }),
-            _ => value,
-        };
-        assert!(!value.ends_with(" BC"), "`{value}` should be an AD value");
-        assert!(range.contains(&value), "`{value}` should lie in {range:?}");
-    }
-}
-
-fn assert_repeats<T: ToString + Debug>(values: &[T], what: &str) {
-    let distinct: BTreeSet<String> = values.iter().map(T::to_string).collect();
-    assert!(distinct.len() < values.len(), "{what} should repeat, got: {values:?}");
-}
-
-fn run_binary(args: &[&str], stdin: &[u8]) -> (Option<i32>, String, String) {
+fn run_binary(schema: &str, args: &[&str], stdin: &[u8]) -> (Option<i32>, String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_sqlws"))
+        .args(["check", "--schema", schema])
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -589,16 +516,13 @@ fn run_binary(args: &[&str], stdin: &[u8]) -> (Option<i32>, String, String) {
 }
 
 fn assert_one_file_report(args: &[&str], stdin: &[u8], code: i32, source: &str, variant: &str) {
-    let args = [&["check", "--schema", SCHEMA_PATH], args].concat();
-    let (actual, stdout, stderr) = run_binary(&args, stdin);
+    let (actual, stdout, stderr) = run_binary(SCHEMA_PATH, args, stdin);
     assert_eq!(actual, Some(code), "{args:?}: {stderr}");
     assert!(stderr.is_empty(), "{args:?}: expected empty stderr, got: {stderr}");
     let report: Value = serde_json::from_str(&stdout).expect("stdout should be valid JSON");
     assert_eq!(report["files"][0]["query"], source);
     assert_eq!(report["files"][0]["bound"], 2);
-    let outcomes = outcome_names(&report);
-    let all_variant = !outcomes.is_empty() && outcomes.iter().all(|outcome| *outcome == variant);
-    assert!(all_variant, "expected every outcome to be `{variant}`, got: {outcomes:?}");
+    assert_eq!(outcome_names(&report), [variant], "{args:?}");
     assert_violation_sentences(law_results(&report));
 }
 
@@ -613,9 +537,9 @@ fn stdin_and_query_sources_accept_leading_directives_and_trailing_options() {
 
 #[test]
 fn stdin_preserves_file_order_and_respects_the_cli_bound() {
-    let args = ["check", "--schema", SCHEMA_PATH];
-    let args = [&args[..], &[PASSING_QUERY_PATH, "-", FAILING_QUERY_PATH, "--bound", "2"]].concat();
-    let (code, stdout, stderr) = run_binary(&args, include_bytes!("fixtures/bound_override.sql"));
+    let args = [PASSING_QUERY_PATH, "-", FAILING_QUERY_PATH, "--bound", "2"];
+    let stdin = include_bytes!("fixtures/bound_override.sql");
+    let (code, stdout, stderr) = run_binary(SCHEMA_PATH, &args, stdin);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.is_empty());
     let headers: Vec<_> = stdout.lines().filter(|line| line.starts_with("==>")).collect();
@@ -627,8 +551,7 @@ fn stdin_preserves_file_order_and_respects_the_cli_bound() {
 }
 
 fn assert_rejected(schema: &str, args: &[&str], stdin: &[u8], messages: &[&str]) {
-    let args = [&["check", "--schema", schema], args].concat();
-    let (code, stdout, stderr) = run_binary(&args, stdin);
+    let (code, stdout, stderr) = run_binary(schema, args, stdin);
     assert_eq!(code, Some(2), "{args:?}: {stderr}");
     assert!(stdout.is_empty(), "{args:?}: expected empty stdout, got: {stdout}");
     for message in messages {
@@ -655,23 +578,21 @@ fn rejected_inputs_exit_2_with_an_empty_stdout() {
 
 #[test]
 fn compiled_binary_exits_with_the_verdict_code() {
-    for (schema, query, code) in [
-        ("schema.toml", "passing_order_totals.sql", 0),
-        ("schema.toml", "failing_left_join_fanout.sql", 1),
-        ("schema_temporal.toml", "temporal_btc_week.sql", 0),
-        ("schema_temporal_no_key.toml", "temporal_btc_week.sql", 1),
-        ("schema_temporal.toml", "temporal_inverted_range.sql", 2),
-        ("schema_numeric.toml", "numeric_quantity_totals.sql", 0),
-        ("schema_numeric.toml", "numeric_left_join_fanout.sql", 1),
-        ("schema_numeric.toml", "numeric_invalid_literal.sql", 2),
+    for (schema, query, code, verdict) in [
+        ("schema.toml", "passing_order_totals.sql", 0, Some("PASS")),
+        ("schema.toml", "failing_left_join_fanout.sql", 1, Some("FAIL")),
+        ("schema_temporal.toml", "temporal_btc_week.sql", 0, Some("PASS")),
+        ("schema_temporal_no_key.toml", "temporal_btc_week.sql", 1, Some("FAIL")),
+        ("schema_temporal.toml", "temporal_inverted_range.sql", 2, None),
+        ("schema_numeric.toml", "numeric_quantity_totals.sql", 0, Some("PASS")),
+        ("schema_numeric.toml", "numeric_left_join_fanout.sql", 1, Some("FAIL")),
+        ("schema_numeric.toml", "numeric_invalid_literal.sql", 2, None),
     ] {
         let (schema, query) = (fixture(schema), fixture(query));
-        let (actual, stdout, stderr) = run_binary(&["check", "--schema", &schema, &query], b"");
+        let (actual, stdout, stderr) = run_binary(&schema, &[&query], b"");
         assert_eq!(actual, Some(code), "{query}\nstdout: {stdout}\nstderr: {stderr}");
-        let verdict = match code {
-            0 => "PASS",
-            1 => "FAIL",
-            _ => continue,
+        let Some(verdict) = verdict else {
+            continue;
         };
         assert!(stderr.is_empty(), "{query}: expected empty stderr, got: {stderr}");
         assert!(stdout.contains(verdict), "{query}: expected `{verdict}` in: {stdout}");
@@ -680,241 +601,10 @@ fn compiled_binary_exits_with_the_verdict_code() {
 
 #[test]
 fn each_failure_renders_only_its_own_inputs() {
-    let text = check("schema.toml", "law_inputs.sql", "text");
-    let (first, second) = text.split_once("FAIL  preserves_count").unwrap();
+    let run = run_check(SCHEMA_PATH, &[&fixture("law_inputs.sql")]);
+    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
+    let (first, second) = run.stdout.split_once("FAIL  preserves_count").unwrap();
     assert!(first.contains("FAIL  unique(amount)  [counterexample found: 2 input rows]"));
     assert!(!first.contains("public.payments"));
     assert!(second.contains("Input table: public.payments"));
-}
-
-const NOVEMBER_WEEK: Range<&str> = "2026-11-01 00:00:00".."2026-11-08 00:00:00";
-
-#[test]
-fn btc_week_counterexamples_lie_in_the_requested_week() {
-    for (schema, query, table) in [
-        ("schema_temporal_no_key.toml", "temporal_btc_week.sql", "public.int_binance_token_prices"),
-        (
-            "multipart_analytics_prices_no_key.toml",
-            "multipart_btc_week.sql",
-            "analytics.int_binance_token_prices",
-        ),
-    ] {
-        let example = counterexample(schema, query, 0);
-        assert_eq!(input_tables(&example), BTreeSet::from([table]));
-        let output = &example["output"];
-        assert!(rows(output).len() >= 2, "expected colliding BTC rows: {output}");
-        let tokens = typed_cells(output, "token", "Text");
-        assert!(tokens.iter().all(|token| *token == "BTC"), "tokens should be BTC: {tokens:?}");
-        assert_cells_within(output, "open_time", "TimestampTz", NOVEMBER_WEEK);
-    }
-}
-
-#[test]
-fn date_and_timestamp_columns_with_between_casts_and_range_literal() {
-    let example = counterexample("schema_events.toml", "temporal_events_week.sql", 0);
-    let output = &example["output"];
-    assert_cells_within(output, "event_day", "Date", "2026-11-01"..="2026-11-07");
-    let first_day_from_eight = "2026-11-01 08:00:00".."2026-11-02 00:00:00";
-    assert_cells_within(output, "logged_at", "Timestamp", first_day_from_eight);
-    assert_cells_within(output, "seen_at", "TimestampTz", NOVEMBER_WEEK);
-}
-
-#[test]
-fn session_date_order_decides_numeric_date_literals() {
-    let example = counterexample("schema_events_dmy.toml", "session_date_order.sql", 0);
-    assert_cells_within(&example["output"], "event_day", "Date", "2026-02-03"..="2026-03-02");
-}
-
-#[test]
-fn session_time_zone_shifts_date_to_timestamptz_coercion() {
-    let example = counterexample("schema_events_kolkata.toml", "session_time_zone.sql", 0);
-    let kolkata_november_first = "2026-10-31 18:30:00".."2026-11-01 00:00:00";
-    assert_cells_within(&example["output"], "seen_at", "TimestampTz", kolkata_november_first);
-}
-
-#[test]
-fn session_dst_gap_keeps_both_local_windows_postgres_maps_into_the_instant_range() {
-    let example = counterexample("schema_events_new_york.toml", "session_dst_gap.sql", 0);
-    let gap_window = "2026-03-08 02:00:00".."2026-03-08 02:30:00";
-    let daylight_window = "2026-03-08 03:00:00".."2026-03-08 03:30:00";
-    for logged_at in typed_cells(&example["output"], "logged_at", "Timestamp") {
-        assert!(
-            gap_window.contains(&logged_at) || daylight_window.contains(&logged_at),
-            "`{logged_at}` should be a New York wall clock that PostgreSQL maps into \
-             [07:00, 07:30) UTC"
-        );
-    }
-}
-
-#[test]
-fn join_using_left_fanout_violates_uniqueness_and_sum_preservation() {
-    let examples = counterexamples("schema.toml", "join_using_left_fanout.sql");
-    for example in &examples {
-        assert_eq!(column_names(&example["output"]), ["order_id", "amount", "payment_id"]);
-    }
-    let order_ids = cells(&examples[0]["output"], "order_id");
-    let all_int = order_ids.iter().all(|order_id| order_id["Int"].is_number());
-    assert!(all_int, "order_id should hold Int cells, got: {order_ids:?}");
-    assert_repeats(&order_ids, "a fanout order_id");
-    assert_repeats(rows(&examples[2]["inputs"]["public.payments"]), "a bag-semantics payments row");
-}
-
-fn assert_anti_join_counterexample(output: &Value) {
-    let order_ids = cells(output, "order_id");
-    let right_keys = cells(output, "right_key");
-    assert_eq!(order_ids.len(), right_keys.len());
-    for (order_id, right_key) in order_ids.iter().zip(&right_keys) {
-        assert!(order_id["Int"].is_number(), "merged order_id must be non-null Int: {order_id}");
-        assert_eq!(right_key.as_str(), Some("Null"), "anti-join right_key must be Null");
-    }
-}
-
-#[test]
-fn join_using_anti_join_keeps_left_key_non_null_when_right_is_null() {
-    let example = counterexample("schema.toml", "join_using_anti_join.sql", 2);
-    assert_eq!(column_names(&example["output"]), ["order_id", "amount", "right_key"]);
-    assert_anti_join_counterexample(&example["output"]);
-}
-
-#[test]
-fn join_using_alias_exposes_merged_columns_via_qualified_wildcard_and_ref() {
-    let example = counterexample("schema.toml", "join_using_alias.sql", 3);
-    let output = &example["output"];
-    assert_eq!(column_names(output), ["order_id", "merged_id", "amount", "right_key"]);
-    assert_anti_join_counterexample(output);
-    let order_ids = cells(output, "order_id");
-    let merged_ids = cells(output, "merged_id");
-    assert_eq!(order_ids, merged_ids, "j.* order_id and j.order_id merged_id must match");
-}
-
-#[test]
-fn join_using_nullable_key_contrasts_left_and_inner_join_with_select_star() {
-    let example = counterexample("schema_join_using.toml", "join_using_nullable_key.sql", 2);
-    let output = &example["output"];
-    assert_eq!(column_names(output), ["tracking_code", "shipment_id", "weight", "carrier_id"]);
-    let tracking_codes = cells(output, "tracking_code");
-    let carrier_ids = cells(output, "carrier_id");
-    assert!(
-        tracking_codes.iter().any(|cell| *cell == "Null"),
-        "expected a NULL tracking_code in LEFT JOIN counterexample, got: {tracking_codes:?}",
-    );
-    for (tracking_code, carrier_id) in tracking_codes.into_iter().zip(carrier_ids) {
-        let unmatched = *tracking_code != "Null" || *carrier_id == "Null";
-        assert!(unmatched, "NULL join key must not match carriers row, got: {carrier_id}");
-    }
-}
-
-#[test]
-fn numeric_left_join_fanout_json_duplicates_order_amounts() {
-    let example = counterexample("schema_numeric.toml", "numeric_left_join_fanout.sql", 0);
-    let amounts = typed_cells(&example["inputs"]["public.orders"], "amount", "Numeric");
-    let totals = typed_cells(&example["output"], "total_amount", "Numeric");
-    assert!(totals.len() > amounts.len(), "fanout should repeat an order: {amounts:?} {totals:?}");
-    assert!(
-        totals.iter().all(|total| amounts.contains(total)),
-        "every output total should copy an input amount: {amounts:?} {totals:?}"
-    );
-}
-
-#[test]
-fn numeric_nan_quantity_breaks_a_filter_that_holds_for_int() {
-    // PostgreSQL: NaN + 1 is NaN and NaN > NaN is false, so the filter drops a NaN quantity.
-    let example = counterexample("schema_numeric_stock.toml", "numeric_nan_quantity.sql", 0);
-    let quantities = typed_cells(&example["inputs"]["public.stock"], "quantity", "Numeric");
-    assert!(quantities.contains(&"NaN"), "got: {quantities:?}");
-}
-
-#[test]
-fn opaque_join_fanout_renders_bare_token_and_json_tag() {
-    let example = counterexample("schema_opaque.toml", "opaque_join_fanout.sql", 0);
-    let cells = typed_cells(&example["output"], "account_id", "Opaque");
-    assert!(cells.len() >= 2, "expected duplicate opaque keys in {cells:?}");
-}
-
-#[test]
-fn text_order_decodes_real_duplicates_between_literals_and_replays_filtered_counts() {
-    let examples = counterexamples("schema_text_order.toml", "text_order.sql");
-    let duplicates = rows(&examples[0]["output"]);
-    assert_eq!(duplicates.len(), 2);
-    assert_eq!(duplicates[0], duplicates[1]);
-    let name = duplicates[0]["cells"][0]["Text"].as_str().unwrap();
-    assert!("a" < name && name < "b", "{name:?}");
-    assert_eq!(rows(&examples[2]["inputs"]["public.letters"]).len(), 3);
-}
-
-#[test]
-fn text_patterns_preserve_duplicates_nulls_and_filtered_counts() {
-    let example = counterexample("schema_text_order.toml", "like.sql", 0);
-    let rows = rows(&example["output"]);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0], rows[1]);
-    let label = rows[0]["cells"][0]["Text"].as_str().unwrap();
-    assert!(label.starts_with('A') && label.chars().count() > 1);
-}
-
-#[test]
-fn text_patterns_preserve_distinct_case_variants_in_code_point_order() {
-    let example = counterexample("schema_text_order.toml", "ilike.sql", 0);
-    let labels = sorted_texts(&example["inputs"]["public.letters"]);
-    assert_eq!(labels, ["K", "k", "\u{212a}"]);
-}
-
-#[test]
-fn extrema_text_can_have_a_third_value_between_the_endpoints() {
-    let example = counterexample("schema_text_order.toml", "extrema_text.sql", 0);
-    let words = sorted_texts(&example["inputs"]["public.letters"]);
-    assert_eq!(words.len(), 3);
-    assert_eq!((words[0], words[2]), ("a", "b"));
-    assert!("a" < words[1] && words[1] < "b", "{words:?}");
-}
-
-fn has_null_cell(rows: &[Value], index: usize) -> bool {
-    rows.iter().any(|row| row["cells"][index] == "Null")
-}
-
-#[test]
-fn cross_schema_inner_join_on_colliding_names_handles_nulls_and_bag_duplicates() {
-    let schema = "multipart_search_path_orders.toml";
-    let example = counterexample(schema, "multipart_cross_schema_inner_join.sql", 1);
-    assert_eq!(input_tables(&example), BTreeSet::from(["billing.orders", "public.orders"]));
-    let output_rows = rows(&example["output"]);
-    assert!(output_rows.len() >= 2, "bag duplicates should yield colliding rows: {output_rows:?}");
-    let first_cells: Vec<&Value> = output_rows.iter().map(|row| &row["cells"][0]).collect();
-    assert_repeats(&first_cells, "an output cells[0]");
-}
-
-#[test]
-fn cross_schema_left_join_on_colliding_names_exposes_null_padding_and_fanout() {
-    let schema = "multipart_search_path_orders.toml";
-    let examples = counterexamples(schema, "multipart_cross_schema_left_join.sql");
-    let padded_rows = rows(&examples[0]["output"]);
-    let padded = has_null_cell(padded_rows, 1);
-    assert!(padded, "LEFT JOIN should NULL-pad unmatched right columns: {padded_rows:?}");
-    let fanout_rows = rows(&examples[1]["output"]);
-    assert!(fanout_rows.len() >= 2, "duplicate rows should violate unique: {fanout_rows:?}");
-}
-
-#[test]
-fn cross_schema_foreign_key_allows_null_children() {
-    let example = counterexample("multipart_fk.toml", "multipart_fk_nullable.sql", 0);
-    let invoice_rows = rows(&example["inputs"]["billing.invoices"]);
-    let null_child = has_null_cell(invoice_rows, 1);
-    assert!(null_child, "NULL child value must satisfy the foreign key: {invoice_rows:?}");
-}
-
-#[test]
-fn schema_qualified_preserves_sum_fails_with_canonical_rendering() {
-    let (schema, query) = ("multipart_preserves_sum.toml", "multipart_preserves_sum_fail.sql");
-    let report = json_report(schema, query);
-    let result = law_results(&report)[0];
-    assert_eq!(result["label"]["law"], "preserves_sum");
-    assert_eq!(result["label"]["text"], "preserves_sum(analytics.orders.amount -> total)");
-    let violation = result["violation"].as_str().expect("a violated result names its violation");
-    let names_both_totals = violation.starts_with("SUM(total) = ")
-        && violation.contains(", SUM(analytics.orders.amount) = ");
-    assert!(names_both_totals, "{violation}");
-    let text = check(schema, query, "text");
-    assert!(text.contains(&format!("]\n  Violation: {violation}\n")), "{text}");
-    let example = &result["outcome"]["Violated"]["counterexample"];
-    assert_eq!(input_tables(example), BTreeSet::from(["analytics.orders"]));
 }

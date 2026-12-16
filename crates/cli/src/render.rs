@@ -184,7 +184,7 @@ mod tests {
     };
     use sqlws_solver::SolverError;
 
-    use super::{FileReport, Report, ReportedResult, format_cell, write_error, write_text_report};
+    use super::{FileReport, Report, ReportedResult, format_cell, write_error};
     use crate::runner::{CliError, SourceFile, SourceKind};
     use crate::tests::{text, witness};
     use crate::violation::ViolationError;
@@ -251,10 +251,6 @@ mod tests {
     fn file(query: &str, bound: usize, results: Vec<ReportedResult>) -> FileReport {
         let bound = VerificationBound::new(bound).unwrap();
         FileReport { query: String::from(query), bound, results }
-    }
-
-    fn sample(results: Vec<ReportedResult>) -> FileReport {
-        file("queries/sample.sql", 2, results)
     }
 
     #[test]
@@ -335,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn text_report_renders_pass_lines_fail_grids_and_file_separators() {
+    fn each_report_renders_its_text_and_exit_status() {
         let ids = |rows| table(&["id"], rows);
         let empty_sum = counterexample(vec![("empty_tbl", ids(vec![]))], ids(vec![]));
         let seven =
@@ -349,24 +345,28 @@ mod tests {
         let seven = violated("unique(id, nulls_distinct = true)", seven, "id = 7: 2 rows");
         let fail_then_pass =
             vec![violated("not_null(a)", no_output, "a is NULL"), proven("unique(a)", 2)];
-        let first = file("first.sql", 2, vec![proven("not_null(a)", 2)]);
+        let first = file("queries/sample.sql", 2, fail_then_pass);
         let second = file("second.sql", 3, vec![proven("not_null(b)", 3)]);
         let cases = [
-            ("an empty report slice renders nothing", vec![]),
+            ("an empty report renders nothing", vec![]),
             ("proven results pluralize the row bound", vec![file("queries/a.sql", 1, pass_lines)]),
             ("every cell type", vec![file("queries/orders.sql", 3, vec![every_cell_type()])]),
             ("zero input rows print no grids", vec![file("queries/zero.sql", 2, vec![empty_sum])]),
             ("empty then one-row input table", vec![file("queries/empty.sql", 2, vec![seven])]),
-            ("the violation follows its fail line", vec![sample(fail_then_pass)]),
-            ("files are separated by one blank line", vec![first, second]),
+            ("fail, violation, pass, blank line, next file", vec![first, second]),
         ];
         let mut rendered = Vec::new();
         for (case, files) in cases {
-            writeln!(rendered, "--- {case}").unwrap();
-            write_text_report(&files, &mut rendered).unwrap();
+            let report = Report { schema: String::from("schema.toml"), files };
+            writeln!(rendered, "--- {case} (exit status {:?})", report.exit_status()).unwrap();
+            report.write(OutputFormat::Text, &mut rendered).unwrap();
         }
         writeln!(rendered, "--- end").unwrap();
         insta::assert_snapshot!(String::from_utf8(rendered).unwrap());
+        let proven_then_violated = vec![proven("not_null(id)", 2), every_cell_type()];
+        let files = vec![file("queries/sample.sql", 2, proven_then_violated)];
+        let report = Report { schema: String::from("schema.toml"), files };
+        assert_eq!(report.exit_status(), ExitStatus::Violated);
     }
 
     #[test]
@@ -417,28 +417,12 @@ mod tests {
     }
 
     #[test]
-    fn exit_status_is_violated_when_any_result_in_any_file_is_violated() {
-        use ExitStatus::{Pass, Violated};
-        let not_null = || proven("not_null(id)", 2);
-        let cases = [
-            (Vec::new(), Pass),
-            (vec![sample(vec![not_null(), proven("not_null(id)", 3)])], Pass),
-            (vec![sample(vec![not_null(), every_cell_type()])], Violated),
-            (vec![sample(vec![every_cell_type()]), sample(vec![not_null()])], Violated),
-        ];
-        for (index, (files, expected)) in cases.into_iter().enumerate() {
-            let report = Report { schema: String::from("schema.toml"), files };
-            assert_eq!(report.exit_status(), expected, "case {index}");
-        }
-    }
-
-    #[test]
     fn write_error_renders_every_cli_error_deterministically_as_plain_text() {
         let query = || String::from("queries/a.sql");
         let source_error = io::Error::new(io::ErrorKind::NotFound, "not found");
         let (kind, path) = (SourceKind::Schema, String::from("missing.toml"));
         let probe = ViolationError::MissingProbe { probe: 3 };
-        let files = vec![sample(vec![proven("not_null(id)", 2)])];
+        let files = vec![file("queries/sample.sql", 2, vec![proven("not_null(id)", 2)])];
         let report = Report { schema: String::from("schema.toml"), files };
         let mut full_buffer: &mut [u8] = &mut [];
         let failed_write = report.write(OutputFormat::Text, &mut full_buffer).unwrap_err();

@@ -28,14 +28,11 @@ mod tests {
     use crate::temporal::SessionSettings;
 
     fn orders_in(schemas: &[&str]) -> Catalog {
-        let columns = vec![ColumnDef {
-            name: ColumnName::new("amount"),
-            ty: SqlType::Int.into(),
-            nullable: true,
-        }];
-        let tables = schemas.iter().map(|schema| {
-            (TableName::qualified(*schema, "orders"), TableSchema { columns: columns.clone() })
-        });
+        let amount =
+            ColumnDef { name: ColumnName::new("amount"), ty: SqlType::Int.into(), nullable: true };
+        let table = TableSchema { columns: vec![amount] };
+        let tables =
+            schemas.iter().map(|schema| (TableName::qualified(*schema, "orders"), table.clone()));
         Catalog { tables: tables.collect() }
     }
 
