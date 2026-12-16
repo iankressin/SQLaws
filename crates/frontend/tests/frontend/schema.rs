@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use std::collections::BTreeMap;
 
 use sqlws_frontend::{
@@ -12,9 +10,7 @@ use sqlws_ir::{
 };
 use sqlws_laws::{FilterRefusal, LawError};
 
-fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty, nullable, numeric_typmod: None }
-}
+use crate::common::col;
 
 fn table(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
     (TableName::public(name), TableSchema { columns })

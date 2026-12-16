@@ -1,9 +1,4 @@
-#![cfg(test)]
-
-use std::fmt::Write as _;
-
-use sqlws_frontend::{SchemaSpec, parse_and_lower_sql, parse_schema_toml};
-use sqlws_ir::RelationalExpression;
+use crate::common::{lower_ok, where_report};
 
 const EVENTS_TABLE_TOML: &str = r#"
 [[tables]]
@@ -16,41 +11,13 @@ columns = [
 ]
 "#;
 
-fn schema(zone: &str) -> SchemaSpec {
-    let toml = format!("[session]\ntime_zone = \"{zone}\"\n{EVENTS_TABLE_TOML}");
-    parse_schema_toml(&toml).unwrap_or_else(|err| panic!("schema for {zone}: {err}"))
+fn zone_schema(zone: &str) -> String {
+    format!("[session]\ntime_zone = \"{zone}\"\n{EVENTS_TABLE_TOML}")
 }
 
-fn filter_predicate(plan: &RelationalExpression) -> String {
-    match plan {
-        RelationalExpression::Filter { predicate, .. } => predicate.to_string(),
-        RelationalExpression::Project { input, .. }
-        | RelationalExpression::Limit { input, .. }
-        | RelationalExpression::Distinct { input }
-        | RelationalExpression::Aggregate { input, .. }
-        | RelationalExpression::Rename { input, .. } => filter_predicate(input),
-        RelationalExpression::Scan { .. } | RelationalExpression::Join { .. } => {
-            panic!("expected a Filter in {plan}")
-        }
-    }
-}
-
-fn where_cases(zone: &str, cases: &[&str]) -> String {
-    let schema = schema(zone);
-    let mut report = format!("[session] time_zone = \"{zone}\"\n");
-    for condition in cases {
-        let sql = format!("SELECT id FROM events WHERE {condition}");
-        let lowered = parse_and_lower_sql(&sql, schema.catalog(), schema.session())
-            .unwrap_or_else(|err| panic!("`{sql}` should lower under {zone}, got {err:?}"));
-        let predicate = filter_predicate(&lowered.plan);
-        writeln!(report, "{condition}\n  => {predicate}").expect("writing to a String succeeds");
-    }
-    report
-}
-
-#[test]
-fn snapshot_new_york_spring_forward_gap_doubles_converted_timestamps() {
-    insta::assert_snapshot!(where_cases(
+const ZONE_CASES: [(&str, &str, &[&str]); 12] = [
+    (
+        "new_york_spring_forward_gap_doubles_converted_timestamps",
         "America/New_York",
         &[
             "local_ts < TIMESTAMPTZ '2026-03-08 07:30+00'",
@@ -72,12 +39,9 @@ fn snapshot_new_york_spring_forward_gap_doubles_converted_timestamps() {
             "event_day = TIMESTAMPTZ '2026-03-08 05:00+00'",
             "event_day < TIMESTAMPTZ '2026-03-08 07:30+00'",
         ],
-    ));
-}
-
-#[test]
-fn snapshot_new_york_fall_back_fold_skips_the_first_repeated_hour() {
-    insta::assert_snapshot!(where_cases(
+    ),
+    (
+        "new_york_fall_back_fold_skips_the_first_repeated_hour",
         "America/New_York",
         &[
             "local_ts < TIMESTAMPTZ '2026-11-01 05:30+00'",
@@ -94,12 +58,9 @@ fn snapshot_new_york_fall_back_fold_skips_the_first_repeated_hour() {
             "TIMESTAMPTZ '2026-11-01 05:30+00' <= local_ts",
             "event_day <= TIMESTAMPTZ '2026-11-01 05:30+00'",
         ],
-    ));
-}
-
-#[test]
-fn snapshot_new_york_literal_casts_and_folded_literals() {
-    insta::assert_snapshot!(where_cases(
+    ),
+    (
+        "new_york_literal_casts_and_folded_literals",
         "America/New_York",
         &[
             "instant = TIMESTAMP '2026-03-08 02:30'",
@@ -118,12 +79,9 @@ fn snapshot_new_york_literal_casts_and_folded_literals() {
             "local_ts > TIMESTAMPTZ '294276-12-31 23:00:00+00'",
             "event_day > TIMESTAMPTZ '294276-12-31 23:00:00+00'",
         ],
-    ));
-}
-
-#[test]
-fn snapshot_new_york_far_future_repeats_the_rules() {
-    insta::assert_snapshot!(where_cases(
+    ),
+    (
+        "new_york_far_future_repeats_the_rules",
         "America/New_York",
         &[
             "local_ts = TIMESTAMPTZ '2100-03-14 07:30+00'",
@@ -132,12 +90,9 @@ fn snapshot_new_york_far_future_repeats_the_rules() {
             "local_ts >= TIMESTAMPTZ '294276-11-05 05:30+00'",
             "instant = TIMESTAMP '294276-03-12 02:30'",
         ],
-    ));
-}
-
-#[test]
-fn snapshot_new_york_between_and_ranges() {
-    insta::assert_snapshot!(where_cases(
+    ),
+    (
+        "new_york_between_and_ranges",
         "America/New_York",
         &[
             "local_ts BETWEEN TIMESTAMPTZ '2026-03-08 06:30+00' AND TIMESTAMPTZ '2026-03-08 07:30+00'",
@@ -152,12 +107,9 @@ fn snapshot_new_york_between_and_ranges() {
             "local_ts <@ tsrange('2026-03-08 02:00', '2026-03-08 03:00')",
             "event_day <@ daterange('2026-03-08', '2026-11-01', '[]')",
         ],
-    ));
-}
-
-#[test]
-fn snapshot_sao_paulo_midnight_transitions() {
-    insta::assert_snapshot!(where_cases(
+    ),
+    (
+        "sao_paulo_midnight_transitions",
         "America/Sao_Paulo",
         &[
             "event_day = TIMESTAMPTZ '2018-11-04 03:00+00'",
@@ -178,12 +130,9 @@ fn snapshot_sao_paulo_midnight_transitions() {
             "instant <@ '[2018-11-04, 2018-11-05)'::tstzrange",
             "instant <@ tstzrange(DATE '2018-11-04', DATE '2018-11-05')",
         ],
-    ));
-}
-
-#[test]
-fn snapshot_apia_skips_a_whole_day() {
-    insta::assert_snapshot!(where_cases(
+    ),
+    (
+        "apia_skips_a_whole_day",
         "Pacific/Apia",
         &[
             "event_day = TIMESTAMPTZ '2011-12-30 10:00+00'",
@@ -202,12 +151,9 @@ fn snapshot_apia_skips_a_whole_day() {
             "local_ts = TIMESTAMPTZ '2011-12-30 10:00+00'::timestamp",
             "event_day = TIMESTAMPTZ '2011-12-30 10:00+00'::date",
         ],
-    ));
-}
-
-#[test]
-fn snapshot_lord_howe_half_hour_transitions() {
-    insta::assert_snapshot!(where_cases(
+    ),
+    (
+        "lord_howe_half_hour_transitions",
         "Australia/Lord_Howe",
         &[
             "local_ts <= TIMESTAMPTZ '2026-10-03 15:45+00'",
@@ -216,12 +162,9 @@ fn snapshot_lord_howe_half_hour_transitions() {
             "instant = TIMESTAMP '2026-10-04 02:15'",
             "instant = TIMESTAMP '2026-04-05 01:45'",
         ],
-    ));
-}
-
-#[test]
-fn snapshot_kathmandu_quarter_hour_skip_at_midnight() {
-    insta::assert_snapshot!(where_cases(
+    ),
+    (
+        "kathmandu_quarter_hour_skip_at_midnight",
         "Asia/Kathmandu",
         &[
             "event_day = TIMESTAMPTZ '1985-12-31 18:30+00'",
@@ -229,12 +172,9 @@ fn snapshot_kathmandu_quarter_hour_skip_at_midnight() {
             "local_ts >= TIMESTAMPTZ '1985-12-31 18:35+00'",
             "instant = DATE '1986-01-01'",
         ],
-    ));
-}
-
-#[test]
-fn snapshot_santiago_midnight_transitions() {
-    insta::assert_snapshot!(where_cases(
+    ),
+    (
+        "santiago_midnight_transitions",
         "America/Santiago",
         &[
             "event_day = TIMESTAMPTZ '2026-09-06 04:00+00'",
@@ -243,12 +183,9 @@ fn snapshot_santiago_midnight_transitions() {
             "local_ts < TIMESTAMPTZ '2026-04-05 02:30+00'",
             "instant = DATE '2026-09-06'",
         ],
-    ));
-}
-
-#[test]
-fn snapshot_posix_zone_a_week_west_of_utc() {
-    insta::assert_snapshot!(where_cases(
+    ),
+    (
+        "posix_zone_a_week_west_of_utc",
         "UTC+167",
         &[
             "event_day = TIMESTAMPTZ '2026-01-07 23:00+00'",
@@ -259,19 +196,25 @@ fn snapshot_posix_zone_a_week_west_of_utc() {
             "instant = DATE '2026-01-01'",
             "instant = TIMESTAMP '2026-01-01 12:00'",
         ],
-    ));
-}
-
-#[test]
-fn snapshot_dublin_negative_dst() {
-    insta::assert_snapshot!(where_cases(
+    ),
+    (
+        "dublin_negative_dst",
         "Europe/Dublin",
         &[
             "local_ts > TIMESTAMPTZ '2026-10-25 00:30+00'",
             "local_ts = TIMESTAMPTZ '2026-03-29 01:30+00'",
             "instant = TIMESTAMP '2026-03-29 01:30'",
         ],
-    ));
+    ),
+];
+
+#[test]
+fn snapshot_where_predicates_in_each_named_zone() {
+    for (name, zone, conditions) in ZONE_CASES {
+        let report = where_report(&zone_schema(zone), "SELECT id FROM events", conditions);
+        let session = format!("[session] time_zone = \"{zone}\"\n");
+        insta::assert_snapshot!(format!("snapshot_{name}"), session + &report);
+    }
 }
 
 #[test]
@@ -293,10 +236,8 @@ fn in_list_converts_constants_to_a_common_type_before_comparing() {
             "event_day = TIMESTAMPTZ '2011-12-30 10:00+00' OR event_day = TIMESTAMPTZ '2020-01-01 00:00+00'",
         ),
     ] {
-        let schema = schema(zone);
         let query = |predicate: &str| {
-            let sql = format!("SELECT id FROM events WHERE {predicate}");
-            parse_and_lower_sql(&sql, schema.catalog(), schema.session()).unwrap()
+            lower_ok(&zone_schema(zone), &format!("SELECT id FROM events WHERE {predicate}"))
         };
         assert_eq!(query(membership), query(expanded));
     }

@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use sqlws_frontend::{
     FrontendError, PreparedQuery, QueryDirectives, SchemaSpec, SpannedLaw, TextSpan,
     directive_laws, parse_schema_toml, parse_sql_directives, prepare_query,

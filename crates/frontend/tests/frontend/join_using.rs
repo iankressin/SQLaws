@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use sqlws_frontend::{
     FrontendError, JoinSide, JoinUsingError, LoweredQuery, SessionSettings, TextSpan,
     parse_and_lower_sql, parse_schema_toml,

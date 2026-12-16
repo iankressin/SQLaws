@@ -1,15 +1,14 @@
-#![cfg(test)]
-
-use sqlws_frontend::{
-    CastType, FrontendError, IntegerTarget, LoweredQuery, NumericError, parse_and_lower_sql,
-    parse_schema_toml,
-};
+use sqlws_frontend::{CastType, FrontendError, IntegerTarget, NumericError};
 use sqlws_ir::{
-    IrError, NumericFieldOverflow, NumericTypmod, NumericTypmodError, OutputColumn,
-    RelationalExpression, SqlType, TypeContext,
+    IrError, NumericFieldOverflow, NumericTypmod, NumericTypmodError, SqlType, TypeContext,
 };
 
-const SCHEMA_TOML: &str = r#"
+use crate::common::{
+    assert_unsupported, assert_where_predicates, ir_source, lower_err, lower_ok, schema_summary,
+    span_text,
+};
+
+const LEDGER: &str = r#"
 [[tables]]
 name = "ledger"
 columns = [
@@ -22,47 +21,8 @@ columns = [
 ]
 "#;
 
-fn lower(sql: &str) -> Result<LoweredQuery, FrontendError> {
-    let schema = parse_schema_toml(SCHEMA_TOML).expect("schema should parse");
-    parse_and_lower_sql(sql, schema.catalog(), schema.session())
-}
-
-fn lower_ok(sql: &str) -> LoweredQuery {
-    lower(sql).unwrap_or_else(|err| panic!("`{sql}` should lower, got {err:?}"))
-}
-
-fn lower_err(sql: &str) -> FrontendError {
-    lower(sql).expect_err("query should fail lowering")
-}
-
-fn filter_predicate(plan: &RelationalExpression) -> String {
-    match plan {
-        RelationalExpression::Filter { predicate, .. } => predicate.to_string(),
-        RelationalExpression::Project { input, .. }
-        | RelationalExpression::Limit { input, .. }
-        | RelationalExpression::Distinct { input }
-        | RelationalExpression::Aggregate { input, .. }
-        | RelationalExpression::Rename { input, .. } => filter_predicate(input),
-        RelationalExpression::Scan { .. } | RelationalExpression::Join { .. } => {
-            panic!("expected a Filter in {plan}")
-        }
-    }
-}
-
 fn assert_where_cases(cases: &[(&str, &str)]) {
-    for (condition, expected) in cases {
-        let lowered = lower_ok(&format!("SELECT id FROM ledger WHERE {condition}"));
-        assert_eq!(filter_predicate(&lowered.plan), *expected, "`{condition}`");
-    }
-}
-
-fn span_text<'s>(sql: &'s str, err: &FrontendError) -> &'s str {
-    let span = err.span().unwrap_or_else(|| panic!("expected a span on {err:?}"));
-    &sql[span.offset..span.offset + span.len]
-}
-
-fn schema_summary(columns: &[OutputColumn]) -> Vec<(&str, SqlType, bool)> {
-    columns.iter().map(|col| (col.name.as_str(), col.ty, col.nullable)).collect()
+    assert_where_predicates(LEDGER, "SELECT id FROM ledger", cases);
 }
 
 fn typmod(precision: u16, scale: i16) -> NumericTypmod {
@@ -71,7 +31,7 @@ fn typmod(precision: u16, scale: i16) -> NumericTypmod {
 
 fn assert_numeric_error(condition: &str, expected: &NumericError, spanned: &str) {
     let sql = format!("SELECT id FROM ledger WHERE {condition}");
-    let err = lower_err(&sql);
+    let err = lower_err(LEDGER, &sql);
     let FrontendError::InvalidNumeric { source, .. } = &err else {
         panic!("expected InvalidNumeric for `{sql}`, got {err:?}");
     };
@@ -130,6 +90,7 @@ fn arithmetic_results_take_numeric_type_from_any_numeric_operand() {
         ("(id + 1.5) = '3'", "(id + NUMERIC '1.5') = NUMERIC '3'"),
     ]);
     let lowered = lower_ok(
+        LEDGER,
         "SELECT amount + fee AS a, id + amount AS b, -amount AS c, id + id AS d, 1.5 + 1 AS e, \
          -1.5 AS f, id - 1 AS g, -(id + fee) AS h FROM ledger",
     );
@@ -165,12 +126,9 @@ fn integer_and_numeric_operands_compare_and_add_without_rewriting() {
 #[test]
 fn untyped_strings_beside_non_numeric_operands_keep_their_existing_reading() {
     assert_where_cases(&[("label = '1.5'", "label = '1.5'")]);
-    let err = lower_err("SELECT id FROM ledger WHERE id + '1.5' = 0");
-    let FrontendError::Ir { source, .. } = &err else {
-        panic!("expected an IR error, got {err:?}");
-    };
+    let err = lower_err(LEDGER, "SELECT id FROM ledger WHERE id + '1.5' = 0");
     assert_eq!(
-        source,
+        ir_source(&err),
         &IrError::TypeMismatch {
             expected: SqlType::Int,
             actual: SqlType::Text,
@@ -323,7 +281,7 @@ fn invalid_numeric_typmods_fail_before_the_operand_is_read() {
     for (condition, expected, spanned) in cases {
         assert_numeric_error(condition, &expected, spanned);
     }
-    let err = lower_err("SELECT NULL::numeric(0,0) AS n FROM ledger");
+    let err = lower_err(LEDGER, "SELECT NULL::numeric(0,0) AS n FROM ledger");
     assert_eq!(err.to_string(), "NUMERIC precision 0 must be between 1 and 1000");
 }
 
@@ -348,7 +306,7 @@ fn casts_postgres_lacks_between_numeric_and_bool_or_temporal_types_are_invalid()
         ("SELECT FALSE::decimal(5,2) AS n FROM ledger", SqlType::Bool, CastType::Numeric, "FALSE"),
     ];
     for (sql, from, to, spanned) in cases {
-        let err = lower_err(sql);
+        let err = lower_err(LEDGER, sql);
         assert_eq!(err, FrontendError::InvalidCast { from, to, span: err.span() }, "`{sql}`");
         assert_eq!(err.to_string(), format!("cannot cast type {from} to {to}"), "`{sql}`");
         assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
@@ -371,9 +329,7 @@ fn unmodelled_numeric_casts_are_unsupported() {
         ("SELECT NULL::bignumeric AS n FROM ledger", "cast to BIGNUMERIC", "NULL"),
     ];
     for (sql, construct, spanned) in cases {
-        let err = lower_err(sql);
-        assert_eq!(err.to_string(), format!("unsupported SQL construct: {construct}"), "`{sql}`");
-        assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
+        assert_unsupported(sql, &lower_err(LEDGER, sql), construct, spanned);
     }
 }
 
@@ -389,6 +345,7 @@ fn plain_numeric_casts_of_numeric_columns_are_no_ops() {
 #[test]
 fn sum_of_a_numeric_column_is_a_nullable_numeric() {
     let lowered = lower_ok(
+        LEDGER,
         "SELECT id, SUM(amount) AS total, SUM(fee) AS fees, COUNT(fee) AS n FROM ledger GROUP BY id",
     );
     assert_eq!(
@@ -400,7 +357,7 @@ fn sum_of_a_numeric_column_is_a_nullable_numeric() {
             ("n", SqlType::Int, false),
         ]
     );
-    let plan = lower_ok("SELECT SUM(amount) AS total FROM ledger WHERE amount > '0'").plan;
+    let plan = lower_ok(LEDGER, "SELECT SUM(amount) AS total FROM ledger WHERE amount > '0'").plan;
     assert_eq!(
         plan.to_string(),
         "Project [total AS total]\n  Aggregate [aggs: SUM(amount) AS total]\n    \
@@ -424,11 +381,7 @@ fn numeric_operands_still_type_check_against_other_types() {
     ];
     for (condition, expected) in cases {
         let sql = format!("SELECT id FROM ledger WHERE {condition}");
-        let err = lower_err(&sql);
-        let FrontendError::Ir { source, .. } = &err else {
-            panic!("expected an IR error for `{sql}`, got {err:?}");
-        };
-        assert_eq!(source, &expected, "`{sql}`");
+        assert_eq!(ir_source(&lower_err(LEDGER, &sql)), &expected, "`{sql}`");
     }
 }
 

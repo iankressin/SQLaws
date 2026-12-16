@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use sqlws_frontend::{
     DirectiveKind, DirectiveLine, DirectivePlacement, DirectiveTokenKind, FrontendError, TextSpan,
     check_sql_syntax, diagnostic_span, parse_sql_directives, scan_directives,

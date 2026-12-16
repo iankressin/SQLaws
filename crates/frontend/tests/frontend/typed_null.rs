@@ -1,14 +1,11 @@
-#![cfg(test)]
+use sqlws_frontend::{CastType, FrontendError, RangeError, RangeType, TemporalError};
+use sqlws_ir::{IrError, SqlType, TypeContext};
 
-use std::fmt::Write as _;
-
-use sqlws_frontend::{
-    CastType, FrontendError, LoweredQuery, RangeError, RangeType, TemporalError,
-    parse_and_lower_sql, parse_schema_toml,
+use crate::common::{
+    ir_source, lower, lower_err, lower_ok, schema_summary, span_text, where_report,
 };
-use sqlws_ir::{IrError, OutputColumn, RelationalExpression, SqlType, TypeContext};
 
-const SCHEMA_TOML: &str = r#"
+const EVENTS: &str = r#"
 [session]
 time_zone = "+05:00"
 
@@ -58,50 +55,8 @@ const POSTGRES_16_NULL_CASTS: [[Postgres16; 10]; 10] = [
     [OK, OK, OK, NO, OK, OK, NO, NO, NO, OK],
 ];
 
-fn lower(sql: &str) -> Result<LoweredQuery, FrontendError> {
-    let schema = parse_schema_toml(SCHEMA_TOML).expect("schema should parse");
-    parse_and_lower_sql(sql, schema.catalog(), schema.session())
-}
-
-fn lower_ok(sql: &str) -> LoweredQuery {
-    lower(sql).unwrap_or_else(|err| panic!("`{sql}` should lower, got {err:?}"))
-}
-
-fn lower_err(sql: &str) -> FrontendError {
-    lower(sql).expect_err("query should fail lowering")
-}
-
-fn filter_predicate(plan: &RelationalExpression) -> String {
-    match plan {
-        RelationalExpression::Filter { predicate, .. } => predicate.to_string(),
-        RelationalExpression::Project { input, .. }
-        | RelationalExpression::Limit { input, .. }
-        | RelationalExpression::Distinct { input }
-        | RelationalExpression::Aggregate { input, .. }
-        | RelationalExpression::Rename { input, .. } => filter_predicate(input),
-        RelationalExpression::Scan { .. } | RelationalExpression::Join { .. } => {
-            panic!("expected a Filter in {plan}")
-        }
-    }
-}
-
-fn where_cases(cases: &[&str]) -> String {
-    let mut report = String::new();
-    for condition in cases {
-        let lowered = lower_ok(&format!("SELECT id FROM events WHERE {condition}"));
-        let predicate = filter_predicate(&lowered.plan);
-        writeln!(report, "{condition}\n  => {predicate}").expect("writing to a String succeeds");
-    }
-    report
-}
-
-fn span_text<'s>(sql: &'s str, err: &FrontendError) -> &'s str {
-    let span = err.span().unwrap_or_else(|| panic!("expected a span on {err:?}"));
-    &sql[span.offset..span.offset + span.len]
-}
-
-fn schema_summary(columns: &[OutputColumn]) -> Vec<(&str, SqlType, bool)> {
-    columns.iter().map(|col| (col.name.as_str(), col.ty, col.nullable)).collect()
+fn where_cases(conditions: &[&str]) -> String {
+    where_report(EVENTS, "SELECT id FROM events", conditions)
 }
 
 #[test]
@@ -194,6 +149,7 @@ fn snapshot_typed_null_range_bounds_and_elements() {
 #[test]
 fn snapshot_typed_null_select_list() {
     let lowered = lower_ok(
+        EVENTS,
         "SELECT NULL::date AS d, CAST(NULL AS timestamp(3)) AS ts, NULL::timestamptz AS tz, \
          NULL::int AS i, NULL::bigint AS b, NULL::bool AS f, NULL::text AS t, \
          NULL::varchar(5) AS v, NULL AS u, NULL::date::timestamptz AS nested, \
@@ -223,6 +179,7 @@ fn snapshot_typed_null_select_list() {
 #[test]
 fn snapshot_typed_null_in_aggregate_select_list() {
     let lowered = lower_ok(
+        EVENTS,
         "SELECT event_day, NULL::date AS no_day, COUNT(*) AS n FROM events GROUP BY event_day",
     );
     insta::assert_snapshot!(lowered.plan.to_string());
@@ -239,6 +196,7 @@ fn snapshot_typed_null_in_aggregate_select_list() {
 #[test]
 fn every_type_spelling_projects_its_sql_type() {
     let lowered = lower_ok(
+        EVENTS,
         "SELECT NULL::int2 AS a, NULL::int4 AS b, NULL::int8 AS c, NULL::int AS d, \
          NULL::bool AS e, NULL::character varying AS f, NULL::character varying(3) AS g, \
          NULL::timestamp without time zone AS h, NULL::timestamp with time zone AS i, \
@@ -274,7 +232,7 @@ fn assert_null_cast(source: (&str, CastType), target: (&str, CastType), postgres
     let ((source_name, source_type), (target_name, target_type)) = (source, target);
     let sql = format!("SELECT NULL::{source_name}::{target_name} AS v FROM events");
     let from = source_type.sql_type();
-    let result = lower(&sql);
+    let result = lower(EVENTS, &sql);
     if from == SqlType::Int && target_type == CastType::Bool {
         let err = result.expect_err("integer to boolean depends on the integer width");
         assert!(matches!(err, FrontendError::UnsupportedConstruct { .. }), "`{sql}`: {err:?}");
@@ -327,7 +285,7 @@ fn invalid_casts_of_typed_null_report_postgres_errors_and_spans() {
         ("SELECT NULL::numeric::boolean AS f FROM events", "cannot cast type NUMERIC to BOOL"),
     ];
     for (sql, message) in cases {
-        let err = lower_err(sql);
+        let err = lower_err(EVENTS, sql);
         assert!(matches!(err, FrontendError::InvalidCast { .. }), "`{sql}`: {err:?}");
         assert_eq!(err.to_string(), message, "`{sql}`");
         assert_eq!(span_text(sql, &err), "NULL", "`{sql}`");
@@ -358,7 +316,7 @@ fn unsupported_null_casts_report_spans() {
         ("SELECT (id + 1)::int AS n FROM events", "id + 1"),
     ];
     for (sql, spanned) in cases {
-        let err = lower_err(sql);
+        let err = lower_err(EVENTS, sql);
         assert!(matches!(err, FrontendError::UnsupportedConstruct { .. }), "`{sql}`: {err:?}");
         assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
     }
@@ -366,13 +324,13 @@ fn unsupported_null_casts_report_spans() {
 
 #[test]
 fn integer_to_boolean_is_unsupported_because_int_has_no_width() {
-    let err = lower_err("SELECT NULL::integer::boolean AS f FROM events");
+    let err = lower_err(EVENTS, "SELECT NULL::integer::boolean AS f FROM events");
     assert_eq!(
         err.to_string(),
         "unsupported SQL construct: cast of INT to BOOL (PostgreSQL casts only a 4-byte integer \
          to boolean, and sqlws INT does not keep the width)"
     );
-    let err = lower_err("SELECT NULL::real AS n FROM events");
+    let err = lower_err(EVENTS, "SELECT NULL::real AS n FROM events");
     assert_eq!(err.to_string(), "unsupported SQL construct: cast to REAL");
 }
 
@@ -392,7 +350,7 @@ fn typed_null_reads_untyped_literals_and_reports_their_errors() {
         ),
     ];
     for (sql, literal, ty) in cases {
-        let err = lower_err(sql);
+        let err = lower_err(EVENTS, sql);
         let FrontendError::InvalidTemporalLiteral { source, .. } = &err else {
             panic!("expected InvalidTemporalLiteral for `{sql}`, got {err:?}");
         };
@@ -439,11 +397,8 @@ fn typed_null_type_mismatches_are_ir_errors_spanning_the_select() {
         ),
     ];
     for (sql, expected) in cases {
-        let err = lower_err(sql);
-        let FrontendError::Ir { source, .. } = &err else {
-            panic!("expected an IR error for `{sql}`, got {err:?}");
-        };
-        assert_eq!(source, &expected, "`{sql}`");
+        let err = lower_err(EVENTS, sql);
+        assert_eq!(ir_source(&err), &expected, "`{sql}`");
         let spanned = span_text(sql, &err);
         assert!(spanned.starts_with("SELECT ") && sql.starts_with(spanned), "`{sql}`: {spanned}");
     }
@@ -482,7 +437,7 @@ fn typed_null_range_arguments_follow_postgres_function_resolution() {
     ];
     for (condition, expected) in cases {
         let sql = format!("SELECT id FROM events WHERE {condition}");
-        let err = lower_err(&sql);
+        let err = lower_err(EVENTS, &sql);
         let FrontendError::InvalidRange { source, .. } = &err else {
             panic!("expected InvalidRange for `{sql}`, got {err:?}");
         };
