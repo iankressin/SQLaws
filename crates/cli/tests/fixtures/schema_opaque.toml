@@ -3,17 +3,13 @@ axioms = [
   { kind = "unique", table = "entries", columns = ["entry_id"] },
   { kind = "foreign_key", child_table = "entries", child_column = "account_id", parent_table = "accounts", parent_column = "account_id" },
 ]
-
-[[tables]]
-name = "accounts"
-columns = [
-  { name = "account_id", type = "opaque", nullable = false },
-  { name = "balance", type = "int", nullable = true },
-]
-
-[[tables]]
-name = "entries"
-columns = [
-  { name = "entry_id", type = "opaque", nullable = false },
-  { name = "account_id", type = "opaque", nullable = false },
+tables = [
+  { name = "accounts", columns = [
+    { name = "account_id", type = "opaque", nullable = false },
+    { name = "balance", type = "int", nullable = true },
+  ] },
+  { name = "entries", columns = [
+    { name = "entry_id", type = "opaque", nullable = false },
+    { name = "account_id", type = "opaque", nullable = false },
+  ] },
 ]

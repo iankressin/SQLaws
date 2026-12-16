@@ -1,6 +1,4 @@
-[[tables]]
-name = "stock"
-columns = [
+tables = [{ name = "stock", columns = [
   { name = "item_id", type = "int", nullable = false },
   { name = "quantity", type = "numeric(5,0)", nullable = false },
-]
+] }]

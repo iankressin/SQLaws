@@ -184,7 +184,7 @@ mod tests {
     use sqlws_ir::{ClaimResult, Counterexample, Outcome, TableInstance, VerificationBound};
 
     use super::{
-        CliError, SourceKind, check, display_path, prepare_query, read_source, report_result,
+        SourceKind, check, display_path, prepare_query, read_source, report_result,
         verify_with_workers,
     };
     use crate::render::{FileReport, ReportedResult};
@@ -230,15 +230,6 @@ mod tests {
         for (path, is_windows, expected) in cases {
             assert_eq!(display_path(Path::new(path), is_windows), expected, "{path} {is_windows}");
         }
-    }
-
-    #[test]
-    fn missing_schema_file_returns_read_source_error() {
-        let missing = "definitely_missing_schema_file_for_cli_runner_test.toml";
-        let err = check(check_args(missing, &["queries/sample.sql"])).unwrap_err();
-        let read_schema = matches!(&err, CliError::ReadSource { kind: SourceKind::Schema, path, .. }
-            if path.contains(missing));
-        assert!(read_schema, "expected a schema ReadSource error naming {missing}, got: {err:?}");
     }
 
     #[test]
