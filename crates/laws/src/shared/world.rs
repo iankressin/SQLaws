@@ -62,10 +62,8 @@ pub(crate) fn key_rows<'a>(
     rows: &'a TableInstance,
     columns: &[ColumnName],
 ) -> Result<Vec<Vec<&'a CellValue>>, WorldError> {
-    let indexes = columns
-        .iter()
-        .map(|column| Ok((column_index(rows, column)?, column)))
-        .collect::<Result<Vec<_>, WorldError>>()?;
+    let located = columns.iter().map(|column| Ok((column_index(rows, column)?, column)));
+    let indexes = located.collect::<Result<Vec<_>, WorldError>>()?;
     rows.rows
         .iter()
         .map(|row| indexes.iter().map(|&(index, column)| cell(row, index, column)).collect())
@@ -164,7 +162,7 @@ fn summand(cell: &CellValue, column: &ColumnName) -> Result<Option<Total>, World
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::fixtures::table_instance;
+    use crate::testing::table_instance;
 
     fn decimal(text: &str) -> Decimal {
         Decimal::from_plain_str(text).unwrap()
@@ -179,10 +177,7 @@ mod tests {
         let (a, zz) = (ColumnName::new("a"), ColumnName::new("zz"));
         let empty = table_instance("a", "");
         let addends = summands(&table_instance("a", "2, NULL, -1"), &a).unwrap();
-        let decimals: Vec<Option<Decimal>> = addends
-            .into_iter()
-            .map(|addend| addend.map(|addend| addend.to_decimal().unwrap()))
-            .collect();
+        let decimals: Vec<_> = addends.iter().map(|addend| addend.map(Total::to_decimal)).collect();
 
         for (rows, expected) in [("1, NULL, 1", "3"), ("", "0")] {
             let counted = count(&table_instance("a", rows)).unwrap();
@@ -190,7 +185,7 @@ mod tests {
         }
         assert_eq!(summands(&empty, &zz).err(), Some(WorldError::MissingColumn(zz.clone())));
         assert_eq!(summands(&empty, &a).unwrap().len(), 0);
-        assert_eq!(decimals, [Some(decimal("2")), None, Some(decimal("-1"))]);
+        assert_eq!(decimals, [Some(Ok(decimal("2"))), None, Some(Ok(decimal("-1")))]);
     }
 
     #[test]
@@ -220,5 +215,33 @@ mod tests {
         }
         let largest = total("170141183460469231731687303715884105727");
         assert_eq!(largest.plus(total("1")).err(), Some(WorldError::Overflow));
+    }
+
+    #[test]
+    fn sum_is_exact_and_reads_no_rows_as_zero() {
+        let total = |rows| sum(&table_instance("a", rows), &ColumnName::new("a")).unwrap();
+        let order = |left, right| total(left).compare(total(right)).unwrap();
+        assert!(order("3", "1.5, 1.5").is_eq());
+        assert!(order("0.1, 0.2", "0.30").is_eq());
+        assert!(order("", "NULL, NULL").is_eq());
+        assert!(order("0", "").is_eq());
+        assert!(order("-0.5", "").is_lt());
+        assert!(order("2.01", "2").is_gt());
+    }
+
+    #[test]
+    fn sum_reports_overflow_non_finite_cells_and_cells_it_cannot_add() {
+        let (a, b) = (ColumnName::new("a"), ColumnName::new("b"));
+        let text = CellValue::Text(String::from("x"));
+        let cases = [
+            ("170141183460469231731687303715884105727, 1", &a, WorldError::Overflow),
+            ("x", &a, WorldError::NotSummable { column: a.clone(), value: text }),
+            ("", &b, WorldError::MissingColumn(b.clone())),
+        ];
+        for (rows, column, expected) in cases {
+            assert_eq!(sum(&table_instance("a", rows), column).err(), Some(expected));
+        }
+        let summed = sum(&table_instance("a", "1, NaN"), &a);
+        assert!(matches!(summed, Err(WorldError::NonFinite { .. })), "{summed:?}");
     }
 }

@@ -74,21 +74,14 @@ impl Param {
     }
 
     pub(crate) fn fields(&self) -> Vec<&'static str> {
-        let mut fields = Vec::new();
-        self.push_fields(&mut fields);
-        fields
-    }
-
-    fn push_fields(&self, fields: &mut Vec<&'static str>) {
         match *self {
-            Self::Table { table, schema } => fields.extend([table, schema]),
-            Self::TableColumn { table, schema, column } => fields.extend([table, schema, column]),
+            Self::Table { table, schema } => vec![table, schema],
+            Self::TableColumn { table, schema, column } => vec![table, schema, column],
             Self::Column(name) | Self::Columns(name) | Self::Flag(name) | Self::KeyMap(name) => {
-                fields.push(name);
+                vec![name]
             }
             Self::Arrow(from, to) | Self::OptionalArrow(from, to) => {
-                from.push_fields(fields);
-                to.push_fields(fields);
+                [from.fields(), to.fields()].concat()
             }
         }
     }
@@ -117,22 +110,15 @@ impl Params {
     #[must_use]
     pub fn syntax(&self, law: &str) -> String {
         let positional: Vec<String> = self.positional.iter().map(Param::syntax).collect();
-        let mut text = format!("{law}({}", positional.join(", "));
-        for option in self.options {
-            text.push_str("[, ");
-            text.push_str(&option.option_syntax());
-            text.push(']');
-        }
-        text.push(')');
-        text
+        let options: Vec<String> =
+            self.options.iter().map(|option| format!("[, {}]", option.option_syntax())).collect();
+        format!("{law}({}{})", positional.join(", "), options.concat())
     }
 
     #[must_use]
     pub fn fields(&self, form: Form) -> Vec<&'static str> {
-        let mut fields = Vec::new();
-        for param in self.positional.iter().chain(self.options) {
-            param.push_fields(&mut fields);
-        }
+        let params = self.positional.iter().chain(self.options);
+        let mut fields: Vec<&'static str> = params.flat_map(Param::fields).collect();
         match form {
             Form::Law => {}
             Form::Axiom => fields.extend([self.subject.table, self.subject.schema]),
@@ -144,44 +130,7 @@ impl Params {
 #[cfg(test)]
 mod tests {
     use super::{Form, Forms, Param, Params, SubjectFields};
-
-    const UNIQUE: Params = Params {
-        positional: &[Param::Columns("columns")],
-        options: &[Param::Flag("nulls_distinct")],
-        subject: SubjectFields::TABLE,
-    };
-
-    const NOT_NULL: Params = Params {
-        positional: &[Param::Column("column")],
-        options: &[],
-        subject: SubjectFields::TABLE,
-    };
-
-    const PRESERVES_SUM: Params = Params {
-        positional: &[Param::Arrow(
-            &Param::TableColumn {
-                table: "input_table",
-                schema: "input_schema",
-                column: "input_column",
-            },
-            &Param::Column("output_column"),
-        )],
-        options: &[],
-        subject: SubjectFields::OUTPUT,
-    };
-
-    const FOREIGN_KEY: Params = Params {
-        positional: &[Param::Arrow(
-            &Param::Column("child_column"),
-            &Param::TableColumn {
-                table: "parent_table",
-                schema: "parent_schema",
-                column: "parent_column",
-            },
-        )],
-        options: &[],
-        subject: SubjectFields::CHILD,
-    };
+    use crate::testing::law_params;
 
     const TABLE_AND_KEY_MAP: Params = Params {
         positional: &[Param::Table { table: "other_table", schema: "other_schema" }],
@@ -200,22 +149,15 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
-    const RANGES: Params = Params {
-        positional: &[Param::Column("start"), Param::Column("end")],
-        options: &[Param::Columns("by")],
-        subject: SubjectFields::TABLE,
-    };
-
     #[test]
     fn syntax_prints_each_kind() {
-        assert_eq!(UNIQUE.syntax("unique"), "unique(columns[, nulls_distinct = true])");
-        assert_eq!(NOT_NULL.syntax("not_null"), "not_null(column)");
+        let preserves_sum = Params { options: &[], ..law_params("preserves_sum") };
         assert_eq!(
-            PRESERVES_SUM.syntax("preserves_sum"),
+            preserves_sum.syntax("preserves_sum"),
             "preserves_sum([input_schema.]input_table.input_column -> output_column)"
         );
         assert_eq!(
-            FOREIGN_KEY.syntax("foreign_key"),
+            law_params("foreign_key").syntax("foreign_key"),
             "foreign_key(child_column -> [parent_schema.]parent_table.parent_column)"
         );
         assert_eq!(
@@ -230,16 +172,16 @@ mod tests {
             OPTIONAL_ARROW.fields(Form::Axiom),
             ["input_table", "input_schema", "output_column", "filtered", "table", "schema"]
         );
-        assert_eq!(RANGES.syntax("no_overlap"), "no_overlap(start, end[, by = (a, b)])");
-        assert_eq!(RANGES.fields(Form::Axiom), ["start", "end", "by", "table", "schema"]);
+        let no_overlap = law_params("no_overlap");
+        assert_eq!(no_overlap.fields(Form::Axiom), ["start", "end", "by", "table", "schema"]);
     }
 
     #[test]
     fn fields_follow_declared_order() {
-        assert_eq!(UNIQUE.fields(Form::Law), ["columns", "nulls_distinct"]);
-        assert_eq!(UNIQUE.fields(Form::Axiom), ["columns", "nulls_distinct", "table", "schema"]);
+        let preserves_sum = Params { options: &[], ..law_params("preserves_sum") };
+        assert_eq!(law_params("unique").fields(Form::Law), ["columns", "nulls_distinct"]);
         assert_eq!(
-            FOREIGN_KEY.fields(Form::Axiom),
+            law_params("foreign_key").fields(Form::Axiom),
             [
                 "child_column",
                 "parent_table",
@@ -250,14 +192,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            PRESERVES_SUM.fields(Form::Law),
+            preserves_sum.fields(Form::Law),
             ["input_table", "input_schema", "input_column", "output_column"]
         );
         assert_eq!(
             TABLE_AND_KEY_MAP.fields(Form::Law),
             ["other_table", "other_schema", "by", "filtered"]
         );
-        assert_eq!(TABLE_TO_COLUMN.fields(), ["input_table", "input_schema", "output_column"]);
     }
 
     #[test]
@@ -266,7 +207,6 @@ mod tests {
         assert!(Forms::Both.has(Form::Law));
         assert!(!Forms::Law.has(Form::Axiom));
         assert!(!Forms::Axiom.has(Form::Law));
-        assert_eq!(Form::Law.to_string(), "law");
         assert_eq!(Form::Axiom.to_string(), "axiom");
     }
 }

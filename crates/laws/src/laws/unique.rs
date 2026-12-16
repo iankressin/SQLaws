@@ -1,15 +1,14 @@
 use std::collections::BTreeSet;
 
-use sqlws_ir::{
-    CellValue, ColumnName, IrError, LawName, Message, Piece, Probe, ScalarExpression, SqlType,
-};
+use sqlws_ir::{CellValue, ColumnName, IrError, Message, Piece, Probe, ScalarExpression, SqlType};
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable};
+use crate::example::{Example, ExampleTable, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
-use crate::shared::keys::repeated;
+use crate::shared::keys::{key_values, repeated};
 use crate::shared::logic::{all, is_not_null};
+use crate::shared::options::by::reject_duplicates;
 use crate::shared::world::{World, WorldError, key_rows};
 use crate::site::Site;
 
@@ -37,10 +36,7 @@ impl Law for Unique {
         if columns.is_empty() {
             return Err(IrError::EmptyUniqueColumns.into());
         }
-        let mut seen = BTreeSet::new();
-        if let Some(repeated) = columns.iter().find(|column| !seen.insert(*column)) {
-            return Err(IrError::DuplicateColumnName(repeated.clone()).into());
-        }
+        reject_duplicates(columns.iter())?;
         let keys =
             columns.iter().map(|column| site.subject.col(column)).collect::<Result<_, _>>()?;
         Ok(Self { columns, keys, nulls_distinct })
@@ -68,8 +64,7 @@ impl Law for Unique {
     }
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
-        let names: Vec<ColumnName> =
-            site.subject.columns().columns.iter().map(|column| column.name.clone()).collect();
+        let names = site.subject.column_names();
         let mut calls: Vec<Call> =
             names.iter().map(|name| call(Value::Columns(vec![name.clone()]))).collect();
         if let [first, second, ..] = names.as_slice() {
@@ -87,12 +82,7 @@ impl Law for Unique {
         vec![
             example("empty_table", vec![], on_a.clone(), true),
             example("duplicate_key", vec![row(one(), "x"), row(one(), "y")], on_a.clone(), false),
-            example(
-                "duplicate_rows",
-                vec![row(one(), "x"), row(one(), "x")],
-                on_a_b.clone(),
-                false,
-            ),
+            example("duplicate_rows", vec![row(one(), "x"); 2], on_a_b.clone(), false),
             example("two_columns_differ", vec![row(one(), "x"), row(one(), "y")], on_a_b, true),
             example("null_keys_collide", null_keys(), on_a, false),
             example("null_keys_distinct", null_keys(), on_a_nulls_distinct, true),
@@ -101,13 +91,7 @@ impl Law for Unique {
 }
 
 fn sentence(columns: &[ColumnName], copies: ColumnName) -> Message {
-    let mut pieces = Vec::new();
-    let mut lead = String::new();
-    for column in columns {
-        pieces.push(Piece::Text(format!("{lead}{column} = ")));
-        pieces.push(Piece::Value(column.clone()));
-        lead = String::from(", ");
-    }
+    let mut pieces = key_values("", columns.iter().map(|column| (column.clone(), column.clone())));
     pieces.extend([
         Piece::Text(String::from(": ")),
         Piece::Count(copies),
@@ -117,14 +101,14 @@ fn sentence(columns: &[ColumnName], copies: ColumnName) -> Message {
 }
 
 fn call(columns: Value) -> Call {
-    Call::new(LawName::new(Unique::DOC.name)).with("columns", columns)
+    Unique::call().with("columns", columns)
 }
 
 fn example(name: &'static str, rows: Vec<Vec<CellValue>>, call: Call, holds: bool) -> Example {
     let table = ExampleTable::public("t", &[("a", SqlType::Int), ("b", SqlType::Text)], rows);
-    Example { name, subject: table.name.clone(), tables: vec![table], query: None, call, holds }
+    Example::new(name, Vec::new(), table, call, holds)
 }
 
 fn row(a: CellValue, b: &str) -> Vec<CellValue> {
-    vec![a, CellValue::Text(b.to_owned())]
+    vec![a, text(b)]
 }

@@ -31,26 +31,20 @@ pub(crate) enum CheckError {
 
 impl CheckError {
     pub(crate) fn warning(&self, job: &CheckJob) -> String {
-        let message = format!("Check unavailable: {self}");
         if !matches!(self, Self::Failed(_) | Self::Io) {
-            return message;
+            return self.to_string();
         }
         let quote = |path: &Path| {
             let escape = if cfg!(windows) { "''" } else { "'\\''" };
             path.to_string_lossy().replace('\'', escape)
         };
-        let checker = job.sqlws_path.as_deref().map_or_else(
-            || "sqlws".to_owned(),
-            |path| {
-                let prefix = if cfg!(windows) { "& " } else { "" };
-                format!("{prefix}'{}'", quote(path))
-            },
-        );
-        format!(
-            "{message}. Run {checker} check --schema '{}' --format json '{}' manually",
-            quote(&job.schema_path),
-            quote(&job.query_path)
-        )
+        let prefix = if cfg!(windows) { "& " } else { "" };
+        let checker = match &job.sqlws_path {
+            Some(path) => format!("{prefix}'{}'", quote(path)),
+            None => "sqlws".to_owned(),
+        };
+        let (schema, query) = (quote(&job.schema_path), quote(&job.query_path));
+        format!("{self}. Run {checker} check --schema '{schema}' --format json '{query}' manually")
     }
 }
 
@@ -73,14 +67,6 @@ struct Active {
     id: Revision,
     uri: Uri,
     cancel: Option<Sender<()>>,
-}
-
-impl Active {
-    fn cancel(&mut self) {
-        if let Some(sender) = self.cancel.take() {
-            let _ = sender.try_send(());
-        }
-    }
 }
 
 #[derive(Debug, Default)]
@@ -121,15 +107,9 @@ impl Checks {
         self.pending.retain(|job| &job.uri != uri);
         if let Some(active) = &mut self.active
             && &active.uri == uri
+            && let Some(sender) = active.cancel.take()
         {
-            active.cancel();
-        }
-    }
-
-    pub(crate) fn shutdown(&mut self) {
-        self.pending.clear();
-        if let Some(active) = &mut self.active {
-            active.cancel();
+            let _ = sender.try_send(());
         }
     }
 }

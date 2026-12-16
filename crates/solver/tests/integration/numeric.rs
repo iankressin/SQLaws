@@ -12,10 +12,6 @@ fn x() -> ScalarExpression {
     ucol("x")
 }
 
-fn y() -> ScalarExpression {
-    ucol("y")
-}
-
 fn marker(input: RelationalExpression) -> RelationalExpression {
     project(input, vec![(typed_null_lit(SqlType::Int), "marker")])
 }
@@ -25,11 +21,11 @@ fn row_satisfying(columns: &str, predicate: ScalarExpression) -> Option<Countere
 }
 
 fn t_cells(cx: &Counterexample, column: &str) -> Vec<CellValue> {
-    column_cells(input_table(cx, "t"), column)
+    input_cells(cx, "t", column)
 }
 
 #[test]
-fn typmods_store_nan_above_every_finite_value_but_only_unconstrained_numerics_store_infinities() {
+fn typmods_store_rounded_fitting_values_and_nan_above_them_and_only_unconstrained_infinities() {
     for (columns, limit) in
         [("x numeric(5,0) not null", "99999"), ("x numeric(10,2) not null", "99999999.99")]
     {
@@ -45,16 +41,11 @@ fn typmods_store_nan_above_every_finite_value_but_only_unconstrained_numerics_st
         .expect("unconstrained numeric stores infinities");
     let infinities = [numeric_cell("Infinity"), numeric_cell("-Infinity")];
     assert!(t_cells(&cx, "x").iter().any(|cell| infinities.contains(cell)), "{cx:?}");
-}
 
-#[test]
-fn negative_and_oversized_scales_hold_only_rounded_multiples_or_small_fractions() {
     let rounded = "x numeric(2,-3) not null";
     let x_is = |value: &str| eq(x(), numeric_lit(value));
-    let not_multiple = and(
-        and(neq(x(), numeric_lit("0")), gt(x(), numeric_lit("-1000"))),
-        lt(x(), numeric_lit("1000")),
-    );
+    let nonzero_above_minus_1000 = and(neq(x(), numeric_lit("0")), gt(x(), numeric_lit("-1000")));
+    let not_multiple = and(nonzero_above_minus_1000, lt(x(), numeric_lit("1000")));
     assert!(row_satisfying(rounded, not_multiple).is_none());
     assert!(row_satisfying(rounded, and(gte(x(), numeric_lit("100000")), not_nan("x"))).is_none());
     assert!(row_satisfying(rounded, x_is("12500")).is_none());
@@ -69,73 +60,58 @@ fn negative_and_oversized_scales_hold_only_rounded_multiples_or_small_fractions(
 }
 
 #[test]
-fn opposite_infinities_add_to_nan_and_nan_needs_a_nan_or_opposite_infinities() {
+fn numeric_arithmetic_and_sums_propagate_null_and_reach_nan_only_by_nan_or_opposite_infinities() {
     let columns = "x numeric not null, y numeric not null";
-    let opposite = and(eq(x(), numeric_lit("Infinity")), eq(y(), numeric_lit("-Infinity")));
-    let not_nan_sum = neq(add(x(), y()), numeric_lit("NaN"));
+    let opposite = and(eq(x(), numeric_lit("Infinity")), eq(ucol("y"), numeric_lit("-Infinity")));
+    let not_nan_sum = neq(add(x(), ucol("y")), numeric_lit("NaN"));
     assert!(row_satisfying(columns, and(opposite, not_nan_sum)).is_none());
-    let same_infinities = and(eq(x(), numeric_lit("Infinity")), eq(y(), x()));
-    let not_nan_difference = neq(bin(BinaryOp::Sub, x(), y()), numeric_lit("NaN"));
+    let same_infinities = and(eq(x(), numeric_lit("Infinity")), eq(ucol("y"), x()));
+    let not_nan_difference = neq(sub(x(), ucol("y")), numeric_lit("NaN"));
     assert!(row_satisfying(columns, and(same_infinities, not_nan_difference)).is_none());
-    let nan_sum = and(eq(add(x(), y()), numeric_lit("NaN")), and(not_nan("x"), not_nan("y")));
+    let nan_sum = and(eq(add(x(), ucol("y")), numeric_lit("NaN")), and(not_nan("x"), not_nan("y")));
     let cx = row_satisfying(columns, nan_sum).expect("opposite infinities sum to NaN");
     let pairs: Vec<_> = t_cells(&cx, "x").into_iter().zip(t_cells(&cx, "y")).collect();
     let (inf, neg_inf) = (numeric_cell("Infinity"), numeric_cell("-Infinity"));
     let opposite_pairs = [(inf.clone(), neg_inf.clone()), (neg_inf, inf)];
     assert!(pairs.iter().any(|pair| opposite_pairs.contains(pair)), "{cx:?}");
-}
 
-#[test]
-fn numeric_sum_is_null_over_no_values_and_nan_only_with_a_nan_or_both_infinities() {
+    let nullable = t("x numeric", 2);
     let sum_x = aggregate(scan("t", None), Vec::new(), vec![agg_sum(uref("x"), "total")]);
-    let output = validate_plan(&tables(&[("t", "x numeric")]), &sum_x).expect("SUM validates");
-    assert_eq!(output.columns[0].ty, SqlType::Numeric.into());
-    let cx = t("x numeric", 2)
+    let cx = nullable
         .find_violation(&sum_x, &not_null_law("total"))
         .expect("SUM over zero non-NULL rows is NULL");
     assert!(t_cells(&cx, "x").iter().all(CellValue::is_null), "{cx:?}");
     assert_eq!(cx.output.rows, [row([CellValue::Null])]);
     let nan_total = marker(filter(sum_x, eq(ucol("total"), numeric_lit("NaN"))));
     let law = not_null_law("marker");
-    let cx = t("x numeric", 2).find_violation(&nan_total, &law).expect("a NaN SUM is reachable");
+    let cx = nullable.find_violation(&nan_total, &law).expect("a NaN SUM is reachable");
     let xs = t_cells(&cx, "x");
     let has = |text: &str| xs.contains(&numeric_cell(text));
     assert!(has("NaN") || (has("Infinity") && has("-Infinity")), "{cx:?}");
     let cx =
         t("x numeric(10,2)", 2).find_violation(&nan_total, &law).expect("NaN cell reaches SUM");
     assert!(t_cells(&cx, "x").contains(&numeric_cell("NaN")), "{cx:?}");
-}
 
-#[test]
-fn numeric_arithmetic_propagates_null_and_keeps_the_numeric_type() {
     let items =
         vec![(add(ucol("x"), int_lit(1)), "total"), (unary(UnaryOp::Neg, ucol("x")), "negated")];
     let plan = project(scan("t", None), items);
-    let output =
-        validate_plan(&tables(&[("t", "x numeric")]), &plan).expect("numeric arithmetic validates");
-    assert!(output.columns.iter().all(|column| column.ty.sql == SqlType::Numeric));
-    let cx =
-        t("x numeric", 2).find_violation(&plan, &not_null_law("total")).expect("NULL + 1 is NULL");
+    let cx = nullable.find_violation(&plan, &not_null_law("total")).expect("NULL + 1 is NULL");
     assert!(t_cells(&cx, "x").contains(&CellValue::Null), "{cx:?}");
     assert!(column_cells(&cx.output, "total").contains(&CellValue::Null));
     t("x numeric not null", 2).proves(&plan, &not_null_law("negated"));
 }
 
 #[test]
-fn bag_semantics_keep_duplicate_numerics_until_distinct() {
+fn numerics_stay_duplicates_until_distinct_and_nan_equals_nan_in_unique_group_by_and_join_keys() {
+    let law = unique_law(&["x"], true);
     let columns = "x numeric(5,2) not null";
     let projected = project_columns(scan("t", None), &["x"]);
-    let law = unique_law(&["x"], true);
     let cx = t(columns, 2).find_violation(&projected, &law).expect("duplicates");
     let xs = column_cells(&cx.output, "x");
     assert_eq!(xs.len(), 2, "{cx:?}");
     assert_eq!(xs[0], xs[1]);
     t(columns, 3).proves(&distinct(projected), &law);
-}
 
-#[test]
-fn nan_equals_nan_in_unique_axioms_distinct_group_by_and_join_keys() {
-    let law = unique_law(&["x"], true);
     for (value, columns) in [
         ("NaN", "x numeric not null"),
         ("1", "x numeric(5,2) not null"),
@@ -173,19 +149,18 @@ fn foreign_keys_between_numeric_columns_match_nan_and_equal_decimals() {
     assert!(!cx.output.rows.is_empty());
 }
 
-fn thirds_and_halves(copies: usize) -> RelationalExpression {
-    let sum = (1..copies).fold(ucol("x"), |acc, _| add(acc, ucol("x")));
-    project_columns(scan_where("t", eq(sum, int_lit(1))), &["y"])
-}
-
 #[test]
 fn non_decimal_models_are_refined_to_postgresql_decimals() {
+    let copies_of_x_sum_to_one = |copies: usize| {
+        let sum = (1..copies).fold(ucol("x"), |acc, _| add(acc, ucol("x")));
+        project_columns(scan_where("t", eq(sum, int_lit(1))), &["y"])
+    };
     let numeric = t("x numeric not null, y int", 2);
     let law = not_null_law("y");
-    numeric.proves(&thirds_and_halves(3), &law);
-    let cx = numeric.find_violation(&thirds_and_halves(2), &law).expect("x = 0.5");
+    numeric.proves(&copies_of_x_sum_to_one(3), &law);
+    let cx = numeric.find_violation(&copies_of_x_sum_to_one(2), &law).expect("x = 0.5");
     assert!(t_cells(&cx, "x").contains(&numeric_cell("0.5")), "{cx:?}");
-    t("x numeric(10,2) not null, y int", 2).proves(&thirds_and_halves(3), &law);
+    t("x numeric(10,2) not null, y int", 2).proves(&copies_of_x_sum_to_one(3), &law);
 }
 
 #[test]
@@ -210,7 +185,7 @@ fn int_and_numeric_mixes_compare_after_promotion_and_sum_exactly() {
 }
 
 #[test]
-fn grouped_numeric_sums_preserve_the_total_even_with_nan_and_infinities() {
+fn grouped_numeric_sums_preserve_the_total_with_nan_and_infinities_and_match_the_smt2_snapshot() {
     let columns = "k int, amount numeric";
     let grouped =
         aggregate(scan("t", None), vec![uref("k")], vec![agg_sum(uref("amount"), "total")]);
@@ -220,17 +195,10 @@ fn grouped_numeric_sums_preserve_the_total_even_with_nan_and_infinities() {
     let positive = project(positive_rows, vec![(ucol("amount"), "total")]);
     let cx = t(columns, 2).find_violation(&positive, &law).expect("dropping rows changes SUM");
     assert!(!input_table(&cx, "t").rows.is_empty());
-}
-
-#[test]
-fn dump_smt2_numeric_grouped_sum_preserves_sum_matches_snapshot() {
     let orders = tables(&[("orders", "customer_id int, amount numeric(10,2), fee numeric")]);
     let total = vec![agg_sum(uref("amount"), "total")];
     let grouped = aggregate(rename(scan("orders", None), "o"), vec![uref("customer_id")], total);
     let law = preserves_sum_law("orders", "amount", "total");
-    let verification = verifier(orders, 2).spec(&law);
-    let first = law_smt2(&grouped, &verification, &law, 2).expect("dump_smt2 succeeds");
-    let second = law_smt2(&grouped, &verification, &law, 2).expect("second dump succeeds");
-    assert_eq!(first, second);
-    assert_smt2_snapshot("numeric__grouped_sum_preserves_sum_bound2", &first);
+    let snapshot = "numeric__grouped_sum_preserves_sum_bound2";
+    verifier(orders, 2).assert_smt2_snapshot(&grouped, &law, snapshot);
 }

@@ -1,4 +1,6 @@
 -- check: schema_numeric_unconstrained.toml => Violated, Proven
+--   counterexample 0: len(/inputs/public.t/rows) = 2
+--   counterexample 0: /inputs/public.t/rows/0 = /inputs/public.t/rows/1
 -- @law not_null(marker)
 -- @law not_null(lo)
 WITH g AS (

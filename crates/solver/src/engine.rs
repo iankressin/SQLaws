@@ -61,9 +61,12 @@ impl<'a> Engine<'a> {
         self.solve(law, bound.get(), &text_domain, |solver, _| Ok(solver.to_string()))
     }
 
+    fn axiom_probes(&self) -> impl Iterator<Item = &'a Probe> {
+        self.axioms.iter().flat_map(|axiom| &axiom.probes)
+    }
+
     fn text_domain(&self, law: &Claim, bound: VerificationBound) -> Result<TextDomain> {
-        let axiom_probes = self.axioms.iter().flat_map(|axiom| &axiom.probes);
-        let probe_plans = axiom_probes.chain(&law.probes).map(|probe| &probe.rows);
+        let probe_plans = self.axiom_probes().chain(&law.probes).map(|probe| &probe.rows);
         TextDomain::bounded(iter::once(self.plan).chain(probe_plans), self.catalog, bound)
     }
 
@@ -84,7 +87,9 @@ impl<'a> Engine<'a> {
             let output = encode_rel(self.plan, &inputs, text_domain)?;
             let axiom_terms = self.axiom_terms(&inputs, text_domain)?;
             let probes = encode_probes(&law.probes, &inputs, text_domain)?;
-            let violation = z3_or(&present_flags(&probes));
+            let present =
+                probes.iter().flat_map(|table| &table.rows).map(|row| row.present.clone());
+            let violation = z3_or(&present.collect::<Vec<_>>());
             for constraint in schema_constraints.iter().chain(&axiom_terms) {
                 solver.assert(constraint);
             }
@@ -94,8 +99,7 @@ impl<'a> Engine<'a> {
     }
 
     fn axiom_terms(&self, inputs: &SymInputs, text_domain: &TextDomain) -> Result<Vec<Bool>> {
-        let axiom_probes = self.axioms.iter().flat_map(|axiom| &axiom.probes);
-        let tables = encode_probes(axiom_probes, inputs, text_domain)?;
+        let tables = encode_probes(self.axiom_probes(), inputs, text_domain)?;
         Ok(tables.iter().flat_map(|table| &table.rows).map(|row| row.present.not()).collect())
     }
 
@@ -149,8 +153,7 @@ impl<'a> Engine<'a> {
                 extractor.violation(self.catalog, &self.output_schema, encoded).map(Some)
             }
             SatResult::Unknown => {
-                let reason = solver.get_reason_unknown();
-                let reason = reason.unwrap_or_else(|| String::from("unspecified"));
+                let reason = solver.get_reason_unknown().unwrap_or_else(|| "unspecified".into());
                 Err(SolverError::SolverUnknown { reason })
             }
         }
@@ -163,12 +166,9 @@ impl<'a> Engine<'a> {
     ) -> Result<Vec<Bool>> {
         let cells = unconstrained_numeric_cells(self.catalog, &encoded.inputs, self.input_domain)?;
         let mut constraints = decimal_refinement_constraints(&cells, needed);
-        match needed {
-            DecimalRefinement::Scale => {}
-            DecimalRefinement::ScaleAndMagnitude => {
-                for table in iter::once(&encoded.output).chain(&encoded.probes) {
-                    constraints.extend(output_magnitude_constraints(table)?);
-                }
+        if needed >= DecimalRefinement::ScaleAndMagnitude {
+            for table in iter::once(&encoded.output).chain(&encoded.probes) {
+                constraints.extend(output_magnitude_constraints(table)?);
             }
         }
         Ok(constraints)
@@ -194,38 +194,5 @@ fn encode_probes<'p>(
     probes.into_iter().map(|probe| encode_rel(&probe.rows, inputs, text_domain)).collect()
 }
 
-fn present_flags(tables: &[SymTable]) -> Vec<Bool> {
-    tables.iter().flat_map(|table| &table.rows).map(|row| row.present.clone()).collect()
-}
-
 #[cfg(test)]
-mod tests {
-    use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
-
-    use crate::test_support::test_prelude::*;
-
-    use super::{Encoded, Engine};
-
-    #[test]
-    fn magnitude_refinement_bounds_numeric_cells_of_law_probes() {
-        let free = Real::new_const("free");
-        let cell = SymNumericVal { kind: NumericKind::Finite.ast(), finite: free.clone() };
-        let row = sym_row(true, vec![SymVal::Numeric(SymNumeric::non_null(cell))]);
-        let probe = sym_table(vec![col_meta(None, "total", SqlType::Numeric)], vec![row]);
-        let output = sym_table(Vec::new(), Vec::new());
-        let encoded = Encoded { inputs: SymInputs::new(), output, probes: vec![probe] };
-        let (plan, catalog) = (scan("orders"), Catalog::default());
-        let engine =
-            Engine::new(&plan, &catalog, &[], OutputSchema::default(), InputDomain::POSTGRES);
-        let limit = Real::from_int(&pow10_int(MAX_INTEGER_DIGITS));
-        let widest = Real::sub(&[&limit, &Real::from_rational(1, 2)]);
-        for (needed, value, expected) in [
-            (DecimalRefinement::Scale, limit.clone(), SatResult::Sat),
-            (DecimalRefinement::ScaleAndMagnitude, limit.clone(), SatResult::Unsat),
-            (DecimalRefinement::ScaleAndMagnitude, widest, SatResult::Sat),
-        ] {
-            let constraints = engine.refinement_constraints(&encoded, needed).unwrap();
-            assert_eq!(check(&constraints, [free.eq(&value)]), expected, "{needed:?}");
-        }
-    }
-}
+mod tests;

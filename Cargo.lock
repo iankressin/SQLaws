@@ -2275,13 +2275,13 @@ dependencies = [
  "sqlws-frontend",
  "sqlws-ir",
  "sqlws-solver",
+ "thiserror",
 ]
 
 [[package]]
 name = "sqlws-frontend"
 version = "0.7.0"
 dependencies = [
- "insta",
  "jiff",
  "serde",
  "sqlparser",

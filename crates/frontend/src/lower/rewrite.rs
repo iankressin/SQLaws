@@ -9,8 +9,6 @@ use super::operators::ComparisonOp;
 use super::temporal::{TemporalType, TemporalValue};
 use super::{Lowerer, Result};
 
-/// The expression inside any parentheses. `sqlparser` gives a parenthesized expression the span
-/// of its contents, so stripping them keeps every reported span.
 pub(super) fn unwrap_nested(mut expr: &Expr) -> &Expr {
     while let Expr::Nested(inner) = expr {
         expr = inner;
@@ -18,7 +16,6 @@ pub(super) fn unwrap_nested(mut expr: &Expr) -> &Expr {
     expr
 }
 
-/// Joins `operands` left to right with `op`, or `None` when there are none.
 pub(super) fn fold(
     op: BinaryOp,
     operands: impl IntoIterator<Item = ScalarExpression>,
@@ -30,7 +27,6 @@ pub(super) fn negated_if(negated: bool, expr: ScalarExpression) -> ScalarExpress
     if negated { ScalarExpression::unary(UnaryOp::Not, expr) } else { expr }
 }
 
-/// The expression under any `NOT`s and parentheses, and whether an odd number of `NOT`s apply.
 pub(super) fn without_negation(expr: &Expr) -> (&Expr, bool) {
     let mut expr = unwrap_nested(expr);
     let mut invert = false;
@@ -72,8 +68,7 @@ impl Lowerer<'_> {
         let items =
             list.iter().map(|e| self.membership_operand(e, cx)).collect::<Result<Vec<_>>>()?;
         let common = self.list_type(&left, &items, cx.scope, span)?;
-        let items_count = items.len();
-        let mut comparisons = Vec::with_capacity(items_count);
+        let mut comparisons = Vec::with_capacity(items.len());
         for item in items {
             let pair = if let Some(ty) = common
                 && !is_column(&item)
@@ -84,8 +79,7 @@ impl Lowerer<'_> {
             };
             comparisons.push(self.lower_comparison(ComparisonOp::Eq, pair, span, cx.scope)?);
         }
-        disjunction(&mut comparisons.into_iter(), items_count)
-            .ok_or_else(|| self.unsupported("empty IN list", span))
+        disjunction(comparisons).ok_or_else(|| self.unsupported("empty IN list", span))
     }
 
     fn membership_operand(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<Operand> {
@@ -121,19 +115,13 @@ impl Lowerer<'_> {
         }
         let mut types = std::iter::once(left).chain(constants).filter_map(|v| v.sql_type(scope));
         let first = types.next().unwrap_or(SqlType::Text);
-        types
-            .try_fold(first, |a, b| {
-                wider_type(a, b)
-                    .ok_or_else(|| self.unsupported("incompatible types in IN list", span))
-            })
-            .map(Some)
+        let incompatible = || self.unsupported("incompatible types in IN list", span);
+        types.try_fold(first, |a, b| wider_type(a, b).ok_or_else(incompatible)).map(Some)
     }
 
     fn coerce_item(&self, item: Operand, ty: SqlType, span: Span) -> Result<Operand> {
         let value = self.resolve_operand(item, Some(ty))?;
-        let ScalarExpression::Literal(literal) = &value else {
-            return Ok(Operand::Typed(value));
-        };
+        let ScalarExpression::Literal(literal) = &value else { return Ok(Operand::Typed(value)) };
         if literal.sql_type() == Some(ty) {
             return Ok(Operand::Typed(value));
         }
@@ -159,15 +147,12 @@ fn is_column(value: &Operand) -> bool {
     matches!(value, Operand::Typed(ScalarExpression::Column(_)))
 }
 
-fn disjunction(
-    comparisons: &mut impl Iterator<Item = ScalarExpression>,
-    count: usize,
-) -> Option<ScalarExpression> {
-    let half = count / 2;
-    if half == 0 {
-        return comparisons.next();
+fn disjunction(mut comparisons: Vec<ScalarExpression>) -> Option<ScalarExpression> {
+    if comparisons.len() < 2 {
+        return comparisons.pop();
     }
-    let left = disjunction(comparisons, half)?;
-    let right = disjunction(comparisons, count - half)?;
+    let right_half = comparisons.split_off(comparisons.len() / 2);
+    let left = disjunction(comparisons)?;
+    let right = disjunction(right_half)?;
     Some(ScalarExpression::binary(BinaryOp::Or, left, right))
 }

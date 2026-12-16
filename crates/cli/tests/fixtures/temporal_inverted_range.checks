@@ -1,3 +1,2 @@
 -- check: schema_temporal.toml => error: range lower bound must be less than or equal to range upper bound
---   text: tests/fixtures/temporal_inverted_range.sql
 --   snapshot: temporal_inverted_range_stderr

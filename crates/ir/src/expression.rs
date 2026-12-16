@@ -37,16 +37,7 @@ impl Literal {
 
     #[must_use]
     pub const fn is_null(&self) -> bool {
-        match self {
-            Self::Null | Self::TypedNull(_) => true,
-            Self::Int(_)
-            | Self::Bool(_)
-            | Self::Text(_)
-            | Self::Date(_)
-            | Self::Timestamp(_)
-            | Self::TimestampTz(_)
-            | Self::Numeric(_) => false,
-        }
+        matches!(self, Self::Null | Self::TypedNull(_))
     }
 }
 
@@ -107,25 +98,20 @@ impl ScalarExpression {
     /// This node and every node below it, in pre-order.
     #[must_use]
     pub fn nodes(&self) -> Vec<&Self> {
-        let mut nodes = vec![self];
-        for child in self.children() {
-            nodes.extend(child.nodes());
-        }
-        nodes
-    }
-
-    #[must_use]
-    pub const fn as_column(&self) -> Option<&ColumnRef> {
-        match self {
-            Self::Column(column) => Some(column),
-            Self::Literal(_) | Self::Unary { .. } | Self::Binary { .. } => None,
-        }
+        let descendants = self.children().into_iter().flat_map(Self::nodes);
+        std::iter::once(self).chain(descendants).collect()
     }
 
     /// Every column reference in the expression, with repeats.
     #[must_use]
     pub fn columns(&self) -> Vec<&ColumnRef> {
-        self.nodes().into_iter().filter_map(Self::as_column).collect()
+        self.nodes()
+            .into_iter()
+            .filter_map(|node| match node {
+                Self::Column(column) => Some(column),
+                Self::Literal(_) | Self::Unary { .. } | Self::Binary { .. } => None,
+            })
+            .collect()
     }
 
     /// Splits a predicate into its top-level `AND` operands.
@@ -135,9 +121,7 @@ impl ScalarExpression {
     pub fn conjuncts(&self) -> Vec<&Self> {
         match self {
             Self::Binary { op: BinaryOp::And, left, right } => {
-                let mut parts = left.conjuncts();
-                parts.extend(right.conjuncts());
-                parts
+                [left.conjuncts(), right.conjuncts()].concat()
             }
             Self::Binary { .. } | Self::Column(_) | Self::Literal(_) | Self::Unary { .. } => {
                 vec![self]

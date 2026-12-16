@@ -1,10 +1,6 @@
-[session]
-time_zone = "UTC"
-date_order = "MDY"
-
-[[tables]]
-name = "int_binance_token_prices"
-columns = [
+session = { time_zone = "UTC", date_order = "MDY" }
+axioms = [{ kind = "unique", table = "int_binance_token_prices", columns = ["token", "open_time"] }]
+tables = [{ name = "int_binance_token_prices", columns = [
   { name = "token", type = "text", nullable = false },
   { name = "open_time", type = "timestamptz", nullable = false },
   { name = "close_time", type = "timestamptz", nullable = false },
@@ -12,9 +8,4 @@ columns = [
   { name = "high", type = "text" },
   { name = "low", type = "text" },
   { name = "close", type = "text" },
-]
-
-[[axioms]]
-kind = "unique"
-table = "int_binance_token_prices"
-columns = ["token", "open_time"]
+] }]

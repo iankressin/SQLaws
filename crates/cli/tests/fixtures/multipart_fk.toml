@@ -1,16 +1,9 @@
-[[tables]]
-schema = "billing"
-name = "invoices"
-columns = [
-  { name = "invoice_id", type = "int", nullable = false },
-  { name = "order_id", type = "int" },
-]
-
-[[tables]]
-schema = "public"
-name = "orders"
-columns = [
-  { name = "order_id", type = "int", nullable = false },
+tables = [
+  { schema = "billing", name = "invoices", columns = [
+    { name = "invoice_id", type = "int", nullable = false },
+    { name = "order_id", type = "int" },
+  ] },
+  { schema = "public", name = "orders", columns = [{ name = "order_id", type = "int", nullable = false }] },
 ]
 
 [[axioms]]

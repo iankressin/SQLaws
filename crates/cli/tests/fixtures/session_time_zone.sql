@@ -1,6 +1,7 @@
 -- check: schema_events.toml => Proven
--- check: schema_events_kolkata.toml => Violated
--- check: schema_events_sao_paulo.toml => Proven
+-- check: schema_events.toml with session = { time_zone = "+05:30" } => Violated
+--   counterexample 0: column(/output, seen_at) = [{"TimestampTz": "2026-10-31 18:30:00+00"}, {"TimestampTz": "2026-10-31 18:30:00+00"}]
+-- check: schema_events.toml with session = { time_zone = "America/Sao_Paulo" } => Proven
 -- check: schema_events_unknown_zone.toml => error: invalid time_zone "Mars/Olympus_Mons"
 --   snapshot: session_unknown_time_zone_stderr
 -- @law unique(event_day)

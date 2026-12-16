@@ -35,16 +35,32 @@ struct Vocabulary {
 #[derive(Debug)]
 pub(crate) struct TextDecoder<'a> {
     domain: &'a TextDomain,
-    extras: BTreeMap<i128, String>,
+    synthetic_labels: SyntheticLabels,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SyntheticLabels {
+    labels: BTreeMap<i128, String>,
     next_id: u64,
 }
 
-impl TextDomain {
-    #[cfg(test)]
-    pub(crate) fn from_plan(plan: &RelationalExpression) -> Self {
-        Self::from_plans([plan])
+impl SyntheticLabels {
+    pub(crate) fn label(&mut self, id: i128, prefix: char, taken: impl Fn(&str) -> bool) -> String {
+        self.labels.entry(id).or_insert_with(|| mint(&mut self.next_id, prefix, taken)).clone()
     }
+}
 
+fn mint(next_id: &mut u64, prefix: char, taken: impl Fn(&str) -> bool) -> String {
+    loop {
+        let candidate = format!("{prefix}{next_id}");
+        *next_id = next_id.saturating_add(1);
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+}
+
+impl TextDomain {
     #[cfg(test)]
     pub(crate) fn from_plans<'a>(
         plans: impl IntoIterator<Item = &'a RelationalExpression>,
@@ -59,7 +75,10 @@ impl TextDomain {
     ) -> Result<Self> {
         let mut collected = Vocabulary::default();
         for plan in plans {
-            collect_plan_literals(plan, &mut collected);
+            collected.ordered |= plan.nodes().into_iter().any(needs_text_order);
+            for scalar in plan.scalar_nodes() {
+                collect_scalar_literal(scalar, &mut collected);
+            }
         }
         if !collected.patterns.is_empty() {
             let slots = ranks::text_slots(catalog, bound)?;
@@ -103,7 +122,7 @@ impl TextDomain {
     }
 
     pub(crate) fn decoder(&self) -> TextDecoder<'_> {
-        TextDecoder { domain: self, extras: BTreeMap::new(), next_id: 0 }
+        TextDecoder { domain: self, synthetic_labels: SyntheticLabels::default() }
     }
 }
 
@@ -118,29 +137,8 @@ impl TextDecoder<'_> {
         if let Some(known) = decoded {
             return known;
         }
-        if let Some(existing) = self.extras.get(&id) {
-            return existing.clone();
-        }
-        let fresh = self.next_synthetic_name();
-        self.extras.insert(id, fresh.clone());
-        fresh
-    }
-
-    fn next_synthetic_name(&mut self) -> String {
-        loop {
-            let candidate = format!("s{}", self.next_id);
-            self.next_id = self.next_id.saturating_add(1);
-            if self.domain.id_for_literal(&candidate).is_none() {
-                return candidate;
-            }
-        }
-    }
-}
-
-fn collect_plan_literals(plan: &RelationalExpression, out: &mut Vocabulary) {
-    out.ordered |= plan.nodes().into_iter().any(needs_text_order);
-    for scalar in plan.scalar_nodes() {
-        collect_scalar_literal(scalar, out);
+        let literal = |name: &str| self.domain.id_for_literal(name).is_some();
+        self.synthetic_labels.label(id, 's', literal)
     }
 }
 
@@ -175,123 +173,4 @@ fn collect_scalar_literal(scalar: &ScalarExpression, out: &mut Vocabulary) {
 }
 
 #[cfg(test)]
-mod tests {
-
-    use super::TextDomain;
-    use crate::test_support::test_prelude::*;
-
-    fn text_eq(name: &str, value: &str) -> ScalarExpression {
-        eq(col(name), lit_text(value))
-    }
-
-    fn project_texts(input: RelationalExpression, literals: &[&str]) -> RelationalExpression {
-        let item = |(idx, literal): (usize, &&str)| ProjectionItem {
-            expr: lit_text(literal),
-            alias: ColumnName::new(format!("c{idx}")),
-        };
-        let items = literals.iter().enumerate().map(item).collect();
-        RelationalExpression::Project { input: Box::new(input), items }
-    }
-
-    fn build_composite_plan() -> RelationalExpression {
-        let literal_eq = |name, literal| eq(col(name), lit(literal));
-        let flag_or_note = bin(
-            BinaryOp::Or,
-            literal_eq("flag", Literal::Bool(true)),
-            literal_eq("note", Literal::Null),
-        );
-        let non_text_pred = bin(BinaryOp::And, literal_eq("count", Literal::Int(7)), flag_or_note);
-        let or_text = bin(BinaryOp::Or, text_eq("status", "zebra"), text_eq("kind", "alpha"));
-        let text_pred = un(UnaryOp::Not, or_text);
-        let filtered_left = filter(scan("orders"), bin(BinaryOp::And, non_text_pred, text_pred));
-        let kind_not_alpha = bin(BinaryOp::Neq, col("kind"), lit_text("alpha"));
-        let renamed_right = RelationalExpression::Rename {
-            input: Box::new(filter(scan("customers"), text_eq("tier", "delta"))),
-            alias: RelationName::new("vip"),
-        };
-        let on = bin(BinaryOp::And, text_eq("region", "mango"), kind_not_alpha);
-        let joined = join(JoinKind::Left, filtered_left, renamed_right, on);
-        let count_all =
-            AggregateExpression { op: AggOp::count_star(), alias: ColumnName::new("n") };
-        let aggregated = RelationalExpression::Aggregate {
-            input: Box::new(joined),
-            group_by: vec![uref("status")],
-            aggregates: vec![count_all],
-        };
-        RelationalExpression::Distinct {
-            input: Box::new(project_texts(aggregated, &["beta", "zebra"])),
-        }
-    }
-
-    type LiteralIds<'a> = &'a [(&'a str, Option<i64>)];
-    type Decodings<'a> = &'a [(i128, &'a str)];
-
-    fn assert_decodes(domain: &TextDomain, ids: LiteralIds<'_>, sequence: Decodings<'_>) {
-        for &(literal, id) in ids {
-            assert_eq!(domain.id_for_literal(literal), id, "id of {literal:?}");
-        }
-        let mut decoder = domain.decoder();
-        let mut synthetic = BTreeSet::new();
-        for &(id, name) in sequence {
-            assert_eq!(decoder.decode(id), name, "decode({id})");
-            if domain.id_for_literal(name).is_none() {
-                synthetic.insert(id);
-            }
-            assert_eq!(decoder.extras.len(), synthetic.len(), "extras after decode({id})");
-        }
-    }
-
-    #[test]
-    fn text_domains_sort_and_deduplicate_literals_of_every_plan_and_decode_unknown_ids_freshly() {
-        let plan = build_composite_plan();
-        let domain = TextDomain::from_plan(&plan);
-        assert_eq!(domain, TextDomain::from_plan(&plan));
-        let literals = ["alpha", "beta", "delta", "mango", "zebra"];
-        let mut ids: Vec<_> =
-            (0..).zip(literals).map(|(id, literal)| (literal, Some(id))).collect();
-        ids.push(("missing", None));
-        let decodes: Vec<_> = (0..).zip(literals).collect();
-        assert_decodes(&domain, &ids, &decodes);
-        let cases: [(&[&str], LiteralIds<'_>, Decodings<'_>); 3] = [
-            (
-                &["beta", "alpha"],
-                &[],
-                &[
-                    (0, "alpha"),
-                    (1, "beta"),
-                    (-1, "s0"),
-                    (99, "s1"),
-                    (i128::MAX, "s2"),
-                    (i128::MIN, "s3"),
-                    (i128::MAX, "s2"),
-                    (-1, "s0"),
-                    (99, "s1"),
-                    (i128::MIN, "s3"),
-                ],
-            ),
-            (
-                &["s0", "s1", "alpha"],
-                &[("alpha", Some(0)), ("s0", Some(1)), ("s1", Some(2))],
-                &[(0, "alpha"), (1, "s0"), (2, "s1"), (3, "s2"), (-1, "s3"), (3, "s2"), (-1, "s3")],
-            ),
-            (&["s0", "s2"], &[], &[(10, "s1"), (11, "s3"), (10, "s1"), (11, "s3")]),
-        ];
-        for (literals, ids, sequence) in cases {
-            let domain = TextDomain::from_plan(&project_texts(scan("items"), literals));
-            assert_decodes(&domain, ids, sequence);
-        }
-        let scan_only = TextDomain::from_plan(&scan("empty"));
-        let non_text_plan = filter(scan("empty"), eq(col("id"), lit_int(42)));
-        assert_eq!(scan_only, TextDomain::from_plan(&non_text_plan));
-        let ids = [("s0", None), ("", None)];
-        assert_decodes(&scan_only, &ids, &[(0, "s0"), (0, "s0"), (-1, "s1"), (99, "s2")]);
-        let named = |value: &str| filter(scan("t"), text_eq("name", value));
-        let (b, a) = (named("b"), named("a"));
-        let domain = TextDomain::from_plans([&b, &a, &b]);
-        assert_eq!(domain.id_for_literal("a"), Some(0));
-        assert_eq!(domain.id_for_literal("b"), Some(1));
-        assert_eq!(TextDomain::from_plans([&a]), TextDomain::from_plan(&a));
-        let none: [&RelationalExpression; 0] = [];
-        assert_eq!(TextDomain::from_plans(none).id_for_literal("a"), None);
-    }
-}
+mod tests;

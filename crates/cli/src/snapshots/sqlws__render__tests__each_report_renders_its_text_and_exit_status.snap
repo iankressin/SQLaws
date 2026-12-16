@@ -1,0 +1,57 @@
+---
+source: crates/cli/src/render.rs
+expression: "String::from_utf8(rendered).unwrap()"
+---
+--- an empty report renders nothing (exit status Pass)
+--- proven results pluralize the row bound (exit status Pass)
+==> queries/a.sql (bound: 1)
+PASS  not_null(id)  [proven up to 1 row/table]
+PASS  unique(id)  [proven up to 4 rows/table]
+PASS  preserves_sum(public.items.price -> sum_price)  [proven up to 2 rows/table]
+--- every cell type (exit status Violated)
+==> queries/orders.sql (bound: 3)
+FAIL  not_null(id)  [counterexample found: 2 input rows]
+  Violation: id is NULL
+  Input table: public.orders (2 rows)
+  ┌────────┬────────┬───────┬────────┬───────┬────────┐
+  │ id     ┆ active ┆ note  ┆ empty  ┆ token ┆ amount │
+  ╞════════╪════════╪═══════╪════════╪═══════╪════════╡
+  │ 1      ┆ true   ┆ "ok"  ┆ <NULL> ┆ v0    ┆ -0.001 │
+  ├╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┤
+  │ <NULL> ┆ false  ┆ "bad" ┆ <NULL> ┆ v1    ┆ NaN    │
+  └────────┴────────┴───────┴────────┴───────┴────────┘
+  Query output (1 row)
+  ┌────────┐
+  │ id     │
+  ╞════════╡
+  │ <NULL> │
+  └────────┘
+--- zero input rows print no grids (exit status Violated)
+==> queries/zero.sql (bound: 2)
+FAIL  preserves_sum(public.empty_tbl.id -> id)  [counterexample found: 0 input rows]
+  Violation: SUM(id) = 1, SUM(public.empty_tbl.id) = NULL
+  Input table: public.empty_tbl (0 rows)
+  Query output (0 rows)
+--- empty then one-row input table (exit status Violated)
+==> queries/empty.sql (bound: 2)
+FAIL  unique(id, nulls_distinct = true)  [counterexample found: 1 input row]
+  Violation: id = 7: 2 rows
+  Input table: public.a_empty (0 rows)
+  Input table: public.b_single (1 row)
+  ┌────┐
+  │ id │
+  ╞════╡
+  │ 7  │
+  └────┘
+  Query output (0 rows)
+--- fail, violation, pass, blank line, next file (exit status Violated)
+==> queries/sample.sql (bound: 2)
+FAIL  not_null(a)  [counterexample found: 0 input rows]
+  Violation: a is NULL
+  Input table: public.t (0 rows)
+  Query output (0 rows)
+PASS  unique(a)  [proven up to 2 rows/table]
+
+==> second.sql (bound: 3)
+PASS  not_null(b)  [proven up to 3 rows/table]
+--- end

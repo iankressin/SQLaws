@@ -27,12 +27,6 @@ impl VerificationBound {
     }
 }
 
-impl From<NonZeroUsize> for VerificationBound {
-    fn from(value: NonZeroUsize) -> Self {
-        Self(value)
-    }
-}
-
 impl fmt::Display for VerificationBound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
@@ -49,9 +43,7 @@ pub struct VerificationSpec {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
-
-    use super::VerificationBound;
+    use super::*;
 
     #[test]
     fn verification_bound_rejects_zero_and_preserves_nonzero_values() {
@@ -62,6 +54,5 @@ mod tests {
         let three = VerificationBound::new(3).expect("3 is non-zero");
         assert_eq!(three.get(), 3);
         assert_eq!(three.to_string(), "3");
-        assert_eq!(VerificationBound::from(NonZeroUsize::new(3).unwrap()), three);
     }
 }

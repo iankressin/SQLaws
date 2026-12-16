@@ -1,3 +1,3 @@
 -- check: schema.toml => error: ordr_id
---   text: tests/fixtures/bad_law_column.sql
 --   snapshot: bad_law_column_stderr
+-- check: schema.toml --format json tests/fixtures/passing_order_totals.sql => error: ordr_id

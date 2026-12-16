@@ -7,6 +7,7 @@ use sqlws_ir::{BinaryOp, ScalarExpression, UnaryOp};
 use crate::error::FrontendError;
 
 use super::Lowerer;
+use super::rewrite::negated_if;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ComparisonOp {
@@ -24,7 +25,6 @@ pub(super) enum Side {
     Right,
 }
 
-/// How an operator's operands are typed and lowered.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum OperatorKind {
     Comparison(ComparisonOp),
@@ -104,11 +104,9 @@ impl ComparisonOp {
             Self::Lte => (right, left, true),
             Self::Eq | Self::Neq => return self.apply(left, right),
         };
-        let before = ScalarExpression::binary(BinaryOp::TextBefore, a, b);
-        if negate { ScalarExpression::unary(UnaryOp::Not, before) } else { before }
+        negated_if(negate, ScalarExpression::binary(BinaryOp::TextBefore, a, b))
     }
 
-    /// Whether `left OP right` holds for operands ordered as `ordering`.
     pub(super) const fn holds(self, ordering: Ordering) -> bool {
         match self {
             Self::Eq => ordering.is_eq(),

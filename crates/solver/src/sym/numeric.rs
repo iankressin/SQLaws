@@ -49,6 +49,13 @@ impl SymNumeric {
     pub(crate) fn null() -> Self {
         Self { is_null: Bool::from_bool(true), val: SymNumericVal::finite(real_zero()) }
     }
+
+    pub(crate) fn ite(take: &Bool, new: &Self, old: &Self) -> Self {
+        let is_null = take.ite(&new.is_null, &old.is_null);
+        let kind = take.ite(&new.val.kind, &old.val.kind);
+        let finite = take.ite(&new.val.finite, &old.val.finite);
+        Self { is_null, val: SymNumericVal { kind, finite } }
+    }
 }
 
 impl SymNumericVal {
@@ -86,15 +93,10 @@ impl SymNumericVal {
     // infinities, an infinity if either side is one, and the exact sum otherwise.
     pub(crate) fn add(&self, other: &Self) -> Self {
         let either = |kind| Bool::or(&[&self.is_kind(kind), &other.is_kind(kind)]);
+        let both = |left, right| Bool::and(&[&self.is_kind(left), &other.is_kind(right)]);
         let opposite_infinities = Bool::or(&[
-            &Bool::and(&[
-                &self.is_kind(NumericKind::NegInfinity),
-                &other.is_kind(NumericKind::Infinity),
-            ]),
-            &Bool::and(&[
-                &self.is_kind(NumericKind::Infinity),
-                &other.is_kind(NumericKind::NegInfinity),
-            ]),
+            &both(NumericKind::NegInfinity, NumericKind::Infinity),
+            &both(NumericKind::Infinity, NumericKind::NegInfinity),
         ]);
         let is_nan = Bool::or(&[&either(NumericKind::NaN), &opposite_infinities]);
         let kind = kind_by_precedence(
@@ -120,10 +122,7 @@ fn kind_by_precedence(is_nan: &Bool, has_infinity: &Bool, has_neg_infinity: &Boo
 
 // PostgreSQL casts int to numeric exactly.
 pub(crate) fn promote_int_to_numeric(value: &SymInt) -> SymNumeric {
-    SymNumeric {
-        is_null: value.is_null.clone(),
-        val: SymNumericVal::finite(Real::from_int(&value.val)),
-    }
+    value.map(|int| SymNumericVal::finite(Real::from_int(int)))
 }
 
 pub(crate) fn numeric_literal_val(value: &Numeric) -> Result<SymNumericVal> {
@@ -176,7 +175,6 @@ impl NumericSumTerms {
     }
 }
 
-/// Sums the values whose flag holds, like [`super::sum_ints`].
 pub(crate) fn sum_numerics<'a>(
     counted: impl IntoIterator<Item = (&'a SymVal, &'a Bool)>,
 ) -> Result<SymNumeric> {
@@ -186,6 +184,3 @@ pub(crate) fn sum_numerics<'a>(
     }
     Ok(terms.total())
 }
-
-#[cfg(test)]
-mod tests;

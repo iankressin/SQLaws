@@ -1,45 +1,51 @@
 use std::fs;
+use std::io::ErrorKind;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use std::os::windows::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
 use std::process::{ExitStatus, Output};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, bounded};
-use ls_types::{Diagnostic, DiagnosticSeverity, Position, PublishDiagnosticsParams, Range, Uri};
-use lsp_server::{Connection, Message, Notification, Request, Response};
+use ls_types::{DiagnosticSeverity, Position, PublishDiagnosticsParams, Range, Uri};
+use lsp_server::{Connection, Message, Response};
 use serde_json::{Value, json};
-use sqlws_frontend::{
-    TextSpan, check_sql_syntax, diagnostic_span, parse_schema_toml, parse_sql_directives,
-    prepare_query,
-};
+use sqlws_frontend::{TextSpan, parse_schema_toml, parse_sql_directives, prepare_query};
 
 use crate::check::{CheckError, CheckJob};
 use crate::diagnostics::{Analysis, analyze};
+use crate::help::code_block;
 use crate::position::{offset, range};
 use crate::report::{FileReport, decode};
-use crate::schema::{SchemaState, resolve};
+use crate::results::counterexample_text;
+use crate::schema::{SchemaState, read_limited, read_query, read_schemas, resolve};
 use crate::server::{Worker, serve, serve_with_worker};
 use crate::session::{Session, Trigger};
 use crate::worker;
 
-const SCHEMA: &str = r#"
-[[tables]]
-name = "orders"
-columns = [{ name = "order_id", type = "int", nullable = false }]
-"#;
+mod support;
+
+use support::{
+    Project, SCHEMA, assert_errors, assert_unavailable, at, change_params, document, editor_open,
+    editor_result, exit, initialize, notify, open_params, published, range_of, receive, request,
+    send_request,
+};
+
 const VALID: &str = "-- @law unique(order_id)\nSELECT order_id FROM orders";
 
 type CheckResult = Result<FileReport, CheckError>;
 
 fn test_uri() -> Uri {
-    let root = std::path::absolute(std::env::temp_dir())
-        .unwrap()
-        .join(format!("sqlws tests {}", std::process::id()));
-    Uri::from_file_path(root.join("query.sql")).unwrap()
-}
-
-fn range_of(start: (u32, u32), end: (u32, u32)) -> Range {
-    Range::new(Position::new(start.0, start.1), Position::new(end.0, end.1))
+    let temp = std::path::absolute(std::env::temp_dir()).unwrap();
+    let dir = format!("sqlws tests {}", std::process::id());
+    Uri::from_file_path(temp.join(dir).join("query.sql")).unwrap()
 }
 
 fn clock() -> impl Fn(u64) -> Instant {
@@ -47,66 +53,8 @@ fn clock() -> impl Fn(u64) -> Instant {
     move |ms| start + Duration::from_millis(ms)
 }
 
-struct Project(PathBuf);
-
-impl Project {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("sqlws {name} {}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn uri(&self, file: &str) -> Uri {
-        Uri::from_file_path(self.0.join(file)).unwrap()
-    }
-
-    fn write(&self, file: &str, text: &str) -> PathBuf {
-        let path = self.0.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
-        path
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn open_params(uri: &Uri, text: &str) -> Value {
-    json!({"textDocument": {"uri": uri, "languageId": "sql", "version": 1, "text": text}})
-}
-
-fn change_params(uri: &Uri, version: i32, text: &str) -> Value {
-    json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]})
-}
-
-fn document(uri: &Uri) -> Value {
-    json!({"textDocument": {"uri": uri}})
-}
-
-fn receive(client: &Connection) -> Message {
-    client.receiver.recv_timeout(Duration::from_secs(3)).unwrap()
-}
-
-fn send_request(client: &Connection, id: i32, method: &str, params: Value) {
-    client.sender.send(Request::new(id.into(), method.to_owned(), params).into()).unwrap();
-}
-
-fn request(client: &Connection, id: i32, method: &str, params: Value) -> Response {
-    send_request(client, id, method, params);
-    let Message::Response(response) = receive(client) else { panic!("expected a response") };
-    assert_eq!(response.id, id.into());
-    response
-}
-
 fn error_code(client: &Connection, id: i32, method: &str, params: Value) -> i32 {
     request(client, id, method, params).error.unwrap().code
-}
-
-fn notify(client: &Connection, method: &str, params: Value) {
-    client.sender.send(Notification::new(method.to_owned(), params).into()).unwrap();
 }
 
 fn connect(
@@ -115,8 +63,7 @@ fn connect(
 ) -> (Connection, JoinHandle<()>) {
     let (server, client) = Connection::memory();
     let handle = thread::spawn(move || run_server(&server));
-    assert!(request(&client, 1, "initialize", init).error.is_none());
-    notify(&client, "initialized", json!({}));
+    initialize(&client, init);
     (client, handle)
 }
 
@@ -131,33 +78,8 @@ fn editor_client(
 }
 
 fn shutdown(client: &Connection, handle: JoinHandle<()>) {
-    assert!(request(client, 2, "shutdown", Value::Null).error.is_none());
-    notify(client, "exit", Value::Null);
+    exit(client);
     handle.join().unwrap();
-}
-
-fn editor_open(client: &Connection, uri: &Uri, text: &str) {
-    notify(client, "textDocument/didOpen", open_params(uri, text));
-}
-
-fn published(client: &Connection, uri: &Uri, version: i32) -> Vec<Diagnostic> {
-    let Message::Notification(note) = receive(client) else { panic!("expected diagnostics") };
-    assert_eq!(note.method, "textDocument/publishDiagnostics");
-    let params: PublishDiagnosticsParams = serde_json::from_value(note.params).unwrap();
-    assert_eq!(params.uri.as_str(), uri.as_str());
-    assert_eq!(params.version, Some(version));
-    params.diagnostics
-}
-
-fn editor_result(client: &Connection, method: &str, params: Value) -> Value {
-    let response = request(client, 3, method, params);
-    assert!(response.error.is_none(), "{method}: {:?}", response.error);
-    response.result.unwrap()
-}
-
-fn at(client: &Connection, uri: &Uri, method: &str, line: u32, column: u32) -> Value {
-    let params = json!({"textDocument": {"uri": uri}, "position": Position::new(line, column)});
-    editor_result(client, method, params)
 }
 
 fn actions(client: &Connection, uri: &Uri) -> Value {
@@ -193,14 +115,7 @@ fn assert_edits(schema: &Path, steps: &[EditStep]) {
     editor_open(&client, &uri, "SELECT 1");
     for (version, (text, expected)) in (2..).zip(steps) {
         notify(&client, "textDocument/didChange", change_params(&uri, version, text));
-        let errors = published(&client, &uri, version);
-        assert_eq!(errors.len(), expected.len(), "{text}");
-        for (error, (range, part)) in errors.iter().zip(*expected) {
-            assert_eq!(error.source.as_deref(), Some("sqlws"));
-            assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
-            assert_eq!(error.range, *range);
-            assert!(error.message.contains(part), "{}", error.message);
-        }
+        assert_errors(&published(&client, &uri, version), expected);
     }
     shutdown(&client, handle);
 }
@@ -263,6 +178,9 @@ fn session_lifecycle() {
     assert_eq!(request(&client, 5, "shutdown", Value::Null).result, Some(Value::Null));
     notify(&client, "exit", Value::Null);
     handle.join().unwrap().unwrap();
+    let (server, client) = Connection::memory();
+    notify(&client, "exit", Value::Null);
+    assert!(serve(&server).is_err());
 }
 
 #[test]
@@ -286,21 +204,10 @@ fn versioned_buffers() {
         session.change(serde_json::from_value(ignored).unwrap(), now).unwrap();
         assert_eq!(state(&session), (text.clone(), version, current));
     }
-    save(&mut session, &uri, now);
-    assert_eq!(session.documents[&uri].saved_revision, Some(current));
     session.close(&uri);
     assert!(!session.documents.contains_key(&uri));
     open_buffer(&mut session, &uri, "SELECT 1", now);
-    let reopened = &session.documents[&uri];
-    assert!(![first, current].contains(&reopened.revision));
-    assert_eq!(reopened.saved_revision, None);
-}
-
-#[test]
-fn exit_without_shutdown_fails() {
-    let (server, client) = Connection::memory();
-    notify(&client, "exit", Value::Null);
-    assert!(serve(&server).is_err());
+    assert!(![first, current].contains(&session.documents[&uri].revision));
 }
 
 #[test]
@@ -316,7 +223,7 @@ fn overdue_polls_allow_queued_edits_and_shutdown() {
     let start = Instant::now();
     let mut now = start;
     let mut sent = 1;
-    crate::server::serve_with_clock(&server, || {
+    let overdue_clock = || {
         if sent == 1 && client.receiver.len() == 2 {
             notify(&client, "textDocument/didChange", change_params(&uri, 2, VALID));
             sent = 2;
@@ -328,13 +235,10 @@ fn overdue_polls_allow_queued_edits_and_shutdown() {
         now += Duration::from_secs(2);
         assert!(now < start + Duration::from_secs(30), "overdue polls starved queued messages");
         now
-    })
-    .unwrap();
+    };
+    serve_with_worker(&server, overdue_clock, worker::run).unwrap();
     assert!(matches!(receive(&client), Message::Response(_)));
-    let errors = published(&client, &uri, 1);
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].source.as_deref(), Some("sqlws"));
-    assert_eq!(errors[0].severity, Some(DiagnosticSeverity::ERROR));
+    assert_errors(&published(&client, &uri, 1), &[(range_of((1, 7), (1, 8)), "SQL parse error")]);
     assert!(published(&client, &uri, 2).is_empty());
     let Message::Response(response) = receive(&client) else { panic!("expected shutdown") };
     assert_eq!((response.id, response.result), (2.into(), Some(Value::Null)));
@@ -351,6 +255,7 @@ fn positions_round_trip() {
         (text, 9, Position::new(1, 1)),
         ("x\n", 2, Position::new(1, 0)),
         ("x\ry", 2, Position::new(1, 0)),
+        ("-- @law unique(order_id)\r\nSELECT 'é🦀', ) FROM orders", 43, Position::new(1, 14)),
     ] {
         let span = TextSpan { offset: byte, len: 0 };
         assert_eq!(range(input, span), Some(Range::new(position, position)));
@@ -369,14 +274,35 @@ fn positions_round_trip() {
 }
 
 #[test]
-fn parser_error_after_same_line_unicode() {
-    let sql = "-- header\r\nSELECT 'é🦀', ) FROM orders";
-    let error = check_sql_syntax(sql).unwrap_err();
-    let span = diagnostic_span(sql, &error).unwrap();
-    assert_eq!(&sql[span.offset..span.offset + span.len], ")");
-    let expected = range_of((1, 14), (1, 15));
-    assert_eq!(range(sql, span), Some(expected));
-    assert_eq!(offset(sql, expected.start), Some(span.offset));
+fn counterexample_hover() {
+    let row = json!({"cells": [
+        "Null", {"Text": "NULL"}, {"Numeric": "12345678901234567890.123456789"},
+        {"Timestamp": "2026-11-01 10:11:12.5"}, {"TimestampTz": "2026-11-01 10:11:12.5+00"}
+    ]});
+    let example = serde_json::from_value(json!({
+        "inputs": {
+            "public.payments": {"columns": ["id"], "rows": []},
+            "public.orders": {"columns": ["note\tx"], "rows": [
+                {"cells": [{"Text": "a\nb\t\"quoted\""}]}
+            ]}
+        },
+        "output": {"columns": ["a", "b", "c", "d", "e"], "rows": [row, row]}
+    }))
+    .unwrap();
+    let text = counterexample_text(&example);
+    let line = "NULL\t\"NULL\"\t12345678901234567890.123456789\t2026-11-01 10:11:12.5\t2026-11-01 10:11:12.5+00";
+    assert_eq!(
+        text,
+        format!(
+            "public.orders\nnote\\tx\n\"a\\nb\\t\\\"quoted\\\"\"\n\npublic.payments\nid\n(empty)\n\nQuery output\na\tb\tc\td\te\n{line}\n{line}"
+        )
+    );
+}
+
+#[test]
+fn counterexample_cannot_close_markdown_fence() {
+    let content = "order_id\n````\n[link](x)";
+    assert_eq!(code_block(content, ""), format!("`````\n{content}\n`````"));
 }
 
 #[test]
@@ -468,9 +394,8 @@ fn open_all(session: &mut Session, uris: &[&Uri], now: Instant) {
 }
 
 fn edit(session: &mut Session, uri: &Uri, version: i32, text: &str, now: Instant) {
-    session
-        .change(serde_json::from_value(change_params(uri, version, text)).unwrap(), now)
-        .unwrap();
+    let params = serde_json::from_value(change_params(uri, version, text)).unwrap();
+    session.change(params, now).unwrap();
 }
 
 fn save(session: &mut Session, uri: &Uri, now: Instant) {
@@ -520,7 +445,6 @@ fn save_refreshes_schema_and_flushes_pending_edit() {
     let document = &session.documents[&a];
     assert!(document.analysis.lines[0].kind.is_none());
     assert!(document.analysis.check_input.is_none());
-    assert!(document.saved_revision.is_none());
     assert!(session.tick(at(460))[0].diagnostics.is_empty());
     assert!(session.documents[&a].analysis.check_input.is_none());
 }
@@ -538,6 +462,19 @@ fn schema_selection() {
     assert_eq!(resolve(&query, &root, None), Some(child_schema));
     assert_eq!(resolve(&query, &root, Some(&override_path)), Some(override_path));
     assert_eq!(resolve(&query, &root, Some(Path::new("absent"))), Some(root.join("absent")));
+}
+
+#[test]
+fn bounded_reads_detect_growth_and_oversized_files() {
+    assert_eq!(read_limited(b"abcd".as_slice(), 4).unwrap(), b"abcd");
+    assert_eq!(read_limited(b"abcde".as_slice(), 4), Err(ErrorKind::FileTooLarge));
+    let project = Project::new("limits");
+    let path = project.0.join("schema.toml");
+    fs::File::create(&path).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
+    assert_eq!(read_schemas([path.as_path()].into())[&path], Err(ErrorKind::FileTooLarge));
+    assert_eq!(read_query(&path, VALID.len()), Err(ErrorKind::FileTooLarge));
+    fs::write(&path, "\r\n\r\n").unwrap();
+    assert_eq!(read_query(&path, 2).unwrap(), "\r\n\r\n");
 }
 
 #[test]
@@ -728,15 +665,9 @@ fn start_check(session: &mut Session, uri: &Uri) -> (CheckJob, Receiver<()>) {
 
 fn output(code: u8, report: &Value) -> Output {
     #[cfg(unix)]
-    let status = {
-        use std::os::unix::process::ExitStatusExt;
-        ExitStatus::from_raw(i32::from(code) << 8)
-    };
+    let status = ExitStatus::from_raw(i32::from(code) << 8);
     #[cfg(windows)]
-    let status = {
-        use std::os::windows::process::ExitStatusExt;
-        ExitStatus::from_raw(u32::from(code))
-    };
+    let status = ExitStatus::from_raw(u32::from(code));
     Output { status, stdout: serde_json::to_vec(report).unwrap(), stderr: Vec::new() }
 }
 
@@ -768,6 +699,12 @@ fn proven(job: &CheckJob) -> CheckResult {
     decode(&output(0, &proofs(job)), job)
 }
 
+fn replaced(report: &Value, pointer: &str, value: Value) -> Value {
+    let mut changed = report.clone();
+    *changed.pointer_mut(pointer).unwrap() = value;
+    changed
+}
+
 #[test]
 fn check_status_and_shape() {
     let sql = "-- @bound 4\n-- @law unique(order_id)\n-- @law unique(other)\n-- @law unique(other)\nSELECT order_id, order_id AS other FROM orders";
@@ -783,48 +720,36 @@ fn check_status_and_shape() {
     assert!(matches!(decode(&output(2, &good), &job), Err(CheckError::Failed(_))));
     #[cfg(unix)]
     {
-        use std::os::unix::process::ExitStatusExt;
         let signal = Output { status: ExitStatus::from_raw(9), ..output(0, &good) };
         assert!(matches!(decode(&signal, &job), Err(CheckError::Failed(_))));
     }
     let malformed = Output { stdout: b"{".to_vec(), ..output(0, &good) };
     assert!(matches!(decode(&malformed, &job), Err(CheckError::Incompatible)));
-    let reject = |code, value: &Value| {
-        assert!(matches!(decode(&output(code, value), &job), Err(CheckError::Incompatible)));
-    };
-    reject(1, &good);
-    reject(0, &bad);
-    for (pointer, replacement) in [
-        ("/schema", json!("other.toml")),
-        ("/files/0/query", json!("other.sql")),
-        ("/files/0/bound", json!(3)),
-        ("/files/0/results/1/outcome/Proven/bound", json!(3)),
-        ("/files/0/results/1/outcome", json!({"Unknown": {}})),
-        ("/files/0/results/1/label/part_of", json!("other")),
-        ("/files/0/results/1/violation", json!("unexpected")),
-    ] {
-        let mut changed = good.clone();
-        *changed.pointer_mut(pointer).unwrap() = replacement;
-        reject(0, &changed);
-    }
     let mut missing = good.clone();
     missing["files"][0]["results"][0].as_object_mut().unwrap().remove("violation");
-    reject(0, &missing);
-    for value in [Value::Null, json!("   ")] {
-        let mut empty = bad.clone();
-        empty["files"][0]["results"][0]["violation"] = value;
-        reject(1, &empty);
-    }
-    let mut swapped = good.clone();
-    swapped["files"][0]["results"].as_array_mut().unwrap().swap(0, 1);
-    reject(0, &swapped);
-    for pointer in ["/files", "/files/0/results"] {
-        let mut changed = good.clone();
-        let array = changed.pointer_mut(pointer).unwrap().as_array_mut().unwrap();
-        array.push(array[0].clone());
-        reject(0, &changed);
-        changed.pointer_mut(pointer).unwrap().as_array_mut().unwrap().truncate(0);
-        reject(0, &changed);
+    let file_json = &good["files"][0];
+    let (first, second, third) =
+        (&file_json["results"][0], &file_json["results"][1], &file_json["results"][2]);
+    for (code, report) in [
+        (1, good.clone()),
+        (0, bad.clone()),
+        (0, replaced(&good, "/schema", json!("other.toml"))),
+        (0, replaced(&good, "/files/0/query", json!("other.sql"))),
+        (0, replaced(&good, "/files/0/bound", json!(3))),
+        (0, replaced(&good, "/files/0/results/1/outcome/Proven/bound", json!(3))),
+        (0, replaced(&good, "/files/0/results/1/outcome", json!({"Unknown": {}}))),
+        (0, replaced(&good, "/files/0/results/1/label/part_of", json!("other"))),
+        (0, replaced(&good, "/files/0/results/1/violation", json!("unexpected"))),
+        (0, missing),
+        (1, replaced(&bad, "/files/0/results/0/violation", Value::Null)),
+        (1, replaced(&bad, "/files/0/results/0/violation", json!("   "))),
+        (0, replaced(&good, "/files/0/results", json!([second, first, third]))),
+        (0, replaced(&good, "/files/0/results", json!([first, second, third, first]))),
+        (0, replaced(&good, "/files/0/results", json!([]))),
+        (0, replaced(&good, "/files", json!([file_json, file_json]))),
+        (0, replaced(&good, "/files", json!([]))),
+    ] {
+        assert!(matches!(decode(&output(code, &report), &job), Err(CheckError::Incompatible)));
     }
 }
 
@@ -840,8 +765,7 @@ fn malformed_counterexample_invalidates_neighboring_proofs() {
     assert_eq!(decode(&output(1, &report), &job).unwrap().results.len(), 2);
     for table in ["inputs/public.orders", "output"] {
         for cells in [json!([]), json!(["Null", "Null"])] {
-            let mut malformed = report.clone();
-            *malformed.pointer_mut(&format!("{example}/{table}/rows/0/cells")).unwrap() = cells;
+            let malformed = replaced(&report, &format!("{example}/{table}/rows/0/cells"), cells);
             assert!(matches!(decode(&output(1, &malformed), &job), Err(CheckError::Incompatible)));
         }
     }
@@ -855,10 +779,7 @@ fn checker_resolution() {
     for file in [&default, &explicit] {
         fs::write(file, "").unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let resolve_command = |options: Value| {
         let mut session = workspace(json!({"capabilities": {}, "initializationOptions": options}));
@@ -1030,47 +951,6 @@ fn only_latest_saved_job_waits_per_uri() {
     assert!(session.next_check(now).is_some());
 }
 
-fn assert_unavailable(diagnostics: &[Diagnostic], expected: &str) {
-    assert_eq!(diagnostics.len(), 1);
-    let warning = &diagnostics[0];
-    assert!(warning.message.starts_with("Check unavailable"));
-    assert!(warning.message.contains(expected));
-    if expected.ends_with(" check") {
-        assert!(warning.message.contains('2'));
-        assert!(warning.message.contains("schema.toml"));
-        assert!(warning.message.contains("query.sql"));
-    }
-    assert_eq!(warning.severity, Some(DiagnosticSeverity::WARNING));
-    assert_eq!(warning.range.start, Position::new(0, 3));
-}
-
-#[test]
-fn non_file_saves_keep_only_local_help() {
-    let (client, handle) = editor_client(&json!({}), |_| panic!("non-file query ran"));
-    let uri = "untitled:///query.sql".parse().unwrap();
-    editor_open(&client, &uri, VALID);
-    notify(&client, "textDocument/didSave", document(&uri));
-    assert_eq!(actions(&client, &uri), json!([]));
-    assert!(law_hover(&client, &uri, 0).contains("unique"));
-    shutdown(&client, handle);
-}
-
-#[test]
-fn bounded_reads_detect_growth_and_oversized_files() {
-    use crate::schema::{read_limited, read_query, read_schemas};
-    use std::io::ErrorKind;
-
-    assert_eq!(read_limited(b"abcd".as_slice(), 4).unwrap(), b"abcd");
-    assert_eq!(read_limited(b"abcde".as_slice(), 4), Err(ErrorKind::FileTooLarge));
-    let project = Project::new("limits");
-    let path = project.0.join("schema.toml");
-    fs::File::create(&path).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
-    assert_eq!(read_schemas([path.as_path()].into())[&path], Err(ErrorKind::FileTooLarge));
-    assert_eq!(read_query(&path, VALID.len()), Err(ErrorKind::FileTooLarge));
-    fs::write(&path, "\r\n\r\n").unwrap();
-    assert_eq!(read_query(&path, 2).unwrap(), "\r\n\r\n");
-}
-
 #[test]
 fn skipped_saves_warn_once_clear_proofs_and_recover() {
     let (project, _, uri) = checking_project("skipped", VALID);
@@ -1101,33 +981,6 @@ fn skipped_saves_warn_once_clear_proofs_and_recover() {
     shutdown(&client, handle);
 }
 
-#[cfg(unix)]
-#[test]
-fn fifo_inputs_do_not_block_diagnostics_or_requests() {
-    use std::os::unix::fs::symlink;
-    use std::process::Command;
-
-    let project = Project::new("fifo");
-    let fifo = project.0.join("pipe");
-    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-    let schema = project.0.join("schema.toml");
-    symlink(&fifo, &schema).unwrap();
-    let uri = project.uri("query.sql");
-    let (client, handle) = connect(json!({"capabilities": {}}), |server| serve(server).unwrap());
-    editor_open(&client, &uri, VALID);
-    let errors = published(&client, &uri, 1);
-    assert_eq!(errors.len(), 1);
-    assert!(errors[0].message.contains("Cannot read schema"));
-    assert!(law_hover(&client, &uri, 0).contains("unique"));
-    fs::remove_file(&schema).unwrap();
-    fs::write(&schema, SCHEMA).unwrap();
-    fs::rename(fifo, project.0.join("query.sql")).unwrap();
-    notify(&client, "textDocument/didSave", document(&uri));
-    assert_unavailable(&published(&client, &uri, 1), "Cannot read");
-    assert!(law_hover(&client, &uri, 0).contains("unique"));
-    shutdown(&client, handle);
-}
-
 #[test]
 fn unavailable_checker_warns_once_and_retries() {
     let (project, _, uri) = checking_project("retry", VALID);
@@ -1155,8 +1008,30 @@ fn unavailable_checker_warns_once_and_retries() {
 }
 
 #[cfg(unix)]
+#[test]
+fn fifo_inputs_do_not_block_diagnostics_or_requests() {
+    let project = Project::new("fifo");
+    let fifo = project.0.join("pipe");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let schema = project.0.join("schema.toml");
+    symlink(&fifo, &schema).unwrap();
+    let uri = project.uri("query.sql");
+    let (client, handle) = connect(json!({"capabilities": {}}), |server| serve(server).unwrap());
+    editor_open(&client, &uri, VALID);
+    let marker = range_of((0, 3), (0, 24));
+    assert_errors(&published(&client, &uri, 1), &[(marker, "Cannot read schema")]);
+    assert!(law_hover(&client, &uri, 0).contains("unique"));
+    fs::remove_file(&schema).unwrap();
+    fs::write(&schema, SCHEMA).unwrap();
+    fs::rename(fifo, project.0.join("query.sql")).unwrap();
+    notify(&client, "textDocument/didSave", document(&uri));
+    assert_unavailable(&published(&client, &uri, 1), "Cannot read");
+    assert!(law_hover(&client, &uri, 0).contains("unique"));
+    shutdown(&client, handle);
+}
+
+#[cfg(unix)]
 fn stub_checker(project: &Project, script: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let stub = project.write("test checker", script);
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
     stub
@@ -1180,8 +1055,6 @@ fn oversized_checker_output_stops_the_child() {
 #[cfg(unix)]
 #[test]
 fn checker_drains_both_pipes_and_reaps_on_cancellation() {
-    use std::process::Command;
-
     let (project, mut session, uri) = checking_project("subprocess", VALID);
     let script = r#"#!/bin/sh
 if [ -f "$6.json" ]; then
@@ -1308,20 +1181,15 @@ fn queued_checks_revalidate_inputs_before_dispatch() {
     let now = Instant::now();
     let timeout = Duration::from_secs(3);
     let init = json!({"capabilities": {}, "rootUri": project.uri("")});
-    let (client, handle) = connect(init, move |server| {
-        serve_with_worker(
-            server,
-            || now,
-            |job, _| {
-                started.send(job.uri.clone()).unwrap();
-                if job.uri == first {
-                    blocked.recv_timeout(timeout).unwrap();
-                }
-                Err(CheckError::Cancelled)
-            },
-        )
-        .unwrap();
-    });
+    let run = move |job: &CheckJob, _: &Receiver<()>| -> CheckResult {
+        started.send(job.uri.clone()).unwrap();
+        if job.uri == first {
+            blocked.recv_timeout(timeout).unwrap();
+        }
+        Err(CheckError::Cancelled)
+    };
+    let (client, handle) =
+        connect(init, move |server| serve_with_worker(server, || now, run).unwrap());
     for uri in files.map(|file| project.uri(file)) {
         editor_open(&client, &uri, VALID);
         notify(&client, "textDocument/didSave", document(&uri));
@@ -1341,10 +1209,10 @@ fn queued_checks_revalidate_inputs_before_dispatch() {
     assert!(ready.is_empty());
 }
 
-fn tokens(client: &Connection, uri: &Uri) -> Vec<Vec<u32>> {
+fn tokens(client: &Connection, uri: &Uri) -> String {
     let result = editor_result(client, "textDocument/semanticTokens/full", document(uri));
     let data: Vec<u32> = serde_json::from_value(result["data"].clone()).unwrap();
-    data.chunks(5).map(<[u32]>::to_vec).collect()
+    data.chunks(5).map(|token| format!("{token:?}")).collect::<Vec<_>>().join(" ")
 }
 
 fn assert_plain_completions(items: &Value) {
@@ -1365,7 +1233,7 @@ fn assistance_while_typing() {
     let (client, handle) = editor_client(&json!({}), |_| panic!("typing started a check"));
     let uri = test_uri();
     editor_open(&client, &uri, VALID);
-    assert_eq!(tokens(&client, &uri)[..2], [[0, 3, 4, 0, 0], [0, 5, 6, 1, 0]]);
+    assert!(tokens(&client, &uri).starts_with("[0, 3, 4, 0, 0] [0, 5, 6, 1, 0] "));
     let edit = |version, text| {
         notify(&client, "textDocument/didChange", change_params(&uri, version, text));
     };
@@ -1425,21 +1293,9 @@ fn snippets_and_utf16_tokens() {
     let snippet = "preserves_sum(${1:orders}.${2:amount} -> ${3:total_amount})";
     assert_eq!(sum["textEdit"]["newText"], snippet);
     assert_eq!(sum["textEdit"]["range"], json!(range_of((1, 8), (1, 12))));
-    assert_eq!(
-        tokens(&client, &uri),
-        [
-            [1, 3, 4, 0, 0],
-            [0, 5, 4, 1, 0],
-            [1, 3, 4, 0, 0],
-            [0, 5, 6, 1, 0],
-            [0, 7, 4, 2, 0],
-            [0, 6, 14, 3, 0],
-            [0, 15, 1, 4, 0],
-            [0, 2, 4, 0, 0],
-            [1, 3, 6, 0, 0],
-            [0, 7, 2, 5, 0],
-        ]
-    );
+    let expected = "[1, 3, 4, 0, 0] [0, 5, 4, 1, 0] [1, 3, 4, 0, 0] [0, 5, 6, 1, 0] [0, 7, 4, 2, 0] \
+        [0, 6, 14, 3, 0] [0, 15, 1, 4, 0] [0, 2, 4, 0, 0] [1, 3, 6, 0, 0] [0, 7, 2, 5, 0]";
+    assert_eq!(tokens(&client, &uri), expected);
     notify(&client, "textDocument/didChange", change_params(&uri, 2, "-- @law pre (orders)"));
     let items = at(&client, &uri, "textDocument/completion", 0, 11);
     assert_eq!(items.as_array().unwrap().len(), 2);
@@ -1603,8 +1459,13 @@ fn proof_refresh_on_recheck_and_close() {
 }
 
 #[test]
-fn check_command_requires_one_open_saved_query() {
+fn check_command_requires_one_open_saved_file_query() {
     let (client, handle) = editor_client(&json!({}), |_| panic!("invalid check ran"));
+    let untitled = "untitled:///query.sql".parse().unwrap();
+    editor_open(&client, &untitled, VALID);
+    notify(&client, "textDocument/didSave", document(&untitled));
+    assert_eq!(actions(&client, &untitled), json!([]));
+    assert!(law_hover(&client, &untitled, 0).contains("unique"));
     let uri: Uri = test_uri();
     editor_open(&client, &uri, "SELECT 1");
     assert_eq!(actions(&client, &uri), json!([]));

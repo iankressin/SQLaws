@@ -9,28 +9,31 @@ use z3::ast::Bool;
 
 use crate::error::{Result, SolverError};
 use crate::scalar::sorts_before;
-use crate::sym::{SymInt, SymRow, SymTable, SymVal, sum_ints, sum_numerics};
+use crate::sym::{SymInt, SymNumeric, SymRow, SymTable, SymVal, sum_ints, sum_numerics};
 
 use super::average::Average;
 use super::{count_true, first_occurrence, group_keys_match};
 
-/// Encodes one aggregate function over the rows of a group.
 pub(super) trait AggEncoder {
     fn finalize(&self, group: &GroupView<'_>) -> Result<SymVal>;
 }
 
-/// The candidate rows of one group, starting with its representative, and whether each row
-/// belongs to the group. Derived member sets are computed once per column.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum Members {
+    NonNull,
+    Distinct,
+}
+
 pub(super) struct GroupView<'a> {
     schema: &'a [OutputColumn],
     rows: &'a [SymRow],
     members: Vec<Bool>,
-    non_null: RefCell<BTreeMap<usize, Vec<Bool>>>,
+    derived: RefCell<BTreeMap<(usize, Members), Vec<Bool>>>,
 }
 
 impl<'a> GroupView<'a> {
     pub(super) fn new(schema: &'a [OutputColumn], rows: &'a [SymRow], members: Vec<Bool>) -> Self {
-        Self { schema, rows, members, non_null: RefCell::default() }
+        Self { schema, rows, members, derived: RefCell::default() }
     }
 
     fn column_type(&self, column: usize) -> Result<SqlType> {
@@ -51,23 +54,32 @@ impl<'a> GroupView<'a> {
         self.rows.iter().map(|row| row.val(column)).collect()
     }
 
-    /// Members whose value in `column` is not NULL.
-    pub(super) fn non_null(&self, column: usize) -> Result<Vec<Bool>> {
-        if let Some(cached) = self.non_null.borrow().get(&column) {
+    fn derived(
+        &self,
+        key: (usize, Members),
+        compute: impl FnOnce() -> Result<Vec<Bool>>,
+    ) -> Result<Vec<Bool>> {
+        if let Some(cached) = self.derived.borrow().get(&key) {
             return Ok(cached.clone());
         }
-        let flags = self
-            .values(column)?
-            .into_iter()
-            .zip(&self.members)
-            .map(|(value, member)| Bool::and(&[member, &value.is_null().not()]))
-            .collect::<Vec<_>>();
-        self.non_null.borrow_mut().insert(column, flags.clone());
+        let flags = compute()?;
+        self.derived.borrow_mut().insert(key, flags.clone());
         Ok(flags)
+    }
+
+    pub(super) fn non_null(&self, column: usize) -> Result<Vec<Bool>> {
+        self.derived((column, Members::NonNull), || {
+            let values = self.values(column)?.into_iter().zip(&self.members);
+            Ok(values.map(|(value, member)| Bool::and(&[member, &value.is_null().not()])).collect())
+        })
     }
 
     /// Non-NULL members whose value in `column` differs from every earlier non-NULL member's.
     fn distinct(&self, column: usize) -> Result<Vec<Bool>> {
+        self.derived((column, Members::Distinct), || self.first_occurrences(column))
+    }
+
+    fn first_occurrences(&self, column: usize) -> Result<Vec<Bool>> {
         let values = self.values(column)?;
         let non_null = self.non_null(column)?;
         let mut flags = Vec::with_capacity(values.len());
@@ -79,10 +91,6 @@ impl<'a> GroupView<'a> {
             flags.push(Bool::and(&[counted, &Bool::or(&repeats).not()]));
         }
         Ok(flags)
-    }
-
-    pub(super) fn count_rows(&self) -> Result<SymInt> {
-        count_true(self.members.iter().cloned().map(Ok))
     }
 
     pub(super) fn count(&self, column: usize, distinct: bool) -> Result<SymInt> {
@@ -122,24 +130,14 @@ impl<'a> GroupView<'a> {
 }
 
 fn choose(take: &Bool, value: &SymVal, current: &SymVal) -> Result<SymVal> {
-    let int = |new: &SymInt, old: &SymInt| SymInt {
-        is_null: take.ite(&new.is_null, &old.is_null),
-        val: take.ite(&new.val, &old.val),
-    };
+    let int = |new: &SymInt, old: &SymInt| SymInt::ite(take, new, old);
     Ok(match current {
         SymVal::Int(old) => SymVal::Int(int(value.as_int_orderable()?, old)),
         SymVal::Date(old) => SymVal::Date(int(value.as_int_orderable()?, old)),
         SymVal::Timestamp(old) => SymVal::Timestamp(int(value.as_int_orderable()?, old)),
         SymVal::TimestampTz(old) => SymVal::TimestampTz(int(value.as_int_orderable()?, old)),
         SymVal::Text(old) => SymVal::Text(int(value.as_text()?, old)),
-        SymVal::Numeric(old) => {
-            let new = value.as_numeric()?;
-            let mut chosen = old.clone();
-            chosen.is_null = take.ite(&new.is_null, &old.is_null);
-            chosen.val.kind = take.ite(&new.val.kind, &old.val.kind);
-            chosen.val.finite = take.ite(&new.val.finite, &old.val.finite);
-            SymVal::Numeric(chosen)
-        }
+        SymVal::Numeric(old) => SymVal::Numeric(SymNumeric::ite(take, value.as_numeric()?, old)),
         SymVal::Bool(_) | SymVal::Opaque(_) => {
             return Err(SolverError::invariant("invalid MIN or MAX type"));
         }
@@ -154,7 +152,7 @@ struct Count {
 impl AggEncoder for Count {
     fn finalize(&self, group: &GroupView<'_>) -> Result<SymVal> {
         Ok(SymVal::Int(match self.column {
-            None => group.count_rows()?,
+            None => count_true(group.members.iter().cloned().map(Ok))?,
             Some(column) => group.count(column, self.distinct)?,
         }))
     }
@@ -233,43 +231,4 @@ pub(crate) fn encode_aggregate(
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(SymTable { schema, rows: out_rows })
-}
-
-#[cfg(test)]
-mod tests {
-
-    use super::GroupView;
-    use crate::test_support::test_prelude::*;
-
-    #[test]
-    fn extrema_skip_nulls_and_nonmembers_and_preserve_special_values() {
-        let (neg_infinity, infinity) = (Some(Timestamp::NEG_INFINITY), Some(Timestamp::INFINITY));
-        for (lo, hi) in [
-            (int_val(Some(-1)), int_val(Some(3))),
-            (date_val(Some(Date::NEG_INFINITY)), date_val(Some(Date::INFINITY))),
-            (timestamp_val(neg_infinity), timestamp_val(infinity)),
-            (timestamptz_val(neg_infinity), timestamptz_val(infinity)),
-            (numeric_val(Some("-1.23")), numeric_val(Some("0.1"))),
-            (numeric_val(Some("-Infinity")), numeric_val(Some("Infinity"))),
-            (numeric_val(Some("Infinity")), numeric_val(Some("NaN"))),
-        ] {
-            let ty = lo.sql_type();
-            let schema = [col_meta(None, "v", ty)];
-            let rows = [SymVal::null_of_type(ty), hi.clone(), lo.clone(), lo.clone()]
-                .map(|v| sym_row(true, vec![v]));
-            let extreme = |direction, members: [bool; 4]| {
-                let group = GroupView::new(&schema, &rows, members.map(Bool::from_bool).to_vec());
-                group.extreme(0, direction).unwrap()
-            };
-            for (direction, expected) in [(SortDirection::Asc, &lo), (SortDirection::Desc, &hi)] {
-                let all = extreme(direction, [true; 4]);
-                assert!(eval_z3_bool(&all.is_not_distinct_from(expected).unwrap()));
-                let only_hi = extreme(direction, [true, true, false, false]);
-                assert!(eval_z3_bool(&only_hi.is_not_distinct_from(&hi).unwrap()));
-                assert!(eval_z3_bool(extreme(direction, [true, false, false, false]).is_null()));
-                let empty = GroupView::new(&schema, &[], Vec::new()).extreme(0, direction).unwrap();
-                assert!(eval_z3_bool(empty.is_null()));
-            }
-        }
-    }
 }

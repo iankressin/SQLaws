@@ -1,9 +1,11 @@
+use sqlws_ir::CivilDate;
+
 pub(super) const JULIAN_DAY_OF_2000_01_01: i64 = 2_451_545;
 const JULIAN_DAY_OF_1970_01_01: i64 = 2_440_588;
 const DAYS_PER_400_YEARS: i64 = 146_097;
 const DAYS_FROM_0000_03_01_TO_1970_01_01: i64 = 719_468;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct YearMonthDay {
     pub(super) year: i64,
     pub(super) month: i64,
@@ -35,19 +37,12 @@ pub(super) fn date_from_julian_day(julian_day: i64) -> YearMonthDay {
     YearMonthDay { year: year_of_era + era * 400 + i64::from(month <= 2), month, day }
 }
 
-pub(super) const fn is_leap_year(year: i64) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-}
-
-/// Last day of `month`, or `None` when `month` is not 1 to 12.
-pub(super) const fn days_in_month(year: i64, month: i64) -> Option<i64> {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
-        4 | 6 | 9 | 11 => Some(30),
-        2 if is_leap_year(year) => Some(29),
-        2 => Some(28),
-        _ => None,
-    }
+/// Last day of `month`, or `None` when `month` is not 1 to 12. The Gregorian calendar repeats
+/// every 400 years, so only the year modulo 400 matters.
+pub(super) fn days_in_month(year: i64, month: i64) -> Option<i64> {
+    let year_in_cycle = i32::try_from(year.rem_euclid(400)).ok()?;
+    let month = u8::try_from(month).ok()?;
+    CivilDate::days_in_month(year_in_cycle, month).map(i64::from)
 }
 
 /// `PostgreSQL` refuses to compute day numbers outside 4714-11 BC ..= 5874898-05 before checking

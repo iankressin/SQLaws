@@ -1,5 +1,3 @@
-//! Name binding and type resolution shared by every lowering stage.
-
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
@@ -47,8 +45,6 @@ impl<'s> Names<'s> {
     }
 }
 
-/// A column reference bound in a FROM scope: as written, as the plan reads it, and whether a
-/// `JOIN USING` merge relabeled it.
 #[derive(Clone, Debug)]
 pub(super) struct ColumnBinding {
     pub(super) reference: ColumnRef,
@@ -63,9 +59,7 @@ impl Lowerer<'_> {
         expr: &Expr,
         names: Names<'_>,
     ) -> Result<Option<ColumnBinding>> {
-        let Some(reference) = self.column_ref(expr)? else {
-            return Ok(None);
-        };
+        let Some(reference) = self.column_ref(expr)? else { return Ok(None) };
         let span = expr.span();
         let form = names.scope().column_form(&reference);
         let target =
@@ -73,7 +67,16 @@ impl Lowerer<'_> {
         Ok(Some(ColumnBinding { reference, target, form, span }))
     }
 
-    /// The declared type of a bound column, or `None` when it binds in an outer scope.
+    pub(super) fn require_column(
+        &self,
+        expr: &Expr,
+        scope: &FromScope,
+        construct: &str,
+    ) -> Result<ColumnBinding> {
+        let column = self.bind_column(expr, Names::Local(scope))?;
+        column.ok_or_else(|| self.unsupported(construct, expr.span()))
+    }
+
     pub(super) fn declared_type(
         &self,
         column: &ColumnBinding,
@@ -132,18 +135,13 @@ impl Lowerer<'_> {
         left: &RelationalExpression,
         right: &RelationalExpression,
     ) -> OutputSchema {
-        let left_scope = self.static_scope(left);
-        let right_scope = self.static_scope(right);
-        let mut columns = left_scope.columns;
-        columns.extend(right_scope.columns);
-        let mut scopes = left_scope.scopes;
-        scopes.extend(right_scope.scopes);
+        let [left, right] = [left, right].map(|plan| self.static_scope(plan));
+        let columns = left.columns.into_iter().chain(right.columns).collect();
+        let scopes = left.scopes.into_iter().chain(right.scopes).collect();
         OutputSchema::with_scopes(columns, scopes)
     }
 }
 
-/// The type of a well-typed `expr`, or `None` for an untyped `NULL`, an unknown column or an
-/// ill-typed expression.
 pub(super) fn sql_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {
     expression_type(scope, expr).ok().flatten().map(|ty| ty.sql)
 }

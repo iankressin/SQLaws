@@ -11,8 +11,6 @@ use super::numeric::{
 use super::temporal::{date_cell, date_value, timestamp_cell, timestamp_value};
 use crate::support::prelude::*;
 
-type TableDdlShape = Vec<(ColumnName, SqlType, Option<NumericTypmod>)>;
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OutputTypeHints(Vec<Option<SqlType>>);
 
@@ -36,7 +34,7 @@ impl OutputTypeHints {
 #[derive(Debug)]
 pub(crate) struct DuckDbSession {
     conn: Connection,
-    active_shapes: BTreeMap<TableName, TableDdlShape>,
+    active_table_ddl: BTreeMap<TableName, String>,
     loaded_rows: BTreeMap<TableName, Vec<Row>>,
 }
 
@@ -60,7 +58,7 @@ impl DuckDbSession {
              CREATE SCHEMA IF NOT EXISTS \"public\"; SET search_path = 'public';",
         )?;
         pin_utc_time_zone_if_icu_is_loaded(&conn)?;
-        Ok(Self { conn, active_shapes: BTreeMap::new(), loaded_rows: BTreeMap::new() })
+        Ok(Self { conn, active_table_ddl: BTreeMap::new(), loaded_rows: BTreeMap::new() })
     }
 
     pub(crate) fn set_search_path(&mut self, schemas: &[SchemaName]) -> Result<(), OracleError> {
@@ -128,15 +126,16 @@ impl DuckDbSession {
     }
 
     fn prepare_catalog(&mut self, catalog: &Catalog) -> Result<(), OracleError> {
-        let desired_shapes = catalog_ddl_shapes(catalog);
-        if self.active_shapes == desired_shapes {
+        let create_table = |(name, schema): (&TableName, &TableSchema)| {
+            create_table_ddl(name, schema).map(|ddl| (name.clone(), ddl))
+        };
+        let desired_tables: BTreeMap<TableName, String> =
+            catalog.tables.iter().map(create_table).collect::<Result<_, _>>()?;
+        if self.active_table_ddl == desired_tables {
             return Ok(());
         }
-        let create_tables =
-            catalog.tables.iter().map(|(name, schema)| create_table_ddl(name, schema));
-        let create_tables = create_tables.collect::<Result<Vec<_>, _>>()?;
         let stale: BTreeSet<&TableName> =
-            self.active_shapes.keys().chain(desired_shapes.keys()).collect();
+            self.active_table_ddl.keys().chain(desired_tables.keys()).collect();
         let schemas: BTreeSet<&SchemaName> = catalog.tables.keys().map(TableName::schema).collect();
         let ddl: Vec<String> = stale
             .into_iter()
@@ -144,13 +143,13 @@ impl DuckDbSession {
             .chain(schemas.into_iter().map(|schema| {
                 format!("CREATE SCHEMA IF NOT EXISTS {};", quote_ident(schema.as_str()))
             }))
-            .chain(create_tables)
+            .chain(desired_tables.values().cloned())
             .collect();
-        self.active_shapes.clear();
+        self.active_table_ddl.clear();
         self.loaded_rows.clear();
         self.conn.execute_batch(&ddl.join("\n"))?;
-        self.loaded_rows = desired_shapes.keys().map(|table| (table.clone(), Vec::new())).collect();
-        self.active_shapes = desired_shapes;
+        self.loaded_rows = desired_tables.keys().map(|table| (table.clone(), Vec::new())).collect();
+        self.active_table_ddl = desired_tables;
         Ok(())
     }
 }
@@ -185,13 +184,6 @@ pub(crate) fn quote_table(table: &TableName) -> String {
     format!("{}.{}", quote_ident(table.schema().as_str()), quote_ident(table.name().as_str()))
 }
 
-fn catalog_ddl_shapes(catalog: &Catalog) -> BTreeMap<TableName, TableDdlShape> {
-    let shape = |schema: &TableSchema| {
-        schema.columns.iter().map(|col| (col.name.clone(), col.ty.sql, col.ty.typmod)).collect()
-    };
-    catalog.tables.iter().map(|(name, schema)| (name.clone(), shape(schema))).collect()
-}
-
 fn prepare_tables<'conn>(
     conn: &'conn Connection,
     catalog: &Catalog,
@@ -213,18 +205,15 @@ fn load_dataset_into_tables(
     inputs: &Dataset,
 ) -> Result<(), OracleError> {
     let mut staged = Vec::new();
-    for (index, table) in tables.iter().enumerate() {
+    for table in tables {
         let desired: &[Row] = inputs.get(&table.name).map_or(&[], |instance| &instance.rows);
         if loaded_rows.get(&table.name).is_none_or(|rows| rows.as_slice() != desired) {
             let encode = |row: &Row| encode_row(row, &table.columns);
             let encoded = desired.iter().map(encode).collect::<Result<Vec<_>, _>>()?;
-            staged.push((index, desired, encoded));
+            staged.push((table, desired, encoded));
         }
     }
-    for (index, desired, encoded) in staged {
-        let Some(table) = tables.get_mut(index) else {
-            continue;
-        };
+    for (table, desired, encoded) in staged {
         if loaded_rows.remove(&table.name).is_none_or(|previous| !previous.is_empty()) {
             table.delete_stmt.execute([])?;
         }

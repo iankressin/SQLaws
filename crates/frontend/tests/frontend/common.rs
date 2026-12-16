@@ -3,10 +3,118 @@ use std::fmt::Write as _;
 use sqlws_frontend::{
     FrontendError, LoweredQuery, SchemaSpec, TextSpan, parse_and_lower_sql, parse_schema_toml,
 };
-use sqlws_ir::{ColumnDef, ColumnName, IrError, OutputColumn, RelationalExpression, SqlType};
+use sqlws_ir::{
+    ColumnDef, ColumnName, ColumnRef, IrError, OutputColumn, RelationName, RelationalExpression,
+    SqlType, TableName, TableQualifier,
+};
 
-pub(crate) fn parse_schema(schema_toml: &str) -> SchemaSpec {
-    parse_schema_toml(schema_toml).unwrap_or_else(|err| panic!("schema should parse, got {err:?}"))
+pub(crate) fn parse_schema(schema: &str) -> SchemaSpec {
+    let toml = schema_toml(schema);
+    parse_schema_toml(&toml).unwrap_or_else(|err| panic!("schema should parse, got {err:?}"))
+}
+
+pub(crate) fn schema_toml(schema: &str) -> String {
+    schema.lines().map(|line| table_entry(line.trim()) + "\n").collect()
+}
+
+fn table_entry(line: &str) -> String {
+    let is_name = |name: &str| name.chars().all(|c| c.is_ascii_alphanumeric() || "_.".contains(c));
+    let Some((name, columns)) = line.strip_suffix(')').and_then(|line| line.split_once('(')) else {
+        return line.to_owned();
+    };
+    if name.is_empty() || !is_name(name) {
+        return line.to_owned();
+    }
+    let name = match name.rsplit_once('.') {
+        Some((schema, table)) => format!("schema = \"{schema}\"\nname = \"{table}\""),
+        None => format!("name = \"{name}\""),
+    };
+    let columns: Vec<String> = columns.split(", ").map(column_entry).collect();
+    format!("[[tables]]\n{name}\ncolumns = [{}]", columns.join(", "))
+}
+
+fn column_entry(column: &str) -> String {
+    let (name, ty) = column.split_once(' ').unwrap_or_else(|| panic!("`{column}` needs a type"));
+    match ty.strip_suffix(" not null") {
+        Some(ty) => format!("{{ name = \"{name}\", type = \"{ty}\", nullable = false }}"),
+        None => format!("{{ name = \"{name}\", type = \"{ty}\" }}"),
+    }
+}
+
+pub(crate) fn columns(columns: &[OutputColumn]) -> String {
+    let column = |column: &OutputColumn| {
+        let ty = column.ty.sql.to_string().to_lowercase();
+        let not_null = if column.nullable { "" } else { " not null" };
+        format!("{} {ty}{not_null}", column.name)
+    };
+    columns.iter().map(column).collect::<Vec<_>>().join(", ")
+}
+
+fn checked_lines(table: &str) -> Vec<&str> {
+    let lines: Vec<&str> = table.lines().filter(|line| !line.trim().is_empty()).collect();
+    let is_heading = |line: &&str| line.trim_start().starts_with("## ");
+    let sectioned = lines.iter().any(is_heading);
+    let starts_with_heading = lines.first().is_some_and(is_heading);
+    assert!(!sectioned || starts_with_heading, "text before the first `## heading` in {table:?}");
+    for (index, heading) in lines.iter().enumerate().filter(|&(_, line)| is_heading(line)) {
+        let has_rows = lines.get(index + 1).is_some_and(|next| !is_heading(next));
+        assert!(has_rows, "no rows under `{}`", heading.trim());
+    }
+    assert!(lines.iter().any(|line| !is_heading(line)), "expected at least one row in {table:?}");
+    lines.into_iter().filter(|line| !is_heading(line)).collect()
+}
+
+pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
+    checked_lines(table)
+        .into_iter()
+        .map(|line| {
+            let cells: Vec<&str> = line.trim().split(" | ").collect();
+            cells.try_into().unwrap_or_else(|cells| panic!("expected {N} cells, got {cells:?}"))
+        })
+        .collect()
+}
+
+pub(crate) fn cases<const N: usize>(text: &str) -> Vec<[&str; N]> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let complete = !lines.is_empty() && lines.len().is_multiple_of(N);
+    assert!(complete, "expected cases of {N} lines, got {} lines", lines.len());
+    lines.chunks(N).map(|case| case.try_into().expect("a case of N lines")).collect()
+}
+
+pub(crate) fn split_sections(table: &str) -> Vec<(&str, &str)> {
+    let mut sections = table.split("\n## ");
+    let preamble = sections.next().unwrap_or_default();
+    assert!(preamble.trim().is_empty(), "text before the first `## heading`: {preamble:?}");
+    let sections: Vec<(&str, &str)> =
+        sections.map(|section| section.split_once('\n').unwrap_or((section, ""))).collect();
+    assert!(!sections.is_empty(), "expected `## heading` sections in {table:?}");
+    sections
+}
+
+pub(crate) fn join_wrapped_cells(table: &str) -> String {
+    table.replace("\n  => ", " | ")
+}
+
+pub(crate) fn assert_plan_report(schema: &str, report: &str) {
+    let mut entries: Vec<String> = Vec::new();
+    let mut previous_indented = true;
+    for line in checked_lines(report) {
+        let indented = line.starts_with(' ');
+        if previous_indented && !indented {
+            entries.push(String::new());
+        }
+        let entry = entries.last_mut().expect("a plan report starts with a query");
+        writeln!(entry, "{line}").expect("writing to a String succeeds");
+        previous_indented = indented;
+    }
+    for entry in entries {
+        let query: Vec<&str> = entry.lines().take_while(|line| !line.starts_with(' ')).collect();
+        let sql = query.join("\n");
+        let lowered = lower_ok(schema, &sql);
+        let plan = lowered.plan.to_string().replace('\n', "\n  ");
+        let columns = columns(&lowered.output_schema.columns);
+        assert_eq!(format!("{sql}\n  {plan}\n  columns: {columns}\n"), entry);
+    }
 }
 
 pub(crate) fn lower(schema_toml: &str, sql: &str) -> Result<LoweredQuery, FrontendError> {
@@ -22,46 +130,66 @@ pub(crate) fn lower_err(schema_toml: &str, sql: &str) -> FrontendError {
     lower(schema_toml, sql).err().unwrap_or_else(|| panic!("`{sql}` should fail lowering"))
 }
 
-pub(crate) fn filter_predicate(plan: &RelationalExpression) -> String {
+pub(crate) fn where_predicate(schema_toml: &str, select_from: &str, condition: &str) -> String {
+    let plan = lower_ok(schema_toml, &format!("{select_from} WHERE {condition}")).plan;
     let predicate = plan.nodes().into_iter().find_map(|node| {
-        if let RelationalExpression::Filter { predicate, .. } = node {
-            Some(predicate)
-        } else {
-            None
-        }
+        let RelationalExpression::Filter { predicate, .. } = node else { return None };
+        Some(predicate)
     });
     predicate.unwrap_or_else(|| panic!("expected a Filter in {plan}")).to_string()
 }
 
-pub(crate) fn where_predicate(schema_toml: &str, select_from: &str, condition: &str) -> String {
-    filter_predicate(&lower_ok(schema_toml, &format!("{select_from} WHERE {condition}")).plan)
+pub(crate) fn assert_where_rows(schema_toml: &str, select_from: &str, table: &str) {
+    for [condition, expected] in rows(table) {
+        let predicate = where_predicate(schema_toml, select_from, condition);
+        assert_eq!(predicate, expected, "`{condition}`");
+    }
 }
 
-pub(crate) fn assert_where_predicates(
+pub(crate) fn assert_outcome(schema_toml: &str, sql: &str, outcome: &str) {
+    let err = match (lower(schema_toml, sql), outcome) {
+        (Ok(_), "rejected" | "unsupported" | "unknown column" | "ambiguous column") => {
+            panic!("`{sql}` should be {outcome}, but it lowered")
+        }
+        (Ok(lowered), expected_columns) => {
+            assert_eq!(columns(&lowered.output_schema.columns), expected_columns, "`{sql}`");
+            return;
+        }
+        (Err(_), "rejected") => return,
+        (Err(err), _) => err,
+    };
+    let is_expected_error = match outcome {
+        "unsupported" => matches!(err, FrontendError::UnsupportedConstruct { .. }),
+        "unknown column" => matches!(ir_source(&err), IrError::UnknownColumn(_)),
+        "ambiguous column" => matches!(ir_source(&err), IrError::AmbiguousColumn(_)),
+        expected_columns => panic!("`{sql}` should lower to `{expected_columns}`, got {err:?}"),
+    };
+    assert!(is_expected_error, "`{sql}` should be {outcome}, got {err:?}");
+    span_text(sql, &err);
+}
+
+pub(crate) fn assert_outcomes(schema_toml: &str, table: &str) {
+    for [sql, outcome] in rows(table) {
+        assert_outcome(schema_toml, sql, outcome);
+    }
+}
+
+pub(crate) fn assert_error_rows(
     schema_toml: &str,
-    select_from: &str,
-    cases: &[(&str, &str)],
+    select: &str,
+    table: &str,
+    is_kind: fn(&FrontendError) -> bool,
 ) {
-    for (condition, expected) in cases {
-        let predicate = where_predicate(schema_toml, select_from, condition);
-        assert_eq!(predicate, *expected, "`{condition}`");
+    for [row, spanned, message] in rows(table) {
+        let sql = format!("{select}{row}");
+        let err = lower_err(schema_toml, &sql);
+        assert!(is_kind(&err), "`{sql}`: {err:?}");
+        assert_eq!(err.to_string(), message, "`{sql}`");
+        assert_eq!(span_text(&sql, &err), spanned, "`{sql}`");
     }
-}
-
-pub(crate) fn where_report(schema_toml: &str, select_from: &str, conditions: &[&str]) -> String {
-    let mut report = String::new();
-    for condition in conditions {
-        let predicate = where_predicate(schema_toml, select_from, condition);
-        writeln!(report, "{condition}\n  => {predicate}").expect("writing to a String succeeds");
-    }
-    report
 }
 
 pub(crate) type ColumnSummary<'a> = (&'a str, SqlType, bool);
-
-pub(crate) fn schema_summary(columns: &[OutputColumn]) -> Vec<ColumnSummary<'_>> {
-    columns.iter().map(|col| (col.name.as_str(), col.ty.sql, col.nullable)).collect()
-}
 
 pub(crate) fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable }
@@ -92,4 +220,42 @@ pub(crate) fn assert_unsupported(sql: &str, err: &FrontendError, construct: &str
     assert_eq!(actual, construct, "`{sql}`");
     assert_eq!(err.to_string(), format!("unsupported SQL construct: {construct}"), "`{sql}`");
     assert_eq!(span_text(sql, err), spanned, "`{sql}`");
+}
+
+pub(crate) fn assert_unsupported_rows(schema_toml: &str, table: &str) {
+    for [sql, construct, spanned] in rows(table) {
+        assert_unsupported(sql, &lower_err(schema_toml, sql), construct, spanned);
+    }
+}
+
+fn table_qualifier(qualifier: &str) -> TableQualifier {
+    match qualifier.split_once('.') {
+        Some((schema, table)) => TableName::qualified(schema, table).qualifier(),
+        None => TableQualifier::unqualified(RelationName::new(qualifier)),
+    }
+}
+
+pub(crate) fn described_ir_error(description: &str) -> IrError {
+    let (kind, name) = description.rsplit_once(' ').expect("an IR error kind and a name");
+    match kind {
+        "unknown table" => IrError::UnknownTable(table_qualifier(name)),
+        "unknown column" => {
+            let (table, column) = name.rsplit_once('.').expect("a qualified column reference");
+            let column = ColumnRef::qualified(table_qualifier(table), ColumnName::new(column));
+            IrError::UnknownColumn(column)
+        }
+        "ambiguous table" => IrError::AmbiguousTable(RelationName::new(name)),
+        "ambiguous column" => IrError::AmbiguousColumn(ColumnName::new(name)),
+        "duplicate column" => IrError::DuplicateColumnName(ColumnName::new(name)),
+        "duplicate scope" => IrError::DuplicateTableScope(table_qualifier(name)),
+        other => panic!("unknown IR error kind `{other}`"),
+    }
+}
+
+pub(crate) fn assert_ir_error_rows(schema_toml: &str, table: &str) {
+    for [sql, error, spanned] in rows(table) {
+        let err = lower_err(schema_toml, sql);
+        assert_eq!(ir_source(&err), &described_ir_error(error), "`{sql}`");
+        assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
+    }
 }

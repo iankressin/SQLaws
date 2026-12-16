@@ -3,7 +3,7 @@ use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
 use crate::sym::{
-    Nullable, SymBool, SymInt, SymNumeric, SymNumericVal, SymVal, numeric_literal_val,
+    Nullable, SymBool, SymInt, SymNumeric, SymNumericVal, SymVal, numeric_literal_val, val_at,
 };
 use crate::text_domain::TextDomain;
 use crate::z3_ops::z3_or;
@@ -16,18 +16,11 @@ pub(crate) fn eval_scalar(
 ) -> Result<Option<SymVal>> {
     match expr {
         ScalarExpression::Column(col_ref) => {
-            let idx = schema.position(col_ref)?;
-            let val = vals.get(idx).ok_or_else(|| {
-                SolverError::invariant(format!(
-                    "column index {idx} out of bounds for row with {} columns",
-                    vals.len()
-                ))
-            })?;
-            Ok(Some(val.clone()))
+            Ok(Some(val_at(vals, schema.position(col_ref)?)?.clone()))
         }
         ScalarExpression::Literal(lit) => eval_literal(lit, text_domain),
         ScalarExpression::Unary { op, expr: inner } => {
-            eval_unary(*op, eval_scalar(inner, schema, vals, text_domain)?)
+            eval_unary(*op, eval_scalar(inner, schema, vals, text_domain)?.as_ref())
         }
         ScalarExpression::Binary { op, left, right } => {
             let left_val = eval_scalar(left, schema, vals, text_domain)?;
@@ -54,13 +47,13 @@ fn eval_literal(lit: &Literal, text_domain: &TextDomain) -> Result<Option<SymVal
     Ok(match lit {
         Literal::Null => None,
         Literal::TypedNull(ty) => Some(SymVal::null_of_type(*ty)),
-        Literal::Int(value) => Some(SymVal::Int(SymInt::non_null(Int::from_i64(*value)))),
+        Literal::Int(value) => Some(SymVal::Int(int_literal(*value))),
         Literal::Bool(value) => Some(SymVal::Bool(SymBool::non_null(Bool::from_bool(*value)))),
         Literal::Text(text) => {
             let id = text_domain.id_for_literal(text).ok_or_else(|| {
                 SolverError::invariant(format!("text literal '{text}' is missing from text domain"))
             })?;
-            Some(SymVal::Text(SymInt::non_null(Int::from_i64(id))))
+            Some(SymVal::Text(int_literal(id)))
         }
         Literal::Date(date) => Some(SymVal::Date(int_literal(date.days().into()))),
         Literal::Timestamp(timestamp) => Some(SymVal::Timestamp(int_literal(timestamp.micros()))),
@@ -77,36 +70,23 @@ fn int_literal(value: i64) -> SymInt {
     SymInt::non_null(Int::from_i64(value))
 }
 
-fn eval_unary(op: UnaryOp, val: Option<SymVal>) -> Result<Option<SymVal>> {
+fn eval_unary(op: UnaryOp, val: Option<&SymVal>) -> Result<Option<SymVal>> {
+    // SQL IS NULL and IS NOT NULL always evaluate to 2-valued TRUE or FALSE, never NULL.
+    let is_null = || val.map_or_else(|| Bool::from_bool(true), |v| v.is_null().clone());
     Ok(Some(match op {
-        // SQL IS NULL and IS NOT NULL always evaluate to 2-valued TRUE or FALSE, never NULL.
-        UnaryOp::IsNull => {
-            let is_null =
-                val.as_ref().map_or_else(|| Bool::from_bool(true), |v| v.is_null().clone());
-            SymVal::Bool(SymBool::non_null(is_null))
-        }
-        UnaryOp::IsNotNull => {
-            let is_null =
-                val.as_ref().map_or_else(|| Bool::from_bool(true), |v| v.is_null().clone());
-            SymVal::Bool(SymBool::non_null(is_null.not()))
-        }
-        UnaryOp::Not => SymVal::Bool(coerce_bool(val.as_ref())?.kleene_not()),
+        UnaryOp::IsNull => SymVal::Bool(SymBool::non_null(is_null())),
+        UnaryOp::IsNotNull => SymVal::Bool(SymBool::non_null(is_null().not())),
+        UnaryOp::Not => SymVal::Bool(coerce_bool(val)?.kleene_not()),
         UnaryOp::Neg => eval_negation(val)?,
     }))
 }
 
-fn eval_negation(val: Option<SymVal>) -> Result<SymVal> {
-    if let Some(SymVal::Numeric(sym)) = &val {
-        return Ok(SymVal::Numeric(Nullable {
-            is_null: sym.is_null.clone(),
-            val: sym.val.negate(),
-        }));
+fn eval_negation(val: Option<&SymVal>) -> Result<SymVal> {
+    if let Some(SymVal::Numeric(sym)) = val {
+        return Ok(SymVal::Numeric(sym.map(SymNumericVal::negate)));
     }
-    let sym_int = match val {
-        Some(v) => v.as_int()?.clone(),
-        None => SymInt::null(),
-    };
-    Ok(SymVal::Int(SymInt { is_null: sym_int.is_null, val: sym_int.val.unary_minus() }))
+    let sym_int = val.map_or_else(|| Ok(SymInt::null()), |v| v.as_int().cloned())?;
+    Ok(SymVal::Int(sym_int.map(Int::unary_minus)))
 }
 
 fn eval_binary(
@@ -326,10 +306,7 @@ fn eval_int_binary<T>(
 }
 
 fn coerce_bool(val: Option<&SymVal>) -> Result<SymBool> {
-    match val {
-        Some(v) => Ok(v.as_bool()?.clone()),
-        None => Ok(SymBool::null()),
-    }
+    val.map_or_else(|| Ok(SymBool::null()), |v| v.as_bool().cloned())
 }
 
 #[cfg(test)]

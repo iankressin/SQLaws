@@ -72,7 +72,11 @@ pub fn parse_sql_directives(sql: &str) -> Result<QueryDirectives, FrontendError>
 /// order.
 #[must_use]
 pub fn directive_laws() -> Vec<LawName> {
-    names().into_iter().filter(|law| forms(law).is_ok_and(|forms| forms.has(Form::Law))).collect()
+    laws_with_form(Form::Law)
+}
+
+pub(crate) fn laws_with_form(form: Form) -> Vec<LawName> {
+    names().into_iter().filter(|law| forms(law).is_ok_and(|forms| forms.has(form))).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -110,9 +114,7 @@ fn body_directive_span(sql: &str, text: &str, span: TextSpan, next_pos: usize) -
 
 fn parse_directive_head(text: &str) -> Option<DirectiveHead<'_>> {
     let rest = text.strip_prefix('@')?;
-    let Some((name, tail)) = split_bare_word(rest) else {
-        return Some(DirectiveHead::MissingName);
-    };
+    let Some((name, tail)) = split_bare_word(rest) else { return Some(DirectiveHead::MissingName) };
     let head = match name {
         "law" => DirectiveHead::Known(DirectiveKind::Law, tail),
         "bound" => DirectiveHead::Known(DirectiveKind::Bound, tail),
@@ -141,9 +143,8 @@ impl QueryDirectives {
                 if self.bound_override.is_some() {
                     return Err(FrontendError::DuplicateBoundDirective { span });
                 }
-                let Some(bound) = VerificationBound::new(bound) else {
-                    return Err(FrontendError::InvalidBound { max_bound: 0, span: Some(span) });
-                };
+                let bound = VerificationBound::new(bound)
+                    .ok_or(FrontendError::InvalidBound { max_bound: 0, span: Some(span) })?;
                 self.bound_override = Some((bound, span));
             }
             Some(DirectiveHead::Unknown(name)) => {
@@ -186,9 +187,7 @@ fn parse_law(tail: &str, span: TextSpan) -> Result<Call, FrontendError> {
 fn law_call(text: &str) -> Result<Call, GrammarError> {
     let (name, args) = split_bare_word(text).ok_or(GrammarError::MissingLaw)?;
     let law = LawName::new(name);
-    let Ok(params) = params(&law) else {
-        return Err(GrammarError::UnknownLaw { law });
-    };
+    let Ok(params) = params(&law) else { return Err(GrammarError::UnknownLaw { law }) };
     parse_args(&law, &params, args)
 }
 

@@ -1,15 +1,12 @@
 use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
-use proptest::sample::subsequence;
 use sqlws_ir::RelationalExpression as Rel;
 
 use crate::law_checks::duck::duckdb_judges;
 use crate::support::prelude::*;
 
 const MAX_FUZZ_NUMERIC_PRECISION: i16 = 12;
-const MAX_DRAWN_LAWS: usize = 2;
-const MAX_DRAWN_AXIOMS: usize = 3;
 
 #[derive(Clone, Debug)]
 pub(super) struct JoinSetup {
@@ -17,34 +14,23 @@ pub(super) struct JoinSetup {
     pub(super) right_table: &'static str,
 }
 
-fn sql_type_strategy() -> BoxedStrategy<SqlType> {
-    prop_oneof![
+fn column_type_strategy() -> BoxedStrategy<(SqlType, Option<NumericTypmod>)> {
+    let plain = prop_oneof![
         2 => Just(SqlType::Int), 2 => Just(SqlType::Bool), 2 => Just(SqlType::Text),
         1 => Just(SqlType::Date), 1 => Just(SqlType::Timestamp), 1 => Just(SqlType::TimestampTz),
         1 => Just(SqlType::Opaque),
-    ]
-    .boxed()
-}
-
-fn column_type_strategy() -> BoxedStrategy<(SqlType, Option<NumericTypmod>)> {
-    let numeric = of(numeric_typmod_strategy()).prop_map(|typmod| (SqlType::Numeric, typmod));
-    prop_oneof![9 => sql_type_strategy().prop_map(|ty| (ty, None)), 3 => numeric].boxed()
-}
-
-fn numeric_typmod_strategy() -> BoxedStrategy<NumericTypmod> {
-    (1_i16..=MAX_FUZZ_NUMERIC_PRECISION)
+    ];
+    let typmods = (1_i16..=MAX_FUZZ_NUMERIC_PRECISION)
         .prop_flat_map(|precision| (Just(precision), 0..=precision))
         .prop_filter_map("valid numeric typmod", |(precision, scale)| {
             NumericTypmod::new(u16::try_from(precision).ok()?, scale).ok()
-        })
-        .boxed()
+        });
+    let numeric = of(typmods).prop_map(|typmod| (SqlType::Numeric, typmod));
+    prop_oneof![9 => plain.prop_map(|ty| (ty, None)), 3 => numeric].boxed()
 }
 
 fn column_def_strategy(name: &'static str, fixed: Option<SqlType>) -> BoxedStrategy<ColumnDef> {
-    let column_type = match fixed {
-        Some(ty) => Just((ty, None)).boxed(),
-        None => column_type_strategy(),
-    };
+    let column_type = fixed.map_or_else(column_type_strategy, |ty| Just((ty, None)).boxed());
     (column_type, any::<bool>())
         .prop_map(move |((sql, typmod), nullable)| ColumnDef {
             name: ColumnName::new(name),
@@ -84,18 +70,6 @@ pub(super) fn join_setup_strategy() -> BoxedStrategy<JoinSetup> {
     prop_oneof![3 => two_table, 1 => self_join].boxed()
 }
 
-pub(super) fn axiom_draw_strategy(catalog: &Catalog) -> BoxedStrategy<Vec<Call>> {
-    let offered = axiom_candidates(catalog);
-    let most = offered.len().min(MAX_DRAWN_AXIOMS);
-    subsequence(offered, 0..=most).boxed()
-}
-
-pub(super) fn law_draw_strategy(catalog: &Catalog, plan: &Rel) -> BoxedStrategy<Vec<Call>> {
-    let offered = law_candidates(catalog, plan);
-    let most = offered.len().min(MAX_DRAWN_LAWS);
-    subsequence(offered, 1..=most).boxed()
-}
-
 pub(crate) fn law_candidates(catalog: &Catalog, plan: &Rel) -> Vec<Call> {
     let host = CatalogHost { catalog };
     let query = Relation::from_plan(catalog, plan.clone()).unwrap_or_else(|err| {
@@ -113,11 +87,7 @@ pub(crate) fn axiom_candidates(catalog: &Catalog) -> Vec<Call> {
             panic!("`{table}` must be a relation: {err:?}\ncatalog: {catalog:#?}")
         });
         let site = Site { subject: &subject, host: &host, form: Form::Axiom };
-        calls.extend(site_candidates(catalog, &site, |call| {
-            as_axiom(call, table).unwrap_or_else(|err| {
-                panic!("{call:?} must turn into an axiom on {table}: {err:?}")
-            })
-        }));
+        calls.extend(site_candidates(catalog, &site, |call| axiom_on(call, table)));
     }
     calls
 }
@@ -161,12 +131,8 @@ fn site_candidates(catalog: &Catalog, site: &Site<'_>, place: impl Fn(&Call) -> 
 
 fn flag_copies(law: &LawName, call: &Call) -> Vec<Call> {
     let law_params = params(law).unwrap_or_else(|err| panic!("`{law}` has params: {err:?}"));
-    law_params
-        .options
-        .iter()
-        .filter_map(flag_field)
-        .map(|field| call.clone().with(field, Value::Flag(true)))
-        .collect()
+    let flag_fields = law_params.options.iter().filter_map(flag_field);
+    flag_fields.map(|field| call.clone().with(field, Value::Flag(true))).collect()
 }
 
 const fn flag_field(param: &Param) -> Option<&'static str> {

@@ -1,8 +1,12 @@
+use std::iter::{Copied, Peekable};
+use std::slice::Iter;
+
 use sqlws_ir::numeric::MAX_FRACTIONAL_DIGITS;
 use sqlws_ir::{Decimal, Numeric, NumericParseError};
 
-use super::cursor::Cursor;
 use super::radix::{self, Radix};
+
+pub(super) type Bytes<'a> = Peekable<Copied<Iter<'a, u8>>>;
 
 // PostgreSQL stops scanning an exponent with "value overflows numeric format" once it exceeds
 // PG_INT32_MAX / 2, before it looks at any trailing input.
@@ -27,12 +31,8 @@ impl Mantissa {
 }
 
 /// Mirrors `numeric_in` of `PostgreSQL` 16 without a type modifier.
-///
-/// # Errors
-/// Returns [`NumericParseError::InvalidSyntax`] for text `numeric_in` rejects and
-/// [`NumericParseError::Overflow`] for values outside the unconstrained `numeric` range.
 pub(super) fn numeric_in(input: &str) -> Result<Numeric, NumericParseError> {
-    let text = trim_postgres_space(input.as_bytes());
+    let text = input.trim_matches(is_postgres_space).as_bytes();
     let (negative, unsigned) = split_sign(text);
     match unsigned.first() {
         Some(b'0'..=b'9' | b'.') => parse_finite(negative, unsigned).map(Numeric::Finite),
@@ -41,22 +41,8 @@ pub(super) fn numeric_in(input: &str) -> Result<Numeric, NumericParseError> {
 }
 
 // PostgreSQL skips the bytes C isspace() accepts around numeric input: space, \t, \n, \v, \f, \r.
-const fn is_postgres_space(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
-}
-
-fn trim_postgres_space(mut text: &[u8]) -> &[u8] {
-    while let [first, tail @ ..] = text
-        && is_postgres_space(*first)
-    {
-        text = tail;
-    }
-    while let [head @ .., last] = text
-        && is_postgres_space(*last)
-    {
-        text = head;
-    }
-    text
+const fn is_postgres_space(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
 }
 
 fn split_sign(text: &[u8]) -> (bool, &[u8]) {
@@ -83,30 +69,21 @@ fn parse_special(
 }
 
 fn parse_finite(negative: bool, unsigned: &[u8]) -> Result<Decimal, NumericParseError> {
-    match radix_prefix(unsigned) {
-        Some((radix, digits)) => radix::parse_integer(negative, radix, digits),
-        None => parse_decimal(negative, unsigned),
-    }
-}
-
-fn radix_prefix(unsigned: &[u8]) -> Option<(Radix, &[u8])> {
-    let [b'0', marker, digits @ ..] = unsigned else {
-        return None;
+    let (radix, digits) = match unsigned {
+        [b'0', b'x' | b'X', digits @ ..] => (Radix::Hexadecimal, digits),
+        [b'0', b'o' | b'O', digits @ ..] => (Radix::Octal, digits),
+        [b'0', b'b' | b'B', digits @ ..] => (Radix::Binary, digits),
+        _ => return parse_decimal(negative, unsigned),
     };
-    let radix = match marker.to_ascii_lowercase() {
-        b'x' => Radix::Hexadecimal,
-        b'o' => Radix::Octal,
-        b'b' => Radix::Binary,
-        _ => return None,
-    };
-    Some((radix, digits))
+    radix::parse_integer(negative, radix, digits)
 }
 
 fn parse_decimal(negative: bool, unsigned: &[u8]) -> Result<Decimal, NumericParseError> {
-    let mut cursor = Cursor::new(unsigned);
-    let mantissa = scan_mantissa(&mut cursor)?;
-    let exponent = if cursor.eat_ignore_case(b'e') { scan_exponent(&mut cursor)? } else { 0 };
-    if !cursor.is_empty() {
+    let mut bytes = unsigned.iter().copied().peekable();
+    let mantissa = scan_mantissa(&mut bytes)?;
+    let has_exponent = bytes.next_if(|byte| matches!(byte, b'e' | b'E')).is_some();
+    let exponent = if has_exponent { scan_exponent(&mut bytes)? } else { 0 };
+    if bytes.peek().is_some() {
         return Err(NumericParseError::InvalidSyntax);
     }
     // PostgreSQL's display scale counts every fractional input digit, trailing zeros included,
@@ -118,55 +95,60 @@ fn parse_decimal(negative: bool, unsigned: &[u8]) -> Result<Decimal, NumericPars
     Decimal::from_parts(negative, &mantissa.digits, mantissa.integer_len + exponent)
 }
 
-const fn is_decimal_digit(byte: u8) -> bool {
-    byte.is_ascii_digit()
-}
-
-fn scan_mantissa(cursor: &mut Cursor<'_>) -> Result<Mantissa, NumericParseError> {
-    let mut after_point = cursor.eat(b'.');
-    if !cursor.peek_is(is_decimal_digit) {
+fn scan_mantissa(bytes: &mut Bytes<'_>) -> Result<Mantissa, NumericParseError> {
+    let mut after_point = bytes.next_if_eq(&b'.').is_some();
+    if !bytes.peek().is_some_and(u8::is_ascii_digit) {
         return Err(NumericParseError::InvalidSyntax);
     }
     let mut mantissa = Mantissa::default();
-    while let Some(byte) = cursor.peek() {
+    while let Some(&byte) = bytes.peek() {
         match byte {
             b'0'..=b'9' => {
                 mantissa.push(byte, after_point);
-                cursor.bump();
+                bytes.next();
             }
             b'.' if !after_point => {
                 after_point = true;
-                cursor.bump();
+                bytes.next();
                 // PostgreSQL rejects an underscore directly after the decimal point.
-                if cursor.peek() == Some(b'_') {
+                if bytes.peek() == Some(&b'_') {
                     return Err(NumericParseError::InvalidSyntax);
                 }
             }
-            b'_' => cursor.skip_underscore(is_decimal_digit)?,
+            b'_' => skip_underscore(bytes, u8::is_ascii_digit)?,
             _ => break,
         }
     }
     Ok(mantissa)
 }
 
-fn scan_exponent(cursor: &mut Cursor<'_>) -> Result<i64, NumericParseError> {
-    let negative = !cursor.eat(b'+') && cursor.eat(b'-');
-    if !cursor.peek_is(is_decimal_digit) {
+fn scan_exponent(bytes: &mut Bytes<'_>) -> Result<i64, NumericParseError> {
+    let negative = bytes.next_if(|byte| matches!(byte, b'+' | b'-')) == Some(b'-');
+    if !bytes.peek().is_some_and(u8::is_ascii_digit) {
         return Err(NumericParseError::InvalidSyntax);
     }
     let mut exponent: i64 = 0;
-    while let Some(byte) = cursor.peek() {
-        if byte.is_ascii_digit() {
-            exponent = exponent * 10 + i64::from(byte - b'0');
-            if exponent > MAX_EXPONENT {
-                return Err(NumericParseError::Overflow);
+    while let Some(&byte) = bytes.peek() {
+        match byte {
+            b'0'..=b'9' => {
+                exponent = exponent * 10 + i64::from(byte - b'0');
+                if exponent > MAX_EXPONENT {
+                    return Err(NumericParseError::Overflow);
+                }
+                bytes.next();
             }
-            cursor.bump();
-        } else if byte == b'_' {
-            cursor.skip_underscore(is_decimal_digit)?;
-        } else {
-            break;
+            b'_' => skip_underscore(bytes, u8::is_ascii_digit)?,
+            _ => break,
         }
     }
     Ok(if negative { -exponent } else { exponent })
+}
+
+pub(super) fn skip_underscore(
+    bytes: &mut Bytes<'_>,
+    is_digit: impl Fn(&u8) -> bool,
+) -> Result<(), NumericParseError> {
+    bytes.next();
+    // PostgreSQL numeric_in accepts an underscore only when a digit of the same base follows.
+    if bytes.peek().is_some_and(is_digit) { Ok(()) } else { Err(NumericParseError::InvalidSyntax) }
 }

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ls_types::{
-    DiagnosticSeverity, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
+    Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
     DidSaveTextDocumentParams, MarkupKind, PublishDiagnosticsParams, Uri,
 };
 use lsp_server::{ErrorCode, RequestId, Response};
@@ -28,6 +28,8 @@ pub(crate) struct Revision(u64);
 #[error("document revisions exhausted")]
 pub(crate) struct RevisionExhausted;
 
+pub(crate) type Update = Result<Option<PublishDiagnosticsParams>, RevisionExhausted>;
+
 impl Revision {
     fn advance(&mut self) -> Result<(), RevisionExhausted> {
         self.0 = self.0.checked_add(1).ok_or(RevisionExhausted)?;
@@ -41,7 +43,6 @@ pub(crate) struct Document {
     pub(crate) markdown: bool,
     pub(crate) version: i32,
     pub(crate) revision: Revision,
-    pub(crate) saved_revision: Option<Revision>,
     pub(crate) analysis: Analysis,
     pub(crate) schema_path: Option<PathBuf>,
     pub(crate) schema_revision: Revision,
@@ -58,6 +59,12 @@ impl Document {
 
     fn due(&self, now: Instant) -> bool {
         self.deadline.is_some_and(|deadline| deadline <= now)
+    }
+
+    fn cancel_pending(&mut self, responses: &mut Vec<Response>) {
+        if let Some((_, trigger)) = self.pending.take() {
+            trigger.respond(responses, Some(&CheckError::Cancelled));
+        }
     }
 
     fn diagnostics(&self, uri: &Uri) -> PublishDiagnosticsParams {
@@ -119,14 +126,12 @@ pub(crate) enum Trigger {
 
 impl Trigger {
     fn respond(self, responses: &mut Vec<Response>, error: Option<&CheckError>) {
-        if let Self::Command(id) = self {
-            responses.push(match error {
-                None => Response::new_ok(id, ()),
-                Some(error) => {
-                    Response::new_err(id, ErrorCode::RequestFailed as i32, error.to_string())
-                }
-            });
-        }
+        let Self::Command(id) = self else { return };
+        let code = ErrorCode::RequestFailed as i32;
+        responses.push(match error {
+            None => Response::new_ok(id, ()),
+            Some(error) => Response::new_err(id, code, error.to_string()),
+        });
     }
 }
 
@@ -198,21 +203,13 @@ impl Session {
     pub(crate) fn initialize(init: Initialization) -> Self {
         let capabilities = &init.params.capabilities;
         let text = capabilities.text_document.as_ref();
-        let snippets = text
-            .and_then(|text| text.completion.as_ref())
-            .and_then(|completion| completion.completion_item.as_ref())
-            .and_then(|item| item.snippet_support)
-            == Some(true);
-        let markdown = text
-            .and_then(|text| text.hover.as_ref())
-            .and_then(|hover| hover.content_format.as_ref()?.first())
-            == Some(&MarkupKind::Markdown);
-        let refresh = capabilities
-            .workspace
-            .as_ref()
-            .and_then(|workspace| workspace.inlay_hint.as_ref())
-            .and_then(|hints| hints.refresh_support)
-            == Some(true);
+        let item = text.and_then(|text| text.completion.as_ref()?.completion_item.as_ref());
+        let snippets = item.and_then(|item| item.snippet_support) == Some(true);
+        let format = text.and_then(|text| text.hover.as_ref()?.content_format.as_ref()?.first());
+        let markdown = format == Some(&MarkupKind::Markdown);
+        let workspace = capabilities.workspace.as_ref();
+        let hints = workspace.and_then(|workspace| workspace.inlay_hint.as_ref());
+        let refresh = hints.and_then(|hints| hints.refresh_support) == Some(true);
         Self {
             workspace: Workspace::new(init),
             snippets,
@@ -236,20 +233,12 @@ impl Session {
         Ok(Some(format!("inlay-{}", self.last_revision.0)))
     }
 
-    pub(crate) fn open(
-        &mut self,
-        params: DidOpenTextDocumentParams,
-        now: Instant,
-    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
+    pub(crate) fn open(&mut self, params: DidOpenTextDocumentParams, now: Instant) -> Update {
         let item = params.text_document;
         self.replace(item.uri, item.version, item.text, now)
     }
 
-    pub(crate) fn change(
-        &mut self,
-        params: DidChangeTextDocumentParams,
-        now: Instant,
-    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
+    pub(crate) fn change(&mut self, params: DidChangeTextDocumentParams, now: Instant) -> Update {
         let item = params.text_document;
         let Some(current) = self.documents.get(&item.uri) else { return Ok(None) };
         if item.version <= current.version {
@@ -263,24 +252,14 @@ impl Session {
         self.replace(item.uri, item.version, last.text, now)
     }
 
-    fn replace(
-        &mut self,
-        uri: Uri,
-        version: i32,
-        text: String,
-        now: Instant,
-    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
+    fn replace(&mut self, uri: Uri, version: i32, text: String, now: Instant) -> Update {
         self.last_revision.advance()?;
         let analysis = Analysis::scan(&text);
         let query = analysis.first_marker().and_then(|_| file_path(&uri));
         let previous = self.close(&uri);
+        let is_warning = |issue: &Diagnostic| issue.severity == Some(DiagnosticSeverity::WARNING);
         let had_results = previous.as_ref().is_some_and(|old| {
-            old.report.is_some()
-                || old
-                    .analysis
-                    .diagnostics
-                    .iter()
-                    .any(|issue| issue.severity == Some(DiagnosticSeverity::WARNING))
+            old.report.is_some() || old.analysis.diagnostics.iter().any(is_warning)
         });
         let clear =
             previous.as_ref().is_some_and(|old| old.query.is_some() || old.deadline.is_some());
@@ -296,7 +275,6 @@ impl Session {
             markdown: self.markdown,
             version,
             revision: self.last_revision,
-            saved_revision: None,
             analysis,
             query,
             deadline,
@@ -316,14 +294,9 @@ impl Session {
         now: Instant,
     ) -> Result<(), RevisionExhausted> {
         let uri = params.text_document.uri;
-        let Some(doc) = self.documents.get_mut(&uri) else { return Ok(()) };
-        let trigger = if params.text.is_some_and(|text| !same_text(&text, &doc.text)) {
-            doc.saved_revision = None;
-            Trigger::Mismatch
-        } else {
-            doc.saved_revision = Some(doc.revision);
-            Trigger::Save
-        };
+        let Some(doc) = self.documents.get(&uri) else { return Ok(()) };
+        let mismatch = params.text.is_some_and(|text| !same_text(&text, &doc.text));
+        let trigger = if mismatch { Trigger::Mismatch } else { Trigger::Save };
         self.request_check(&uri, trigger, now)
     }
 
@@ -341,9 +314,8 @@ impl Session {
         }
         if doc.annotated() {
             self.last_revision.advance()?;
-            if let Some((_, old)) = doc.pending.replace((self.last_revision, trigger)) {
-                old.respond(&mut self.responses, Some(&CheckError::Cancelled));
-            }
+            doc.cancel_pending(&mut self.responses);
+            doc.pending = Some((self.last_revision, trigger));
         }
         Ok(())
     }
@@ -351,20 +323,14 @@ impl Session {
     pub(crate) fn close(&mut self, uri: &Uri) -> Option<Document> {
         self.checks.cancel(uri);
         let mut doc = self.documents.remove(uri)?;
-        if let Some((_, old)) = doc.pending.take() {
-            old.respond(&mut self.responses, Some(&CheckError::Cancelled));
-        }
+        doc.cancel_pending(&mut self.responses);
         Some(doc)
     }
 
     pub(crate) fn shutdown(&mut self) {
-        self.checks.shutdown();
-        for doc in self.documents.values_mut() {
-            if let Some((_, trigger)) = doc.pending.take() {
-                trigger.respond(&mut self.responses, Some(&CheckError::Cancelled));
-            }
+        for uri in self.documents.keys().cloned().collect::<Vec<_>>() {
+            self.close(&uri);
         }
-        self.documents.clear();
         self.next_poll = None;
     }
 
@@ -455,7 +421,7 @@ impl Session {
         job: &CheckJob,
         result: Result<FileReport, CheckError>,
         inputs: Inputs,
-    ) -> Result<Option<PublishDiagnosticsParams>, RevisionExhausted> {
+    ) -> Update {
         if !self.checks.finish(job) || matches!(result, Err(CheckError::Cancelled)) {
             return Ok(None);
         }
@@ -464,12 +430,7 @@ impl Session {
             Ok(report) => doc.report = Some(report),
             Err(error) => {
                 doc.report = None;
-                doc.analysis.issue(
-                    &doc.text,
-                    doc.analysis.first_marker(),
-                    DiagnosticSeverity::WARNING,
-                    error.warning(job),
-                );
+                doc.analysis.check_unavailable(&doc.text, error.warning(job));
             }
         }
         Ok(Some(doc.diagnostics(&job.uri)))
@@ -509,7 +470,6 @@ fn saved_query(
         Some(Ok(_) | Err(ErrorKind::FileTooLarge)) => CheckError::Unsaved,
         Some(Err(_)) | None => CheckError::Unreadable,
     };
-    doc.saved_revision = None;
     if !matches!(trigger, Trigger::Command(_)) && doc.analysis.diagnostics.is_empty() {
         let message = if matches!(error, CheckError::Unsaved) {
             "The saved query differs from the buffer. Check the final newline, then save again"
@@ -517,12 +477,7 @@ fn saved_query(
         } else {
             error.to_string()
         };
-        doc.analysis.issue(
-            &doc.text,
-            doc.analysis.first_marker(),
-            DiagnosticSeverity::WARNING,
-            format!("Check unavailable: {message}"),
-        );
+        doc.analysis.check_unavailable(&doc.text, message);
     }
     Err(error)
 }

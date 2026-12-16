@@ -1,6 +1,8 @@
+use super::pin::pin_dataset;
 use crate::support::prelude::*;
 
-/// One catalog, axiom set and bound, checked against one law at a time.
+pub(crate) type Violation = (Counterexample, Witness);
+
 #[derive(Debug, Clone)]
 pub(crate) struct Verifier {
     catalog: Catalog,
@@ -13,7 +15,6 @@ pub(crate) const fn verifier(catalog: Catalog, max_bound: usize) -> Verifier {
 }
 
 impl Verifier {
-    /// The same catalog and bound under `axioms`.
     pub(crate) fn with(&self, axioms: Vec<Call>) -> Self {
         Self { axioms, ..self.clone() }
     }
@@ -22,19 +23,22 @@ impl Verifier {
         spec(self.catalog.clone(), self.axioms.clone(), vec![law.clone()], self.max_bound)
     }
 
-    /// [`assert_proven`] up to this verifier's bound.
     pub(crate) fn proves(&self, plan: &RelationalExpression, law: &Call) {
-        assert_proven(plan, &self.spec(law), law, self.max_bound);
+        let violation = self.violation(plan, law);
+        assert_eq!(violation, None, "expected Proven {{ bound: {} }}", self.max_bound);
     }
 
-    /// [`expect_violated_oracle_ok`]: the counterexample must replay in `DuckDB` as `sql`.
     pub(crate) fn violates(
         &self,
         plan: &RelationalExpression,
         law: &Call,
         sql: &str,
     ) -> Counterexample {
-        expect_violated_oracle_ok(plan, &self.spec(law), law, sql)
+        let (cx, _) = violated(self.outcome_in(plan, law, duckdb_input_domain()));
+        verify_counterexample(sql, plan, &self.spec(law), law, &cx).unwrap_or_else(|err| {
+            panic!("DuckDB oracle rejected counterexample for `{sql}`: {err:?}")
+        });
+        cx
     }
 
     pub(crate) fn outcome_in(
@@ -43,94 +47,111 @@ impl Verifier {
         law: &Call,
         domain: InputDomain,
     ) -> Outcome {
-        result_for(plan, &self.spec(law), law, domain).outcome
+        let pairs = verified_in_domain(plan, &self.spec(law), domain);
+        let [(_, result)] = <[_; 1]>::try_from(pairs)
+            .unwrap_or_else(|pairs| panic!("expected exactly one result for {law:?}: {pairs:#?}"));
+        result.outcome
     }
 
-    /// The counterexample over the `PostgreSQL` input domain, or `None` once the law is proven up to
-    /// this verifier's bound.
+    pub(crate) fn violation(&self, plan: &RelationalExpression, law: &Call) -> Option<Violation> {
+        violation_up_to(self.outcome_in(plan, law, InputDomain::POSTGRES), self.max_bound)
+    }
+
     pub(crate) fn find_violation(
         &self,
         plan: &RelationalExpression,
         law: &Call,
     ) -> Option<Counterexample> {
-        match self.outcome_in(plan, law, InputDomain::POSTGRES) {
-            Outcome::Violated { counterexample, witness: _ } => Some(counterexample),
-            Outcome::Proven { bound: proven, uses: _ } => {
-                assert_eq!(proven, bound(self.max_bound));
-                None
-            }
+        self.violation(plan, law).map(|(counterexample, _)| counterexample)
+    }
+
+    pub(crate) fn smt2(
+        &self,
+        plan: &RelationalExpression,
+        law: &Call,
+    ) -> Result<String, SolverError> {
+        let (bound_spec, claim) = self.spec(law).bind_one(plan);
+        dump_smt2(plan, &bound_spec, &claim, bound(self.max_bound))
+    }
+
+    pub(crate) fn assert_smt2_snapshot(
+        &self,
+        plan: &RelationalExpression,
+        law: &Call,
+        name: &str,
+    ) -> String {
+        let smt2 = self.smt2(plan, law).expect("dump_smt2 must succeed");
+        assert_eq!(self.smt2(plan, law), Ok(smt2.clone()), "dump_smt2 must be deterministic");
+        let mut settings = insta::Settings::clone_current();
+        settings.set_snapshot_path(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots"));
+        settings.set_prepend_module_to_snapshot(false);
+        settings.bind(|| {
+            insta::assert_snapshot!(name, smt2);
+        });
+        smt2
+    }
+}
+
+pub(crate) fn violated(outcome: Outcome) -> Violation {
+    let Outcome::Violated { counterexample, witness } = outcome else {
+        panic!("expected Violated, got {outcome:#?}")
+    };
+    (counterexample, witness)
+}
+
+pub(crate) fn violation_up_to(outcome: Outcome, max_bound: usize) -> Option<Violation> {
+    match outcome {
+        Outcome::Violated { counterexample, witness } => Some((counterexample, witness)),
+        Outcome::Proven { bound: proven, uses: _ } => {
+            assert_eq!(proven, bound(max_bound), "expected Proven {{ bound: {max_bound} }}");
+            None
         }
     }
 }
 
-pub(crate) fn assert_proven(
+pub(crate) fn claim_outcome(
     plan: &RelationalExpression,
-    spec: &CallSpec,
-    expected_law: &Call,
-    expected_bound: usize,
-) {
-    let result = result_for(plan, spec, expected_law, InputDomain::POSTGRES);
-    match result.outcome {
-        Outcome::Proven { bound: actual, uses: _ } => assert_eq!(actual, bound(expected_bound)),
-        Outcome::Violated { counterexample, witness } => panic!(
-            "expected Proven {{ bound: {expected_bound} }}, got Violated({counterexample:?}, {witness:?})"
-        ),
-    }
-}
-
-pub(crate) fn expect_violated_oracle_ok(
-    plan: &RelationalExpression,
-    spec: &CallSpec,
-    expected_law: &Call,
-    sql: &str,
-) -> Counterexample {
-    let result = result_for(plan, spec, expected_law, duckdb_input_domain());
-    let cx = match result.outcome {
-        Outcome::Violated { counterexample, witness: _ } => counterexample,
-        Outcome::Proven { bound, uses: _ } => {
-            panic!("expected Violated, got Proven {{ bound: {bound} }}")
-        }
-    };
-    verify_counterexample(sql, plan, spec, expected_law, &cx)
-        .unwrap_or_else(|err| panic!("DuckDB oracle rejected counterexample for `{sql}`: {err:?}"));
-    cx
-}
-
-fn result_for(
-    plan: &RelationalExpression,
-    spec: &CallSpec,
-    expected_law: &Call,
-    domain: InputDomain,
-) -> ClaimResult {
-    let pairs = verified_in_domain(plan, spec, domain);
-    let mut matching = pairs.into_iter().filter(|(call, _)| call == expected_law);
-    let (Some((_, result)), None) = (matching.next(), matching.next()) else {
-        panic!("expected exactly one result for {expected_law:?}, laws: {:#?}", spec.laws);
-    };
-    result
-}
-
-pub(crate) fn law_smt2(
-    plan: &RelationalExpression,
-    spec: &CallSpec,
-    law: &Call,
+    catalog: &Catalog,
+    axioms: &[Claim],
+    law: &Claim,
     max_bound: usize,
-) -> Result<String, SolverError> {
-    let bound_spec = spec.bind(plan).unwrap_or_else(|err| panic!("the spec must bind: {err:?}"));
-    let claim = bound_spec
-        .law_calls
-        .iter()
-        .zip(&bound_spec.spec.laws)
-        .find_map(|(call, claim)| (call == law).then_some(claim))
-        .unwrap_or_else(|| panic!("{law:?} must be one of the spec's laws"));
-    dump_smt2(plan, &bound_spec.spec, claim, bound(max_bound))
+) -> Outcome {
+    let spec = VerificationSpec {
+        catalog: catalog.clone(),
+        axioms: axioms.to_vec(),
+        laws: vec![law.clone()],
+        max_bound: bound(max_bound),
+    };
+    let results = verify(plan, &spec)
+        .unwrap_or_else(|err| panic!("verify must succeed for `{}`: {err:?}", law.label.text));
+    let [result]: [ClaimResult; 1] = results.try_into().unwrap_or_else(|results: Vec<_>| {
+        panic!("expected one result for `{}`, got {}: {results:#?}", law.label.text, results.len())
+    });
+    assert_eq!(result.label, law.label, "the result must carry the law claim's label");
+    result.outcome
 }
 
-pub(crate) fn assert_smt2_snapshot(name: &str, smt2: &str) {
-    let mut settings = insta::Settings::clone_current();
-    settings.set_snapshot_path(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots"));
-    settings.set_prepend_module_to_snapshot(false);
-    settings.bind(|| {
-        insta::assert_snapshot!(name, smt2);
-    });
+pub(crate) fn pinned_outcome(
+    catalog: &Catalog,
+    plan: &RelationalExpression,
+    law: &Call,
+    dataset: &Dataset,
+    max_bound: usize,
+) -> Outcome {
+    let (_, claim) = spec(catalog.clone(), Vec::new(), vec![law.clone()], max_bound).bind_one(plan);
+    claim_outcome(plan, catalog, &pin_dataset(catalog, dataset), &claim, max_bound)
+}
+
+pub(crate) fn holds_on_scan(catalog: &Catalog, table: &str, law: &Call, dataset: &Dataset) -> bool {
+    let plan = scan(table, None);
+    let rows = &dataset[&TableName::public(table)];
+    let checked = spec(catalog.clone(), Vec::new(), vec![law.clone()], 2);
+    let holds = checked.law_holds(&plan, law, dataset, rows).expect("holds must judge the scan");
+    let violation = violation_up_to(pinned_outcome(catalog, &plan, law, dataset, 2), 2);
+    assert_eq!(violation.is_none(), holds, "{dataset:?}: holds is {holds}, solver {violation:#?}");
+    if let Some((counterexample, _)) = violation {
+        let found = input_table(&counterexample, table);
+        assert_bag_eq(rows, found).unwrap_or_else(|err| panic!("{dataset:?}: {err:?}"));
+    }
+    holds
 }

@@ -2,13 +2,11 @@ use sqlws_laws::shared::logic::{TwoValued, all, any, eq, is_false, is_null, is_t
 
 use crate::support::prelude::*;
 
-const ROWS: [[Option<i128>; 2]; 5] =
-    [[Some(1), Some(1)], [Some(1), Some(2)], [Some(1), None], [None, Some(1)], [None, None]];
+const ROWS: [&str; 5] = ["1 1", "1 2", "1 NULL", "NULL 1", "NULL NULL"];
 
 fn rows_at(indices: &[usize]) -> TableInstance {
-    let cells =
-        |index: usize| ROWS[index].map(|value| value.map_or(CellValue::Null, CellValue::Int));
-    table_rows(&["a", "b"], indices.iter().map(|&index| row(cells(index))).collect())
+    let data: Vec<&str> = indices.iter().map(|&index| ROWS[index]).collect();
+    rows("a b", &data.join("; "))
 }
 
 fn cases(relation: &Relation<'_>) -> Vec<(&'static str, TwoValued, &'static [usize])> {

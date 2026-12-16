@@ -6,7 +6,7 @@ use lsp_server::Connection;
 mod check;
 mod diagnostics;
 mod help;
-pub mod position;
+mod position;
 mod report;
 mod results;
 mod schema;

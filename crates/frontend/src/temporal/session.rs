@@ -101,20 +101,15 @@ impl SessionSettings {
         catalog: &Catalog,
         qualifier: &TableQualifier,
     ) -> Result<TableName, IrError> {
-        if let Some(schema) = qualifier.schema() {
-            let table = TableName::new(schema.clone(), qualifier.name().clone());
-            return catalog
-                .table(&table)
-                .map(|_| table)
-                .ok_or_else(|| IrError::UnknownTable(qualifier.clone()));
-        }
-        for schema in &self.search_path {
-            let candidate = TableName::new(schema.clone(), qualifier.name().clone());
-            if catalog.table(&candidate).is_some() {
-                return Ok(candidate);
-            }
-        }
-        Err(IrError::UnknownTable(qualifier.clone()))
+        let schemas = match qualifier.schema() {
+            Some(schema) => std::slice::from_ref(schema),
+            None => self.search_path.as_slice(),
+        };
+        schemas
+            .iter()
+            .map(|schema| TableName::new(schema.clone(), qualifier.name().clone()))
+            .find(|candidate| catalog.table(candidate).is_some())
+            .ok_or_else(|| IrError::UnknownTable(qualifier.clone()))
     }
 
     pub(crate) fn local_to_instant(&self, local: Timestamp) -> Result<Timestamp, TemporalError> {
@@ -131,7 +126,6 @@ impl SessionSettings {
         self.zone_rules()?.instant_to_local(instant)
     }
 
-    /// The rules of the session `TimeZone`.
     pub(crate) fn zone_rules(&self) -> Result<ZoneRules, TemporalError> {
         match &self.time_zone {
             SessionTimeZone::Fixed(offset) => Ok(ZoneRules::Fixed(*offset)),

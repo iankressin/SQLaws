@@ -25,17 +25,7 @@ pub enum CellValue {
 impl CellValue {
     #[must_use]
     pub const fn is_null(&self) -> bool {
-        match self {
-            Self::Null => true,
-            Self::Int(_)
-            | Self::Bool(_)
-            | Self::Text(_)
-            | Self::Date(_)
-            | Self::Timestamp(_)
-            | Self::TimestampTz(_)
-            | Self::Numeric(_)
-            | Self::Opaque(_) => false,
-        }
+        self.sql_type().is_none()
     }
 
     #[must_use]
@@ -106,11 +96,7 @@ pub struct Witness {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{CellValue, Row, TableInstance};
-    use crate::names::ColumnName;
-    use crate::numeric::Numeric;
-    use crate::schema::SqlType;
-    use crate::temporal::{Date, Timestamp};
+    use super::*;
 
     #[test]
     fn cell_value_is_null_sql_type_and_matches_type_cover_all_variants() {

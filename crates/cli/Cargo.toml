@@ -17,6 +17,7 @@ serde_json = { workspace = true }
 sqlws-frontend = { workspace = true }
 sqlws-ir = { workspace = true }
 sqlws-solver = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true }

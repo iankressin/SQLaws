@@ -21,7 +21,7 @@ pub(super) enum RefStyle {
 }
 
 pub(super) fn column_ref(schema: &OutputSchema, col: &OutputColumn, style: RefStyle) -> ColumnRef {
-    let unique_name = schema.columns.iter().filter(|other| other.name == col.name).count() == 1;
+    let unique_name = schema.resolve_unqualified(&col.name).is_ok();
     match &col.qualifier {
         Some(table) if style == RefStyle::Qualified || !unique_name => {
             ColumnRef::qualified(table.clone(), col.name.clone())
@@ -49,11 +49,7 @@ pub(super) fn any_proj_expr_strategy(schema: &OutputSchema) -> ExprStrategy {
         2 => bool_expr_strategy(schema, 1),
         1 => literal_strategy(SqlType::Int), 1 => literal_strategy(SqlType::Bool),
         1 => literal_strategy(SqlType::Text), 1 => literal_strategy(SqlType::Opaque),
-        1 => prop_oneof![
-            literal_strategy(SqlType::Date),
-            literal_strategy(SqlType::Timestamp),
-            literal_strategy(SqlType::TimestampTz),
-        ],
+        1 => Union::new(TEMPORAL_TYPES.map(literal_strategy)),
         1 => Just(null_lit()),
     ]
     .boxed()
@@ -65,13 +61,6 @@ pub(super) fn numeric_weight(schema: &OutputSchema) -> u32 {
 
 fn literal_strategy(ty: SqlType) -> ExprStrategy {
     let typed_null = Just(typed_null_lit(ty));
-    let Some(values) = value_literal_strategy(ty) else {
-        return typed_null.boxed();
-    };
-    prop_oneof![6 => values, 1 => typed_null].boxed()
-}
-
-fn value_literal_strategy(ty: SqlType) -> Option<ExprStrategy> {
     let values = match ty {
         SqlType::Int => (-2_i64..=2_i64).prop_map(Literal::Int).boxed(),
         SqlType::Bool => any::<bool>().prop_map(Literal::Bool).boxed(),
@@ -82,9 +71,9 @@ fn value_literal_strategy(ty: SqlType) -> Option<ExprStrategy> {
         SqlType::Timestamp => select(timestamp_pool()).prop_map(Literal::Timestamp).boxed(),
         SqlType::TimestampTz => select(timestamp_pool()).prop_map(Literal::TimestampTz).boxed(),
         SqlType::Numeric => select(numeric_literal_pool()).prop_map(Literal::Numeric).boxed(),
-        SqlType::Opaque => return None,
+        SqlType::Opaque => return typed_null.boxed(),
     };
-    Some(values.prop_map(ScalarExpression::Literal).boxed())
+    prop_oneof![6 => values.prop_map(ScalarExpression::Literal), 1 => typed_null].boxed()
 }
 
 fn numeric_literal_pool() -> Vec<Numeric> {
@@ -108,7 +97,7 @@ pub(super) fn int_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrateg
     let child = int_expr_strategy(schema, depth - 1);
     let neg = child.clone().prop_map(|expr| unary(UnaryOp::Neg, expr));
     let plus = (child.clone(), child.clone()).prop_map(|(left, right)| add(left, right));
-    let minus = (child.clone(), child).prop_map(|(left, right)| bin(BinaryOp::Sub, left, right));
+    let minus = (child.clone(), child).prop_map(|(left, right)| sub(left, right));
     prop_oneof![4 => leaf, 1 => neg, 1 => plus, 1 => minus].boxed()
 }
 
@@ -138,7 +127,11 @@ pub(super) fn predicate_strategy(schema: &OutputSchema, depth: u8) -> ExprStrate
 }
 
 fn bool_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrategy {
-    let atom = bool_atom_strategy(schema);
+    let atom = prop_oneof![
+        3 => ordering_comparison_strategy(schema), 3 => equality_comparison_strategy(schema),
+        2 => null_check_strategy(schema), 2 => typed_leaf_strategy(schema, SqlType::Bool),
+    ]
+    .boxed();
     if depth == 0 {
         return atom;
     }
@@ -147,14 +140,6 @@ fn bool_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrategy {
     let and_expr = (child.clone(), child.clone()).prop_map(|(left, right)| and(left, right));
     let or_expr = (child.clone(), child).prop_map(|(left, right)| or(left, right));
     prop_oneof![4 => atom, 2 => not_expr, 2 => and_expr, 2 => or_expr].boxed()
-}
-
-fn bool_atom_strategy(schema: &OutputSchema) -> ExprStrategy {
-    prop_oneof![
-        3 => ordering_comparison_strategy(schema), 3 => equality_comparison_strategy(schema),
-        2 => null_check_strategy(schema), 2 => typed_leaf_strategy(schema, SqlType::Bool),
-    ]
-    .boxed()
 }
 
 fn swappable_binary(

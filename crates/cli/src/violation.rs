@@ -1,6 +1,3 @@
-use std::error::Error;
-use std::fmt;
-
 use sqlws_ir::{
     Catalog, CellValue, Claim, ColumnName, IrError, OutputColumn, Piece, Row, Witness,
     validate_plan,
@@ -8,38 +5,14 @@ use sqlws_ir::{
 
 use crate::render::format_cell;
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum ViolationError {
+    #[error("the witness names probe {probe}, which the claim lacks")]
     MissingProbe { probe: usize },
+    #[error("the witness row has no cell for `{column}`")]
     MissingCell { column: ColumnName },
-    Ir(IrError),
-}
-
-impl fmt::Display for ViolationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MissingProbe { probe } => {
-                write!(f, "the witness names probe {probe}, which the claim lacks")
-            }
-            Self::MissingCell { column } => write!(f, "the witness row has no cell for `{column}`"),
-            Self::Ir(source) => fmt::Display::fmt(source, f),
-        }
-    }
-}
-
-impl Error for ViolationError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::MissingProbe { .. } | Self::MissingCell { .. } => None,
-            Self::Ir(source) => source.source(),
-        }
-    }
-}
-
-impl From<IrError> for ViolationError {
-    fn from(source: IrError) -> Self {
-        Self::Ir(source)
-    }
+    #[error(transparent)]
+    Ir(#[from] IrError),
 }
 
 pub(crate) fn violation(
@@ -51,20 +24,13 @@ pub(crate) fn violation(
         return Err(ViolationError::MissingProbe { probe: witness.probe });
     };
     let columns = validate_plan(catalog, &probe.rows)?.columns;
-    probe.says.0.iter().map(|piece| piece_text(piece, &columns, &witness.row)).collect()
-}
-
-fn piece_text(
-    piece: &Piece,
-    columns: &[OutputColumn],
-    row: &Row,
-) -> Result<String, ViolationError> {
-    match piece {
+    let piece_text = |piece: &Piece| match piece {
         Piece::Text(text) => Ok(text.clone()),
         Piece::Value(column) | Piece::Count(column) => {
-            witness_cell(columns, row, column).map(sentence_cell)
+            witness_cell(&columns, &witness.row, column).map(sentence_cell)
         }
-    }
+    };
+    probe.says.0.iter().map(piece_text).collect()
 }
 
 fn witness_cell<'r>(

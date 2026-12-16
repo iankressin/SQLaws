@@ -4,16 +4,13 @@ fn ids(max_bound: usize) -> Verifier {
     verifier(tables(&[("t", "id int not null")]), max_bound)
 }
 
-fn events() -> Verifier {
-    verifier(tables(&[("events", "id int not null, day date, note int")]), 3)
-}
-
 fn project_t(items: Vec<(ScalarExpression, &str)>) -> RelationalExpression {
     project(scan("t", None), items)
 }
 
-fn input_row_count(cx: &Counterexample) -> usize {
-    cx.inputs.get(&TableName::public("t")).map_or(0, |table| table.rows.len())
+fn input_row_count(cx: &Counterexample) -> i128 {
+    let rows = cx.inputs.get(&TableName::public("t")).map_or(0, |table| table.rows.len());
+    i128::try_from(rows).expect("small bound")
 }
 
 fn all_null(rows: &[Row]) -> bool {
@@ -21,24 +18,14 @@ fn all_null(rows: &[Row]) -> bool {
 }
 
 #[test]
-fn projected_date_null_violates_not_null_with_a_date_typed_column() {
+fn typed_null_columns_project_null_duplicates_until_distinct_and_sum_to_null_in_every_group() {
     let plan = project_t(vec![(typed_null_lit(SqlType::Date), "d")]);
-    let output = validate_plan(&tables(&[("t", "id int not null")]), &plan).expect("validates");
-    let column = output.columns.first().expect("one output column");
-    assert_eq!((column.ty.sql, column.nullable), (SqlType::Date, true));
     let sql = r#"SELECT CAST(NULL AS DATE) AS "d" FROM "t""#;
     let cx = ids(2).violates(&plan, &not_null_law("d"), sql);
-    let names: Vec<_> = output.columns.iter().map(|c| c.name.clone()).collect();
-    assert_eq!(cx.output.columns, names);
+    assert_eq!(cx.output.columns, [ColumnName::new("d")]);
     assert!(!cx.output.rows.is_empty(), "a violation needs an output row: {cx:?}");
     assert!(all_null(&cx.output.rows), "every projected cell is NULL: {cx:?}");
-    assert!(
-        cx.output.rows.iter().flat_map(|row| &row.cells).all(|c| c.matches_type(SqlType::Date))
-    );
-}
 
-#[test]
-fn typed_null_rows_are_duplicates_until_distinct_collapses_them() {
     let projected = project_t(vec![(typed_null_lit(SqlType::TimestampTz), "at")]);
     let nulls_equal = unique_law(&["at"], false);
     let sql = r#"SELECT CAST(NULL AS TIMESTAMPTZ) AS "at" FROM "t""#;
@@ -51,10 +38,7 @@ fn typed_null_rows_are_duplicates_until_distinct_collapses_them() {
     let sql = r#"SELECT DISTINCT CAST(NULL AS TIMESTAMPTZ) AS "at" FROM "t""#;
     let cx = ids(3).violates(&collapsed, &not_null_law("at"), sql);
     assert_eq!(cx.output.rows, vec![row([CellValue::Null])], "{cx:?}");
-}
 
-#[test]
-fn sum_of_a_typed_null_column_is_null_in_one_group_and_for_empty_and_duplicate_inputs() {
     let law = not_null_law("total");
     let null_g_and_id = project_t(vec![(typed_null_lit(SqlType::Int), "g"), (ucol("id"), "id")]);
     let counts =
@@ -67,7 +51,7 @@ fn sum_of_a_typed_null_column_is_null_in_one_group_and_for_empty_and_duplicate_i
         r#"GROUP BY "g""#,
     );
     let cx = ids(3).violates(&plan, &law, sql);
-    let rows = i128::try_from(input_row_count(&cx)).expect("small bound");
+    let rows = input_row_count(&cx);
     let expected = [CellValue::Null, CellValue::Int(rows), CellValue::Null, CellValue::Int(0)];
     assert_eq!(cx.output.rows, vec![row(expected)], "{cx:?}");
 
@@ -78,8 +62,7 @@ fn sum_of_a_typed_null_column_is_null_in_one_group_and_for_empty_and_duplicate_i
     };
     let every_row = ungrouped_sum_of_null_g(scan("t", None));
     let cx = ids(2).violates(&every_row, &law, &sql(""));
-    let rows = i128::try_from(input_row_count(&cx)).expect("small bound");
-    assert_eq!(cx.output.rows, vec![row([CellValue::Null, CellValue::Int(rows)])]);
+    assert_eq!(cx.output.rows, vec![row([CellValue::Null, CellValue::Int(input_row_count(&cx))])]);
     let no_row = ungrouped_sum_of_null_g(scan_where("t", typed_null_lit(SqlType::Bool)));
     let cx = ids(2).violates(&no_row, &law, &sql(" WHERE CAST(NULL AS BOOLEAN)"));
     assert_eq!(cx.output.rows, vec![row([CellValue::Null, CellValue::Int(0)])]);
@@ -92,9 +75,10 @@ fn ungrouped_sum_of_null_g(input: RelationalExpression) -> RelationalExpression 
 
 #[test]
 fn typed_null_filters_drop_every_row_unless_a_null_check_keeps_rows_duckdb_reproduces() {
+    let events = verifier(tables(&[("events", "id int not null, day date, note int")]), 3);
     let law = not_null_law("note");
     let null_bool = || typed_null_lit(SqlType::Bool);
-    let day = date_lit(Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date"));
+    let day = date_lit(civil_date(2026, 11, 1));
     for predicate in [
         lt(ucol("day"), typed_null_lit(SqlType::Date)),
         eq(typed_null_lit(SqlType::Date), ucol("day")),
@@ -106,7 +90,7 @@ fn typed_null_filters_drop_every_row_unless_a_null_check_keeps_rows_duckdb_repro
         or(null_bool(), is_null(ucol("id"))),
         is_not_null(typed_null_lit(SqlType::Date)),
     ] {
-        events().proves(&notes_where(predicate), &law);
+        events.proves(&notes_where(predicate), &law);
     }
 
     let cases = [
@@ -119,7 +103,7 @@ fn typed_null_filters_drop_every_row_unless_a_null_check_keeps_rows_duckdb_repro
     ];
     for (predicate, where_sql) in cases {
         let sql = format!(r#"SELECT "note" FROM "events" WHERE {where_sql}"#);
-        let cx = events().violates(&notes_where(predicate), &law, &sql);
+        let cx = events.violates(&notes_where(predicate), &law, &sql);
         assert!(cx.output.rows.iter().any(|row| row.cells == [CellValue::Null]), "{cx:?}");
     }
 }

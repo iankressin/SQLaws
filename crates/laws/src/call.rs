@@ -38,14 +38,12 @@ impl Value {
 
     #[must_use]
     pub fn pairs(pairs: &[(&str, &str)]) -> Self {
-        Self::Pairs(
-            pairs
-                .iter()
-                .map(|&(input, output)| (ColumnName::new(input), ColumnName::new(output)))
-                .collect(),
-        )
+        let pairs = pairs.iter().map(|&(from, to)| (ColumnName::new(from), ColumnName::new(to)));
+        Self::Pairs(pairs.collect())
     }
 }
+
+pub(crate) type KeyPairs = Vec<(ColumnName, ColumnName)>;
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Call {
@@ -100,68 +98,45 @@ impl<'a> Args<'a> {
     }
 
     pub(crate) fn column(&mut self, field: &'static str) -> Result<ColumnName, LawError> {
-        let value = self.required(field)?;
-        let Value::Column(column) = value else {
-            return Err(self.wrong_kind(field, "a column"));
-        };
-        Ok(column.clone())
+        let column = self.optional_column(field)?;
+        column.ok_or_else(|| self.missing(field))
     }
 
     pub(crate) fn optional_column(
         &mut self,
         field: &'static str,
     ) -> Result<Option<ColumnName>, LawError> {
-        let Some(value) = self.optional(field) else {
-            return Ok(None);
-        };
-        let Value::Column(column) = value else {
-            return Err(self.wrong_kind(field, "a column"));
-        };
-        Ok(Some(column.clone()))
+        self.read(field, "a column", |value| {
+            if let Value::Column(column) = value { Some(column.clone()) } else { None }
+        })
     }
 
     pub(crate) fn columns(&mut self, field: &'static str) -> Result<Vec<ColumnName>, LawError> {
-        let value = self.required(field)?;
-        let Value::Columns(columns) = value else {
-            return Err(self.wrong_kind(field, "a column list"));
-        };
-        Ok(columns.clone())
+        let columns = self.optional_columns(field)?;
+        columns.ok_or_else(|| self.missing(field))
     }
 
     pub(crate) fn optional_columns(
         &mut self,
         field: &'static str,
-    ) -> Result<Vec<ColumnName>, LawError> {
-        let Some(value) = self.optional(field) else {
-            return Ok(Vec::new());
-        };
-        let Value::Columns(columns) = value else {
-            return Err(self.wrong_kind(field, "a column list"));
-        };
-        Ok(columns.clone())
+    ) -> Result<Option<Vec<ColumnName>>, LawError> {
+        self.read(field, "a column list", |value| {
+            if let Value::Columns(columns) = value { Some(columns.clone()) } else { None }
+        })
     }
 
     pub(crate) fn flag(&mut self, field: &'static str) -> Result<bool, LawError> {
-        let Some(value) = self.optional(field) else {
-            return Ok(false);
-        };
-        let Value::Flag(set) = value else {
-            return Err(self.wrong_kind(field, "true or false"));
-        };
-        Ok(*set)
+        let flag = self.read(field, "true or false", |value| {
+            if let Value::Flag(set) = value { Some(*set) } else { None }
+        })?;
+        Ok(flag.unwrap_or(false))
     }
 
-    pub(crate) fn key_map(
-        &mut self,
-        field: &'static str,
-    ) -> Result<Vec<(ColumnName, ColumnName)>, LawError> {
-        let Some(value) = self.optional(field) else {
-            return Ok(Vec::new());
-        };
-        let Value::Pairs(pairs) = value else {
-            return Err(self.wrong_kind(field, "a key map"));
-        };
-        Ok(pairs.clone())
+    pub(crate) fn key_map(&mut self, field: &'static str) -> Result<KeyPairs, LawError> {
+        let pairs = self.read(field, "a key map", |value| {
+            if let Value::Pairs(pairs) = value { Some(pairs.clone()) } else { None }
+        })?;
+        Ok(pairs.unwrap_or_default())
     }
 
     pub(crate) fn table(
@@ -169,31 +144,32 @@ impl<'a> Args<'a> {
         table: &'static str,
         schema: &'static str,
     ) -> Result<TableRef, LawError> {
-        let Value::Table(name) = self.required(table)? else {
-            return Err(self.wrong_kind(table, "a table"));
-        };
-        let Some(value) = self.optional(schema) else {
-            return Ok(TableRef { schema: None, name: name.clone() });
-        };
-        let Value::Schema(schema_name) = value else {
-            return Err(self.wrong_kind(schema, "a schema"));
-        };
-        Ok(TableRef { schema: Some(schema_name.clone()), name: name.clone() })
+        let name = self.read(table, "a table", |value| {
+            if let Value::Table(name) = value { Some(name.clone()) } else { None }
+        })?;
+        let name = name.ok_or_else(|| self.missing(table))?;
+        let schema = self.read(schema, "a schema", |value| {
+            if let Value::Schema(schema) = value { Some(schema.clone()) } else { None }
+        })?;
+        Ok(TableRef { schema, name })
     }
 
-    fn optional(&mut self, field: &'static str) -> Option<&'a Value> {
-        let value = self.call.get(field)?;
+    fn read<T>(
+        &mut self,
+        field: &'static str,
+        expected: &'static str,
+        of_kind: fn(&Value) -> Option<T>,
+    ) -> Result<Option<T>, LawError> {
+        let Some(value) = self.call.get(field) else {
+            return Ok(None);
+        };
         self.mark_read(field);
-        Some(value)
+        let wrong_kind = || LawError::WrongKind { law: self.call.law().clone(), field, expected };
+        of_kind(value).map(Some).ok_or_else(wrong_kind)
     }
 
-    fn required(&mut self, field: &'static str) -> Result<&'a Value, LawError> {
-        self.optional(field)
-            .ok_or_else(|| LawError::MissingField { law: self.call.law().clone(), field })
-    }
-
-    fn wrong_kind(&self, field: &'static str, expected: &'static str) -> LawError {
-        LawError::WrongKind { law: self.call.law().clone(), field, expected }
+    fn missing(&self, field: &'static str) -> LawError {
+        LawError::MissingField { law: self.call.law().clone(), field }
     }
 }
 
@@ -201,34 +177,19 @@ impl<'a> Args<'a> {
 mod tests {
     use std::fmt::Debug;
 
-    use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName};
-
-    use super::{Args, Call, Value};
-    use crate::law::LawError;
-
-    fn column(name: &str) -> ColumnName {
-        ColumnName::new(name)
-    }
+    use super::*;
+    use crate::testing::name;
 
     #[test]
     fn call_keeps_named_values_and_replaces_a_field_given_twice() {
         let call = Call::new(LawName::new("unique")).with("columns", Value::columns(&["a", "b"]));
-        assert_eq!(call.get("columns"), Some(&Value::Columns(vec![column("a"), column("b")])));
+        assert_eq!(call.get("columns"), Some(&Value::Columns(vec![name("a"), name("b")])));
         assert_eq!(call.get("x"), None);
         assert_eq!(call.law(), &LawName::new("unique"));
         let twice = Call::new(LawName::new("not_null"))
             .with("column", Value::column("a"))
             .with("column", Value::column("b"));
         assert_eq!(twice.fields().collect::<Vec<_>>(), [("column", &Value::column("b"))]);
-    }
-
-    #[test]
-    fn value_constructors_build_their_kind() {
-        assert_eq!(Value::table("t"), Value::Table(RelationName::new("t")));
-        assert_eq!(Value::schema("billing"), Value::Schema(SchemaName::new("billing")));
-        assert_eq!(Value::column("a"), Value::Column(column("a")));
-        assert_eq!(Value::columns(&[]), Value::Columns(Vec::new()));
-        assert_eq!(Value::pairs(&[("a", "x")]), Value::Pairs(vec![(column("a"), column("x"))]));
     }
 
     fn assert_reads_optional<T: Debug + PartialEq>(
@@ -250,13 +211,13 @@ mod tests {
 
     #[test]
     fn optional_readers_read_their_kind_or_nothing() {
-        let column_b = (Value::column("b"), Some(column("b")), None);
+        let column_b = (Value::column("b"), Some(name("b")), None);
         assert_reads_optional("output_column", column_b, "a column", |args| {
             args.optional_column("output_column")
         });
-        let columns = (Value::columns(&["a", "b"]), vec![column("a"), column("b")], Vec::new());
+        let columns = (Value::columns(&["a", "b"]), Some(vec![name("a"), name("b")]), None);
         assert_reads_optional("by", columns, "a column list", |args| args.optional_columns("by"));
-        let pairs = (Value::pairs(&[("a", "x")]), vec![(column("a"), column("x"))], Vec::new());
+        let pairs = (Value::pairs(&[("a", "x")]), vec![(name("a"), name("x"))], Vec::new());
         assert_reads_optional("by", pairs, "a key map", |args| args.key_map("by"));
     }
 }

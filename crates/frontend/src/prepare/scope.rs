@@ -6,15 +6,7 @@ pub(super) fn split_laws(
     plan: &RelationalExpression,
     spec: VerificationSpec,
 ) -> Vec<VerificationSpec> {
-    if spec.laws.len() <= 1 {
-        return vec![spec];
-    }
-    let mut tables: BTreeSet<_> = plan.scanned_tables().into_iter().collect();
-    let query_table_count = tables.len();
-    for law in &spec.laws {
-        collect_claim_tables(law, &mut tables);
-    }
-    if tables.len() == query_table_count {
+    if spec.laws.len() <= 1 || scope_tables(plan, &spec.laws) == scope_tables(plan, &[]) {
         return vec![spec];
     }
     spec.laws
@@ -33,10 +25,7 @@ pub(super) fn inputs(
     catalog: &Catalog,
     claims: &[Claim],
 ) -> (Catalog, Vec<Claim>) {
-    let mut pending: BTreeSet<_> = plan.scanned_tables().into_iter().collect();
-    for law in laws {
-        collect_claim_tables(law, &mut pending);
-    }
+    let mut pending = scope_tables(plan, laws);
 
     let dependencies = axioms_by_table(claims);
     let mut tables = BTreeSet::new();
@@ -45,22 +34,23 @@ pub(super) fn inputs(
         if !tables.insert(table) {
             continue;
         }
-        let Some(dependent) = dependencies.get(table) else {
-            continue;
-        };
+        let Some(dependent) = dependencies.get(table) else { continue };
         for &(index, claim) in dependent {
             if axioms.insert(index, claim).is_none() {
-                collect_claim_tables(claim, &mut pending);
+                pending.extend(claim_tables(claim));
             }
         }
     }
 
     let tables = tables
         .into_iter()
-        .filter_map(|name| catalog.tables.get_key_value(name))
-        .map(|(name, table)| (name.clone(), table.clone()))
+        .filter_map(|name| Some((name.clone(), catalog.tables.get(name)?.clone())))
         .collect();
     (Catalog { tables }, axioms.into_values().cloned().collect())
+}
+
+fn scope_tables<'a>(plan: &'a RelationalExpression, laws: &'a [Claim]) -> BTreeSet<&'a TableName> {
+    plan.scanned_tables().into_iter().chain(laws.iter().flat_map(claim_tables)).collect()
 }
 
 fn axioms_by_table(axioms: &[Claim]) -> BTreeMap<&TableName, Vec<(usize, &Claim)>> {
@@ -68,10 +58,11 @@ fn axioms_by_table(axioms: &[Claim]) -> BTreeMap<&TableName, Vec<(usize, &Claim)
     for (index, claim) in axioms.iter().enumerate() {
         let mut inputs = BTreeSet::new();
         for probe in &claim.probes {
-            if let Some(table) = required_row_source(&probe.rows) {
-                inputs.insert(table);
-            } else {
-                inputs.extend(probe.rows.scanned_tables());
+            match required_row_source(&probe.rows) {
+                Some(table) => {
+                    inputs.insert(table);
+                }
+                None => inputs.extend(probe.rows.scanned_tables()),
             }
         }
         for table in inputs {
@@ -100,8 +91,6 @@ fn required_row_source(plan: &RelationalExpression) -> Option<&TableName> {
     }
 }
 
-fn collect_claim_tables<'a>(claim: &'a Claim, tables: &mut BTreeSet<&'a TableName>) {
-    for probe in &claim.probes {
-        tables.extend(probe.rows.scanned_tables());
-    }
+fn claim_tables(claim: &Claim) -> impl Iterator<Item = &TableName> {
+    claim.probes.iter().flat_map(|probe| probe.rows.scanned_tables())
 }

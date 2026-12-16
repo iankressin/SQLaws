@@ -58,9 +58,10 @@ impl SelectAggregates {
         if group_by.is_empty() {
             return Ok(aggs);
         }
+        let construct = "GROUP BY expression (only column references are supported)";
         let keys: Vec<_> = group_by
             .iter()
-            .map(|expr| group_by_column(lowerer, expr, from_scope))
+            .map(|expr| lowerer.require_column(expr, from_scope, construct))
             .collect::<Result<_>>()?;
         let pre_agg_schema = lowerer.plan_schema(input, select_span)?;
         for key in keys {
@@ -106,16 +107,12 @@ impl SelectAggregates {
     ) -> Result<ScalarExpression> {
         let (op, form) = lower_aggregate_call(lowerer, func, from_scope)?;
         let resolved = resolved_op(&op, input);
-        if let Some(agg) = self
+        let existing = self
             .aggregates
             .iter()
-            .find(|agg| agg.form == form && resolved_op(&agg.expression.op, input) == resolved)
-        {
-            return Ok(ScalarExpression::Column(ColumnRef::unqualified(
-                agg.expression.alias.clone(),
-            )));
-        }
-        Ok(self.add_aggregate(op, form, None))
+            .find(|agg| agg.form == form && resolved_op(&agg.expression.op, input) == resolved);
+        let Some(agg) = existing else { return Ok(self.add_aggregate(op, form, None)) };
+        Ok(ScalarExpression::Column(ColumnRef::unqualified(agg.expression.alias.clone())))
     }
 
     fn add_aggregate(
@@ -148,11 +145,8 @@ impl SelectAggregates {
                 pre_agg_schema.resolve(&target).map_err(|source| lowerer.ir_error(source, span))?;
             // A grouped column permits a relabel of that column. Grouping by the
             // relabeled expression alone does not group the original column.
-            if !self
-                .grouped_columns
-                .get(resolved)
-                .is_some_and(|key| *key == ColumnForm::Direct || *key == form)
-            {
+            let grouped = self.grouped_columns.get(resolved);
+            if !grouped.is_some_and(|key| *key == ColumnForm::Direct || *key == form) {
                 let construct = format!("ungrouped column `{}` in aggregate query", target.column);
                 return Err(lowerer.unsupported(construct, span));
             }
@@ -173,17 +167,6 @@ impl SelectAggregates {
             }
         }
     }
-}
-
-fn group_by_column(
-    lowerer: &Lowerer<'_>,
-    expr: &Expr,
-    from_scope: &FromScope,
-) -> Result<ColumnBinding> {
-    lowerer.bind_column(expr, Names::Local(from_scope))?.ok_or_else(|| {
-        lowerer
-            .unsupported("GROUP BY expression (only column references are supported)", expr.span())
-    })
 }
 
 fn lower_aggregate_call(
@@ -238,7 +221,13 @@ fn aggregate_argument(
     let name = func.name();
     let problem = match argument.expr {
         FunctionArgExpr::Expr(expr) => {
-            let column = argument_column(lowerer, unwrap_nested(expr), name, from_scope)?;
+            let expr = unwrap_nested(expr);
+            let Some(column) = lowerer.bind_column(expr, Names::Local(from_scope))? else {
+                let nested = matches!(expr, Expr::Function(_));
+                let construct =
+                    if nested { "nested aggregate inside" } else { "non-column argument to" };
+                return Err(lowerer.unsupported(format!("{construct} {name}"), expr.span()));
+            };
             return Ok((AggArg::Column(column.target), column.form));
         }
         FunctionArgExpr::Wildcard if func.accepts_star() => {
@@ -270,11 +259,8 @@ fn single_argument<'f>(
             return Err(lowerer.unsupported("aggregate without arguments", func_span));
         }
         FunctionArguments::Subquery(subquery) => {
-            return Err(lowerer.unsupported_or(
-                "subquery in aggregate argument",
-                subquery.span(),
-                func_span,
-            ));
+            let construct = "subquery in aggregate argument";
+            return Err(lowerer.unsupported_or(construct, subquery.span(), func_span));
         }
     };
     if !clauses.is_empty() {
@@ -291,23 +277,6 @@ fn single_argument<'f>(
             Err(lowerer.unsupported_or("named aggregate argument", argument.span(), func_span))
         }
     }
-}
-
-fn argument_column(
-    lowerer: &Lowerer<'_>,
-    expr: &Expr,
-    fn_name: &str,
-    from_scope: &FromScope,
-) -> Result<ColumnBinding> {
-    if let Some(column) = lowerer.bind_column(expr, Names::Local(from_scope))? {
-        return Ok(column);
-    }
-    let problem = if let Expr::Function(_) = expr {
-        "nested aggregate inside"
-    } else {
-        "non-column argument to"
-    };
-    Err(lowerer.unsupported(format!("{problem} {fn_name}"), expr.span()))
 }
 
 fn resolved_op(op: &AggOp, input: &OutputSchema) -> AggOp {

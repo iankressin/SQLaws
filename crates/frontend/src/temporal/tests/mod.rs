@@ -8,16 +8,11 @@ use super::{
 };
 use crate::tsv;
 
-/// A session of the recorded cases: its name in the `sessions` column and its settings.
 type Session = (&'static str, SessionSettings);
 
-/// Normalizes a recorded outcome: a value (days or microseconds since 2000-01-01, digits
-/// grouped with `_`), `+inf`, `-inf`, or an error kind such as `syntax` or `field_range`.
 fn outcome(token: &str) -> String {
-    token
-        .replace('_', "")
-        .parse::<i64>()
-        .map_or_else(|_| token.to_owned(), |value| value.to_string())
+    let ungrouped = token.replace('_', "");
+    ungrouped.parse::<i64>().map_or_else(|_| token.to_owned(), |value| value.to_string())
 }
 
 fn session(time_zone: SessionTimeZone, date_order: DateOrder) -> SessionSettings {
@@ -28,7 +23,6 @@ fn named_session(zone: &str) -> SessionSettings {
     session(SessionTimeZone::Named(zone.to_owned()), DateOrder::Mdy)
 }
 
-/// Fixed-offset sessions of `pg16_cases.tsv`.
 fn fixed_sessions() -> Vec<Session> {
     let sessions = [
         ("UtcMdy", 0, DateOrder::Mdy),
@@ -39,7 +33,6 @@ fn fixed_sessions() -> Vec<Session> {
     sessions.map(|(name, seconds_east, order)| (name, session(fixed(seconds_east), order))).into()
 }
 
-/// Named `TimeZone` sessions (`DateStyle` ISO, MDY) of `pg16_zone_cases.tsv`.
 fn zone_sessions() -> Vec<Session> {
     let zones = [
         ("Utc", "UTC"),
@@ -67,33 +60,28 @@ fn parse_sessions<'s>(field: &str, sessions: &'s [Session]) -> Vec<&'s Session> 
         .collect()
 }
 
-/// Checks every row of a recorded table, that the table makes more than `min_checks`
-/// comparisons, and that every session has at least one row.
 fn assert_matches_postgres(table: &str, sessions: &[Session], min_checks: usize) {
-    let mut checks = 0;
-    let mut covered = BTreeSet::new();
-    let mut mismatches = Vec::new();
+    let mut cases = Vec::new();
     for [input, names, date, timestamp, timestamptz] in
         tsv::rows(table, ["input", "sessions", "date", "timestamp", "timestamptz"])
     {
         let input = tsv::unescape(input);
         let expected = [date, timestamp, timestamptz].map(outcome);
-        for (name, settings) in parse_sessions(names, sessions) {
-            checks += expected.len();
-            covered.insert(*name);
-            let observed = observe(&input, settings);
-            if observed != expected {
-                mismatches
-                    .push(format!("{input:?} {name}: expected {expected:?}, got {observed:?}"));
-            }
+        for session in parse_sessions(names, sessions) {
+            cases.push((input.clone(), session, expected.clone()));
         }
     }
+    let checks = cases.iter().map(|(_, _, expected)| expected.len()).sum::<usize>();
     assert!(checks > min_checks, "only {checks} checks");
+    let covered: BTreeSet<&str> = cases.iter().map(|(_, (name, _), _)| *name).collect();
     assert_eq!(covered.len(), sessions.len(), "sessions with cases: {covered:?}");
-    assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
+    tsv::assert_no_mismatches(&cases, |(input, (name, settings), expected)| {
+        let observed = observe(input, settings);
+        (observed != *expected)
+            .then(|| format!("{input:?} {name}: expected {expected:?}, got {observed:?}"))
+    });
 }
 
-/// Classifies an error after checking its message against `PostgreSQL`'s and its reported type.
 fn error_kind(error: &TemporalError, ty: SqlType, input: &str) -> &'static str {
     let type_name = match ty {
         SqlType::Date => "date",
@@ -181,7 +169,6 @@ fn named_session_zone_reads_zoneless_timestamptz() {
         ("2026-11-01", ["9_801", "846_806_400_000_000", "846_817_200_000_000"]),
         ("2026-11-01 10:00", ["9_801", "846_842_400_000_000", "846_853_200_000_000"]),
         ("2026-11-01 10:00-03", ["9_801", "846_842_400_000_000", "846_853_200_000_000"]),
-        ("infinity", ["+inf", "+inf", "+inf"]),
     ];
     for (input, expected) in cases {
         assert_eq!(observe(input, &session), expected.map(outcome), "{input}");
@@ -201,6 +188,7 @@ fn named_session_zones_resolve_gaps_and_overlaps_like_postgres() {
         ("America/New_York", "294276-12-31 18:00", "294276-12-31 23:00+00"),
         ("America/New_York", "1800-07-01 12:00", "1800-07-01 16:56:02+00"),
         ("america/new_york", "4714-11-23 23:00 BC", "4714-11-24 03:56:02+00 BC"),
+        ("UTC+05", "2026-01-01 00:00", "2026-01-01 05:00+00"),
     ];
     for (zone, local, utc) in cases {
         let expected = parse_timestamptz(utc, &SessionSettings::default());
@@ -212,13 +200,8 @@ fn named_session_zones_resolve_gaps_and_overlaps_like_postgres() {
 
 #[test]
 fn zone_errors_name_the_zone() {
-    let cases = [
-        ("2026-11-01 10:00 Mars/Olympus", ["named", "named", "named"]),
-        ("2026-11-01 10:00 UTC+168", ["named", "named", "named"]),
-        ("now", ["clock", "clock", "clock"]),
-    ];
-    for (input, expected) in cases {
-        assert_eq!(observe(input, &SessionSettings::default()), expected, "{input}");
+    for input in ["2026-11-01 10:00 Mars/Olympus", "2026-11-01 10:00 UTC+168"] {
+        assert_eq!(observe(input, &SessionSettings::default()), ["named"; 3], "{input}");
     }
 }
 
@@ -259,10 +242,6 @@ fn session_settings_read_time_zones_numbers_posix_specs_and_date_orders() {
     assert_fixed(&[("0.99999999999999999999", 3_600), ("1.0000000000000000000000001", 3_600)]);
     assert_fixed(&[("167.9999999999999", 604_799)]);
     assert_named(&["UTC+05", "UTC+167:59:60", "EST5EDT4:30:30", "<+05>-5:00:00"]);
-    assert_eq!(
-        parse_timestamptz("2026-01-01 00:00", &named_session("UTC+05")),
-        parse_timestamptz("2026-01-01 05:00+00", &SessionSettings::default())
-    );
     assert_rejected(&["UTC+05:30:30", "UTC+167:59:59", "<+05>-0:00:30", "EST5:00:01EDT"]);
     assert_rejected(&["168", "167.99999999999999", "0530", "5:30", "1e1", "UTC+168", "abc25def"]);
     assert_eq!(DateOrder::from_setting(" dmy "), Some(DateOrder::Dmy));

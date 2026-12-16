@@ -56,9 +56,7 @@ impl Lowerer<'_> {
         {
             return Ok(Some((range_type, RangeSource::Constructor(func))));
         }
-        let Some(constant) = self.typed_constant(expr)? else {
-            return Ok(None);
-        };
+        let Some(constant) = self.typed_constant(expr)? else { return Ok(None) };
         Ok(range_type_of(constant.data_type).map(|ty| (ty, RangeSource::Literal(constant))))
     }
 
@@ -111,16 +109,11 @@ impl Lowerer<'_> {
         let RangeText::Bounds { lower, upper, flags } = parsed else {
             return Ok(ConstRange::Empty);
         };
-        let bound = |text: Option<String>, inclusive: bool| {
-            text.map(|text| {
-                let value = self.parse_temporal(range_type.temporal_subtype(), &text, span)?;
-                Ok(RangeBound { value, inclusive })
-            })
-            .transpose()
+        let subtype = range_type.temporal_subtype();
+        let bound = |text: Option<String>| {
+            text.map(|text| self.parse_temporal(subtype, &text, span)).transpose()
         };
-        let lower = bound(lower, flags.lower_inclusive)?;
-        let upper = bound(upper, flags.upper_inclusive)?;
-        build_range(range_type, [lower, upper], self.span(span))
+        build_range(range_type, [bound(lower)?, bound(upper)?], flags, self.span(span))
     }
 
     fn constructed_range(
@@ -141,10 +134,7 @@ impl Lowerer<'_> {
         let lower = self.range_bound_arg(lower, range_type, cx)?;
         let upper = self.range_bound_arg(upper, range_type, cx)?;
         let flags = flags.map(|flags| self.range_flags(flags, cx)).transpose()?;
-        let flags = flags.unwrap_or(BoundFlags::DEFAULT);
-        let lower = lower.map(|value| RangeBound { value, inclusive: flags.lower_inclusive });
-        let upper = upper.map(|value| RangeBound { value, inclusive: flags.upper_inclusive });
-        build_range(range_type, [lower, upper], span)
+        build_range(range_type, [lower, upper], flags.unwrap_or(BoundFlags::DEFAULT), span)
     }
 
     // A NULL constructor bound leaves that side unbounded; a bound of a narrower temporal type is
@@ -161,30 +151,22 @@ impl Lowerer<'_> {
         if let Some((text, span)) = single_quoted(arg) {
             return self.parse_temporal(subtype, text, span).map(Some);
         }
-        let non_constant = || self.unsupported("non-constant range bound", arg.span());
+        let span = arg.span();
+        let non_constant = || self.unsupported("non-constant range bound", span);
         if self.column_ref(arg)?.is_some() {
             return Err(non_constant());
         }
         let ScalarExpression::Literal(literal) = self.lower_expr(arg, cx)? else {
             return Err(non_constant());
         };
-        let value = TemporalValue::from_literal(&literal)
-            .filter(|value| value.ty().implicitly_casts_to(subtype));
-        if let Some(value) = value {
-            return value
-                .cast(subtype, self.session)
-                .map(Some)
-                .map_err(|err| self.temporal_error(err, arg.span()));
+        let Some(bound) = literal.sql_type() else { return Ok(None) };
+        let fits =
+            TemporalType::from_sql_type(bound).is_some_and(|ty| ty.implicitly_casts_to(subtype));
+        if !fits {
+            return Err(self.range_error(RangeError::BoundType { range: range_type, bound }, span));
         }
-        let Some(bound) = literal.sql_type() else {
-            return Ok(None);
-        };
-        let is_fitting_null = literal.is_null()
-            && TemporalType::from_sql_type(bound).is_some_and(|ty| ty.implicitly_casts_to(subtype));
-        if is_fitting_null {
-            return Ok(None);
-        }
-        Err(self.range_error(RangeError::BoundType { range: range_type, bound }, arg.span()))
+        let Some(value) = TemporalValue::from_literal(&literal) else { return Ok(None) };
+        value.cast(subtype, self.session).map(Some).map_err(|err| self.temporal_error(err, span))
     }
 
     fn range_flags(&self, arg: &Expr, cx: &mut ExprCx<'_>) -> Result<BoundFlags> {
@@ -224,11 +206,7 @@ impl Lowerer<'_> {
             ((!clauses.is_empty()).then_some(span), "clause inside a range constructor"),
         ];
         self.reject_clauses(span, modifiers)?;
-        args.iter().map(|arg| self.positional_arg(arg)).collect()
-    }
-
-    fn positional_arg<'f>(&self, arg: &'f FunctionArg) -> Result<&'f Expr> {
-        match arg {
+        let positional = |arg: &'f FunctionArg| match arg {
             FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => Ok(expr),
             FunctionArg::Unnamed(
                 FunctionArgExpr::QualifiedWildcard(_)
@@ -239,15 +217,19 @@ impl Lowerer<'_> {
             | FunctionArg::ExprNamed { .. } => {
                 Err(self.unsupported("named or wildcard range constructor argument", arg.span()))
             }
-        }
+        };
+        args.iter().map(positional).collect()
     }
 }
 
 fn build_range(
     range_type: RangeType,
-    [lower, upper]: [Option<RangeBound>; 2],
+    [lower, upper]: [Option<TemporalValue>; 2],
+    flags: BoundFlags,
     span: Option<TextSpan>,
 ) -> Result<ConstRange> {
+    let lower = lower.map(|value| RangeBound { value, inclusive: flags.lower_inclusive });
+    let upper = upper.map(|value| RangeBound { value, inclusive: flags.upper_inclusive });
     make_range(range_type, lower, upper).map_err(|err| match err {
         RangeBuildError::Range(source) => FrontendError::InvalidRange { source, span },
         RangeBuildError::Temporal(source) => FrontendError::InvalidTemporalLiteral { source, span },

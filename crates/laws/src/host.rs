@@ -47,11 +47,8 @@ pub trait Host: fmt::Debug {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{RelationName, SchemaName, SqlType, TableName};
-
-    use super::{Host, HostError, TableRef};
-    use crate::relation::Relation;
-    use crate::testing::{PublicHost, public_catalog};
+    use super::*;
+    use crate::testing::{PublicHost, schema_catalog};
 
     #[test]
     fn table_ref_prints_with_and_without_a_schema() {
@@ -59,13 +56,12 @@ mod tests {
         let qualified = TableRef::of(&TableName::qualified("billing", "orders"));
         assert_eq!(bare.to_string(), "orders");
         assert_eq!(qualified.to_string(), "billing.orders");
-        assert_eq!(qualified.schema, Some(SchemaName::new("billing")));
         assert_eq!(qualified.qualifier(), TableName::qualified("billing", "orders").qualifier());
     }
 
     #[test]
     fn host_reads_a_missing_schema_as_public() {
-        let catalog = public_catalog(&[("t", &[("a", SqlType::Int), ("b", SqlType::Int)])]);
+        let catalog = schema_catalog(&["t: a int, b int"]);
         let host = PublicHost { catalog: &catalog };
         let relation = host.relation(&TableRef { schema: None, name: RelationName::new("t") });
         let relation = relation.unwrap();

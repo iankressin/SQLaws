@@ -1,4 +1,4 @@
-use ls_types::{Diagnostic, DiagnosticSeverity};
+use ls_types::{Diagnostic, DiagnosticSeverity, Range};
 use sqlws_frontend::{
     DirectiveLine, FrontendError, QueryDirectives, TextSpan, check_sql_syntax, diagnostic_span,
     parse_sql_directives, prepare_query, scan_directives,
@@ -29,15 +29,9 @@ pub(crate) struct Analysis {
 
 pub(crate) fn analyze(text: &str, schema: &SchemaState) -> Analysis {
     let mut analysis = Analysis::scan(text);
-    if let Some(first) = analysis.first_marker()
-        && let Err(error) = analysis.validate(text, first, schema)
-    {
-        analysis.issue(
-            text,
-            diagnostic_span(text, &error),
-            DiagnosticSeverity::ERROR,
-            error.to_string(),
-        );
+    if let Err(error) = analysis.validate(text, schema) {
+        let span = diagnostic_span(text, &error);
+        analysis.issue(text, span, DiagnosticSeverity::ERROR, error.to_string());
     }
     analysis
 }
@@ -51,12 +45,8 @@ impl Analysis {
         self.lines.iter().find(|line| line.kind.is_some()).map(|line| line.span)
     }
 
-    fn validate(
-        &mut self,
-        text: &str,
-        first: TextSpan,
-        schema: &SchemaState,
-    ) -> Result<(), FrontendError> {
+    fn validate(&mut self, text: &str, schema: &SchemaState) -> Result<(), FrontendError> {
+        let Some(first) = self.first_marker() else { return Ok(()) };
         let directives = parse_sql_directives(text)?;
         let message = match schema {
             SchemaState::Ready(spec) => {
@@ -83,19 +73,9 @@ impl Analysis {
         directives: &QueryDirectives,
         spec: VerificationSpec,
     ) {
-        if directives.laws.len() != spec.laws.len()
-            || directives
-                .laws
-                .iter()
-                .zip(&spec.laws)
-                .any(|(directive, claim)| directive.call.law() != &claim.label.law)
-        {
-            self.issue(
-                text,
-                self.first_marker(),
-                DiagnosticSeverity::WARNING,
-                "Check unavailable: prepared laws do not match the query directives".to_owned(),
-            );
+        let directive_laws = directives.laws.iter().map(|directive| directive.call.law());
+        if !directive_laws.eq(spec.laws.iter().map(|claim| &claim.label.law)) {
+            self.check_unavailable(text, "prepared laws do not match the query directives");
             return;
         }
         let sites = directives
@@ -114,12 +94,26 @@ impl Analysis {
         severity: DiagnosticSeverity,
         message: String,
     ) {
-        self.diagnostics.push(Diagnostic {
-            range: span.and_then(|span| position::range(text, span)).unwrap_or_default(),
-            severity: Some(severity),
-            source: Some("sqlws".to_owned()),
-            message,
-            ..Diagnostic::default()
-        });
+        let range = span.and_then(|span| position::range(text, span)).unwrap_or_default();
+        self.diagnostics.push(diagnostic(range, severity, message));
+    }
+
+    pub(crate) fn check_unavailable(&mut self, text: &str, message: impl std::fmt::Display) {
+        let message = format!("Check unavailable: {message}");
+        self.issue(text, self.first_marker(), DiagnosticSeverity::WARNING, message);
+    }
+}
+
+pub(crate) fn diagnostic(
+    range: Range,
+    severity: DiagnosticSeverity,
+    message: String,
+) -> Diagnostic {
+    Diagnostic {
+        range,
+        severity: Some(severity),
+        source: Some("sqlws".to_owned()),
+        message,
+        ..Diagnostic::default()
     }
 }

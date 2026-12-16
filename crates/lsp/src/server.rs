@@ -23,7 +23,7 @@ use thiserror::Error;
 
 use crate::check::{CheckError, CheckJob};
 use crate::report::FileReport;
-use crate::session::{Inputs, ReadPlan, RevisionExhausted, Session, Trigger};
+use crate::session::{Inputs, ReadPlan, RevisionExhausted, Session, Trigger, Update};
 use crate::{help, results, tokens, worker};
 
 const CHECK: &str = "sqlws.check";
@@ -50,14 +50,7 @@ enum Phase {
 }
 
 pub(crate) fn serve(connection: &Connection) -> Result<(), ServerError> {
-    serve_with_clock(connection, Instant::now)
-}
-
-pub(crate) fn serve_with_clock(
-    connection: &Connection,
-    clock: impl FnMut() -> Instant,
-) -> Result<(), ServerError> {
-    serve_with_worker(connection, clock, worker::run)
+    serve_with_worker(connection, Instant::now, worker::run)
 }
 
 type Job = (CheckJob, Receiver<()>);
@@ -186,12 +179,12 @@ fn event_loop(
                     Err(ServerError::UnexpectedExit)
                 };
             }
-            Message::Notification(note) => {
-                if phase == Phase::Running {
-                    handle_notification(connection, &mut session, note, clock())?;
+            Message::Notification(note) if phase == Phase::Running => {
+                if let Some(update) = handle_notification(&mut session, note, clock())? {
+                    publish(connection, &mut session, update)?;
                 }
             }
-            Message::Response(_) => {}
+            Message::Notification(_) | Message::Response(_) => {}
         }
     }
 }
@@ -342,15 +335,11 @@ fn editor_request(
         CodeActionRequest::METHOD => {
             let params: CodeActionParams = serde_json::from_value(params).ok()?;
             let uri = params.text_document.uri;
-            let mut actions = Vec::new();
-            if documents.get(&uri)?.annotated() {
-                actions.push(Command::new(
-                    "SQLWS — Check saved query".to_owned(),
-                    CHECK.to_owned(),
-                    Some(vec![Value::String(uri.as_str().to_owned())]),
-                ));
-            }
-            Response::new_ok(id, actions)
+            let annotated = documents.get(&uri)?.annotated();
+            let arguments = Some(vec![Value::String(uri.as_str().to_owned())]);
+            let check =
+                Command::new("SQLWS — Check saved query".to_owned(), CHECK.to_owned(), arguments);
+            Response::new_ok(id, if annotated { vec![check] } else { Vec::new() })
         }
         _ => Response::new_err(id, ErrorCode::MethodNotFound as i32, "Method not found".to_owned()),
     })
@@ -365,11 +354,8 @@ fn execute(session: &mut Session, request: Request, now: Instant) -> Result<(), 
     {
         return session.request_check(&uri, Trigger::Command(request.id), now);
     }
-    session.responses.push(Response::new_err(
-        request.id,
-        ErrorCode::InvalidParams as i32,
-        "Invalid parameters or document".to_owned(),
-    ));
+    let message = "Invalid parameters or document".to_owned();
+    session.responses.push(Response::new_err(request.id, ErrorCode::InvalidParams as i32, message));
     Ok(())
 }
 
@@ -400,44 +386,27 @@ fn initialize_result() -> InitializeResult {
     InitializeResult { capabilities, ..InitializeResult::default() }
 }
 
-fn handle_notification(
-    connection: &Connection,
-    session: &mut Session,
-    note: Notification,
-    now: Instant,
-) -> Result<(), ServerError> {
+fn handle_notification(session: &mut Session, note: Notification, now: Instant) -> Update {
     match note.method.as_str() {
         DidOpenTextDocument::METHOD => {
-            if let Ok(params) = serde_json::from_value(note.params)
-                && let Some(update) = session.open(params, now)?
-            {
-                publish(connection, session, update)?;
-            }
+            let Ok(params) = serde_json::from_value(note.params) else { return Ok(None) };
+            session.open(params, now)
         }
         DidChangeTextDocument::METHOD => {
-            if let Ok(params) = serde_json::from_value(note.params)
-                && let Some(update) = session.change(params, now)?
-            {
-                publish(connection, session, update)?;
-            }
+            let Ok(params) = serde_json::from_value(note.params) else { return Ok(None) };
+            session.change(params, now)
         }
         DidSaveTextDocument::METHOD => {
-            if let Ok(params) = serde_json::from_value(note.params) {
-                session.save(params, now)?;
-            }
+            let Ok(params) = serde_json::from_value(note.params) else { return Ok(None) };
+            session.save(params, now)?;
+            Ok(None)
         }
         DidCloseTextDocument::METHOD => {
-            let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(note.params)
-            else {
-                return Ok(());
-            };
-            let uri = params.text_document.uri;
-            if let Some(document) = session.close(&uri) {
-                let clear = PublishDiagnosticsParams::new(uri, Vec::new(), Some(document.version));
-                publish(connection, session, clear)?;
-            }
+            let Ok(params) = serde_json::from_value(note.params) else { return Ok(None) };
+            let DidCloseTextDocumentParams { text_document: item } = params;
+            let Some(document) = session.close(&item.uri) else { return Ok(None) };
+            Ok(Some(PublishDiagnosticsParams::new(item.uri, Vec::new(), Some(document.version))))
         }
-        _ => {}
+        _ => Ok(None),
     }
-    Ok(())
 }

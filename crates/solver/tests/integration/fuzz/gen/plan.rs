@@ -6,13 +6,14 @@ use proptest::sample::select;
 use proptest::strategy::Union;
 use sqlws_ir::RelationalExpression as Rel;
 
-use super::JoinShape;
 use super::expr::{
     RefStyle, any_proj_expr_strategy, col_ref_choices, column_ref, int_expr_strategy,
     join_on_strategy, numeric_expr_strategy, numeric_weight, predicate_strategy,
 };
 use super::schema::JoinSetup;
 use crate::support::prelude::*;
+
+type Stage = fn(PlanState) -> BoxedStrategy<PlanState>;
 
 #[derive(Clone, Debug)]
 pub(super) struct PlanState {
@@ -23,8 +24,7 @@ pub(super) struct PlanState {
 
 impl PlanState {
     fn from_plan(catalog: Catalog, plan: Rel) -> Self {
-        let schema = validate_plan(&catalog, &plan)
-            .unwrap_or_else(|err| panic!("generated plan failed validate_plan: {err:?}"));
+        let schema = validate_plan(&catalog, &plan).expect("generated plan failed validate_plan");
         Self { catalog, plan, schema }
     }
 
@@ -42,29 +42,29 @@ pub(super) fn single_table_plan_strategy(catalog: &Catalog) -> BoxedStrategy<Pla
     of(Just("a"))
         .prop_map(move |alias| PlanState::from_plan(catalog.clone(), scan("t0", alias)))
         .prop_flat_map(optional_filter_strategy)
-        .prop_flat_map(optional_aggregate_strategy)
-        .prop_flat_map(optional_rename_strategy)
+        .prop_flat_map(|input| optionally(input, aggregate_strategy))
+        .prop_flat_map(|input| optionally(input, renamed_strategy))
         .prop_flat_map(project_strategy)
         .prop_flat_map(optional_distinct_strategy)
         .boxed()
 }
 
-pub(super) fn join_plan_strategy(setup: &JoinSetup, shape: JoinShape) -> BoxedStrategy<PlanState> {
-    let join_stage = join_stage_strategy(setup).prop_flat_map(optional_filter_strategy);
-    match shape {
-        JoinShape::Aggregated => join_stage
-            .prop_flat_map(aggregate_strategy)
-            .prop_flat_map(optional_rename_strategy)
-            .prop_flat_map(project_strategy)
-            .boxed(),
-        JoinShape::Plain => join_stage
-            .prop_flat_map(project_strategy)
-            .prop_flat_map(optional_distinct_strategy)
-            .boxed(),
-    }
+pub(super) fn join_plan_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
+    filtered_join_strategy(setup)
+        .prop_flat_map(project_strategy)
+        .prop_flat_map(optional_distinct_strategy)
+        .boxed()
 }
 
-fn join_stage_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
+pub(super) fn join_aggregate_plan_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
+    filtered_join_strategy(setup)
+        .prop_flat_map(aggregate_strategy)
+        .prop_flat_map(|input| optionally(input, renamed_strategy))
+        .prop_flat_map(project_strategy)
+        .boxed()
+}
+
+fn filtered_join_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
     let catalog = setup.catalog.clone();
     let left = PlanState::from_plan(catalog.clone(), scan("t0", Some("a")));
     let right = PlanState::from_plan(catalog.clone(), scan(setup.right_table, Some("b")));
@@ -72,28 +72,19 @@ fn join_stage_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
         .prop_flat_map(move |kind| {
             let (left_plan, right_plan) = (left.plan.clone(), right.plan.clone());
             let join_on = move |on| join(kind, left_plan.clone(), right_plan.clone(), on);
-            let placeholder_join = join_on(ScalarExpression::Literal(Literal::Bool(true)));
+            let placeholder_join = join_on(bool_lit(true));
             let combined = PlanState::from_plan(catalog.clone(), placeholder_join).schema;
-            let (left_schema, right_schema) = (&left.schema, &right.schema);
             let catalog = catalog.clone();
-            join_on_strategy(left_schema, right_schema, &combined)
+            join_on_strategy(&left.schema, &right.schema, &combined)
                 .prop_map(move |on| PlanState::from_plan(catalog.clone(), join_on(on)))
         })
+        .prop_flat_map(optional_filter_strategy)
         .boxed()
 }
 
 fn optional_filter_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
-    let pred_strategy = predicate_strategy(&input.schema, 1);
-    (any::<bool>(), pred_strategy)
+    (any::<bool>(), predicate_strategy(&input.schema, 1))
         .prop_map(move |(apply, predicate)| input.wrapped_if(apply, |plan| filter(plan, predicate)))
-        .boxed()
-}
-
-fn optional_aggregate_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
-    any::<bool>()
-        .prop_flat_map(move |apply_agg| {
-            if apply_agg { aggregate_strategy(input.clone()) } else { Just(input.clone()).boxed() }
-        })
         .boxed()
 }
 
@@ -101,15 +92,16 @@ fn optional_distinct_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
     any::<bool>().prop_map(move |apply| input.wrapped_if(apply, distinct)).boxed()
 }
 
-fn optional_rename_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
+fn optionally(input: PlanState, stage_strategy: Stage) -> BoxedStrategy<PlanState> {
     any::<bool>()
-        .prop_flat_map(move |apply_rename| {
-            if !apply_rename {
-                return Just(input.clone()).boxed();
-            }
-            optional_filter_strategy(input.with_plan(rename(input.plan.clone(), "r")))
+        .prop_flat_map(move |apply_stage| {
+            if apply_stage { stage_strategy(input.clone()) } else { Just(input.clone()).boxed() }
         })
         .boxed()
+}
+
+fn renamed_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
+    optional_filter_strategy(PlanState::from_plan(input.catalog, rename(input.plan, "r")))
 }
 
 fn aggregate_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
@@ -126,19 +118,16 @@ fn aggregate_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
     if !pair_groups.is_empty() {
         group_arms.push((2, select(pair_groups).boxed()));
     }
-    let group_mode = Union::new_weighted(group_arms).boxed();
     let op_strategy = agg_op_strategy(&input.schema);
-    group_mode
+    Union::new_weighted(group_arms)
         .prop_flat_map(move |group_cols| {
             let agg_count = if group_cols.is_empty() {
                 prop_oneof![3 => Just(1_usize), 2 => Just(2_usize)].boxed()
             } else {
                 prop_oneof![1 => Just(0_usize), 3 => Just(1_usize), 2 => Just(2_usize)].boxed()
             };
-            let ops = agg_count.prop_flat_map({
-                let op_strategy = op_strategy.clone();
-                move |count| vec(op_strategy.clone(), count)
-            });
+            let op_strategy = op_strategy.clone();
+            let ops = agg_count.prop_flat_map(move |count| vec(op_strategy.clone(), count));
             (Just(group_cols), ops)
         })
         .prop_map(move |(group_cols, ops): (Vec<OutputColumn>, Vec<AggOp>)| {

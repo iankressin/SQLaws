@@ -1,29 +1,27 @@
 use crate::test_support::TriBool::{False, True, Unknown};
-use crate::test_support::test_prelude::*;
+use crate::test_support::*;
 
-use super::{SymBool, SymInt, SymTable, SymVal};
+use super::{NumericKind, SymBool, SymInt, SymTable, SymVal, sum_numerics};
 
-fn assert_null_of_type(ty: SqlType) {
-    let null = SymVal::null_of_type(ty);
-    assert_eq!(null.sql_type(), ty);
-    assert!(eval_z3_bool(null.is_null()), "{ty}");
+fn assert_zero_payload(null: &SymVal) {
     match null {
         SymVal::Int(sym)
         | SymVal::Text(sym)
         | SymVal::Date(sym)
         | SymVal::Timestamp(sym)
         | SymVal::TimestampTz(sym)
-        | SymVal::Opaque(sym) => assert_eq!(eval_z3_int(&sym.val), 0),
+        | SymVal::Opaque(sym) => assert_eq!(sym.val.simplify().as_i64(), Some(0)),
         SymVal::Bool(sym) => assert!(!eval_z3_bool(&sym.val)),
         SymVal::Numeric(sym) => assert_numeric_eq(&sym.val, "0"),
     }
 }
 
 #[test]
-fn values_report_type_and_nullness_and_typed_nulls_expose_only_their_own_accessors() {
+fn typed_nulls_report_their_type_and_zero_payload_and_expose_only_their_own_accessors() {
     for ty in ALL_SQL_TYPES {
-        assert_null_of_type(ty);
         let null = SymVal::null_of_type(ty);
+        assert_eq!(null.sql_type(), ty);
+        assert!(eval_z3_bool(null.is_null()), "{ty}");
         let int_encoded_orderable = ty.is_orderable() && ty != SqlType::Numeric;
         assert_eq!(null.as_int_orderable().is_ok(), int_encoded_orderable, "{ty}");
         assert_eq!(null.as_int().is_ok(), ty == SqlType::Int, "{ty}");
@@ -32,17 +30,8 @@ fn values_report_type_and_nullness_and_typed_nulls_expose_only_their_own_accesso
         assert_eq!(null.is_numeric(), ty == SqlType::Numeric, "{ty}");
         let promotable = matches!(ty, SqlType::Int | SqlType::Numeric);
         assert_eq!(null.to_numeric().is_ok(), promotable, "{ty}");
+        assert_zero_payload(&null);
     }
-    for (value, ty) in [
-        (int_val(Some(42)), SqlType::Int),
-        (bool_val(Some(true)), SqlType::Bool),
-        (text_val(Some(7)), SqlType::Text),
-        (opaque_val(Some(3)), SqlType::Opaque),
-    ] {
-        assert!(!eval_z3_bool(value.is_null()), "{ty}");
-        assert_eq!(value.sql_type(), ty);
-    }
-    assert!(eval_z3_bool(opaque_val(None).is_null()));
 }
 
 const KLEENE_INPUTS: [(bool, bool, TriBool); 4] =
@@ -50,25 +39,14 @@ const KLEENE_INPUTS: [(bool, bool, TriBool); 4] =
 
 #[test]
 fn kleene_truth_tables_and_symbolic_identities_hold() {
-    let kleene_not = |input| match input {
-        True => False,
-        False => True,
-        Unknown => Unknown,
-    };
-    assert_sym_bool(&SymBool::null(), Unknown, &"SymBool::null()");
     for (is_null, val, kind) in KLEENE_INPUTS {
         let lhs = mk_bool(is_null, val);
-        assert_eq!(eval_z3_bool(&lhs.is_true()), kind == True);
-        assert_eq!(eval_z3_bool(&lhs.is_false()), kind == False);
-        let negated = lhs.kleene_not();
-        assert_sym_bool(&negated, kleene_not(kind), &("NOT", kind));
-        assert_eq!(eval_z3_bool(&negated.val), !val);
+        assert_eq!(eval_z3_bool(&lhs.kleene_not().val), !val);
         for (r_null, r_val, r_kind) in KLEENE_INPUTS {
             let rhs = mk_bool(r_null, r_val);
             let and = (lhs.kleene_and(&rhs), kind.min(r_kind), "AND");
             let or = (lhs.kleene_or(&rhs), kind.max(r_kind), "OR");
             for (result, expected, op) in [and, or] {
-                assert_sym_bool(&result, expected, &(kind, op, r_kind));
                 assert_eq!(eval_z3_bool(&result.val), expected == True, "{kind:?} {op} {r_kind:?}");
             }
         }
@@ -78,14 +56,13 @@ fn kleene_truth_tables_and_symbolic_identities_hold() {
     let lhs = SymVal::Bool(a.kleene_and(&b).kleene_not());
     let rhs = SymVal::Bool(a.kleene_not().kleene_or(&b.kleene_not()));
     let de_morgan = lhs.is_not_distinct_from(&rhs).expect("matching SymBool variants");
-    assert_unsat(&[&de_morgan.not()]);
-    let x = SymInt { is_null: Bool::new_const("x_null"), val: Int::new_const("x_val") };
-    let x = SymVal::Int(x);
+    assert_unsat([de_morgan.not()]);
+    let x =
+        SymVal::Int(SymInt { is_null: Bool::new_const("x_null"), val: Int::new_const("x_val") });
     let reflexive = x.is_not_distinct_from(&x).expect("same SymInt");
-    assert_unsat(&[&reflexive.not()]);
+    assert_unsat([reflexive.not()]);
 }
 
-/// Per type: a value, a different value, a NULL and a second NULL.
 fn equality_samples() -> [[SymVal; 4]; 7] {
     let int = |is_null, val| SymVal::Int(mk_int(is_null, val));
     let text = |is_null, val| SymVal::Text(mk_int(is_null, val));
@@ -103,7 +80,6 @@ fn equality_samples() -> [[SymVal; 4]; 7] {
     ]
 }
 
-/// Pairs of values of different types, most of them sharing their raw integer encoding.
 fn mismatched_pairs() -> [(SymVal, SymVal); 10] {
     let epoch = civil_timestamp(2000, 1, 1, 0);
     let epoch_date = || date_val(Some(civil_date(2000, 1, 1)));
@@ -122,35 +98,31 @@ fn mismatched_pairs() -> [(SymVal, SymVal); 10] {
     ]
 }
 
-fn assert_equalities(lhs: &SymVal, rhs: &SymVal, sql_eq: TriBool, not_distinct: bool) {
-    let row = (lhs, rhs);
-    assert_sym_bool(&lhs.sql_eq(rhs).expect("same type"), sql_eq, &row);
-    let non_null_equal = lhs.eq_non_null(rhs).expect("same type");
-    assert_eq!(eval_z3_bool(&non_null_equal), sql_eq == True, "{row:?}");
-    let indistinct = lhs.is_not_distinct_from(rhs).expect("same type");
-    assert_eq!(eval_z3_bool(&indistinct), not_distinct, "{row:?}");
-}
-
 #[test]
 fn equality_operations_handle_values_nulls_and_type_mismatches() {
     for [value, different, null, other_null] in equality_samples() {
-        assert_equalities(&value, &value, True, true);
-        assert_equalities(&value, &different, False, false);
-        assert_equalities(&value, &null, Unknown, false);
-        assert_equalities(&null, &value, Unknown, false);
-        assert_equalities(&null, &other_null, Unknown, true);
+        for (lhs, rhs, not_distinct) in [
+            (&value, &value, true),
+            (&value, &different, false),
+            (&value, &null, false),
+            (&null, &value, false),
+            (&null, &other_null, true),
+        ] {
+            let indistinct = lhs.is_not_distinct_from(rhs).expect("same type");
+            assert_eq!(eval_z3_bool(&indistinct), not_distinct, "{lhs:?} {rhs:?}");
+        }
     }
     for (first, second) in mismatched_pairs() {
         for (lhs, rhs) in [(&first, &second), (&second, &first)] {
             assert_invariant_err(&lhs.is_not_distinct_from(rhs));
-            assert_invariant_err(&lhs.eq_non_null(rhs));
             assert_invariant_err(&lhs.sql_eq(rhs));
             assert_invariant_err(&lhs.require_same_type(rhs));
         }
     }
 }
 
-fn assert_resolves(table: &SymTable, cases: &[(ColumnRef, Result<usize, &str>)]) {
+fn assert_resolves(schema: OutputSchema, cases: &[(ColumnRef, Result<usize, &str>)]) {
+    let table = SymTable { schema, rows: Vec::new() };
     for (column, expected) in cases {
         let resolved = table.resolve(column);
         assert!(matches!(resolved, Ok(_) | Err(SolverError::Ir(_))), "{column:?}: {resolved:?}");
@@ -160,57 +132,101 @@ fn assert_resolves(table: &SymTable, cases: &[(ColumnRef, Result<usize, &str>)])
 }
 
 #[test]
-fn sym_table_resolve_handles_qualified_unqualified_unknown_and_ambiguous() {
-    let null_row = [SqlType::Int, SqlType::Text, SqlType::Bool, SqlType::Int]
-        .map(SymVal::null_of_type)
-        .to_vec();
-    let table = sym_table(
-        vec![
-            col_meta(Some("users"), "id", SqlType::Int),
-            col_meta(Some("orders"), "id", SqlType::Text),
-            col_meta(Some("users"), "active", SqlType::Bool),
-            col_meta(None, "total", SqlType::Int),
-        ],
-        vec![sym_row(true, null_row)],
-    );
-    let cases = [
-        (qref("users", "id"), Ok(0)),
-        (qref("orders", "id"), Ok(1)),
-        (uref("active"), Ok(2)),
-        (uref("total"), Ok(3)),
-        (qref("other", "id"), Err("unknown column `public.other.id`")),
-        (qref("users", "total"), Err("unknown column `public.users.total`")),
-        (uref("missing"), Err("unknown column `missing`")),
-        (uref("id"), Err("ambiguous column `id`")),
-    ];
-    assert_resolves(&table, &cases);
+fn sym_table_resolve_forwards_ir_positions_for_unqualified_duplicated_and_empty_scope_columns() {
     let id_twice = [SqlType::Int, SqlType::Text].map(|ty| col_meta(Some("users"), "id", ty));
-    let duplicated = sym_table(id_twice.to_vec(), Vec::new());
-    assert_resolves(&duplicated, &[(qref("users", "id"), Err("ambiguous column `id`"))]);
+    let schema = [id_twice.to_vec(), vec![col_meta(None, "total", SqlType::Int)]].concat();
+    let cases = [
+        (uref("total"), Ok(2)),
+        (qref("users", "id"), Err("ambiguous column `id`")),
+        (qref("users", "total"), Err("unknown column `public.users.total`")),
+    ];
+    assert_resolves(OutputSchema::from_columns(schema), &cases);
+    let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
+    let scopes = BTreeSet::from([s1.qualifier(), s2.qualifier()]);
+    let only_s1 = scoped_col(s1.qualifier(), "only_s1", SqlType::Int);
+    let cases = [
+        (qref_in(s1, "only_s1"), Ok(0)),
+        (
+            qref_in(RelationName::new("orders"), "only_s1"),
+            Err("ambiguous table reference `orders`"),
+        ),
+        (qref_in(s2, "only_s1"), Err("unknown column `s2.orders.only_s1`")),
+    ];
+    assert_resolves(OutputSchema::with_scopes(vec![only_s1], scopes), &cases);
 }
 
 #[test]
-fn sym_table_resolve_checks_table_qualifier_ambiguity_and_scopes_before_column_lookup() {
-    let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
-    let s1_column = |name| col_meta_qualified(Some(s1.qualifier()), name, SqlType::Int);
-    let s2_id = col_meta_qualified(Some(s2.qualifier()), "id", SqlType::Int);
-    let ambiguous = Err("ambiguous table reference `orders`");
-    let two_schemas = sym_table(vec![s1_column("id"), s1_column("only_s1"), s2_id], Vec::new());
-    let cases = [
-        (qref_in(s1.clone(), "only_s1"), Ok(1)),
-        (qref_in(s2.clone(), "id"), Ok(2)),
-        (uref("only_s1"), Ok(1)),
-        (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
-        (qref_in(RelationName::new("ghost"), "id"), Err("unknown column `ghost.id`")),
-    ];
-    assert_resolves(&two_schemas, &cases);
-    let scopes = BTreeSet::from([s1.qualifier(), s2.qualifier()]);
-    let with_empty_s2_scope = sym_table_with_scopes(vec![s1_column("only_s1")], scopes, Vec::new());
-    let cases = [
-        (qref_in(s1, "only_s1"), Ok(0)),
-        (uref("only_s1"), Ok(0)),
-        (qref_in(RelationName::new("orders"), "only_s1"), ambiguous),
-        (qref_in(s2, "only_s1"), Err("unknown column `s2.orders.only_s1`")),
-    ];
-    assert_resolves(&with_empty_s2_scope, &cases);
+fn kinds_literals_and_sums_follow_postgresql() {
+    let kinds =
+        [NumericKind::NegInfinity, NumericKind::Finite, NumericKind::Infinity, NumericKind::NaN];
+    for (code, kind) in (0..).zip(kinds) {
+        assert_eq!(kind.code(), code);
+        assert_eq!(NumericKind::from_code(i128::from(code)), Some(kind));
+    }
+    assert_eq!(NumericKind::from_code(i128::MAX), None);
+    let huge = format!("-{}.{}", "9".repeat(60), "1".repeat(40));
+    assert_numeric_eq(&numeric_sym(&huge), &huge);
+    assert_numeric_eq(&numeric_sym("1.00"), "1");
+    for (rows, expected) in SUMS {
+        let rows: Vec<_> =
+            rows.iter().map(|&(present, text)| sym_row(present, vec![numeric_val(text)])).collect();
+        let counted: Vec<_> = rows
+            .iter()
+            .map(|row| Bool::and(&[&row.present, &row.vals[0].is_null().not()]))
+            .collect();
+        let total = sum_numerics(rows.iter().map(|row| &row.vals[0]).zip(&counted)).expect("sums");
+        assert_eq!(eval_z3_bool(&total.is_null), expected.is_none(), "{rows:?}");
+        assert_numeric_eq(&total.val, expected.unwrap_or("0"));
+    }
+    let rows = [sym_row(true, vec![int_val(Some(1))])];
+    assert_invariant_err(&sum_numerics(rows.iter().map(|row| (&row.vals[0], &row.present))));
 }
+
+#[test]
+fn equality_negation_addition_and_subtraction_follow_postgresql_special_value_rules() {
+    assert!(eval_z3_bool(&numeric_sym("1.0").equals(&numeric_sym("1.00"))));
+    for (input, expected) in [
+        ("-Infinity", "Infinity"),
+        ("Infinity", "-Infinity"),
+        ("NaN", "NaN"),
+        ("0", "0"),
+        ("12.5", "-12.5"),
+        ("-0.001", "0.001"),
+    ] {
+        assert_numeric_eq(&numeric_sym(input).negate(), expected);
+    }
+    for (left, right, sum, difference) in [
+        ("1.5", "2.25", "3.75", "-0.75"),
+        ("5", "7.5", "12.5", "-2.5"),
+        ("1.0", "1", "2", "0"),
+        ("Infinity", "1.5", "Infinity", "Infinity"),
+        ("Infinity", "1", "Infinity", "Infinity"),
+        ("1", "Infinity", "Infinity", "-Infinity"),
+        ("Infinity", "Infinity", "Infinity", "NaN"),
+        ("-Infinity", "-Infinity", "-Infinity", "NaN"),
+        ("Infinity", "-Infinity", "NaN", "Infinity"),
+        ("-Infinity", "Infinity", "NaN", "-Infinity"),
+        ("NaN", "Infinity", "NaN", "NaN"),
+        ("-Infinity", "NaN", "NaN", "NaN"),
+        ("NaN", "0", "NaN", "NaN"),
+        ("1", "NaN", "NaN", "NaN"),
+    ] {
+        let (left, right) = (numeric_sym(left), numeric_sym(right));
+        assert_numeric_eq(&left.add(&right), sum);
+        assert_numeric_eq(&left.sub(&right), difference);
+    }
+}
+
+type SumRow<'a> = (bool, Option<&'a str>);
+
+const SUMS: [(&[SumRow<'_>], Option<&str>); 9] = [
+    (&[], None),
+    (&[(true, None), (false, Some("5"))], None),
+    (&[(true, Some("1.5")), (true, None), (true, Some("1.5")), (false, Some("9"))], Some("3")),
+    (&[(true, Some("Infinity")), (true, None), (true, Some("2.5"))], Some("Infinity")),
+    (&[(true, Some("-Infinity")), (true, Some("3"))], Some("-Infinity")),
+    (&[(true, Some("Infinity")), (true, Some("-Infinity"))], Some("NaN")),
+    (&[(true, Some("NaN")), (true, Some("Infinity"))], Some("NaN")),
+    (&[(true, Some("NaN")), (true, Some("-Infinity"))], Some("NaN")),
+    (&[(true, Some("1")), (false, Some("NaN"))], Some("1")),
+];

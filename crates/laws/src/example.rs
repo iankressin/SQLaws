@@ -38,7 +38,7 @@ impl ExampleTable {
     }
 }
 
-fn nullable_column(name: &str, ty: SqlType) -> ColumnDef {
+pub(crate) fn nullable_column(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty: ty.into(), nullable: true }
 }
 
@@ -53,6 +53,23 @@ pub struct Example {
 }
 
 impl Example {
+    pub(crate) fn new(
+        name: &'static str,
+        inputs: Vec<ExampleTable>,
+        subject: ExampleTable,
+        call: Call,
+        holds: bool,
+    ) -> Self {
+        let subject_name = subject.name.clone();
+        let mut tables = inputs;
+        tables.push(subject);
+        Self { name, tables, subject: subject_name, query: None, call, holds }
+    }
+
+    pub(crate) fn with_query(self, query: RelationalExpression) -> Self {
+        Self { query: Some(query), ..self }
+    }
+
     #[must_use]
     pub fn catalog(&self) -> Catalog {
         let tables = self.tables.iter().map(|table| (table.name.clone(), table.schema()));
@@ -103,28 +120,35 @@ pub(crate) fn column(name: &str) -> ScalarExpression {
     ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new(name)))
 }
 
+pub(crate) fn text(value: &str) -> CellValue {
+    CellValue::Text(value.to_owned())
+}
+
+pub(crate) fn int_cell(value: Option<i128>) -> CellValue {
+    value.map_or(CellValue::Null, CellValue::Int)
+}
+
+pub(crate) fn int_table<const WIDTH: usize>(
+    name: &str,
+    columns: [&str; WIDTH],
+    rows: &[[Option<i128>; WIDTH]],
+) -> ExampleTable {
+    let rows = rows.iter().map(|row| row.iter().copied().map(int_cell).collect());
+    ExampleTable::public(name, &columns.map(|column| (column, SqlType::Int)), rows.collect())
+}
+
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{
-        BinaryOp, CellValue, ColumnDef, ColumnName, LawName, Literal, Row, ScalarExpression,
-        SqlType, TableInstance, TableName,
-    };
+    use sqlws_ir::{BinaryOp, LawName, Literal};
 
-    use super::{Example, ExampleTable, column, select_where};
-    use crate::call::{Call, Value};
-    use crate::params::{Form, Forms};
-    use crate::testing::plans::{binary, filter, project, scan};
+    use super::*;
+    use crate::call::Value;
+    use crate::testing::{binary, filter, project, scan, table_instance};
 
     fn null_cell() -> Example {
-        let cells = vec![vec![CellValue::Int(1)], vec![CellValue::Null]];
-        Example {
-            name: "null_cell",
-            tables: vec![ExampleTable::public("t", &[("a", SqlType::Int)], cells)],
-            subject: TableName::public("t"),
-            query: None,
-            call: Call::new(LawName::new("not_null")).with("column", Value::column("a")),
-            holds: false,
-        }
+        let table = int_table("t", ["a"], &[[Some(1)], [None]]);
+        let call = Call::new(LawName::new("not_null")).with("column", Value::column("a"));
+        Example::new("null_cell", Vec::new(), table, call, false)
     }
 
     #[test]
@@ -137,26 +161,14 @@ mod tests {
         assert_eq!(schema.and_then(|schema| schema.column(&a)), Some(&expected));
         assert_eq!(catalog.tables.len(), 1);
         let dataset = example.dataset();
-        let rows = [CellValue::Int(1), CellValue::Null].map(|cell| Row { cells: vec![cell] });
-        let expected = TableInstance { columns: vec![a], rows: rows.to_vec() };
-        assert_eq!(dataset.get(&TableName::public("t")), Some(&expected));
+        assert_eq!(dataset.get(&TableName::public("t")), Some(&table_instance("a", "1, NULL")));
         assert_eq!(dataset.len(), 1);
     }
 
     #[test]
     fn example_keeps_an_empty_table_and_duplicate_rows() {
-        let duplicate = vec![CellValue::Int(1)];
-        let example = Example {
-            tables: vec![
-                ExampleTable::public("empty", &[("a", SqlType::Int)], Vec::new()),
-                ExampleTable::public(
-                    "t",
-                    &[("a", SqlType::Int)],
-                    vec![duplicate.clone(), duplicate],
-                ),
-            ],
-            ..null_cell()
-        };
+        let tables = vec![int_table("empty", ["a"], &[]), int_table("t", ["a"], &[[Some(1)]; 2])];
+        let example = Example { tables, ..null_cell() };
         let dataset = example.dataset();
         let rows = |name: &str| dataset.get(&TableName::public(name)).map(|table| table.rows.len());
         assert_eq!(rows("empty"), Some(0));
@@ -169,37 +181,27 @@ mod tests {
     }
 
     fn ones_of_t() -> Example {
-        let row = |a, b: &str| vec![a, CellValue::Text(b.to_owned())];
-        let t_rows = vec![
-            row(CellValue::Int(1), "x"),
-            row(CellValue::Int(1), "x"),
-            row(CellValue::Null, "y"),
-        ];
+        let row = |a, b| vec![int_cell(a), text(b)];
+        let t_rows = vec![row(Some(1), "x"), row(Some(1), "x"), row(None, "y")];
         let t = ExampleTable::public("t", &[("a", SqlType::Int), ("b", SqlType::Text)], t_rows);
-        let out_rows = vec![vec![CellValue::Int(1)], vec![CellValue::Int(1)]];
-        let out = ExampleTable::public("out", &[("a", SqlType::Int)], out_rows);
-        Example {
-            name: "ones_of_t",
-            subject: out.name.clone(),
-            tables: vec![t, out],
-            query: Some(select_where("t", "t", &["a"], a_is_one())),
-            ..null_cell()
-        }
+        let out = int_table("out", ["a"], &[[Some(1)]; 2]);
+        let query = select_where("t", "t", &["a"], a_is_one());
+        Example::new("ones_of_t", vec![t], out, null_cell().call, false).with_query(query)
     }
 
     #[test]
     fn select_where_builds_a_filtered_scan() {
-        let a = ColumnName::new("a");
         let expected = project(filter(scan("t", Some("t")), a_is_one()), &[(column("a"), "a")]);
         let example = ones_of_t();
         assert_eq!(example.query.as_ref(), Some(&expected));
+        let tables: Vec<&TableName> = example.tables.iter().map(|table| &table.name).collect();
+        assert_eq!(tables, [&TableName::public("t"), &TableName::public("out")]);
+        assert_eq!(example.subject, TableName::public("out"));
         let catalog = example.catalog();
         let subject = example.site_subject(&catalog).unwrap();
         assert_eq!(subject.plan(), &expected);
         assert_eq!(subject.table(), None);
-        let names: Vec<&ColumnName> =
-            subject.columns().columns.iter().map(|column| &column.name).collect();
-        assert_eq!(names, [&a]);
+        assert_eq!(subject.column_names(), [ColumnName::new("a")]);
     }
 
     #[test]

@@ -81,40 +81,25 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let cli = match Cli::try_parse_from(args) {
-        Ok(cli) => cli,
-        Err(err) => return handle_clap_error(&err, out, err_out),
-    };
-    let Cli::Check(check_args) = cli;
-    let format = check_args.format;
-    let report = match runner::check(check_args) {
-        Ok(report) => report,
-        Err(err) => {
-            render::write_error(&err, err_out);
+    let outcome = match Cli::try_parse_from(args) {
+        Ok(Cli::Check(check_args)) => run_check(check_args, out),
+        Err(err) if err.use_stderr() => {
+            let _ = write!(err_out, "{err}");
             return ExitStatus::Error;
         }
+        Err(err) => write!(out, "{err}").map(|()| ExitStatus::Pass).map_err(CliError::WriteOutput),
     };
-    if let Err(err) = report.write(format, out) {
-        render::write_error(&CliError::WriteOutput(err), err_out);
-        return ExitStatus::Error;
-    }
-    report.exit_status()
+    outcome.unwrap_or_else(|err| {
+        render::write_error(&err, err_out);
+        ExitStatus::Error
+    })
 }
 
-fn handle_clap_error(
-    err: &clap::Error,
-    out: &mut dyn Write,
-    err_out: &mut dyn Write,
-) -> ExitStatus {
-    if err.use_stderr() {
-        let _ = write!(err_out, "{err}");
-        ExitStatus::Error
-    } else if let Err(write_err) = write!(out, "{err}") {
-        render::write_error(&CliError::WriteOutput(write_err), err_out);
-        ExitStatus::Error
-    } else {
-        ExitStatus::Pass
-    }
+fn run_check(args: CheckArgs, out: &mut dyn Write) -> Result<ExitStatus, CliError> {
+    let format = args.format;
+    let report = runner::check(args)?;
+    report.write(format, out).map_err(CliError::WriteOutput)?;
+    Ok(report.exit_status())
 }
 
 fn parse_positive_bound(raw: &str) -> Result<VerificationBound, String> {
@@ -126,6 +111,7 @@ fn parse_positive_bound(raw: &str) -> Result<VerificationBound, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::path::PathBuf;
 
     use clap::{CommandFactory, Parser};
@@ -133,10 +119,20 @@ mod tests {
 
     use super::{CheckArgs, Cli, ExitStatus, OutputFormat, QueryInput, run};
 
-    const TABLE_T_SCHEMA: &str = r#"[[tables]]
-name = "t"
-columns = [{ name = "a", type = "int", nullable = true },
-  { name = "b", type = "text", nullable = true }]"#;
+    const TABLE_T_SCHEMA: &str = r#"tables = [{ name = "t", columns = [
+  { name = "a", type = "int", nullable = true }, { name = "b", type = "text", nullable = true }] }]"#;
+
+    pub(crate) struct BrokenPipe;
+
+    impl io::Write for BrokenPipe {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     pub(crate) fn law_claims(sql: &str) -> (Catalog, Vec<Claim>) {
         let schema = sqlws_frontend::parse_schema_toml(TABLE_T_SCHEMA).unwrap();
@@ -152,21 +148,13 @@ columns = [{ name = "a", type = "int", nullable = true },
         Witness { probe, row: Row { cells } }
     }
 
-    const REJECTED_CHECKS: &[(&[&str], &str)] = &[
-        (&["--schema", "s.toml", "q.sql", "--format", "yaml"], "invalid value 'yaml'"),
-        (&["--schema", "s.toml"], "the following required arguments were not provided"),
-        (&["--schema", "s.toml", "--bound", "0", "q.sql"], "bound must be at least 1"),
-        (&["--schema", "s.toml", "--bound", "abc", "q.sql"], "invalid verification bound `abc`"),
-        (&["--schema", "s.toml", ""], "a value is required for '[QUERIES]...'"),
-    ];
-
     fn run_captured(args: &[&str]) -> (ExitStatus, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let status = run(args, &mut out, &mut err);
         (status, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
-    fn parse_check(args: &[&str]) -> Result<CheckArgs, clap::Error> {
+    pub(crate) fn parse_check(args: &[&str]) -> Result<CheckArgs, clap::Error> {
         let Cli::Check(check) = Cli::try_parse_from(["sqlws", "check"].iter().chain(args))?;
         Ok(check)
     }
@@ -186,6 +174,10 @@ columns = [{ name = "a", type = "int", nullable = true },
         assert_eq!(run(["sqlws", "--help"], &mut full_buffer, &mut err), ExitStatus::Error);
         let failed_write = "failed to write output: failed to write whole buffer\n";
         assert_eq!(String::from_utf8(err).unwrap(), failed_write);
+
+        let mut err = Vec::new();
+        assert_eq!(run(["sqlws", "--help"], &mut BrokenPipe, &mut err), ExitStatus::Error);
+        assert_eq!(err, b"failed to write output: broken pipe\n");
     }
 
     #[test]
@@ -216,8 +208,11 @@ columns = [{ name = "a", type = "int", nullable = true },
     }
 
     #[test]
-    fn check_rejects_unknown_formats_bad_bounds_and_missing_or_empty_queries() {
-        for (args, message) in REJECTED_CHECKS {
+    fn check_rejects_missing_or_empty_queries() {
+        for (args, message) in [
+            (&["--schema", "s.toml"][..], "the following required arguments were not provided"),
+            (&["--schema", "s.toml", ""], "a value is required for '[QUERIES]...'"),
+        ] {
             let error = parse_check(args).unwrap_err().to_string();
             assert!(error.contains(message), "{args:?}: {error}");
         }

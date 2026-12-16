@@ -8,24 +8,16 @@ pub(super) struct IntegerOverflow;
 pub(super) fn long_prefix(text: &str) -> Result<(i64, &str), IntegerOverflow> {
     let (negative, unsigned) = split_sign(text);
     let digit_count = unsigned.bytes().take_while(u8::is_ascii_digit).count();
-    let Some((digits, rest)) = unsigned.split_at_checked(digit_count) else {
-        return Ok((0, text));
-    };
+    let (digits, rest) = unsigned.split_at_checked(digit_count).unwrap_or(("", unsigned));
     if digits.is_empty() {
         return Ok((0, text));
     }
-    let magnitude = digits.bytes().try_fold(0_i64, |total, digit| {
-        total.checked_mul(10)?.checked_add(i64::from(digit - b'0'))
-    });
-    let value = match (magnitude, negative) {
-        (Some(value), false) => value,
-        (Some(value), true) => -value,
-        (None, _) => return Err(IntegerOverflow),
-    };
+    let magnitude: i64 = digits.parse().map_err(|_| IntegerOverflow)?;
+    let value = if negative { -magnitude } else { magnitude };
     Ok((value, rest))
 }
 
-fn split_sign(text: &str) -> (bool, &str) {
+pub(super) fn split_sign(text: &str) -> (bool, &str) {
     if let Some(unsigned) = text.strip_prefix('-') {
         return (true, unsigned);
     }
@@ -53,9 +45,6 @@ pub(super) fn wrapping_atoi(digits: &str) -> i64 {
 /// character after the point is rejected.
 pub(super) fn fraction_value(point_and_digits: &str) -> Option<f64> {
     let digits = point_and_digits.strip_prefix('.')?;
-    if digits.is_empty() {
-        return Some(0.0);
-    }
     if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }

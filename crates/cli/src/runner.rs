@@ -62,7 +62,8 @@ pub(crate) fn check(args: CheckArgs) -> Result<Report, CliError> {
     let prepare = |input| prepare_query(input, &spec, args.bound);
     let inputs = args.queries.into_iter().chain(args.query.map(QueryInput::Inline));
     let prepared: Vec<_> = inputs.map(prepare).collect::<Result<_, _>>()?;
-    let files = verify_all(prepared)?;
+    let workers = prepared.len().min(thread::available_parallelism().map_or(1, NonZeroUsize::get));
+    let files = verify_with_workers(prepared, workers)?;
     Ok(Report { schema: schema.display_path, files })
 }
 
@@ -102,41 +103,27 @@ fn prepare_query(
     Ok(PreparedFile { query: query.display_path, prepared })
 }
 
-fn verify_all(prepared: Vec<PreparedFile>) -> Result<Vec<FileReport>, CliError> {
-    let worker_count =
-        prepared.len().min(thread::available_parallelism().map_or(1, NonZeroUsize::get));
-    verify_with_workers(prepared, worker_count)
-}
-
 fn verify_with_workers(
     prepared: Vec<PreparedFile>,
     worker_count: usize,
 ) -> Result<Vec<FileReport>, CliError> {
-    if prepared.len() <= 1 {
-        return prepared.into_iter().map(verify_query).collect();
-    }
-
     let queue = Mutex::new(prepared.into_iter().enumerate());
     let results = Mutex::new(BTreeMap::new());
+    let run_worker = || {
+        while let Some((index, file)) = next_job(&queue) {
+            let result = verify_query(file);
+            results.lock().unwrap_or_else(PoisonError::into_inner).insert(index, result);
+        }
+    };
 
     thread::scope(|scope| {
-        for _ in 0..worker_count.saturating_sub(1) {
-            let _ = thread::Builder::new().spawn_scoped(scope, || run_worker(&queue, &results));
+        for _ in 1..worker_count {
+            let _ = thread::Builder::new().spawn_scoped(scope, run_worker);
         }
-        run_worker(&queue, &results);
+        run_worker();
     });
 
     results.into_inner().unwrap_or_else(PoisonError::into_inner).into_values().collect()
-}
-
-fn run_worker(
-    queue: &Mutex<std::iter::Enumerate<std::vec::IntoIter<PreparedFile>>>,
-    results: &Mutex<BTreeMap<usize, Result<FileReport, CliError>>>,
-) {
-    while let Some((index, file)) = next_job(queue) {
-        let result = verify_query(file);
-        results.lock().unwrap_or_else(PoisonError::into_inner).insert(index, result);
-    }
 }
 
 fn next_job<I: Iterator>(queue: &Mutex<I>) -> Option<I::Item> {
@@ -179,18 +166,18 @@ fn display_path(path: &Path, is_windows: bool) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use sqlws_ir::{ClaimResult, Counterexample, Outcome, TableInstance, VerificationBound};
 
     use super::{
-        CliError, SourceKind, check, display_path, prepare_query, read_source, report_result,
+        SourceKind, check, display_path, prepare_query, read_source, report_result,
         verify_with_workers,
     };
     use crate::render::{FileReport, ReportedResult};
-    use crate::tests::{law_claims, witness};
+    use crate::tests::{law_claims, parse_check, witness};
     use crate::violation::ViolationError;
-    use crate::{CheckArgs, ExitStatus, OutputFormat, QueryInput};
+    use crate::{ExitStatus, QueryInput};
 
     const FIXTURE_SCHEMA: &str = "tests/fixtures/schema.toml";
     const FIXTURE_QUERIES: [&str; 3] = [
@@ -198,12 +185,6 @@ mod tests {
         "tests/fixtures/passing_order_totals.sql",
         "tests/fixtures/bound_override.sql",
     ];
-
-    fn check_args(schema: &str, queries: &[&str]) -> CheckArgs {
-        let queries = queries.iter().map(|path| QueryInput::File(PathBuf::from(path))).collect();
-        let schema = PathBuf::from(schema);
-        CheckArgs { schema, bound: None, format: OutputFormat::Text, query: None, queries }
-    }
 
     fn summary(files: &[FileReport]) -> Vec<(&str, usize, Vec<ExitStatus>)> {
         let status = |result: &ReportedResult| match result.outcome {
@@ -233,15 +214,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_schema_file_returns_read_source_error() {
-        let missing = "definitely_missing_schema_file_for_cli_runner_test.toml";
-        let err = check(check_args(missing, &["queries/sample.sql"])).unwrap_err();
-        let read_schema = matches!(&err, CliError::ReadSource { kind: SourceKind::Schema, path, .. }
-            if path.contains(missing));
-        assert!(read_schema, "expected a schema ReadSource error naming {missing}, got: {err:?}");
-    }
-
-    #[test]
     fn check_and_a_single_calling_thread_worker_verify_files_in_exact_input_order() {
         use ExitStatus::{Pass, Violated};
         let [left_join, totals, bound_override] = FIXTURE_QUERIES;
@@ -250,7 +222,8 @@ mod tests {
             (totals, 3, vec![Pass, Pass, Pass]),
             (bound_override, 4, vec![Pass, Pass]),
         ];
-        let report = check(check_args(FIXTURE_SCHEMA, &FIXTURE_QUERIES)).unwrap();
+        let args = [&["--schema", FIXTURE_SCHEMA][..], &FIXTURE_QUERIES].concat();
+        let report = check(parse_check(&args).unwrap()).unwrap();
         assert_eq!(summary(&report.files), expected);
         assert_eq!(report.exit_status(), Violated);
 

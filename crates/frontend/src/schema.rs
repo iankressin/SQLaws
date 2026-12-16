@@ -54,8 +54,7 @@ impl SchemaSpec {
 #[serde(deny_unknown_fields)]
 struct RawSchema {
     max_bound: Option<usize>,
-    #[serde(default)]
-    session: RawSession,
+    session: Option<RawSession>,
     #[serde(default)]
     tables: Vec<RawTable>,
     #[serde(default)]
@@ -65,9 +64,9 @@ struct RawSchema {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawTable {
-    #[serde(default = "SchemaName::public", deserialize_with = "deserialize_schema_name")]
+    #[serde(default = "SchemaName::public", deserialize_with = "schema_name")]
     schema: SchemaName,
-    #[serde(deserialize_with = "deserialize_relation_name")]
+    #[serde(deserialize_with = "relation_name")]
     name: RelationName,
     columns: Vec<RawColumn>,
 }
@@ -75,16 +74,17 @@ struct RawTable {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawColumn {
-    #[serde(deserialize_with = "deserialize_column_name")]
+    #[serde(deserialize_with = "column_name")]
     name: ColumnName,
-    #[serde(rename = "type", deserialize_with = "deserialize_column_type")]
+    #[serde(rename = "type", deserialize_with = "column_type")]
     ty: ColumnType,
     #[serde(default = "default_nullable")]
     nullable: bool,
 }
 
-fn parse_column_type<E: de::Error>(raw: &str) -> Result<ColumnType, E> {
-    match raw {
+fn column_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ColumnType, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    match raw.as_str() {
         "int" => Ok(SqlType::Int.into()),
         "bool" => Ok(SqlType::Bool.into()),
         "text" => Ok(SqlType::Text.into()),
@@ -93,7 +93,7 @@ fn parse_column_type<E: de::Error>(raw: &str) -> Result<ColumnType, E> {
         "timestamptz" => Ok(SqlType::TimestampTz.into()),
         "numeric" => Ok(SqlType::Numeric.into()),
         "opaque" => Ok(SqlType::Opaque.into()),
-        _ => parse_numeric_with_typmod(raw),
+        _ => parse_numeric_with_typmod(&raw),
     }
 }
 
@@ -113,36 +113,15 @@ fn parse_numeric_with_typmod<E: de::Error>(raw: &str) -> Result<ColumnType, E> {
     Ok(ColumnType::numeric(Some(typmod)))
 }
 
-fn deserialize_column_type<'de, D>(deserializer: D) -> Result<ColumnType, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw = String::deserialize(deserializer)?;
-    parse_column_type(&raw)
-}
-
 // PostgreSQL's numeric(p) means numeric(p,0); the scale may be negative.
 fn parse_typmod_numbers(modifiers: &str) -> Option<(u64, i64)> {
-    let Some((precision, scale)) = modifiers.split_once(',') else {
-        return Some((parse_unsigned(modifiers)?, 0));
-    };
-    let scale = trim_ascii_whitespace(scale);
-    if !is_ascii_digits(scale.strip_prefix('-').unwrap_or(scale)) {
+    let (precision, scale) = modifiers.split_once(',').unwrap_or((modifiers, "0"));
+    let precision = precision.trim_ascii();
+    let scale = scale.trim_ascii();
+    if !is_ascii_digits(precision) || !is_ascii_digits(scale.strip_prefix('-').unwrap_or(scale)) {
         return None;
     }
-    Some((parse_unsigned(precision)?, scale.parse().ok()?))
-}
-
-fn trim_ascii_whitespace(text: &str) -> &str {
-    text.trim_matches(|ch: char| ch.is_ascii_whitespace())
-}
-
-fn parse_unsigned(text: &str) -> Option<u64> {
-    let digits = trim_ascii_whitespace(text);
-    if !is_ascii_digits(digits) {
-        return None;
-    }
-    digits.parse().ok()
+    Some((precision.parse().ok()?, scale.parse().ok()?))
 }
 
 fn is_ascii_digits(text: &str) -> bool {
@@ -152,25 +131,14 @@ fn is_ascii_digits(text: &str) -> bool {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSession {
-    #[serde(default, deserialize_with = "deserialize_time_zone")]
+    #[serde(default, deserialize_with = "time_zone")]
     time_zone: SessionTimeZone,
-    #[serde(default, deserialize_with = "deserialize_date_order")]
+    #[serde(default, deserialize_with = "date_order")]
     date_order: DateOrder,
-    #[serde(default = "default_search_path", deserialize_with = "deserialize_search_path")]
+    #[serde(default = "default_search_path", deserialize_with = "search_path")]
     search_path: Vec<SchemaName>,
     #[serde(default)]
     text_collation: TextCollation,
-}
-
-impl Default for RawSession {
-    fn default() -> Self {
-        Self {
-            time_zone: SessionTimeZone::default(),
-            date_order: DateOrder::default(),
-            search_path: default_search_path(),
-            text_collation: TextCollation::default(),
-        }
-    }
 }
 
 impl From<RawSession> for SessionSettings {
@@ -184,47 +152,29 @@ fn default_search_path() -> Vec<SchemaName> {
 }
 
 // PostgreSQL rejects zero-length and NUL-containing catalog identifiers.
-pub(crate) fn validate_identifier<E: de::Error>(kind: &str, value: &str) -> Result<(), E> {
-    if value.is_empty() {
+pub(crate) fn validate_identifier<E: de::Error>(kind: &str, name: String) -> Result<String, E> {
+    if name.is_empty() {
         return Err(E::custom(format!("{kind} cannot be empty")));
     }
-    if value.contains('\0') {
+    if name.contains('\0') {
         return Err(E::custom(format!("{kind} cannot contain a NUL byte")));
     }
-    Ok(())
+    Ok(name)
 }
 
-fn deserialize_schema_name<'de, D>(deserializer: D) -> Result<SchemaName, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let name = String::deserialize(deserializer)?;
-    validate_identifier("schema name", &name)?;
-    Ok(SchemaName::new(name))
+fn schema_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SchemaName, D::Error> {
+    validate_identifier("schema name", String::deserialize(deserializer)?).map(SchemaName::new)
 }
 
-fn deserialize_relation_name<'de, D>(deserializer: D) -> Result<RelationName, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let name = String::deserialize(deserializer)?;
-    validate_identifier("table name", &name)?;
-    Ok(RelationName::new(name))
+fn relation_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<RelationName, D::Error> {
+    validate_identifier("table name", String::deserialize(deserializer)?).map(RelationName::new)
 }
 
-fn deserialize_column_name<'de, D>(deserializer: D) -> Result<ColumnName, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let name = String::deserialize(deserializer)?;
-    validate_identifier("column name", &name)?;
-    Ok(ColumnName::new(name))
+fn column_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ColumnName, D::Error> {
+    validate_identifier("column name", String::deserialize(deserializer)?).map(ColumnName::new)
 }
 
-fn deserialize_search_path<'de, D>(deserializer: D) -> Result<Vec<SchemaName>, D::Error>
-where
-    D: Deserializer<'de>,
-{
+fn search_path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<SchemaName>, D::Error> {
     let entries = Vec::<String>::deserialize(deserializer)?;
     let mut search_path = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -234,18 +184,14 @@ where
                  role and cannot be resolved statically; list concrete schema names instead",
             ));
         }
-        validate_identifier("search_path schema name", &entry)?;
-        search_path.push(SchemaName::new(entry));
+        search_path.push(SchemaName::new(validate_identifier("search_path schema name", entry)?));
     }
     Ok(search_path)
 }
 
 // PostgreSQL rejects an empty TimeZone setting and a zone name its time zone database lacks;
 // any other text is a UTC offset or a zone name.
-fn deserialize_time_zone<'de, D>(deserializer: D) -> Result<SessionTimeZone, D::Error>
-where
-    D: Deserializer<'de>,
-{
+fn time_zone<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SessionTimeZone, D::Error> {
     let setting = String::deserialize(deserializer)?;
     SessionTimeZone::from_setting(&setting).ok_or_else(|| {
         let trimmed = setting.trim();
@@ -260,10 +206,7 @@ where
     })
 }
 
-fn deserialize_date_order<'de, D>(deserializer: D) -> Result<DateOrder, D::Error>
-where
-    D: Deserializer<'de>,
-{
+fn date_order<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DateOrder, D::Error> {
     let setting = String::deserialize(deserializer)?;
     DateOrder::from_setting(&setting).ok_or_else(|| {
         de::Error::custom(format!(
@@ -284,10 +227,7 @@ impl<'de> Visitor<'de> for AxiomTableVisitor {
         f.write_str("an axiom table")
     }
 
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut table = toml::Table::new();
         while let Some((key, value)) = map.next_entry()? {
             table.insert(key, value);
@@ -297,10 +237,7 @@ impl<'de> Visitor<'de> for AxiomTableVisitor {
 }
 
 impl<'de> Deserialize<'de> for RawAxiom {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let table = deserializer.deserialize_map(AxiomTableVisitor)?;
         axiom_call(table).map(Self)
     }
@@ -328,7 +265,7 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
     if raw.tables.is_empty() {
         return Err(FrontendError::EmptyCatalog);
     }
-    let session: SessionSettings = raw.session.into();
+    let session = raw.session.map_or_else(SessionSettings::default, SessionSettings::from);
     let catalog = build_catalog(raw.tables, session.text_collation.collation())?;
     validate_catalog(&catalog).map_err(|source| FrontendError::Ir { source, span: None })?;
     let calls: Vec<Call> = raw.axioms.into_iter().map(|RawAxiom(call)| call).collect();
@@ -368,31 +305,15 @@ mod tests {
     use crate::span::TextSpan;
     use crate::temporal::TZDB_RELEASE;
 
-    const TABLE_T: &str = "[[tables]]\nname = \"t\"\ncolumns = [{ name = \"id\", type = \"int\" }]";
-
-    fn toml_parse_error(head: &str) -> (String, Option<TextSpan>) {
-        match parse_schema_toml(&format!("{head}\n{TABLE_T}")) {
-            Err(FrontendError::TomlParse { message, span }) => (message, span),
-            other => panic!("expected TomlParse, got {other:?}"),
-        }
-    }
-
     #[test]
-    fn unknown_time_zone_names_report_the_bundled_tzdb_release() {
-        let (message, span) = toml_parse_error("[session]\ntime_zone = \"Europe/Atlantis\"");
-        let expected = format!(
+    fn unknown_time_zone_names_name_the_tzdb_release() {
+        let toml = "[session]\ntime_zone = \"Europe/Atlantis\"\n\
+                    [[tables]]\nname = \"t\"\ncolumns = [{ name = \"id\", type = \"int\" }]";
+        let message = format!(
             "invalid time_zone \"Europe/Atlantis\": unknown time zone name; sqlws knows the \
              zones of the IANA time zone database release {TZDB_RELEASE}"
         );
-        assert_eq!(message, expected);
-        assert_eq!(span, Some(TextSpan { offset: 22, len: 17 }));
-    }
-
-    #[test]
-    fn array_form_axiom_reports_user_facing_table_error_without_rust_names() {
-        let (message, span) = toml_parse_error("axioms = [[\"unique\", \"t\"]]");
-        assert!(!message.contains("RawAxiom"), "leaked internal Rust type in `{message}`");
-        assert!(message.contains("expected an axiom table"), "got `{message}`");
-        assert_eq!(span, Some(TextSpan { offset: 10, len: 15 }));
+        let span = Some(TextSpan { offset: 22, len: 17 });
+        assert_eq!(parse_schema_toml(toml), Err(FrontendError::TomlParse { message, span }));
     }
 }

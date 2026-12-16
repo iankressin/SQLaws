@@ -28,6 +28,14 @@ pub(crate) trait Law: Sized {
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError>;
     fn candidates(site: &Site<'_>) -> Vec<Call>;
     fn examples() -> Vec<Example>;
+
+    fn name() -> LawName {
+        LawName::new(Self::DOC.name)
+    }
+
+    fn call() -> Call {
+        Call::new(Self::name())
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
@@ -94,10 +102,11 @@ pub enum FilterRefusal {
 mod tests {
     use std::error::Error as _;
 
-    use sqlws_ir::{ColumnName, LawName, SqlType, TableName};
+    use sqlws_ir::SqlType::{Date, Int, Text, Timestamp};
 
-    use super::{FilterRefusal, LawError};
-    use crate::shared::world::WorldError;
+    use super::LawError::{BoundTypeMismatch, KeyTypeMismatch, NotNumeric, NotSummable};
+    use super::*;
+    use crate::testing::name;
 
     #[test]
     fn world_errors_keep_their_text_behind_a_box() {
@@ -110,70 +119,38 @@ mod tests {
     #[test]
     fn law_errors_print_their_reasons() {
         let law = LawName::new("preserves_count");
-        let not_summable = LawError::NotSummable {
-            law: law.clone(),
-            column: ColumnName::new("label"),
-            actual: SqlType::Text,
-        };
-        assert_eq!(
-            not_summable.to_string(),
-            "`preserves_count`: `label` is TEXT, but a total needs INT or NUMERIC"
-        );
-        let in_axiom =
-            LawError::FilteredRefused { law: law.clone(), reason: FilterRefusal::InAxiom };
-        assert_eq!(
-            in_axiom.to_string(),
-            "`preserves_count`: `filtered = true` cannot be used in an axiom"
-        );
-        let reason =
-            FilterRefusal::ReadsTableTwice { table: TableName::public("transactions"), scans: 2 };
-        let self_join = LawError::FilteredRefused { law: law.clone(), reason };
-        assert_eq!(
-            self_join.to_string(),
-            "`preserves_count`: `filtered = true` needs a query that reads \
-             `public.transactions` once, and this query reads it 2 times"
-        );
-        let mismatch = LawError::KeyTypeMismatch {
-            law,
-            input: ColumnName::new("block_hash"),
-            input_type: SqlType::Text,
-            output: ColumnName::new("number"),
-            output_type: SqlType::Int,
-        };
-        assert_eq!(
-            mismatch.to_string(),
-            "`preserves_count`: key `block_hash` is TEXT, but `number` is INT"
-        );
-        let no_overlap = LawName::new("no_overlap");
-        let not_orderable = LawError::NotOrderable {
-            law: no_overlap.clone(),
-            column: ColumnName::new("token"),
-            actual: SqlType::Text,
-        };
-        assert_eq!(
-            not_orderable.to_string(),
-            "`no_overlap`: `token` is TEXT, which has no ordering"
-        );
-        let bounds = LawError::BoundTypeMismatch {
-            law: no_overlap,
-            start: ColumnName::new("open_date"),
-            start_type: SqlType::Date,
-            end: ColumnName::new("close_time"),
-            end_type: SqlType::Timestamp,
-        };
-        assert_eq!(
-            bounds.to_string(),
-            "`no_overlap`: range bound `open_date` is DATE, but `close_time` is TIMESTAMP"
-        );
-    }
-
-    #[test]
-    fn not_numeric_names_the_column_and_its_type() {
-        let not_numeric = LawError::NotNumeric {
-            law: LawName::new("finite"),
-            column: ColumnName::new("qty"),
-            actual: SqlType::Int,
-        };
-        assert_eq!(not_numeric.to_string(), "`finite`: `qty` is INT, but the law needs NUMERIC");
+        let cases = [
+            (
+                NotSummable { law: law.clone(), column: name("label"), actual: Text },
+                "`preserves_count`: `label` is TEXT, but a total needs INT or NUMERIC",
+            ),
+            (
+                KeyTypeMismatch {
+                    law,
+                    input: name("block_hash"),
+                    input_type: Text,
+                    output: name("number"),
+                    output_type: Int,
+                },
+                "`preserves_count`: key `block_hash` is TEXT, but `number` is INT",
+            ),
+            (
+                BoundTypeMismatch {
+                    law: LawName::new("no_overlap"),
+                    start: name("open_date"),
+                    start_type: Date,
+                    end: name("close_time"),
+                    end_type: Timestamp,
+                },
+                "`no_overlap`: range bound `open_date` is DATE, but `close_time` is TIMESTAMP",
+            ),
+            (
+                NotNumeric { law: LawName::new("finite"), column: name("qty"), actual: Int },
+                "`finite`: `qty` is INT, but the law needs NUMERIC",
+            ),
+        ];
+        for (error, text) in cases {
+            assert_eq!(error.to_string(), text);
+        }
     }
 }

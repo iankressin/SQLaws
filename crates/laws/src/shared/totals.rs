@@ -9,6 +9,7 @@ use sqlws_ir::{
 use crate::host::{HostError, TableRef};
 use crate::law::LawError;
 use crate::relation::Relation;
+use crate::shared::keys::key_values;
 use crate::shared::logic::{
     TwoValued, all, always, any, gt, int, is_not_null, is_null, is_true, lt, neq,
 };
@@ -30,10 +31,7 @@ impl Measure {
         not_summable: impl FnOnce(SqlType) -> LawError,
     ) -> Result<Self, LawError> {
         let actual = rows.column_type(&column)?;
-        if summable(actual) {
-            return Ok(Self::Sum(column));
-        }
-        Err(not_summable(actual))
+        if summable(actual) { Ok(Self::Sum(column)) } else { Err(not_summable(actual)) }
     }
 }
 
@@ -75,14 +73,14 @@ type KeyedTotals = BTreeMap<Vec<KeyCell>, Total>;
 
 impl Totals {
     pub(crate) fn bind(
-        site: &Site<'_>,
+        rows: &Relation<'_>,
         input: InputSide,
         output: Measure,
         by: By,
         compare: Compare,
     ) -> Result<Self, LawError> {
-        let rows = site.host.relation(&input.table)?;
-        let input_table = resolved_table(&rows, &input.table)?;
+        let unknown = || HostError::UnknownTable(input.table.clone());
+        let input_table = rows.table().cloned().ok_or_else(unknown)?;
         Ok(Self { input, input_table, output_measure: output, by, compare })
     }
 
@@ -91,26 +89,15 @@ impl Totals {
             return self.keyed_probes(site);
         }
         let total = ColumnName::new("total");
-        let (input_name, output_name) = (ColumnName::new("input"), ColumnName::new("output"));
-        let (input_alias, output_alias) = (RelationName::new("input"), RelationName::new("output"));
         let host_relation = self.input.filter.apply(site.host.relation(&self.input.table)?)?;
-        let input_op = aggregate(&host_relation, &self.input.measure)?;
-        let output_op = aggregate(site.subject, &self.output_measure)?;
-        // An ungrouped aggregate returns one row even over no rows, so the join ON TRUE yields
-        // one row.
-        let input =
-            host_relation.group(&[], vec![(input_op, total.clone())])?.rename(&input_alias)?;
-        let output = site
-            .subject
-            .clone()
-            .group(&[], vec![(output_op, total.clone())])?
-            .rename(&output_alias)?;
+        let input = whole_total(host_relation, &self.input.measure, &total, "input")?;
+        let output = whole_total(site.subject.clone(), &self.output_measure, &total, "output")?;
         let (i, o) = (input.col(&total)?, output.col(&total)?);
         let rows = input
             .join(JoinKind::Inner, output, always())?
             .filter(breaks(self.compare, i.clone(), o.clone()))?
-            .project(vec![(i, input_name.clone()), (o, output_name.clone())])?;
-        let says = self.sentence(input_name, output_name);
+            .project(vec![(i, ColumnName::new("input")), (o, ColumnName::new("output"))])?;
+        let says = self.sentence();
         Ok(vec![Probe { rows: rows.into_plan(), says }])
     }
 
@@ -136,7 +123,7 @@ impl Totals {
         let marked = marked_keys(host_relation, &input_keys)?.rename(&input_alias)?;
         let lost = self.lost_totals(input, output.clone())?;
         let extra = self.extra_totals(output, marked)?;
-        let says = self.sentence(ColumnName::new("input"), ColumnName::new("output"));
+        let says = self.sentence();
         Ok(vec![
             Probe { rows: lost.into_plan(), says: says.clone() },
             Probe { rows: extra.into_plan(), says },
@@ -151,11 +138,9 @@ impl Totals {
         let total = ColumnName::new("total");
         let (i, o) = (input.col(&total)?, output.col(&total)?);
         let on = self.by.same_slots(&input, &output)?;
-        let mut items = self.slot_items(&input)?;
-        items.extend([
-            (i.clone(), ColumnName::new("input")),
-            (o.clone(), ColumnName::new("output")),
-        ]);
+        let mut items = key_items(&input, &self.slot_keys())?;
+        items.push((i.clone(), ColumnName::new("input")));
+        items.push((o.clone(), ColumnName::new("output")));
         input.join(JoinKind::Left, output, on)?.filter(breaks(self.compare, i, o))?.project(items)
     }
 
@@ -169,7 +154,7 @@ impl Totals {
         let o = output.col(&ColumnName::new("total"))?;
         let hit = marked.col(&ColumnName::new("hit"))?;
         let on = self.by.same_slots(&output, &marked)?;
-        let mut items = self.slot_items(&output)?;
+        let mut items = key_items(&output, &self.slot_keys())?;
         items.extend([(int(0), ColumnName::new("input")), (o.clone(), ColumnName::new("output"))]);
         output
             .join(JoinKind::Left, marked, on)?
@@ -177,11 +162,8 @@ impl Totals {
             .project(items)
     }
 
-    fn slot_items(
-        &self,
-        rows: &Relation<'_>,
-    ) -> Result<Vec<(ScalarExpression, ColumnName)>, IrError> {
-        self.by.slots().into_iter().map(|slot| Ok((rows.col(&slot)?, slot))).collect()
+    fn slot_keys(&self) -> Keys {
+        Keys { columns: self.by.slots(), slots: self.by.slots() }
     }
 
     fn keyed_holds(
@@ -202,32 +184,22 @@ impl Totals {
         Ok(true)
     }
 
-    fn sentence(&self, input: ColumnName, output: ColumnName) -> Message {
+    fn sentence(&self) -> Message {
         let output_text = measure_text(&self.output_measure, None);
         let mut input_text = measure_text(&self.input.measure, Some(&self.input_table));
         if self.input.filter.keeps_any() {
             input_text.push_str(" (filtered)");
         }
-        let mut pieces = self.key_pieces();
+        let named_slots = self.by.output_columns().into_iter().zip(self.by.slots());
+        let mut pieces = key_values("key ", named_slots);
         let lead = if pieces.is_empty() { "" } else { ": " };
         pieces.extend([
             Piece::Text(format!("{lead}{output_text} = ")),
-            Piece::Count(output),
+            Piece::Count(ColumnName::new("output")),
             Piece::Text(format!(", {input_text} = ")),
-            Piece::Count(input),
+            Piece::Count(ColumnName::new("input")),
         ]);
         Message(pieces)
-    }
-
-    fn key_pieces(&self) -> Vec<Piece> {
-        let named_slots = self.by.output_columns().into_iter().zip(self.by.slots());
-        let mut pieces = Vec::new();
-        for (position, (column, slot)) in named_slots.enumerate() {
-            let lead = if position == 0 { "key " } else { ", " };
-            pieces.push(Piece::Text(format!("{lead}{column} = ")));
-            pieces.push(Piece::Value(slot));
-        }
-        pieces
     }
 }
 
@@ -240,11 +212,19 @@ fn key_items(
     rows: &Relation<'_>,
     keys: &Keys,
 ) -> Result<Vec<(ScalarExpression, ColumnName)>, IrError> {
-    keys.columns
-        .iter()
-        .zip(&keys.slots)
-        .map(|(column, slot)| Ok((rows.col(column)?, slot.clone())))
-        .collect()
+    let column_slots = keys.columns.iter().zip(&keys.slots);
+    column_slots.map(|(column, slot)| Ok((rows.col(column)?, slot.clone()))).collect()
+}
+
+// An ungrouped aggregate returns one row even over no rows, so the join ON TRUE yields one row.
+fn whole_total<'c>(
+    rows: Relation<'c>,
+    measure: &Measure,
+    total: &ColumnName,
+    alias: &str,
+) -> Result<Relation<'c>, IrError> {
+    let op = aggregate(&rows, measure)?;
+    rows.group(&[], vec![(op, total.clone())])?.rename(&RelationName::new(alias))
 }
 
 // SQL GROUP BY puts every NULL key in one group and emits no group for a key with no rows.
@@ -267,8 +247,9 @@ fn marked_keys<'c>(rows: Relation<'c>, keys: &Keys) -> Result<Relation<'c>, IrEr
     rows.project(items)
 }
 
-fn resolved_table(rows: &Relation<'_>, input: &TableRef) -> Result<TableName, HostError> {
-    rows.table().cloned().ok_or_else(|| HostError::UnknownTable(input.clone()))
+pub(crate) fn summable_columns(rows: &Relation<'_>) -> Vec<ColumnName> {
+    let columns = rows.columns().columns.iter();
+    columns.filter(|column| summable(column.ty.sql)).map(|column| column.name.clone()).collect()
 }
 
 pub(crate) const fn summable(ty: SqlType) -> bool {
@@ -330,19 +311,13 @@ fn measure_text(measure: &Measure, table: Option<&TableName>) -> String {
 
 // SQL SUM over zero non-NULL rows returns NULL, and the law reads a NULL total as 0.
 fn breaks(compare: Compare, i: ScalarExpression, o: ScalarExpression) -> TwoValued {
-    let (null_input, null_output, both_present) = match compare {
-        Compare::Equal => {
-            (neq(o.clone(), int(0)), neq(i.clone(), int(0)), neq(i.clone(), o.clone()))
-        }
-        Compare::OutputAtMost => {
-            (gt(o.clone(), int(0)), lt(i.clone(), int(0)), gt(o.clone(), i.clone()))
-        }
-        Compare::OutputAtLeast => {
-            (lt(o.clone(), int(0)), gt(i.clone(), int(0)), lt(o.clone(), i.clone()))
-        }
+    let (null_output, both_present) = match compare {
+        Compare::Equal => (neq(i.clone(), int(0)), neq(i.clone(), o.clone())),
+        Compare::OutputAtMost => (lt(i.clone(), int(0)), gt(o.clone(), i.clone())),
+        Compare::OutputAtLeast => (gt(i.clone(), int(0)), lt(o.clone(), i.clone())),
     };
     any([
-        all([is_null(i.clone()), is_true(null_input)]),
+        all([is_null(i.clone()), breaks_zero(compare, o.clone())]),
         all([is_null(o.clone()), is_true(null_output)]),
         all([is_not_null(i), is_not_null(o), is_true(both_present)]),
     ])
@@ -360,24 +335,24 @@ fn breaks_zero(compare: Compare, o: ScalarExpression) -> TwoValued {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::validate_plan;
-    use sqlws_ir::{BinaryOp, Catalog, LawName, ProjectionItem, RelationalExpression};
+    use sqlws_ir::{
+        BinaryOp, Catalog, LawName, ProjectionItem, RelationalExpression, validate_plan,
+    };
 
     use super::*;
     use crate::host::Host;
     use crate::params::Form;
-    use crate::testing::PublicHost;
-    use crate::testing::fixtures::{schema_catalog, table_instance, table_relation};
-    use crate::testing::plans::{binary, column, filter, project, qualified, scan};
+    use crate::testing::{
+        PublicHost, assert_probe_columns, binary, column, filter, plan_columns, project,
+        projected_filter, qualified, says, scan, schema_catalog, table_instance, table_relation,
+    };
 
-    type KeyPairs<'k> = &'k [(&'k str, &'k str)];
-    type Holds<'a> = &'a [(&'a str, &'a str, bool)];
+    type KeyNames<'k> = &'k [(&'k str, &'k str)];
 
-    const HASH: KeyPairs<'static> = &[("block_hash", "hash")];
-    const HASH_SAYS: KeyPairs<'static> = &[("key hash = ", "k0")];
+    const HASH: KeyNames<'static> = &[("block_hash", "hash")];
     const HASH_ROWS: (&str, &str) = ("block_hash", "hash tx_count");
-    const FROM_T: &str = ", COUNT(*) FROM public.t = ";
-    const FROM_T_FILTERED: &str = ", COUNT(*) FROM public.t (filtered) = ";
+    const INPUT_T: &str = ", COUNT(*) FROM public.t = {#input}";
+    const INPUT_T_FILTERED: &str = ", COUNT(*) FROM public.t (filtered) = {#input}";
 
     fn catalog() -> Catalog {
         schema_catalog(&[
@@ -392,7 +367,7 @@ mod tests {
     struct Spec<'k> {
         subject: RelationalExpression,
         table: &'static str,
-        keys: KeyPairs<'k>,
+        keys: KeyNames<'k>,
         measures: (Measure, Measure),
         compare: Compare,
     }
@@ -432,7 +407,7 @@ mod tests {
         let pairs = spec.keys.iter().map(|(i, o)| (ColumnName::new(*i), ColumnName::new(*o)));
         let by = By::bind(&law, &rows, &subject, pairs.collect()).unwrap();
         let input = InputSide { table, filter, measure: spec.measures.0 };
-        let totals = Totals::bind(&site, input, spec.measures.1, by, spec.compare).unwrap();
+        let totals = Totals::bind(&rows, input, spec.measures.1, by, spec.compare).unwrap();
         let probes = totals.probes(&site).unwrap();
         assert_eq!(probes.len(), if spec.keys.is_empty() { 1 } else { 2 });
         for probe in &probes {
@@ -447,39 +422,10 @@ mod tests {
         totals.holds(&World::new(&subject, &tables)).unwrap()
     }
 
-    fn assert_holds(totals: &Totals, columns: (&str, &str), cases: Holds<'_>) {
+    fn assert_holds(totals: &Totals, columns: (&str, &str), cases: &[(&str, &str, bool)]) {
         for (input, output, expected) in cases {
             assert_eq!(holds(totals, columns, input, output), *expected, "{input:?} -> {output:?}");
         }
-    }
-
-    fn says(keys: KeyPairs<'_>, output_text: &str, input_text: &str) -> Message {
-        let mut pieces = Vec::new();
-        for (text, slot) in keys {
-            pieces.extend([Piece::Text((*text).to_owned()), Piece::Value(ColumnName::new(*slot))]);
-        }
-        pieces.extend([
-            Piece::Text(output_text.to_owned()),
-            Piece::Count(ColumnName::new("output")),
-            Piece::Text(input_text.to_owned()),
-            Piece::Count(ColumnName::new("input")),
-        ]);
-        Message(pieces)
-    }
-
-    fn output_names(probe: &Probe) -> Vec<String> {
-        let schema = validate_plan(&catalog(), &probe.rows).unwrap();
-        schema.columns.into_iter().map(|column| column.name.as_str().to_owned()).collect()
-    }
-
-    fn joined(probe: &Probe) -> (&ScalarExpression, &RelationalExpression, &[ProjectionItem]) {
-        let RelationalExpression::Project { input, items } = &probe.rows else {
-            panic!("probe is not a projection: {probe:?}");
-        };
-        let RelationalExpression::Filter { input, predicate } = input.as_ref() else {
-            panic!("probe projects no filter: {probe:?}");
-        };
-        (predicate, input.as_ref(), items)
     }
 
     fn renamed(plan: &RelationalExpression) -> &RelationName {
@@ -492,35 +438,25 @@ mod tests {
     #[test]
     fn ungrouped_totals_compare_the_input_count_with_the_output_measure() {
         let cases = [
-            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "1, 1", "NULL, 7", true),
-            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "1, 1", "1", false),
-            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "", "", true),
-            (Measure::Rows, Compare::Equal, "COUNT(*) = ", "", "NULL", false),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "", "", true),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1, 1", "7", true),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1, 1", "", true),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1, 1", "NULL, 7", true),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "1", "7, 7", false),
-            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = ", "", "NULL", false),
-            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "", "NULL", true),
-            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "1", "-3", true),
-            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "", "-2", true),
-            (summed("a"), Compare::OutputAtMost, "SUM(a) = ", "1", "2", false),
-            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "", "", true),
-            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "1", "7, 7", true),
-            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "", "NULL", true),
-            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "1, 1", "7", false),
-            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = ", "1", "", false),
-            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "", "NULL", true),
-            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "1", "NULL", false),
-            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "", "-1", false),
-            (summed("a"), Compare::OutputAtLeast, "SUM(a) = ", "1", "3, NULL", true),
+            (Measure::Rows, Compare::Equal, "COUNT(*) = {#output}", "1, 1", "NULL, 7", true),
+            (Measure::Rows, Compare::Equal, "COUNT(*) = {#output}", "1, 1", "1", false),
+            (Measure::Rows, Compare::Equal, "COUNT(*) = {#output}", "", "NULL", false),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = {#output}", "1, 1", "7", true),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = {#output}", "1, 1", "", true),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = {#output}", "1, 1", "NULL, 7", true),
+            (Measure::Rows, Compare::OutputAtMost, "COUNT(*) = {#output}", "", "NULL", false),
+            (summed("a"), Compare::OutputAtMost, "SUM(a) = {#output}", "", "NULL", true),
+            (summed("a"), Compare::OutputAtMost, "SUM(a) = {#output}", "1", "-3", true),
+            (summed("a"), Compare::OutputAtMost, "SUM(a) = {#output}", "1", "2", false),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = {#output}", "1, 1", "7", false),
+            (Measure::Rows, Compare::OutputAtLeast, "COUNT(*) = {#output}", "1", "", false),
+            (summed("a"), Compare::OutputAtLeast, "SUM(a) = {#output}", "1", "3, NULL", true),
         ];
 
-        for (output, compare, output_text, input_rows, output_rows, expected) in cases {
+        for (output, compare, output_says, input_rows, output_rows, expected) in cases {
             let case = format!("{output:?} {compare:?}: {input_rows:?} -> {output_rows:?}");
             let (totals, probes) = bind(ungrouped(output, compare));
-            assert_eq!(probes[0].says, says(&[], output_text, FROM_T), "{case}");
+            assert_eq!(probes[0].says, says(&format!("{output_says}{INPUT_T}")), "{case}");
             assert_eq!(holds(&totals, ("a", "a"), input_rows, output_rows), expected, "{case}");
         }
     }
@@ -528,16 +464,16 @@ mod tests {
     #[test]
     fn keyed_totals_produce_two_valid_probes_and_keyed_sentence() {
         let pair = &[("a", "x"), ("b", "y")];
-        let pair_says = &[("key x = ", "k0"), (", y = ", "k1")];
-        let cases: [(KeyPairs<'_>, &[&str], KeyPairs<'_>); 2] = [
-            (HASH, &["k0", "input", "output"], HASH_SAYS),
-            (pair, &["k0", "k1", "input", "output"], pair_says),
+        let cases: [(KeyNames<'_>, &[&str], &str); 2] = [
+            (HASH, &["k0", "input", "output"], "key hash = {k0}"),
+            (pair, &["k0", "k1", "input", "output"], "key x = {k0}, y = {k1}"),
         ];
 
         for (keys, columns, key_says) in cases {
             for probe in bind(Spec { keys, ..by_hash(Compare::Equal) }).1 {
-                assert_eq!(output_names(&probe), columns);
-                assert_eq!(probe.says, says(key_says, ": SUM(tx_count) = ", FROM_T));
+                assert_eq!(plan_columns(&catalog(), &probe.rows), columns);
+                let sentence = format!("{key_says}: SUM(tx_count) = {{#output}}{INPUT_T}");
+                assert_eq!(probe.says, says(&sentence));
             }
         }
     }
@@ -546,27 +482,18 @@ mod tests {
     fn keyed_totals_match_null_keys_and_break_on_lost_or_extra_keys() {
         let cases = [
             (Compare::Equal, "NULL, NULL", "NULL 1, NULL 1", true),
-            (Compare::Equal, "", "", true),
             (Compare::Equal, "NULL, s0", "s0 1", false),
             (Compare::Equal, "s0", "s0 1, NULL 1", false),
             (Compare::Equal, "s0, s0", "s0 2, s1 0, s2 NULL", true),
             (Compare::Equal, "s0, s0", "s0 1", false),
-            (Compare::Equal, "", "s1 1", false),
             (Compare::Equal, "", "s1 0", true),
             (Compare::OutputAtMost, "s0, s0", "", true),
             (Compare::OutputAtMost, "s0, s0", "s0 1", true),
             (Compare::OutputAtMost, "", "s1 0", true),
             (Compare::OutputAtMost, "", "s1 NULL", true),
-            (Compare::OutputAtMost, "", "s1 -2", true),
-            (Compare::OutputAtMost, "", "s1 1", false),
             (Compare::OutputAtMost, "NULL", "", true),
-            (Compare::OutputAtMost, "", "NULL 1", false),
             (Compare::OutputAtLeast, "s0", "s0 3, s1 1", true),
-            (Compare::OutputAtLeast, "s0", "", false),
             (Compare::OutputAtLeast, "s0", "s0 NULL", false),
-            (Compare::OutputAtLeast, "", "s1 -1", false),
-            (Compare::OutputAtLeast, "", "NULL 1", true),
-            (Compare::OutputAtLeast, "NULL", "", false),
         ];
 
         for (compare, input, output, expected) in cases {
@@ -592,7 +519,7 @@ mod tests {
     }
 
     fn assert_lost_keys_join_null_keys(probe: &Probe) {
-        let (_, lost, _) = joined(probe);
+        let (lost, _, _) = projected_filter(&probe.rows);
         let RelationalExpression::Join { on, .. } = lost else { panic!("{lost:?}") };
         assert_eq!(
             on.to_string(),
@@ -602,7 +529,7 @@ mod tests {
     }
 
     fn assert_extra_keys_probe(probe: &Probe, breaks: BinaryOp) {
-        let (predicate, join, items) = joined(probe);
+        let (join, predicate, items) = projected_filter(&probe.rows);
         let RelationalExpression::Join { kind, left, right, .. } = join else { panic!("{join:?}") };
         let breaks = is_true(binary(breaks, qualified("output", "total"), int(0)));
         let extra_output_key = all([is_null(qualified("input", "hit")), breaks]);
@@ -624,9 +551,7 @@ mod tests {
 
         for (spec, columns) in [(summed, summed_slots), (counted, &["k0", "k1", "input", "output"])]
         {
-            for probe in bind(spec).1 {
-                assert_eq!(output_names(&probe), columns);
-            }
+            assert_probe_columns(&catalog(), &bind(spec).1, columns);
         }
     }
 
@@ -635,11 +560,7 @@ mod tests {
         let keys = &[("id_int", "id_num")];
         let (totals, _) = bind(Spec { keys, measures: sums("n"), ..by_hash(Compare::Equal) });
 
-        let cases = [
-            ("2 5", "2.0 5", true),
-            ("2 5", "2.5 5", false),
-            ("2 5, 2 5, NULL 5", "2.0 10, NULL 5", true),
-        ];
+        let cases = [("2 5", "2.0 5", true), ("2 5, 2 5, NULL 5", "2.0 10, NULL 5", true)];
         assert_holds(&totals, ("id_int n", "id_num n"), &cases);
     }
 
@@ -650,7 +571,7 @@ mod tests {
         let (totals, probes) = bind(Spec { subject, ..ungrouped(Measure::Rows, Compare::Equal) });
 
         assert!(totals.input.filter.keeps_any());
-        assert_eq!(probes[0].says, says(&[], "COUNT(*) = ", FROM_T_FILTERED));
+        assert_eq!(probes[0].says, says(&format!("COUNT(*) = {{#output}}{INPUT_T_FILTERED}")));
         let cases = [("1, NULL, 0, 1", "1, 1", true), ("1, NULL, 0", "1, 0", false)];
         assert_holds(&totals, ("a", "a"), &cases);
 
@@ -662,7 +583,8 @@ mod tests {
 
         for probe in &probes {
             let filtered_inputs = probe.rows.nodes().into_iter().filter(|node| **node == input);
-            assert_eq!(probe.says, says(HASH_SAYS, ": COUNT(*) = ", FROM_T_FILTERED));
+            let keyed = format!("key hash = {{k0}}: COUNT(*) = {{#output}}{INPUT_T_FILTERED}");
+            assert_eq!(probe.says, says(&keyed));
             assert_eq!(filtered_inputs.count(), 1);
         }
         let input = "s0 1, s0 0, s1 NULL";

@@ -38,12 +38,6 @@ pub(super) struct CastTarget {
     pub(super) typmod: Option<NumericTypmod>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct TemporalTarget {
-    pub(super) ty: TemporalType,
-    pub(super) rounding: Option<u8>,
-}
-
 impl CastType {
     #[must_use]
     pub const fn sql_type(self) -> SqlType {
@@ -64,29 +58,20 @@ impl CastType {
     pub(super) const fn explicit_cast_from(self, source: SqlType) -> ExplicitCast {
         match source {
             SqlType::Text => ExplicitCast::Exists,
-            SqlType::Int => self.cast_from_integer(),
+            SqlType::Int => self.cast_from_number(ExplicitCast::DependsOnIntegerWidth),
             SqlType::Bool => self.cast_from_boolean(),
             SqlType::Date | SqlType::Timestamp | SqlType::TimestampTz => self.cast_from_temporal(),
-            SqlType::Numeric => self.cast_from_numeric(),
+            SqlType::Numeric => self.cast_from_number(ExplicitCast::Missing),
             SqlType::Opaque => ExplicitCast::Missing,
         }
     }
 
-    const fn cast_from_numeric(self) -> ExplicitCast {
+    const fn cast_from_number(self, to_boolean: ExplicitCast) -> ExplicitCast {
         match self {
             Self::SmallInt | Self::Int | Self::BigInt | Self::Text | Self::Numeric => {
                 ExplicitCast::Exists
             }
-            Self::Bool | Self::Date | Self::Timestamp | Self::TimestampTz => ExplicitCast::Missing,
-        }
-    }
-
-    const fn cast_from_integer(self) -> ExplicitCast {
-        match self {
-            Self::SmallInt | Self::Int | Self::BigInt | Self::Text | Self::Numeric => {
-                ExplicitCast::Exists
-            }
-            Self::Bool => ExplicitCast::DependsOnIntegerWidth,
+            Self::Bool => to_boolean,
             Self::Date | Self::Timestamp | Self::TimestampTz => ExplicitCast::Missing,
         }
     }
@@ -111,17 +96,6 @@ impl CastType {
             }
         }
     }
-
-    const fn temporal(self) -> Option<TemporalType> {
-        match self {
-            Self::Date => Some(TemporalType::Date),
-            Self::Timestamp => Some(TemporalType::Timestamp),
-            Self::TimestampTz => Some(TemporalType::TimestampTz),
-            Self::SmallInt | Self::Int | Self::BigInt | Self::Bool | Self::Text | Self::Numeric => {
-                None
-            }
-        }
-    }
 }
 
 impl fmt::Display for CastType {
@@ -141,11 +115,9 @@ impl fmt::Display for CastType {
 }
 
 impl CastTarget {
-    /// The cast target named by `data_type`, or `None` if sqlws does not model that type.
-    ///
-    /// # Errors
-    /// Returns [`NumericError::InvalidTypmod`] if a `numeric(p, s)` precision or scale is out of
-    /// range, which `PostgreSQL` reports before looking at the cast operand.
+    /// The cast target named by `data_type`, or `None` if sqlws does not model that type. A
+    /// `numeric(p, s)` precision or scale out of range is [`NumericError::InvalidTypmod`], which
+    /// `PostgreSQL` reports before looking at the cast operand.
     pub(super) fn from_data_type(data_type: &DataType) -> Result<Option<Self>, NumericError> {
         let plain = |ty| Ok(Some(Self { ty, rounding: None, typmod: None }));
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
@@ -163,11 +135,13 @@ impl CastTarget {
                 plain(CastType::Text)
             }
             DataType::Date => plain(CastType::Date),
-            DataType::Timestamp(precision, time_zone) => Ok(Some(Self {
-                ty: timestamp_type(*time_zone),
-                rounding: rounding_precision(*precision),
-                typmod: None,
-            })),
+            DataType::Timestamp(precision, time_zone) => {
+                let ty = match time_zone {
+                    TimezoneInfo::None | TimezoneInfo::WithoutTimeZone => CastType::Timestamp,
+                    TimezoneInfo::WithTimeZone | TimezoneInfo::Tz => CastType::TimestampTz,
+                };
+                Ok(Some(Self { ty, rounding: rounding_precision(*precision), typmod: None }))
+            }
             DataType::Numeric(info) | DataType::Decimal(info) | DataType::Dec(info) => {
                 let typmod = numeric_typmod(info)?;
                 Ok(Some(Self { ty: CastType::Numeric, rounding: None, typmod }))
@@ -189,11 +163,8 @@ impl CastTarget {
         }
     }
 
-    pub(super) const fn temporal(self) -> Option<TemporalTarget> {
-        match self.ty.temporal() {
-            Some(ty) => Some(TemporalTarget { ty, rounding: self.rounding }),
-            None => None,
-        }
+    pub(super) const fn temporal_type(self) -> Option<TemporalType> {
+        TemporalType::from_sql_type(self.ty.sql_type())
     }
 }
 
@@ -210,19 +181,10 @@ const fn is_valid_varchar_length(length: Option<&CharacterLength>) -> bool {
 
 // PostgreSQL reads numeric(p) as numeric(p,0).
 fn numeric_typmod(info: &ExactNumberInfo) -> Result<Option<NumericTypmod>, NumericError> {
-    let typmod = match *info {
+    let (precision, scale) = match *info {
         ExactNumberInfo::None => return Ok(None),
-        ExactNumberInfo::Precision(precision) => NumericTypmod::from_raw(precision, 0)?,
-        ExactNumberInfo::PrecisionAndScale(precision, scale) => {
-            NumericTypmod::from_raw(precision, scale)?
-        }
+        ExactNumberInfo::Precision(precision) => (precision, 0),
+        ExactNumberInfo::PrecisionAndScale(precision, scale) => (precision, scale),
     };
-    Ok(Some(typmod))
-}
-
-const fn timestamp_type(time_zone: TimezoneInfo) -> CastType {
-    match time_zone {
-        TimezoneInfo::None | TimezoneInfo::WithoutTimeZone => CastType::Timestamp,
-        TimezoneInfo::WithTimeZone | TimezoneInfo::Tz => CastType::TimestampTz,
-    }
+    Ok(Some(NumericTypmod::from_raw(precision, scale)?))
 }

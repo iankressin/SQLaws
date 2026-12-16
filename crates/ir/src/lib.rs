@@ -42,5 +42,5 @@ pub use schema::{
 pub use temporal::{CivilDate, CivilTime, Date, Timestamp, TimestampTzDisplay};
 pub use validate::{
     aggregate_schema, expression_type, join_schema, project_schema, rename_schema, scan_qualifier,
-    validate_catalog, validate_claim, validate_plan, validate_spec,
+    validate_catalog, validate_claim, validate_plan, validate_predicate, validate_spec,
 };

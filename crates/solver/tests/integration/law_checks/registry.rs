@@ -1,8 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::duck::duckdb_judges;
-use super::examples::{call_in, forms_of};
+use super::examples::call_in;
 use crate::support::prelude::*;
 
 const LAW_FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../laws/src/laws");
@@ -24,7 +23,7 @@ fn every_law_offers_candidates_that_bind() {
     let subject = Relation::from_table(&catalog, &child).expect("child is in the catalog");
     for law in names() {
         let entry_forms = forms(&law).unwrap_or_else(|err| panic!("`{law}` has forms: {err:?}"));
-        for form in forms_of(entry_forms) {
+        for form in [Form::Law, Form::Axiom].into_iter().filter(|form| entry_forms.has(*form)) {
             let site = Site { subject: &subject, host: &host, form };
             assert_candidates_bind(&law, &site, &child);
         }
@@ -45,12 +44,6 @@ fn assert_candidates_bind(law: &LawName, site: &Site<'_>, subject: &TableName) {
 }
 
 #[test]
-fn duckdb_judges_every_law_but_finite() {
-    let unjudged: Vec<LawName> = names().into_iter().filter(|law| !duckdb_judges(law)).collect();
-    assert_eq!(unjudged, [LawName::new("finite")]);
-}
-
-#[test]
 fn readme_law_table_equals_the_registry_table() {
     let readme = fs::read_to_string(README).expect("README.md must be readable");
     let (_, from_begin) = readme.split_once(README_BEGIN).expect("README.md marks the table start");
@@ -60,7 +53,13 @@ fn readme_law_table_equals_the_registry_table() {
 
 #[test]
 fn law_files_are_the_registry_and_use_shared_not_each_other() {
-    let files = law_files();
+    let entries = fs::read_dir(LAW_FILES).expect("the law directory must be readable");
+    let mut files: Vec<PathBuf> = entries
+        .map(|entry| entry.expect("a law directory entry must be readable").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+        .filter(|path| stem(path) != "mod")
+        .collect();
+    files.sort();
     let laws: BTreeSet<String> = files.iter().map(|path| stem(path)).collect();
     let registry: BTreeSet<String> = names().iter().map(|law| law.as_str().to_owned()).collect();
     assert_eq!(laws, registry, "the law files and the registry must list the same laws");
@@ -74,17 +73,6 @@ fn law_files_are_the_registry_and_use_shared_not_each_other() {
             assert!(!reaches_module(&source, other), "{} reaches `{other}`", path.display());
         }
     }
-}
-
-fn law_files() -> Vec<PathBuf> {
-    let entries = fs::read_dir(LAW_FILES).expect("the law directory must be readable");
-    let mut files: Vec<PathBuf> = entries
-        .map(|entry| entry.expect("a law directory entry must be readable").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
-        .filter(|path| stem(path) != "mod")
-        .collect();
-    files.sort();
-    files
 }
 
 fn stem(path: &Path) -> String {

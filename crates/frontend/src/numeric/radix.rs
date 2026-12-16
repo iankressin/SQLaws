@@ -1,7 +1,7 @@
 use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
 use sqlws_ir::{Decimal, NumericParseError};
 
-use super::cursor::Cursor;
+use super::parse::skip_underscore;
 
 const LIMB_BASE: u64 = 1_000_000_000;
 const LIMB_DIGITS: usize = 9;
@@ -37,16 +37,11 @@ impl Radix {
         let value = u64::from(char::from(byte).to_digit(16)?);
         (value >> self.bits_per_digit() == 0).then_some(value)
     }
-
-    fn is_digit(self, byte: u8) -> bool {
-        self.digit_value(byte).is_some()
-    }
 }
 
 #[derive(Debug, Default)]
 struct Group {
     value: u64,
-    bits: u32,
     len: u32,
 }
 
@@ -56,10 +51,10 @@ struct DecimalLimbs {
 }
 
 impl DecimalLimbs {
-    fn fold(&mut self, group: &Group) {
-        let low_bits = group.bits / 2;
-        self.shift_add(group.bits - low_bits, group.value >> low_bits);
-        self.shift_add(low_bits, group.value & ((1 << low_bits) - 1));
+    fn fold(&mut self, value: u64, bits: u32) {
+        let low_bits = bits / 2;
+        self.shift_add(bits - low_bits, value >> low_bits);
+        self.shift_add(low_bits, value & ((1 << low_bits) - 1));
     }
 
     fn shift_add(&mut self, bits: u32, addend: u64) {
@@ -76,15 +71,10 @@ impl DecimalLimbs {
         }
     }
 
-    fn digit_count(&self) -> usize {
-        let Some((top, lower)) = self.limbs.split_last() else {
-            return 0;
-        };
-        lower.len() * LIMB_DIGITS + top.to_string().len()
-    }
-
     fn overflows_numeric(&self) -> bool {
-        !u32::try_from(self.digit_count()).is_ok_and(|digits| digits <= MAX_INTEGER_DIGITS)
+        let Some((top, lower)) = self.limbs.split_last() else { return false };
+        let digit_count = lower.len() * LIMB_DIGITS + top.to_string().len();
+        !u32::try_from(digit_count).is_ok_and(|digits| digits <= MAX_INTEGER_DIGITS)
     }
 
     fn to_digits(&self) -> String {
@@ -117,14 +107,13 @@ impl IntegerScan {
             self.fold_group()?;
         }
         self.group.value = (self.group.value << self.radix.bits_per_digit()) | digit;
-        self.group.bits += self.radix.bits_per_digit();
         self.group.len += 1;
         self.saw_digit = true;
         Ok(())
     }
 
     fn fold_group(&mut self) -> Result<(), NumericParseError> {
-        self.total.fold(&self.group);
+        self.total.fold(self.group.value, self.group.len * self.radix.bits_per_digit());
         self.group = Group::default();
         if self.total.overflows_numeric() {
             return Err(NumericParseError::Overflow);
@@ -133,24 +122,22 @@ impl IntegerScan {
     }
 }
 
-/// Converts the digits after a `0x`, `0o` or `0b` prefix to an exact decimal.
-///
-/// # Errors
-/// Returns [`NumericParseError::InvalidSyntax`] for missing digits, misplaced underscores or
-/// trailing text, and [`NumericParseError::Overflow`] above the `numeric` integer-digit limit.
+/// Converts the digits after a `0x`, `0o` or `0b` prefix to an exact decimal: missing digits,
+/// misplaced underscores and trailing text are [`NumericParseError::InvalidSyntax`], and more
+/// integer digits than `numeric` holds are [`NumericParseError::Overflow`].
 pub(super) fn parse_integer(
     negative: bool,
     radix: Radix,
     text: &[u8],
 ) -> Result<Decimal, NumericParseError> {
-    let mut cursor = Cursor::new(text);
+    let mut bytes = text.iter().copied().peekable();
     let mut scan = IntegerScan::new(radix);
-    while let Some(byte) = cursor.peek() {
+    while let Some(&byte) = bytes.peek() {
         if let Some(digit) = radix.digit_value(byte) {
             scan.push_digit(digit)?;
-            cursor.bump();
+            bytes.next();
         } else if byte == b'_' {
-            cursor.skip_underscore(|next| radix.is_digit(next))?;
+            skip_underscore(&mut bytes, |next| radix.digit_value(*next).is_some())?;
         } else {
             break;
         }
@@ -159,7 +146,7 @@ pub(super) fn parse_integer(
         return Err(NumericParseError::InvalidSyntax);
     }
     scan.fold_group()?;
-    if !cursor.is_empty() {
+    if bytes.peek().is_some() {
         return Err(NumericParseError::InvalidSyntax);
     }
     let digits = scan.total.to_digits();

@@ -1,6 +1,5 @@
 use sqlws_ir::{
-    CellValue, ColumnName, LawName, Literal, Message, Numeric, Piece, Probe, ScalarExpression,
-    SqlType,
+    CellValue, ColumnName, Literal, Message, Numeric, Piece, Probe, ScalarExpression, SqlType,
 };
 
 use crate::call::{Args, Call, Value};
@@ -36,7 +35,7 @@ impl Law for Finite {
         let column = args.column("column")?;
         let actual = site.subject.column_type(&column)?;
         if actual != SqlType::Numeric {
-            return Err(LawError::NotNumeric { law: law(), column, actual });
+            return Err(LawError::NotNumeric { law: Self::name(), column, actual });
         }
         let cell = site.subject.col(&column)?;
         Ok(Self { column, cell })
@@ -62,20 +61,20 @@ impl Law for Finite {
             .columns
             .iter()
             .filter(|column| column.ty.sql == SqlType::Numeric)
-            .map(|column| call().with("column", Value::Column(column.name.clone())))
+            .map(|column| Self::call().with("column", Value::Column(column.name.clone())))
             .collect()
     }
 
     fn examples() -> Vec<Example> {
-        let nan = || special(Numeric::NaN);
+        let nan = || CellValue::Numeric(Numeric::NaN);
         vec![
             example("empty_table", vec![], true),
             example("finite_rows", vec![finite(0), finite(-1)], true),
             example("duplicate_rows", vec![finite(2), finite(2)], true),
             example("null_cell", vec![finite(1), CellValue::Null], false),
             example("nan", vec![finite(1), nan()], false),
-            example("infinity", vec![special(Numeric::Infinity)], false),
-            example("negative_infinity", vec![special(Numeric::NegInfinity)], false),
+            example("infinity", vec![CellValue::Numeric(Numeric::Infinity)], false),
+            example("negative_infinity", vec![CellValue::Numeric(Numeric::NegInfinity)], false),
             example("duplicate_nan", vec![nan(), nan()], false),
         ]
     }
@@ -90,8 +89,9 @@ fn not_finite(cell: &ScalarExpression) -> TwoValued {
 
 const fn is_finite(cell: &CellValue) -> bool {
     match cell {
-        CellValue::Numeric(number) => is_finite_number(number),
-        CellValue::Null
+        CellValue::Numeric(Numeric::Finite(_)) => true,
+        CellValue::Numeric(Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN)
+        | CellValue::Null
         | CellValue::Int(_)
         | CellValue::Bool(_)
         | CellValue::Text(_)
@@ -102,38 +102,13 @@ const fn is_finite(cell: &CellValue) -> bool {
     }
 }
 
-const fn is_finite_number(number: &Numeric) -> bool {
-    match number {
-        Numeric::Finite(_) => true,
-        Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN => false,
-    }
-}
-
-fn law() -> LawName {
-    LawName::new(Finite::DOC.name)
-}
-
-fn call() -> Call {
-    Call::new(law())
-}
-
 fn example(name: &'static str, cells: Vec<CellValue>, holds: bool) -> Example {
     let rows = cells.into_iter().map(|cell| vec![cell]).collect();
     let table = ExampleTable::public("t", &[("x", SqlType::Numeric)], rows);
-    Example {
-        name,
-        subject: table.name.clone(),
-        tables: vec![table],
-        query: None,
-        call: call().with("column", Value::column("x")),
-        holds,
-    }
+    let call = Finite::call().with("column", Value::column("x"));
+    Example::new(name, Vec::new(), table, call, holds)
 }
 
 fn finite(value: i64) -> CellValue {
     CellValue::Numeric(Numeric::from_i64(value))
-}
-
-const fn special(value: Numeric) -> CellValue {
-    CellValue::Numeric(value)
 }

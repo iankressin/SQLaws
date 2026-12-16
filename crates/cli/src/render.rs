@@ -1,14 +1,10 @@
-use std::fmt;
 use std::io::{self, Write};
 
 use comfy_table::{Table, presets};
 use miette::{Diagnostic, GraphicalReportHandler, GraphicalTheme, NamedSource, SourceSpan};
 use serde::{Deserialize, Serialize};
 use sqlws_frontend::FrontendError;
-use sqlws_ir::{
-    CellValue, ClaimLabel, ColumnName, Counterexample, Outcome, Row, TableInstance,
-    VerificationBound,
-};
+use sqlws_ir::{CellValue, ClaimLabel, ColumnName, Outcome, Row, TableInstance, VerificationBound};
 
 use crate::runner::{CliError, SourceFile};
 use crate::{ExitStatus, OutputFormat};
@@ -58,66 +54,49 @@ impl Report {
 }
 
 pub(crate) fn write_error(err: &CliError, err_out: &mut dyn Write) {
-    match err {
-        CliError::RepeatedStdin => {
-            let _ = writeln!(err_out, "use '-' for stdin only once per check");
-        }
+    let message = match err {
+        CliError::RepeatedStdin => String::from("use '-' for stdin only once per check"),
         CliError::ReadSource { kind, path, source } => {
-            let _ = writeln!(err_out, "failed to read {} `{path}`: {source}", kind.label());
+            format!("failed to read {} `{path}`: {source}", kind.label())
         }
-        CliError::Frontend { error, source } => write_frontend_error(error, source, err_out),
-        CliError::Solver { query, source } => {
-            let _ = writeln!(err_out, "solver error for `{query}`: {source}");
+        CliError::Frontend { error, source } => {
+            return write_frontend_error(error, source, err_out);
         }
+        CliError::Solver { query, source } => format!("solver error for `{query}`: {source}"),
         CliError::Violation { query, source } => {
-            let _ = writeln!(err_out, "{query}: cannot describe the violation: {source}");
+            format!("{query}: cannot describe the violation: {source}")
         }
-        CliError::WriteOutput(source) => {
-            let _ = writeln!(err_out, "failed to write output: {source}");
-        }
-    }
+        CliError::WriteOutput(source) => format!("failed to write output: {source}"),
+    };
+    let _ = writeln!(err_out, "{message}");
 }
 
-#[derive(Debug, Diagnostic)]
+#[derive(Debug, Diagnostic, thiserror::Error)]
+#[error("{0}")]
 struct FrontendDiagnostic(
     FrontendError,
     #[source_code] NamedSource<String>,
     #[label] Option<SourceSpan>,
 );
 
-impl fmt::Display for FrontendDiagnostic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for FrontendDiagnostic {}
-
 fn frontend_diagnostic(error: &FrontendError, source: &SourceFile) -> FrontendDiagnostic {
     let span = error.span().map(|span| SourceSpan::from((span.offset, span.len)));
-    FrontendDiagnostic(
-        error.clone(),
-        NamedSource::new(source.display_path.clone(), source.text.clone()),
-        span,
-    )
+    let file = NamedSource::new(source.display_path.clone(), source.text.clone());
+    FrontendDiagnostic(error.clone(), file, span)
 }
 
 fn write_frontend_error(error: &FrontendError, source: &SourceFile, err_out: &mut dyn Write) {
-    if error.span().is_none() {
-        let _ = writeln!(err_out, "source: {}", source.display_path);
-    }
     let diagnostic = frontend_diagnostic(error, source);
     let handler =
         GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor()).with_width(100);
     let mut rendered = String::new();
-    match handler.render_report(&mut rendered, &diagnostic) {
-        Ok(()) => {
-            let _ = write!(err_out, "{rendered}");
-        }
-        Err(_) => {
-            let _ = writeln!(err_out, "{diagnostic}");
-        }
+    if handler.render_report(&mut rendered, &diagnostic).is_err() {
+        rendered = format!("{diagnostic}\n");
     }
+    let FrontendDiagnostic(_, _, span) = diagnostic;
+    let location =
+        span.map_or_else(|| format!("source: {}\n", source.display_path), |_| String::new());
+    let _ = write!(err_out, "{location}{rendered}");
 }
 
 fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()> {
@@ -131,25 +110,16 @@ fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()
 
 fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> {
     let label = &result.label.text;
-    match &result.outcome {
+    let counterexample = match &result.outcome {
         Outcome::Proven { bound, .. } => {
-            writeln!(out, "PASS  {label}  [proven up to {bound} {}/table]", row_word(bound.get()))
+            let row_unit = row_word(bound.get());
+            return writeln!(out, "PASS  {label}  [proven up to {bound} {row_unit}/table]");
         }
-        Outcome::Violated { counterexample, .. } => {
-            write_violated(label, result.violation.as_deref(), counterexample, out)
-        }
-    }
-}
-
-fn write_violated(
-    label: &str,
-    violation: Option<&str>,
-    counterexample: &Counterexample,
-    out: &mut dyn Write,
-) -> io::Result<()> {
+        Outcome::Violated { counterexample, .. } => counterexample,
+    };
     let rows: usize = counterexample.inputs.values().map(|table| table.rows.len()).sum();
     writeln!(out, "FAIL  {label}  [counterexample found: {rows} input {}]", row_word(rows))?;
-    if let Some(violation) = violation {
+    if let Some(violation) = &result.violation {
         writeln!(out, "  Violation: {violation}")?;
     }
     for (table_name, instance) in &counterexample.inputs {
@@ -199,6 +169,7 @@ fn row_word(count: usize) -> &'static str {
 mod tests {
     use std::io::{self, Write};
 
+    use miette::{Diagnostic, NarratableReportHandler};
     use serde_json::{Value, json};
     use sqlws_frontend::{FrontendError, TextSpan};
     use sqlws_ir::{
@@ -207,9 +178,11 @@ mod tests {
     };
     use sqlws_solver::SolverError;
 
-    use super::{FileReport, Report, ReportedResult, format_cell, write_error, write_text_report};
+    use super::{
+        FileReport, Report, ReportedResult, format_cell, frontend_diagnostic, write_error,
+    };
     use crate::runner::{CliError, SourceFile, SourceKind};
-    use crate::tests::{text, witness};
+    use crate::tests::{BrokenPipe, text, witness};
     use crate::violation::ViolationError;
     use crate::{ExitStatus, OutputFormat};
 
@@ -274,10 +247,6 @@ mod tests {
     fn file(query: &str, bound: usize, results: Vec<ReportedResult>) -> FileReport {
         let bound = VerificationBound::new(bound).unwrap();
         FileReport { query: String::from(query), bound, results }
-    }
-
-    fn sample(results: Vec<ReportedResult>) -> FileReport {
-        file("queries/sample.sql", 2, results)
     }
 
     #[test]
@@ -358,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn text_report_renders_pass_lines_fail_grids_and_file_separators() {
+    fn each_report_renders_its_text_and_exit_status() {
         let ids = |rows| table(&["id"], rows);
         let empty_sum = counterexample(vec![("empty_tbl", ids(vec![]))], ids(vec![]));
         let seven =
@@ -372,24 +341,28 @@ mod tests {
         let seven = violated("unique(id, nulls_distinct = true)", seven, "id = 7: 2 rows");
         let fail_then_pass =
             vec![violated("not_null(a)", no_output, "a is NULL"), proven("unique(a)", 2)];
-        let first = file("first.sql", 2, vec![proven("not_null(a)", 2)]);
+        let first = file("queries/sample.sql", 2, fail_then_pass);
         let second = file("second.sql", 3, vec![proven("not_null(b)", 3)]);
         let cases = [
-            ("an empty report slice renders nothing", vec![]),
+            ("an empty report renders nothing", vec![]),
             ("proven results pluralize the row bound", vec![file("queries/a.sql", 1, pass_lines)]),
             ("every cell type", vec![file("queries/orders.sql", 3, vec![every_cell_type()])]),
             ("zero input rows print no grids", vec![file("queries/zero.sql", 2, vec![empty_sum])]),
             ("empty then one-row input table", vec![file("queries/empty.sql", 2, vec![seven])]),
-            ("the violation follows its fail line", vec![sample(fail_then_pass)]),
-            ("files are separated by one blank line", vec![first, second]),
+            ("fail, violation, pass, blank line, next file", vec![first, second]),
         ];
         let mut rendered = Vec::new();
         for (case, files) in cases {
-            writeln!(rendered, "--- {case}").unwrap();
-            write_text_report(&files, &mut rendered).unwrap();
+            let report = Report { schema: String::from("schema.toml"), files };
+            writeln!(rendered, "--- {case} (exit status {:?})", report.exit_status()).unwrap();
+            report.write(OutputFormat::Text, &mut rendered).unwrap();
         }
         writeln!(rendered, "--- end").unwrap();
         insta::assert_snapshot!(String::from_utf8(rendered).unwrap());
+        let proven_then_violated = vec![proven("not_null(id)", 2), every_cell_type()];
+        let files = vec![file("queries/sample.sql", 2, proven_then_violated)];
+        let report = Report { schema: String::from("schema.toml"), files };
+        assert_eq!(report.exit_status(), ExitStatus::Violated);
     }
 
     #[test]
@@ -440,19 +413,25 @@ mod tests {
     }
 
     #[test]
-    fn exit_status_is_violated_when_any_result_in_any_file_is_violated() {
-        use ExitStatus::{Pass, Violated};
-        let not_null = || proven("not_null(id)", 2);
-        let cases = [
-            (Vec::new(), Pass),
-            (vec![sample(vec![not_null(), proven("not_null(id)", 3)])], Pass),
-            (vec![sample(vec![not_null(), every_cell_type()])], Violated),
-            (vec![sample(vec![every_cell_type()]), sample(vec![not_null()])], Violated),
-        ];
-        for (index, (files, expected)) in cases.into_iter().enumerate() {
-            let report = Report { schema: String::from("schema.toml"), files };
-            assert_eq!(report.exit_status(), expected, "case {index}");
-        }
+    fn frontend_diagnostic_labels_only_spanned_errors_without_repeating_the_cause() {
+        let source =
+            SourceFile { display_path: "query.sql".into(), text: "-- @bogus\nSELECT 1".into() };
+        let span = TextSpan { offset: 3, len: 6 };
+        let error = FrontendError::UnknownDirective { name: "bogus".into(), span };
+        let diagnostic = frontend_diagnostic(&error, &source);
+        assert_eq!(diagnostic.to_string(), "unknown directive `@bogus`");
+        assert!(diagnostic.source_code().is_some());
+        let labels = diagnostic.labels().unwrap().map(|label| (label.offset(), label.len()));
+        assert_eq!(labels.collect::<Vec<_>>(), [(span.offset, span.len)]);
+
+        let mut rendered = String::new();
+        NarratableReportHandler::new().render_report(&mut rendered, &diagnostic).unwrap();
+        assert!(rendered.contains("Begin snippet for query.sql"), "{rendered}");
+        assert!(!rendered.contains("Caused by:"), "{rendered}");
+
+        let empty = SourceFile { display_path: "empty.sql".into(), text: String::new() };
+        let unspanned = frontend_diagnostic(&FrontendError::EmptyQuery, &empty);
+        assert_eq!(unspanned.labels().map_or(0, Iterator::count), 0);
     }
 
     #[test]
@@ -461,7 +440,7 @@ mod tests {
         let source_error = io::Error::new(io::ErrorKind::NotFound, "not found");
         let (kind, path) = (SourceKind::Schema, String::from("missing.toml"));
         let probe = ViolationError::MissingProbe { probe: 3 };
-        let files = vec![sample(vec![proven("not_null(id)", 2)])];
+        let files = vec![file("queries/sample.sql", 2, vec![proven("not_null(id)", 2)])];
         let report = Report { schema: String::from("schema.toml"), files };
         let mut full_buffer: &mut [u8] = &mut [];
         let failed_write = report.write(OutputFormat::Text, &mut full_buffer).unwrap_err();
@@ -490,6 +469,11 @@ mod tests {
             write_error(error, &mut buf);
             String::from_utf8(buf).unwrap()
         };
+        let broken_pipe = report.write(OutputFormat::Text, &mut BrokenPipe).unwrap_err();
+        assert_eq!(
+            stderr_of(&CliError::WriteOutput(broken_pipe)),
+            "failed to write output: broken pipe\n"
+        );
         let mut reports = Vec::new();
         for (case, error) in cases {
             let rendered = stderr_of(&error);

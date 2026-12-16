@@ -6,13 +6,13 @@ use sqlws_ir::{
     OutputColumn, OutputSchema, Row, SqlType, TableInstance, Timestamp, Witness,
 };
 use z3::Model;
-use z3::ast::{Bool, Int, Real};
+use z3::ast::{Ast, Bool, Int, Real};
 
 use crate::domain::DecimalRefinement;
 use crate::engine::Encoded;
 use crate::error::{Result, SolverError};
-use crate::sym::{NumericKind, SymInputs, SymNumericVal, SymRow, SymTable, SymVal, lookup_table};
-use crate::text_domain::{TextDecoder, TextDomain};
+use crate::sym::{NumericKind, SymInt, SymNumericVal, SymRow, SymTable, SymVal, lookup_table};
+use crate::text_domain::{SyntheticLabels, TextDecoder, TextDomain};
 
 #[derive(Debug)]
 pub(crate) enum ViolationReading {
@@ -23,26 +23,8 @@ pub(crate) enum ViolationReading {
 pub(crate) struct Extractor<'a> {
     model: &'a Model,
     text_decoder: TextDecoder<'a>,
-    opaque_decoder: OpaqueDecoder,
+    opaque_labels: SyntheticLabels,
     refinement: Option<DecimalRefinement>,
-}
-
-#[derive(Debug, Default)]
-struct OpaqueDecoder {
-    labels: BTreeMap<i128, String>,
-    next_id: u64,
-}
-
-impl OpaqueDecoder {
-    fn decode(&mut self, id: i128) -> String {
-        if let Some(existing) = self.labels.get(&id) {
-            return existing.clone();
-        }
-        let fresh = format!("v{}", self.next_id);
-        self.next_id = self.next_id.saturating_add(1);
-        self.labels.insert(id, fresh.clone());
-        fresh
-    }
 }
 
 impl<'a> Extractor<'a> {
@@ -50,7 +32,7 @@ impl<'a> Extractor<'a> {
         Self {
             model,
             text_decoder: text_domain.decoder(),
-            opaque_decoder: OpaqueDecoder::default(),
+            opaque_labels: SyntheticLabels::default(),
             refinement: None,
         }
     }
@@ -61,32 +43,21 @@ impl<'a> Extractor<'a> {
         output_schema: &OutputSchema,
         encoded: &Encoded,
     ) -> Result<ViolationReading> {
-        let counterexample =
-            self.inputs_and_output(catalog, output_schema, &encoded.inputs, &encoded.output)?;
+        let mut inputs = BTreeMap::new();
+        for (table_name, schema) in &catalog.tables {
+            let columns = schema.columns.iter().map(|col| col.name.clone()).collect();
+            let sym_table = lookup_table(&encoded.inputs, table_name)?;
+            let instance = self.table(sym_table, &table_name.to_string(), columns)?;
+            inputs.insert(table_name.clone(), instance);
+        }
+        let output_columns = output_schema.columns.iter().map(|col| col.name.clone());
+        let output = self.table(&encoded.output, "output", output_columns.collect())?;
+        let counterexample = Counterexample { inputs, output };
         let witness = self.witness(&encoded.probes)?;
         Ok(match self.refinement {
             Some(refinement) => ViolationReading::NeedsRefinement(refinement),
             None => ViolationReading::Found { counterexample, witness },
         })
-    }
-
-    fn inputs_and_output(
-        &mut self,
-        catalog: &Catalog,
-        output_schema: &OutputSchema,
-        inputs: &SymInputs,
-        output: &SymTable,
-    ) -> Result<Counterexample> {
-        let mut input_instances = BTreeMap::new();
-        for (table_name, schema) in &catalog.tables {
-            let columns = schema.columns.iter().map(|col| col.name.clone()).collect();
-            let sym_table = lookup_table(inputs, table_name)?;
-            let instance = self.table(sym_table, &table_name.to_string(), columns)?;
-            input_instances.insert(table_name.clone(), instance);
-        }
-        let output_columns = output_schema.columns.iter().map(|col| col.name.clone());
-        let output = self.table(output, "output", output_columns.collect())?;
-        Ok(Counterexample { inputs: input_instances, output })
     }
 
     fn witness(&mut self, probes: &[SymTable]) -> Result<Witness> {
@@ -142,32 +113,23 @@ impl<'a> Extractor<'a> {
             return Ok(CellValue::Null);
         }
         let val_label = format!("{cell_label}.val");
+        let read_int = |sym: &SymInt| eval_int(self.model, &sym.val, &val_label);
+        let read_timestamp =
+            |sym: &SymInt, ty| eval_timestamp(self.model, &sym.val, &val_label, ty);
         Ok(match val {
-            SymVal::Int(sym_int) => CellValue::Int(eval_int(self.model, &sym_int.val, &val_label)?),
-            SymVal::Bool(sym_bool) => {
-                CellValue::Bool(eval_bool(self.model, &sym_bool.val, &val_label)?)
-            }
-            SymVal::Text(sym_text) => {
-                let id = eval_int(self.model, &sym_text.val, &val_label)?;
-                CellValue::Text(self.text_decoder.decode(id))
-            }
+            SymVal::Int(sym) => CellValue::Int(read_int(sym)?),
+            SymVal::Bool(sym) => CellValue::Bool(eval_bool(self.model, &sym.val, &val_label)?),
+            SymVal::Text(sym) => CellValue::Text(self.text_decoder.decode(read_int(sym)?)),
             SymVal::Date(sym) => CellValue::Date(eval_date(self.model, &sym.val, &val_label)?),
-            SymVal::Timestamp(sym) => CellValue::Timestamp(eval_timestamp(
-                self.model,
-                &sym.val,
-                &val_label,
-                SqlType::Timestamp,
-            )?),
-            SymVal::TimestampTz(sym) => CellValue::TimestampTz(eval_timestamp(
-                self.model,
-                &sym.val,
-                &val_label,
-                SqlType::TimestampTz,
-            )?),
+            SymVal::Timestamp(sym) => {
+                CellValue::Timestamp(read_timestamp(sym, SqlType::Timestamp)?)
+            }
+            SymVal::TimestampTz(sym) => {
+                CellValue::TimestampTz(read_timestamp(sym, SqlType::TimestampTz)?)
+            }
             SymVal::Numeric(sym) => self.numeric_cell(&sym.val, cell_label)?,
             SymVal::Opaque(sym) => {
-                let id = eval_int(self.model, &sym.val, &val_label)?;
-                CellValue::Opaque(self.opaque_decoder.decode(id))
+                CellValue::Opaque(self.opaque_labels.label(read_int(sym)?, 'v', |_| false))
             }
         })
     }
@@ -211,9 +173,7 @@ enum SmtReal {
 }
 
 fn eval_decimal(model: &Model, ast: &Real, symbol: &str) -> Result<DecimalReading> {
-    let evaluated = model
-        .eval(ast, true)
-        .ok_or_else(|| SolverError::ModelEvaluationFailed { symbol: symbol.to_owned() })?;
+    let evaluated = evaluate(model, ast, symbol)?;
     let raw = evaluated.to_string();
     let plain = match parse_smt_real(&raw)? {
         SmtReal::Plain(plain) => plain,
@@ -367,17 +327,20 @@ fn validate_table_schema(
     Ok(())
 }
 
+fn evaluate<T: Ast>(model: &Model, ast: &T, symbol: &str) -> Result<T> {
+    model.eval(ast, true).ok_or_else(|| evaluation_failed(symbol))
+}
+
+fn evaluation_failed(symbol: &str) -> SolverError {
+    SolverError::ModelEvaluationFailed { symbol: symbol.to_owned() }
+}
+
 fn eval_bool(model: &Model, ast: &Bool, symbol: &str) -> Result<bool> {
-    model
-        .eval(ast, true)
-        .and_then(|evaluated| evaluated.as_bool())
-        .ok_or_else(|| SolverError::ModelEvaluationFailed { symbol: symbol.to_owned() })
+    evaluate(model, ast, symbol)?.as_bool().ok_or_else(|| evaluation_failed(symbol))
 }
 
 fn eval_int(model: &Model, ast: &Int, symbol: &str) -> Result<i128> {
-    let evaluated = model
-        .eval(ast, true)
-        .ok_or_else(|| SolverError::ModelEvaluationFailed { symbol: symbol.to_owned() })?;
+    let evaluated = evaluate(model, ast, symbol)?;
     parse_smt_int(&evaluated.to_string())
 }
 
@@ -396,132 +359,4 @@ fn parse_smt_int(raw: &str) -> Result<i128> {
 }
 
 #[cfg(test)]
-mod numeric_tests;
-
-#[cfg(test)]
-mod tests {
-
-    use crate::test_support::test_prelude::*;
-
-    use super::{OpaqueDecoder, eval_int, parse_smt_int};
-
-    fn decoded_cells() -> [(SymVal, CellValue); 14] {
-        let opaque = |label: &str| CellValue::Opaque(String::from(label));
-        let text = |label: &str| CellValue::Text(String::from(label));
-        let day = civil_date(2026, 11, 1);
-        let (noon, infinity) = (civil_timestamp(-4713, 11, 24, 12), Timestamp::INFINITY);
-        [
-            (opaque_val(Some(9)), opaque("v0")),
-            (text_val(Some(9)), text("s0")),
-            (opaque_val(Some(-3)), opaque("v1")),
-            (opaque_val(None), CellValue::Null),
-            (opaque_val(Some(9)), opaque("v0")),
-            (text_val(Some(-3)), text("s1")),
-            (opaque_val(Some(-3)), opaque("v1")),
-            (date_val(Some(day)), CellValue::Date(day)),
-            (date_val(Some(Date::NEG_INFINITY)), CellValue::Date(Date::NEG_INFINITY)),
-            (date_val(Some(Date::MAX)), CellValue::Date(Date::MAX)),
-            (timestamp_val(Some(noon)), CellValue::Timestamp(noon)),
-            (timestamp_val(Some(Timestamp::MAX)), CellValue::Timestamp(Timestamp::MAX)),
-            (timestamptz_val(Some(infinity)), CellValue::TimestampTz(infinity)),
-            (timestamptz_val(None), CellValue::Null),
-        ]
-    }
-
-    fn out_of_domain_values() -> [(SymVal, SqlType, i128); 6] {
-        let raw_cell = |wrap: fn(SymInt) -> SymVal, ty, raw: i128| {
-            (wrap(SymInt::non_null(Int::from_i128(raw))), ty, raw)
-        };
-        let (date_min, timestamp_min) = (Date::MIN.days(), Timestamp::MIN.micros());
-        [
-            raw_cell(SymVal::Date, SqlType::Date, i128::from(i32::MAX) - 1),
-            raw_cell(SymVal::Date, SqlType::Date, i128::from(i32::MIN) - 1),
-            raw_cell(SymVal::Date, SqlType::Date, i128::from(date_min) - 1),
-            raw_cell(SymVal::Timestamp, SqlType::Timestamp, i128::from(i64::MAX) - 1),
-            raw_cell(SymVal::TimestampTz, SqlType::TimestampTz, i128::from(timestamp_min) - 1),
-            raw_cell(SymVal::TimestampTz, SqlType::TimestampTz, i128::from(i64::MAX) + 1),
-        ]
-    }
-
-    #[test]
-    fn cells_and_tables_decode_by_type_and_position_and_reject_out_of_domain_or_misaligned_input() {
-        with_empty_extractor(|extractor| {
-            for (val, expected) in decoded_cells() {
-                assert_eq!(extractor.cell(&val, "t[0].c"), Ok(expected));
-            }
-            for (val, ty, raw) in out_of_domain_values() {
-                let symbol = String::from("t[0].c.val");
-                let out_of_domain = SolverError::ValueOutOfDomain { symbol, ty, raw };
-                assert_eq!(extractor.cell(&val, "t[0].c"), Err(out_of_domain));
-            }
-        });
-        let mut decoder = OpaqueDecoder::default();
-        assert_eq!(decoder.decode(42), "v0");
-        assert_eq!(decoder.decode(-7), "v1");
-        assert_eq!(decoder.decode(i128::MAX), "v2");
-        assert_eq!(decoder.decode(i128::MIN), "v3");
-        assert_eq!(decoder.decode(0), "v4");
-        assert_eq!(decoder.decode(-7), "v1");
-        assert_eq!(decoder.decode(42), "v0");
-        assert_eq!(decoder.labels.len(), 5);
-        with_empty_extractor(|extractor| {
-            let table = sym_table(
-                vec![col_meta(Some("t"), "a", SqlType::Int)],
-                vec![sym_row(true, vec![SymVal::null_of_type(SqlType::Int)])],
-            );
-            let names = |names: &[&str]| names.iter().copied().map(ColumnName::new).collect();
-            assert_invariant_err(&extractor.table(&table, "t", names(&["a", "b"])));
-            assert_invariant_err(&extractor.table(&table, "t", names(&["z"])));
-            let matching = extractor.table(&table, "t", names(&["a"])).expect("aligned row");
-            assert_eq!(matching.rows.len(), 1);
-            assert_eq!(matching.rows[0].cells, vec![CellValue::Null]);
-            let joined = sym_table(
-                vec![
-                    col_meta(Some("orders"), "id", SqlType::Int),
-                    col_meta(Some("customers"), "id", SqlType::Int),
-                ],
-                vec![sym_row(true, vec![int_val(Some(10)), int_val(Some(20))])],
-            );
-            let extracted = extractor.table(&joined, "output", names(&["id", "id"]));
-            let extracted = extracted.expect("join output with duplicate column names extracts");
-            assert_eq!(extracted.columns, names(&["id", "id"]));
-            assert_eq!(extracted.rows.len(), 1);
-            assert_eq!(extracted.rows[0].cells, vec![CellValue::Int(10), CellValue::Int(20)]);
-        });
-    }
-
-    #[test]
-    fn smt_integers_parse_as_i128_reject_malformed_numerals_and_evaluate_beyond_i64() {
-        for (raw, expected) in [
-            ("0", Some(0)),
-            ("123456789012345678901234567890", Some(123_456_789_012_345_678_901_234_567_890)),
-            ("(- 42)", Some(-42)),
-            ("(- 123456789012345678901234567890)", Some(-123_456_789_012_345_678_901_234_567_890)),
-            ("(- 170141183460469231731687303715884105728)", Some(i128::MIN)),
-            ("170141183460469231731687303715884105727", Some(i128::MAX)),
-            ("-99", Some(-99)),
-            ("", None),
-            ("abc", None),
-            ("(- )", None),
-            ("(- -5)", None),
-            ("(-42)", None),
-            ("+5", None),
-            ("170141183460469231731687303715884105728", None),
-            ("(- 170141183460469231731687303715884105729)", None),
-        ] {
-            let expected =
-                expected.ok_or_else(|| SolverError::IntegerParseFailed { raw: raw.to_owned() });
-            assert_eq!(parse_smt_int(raw), expected, "{raw}");
-        }
-        let big_pos = i128::from(i64::MAX) + 1_000_000;
-        let big_neg = i128::from(i64::MIN) - 1_000_000;
-        let (x, y) = (Int::new_const("x"), Int::new_const("y"));
-        let solver = Solver::new();
-        solver.assert(x.eq(Int::from_i128(big_pos)));
-        solver.assert(y.eq(Int::from_i128(big_neg)));
-        assert_eq!(solver.check(), SatResult::Sat);
-        let model = solver.get_model().expect("model must exist");
-        assert_eq!(eval_int(&model, &x, "x"), Ok(big_pos));
-        assert_eq!(eval_int(&model, &y, "y"), Ok(big_neg));
-    }
-}
+mod tests;

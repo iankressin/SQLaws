@@ -116,26 +116,25 @@ impl SqlRenderer<'_> {
         let (base, predicates) = collect_filters(source);
         let RenderedFrom { sql: from_sql, rewrites } = self.render_from(base, FromPosition::Select);
         let scope = column_scope_for_source(base, &rewrites);
-        let projection = match select_list {
-            SelectList::Star => String::from("*"),
-            SelectList::Projection(items) => star_or_list(items.iter().map(|item| {
-                let alias = quote_ident(item.alias.as_str());
-                format!("{} AS {alias}", render_scalar(&item.expr, scope))
-            })),
+        let (projection, group_by_sql) = match select_list {
+            SelectList::Star => (String::from("*"), String::new()),
+            SelectList::Projection(items) => {
+                let items = items.iter().map(|item| {
+                    let alias = quote_ident(item.alias.as_str());
+                    format!("{} AS {alias}", render_scalar(&item.expr, scope))
+                });
+                (star_or_list(items), String::new())
+            }
             SelectList::Aggregate { group_by, aggregates } => {
                 let groups = group_by.iter().map(|col_ref| {
                     let name = quote_ident(col_ref.column.as_str());
                     format!("{} AS {name}", render_column_ref(col_ref, scope))
                 });
                 let aggregates = aggregates.iter().map(|agg| render_aggregate_expr(agg, scope));
-                star_or_list(groups.chain(aggregates))
+                (star_or_list(groups.chain(aggregates)), render_group_by_clause(group_by, scope))
             }
         };
         let where_sql = render_where_clause(&predicates, scope);
-        let group_by_sql = match select_list {
-            SelectList::Aggregate { group_by, .. } => render_group_by_clause(group_by, scope),
-            SelectList::Star | SelectList::Projection(_) => String::new(),
-        };
         let suffix = limit.map(|limit| render_limit(limit, scope)).unwrap_or_default();
         let keyword = match distinct {
             SelectDistinct::All => "SELECT",
@@ -333,12 +332,10 @@ fn resolve_rewrite<'a>(table: &TableQualifier, rewrites: &'a Rewrites) -> Option
 
 fn render_literal(literal: &Literal) -> String {
     match literal {
-        Literal::Null => String::from("NULL"),
+        Literal::Null | Literal::Int(_) | Literal::Bool(_) | Literal::Text(_) => {
+            literal.to_string()
+        }
         Literal::TypedNull(ty) => format!("CAST(NULL AS {})", sql_type_name(*ty)),
-        Literal::Int(value) => value.to_string(),
-        Literal::Bool(true) => String::from("TRUE"),
-        Literal::Bool(false) => String::from("FALSE"),
-        Literal::Text(text) => format!("'{}'", text.replace('\'', "''")),
         Literal::Date(date) => format!("DATE '{}'", duckdb_date_text(*date)),
         Literal::Timestamp(at) => format!("TIMESTAMP '{}'", duckdb_timestamp_text(*at, "")),
         Literal::TimestampTz(at) => format!("TIMESTAMPTZ '{}'", duckdb_timestamp_text(*at, "+00")),

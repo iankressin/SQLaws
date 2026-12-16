@@ -1,4 +1,6 @@
 -- check: schema.toml => Proven, Violated
+--   counterexample 1: len(/inputs/public.orders/rows) = 2
+--   counterexample 1: len(/output/rows) = 1
 -- @law unique(k)
 -- @law not_null(marker)
 SELECT 1 AS k, NULL AS marker FROM orders o

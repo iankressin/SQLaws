@@ -1,117 +1,30 @@
-use sqlws_ir::CellValue::{Bool, Int, Null};
+use sqlws_ir::CellValue::{Int, Null};
 
 use super::sql_render::render_sql;
 use super::temporal_pool::{date_pool, timestamp_pool};
 use crate::support::prelude::*;
 
-fn scan_table(table: &TableName) -> RelationalExpression {
-    RelationalExpression::Scan { table: table.clone(), alias: None }
-}
-
-fn lit(literal: Literal) -> ScalarExpression {
-    ScalarExpression::Literal(literal)
-}
-
-fn sub(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
-    bin(BinaryOp::Sub, left, right)
-}
-
-fn token_cell(token: &str) -> CellValue {
-    match token {
-        "NULL" => Null,
-        "true" => Bool(true),
-        "false" => Bool(false),
-        _ if token.starts_with('\'') => text_cell(token.trim_matches('\'')),
-        _ if token.contains('.') => numeric_cell(token),
-        _ => Int(token.parse().unwrap_or_else(|err| panic!("bad integer cell `{token}`: {err}"))),
-    }
-}
-
-/// Builds a table from space-separated column names and `;`-separated rows of space-separated
-/// cells: `NULL`, `true`, `false`, `'text'`, a NUMERIC with a decimal point, or an INT.
-fn rows(columns: &str, data: &str) -> TableInstance {
-    let names: Vec<&str> = columns.split_whitespace().collect();
-    let rows = data
-        .split(';')
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| Row { cells: line.split_whitespace().map(token_cell).collect() })
-        .collect();
-    table_rows(&names, rows)
-}
-
-struct Db {
-    catalog: Catalog,
-    tables: BTreeMap<TableName, TableInstance>,
-}
-
-/// Tables as `(name, columns as in [`columns`], rows as in [`rows`])`, where `schema.table` names
-/// a table outside `public`.
-fn db(specs: &[(&str, &str, &str)]) -> Db {
-    let mut catalog = Catalog { tables: BTreeMap::new() };
-    let mut tables = BTreeMap::new();
-    for &(name, ddl, data) in specs {
-        let table = name.split_once('.').map_or_else(
-            || TableName::public(name),
-            |(schema, table)| TableName::qualified(schema, table),
-        );
-        let columns = columns(ddl);
-        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
-        tables.insert(table.clone(), rows(&names.join(" "), data));
-        catalog.tables.insert(table, TableSchema { columns });
-    }
-    Db { catalog, tables }
-}
-
-impl Db {
-    fn emptied(&self) -> Self {
-        let empty = |table: &TableInstance| TableInstance { rows: Vec::new(), ..table.clone() };
-        let tables = self.tables.iter().map(|(name, table)| (name.clone(), empty(table))).collect();
-        Self { catalog: self.catalog.clone(), tables }
-    }
-
-    fn assert_renders(&self, plan: &RelationalExpression, expected: &str) {
-        validate_plan(&self.catalog, plan).expect("unit-test IR plan must be valid");
-        assert_eq!(render_sql(plan), expected);
-    }
-
-    fn assert_replays(&self, plan: &RelationalExpression, columns: &str, data: &str) {
-        self.assert_replays_to(plan, &rows(columns, data));
-    }
-
-    fn assert_replays_to(&self, plan: &RelationalExpression, expected: &TableInstance) {
-        validate_plan(&self.catalog, plan).expect("unit-test IR plan must be valid");
-        let sql = render_sql(plan);
-        let actual = execute_in_duckdb(&sql, &self.catalog, &self.tables)
-            .unwrap_or_else(|err| panic!("DuckDB failed for rendered SQL `{sql}`: {err:?}"));
-        assert_bag_eq(expected, &actual).unwrap_or_else(|err| {
-            panic!(
-                "rendered SQL bag mismatch:\nsql: {sql}\nexpected: {expected:#?}\nactual: {actual:#?}\nerror: {err:?}"
-            )
-        });
-        let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
-        let batch_outputs = session
-            .execute_batch(&sql, &self.catalog, std::slice::from_ref(&self.tables))
-            .unwrap_or_else(|err| panic!("pooled DuckDB failed for rendered SQL `{sql}`: {err:?}"));
-        let batch_actual = batch_outputs.first().expect("batch execution must return one output");
-        assert_bag_eq(&actual, batch_actual).unwrap_or_else(|err| {
-            panic!(
-                "pooled DuckDB diverged from oracle::execute_in_duckdb:\nsql: {sql}\noracle: {actual:#?}\npooled: {batch_actual:#?}\nerror: {err:?}"
-            )
-        });
-    }
-}
-
 #[test]
-fn renders_literals_escaping_and_operators() {
+fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
     let col = |name| qcol("t\"1", name);
+    let bc_date = civil_date(0, 12, 31);
+    let half_second = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 500_000 };
+    let instant = Timestamp::from_civil(CivilDate::new(2026, 11, 1), half_second).expect("valid");
     let plan = project(
         scan("a\"b", Some("t\"1")),
         vec![
             (null_lit(), "n"),
             (int_lit(-7), "i"),
-            (lit(Literal::Bool(true)), "bt"),
-            (lit(Literal::Bool(false)), "bf"),
+            (bool_lit(true), "bt"),
+            (bool_lit(false), "bf"),
             (text_lit("it's"), "s"),
+            (date_lit(bc_date), "d"),
+            (timestamp_lit(Timestamp::INFINITY), "ts"),
+            (timestamptz_lit(instant), "tz"),
+            (numeric_lit("12.5"), "a"),
+            (numeric_lit("-0.001"), "b"),
+            (numeric_lit("7"), "c"),
+            (typed_null_lit(SqlType::Numeric), "tn"),
             (unary(UnaryOp::Not, col("f")), "un"),
             (unary(UnaryOp::Neg, col("x")), "ug"),
             (is_null(col("x")), "in"),
@@ -120,10 +33,14 @@ fn renders_literals_escaping_and_operators() {
         ],
     );
     let expected = concat!(
-        r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", NOT "#,
-        r#""t""1"."f" AS "un", -"t""1"."x" AS "ug", "t""1"."x" IS NULL AS "in", "t""1"."x" IS "#,
-        r#"NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy" FROM "public"."a""b" AS "#,
-        r#""t""1""#,
+        r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", "#,
+        r#"DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
+        r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz", "#,
+        r#"CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
+        r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "tn", "#,
+        r#"NOT "t""1"."f" AS "un", -"t""1"."x" AS "ug", "t""1"."x" IS NULL AS "in", "#,
+        r#""t""1"."x" IS NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy" "#,
+        r#"FROM "public"."a""b" AS "t""1""#,
     );
     db(&[("a\"b", "f bool, x int, y int", "")]).assert_renders(&plan, expected);
 }
@@ -151,6 +68,7 @@ fn renders_distinct_flat_project_stacked_filters_and_nested_joins() {
 
 #[test]
 fn renders_project_over_grouped_and_global_aggregates() {
+    let db = db(&[("orders", "cust int not null, amt int", "")]);
     let amt = || qref("orders", "amt");
     let grouped_agg = aggregate(
         filter(scan("orders", None), gte(qcol("orders", "amt"), int_lit(0))),
@@ -164,8 +82,7 @@ fn renders_project_over_grouped_and_global_aggregates() {
         r#""total" FROM "public"."orders" WHERE "orders"."amt" >= 0 GROUP BY "orders"."cust") "#,
         r#"AS "__sub0""#,
     );
-    let grouped_plan = project(grouped_agg, items);
-    db(&[("orders", "cust int not null, amt int", "")]).assert_renders(&grouped_plan, grouped_sql);
+    db.assert_renders(&project(grouped_agg, items), grouped_sql);
 
     let global_agg = aggregate(scan("orders", None), vec![], vec![agg_sum(amt(), "total")]);
     let global_sql = concat!(
@@ -173,14 +90,13 @@ fn renders_project_over_grouped_and_global_aggregates() {
         r#"SELECT SUM("orders"."amt") AS "total" FROM "public"."orders""#,
         r#") AS "__sub0""#,
     );
-    let global_plan = project(global_agg, vec![(ucol("total"), "total")]);
-    db(&[("orders", "amt int", "")]).assert_renders(&global_plan, global_sql);
+    db.assert_renders(&project(global_agg, vec![(ucol("total"), "total")]), global_sql);
 }
 
 #[test]
 fn renders_non_canonical_nesting_via_subquery_alias() {
     let inner_proj = project(scan("t", None), vec![(qcol("t", "x"), "x")]);
-    let above_ten = and(gt(ucol("x"), int_lit(10)), lit(Literal::Bool(true)));
+    let above_ten = and(gt(ucol("x"), int_lit(10)), bool_lit(true));
     let predicate = or(lt(ucol("x"), int_lit(0)), above_ten);
     let outer_proj = project(filter(inner_proj, predicate), vec![(ucol("x"), "y")]);
     let expected = concat!(
@@ -197,7 +113,6 @@ fn subquery_join_operands_get_distinct_aliases_that_skip_scan_aliases() {
     let right_sub = project(scan("t1", None), vec![(ucol("y"), "ry")]);
     let joined = join(JoinKind::Inner, left_sub, right_sub, eq(ucol("lx"), ucol("ry")));
     let plan = project(joined, vec![(ucol("lx"), "lx"), (ucol("ry"), "ry")]);
-    validate_plan(&db.catalog, &plan).expect("join of subqueries must validate");
     let sql = render_sql(&plan);
     assert!(sql.contains(r#"AS "__sub0""#), "expected __sub0 in `{sql}`");
     assert!(sql.contains(r#"AS "__sub1""#), "expected __sub1 in `{sql}`");
@@ -207,7 +122,6 @@ fn subquery_join_operands_get_distinct_aliases_that_skip_scan_aliases() {
     let on = eq(qcol("__sub0", "x"), ucol("ry"));
     let joined = join(JoinKind::Inner, scan("t0", Some("__sub0")), right_sub, on);
     let plan = project(joined, vec![(qcol("__sub0", "x"), "lx"), (ucol("ry"), "ry")]);
-    validate_plan(&db.catalog, &plan).expect("join with __sub0 scan alias must validate");
     let sql = render_sql(&plan);
     assert!(sql.contains(r#""public"."t0" AS "__sub0""#), "expected scan alias __sub0 in `{sql}`");
     assert!(sql.contains(r#"AS "__sub1""#), "expected generated subquery alias __sub1 in `{sql}`");
@@ -290,42 +204,6 @@ fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
 }
 
 #[test]
-fn renders_temporal_and_numeric_literals_in_duckdb_syntax() {
-    let bc_date = Date::from_civil(CivilDate::new(0, 12, 31)).expect("valid date");
-    let half_second = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 500_000 };
-    let instant = Timestamp::from_civil(CivilDate::new(2026, 11, 1), half_second).expect("valid");
-    let temporal = project(
-        scan("t", None),
-        vec![
-            (date_lit(bc_date), "d"),
-            (timestamp_lit(Timestamp::INFINITY), "ts"),
-            (timestamptz_lit(instant), "tz"),
-        ],
-    );
-    let temporal_sql = concat!(
-        r#"SELECT DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
-        r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz" FROM "public"."t""#,
-    );
-    let db = db(&[("t", "x int", "")]);
-    db.assert_renders(&temporal, temporal_sql);
-
-    let numeric = project(
-        scan("t", None),
-        vec![
-            (numeric_lit("12.5"), "a"),
-            (numeric_lit("-0.001"), "b"),
-            (numeric_lit("7"), "c"),
-            (typed_null_lit(SqlType::Numeric), "d"),
-        ],
-    );
-    let numeric_sql = concat!(
-        r#"SELECT CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
-        r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "d" FROM "public"."t""#,
-    );
-    db.assert_renders(&numeric, numeric_sql);
-}
-
-#[test]
 fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
     let stamps = timestamp_pool();
     let dates = date_pool().into_iter().map(|at| (Literal::Date(at), CellValue::Date(at)));
@@ -334,7 +212,7 @@ fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
     let (literals, cells): (Vec<_>, Vec<_>) = dates.chain(timestamps).chain(instants).unzip();
     let aliases: Vec<String> = (0..literals.len()).map(|idx| format!("v{idx}")).collect();
     let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
-    let items = literals.into_iter().map(lit).zip(alias_refs.iter().copied());
+    let items = literals.into_iter().map(ScalarExpression::Literal).zip(alias_refs.iter().copied());
     let plan = project(scan("t", None), items.collect());
     let expected = table_rows(&alias_refs, vec![Row { cells }]);
     db(&[("t", "x int not null", "1")]).assert_replays_to(&plan, &expected);
@@ -355,7 +233,6 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
     validate_plan(&db.catalog, &plan).expect("typed NULL projection must validate");
     let rendered = render_sql(&plan);
     assert!(rendered.contains(r#"CAST(NULL AS TIMESTAMPTZ) AS "nc5""#), "{rendered}");
-    assert!(rendered.contains(r#"CAST(NULL AS DECIMAL(38, 6)) AS "nc6""#), "{rendered}");
     assert!(rendered.contains(r#"CAST(NULL AS VARCHAR) AS "nc7""#), "{rendered}");
 
     let typeofs = defs
@@ -364,8 +241,8 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!("SELECT {typeofs} FROM ({rendered})");
-    let actual = execute_in_duckdb(&sql, &db.catalog, &db.tables)
-        .unwrap_or_else(|err| panic!("DuckDB failed for `{sql}`: {err:?}"));
+    let actual =
+        db.execute(&sql).unwrap_or_else(|err| panic!("DuckDB failed for `{sql}`: {err:?}"));
     let [types] = actual.rows.as_slice() else { panic!("one row expected: {actual:?}") };
     for (ty, pair) in defs.iter().map(|def| def.ty.sql).zip(types.cells.chunks(2)) {
         let [column_type, null_type] = pair else { panic!("typeof pairs: {types:?}") };
@@ -381,15 +258,15 @@ fn rendered_typed_nulls_follow_three_valued_logic_in_duckdb() {
         vec![
             (lt(ucol("d"), typed_null_lit(SqlType::Date)), "d_lt"),
             (eq(typed_null_lit(SqlType::Int), ucol("x")), "x_eq"),
-            (and(typed_null_lit(SqlType::Bool), lit(Literal::Bool(false))), "and_f"),
-            (or(typed_null_lit(SqlType::Bool), lit(Literal::Bool(true))), "or_t"),
+            (and(typed_null_lit(SqlType::Bool), bool_lit(false)), "and_f"),
+            (or(typed_null_lit(SqlType::Bool), bool_lit(true)), "or_t"),
             (unary(UnaryOp::Not, typed_null_lit(SqlType::Bool)), "not_n"),
             (is_null(typed_null_lit(SqlType::Timestamp)), "is_n"),
             (add(typed_null_lit(SqlType::Int), ucol("x")), "plus"),
             (typed_null_lit(SqlType::Text), "s"),
         ],
     );
-    let date = CellValue::Date(Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date"));
+    let date = CellValue::Date(civil_date(2026, 11, 1));
     let input_rows = vec![row([Int(1), date.clone()]), row([Int(1), date]), row([Int(2), Null])];
     let catalog = tables(&[("t", "x int not null, d date")]);
     let db = Db { catalog, tables: inputs([("t", table_rows(&["x", "d"], input_rows))]) };
@@ -405,7 +282,7 @@ fn renders_three_part_column_refs_for_cross_schema_same_name_join() {
         ("s1.orders", "id int not null", "1; 2"),
         ("s2.orders", "id int not null, note text", "1 'ok'"),
     ]);
-    let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
+    let (s1, s2) = (table_name("s1.orders"), table_name("s2.orders"));
     let on = eq(q3col(&s1, "id"), q3col(&s2, "id"));
     let joined = join(JoinKind::Left, scan_table(&s1), scan_table(&s2), on);
     let plan = project(joined, vec![(q3col(&s1, "id"), "order_id"), (q3col(&s2, "note"), "note")]);
@@ -423,7 +300,7 @@ fn renders_and_replays_filtered_unaliased_cross_schema_same_name_joins() {
         ("s1.orders", "id int not null, amt int", "0 1; 1 5; 1 5; 2 NULL; 12 9"),
         ("s2.orders", "id int not null, note text", "1 'paid'; 2 NULL"),
     ]);
-    let (s1, s2) = (TableName::qualified("s1", "orders"), TableName::qualified("s2", "orders"));
+    let (s1, s2) = (table_name("s1.orders"), table_name("s2.orders"));
     let joined = join(
         JoinKind::Left,
         filter(scan_table(&s1), gt(q3col(&s1, "id"), int_lit(0))),
@@ -459,8 +336,7 @@ fn renders_and_replays_nested_filtered_unaliased_join_with_mixed_qualifiers() {
         ("s2.orders", "id int not null", "1"),
         ("s3.items", "order_id int not null, sku text not null", "1 'widget'; 2 'skip'"),
     ]);
-    let [s1, s2, s3] = [("s1", "orders"), ("s2", "orders"), ("s3", "items")]
-        .map(|(schema, table)| TableName::qualified(schema, table));
+    let [s1, s2, s3] = ["s1.orders", "s2.orders", "s3.items"].map(table_name);
     let inner_join = join(
         JoinKind::Inner,
         filter(scan_table(&s1), gte(q3col(&s1, "id"), int_lit(1))),

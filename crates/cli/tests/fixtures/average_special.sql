@@ -1,4 +1,5 @@
 -- check: schema_numeric.toml => Violated, Proven
+--   counterexample 0: /output/rows/0/cells/1/Numeric = "NaN"
 -- @law not_null(marker)
 -- @law not_null(mean_amount)
 WITH priced AS (SELECT order_id, amount AS price FROM orders),

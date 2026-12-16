@@ -1,4 +1,4 @@
-use sqlws_ir::{CellValue, ColumnName, LawName, Message, Piece, Probe, ScalarExpression, SqlType};
+use sqlws_ir::{CellValue, ColumnName, Message, Piece, Probe, ScalarExpression, SqlType};
 
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable};
@@ -41,10 +41,9 @@ impl Law for NotNull {
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
         site.subject
-            .columns()
-            .columns
-            .iter()
-            .map(|column| call().with("column", Value::Column(column.name.clone())))
+            .column_names()
+            .into_iter()
+            .map(|name| Self::call().with("column", Value::Column(name)))
             .collect()
     }
 
@@ -57,18 +56,8 @@ impl Law for NotNull {
     }
 }
 
-fn call() -> Call {
-    Call::new(LawName::new(NotNull::DOC.name))
-}
-
 fn example(name: &'static str, rows: Vec<Vec<CellValue>>, holds: bool) -> Example {
     let table = ExampleTable::public("t", &[("a", SqlType::Int)], rows);
-    Example {
-        name,
-        subject: table.name.clone(),
-        tables: vec![table],
-        query: None,
-        call: call().with("column", Value::column("a")),
-        holds,
-    }
+    let call = NotNull::call().with("column", Value::column("a"));
+    Example::new(name, Vec::new(), table, call, holds)
 }
