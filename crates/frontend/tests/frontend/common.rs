@@ -135,17 +135,6 @@ pub(crate) fn where_predicate(schema_toml: &str, select_from: &str, condition: &
     filter_predicate(&lower_ok(schema_toml, &format!("{select_from} WHERE {condition}")).plan)
 }
 
-pub(crate) fn assert_where_predicates(
-    schema_toml: &str,
-    select_from: &str,
-    cases: &[(&str, &str)],
-) {
-    for (condition, expected) in cases {
-        let predicate = where_predicate(schema_toml, select_from, condition);
-        assert_eq!(predicate, *expected, "`{condition}`");
-    }
-}
-
 /// Asserts every `condition | predicate` row of `table` on `{select_from} WHERE {condition}`.
 pub(crate) fn assert_where_rows(schema_toml: &str, select_from: &str, table: &str) {
     for [condition, expected] in rows(table) {
