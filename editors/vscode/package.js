@@ -68,8 +68,10 @@ async function pack() {
     fs.writeFileSync(path.join(cwd, 'ThirdPartyNotices.txt'), [...new Set(licenses)].sort().join('\n\n'))
     fs.copyFileSync(path.join(repo, 'LICENSE-MIT'), path.join(cwd, 'LICENSE.txt'))
     fs.copyFileSync(path.join(repo, 'LICENSE-APACHE'), path.join(cwd, 'LICENSE-APACHE'))
-    fs.copyFileSync(path.join(__dirname, 'README.md'), path.join(cwd, 'README.md'))
-    const { scripts, dependencies, devDependencies, overrides, ...extension } = manifest
+    for (const file of ['README.md', manifest.icon]) {
+      fs.copyFileSync(path.join(__dirname, file), path.join(cwd, file))
+    }
+    const { private: npmPrivate, scripts, dependencies, devDependencies, overrides, ...extension } = manifest
     extension.files = fs.readdirSync(cwd)
     fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify(extension, null, 2))
     await createVSIX({

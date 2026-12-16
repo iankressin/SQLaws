@@ -1,10 +1,19 @@
 {
   "name": "sqlws",
-  "displayName": "SQLWS",
-  "description": "Check SQLWS laws in SQL files and inspect proofs and counterexamples in your editor.",
+  "displayName": "SQLWS — SQL Query Verification",
+  "description": "Check SQL queries for duplicate rows, missing records and incorrect totals. See proofs and counterexamples on save using a local schema.",
   "publisher": "iankressin",
   "version": "0.1.0",
   "private": true,
+  "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#102B3B",
+    "theme": "dark"
+  },
+  "homepage": "https://github.com/iankressin/sqlws",
+  "bugs": {
+    "url": "https://github.com/iankressin/sqlws/issues"
+  },
   "license": "(MIT OR Apache-2.0)",
   "repository": {
     "type": "git",
@@ -22,6 +31,8 @@
     "sql",
     "postgresql",
     "verification",
+    "testing",
+    "database",
     "sqlws"
   ],
   "main": "./extension.js",

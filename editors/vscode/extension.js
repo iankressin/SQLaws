@@ -117,7 +117,7 @@ function activate(context) {
       status.command = {
         command: 'workbench.action.openSettings',
         title: 'Configure SQLWS',
-        arguments: ['@ext:iankressin.sqlws'],
+        arguments: ['@ext:' + context.extension.id],
       }
     }).finally(() => { status.busy = false })
     return pending

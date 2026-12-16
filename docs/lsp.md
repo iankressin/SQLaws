@@ -25,6 +25,25 @@ Set `sqlws.schemaPath` to override schema discovery. Use **User** settings
 for `sqlws.serverPath` and `sqlws.checkerPath` to override either executable
 with an absolute path. Check **Output → SQLWS** for startup errors.
 
+### Test the extension from a checkout
+
+From `editors/vscode`, run `npm test` to test tool discovery.
+Run `npm run test:editor` to build the Rust tools and test the extension.
+It downloads stable VS Code by default and uses a temporary profile and
+workspace. Set `SQLWS_TEST_EDITOR` to the full path of a local editor
+executable to test another build. On macOS, test Cursor with the following
+command.
+
+```sh
+SQLWS_TEST_EDITOR=/Applications/Cursor.app/Contents/MacOS/Cursor npm run test:editor
+```
+
+To test an installed copy, set `SQLWS_TEST_EXTENSION` to its absolute
+extension directory. The test verifies that both bundled programs are
+executable. For the portable package, run `npm run test:editor -- --portable`
+with the same variable set to the portable installation. That test puts
+the checkout's release tools on the test editor's `PATH`.
+
 ## Install the tools separately
 
 Install the language server from the repository root for directive highlighting,

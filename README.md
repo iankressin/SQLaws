@@ -281,7 +281,7 @@ Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) inc
 
 ### Check on save
 
-For **VS Code or Cursor**, [build and install the SQLWS extension](https://github.com/iankressin/sqlws/blob/main/editors/vscode/README.md). The platform-specific VSIX includes the language server and checker.
+For **VS Code or Cursor**, [set up the SQLWS extension](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md#vs-code-and-cursor). The platform-specific VSIX includes the language server and checker.
 
 For [Neovim 0.11+](https://github.com/iankressin/sqlws/blob/main/editors/nvim/sqlws.lua) or [another LSP editor](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md), install the language server alongside the CLI and make sure your editor can find both on `PATH`.
 

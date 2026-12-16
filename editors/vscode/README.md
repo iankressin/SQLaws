@@ -1,17 +1,29 @@
 # SQLWS for VS Code and Cursor
 
-Write laws in SQL comments and check them on save. SQLWS uses a local schema
-and a bounded solver. It needs no database connection.
+Check whether a join duplicates rows, a filter drops records or an aggregate
+changes a total. Write the properties you expect as SQLWS laws above a
+`SELECT`. Save the file to see a proof up to a row bound or a small example
+that breaks a law.
 
-## Install
+SQLWS works locally from a `schema.toml` file. It needs no database connection.
 
-In either editor, run **Extensions: Install from VSIX...** and select the
-SQLWS package. The platform-specific VSIX includes `sqlws-lsp` and `sqlws`.
-The portable VSIX uses [separately installed tools](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md).
+## Get started
 
-Open a trusted folder with a `schema.toml` file. Open a saved `.sql` file
-in **SQL** language mode. The extension leaves regular SQL syntax coloring
-to the editor.
+Install **SQLWS — SQL Query Verification** in the Extensions view. For a
+downloaded package, run **Extensions: Install from VSIX...** instead.
+
+The **Apple silicon Mac** package includes the language server and checker.
+If you use the **portable package** on any platform, install the tools with
+[Rust](https://rustup.rs/). The language server provides highlighting,
+completion and live diagnostics. The checker runs verification on save.
+
+```sh
+cargo install --locked sqlws-lsp sqlws
+```
+
+Open a trusted folder and a saved `.sql` file in **SQL** language mode. If
+you installed the tools while the editor was open, run **SQLWS: Restart
+Language Server**.
 
 ## Try a check
 
@@ -59,39 +71,8 @@ independently in the bundled tools, on `PATH`, then in Cargo's bin directory.
 The server looks for the closest `schema.toml` between the query and its
 workspace root. Settings changes restart the server.
 
-If tools were installed while the editor was open, run **SQLWS: Restart
-Language Server**. Check the **SQLWS** channel in **View → Output** for
-startup errors. Install both tools from the same revision if reports are
-incompatible.
+Check the **SQLWS** channel in **View → Output** for startup errors. If you
+see an incompatible report, reinstall both tools from the same release.
 
-## Build and test from a checkout
-
-Use Node.js 22 or later and npm in `editors/vscode`.
-
-```sh
-npm ci
-npm test
-npm run package
-npm run package:native
-```
-
-`npm run package` creates the portable VSIX. `npm run package:native` also
-builds the Rust tools for the host with the
-[Rust toolchain](https://github.com/iankressin/sqlws/blob/main/CONTRIBUTING.md#toolchain).
-Both commands write the VSIX to this directory.
-
-Run `npm run test:editor` to build the Rust tools and test the extension.
-It downloads stable VS Code by default and uses a temporary profile and
-workspace. Set `SQLWS_TEST_EDITOR` to the full path of a local editor
-executable to test another build. On macOS, test Cursor with the following
-command.
-
-```sh
-SQLWS_TEST_EDITOR=/Applications/Cursor.app/Contents/MacOS/Cursor npm run test:editor
-```
-
-To test an installed copy, set `SQLWS_TEST_EXTENSION` to its absolute
-extension directory. The test verifies that both bundled programs are
-executable. For the portable package, run `npm run test:editor -- --portable`
-with the same variable set to the portable installation. That test puts
-the checkout's release tools on the test editor's `PATH`.
+See the [SQLWS reference](https://github.com/iankressin/sqlws#reference)
+for more laws, schema examples and supported SQL.
