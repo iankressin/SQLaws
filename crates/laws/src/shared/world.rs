@@ -163,12 +163,8 @@ fn summand(cell: &CellValue, column: &ColumnName) -> Result<Option<Total>, World
 
 #[cfg(test)]
 mod tests {
-    use std::cmp::Ordering;
-    use std::collections::BTreeMap;
-
-    use sqlws_ir::{CellValue, ColumnName, Decimal, Row, TableInstance, TableName};
-
-    use super::{Total, World, WorldError, count, summands};
+    use super::*;
+    use crate::testing::fixtures::table_instance;
 
     fn decimal(text: &str) -> Decimal {
         Decimal::from_plain_str(text).unwrap()
@@ -179,53 +175,22 @@ mod tests {
     }
 
     #[test]
-    fn count_reads_rows() {
-        let row = |value: Option<i128>| Row {
-            cells: vec![value.map_or(CellValue::Null, CellValue::Int)],
-        };
-        let columns = vec![ColumnName::new("a")];
-        let three = TableInstance {
-            columns: columns.clone(),
-            rows: vec![row(Some(1)), row(None), row(Some(1))],
-        };
-        let empty = TableInstance { columns, rows: Vec::new() };
+    fn count_reads_rows_and_summands_check_the_column_even_when_empty() {
+        let (a, zz) = (ColumnName::new("a"), ColumnName::new("zz"));
+        let empty = table_instance("a", "");
+        let addends = summands(&table_instance("a", "2, NULL, -1"), &a).unwrap();
+        let decimals: Vec<Option<Decimal>> = addends
+            .into_iter()
+            .map(|addend| addend.map(|addend| addend.to_decimal().unwrap()))
+            .collect();
 
-        assert_eq!(count(&three).unwrap().compare(total("3")), Ok(Ordering::Equal));
-        assert_eq!(count(&empty).unwrap().compare(total("0")), Ok(Ordering::Equal));
-    }
-
-    #[test]
-    fn summands_checks_column_even_when_empty() {
-        let row = |value: Option<i128>| Row {
-            cells: vec![value.map_or(CellValue::Null, CellValue::Int)],
-        };
-        let columns = vec![ColumnName::new("a")];
-        let empty = TableInstance { columns: columns.clone(), rows: Vec::new() };
-        let rows = TableInstance { columns, rows: vec![row(Some(2)), row(None), row(Some(-1))] };
-        let as_decimals = |totals: Vec<Option<Total>>| -> Vec<Option<Decimal>> {
-            totals.into_iter().map(|total| total.map(|total| total.to_decimal().unwrap())).collect()
-        };
-
-        assert_eq!(
-            summands(&empty, &ColumnName::new("zz")).err(),
-            Some(WorldError::MissingColumn(ColumnName::new("zz")))
-        );
-        assert_eq!(summands(&empty, &ColumnName::new("a")).unwrap().len(), 0);
-        assert_eq!(
-            as_decimals(summands(&rows, &ColumnName::new("a")).unwrap()),
-            vec![Some(decimal("2")), None, Some(decimal("-1"))]
-        );
-    }
-
-    #[test]
-    fn world_reports_a_missing_table() {
-        let subject = TableInstance::default();
-        let tables = BTreeMap::new();
-        let world = World::new(&subject, &tables);
-        assert_eq!(
-            world.table(&TableName::public("nope")),
-            Err(WorldError::MissingTable(TableName::public("nope")))
-        );
+        for (rows, expected) in [("1, NULL, 1", "3"), ("", "0")] {
+            let counted = count(&table_instance("a", rows)).unwrap();
+            assert_eq!(counted.compare(total(expected)), Ok(Ordering::Equal), "{rows:?}");
+        }
+        assert_eq!(summands(&empty, &zz).err(), Some(WorldError::MissingColumn(zz.clone())));
+        assert_eq!(summands(&empty, &a).unwrap().len(), 0);
+        assert_eq!(decimals, [Some(decimal("2")), None, Some(decimal("-1"))]);
     }
 
     #[test]
@@ -233,27 +198,26 @@ mod tests {
         let subject = TableInstance::default();
         let billing = TableName::qualified("billing", "orders");
         let tables = BTreeMap::from([(billing.clone(), TableInstance::default())]);
+        let no_tables = BTreeMap::new();
         let world = World::new(&subject, &tables);
-        assert_eq!(world.table(&billing), Ok(&TableInstance::default()));
-        assert_eq!(
-            world.table(&TableName::public("orders")),
-            Err(WorldError::MissingTable(TableName::public("orders")))
-        );
-        assert_eq!(world.subject(), &subject);
-    }
 
-    #[test]
-    fn total_turns_back_into_the_same_decimal() {
-        for text in ["0", "7", "12.5", "-0.005", "-1200", "170141183460469231731687303715884105727"]
-        {
-            assert_eq!(total(text).to_decimal(), Ok(decimal(text)), "{text}");
+        assert_eq!(world.table(&billing), Ok(&TableInstance::default()));
+        assert_eq!(world.subject(), &subject);
+        for (world, missing) in [(world, "orders"), (World::new(&subject, &no_tables), "nope")] {
+            let missing = TableName::public(missing);
+            assert_eq!(world.table(&missing), Err(WorldError::MissingTable(missing.clone())));
         }
     }
 
     #[test]
-    fn total_plus_is_exact_across_scales() {
-        assert_eq!(total("1.25").plus(total("-0.5")).unwrap().to_decimal(), Ok(decimal("0.75")));
-        assert_eq!(total("0.1").plus(total("-0.10")).unwrap().to_decimal(), Ok(decimal("0")));
+    fn total_turns_back_into_the_same_decimal_and_adds_exactly_across_scales() {
+        for text in ["0", "7", "12.5", "-0.005", "-1200", "170141183460469231731687303715884105727"]
+        {
+            assert_eq!(total(text).to_decimal(), Ok(decimal(text)), "{text}");
+        }
+        for (left, right, sum) in [("1.25", "-0.5", "0.75"), ("0.1", "-0.10", "0")] {
+            assert_eq!(total(left).plus(total(right)).unwrap().to_decimal(), Ok(decimal(sum)));
+        }
         let largest = total("170141183460469231731687303715884105727");
         assert_eq!(largest.plus(total("1")).err(), Some(WorldError::Overflow));
     }

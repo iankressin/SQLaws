@@ -199,97 +199,64 @@ impl<'a> Args<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Debug;
+
     use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName};
 
     use super::{Args, Call, Value};
     use crate::law::LawError;
 
+    fn column(name: &str) -> ColumnName {
+        ColumnName::new(name)
+    }
+
     #[test]
-    fn call_keeps_named_values() {
+    fn call_keeps_named_values_and_replaces_a_field_given_twice() {
         let call = Call::new(LawName::new("unique")).with("columns", Value::columns(&["a", "b"]));
-        assert_eq!(
-            call.get("columns"),
-            Some(&Value::Columns(vec![ColumnName::new("a"), ColumnName::new("b")]))
-        );
+        assert_eq!(call.get("columns"), Some(&Value::Columns(vec![column("a"), column("b")])));
         assert_eq!(call.get("x"), None);
         assert_eq!(call.law(), &LawName::new("unique"));
+        let twice = Call::new(LawName::new("not_null"))
+            .with("column", Value::column("a"))
+            .with("column", Value::column("b"));
+        assert_eq!(twice.fields().collect::<Vec<_>>(), [("column", &Value::column("b"))]);
     }
 
     #[test]
     fn value_constructors_build_their_kind() {
         assert_eq!(Value::table("t"), Value::Table(RelationName::new("t")));
         assert_eq!(Value::schema("billing"), Value::Schema(SchemaName::new("billing")));
-        assert_eq!(Value::column("a"), Value::Column(ColumnName::new("a")));
+        assert_eq!(Value::column("a"), Value::Column(column("a")));
         assert_eq!(Value::columns(&[]), Value::Columns(Vec::new()));
-        assert_eq!(
-            Value::pairs(&[("a", "x")]),
-            Value::Pairs(vec![(ColumnName::new("a"), ColumnName::new("x"))])
-        );
+        assert_eq!(Value::pairs(&[("a", "x")]), Value::Pairs(vec![(column("a"), column("x"))]));
     }
 
-    #[test]
-    fn with_replaces_a_field_given_twice() {
-        let call = Call::new(LawName::new("not_null"))
-            .with("column", Value::column("a"))
-            .with("column", Value::column("b"));
-        let fields: Vec<_> = call.fields().collect();
-        assert_eq!(fields, [("column", &Value::column("b"))]);
-    }
-
-    #[test]
-    fn optional_column_reads_a_column_or_nothing() {
+    fn assert_reads_optional<T: Debug + PartialEq>(
+        field: &'static str,
+        (given, read_back, absent): (Value, T, T),
+        kind: &'static str,
+        read: impl Fn(&mut Args<'_>) -> Result<T, LawError>,
+    ) {
         let law = LawName::new("law");
-        let absent = Call::new(law.clone());
-        assert_eq!(Args::new(&absent).optional_column("output_column"), Ok(None));
-
-        let column = Call::new(law.clone()).with("output_column", Value::column("b"));
-        let mut args = Args::new(&column);
-        assert_eq!(args.optional_column("output_column"), Ok(Some(ColumnName::new("b"))));
+        assert_eq!(read(&mut Args::new(&Call::new(law.clone()))), Ok(absent));
+        let present = Call::new(law.clone()).with(field, given);
+        let mut args = Args::new(&present);
+        assert_eq!(read(&mut args), Ok(read_back));
         assert_eq!(args.first_unread(), None);
-
-        let flag = Call::new(law.clone()).with("output_column", Value::Flag(true));
-        assert_eq!(
-            Args::new(&flag).optional_column("output_column"),
-            Err(LawError::WrongKind { law, field: "output_column", expected: "a column" })
-        );
+        let flag = Call::new(law.clone()).with(field, Value::Flag(true));
+        let wrong_kind = LawError::WrongKind { law, field, expected: kind };
+        assert_eq!(read(&mut Args::new(&flag)), Err(wrong_kind));
     }
 
     #[test]
-    fn optional_columns_reads_columns_or_empty() {
-        let law = LawName::new("law");
-        let absent = Call::new(law.clone());
-        assert_eq!(Args::new(&absent).optional_columns("by"), Ok(Vec::new()));
-
-        let columns = Call::new(law.clone()).with("by", Value::columns(&["a", "b"]));
-        let mut args = Args::new(&columns);
-        assert_eq!(
-            args.optional_columns("by"),
-            Ok(vec![ColumnName::new("a"), ColumnName::new("b")])
-        );
-        assert_eq!(args.first_unread(), None);
-
-        let flag = Call::new(law.clone()).with("by", Value::Flag(true));
-        assert_eq!(
-            Args::new(&flag).optional_columns("by"),
-            Err(LawError::WrongKind { law, field: "by", expected: "a column list" })
-        );
-    }
-
-    #[test]
-    fn key_map_reads_pairs_or_empty() {
-        let law = LawName::new("law");
-        let absent = Call::new(law.clone());
-        assert_eq!(Args::new(&absent).key_map("by"), Ok(Vec::new()));
-
-        let pairs = Call::new(law.clone()).with("by", Value::pairs(&[("a", "x")]));
-        let mut args = Args::new(&pairs);
-        assert_eq!(args.key_map("by"), Ok(vec![(ColumnName::new("a"), ColumnName::new("x"))]));
-        assert_eq!(args.first_unread(), None);
-
-        let flag = Call::new(law.clone()).with("by", Value::Flag(true));
-        assert_eq!(
-            Args::new(&flag).key_map("by"),
-            Err(LawError::WrongKind { law, field: "by", expected: "a key map" })
-        );
+    fn optional_readers_read_their_kind_or_nothing() {
+        let column_b = (Value::column("b"), Some(column("b")), None);
+        assert_reads_optional("output_column", column_b, "a column", |args| {
+            args.optional_column("output_column")
+        });
+        let columns = (Value::columns(&["a", "b"]), vec![column("a"), column("b")], Vec::new());
+        assert_reads_optional("by", columns, "a column list", |args| args.optional_columns("by"));
+        let pairs = (Value::pairs(&[("a", "x")]), vec![(column("a"), column("x"))], Vec::new());
+        assert_reads_optional("by", pairs, "a key map", |args| args.key_map("by"));
     }
 }
