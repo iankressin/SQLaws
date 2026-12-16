@@ -4,7 +4,7 @@
 
 `sqlws` is a static verifier for PostgreSQL queries. Write a rule in a `-- @law` comment and give it your schema. It finds a counterexample or proves the rule up to a row limit. Checks run locally without a database or test fixtures.
 
-[Run the example](#run-the-example) · [Check your own SQL](#check-your-own-sql) · [Editor setup](#check-on-save) · [Reference](#reference)
+[Laws](#laws) · [Getting started](#getting-started) · [Check your own SQL](#check-your-own-sql) · [Editor setup](#check-on-save) · [Reference](#reference)
 
 ## Why does an unpaid order show one payment?
 
@@ -36,13 +36,201 @@ GROUP BY o.order_id;
 +SELECT o.order_id, COUNT(p.order_id) AS payment_count
 ```
 
-Both laws now pass. With the [schema below](#run-the-example), Z3 proves them for **every valid input with up to three rows per table**, including empty tables. That's the default bound. Larger inputs can still break a law.
+This example assumes `orders.order_id` is the primary key and `payments.order_id` is a `NOT NULL` foreign key to it. An order can have any number of payments, including zero. With the fix, Z3 proves both laws for **every valid input with up to three rows per table**, including empty tables. That's the default bound. Larger inputs can still break a law.
 
 **Star [sqlws on GitHub](https://github.com/iankressin/sqlws)** to save this example for your next SQL review.
 
-## Run the example
+## Laws
 
-Install the CLI with Rust 1.93 or later. Cargo downloads a prebuilt Z3 library on supported platforms.
+[PostgreSQL constraints](https://www.postgresql.org/docs/current/ddl-constraints.html) govern what a table can store. Laws check what your query can return. Put one or more `-- @law` lines above your `SELECT` and use the result column names, including aliases like `payment_count`.
+
+Suppose your production `customers` table allows duplicate and missing email addresses, and you can't migrate it. Leave both possibilities open in `schema.toml`. You can still check that your mailing list contains no duplicates or `NULL` addresses.
+
+```sql
+-- @law unique(email)
+-- @law not_null(email)
+SELECT DISTINCT email
+FROM customers
+WHERE email IS NOT NULL;
+```
+
+`sqlws` checks both laws for every input within the bound, without scanning live rows or changing the table.
+
+### `unique`
+
+A `PRIMARY KEY` or `UNIQUE` constraint can keep an order ID unique in `orders`. A `JOIN` can still repeat it. This law checks that each key appears at most once in the result.
+
+- `-- @law unique(order_id)` catches a report that lists order 7 twice because it has two payments.
+- `-- @law unique(order_id, line_number)` allows lines 1 and 2 on order 7, but catches a second copy of line 1 on that order.
+- `-- @law unique(email)` catches a change to `SELECT DISTINCT email, customer_id` in the mailing list above. Two customers can share an address.
+- `-- @law unique(tracking_number, nulls_distinct = true)` lets several orders have a `NULL` tracking number, like PostgreSQL's default `UNIQUE`. By default, the law treats two `NULL` values as a duplicate.
+
+List each paid order once. If a customer pays in installments, `DISTINCT` removes the extra copies of the order ID.
+
+```sql
+-- @law unique(order_id)
+SELECT DISTINCT o.order_id
+FROM orders o
+JOIN payments p ON p.order_id = o.order_id;
+```
+
+### `preserves_count`
+
+The result must have as many rows as the input table. A report can have unique order IDs and still leave out an order. Use `by` to compare counts for each key. With `->`, `sqlws` sums the named column instead of counting result rows.
+
+- `-- @law preserves_count(orders)` expects two result rows for two orders.
+- `-- @law preserves_count(orders, by = order_id)` catches a join that turns order IDs `7, 8` into `7, 7`, even though the row count stays at two.
+- `-- @law preserves_count(payments -> payment_count, by = order_id)` expects the reported counts to add up to `2` for an order with two payments and `0` for an unpaid order. A missing order also counts as zero, so this check alone can miss an unpaid order.
+
+Count the payments for each order. `COUNT(p.order_id)` returns zero when the join finds no payments.
+
+```sql
+-- @law preserves_count(payments -> payment_count, by = order_id)
+SELECT o.order_id, COUNT(p.order_id) AS payment_count
+FROM orders o
+LEFT JOIN payments p ON p.order_id = o.order_id
+GROUP BY o.order_id;
+```
+
+### `at_most_once`
+
+The result must have no more rows than the input table. Use `by` when an ID can legitimately repeat and you need to catch extra copies introduced by a join.
+
+- `-- @law at_most_once(orders)` lets a filter keep just one of two orders. A third result row would break the law.
+- `-- @law at_most_once(payments, by = order_id)` allows both payments for order 7. It catches a join with two order lines that turns those two payments into four rows.
+
+Keep payments only for orders with at least one line item. `EXISTS` checks for a match without repeating the payment for each item.
+
+```sql
+-- @law at_most_once(payments, by = order_id)
+SELECT p.order_id, p.amount
+FROM payments p
+WHERE EXISTS (
+  SELECT 1 FROM order_lines l
+  WHERE l.order_id = p.order_id
+);
+```
+
+### `at_least_once`
+
+The result must have at least as many rows as the input table. A `NOT NULL` foreign key can ensure every payment belongs to an order. It still allows an order to have no payments, so an `INNER JOIN` can drop that order.
+
+- `-- @law at_least_once(orders)` requires at least two result rows for orders 7 and 8. Two rows for order 7 alone meet that minimum.
+- `-- @law at_least_once(orders, by = order_id)` catches the missing order 8. Use it to make sure unpaid orders survive a join with payments.
+
+Show every order alongside its payments. The `LEFT JOIN` keeps an unpaid order in the report with a `NULL` payment amount.
+
+```sql
+-- @law at_least_once(orders, by = order_id)
+SELECT o.order_id, p.amount AS payment_amount
+FROM orders o
+LEFT JOIN payments p ON p.order_id = o.order_id;
+```
+
+### `preserves_sum`
+
+The output column after `->` must add up to the same total as the input column before it. Even if a `CHECK` constraint requires every amount to be positive, a join can count it twice. An empty sum or a sum of only `NULL` values counts as zero.
+
+- `-- @law preserves_sum(orders.amount -> total)` expects order amounts of `10` and `20` to add up to `30` in the report.
+- `-- @law preserves_sum(orders.amount -> total, by = customer_id)` checks each customer separately. If Ana spent `10` and Ben spent `20`, crediting all `30` to Ana fails.
+- `-- @law preserves_sum(orders.amount -> total, filtered = true)` applies the query's `WHERE orders.amount > 0` filter to the input sum. It still catches a [join that doubles the total](https://github.com/iankressin/sqlws/blob/main/crates/cli/tests/fixtures/laws/preserves_sum/fail/filtered_fanout_join.sql).
+
+Total each customer's positive orders. With `filtered = true`, `sqlws` applies the same cutoff when it calculates the expected total.
+
+```sql
+-- @law preserves_sum(orders.amount -> total, by = customer_id, filtered = true)
+SELECT customer_id, SUM(amount) AS total
+FROM orders
+WHERE amount > 0
+GROUP BY customer_id;
+```
+
+### `not_null`
+
+Every result row must have a value in the named column. Even a column declared `NOT NULL` can come back as `NULL` on the unmatched side of a [`LEFT JOIN`](https://www.postgresql.org/docs/current/queries-table-expressions.html#QUERIES-JOIN).
+
+- `-- @law not_null(order_id)` catches a report that selects `p.order_id` instead of `o.order_id` for unpaid orders.
+- `-- @law not_null(email)` catches a missing `WHERE email IS NOT NULL` in the mailing list above. `DISTINCT` alone can still return one `NULL`.
+- `-- @law not_null(total)` catches `SUM(amount) AS total` returning `NULL` when there are no payments.
+
+Report a total only for orders with a recorded payment amount. Filtering before grouping gives `SUM` at least one non-null value in every group.
+
+```sql
+-- @law not_null(total)
+SELECT order_id, SUM(amount) AS total
+FROM payments
+WHERE amount IS NOT NULL
+GROUP BY order_id;
+```
+
+### `finite`
+
+The [healthcare example](examples/healthcare/README.md) uses one schema for six outpatient clinic queries, from the daily schedule to insurance claims with multiple payments.
+
+## Check your own SQL
+A table can use `NOT NULL` and `CHECK` to restrict stored amounts. This law also checks calculated `numeric` results. It rejects `NULL` and PostgreSQL's [special numeric values](https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-NUMERIC-DECIMAL) `NaN`, `Infinity` and `-Infinity`.
+
+- `-- @law finite(amount)` accepts a payment of `12.50` and rejects `NaN`, which would pass `not_null(amount)`.
+- `-- @law finite(net)` checks `amount - refund AS net`. If both values are `Infinity`, the result is `NaN`.
+
+Keep only payments with a finite `numeric` amount. The two comparisons exclude `NULL`, `NaN` and both infinities.
+
+```sql
+-- @law finite(amount)
+SELECT order_id, amount
+FROM payments
+WHERE amount > '-Infinity'::numeric
+  AND amount < 'Infinity'::numeric;
+```
+
+### `no_overlap`
+
+PostgreSQL's [`EXCLUDE` constraint](https://www.postgresql.org/docs/current/rangetypes.html#RANGETYPES-CONSTRAINT) can prevent overlapping bookings in a table. A join with guests can still list the same booking twice. This law checks for overlaps in the result. One booking can start at 11:00 when another ends at 11:00.
+
+- `-- @law no_overlap(starts_at, ends_at)` flags any two bookings that overlap, even in different rooms.
+- `-- @law no_overlap(starts_at, ends_at, by = room_id)` allows simultaneous bookings in different rooms and flags two copies of the same 10:00 to 11:00 booking in room 7.
+
+This room schedule fails the check when two guests share a booking. The join lists the same time slot once per guest.
+
+```sql
+-- @law no_overlap(starts_at, ends_at, by = room_id)
+SELECT b.room_id, b.starts_at, b.ends_at, g.guest_id
+FROM bookings b
+JOIN guests g ON g.booking_id = b.booking_id;
+```
+
+## Getting started
+
+Both paths install the CLI and generate `schema.toml` in your project root. This file tells `sqlws` which tables, columns and constraints your queries can rely on.
+
+Pick an existing SQL file and use its path in place of `queries/order_report.sql` below. You'll need Cargo (Rust 1.93 or later) and `psql`. Set `DATABASE_URL` in your environment for the schema export. Only the export needs a database connection.
+
+### With a coding agent
+
+Paste this prompt into a coding agent working in your project.
+
+```text
+Set up sqlws in this project for queries/order_report.sql.
+Install the CLI with `cargo install --locked sqlws`.
+
+If the sqlws-schema skill is missing, install it from
+https://github.com/iankressin/sqlws/tree/main/skills/sqlws-schema
+Run the skill now. If it isn't available in this session, download
+SKILL.md and introspect.sql from that directory and follow SKILL.md
+directly.
+
+Use DATABASE_URL without printing it. Export the tables the query reads
+to schema.toml.new in the project root. Validate the file with sqlws,
+summarize the session settings and any omissions in # Notes, then save
+it as schema.toml. If schema.toml exists, show me the diff and ask before
+replacing it.
+```
+
+Once the agent has generated `schema.toml`, [check your query](#check-your-own-sql).
+
+### Manually
+
+From your project root, install the CLI. Cargo downloads a prebuilt Z3 library on supported platforms.
 
 ```sh
 cargo install --locked sqlws
@@ -53,7 +241,7 @@ cargo install --locked sqlws
 
 The default build downloads Z3 from GitHub on macOS and Linux (glibc 2.38 or later), on x86-64 and ARM64. If GitHub rate-limits the download, the build accepts a read-only token in `READ_ONLY_GITHUB_TOKEN`.
 
-To build the CLI from a checkout, run these commands with Rust installed.
+To build the CLI from a checkout, run these commands outside your project, then return to your project root in the same shell.
 
 ```sh
 git clone https://github.com/iankressin/sqlws.git
@@ -66,100 +254,7 @@ See [build troubleshooting](https://github.com/iankressin/sqlws/blob/main/CONTRI
 
 </details>
 
-Paste this block into a shell on macOS or Linux. It creates a temporary directory and checks the original query. Expect `unique` to pass and `preserves_count` to fail with **exit code `1`**.
-
-```sh
-cd "$(mktemp -d)"
-
-cat > schema.toml <<'TOML'
-[[tables]]
-name = "orders"
-columns = [{ name = "order_id", type = "int", nullable = false }]
-
-[[tables]]
-name = "payments"
-columns = [{ name = "order_id", type = "int", nullable = false }]
-
-[[axioms]]
-kind = "unique"
-table = "orders"
-columns = ["order_id"]
-
-[[axioms]]
-kind = "foreign_key"
-child_table = "payments"
-child_column = "order_id"
-parent_table = "orders"
-parent_column = "order_id"
-TOML
-
-cat > report.sql <<'SQL'
--- @law unique(order_id)
--- @law preserves_count(payments -> payment_count, by = order_id)
-SELECT o.order_id, COUNT(*) AS payment_count
-FROM orders o
-LEFT JOIN payments p ON p.order_id = o.order_id
-GROUP BY o.order_id;
-SQL
-
-sqlws check --schema schema.toml report.sql
-```
-
-The schema says each payment belongs to exactly one order. An order can have any number of payments, including zero. In the same shell, change just the count and rerun both laws.
-
-```sh
-sed 's/COUNT([*])/COUNT(p.order_id)/' report.sql > fixed.sql
-sqlws check --schema schema.toml fixed.sql
-```
-
-Expect two `PASS` results and exit code `0`.
-
-<details>
-<summary>Would switching to an INNER JOIN also fix it?</summary>
-
-An `INNER JOIN` drops unpaid orders. Both checks still pass because the remaining IDs are unique and the missing orders have zero payments. If the report must include every order, say so explicitly.
-
-```sh
-{
-  echo '-- @law preserves_count(orders, by = order_id)'
-  sed 's/LEFT JOIN/INNER JOIN/' fixed.sql
-} > missing.sql
-sqlws check --schema schema.toml missing.sql
-```
-
-The new law fails with one order and an empty report. Run the same three laws with the original `LEFT JOIN` and they all pass.
-
-```sh
-sed 's/INNER JOIN/LEFT JOIN/' missing.sql > complete.sql
-sqlws check --schema schema.toml complete.sql
-```
-
-</details>
-
-The [healthcare example](examples/healthcare/README.md) uses one schema for six outpatient clinic queries, from the daily schedule to insurance claims with multiple payments.
-
-## Check your own SQL
-
-Start with a report you review by hand. Put the rule you usually check above the query. PostgreSQL treats it as a comment, so your application can run the same file.
-
-| What could go wrong? | Rule to put above your `SELECT` |
-| --- | --- |
-| A join doubles an order's revenue | `-- @law preserves_sum(orders.amount -> total, by = order_id)` |
-| A filter drops an order | `-- @law preserves_count(orders, by = order_id)` |
-| Two rows share a customer ID | `-- @law unique(customer_id)` |
-| An empty table turns a total into `NULL` | `-- @law not_null(total)` |
-| Two prices apply to the same plan at once | `-- @law no_overlap(starts_at, ends_at, by = plan_id)` |
-| A numeric result is `NULL`, `NaN` or infinite | `-- @law finite(amount)` |
-
-Use `by` when the total has to be right for each key. A grand total can stay the same even if a payment moves to the wrong order.
-
-If you deliberately filter orders, add `filtered = true` to compare against orders that meet the query's `WHERE` conditions on that table. The law can still catch a [join that doubles the total](https://github.com/iankressin/sqlws/blob/main/crates/cli/tests/fixtures/laws/preserves_sum/fail/filtered_fanout_join.sql).
-
-Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) includes CTEs, inner and left joins, filters, `DISTINCT`, grouping, aggregates and `ORDER BY` with an optional `LIMIT`. Queries with `HAVING` or window functions exit with code `2`.
-
-### Bring in your schema
-
-Write a `schema.toml` like the one above, or use the [PostgreSQL export script](https://github.com/iankressin/sqlws/blob/main/skills/sqlws-schema/introspect.sql). It reads the system catalogs in a read-only transaction. Only this export needs a connection. Set `DATABASE_URL` and substitute your table names.
+Download the [PostgreSQL export script](https://github.com/iankressin/sqlws/blob/main/skills/sqlws-schema/introspect.sql). Replace `orders,payments` with the tables your query reads. The script reads the PostgreSQL catalogs in a read-only transaction.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/iankressin/sqlws/main/skills/sqlws-schema/introspect.sql
@@ -167,7 +262,25 @@ psql "$DATABASE_URL" -X -v tables='orders,payments' \
   -f introspect.sql -o schema.toml.new
 ```
 
-Review the session settings and check `# Notes` for omitted constraints before saving the file as `schema.toml`. Refresh it after migrations. Every proof relies on the assumptions in that file.
+Use schema-qualified names like `billing.payments` when needed. Omit `-v tables='orders,payments'` to export all ordinary tables on your connection's `search_path`.
+
+Open `schema.toml.new`. Check that `[session]` matches your application and read `# Notes` for omissions. The script skips `CHECK` and `EXCLUDE` constraints. If you already have a `schema.toml`, review the diff before replacing it.
+
+```sh
+mv -i schema.toml.new schema.toml
+```
+
+## Check your own SQL
+
+Choose a [law](#laws) for your query. For example, if each order should appear at most once, add `-- @law unique(order_id)` above the `SELECT`. PostgreSQL treats it as a comment, so your application can run the same file.
+
+```sh
+sqlws check --schema schema.toml queries/order_report.sql
+```
+
+`PASS` means the law holds within the bound. For a `FAIL`, compare the input rows with the query output to see what broke the law. Refresh `schema.toml` after migrations.
+
+Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) includes CTEs, inner and left joins, filters, `DISTINCT`, grouping, aggregates and `ORDER BY` with an optional `LIMIT`. Queries with `HAVING` or window functions exit with code `2`.
 
 ### Check on save
 
@@ -179,15 +292,11 @@ cargo install --locked --git https://github.com/iankressin/sqlws sqlws-lsp
 
 Use the [Neovim 0.11+ configuration](https://github.com/iankressin/sqlws/blob/main/editors/nvim/sqlws.lua) or [set up another LSP editor](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md). The server looks for the nearest `schema.toml` up to your workspace root.
 
-Open `report.sql` from the example, save it and hover over `preserves_count` to see the failing rows. Make the one-line fix and save again to see the proof.
+Save your SQL file to run the checks. Hover over a law to see its result and any rows that break it.
 
 ### Check pull requests
 
 Commit the schema alongside the SQL. After installing the CLI in CI, run the same command you use locally. List only files with laws. A file without one stops the whole batch before verification.
-
-```sh
-sqlws check --schema schema.toml queries/order_report.sql
-```
 
 <details>
 <summary>GitHub Actions workflow</summary>

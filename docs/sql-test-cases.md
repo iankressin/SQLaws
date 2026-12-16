@@ -7,12 +7,21 @@ value or error that explains it.
 
 ## Run a query through the CLI
 
-Put the query under [`crates/cli/tests/fixtures`](../crates/cli/tests/fixtures).
+Under [`crates/cli/tests/fixtures`](../crates/cli/tests/fixtures), put SQL cases
+in `sql/<feature>/` and CLI cases in `cli/<behavior>/`. Keep a schema beside
+the queries that use it. Move it to `schemas/` when a second folder needs it.
+The [law fixtures](../crates/cli/tests/fixtures/laws) have their own layout.
+
+The runner copies the SQL, schema and check files outside `laws/` into a
+temporary project's `tests/fixtures/` directory. Use unique filenames across
+these groups so that paths in checks and snapshots stay stable when a case
+moves.
+
 The [fixture runner](../crates/cli/tests/cli_integration.rs) runs the compiled
 binary once for each `-- check:` header. Use plain comments for the checks.
 The frontend treats `-- @…` as a directive and rejects unknown directives.
 
-This [nullable foreign key case](../crates/cli/tests/fixtures/multipart_fk_nullable.sql)
+This [nullable foreign key case](../crates/cli/tests/fixtures/sql/qualified_names/multipart_fk_nullable.sql)
 checks both the verdict and the cell that explains it.
 
 ```sql
@@ -23,10 +32,10 @@ SELECT i.invoice_id, o.order_id AS matched_order_id
 FROM billing.invoices i LEFT JOIN public.orders o ON i.order_id = o.order_id
 ```
 
-The first word after `check:` names a schema relative to the fixtures
-directory. Additional arguments precede the fixture path on the command line.
+The first word after `check:` names a schema by filename.
+Additional arguments precede the fixture path on the command line.
 For multiple files, list the outcomes in file order, then law order within
-each file. The [order totals fixture](../crates/cli/tests/fixtures/passing_order_totals.sql)
+each file. The [order totals fixture](../crates/cli/tests/fixtures/cli/reports/passing_order_totals.sql)
 also shows how to check an invalid bound.
 
 ```sql
@@ -41,7 +50,7 @@ Verdict checks read JSON, require empty stderr and check that only violated
 laws carry a violation sentence. The process must exit with 1 for any
 violation and 0 otherwise. An error check requires exit 2, empty stdout and
 the specified fragment in stderr. If the error quotes the query, put the
-checks in a sibling [`.checks` file](../crates/cli/tests/fixtures/join_using_invalid_duplicate.checks)
+checks in a sibling [`.checks` file](../crates/cli/tests/fixtures/sql/join_using/join_using_invalid_duplicate.checks)
 to preserve the original line numbers. A sidecar error must name the query.
 
 | Indented assertion | What it checks |

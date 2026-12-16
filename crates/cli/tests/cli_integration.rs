@@ -5,7 +5,7 @@ use std::fmt::{self, Write as _};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::{fs, panic, thread};
 
@@ -14,9 +14,9 @@ use sqlws::ExitStatus;
 use sqlws_ir::LawName;
 
 const FIXTURES: &str = "tests/fixtures";
-const SCHEMA_PATH: &str = "tests/fixtures/schema.toml";
-const PASSING_QUERY_PATH: &str = "tests/fixtures/passing_order_totals.sql";
-const FAILING_QUERY_PATH: &str = "tests/fixtures/failing_left_join_fanout.sql";
+const SCHEMA_PATH: &str = "tests/fixtures/schemas/schema.toml";
+const PASSING_QUERY_PATH: &str = "tests/fixtures/cli/reports/passing_order_totals.sql";
+const FAILING_QUERY_PATH: &str = "tests/fixtures/cli/reports/failing_left_join_fanout.sql";
 
 struct CliRun {
     code: Option<i32>,
@@ -25,7 +25,12 @@ struct CliRun {
 }
 
 fn run_sqlws(schema: &str, args: &[&str], stdin: &[u8]) -> CliRun {
+    run_sqlws_in(Path::new("."), schema, args, stdin)
+}
+
+fn run_sqlws_in(root: &Path, schema: &str, args: &[&str], stdin: &[u8]) -> CliRun {
     let mut child = Command::new(env!("CARGO_BIN_EXE_sqlws"))
+        .current_dir(root)
         .args(["check", "--schema", schema])
         .args(args)
         .stdin(Stdio::piped())
@@ -57,6 +62,54 @@ fn fixture_files(dir: &Path, extension: &str) -> Vec<String> {
     }
     files.sort();
     files
+}
+
+struct FixtureProject {
+    root: PathBuf,
+}
+
+impl FixtureProject {
+    fn new() -> Self {
+        let root =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fixtures-{}", process::id()));
+        fs::create_dir(&root).expect("a fixture project should be new");
+        let project = Self { root };
+        fs::create_dir_all(project.root.join(FIXTURES))
+            .expect("the fixture directory should exist");
+        project
+    }
+
+    fn stage(&self) -> Vec<String> {
+        let sources = ["sql", "checks", "toml"]
+            .into_iter()
+            .flat_map(|extension| fixture_files(Path::new(FIXTURES), extension));
+        let mut queries = Vec::new();
+        for source in sources {
+            let relative = Path::new(&source).strip_prefix(FIXTURES).unwrap();
+            let extension = relative.extension().unwrap();
+            let parts: Vec<_> = relative.iter().map(|part| part.to_str().unwrap()).collect();
+            let name = match parts.as_slice() {
+                ["laws", ..] => continue,
+                ["sql" | "cli", _, name] => name,
+                ["schemas", name] if extension == "toml" => name,
+                _ => panic!("unexpected fixture path `{source}`"),
+            };
+            let path = fixture(name);
+            let target = self.root.join(&path);
+            assert!(!target.exists(), "duplicate fixture name `{name}` in `{source}`");
+            fs::copy(&source, target).unwrap_or_else(|err| panic!("cannot copy `{source}`: {err}"));
+            if extension == "sql" {
+                queries.push(path);
+            }
+        }
+        queries
+    }
+}
+
+impl Drop for FixtureProject {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
 }
 
 fn law_results(report: &Value) -> Vec<&Value> {
@@ -91,6 +144,7 @@ type Sections = Vec<(String, String)>;
 
 #[derive(Debug)]
 struct Check {
+    root: PathBuf,
     query: String,
     schema: String,
     schema_file: String,
@@ -131,14 +185,21 @@ impl fmt::Display for Check {
 }
 
 impl Check {
-    fn new(query: &str, schema: String, args: Vec<String>, expected: Expected) -> Self {
+    fn new(
+        root: &Path,
+        query: &str,
+        schema: String,
+        args: Vec<String>,
+        expected: Expected,
+    ) -> Self {
+        let root = root.to_owned();
         let query = query.to_owned();
         let (text, json, json_snapshot) = (Vec::new(), Vec::new(), None);
         let schema_file = schema.clone();
-        Self { query, schema, schema_file, args, expected, text, json, json_snapshot }
+        Self { root, query, schema, schema_file, args, expected, text, json, json_snapshot }
     }
 
-    fn parse(query: &str, declaration: &str) -> Self {
+    fn parse(root: &Path, query: &str, declaration: &str) -> Self {
         let (invocation, expected) = declaration
             .split_once(" => ")
             .unwrap_or_else(|| panic!("`{query}`: `{declaration}` should hold ` => `"));
@@ -152,9 +213,9 @@ impl Check {
             Some(message) => Expected::Error(message.to_owned()),
             None => Expected::Outcomes(expected.split(", ").map(str::to_owned).collect()),
         };
-        let mut check = Self::new(query, fixture(&schema), words.collect(), expected);
+        let mut check = Self::new(root, query, fixture(&schema), words.collect(), expected);
         if let Some(line) = overlay {
-            check.schema_file = overlay_schema(&schema, line);
+            check.schema_file = overlay_schema(root, &schema, line);
             check.schema = format!("{} with {line}", check.schema);
         }
         check
@@ -172,7 +233,7 @@ impl Check {
         };
         let schema = fixture(&format!("laws/{law}/schema.toml"));
         let expected = Expected::LawVerdict { law: law.to_owned(), outcome };
-        Some(Self::new(query, schema, Vec::new(), expected))
+        Some(Self::new(Path::new("."), query, schema, Vec::new(), expected))
     }
 
     fn add_assertion(&mut self, line: &str) {
@@ -201,7 +262,7 @@ impl Check {
         let mut args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         args.extend(format.into_iter().flat_map(|format| ["--format", format]));
         args.push(&self.query);
-        run_sqlws(&self.schema_file, &args, b"")
+        run_sqlws_in(&self.root, &self.schema_file, &args, b"")
     }
 
     fn verify(&self) -> Sections {
@@ -290,7 +351,7 @@ impl Check {
         assert!(run.stderr.contains(message), "{self}: expected `{message}` in: {}", run.stderr);
         let quotes_checks = run.stderr.contains("-- check:") || run.stderr.contains("--   ");
         assert!(!quotes_checks, "{self} quotes its own checks: {}", run.stderr);
-        let quotes_query = Path::new(&self.query).with_extension("checks").is_file();
+        let quotes_query = self.root.join(&self.query).with_extension("checks").is_file();
         let names_query = !quotes_query || run.stderr.contains(&self.query);
         assert!(names_query, "{self} should name its query: {}", run.stderr);
         self.verify_text(&run.stderr)
@@ -317,11 +378,12 @@ impl Check {
     }
 }
 
-fn overlay_schema(schema: &str, line: &str) -> String {
+fn overlay_schema(root: &Path, schema: &str, line: &str) -> String {
     let (key, _) = line.split_once(" = ").unwrap_or_else(|| panic!("`{line}` should set a key"));
     assert!(!line.contains(" --"), "`{line}`: arguments go before ` with `");
     let replaced = format!("{key} = ");
-    let base = fs::read_to_string(fixture(schema)).expect("an overlaid schema should be readable");
+    let base = fs::read_to_string(root.join(fixture(schema)))
+        .expect("an overlaid schema should be readable");
     let (dropped, kept): (Vec<&str>, Vec<&str>) =
         base.lines().partition(|base_line| base_line.starts_with(&replaced));
     let one_line =
@@ -406,13 +468,14 @@ fn reflow_json(pretty: &str) -> String {
     out
 }
 
-fn fixture_checks(query: &str) -> Vec<Check> {
-    let source = fs::read_to_string(query).expect("a fixture should be readable");
-    let sidecar = fs::read_to_string(Path::new(query).with_extension("checks")).unwrap_or_default();
+fn fixture_checks(root: &Path, query: &str) -> Vec<Check> {
+    let path = root.join(query);
+    let source = fs::read_to_string(&path).expect("a fixture should be readable");
+    let sidecar = fs::read_to_string(path.with_extension("checks")).unwrap_or_default();
     let mut checks: Vec<Check> = Check::law_folder(query).into_iter().collect();
     for line in source.lines().chain(sidecar.lines()) {
         if let Some(declaration) = line.strip_prefix("-- check: ") {
-            checks.push(Check::parse(query, declaration));
+            checks.push(Check::parse(root, query, declaration));
         } else if let Some(assertion) = line.strip_prefix("--   ") {
             let Some(check) = checks.last_mut() else {
                 panic!("`{query}`: `{line}` follows no check");
@@ -427,11 +490,14 @@ fn verify_each(checks: &[Check]) -> Vec<thread::Result<Sections>> {
     checks.iter().map(|check| panic::catch_unwind(|| check.verify())).collect()
 }
 
-fn verify_fixtures(queries: impl Iterator<Item = String>) -> BTreeMap<String, String> {
+fn verify_fixtures(
+    root: &Path,
+    queries: impl IntoIterator<Item = String>,
+) -> BTreeMap<String, String> {
     let mut checks = Vec::new();
     let mut unchecked = Vec::new();
     for query in queries {
-        let found = fixture_checks(&query);
+        let found = fixture_checks(root, &query);
         if found.is_empty() {
             unchecked.push(query);
         }
@@ -461,8 +527,8 @@ fn verify_fixtures(queries: impl Iterator<Item = String>) -> BTreeMap<String, St
 
 #[test]
 fn every_fixture_meets_its_checks() {
-    let queries = fixture_files(Path::new(FIXTURES), "sql").into_iter();
-    let sections = verify_fixtures(queries.filter(|query| Check::law_folder(query).is_none()));
+    let project = FixtureProject::new();
+    let sections = verify_fixtures(&project.root, project.stage());
     let mut batch = String::new();
     for (name, output) in &sections {
         write!(batch, "## {name}\n{output}").expect("writing to a String succeeds");
@@ -472,8 +538,8 @@ fn every_fixture_meets_its_checks() {
 
 #[test]
 fn every_law_fixture_gives_its_verdict() {
-    let sections =
-        verify_fixtures(fixture_files(&Path::new(FIXTURES).join("laws"), "sql").into_iter());
+    let queries = fixture_files(&Path::new(FIXTURES).join("laws"), "sql");
+    let sections = verify_fixtures(Path::new("."), queries);
     assert!(sections.is_empty(), "law fixtures take no snapshots");
 }
 
@@ -528,7 +594,7 @@ fn stdin_and_query_sources_accept_leading_directives_and_trailing_options() {
 #[test]
 fn stdin_preserves_file_order_and_respects_the_cli_bound() {
     let args = [PASSING_QUERY_PATH, "-", FAILING_QUERY_PATH, "--bound", "2"];
-    let stdin = include_bytes!("fixtures/bound_override.sql");
+    let stdin = include_bytes!("fixtures/cli/options/bound_override.sql");
     let CliRun { code, stdout, stderr } = run_sqlws(SCHEMA_PATH, &args, stdin);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.is_empty());
@@ -551,7 +617,7 @@ fn assert_rejected(schema: &str, args: &[&str], stdin: &[u8], messages: &[&str])
 
 #[test]
 fn rejected_inputs_exit_2_with_an_empty_stdout() {
-    let bad_law_column = include_bytes!("fixtures/bad_law_column.sql");
+    let bad_law_column = include_bytes!("fixtures/cli/directives/bad_law_column.sql");
     let args = ["--format", "json", PASSING_QUERY_PATH, "-"];
     assert_rejected(SCHEMA_PATH, &args, bad_law_column, &["<stdin>", "ordr_id"]);
     assert_rejected(SCHEMA_PATH, &["-"], &[0xff], &["failed to read query `<stdin>`"]);
@@ -560,7 +626,7 @@ fn rejected_inputs_exit_2_with_an_empty_stdout() {
     assert_rejected(SCHEMA_PATH, &[missing_query], b"", &[missing_query]);
     let unlawful = ["--query", "SELECT * FROM orders"];
     assert_rejected(SCHEMA_PATH, &unlawful, b"", &["<query>", "law directive"]);
-    let sql = include_str!("fixtures/passing_order_totals.sql");
+    let sql = include_str!("fixtures/cli/reports/passing_order_totals.sql");
     for extra in [&[PASSING_QUERY_PATH][..], &["-"], &["--query", sql]] {
         assert_rejected(SCHEMA_PATH, &[&["--query", sql], extra].concat(), b"", &["--query"]);
     }
@@ -568,7 +634,7 @@ fn rejected_inputs_exit_2_with_an_empty_stdout() {
 
 #[test]
 fn each_failure_renders_only_its_own_inputs() {
-    let run = run_sqlws(SCHEMA_PATH, &[&fixture("law_inputs.sql")], b"");
+    let run = run_sqlws(SCHEMA_PATH, &[&fixture("cli/reports/law_inputs.sql")], b"");
     assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
     let (first, second) = run.stdout.split_once("FAIL  preserves_count").unwrap();
     assert!(first.contains("FAIL  unique(amount)  [counterexample found: 2 input rows]"));

@@ -179,11 +179,11 @@ mod tests {
     use crate::violation::ViolationError;
     use crate::{ExitStatus, QueryInput};
 
-    const FIXTURE_SCHEMA: &str = "tests/fixtures/schema.toml";
+    const FIXTURE_SCHEMA: &str = "tests/fixtures/schemas/schema.toml";
     const FIXTURE_QUERIES: [&str; 3] = [
-        "tests/fixtures/failing_left_join_fanout.sql",
-        "tests/fixtures/passing_order_totals.sql",
-        "tests/fixtures/bound_override.sql",
+        "tests/fixtures/cli/reports/failing_left_join_fanout.sql",
+        "tests/fixtures/cli/reports/passing_order_totals.sql",
+        "tests/fixtures/cli/options/bound_override.sql",
     ];
 
     fn summary(files: &[FileReport]) -> Vec<(&str, usize, Vec<ExitStatus>)> {
