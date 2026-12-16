@@ -13,6 +13,7 @@ b(x int, y int not null, b_only int not null)
 c(y int not null, z text not null, c_only bool not null)
 d(x int, d_only int not null)
 k(x int not null, y int not null, z text not null, k_only bool not null)
+e(x int not null, y int not null, e_z int not null, e_only int)
 t1(id int not null, t1_only text not null)
 t2(a_id int not null, val int not null)
 t3(val int not null, t3_only bool not null)
@@ -69,6 +70,12 @@ SELECT * FROM a INNER JOIN k USING (x, y, z)
       Scan public.a
       Scan public.k
   columns: x int not null, y int, z text not null, a_only text not null, k_only bool not null
+SELECT * FROM a INNER JOIN e USING (x, y)
+  Project [public.a.x AS x, public.a.y AS y, public.a.z AS z, public.a.a_only AS a_only, public.e.e_z AS e_z, public.e.e_only AS e_only]
+    Join [INNER ON (public.a.x = public.e.x) AND (public.a.y = public.e.y)]
+      Scan public.a
+      Scan public.e
+  columns: x int not null, y int, z text not null, a_only text not null, e_z int not null, e_only int
 SELECT * FROM left_items INNER JOIN right_items USING ("Id")
   Project [public.left_items.Id AS Id, public.left_items.left_val AS left_val, public.right_items.right_val AS right_val]
     Join [INNER ON public.left_items.Id = public.right_items.Id]
@@ -117,6 +124,14 @@ SELECT x, a.a_only, b.b_only, k.k_only FROM a LEFT JOIN b USING (x) INNER JOIN k
         Scan public.b
       Scan public.k
   columns: x int not null, a_only text not null, b_only int, k_only bool not null
+SELECT x, k_only FROM a LEFT JOIN b USING (x) LEFT OUTER JOIN k USING (x)
+  Project [public.a.x AS x, k_only AS k_only]
+    Join [LEFT ON public.a.x = public.k.x]
+      Join [LEFT ON public.a.x = public.b.x]
+        Scan public.a
+        Scan public.b
+      Scan public.k
+  columns: x int not null, k_only bool
 SELECT * FROM a JOIN d USING (x) JOIN c USING (y, z)
   Project [public.a.y AS y, public.a.z AS z, public.a.x AS x, public.a.a_only AS a_only, public.d.d_only AS d_only, public.c.c_only AS c_only]
     Join [INNER ON (public.a.y = public.c.y) AND (public.a.z = public.c.z)]
@@ -125,6 +140,18 @@ SELECT * FROM a JOIN d USING (x) JOIN c USING (y, z)
         Scan public.d
       Scan public.c
   columns: y int, z text not null, x int not null, a_only text not null, d_only int not null, c_only bool not null
+WITH a_clean AS (SELECT x, z, a_only FROM a), c_clean AS (SELECT y, z, c_only FROM c) SELECT * FROM b JOIN a_clean USING (x) JOIN c_clean USING (y, z)
+  Project [public.b.y AS y, a_clean.z AS z, public.b.x AS x, public.b.b_only AS b_only, a_clean.a_only AS a_only, c_clean.c_only AS c_only]
+    Join [INNER ON (public.b.y = c_clean.y) AND (a_clean.z = c_clean.z)]
+      Join [INNER ON public.b.x = a_clean.x]
+        Scan public.b
+        Rename AS a_clean
+          Project [x AS x, z AS z, a_only AS a_only]
+            Scan public.a
+      Rename AS c_clean
+        Project [y AS y, z AS z, c_only AS c_only]
+          Scan public.c
+  columns: y int not null, z text not null, x int, b_only int not null, a_only text not null, c_only bool not null
 SELECT * FROM t1 LEFT JOIN t2 ON t1.id = t2.a_id LEFT JOIN t3 USING (val)
   Project [public.t2.val AS val, public.t1.id AS id, public.t1.t1_only AS t1_only, public.t2.a_id AS a_id, public.t3.t3_only AS t3_only]
     Join [LEFT ON public.t2.val = public.t3.val]
@@ -148,6 +175,13 @@ SELECT j.x AS jx, a.x AS ax, b.x AS bx, x FROM a LEFT JOIN b USING (x) AS j
       Scan public.a
       Scan public.b
   columns: jx int not null, ax int not null, bx int, x int not null
+SELECT j.*, b.x AS bx FROM a LEFT JOIN b USING (x) AS j WHERE j.x > 0
+  Project [public.a.x AS x, b.x AS bx]
+    Filter [public.a.x > 0]
+      Join [LEFT ON public.a.x = public.b.x]
+        Scan public.a
+        Scan public.b
+  columns: x int not null, bx int
 SELECT j.* FROM a INNER JOIN b USING (y, x) AS j
   Project [public.a.y AS y, public.a.x AS x]
     Join [INNER ON (public.a.y = public.b.y) AND (public.a.x = public.b.x)]
@@ -233,13 +267,13 @@ SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY a.x
         Scan public.a
         Scan public.b
   columns: x int not null, cnt int not null
-SELECT COUNT(x) AS c, SUM(x) AS s FROM a LEFT JOIN b USING (x)
-  Project [c AS c, s AS s]
-    Aggregate [aggs: COUNT(public.a.x) AS c, SUM(public.a.x) AS s]
+SELECT COUNT(x) AS c, COUNT(b.x) AS cb, SUM(x) AS s FROM a LEFT JOIN b USING (x)
+  Project [c AS c, cb AS cb, s AS s]
+    Aggregate [aggs: COUNT(public.a.x) AS c, COUNT(b.x) AS cb, SUM(public.a.x) AS s]
       Join [LEFT ON public.a.x = public.b.x]
         Scan public.a
         Scan public.b
-  columns: c int not null, s int
+  columns: c int not null, cb int not null, s int
 ## temporal_predicates_and_same_type_casts_apply_to_merged_columns
 SELECT ta.id FROM ta JOIN tb USING (event_day) WHERE event_day = '2026-11-01'
   Project [ta.id AS id]
@@ -321,6 +355,7 @@ fn join_using_errors_point_at_the_last_spelling_and_display_postgresql_messages(
     let messages = [
         (duplicate, "column name `x` appears more than once in USING clause"),
         (missing("id", Left), "column `id` specified in USING clause does not exist in left table"),
+        (missing("x", Left), "column `x` specified in USING clause does not exist in left table"),
         (
             missing("b_only", Left),
             "column `b_only` specified in USING clause does not exist in left table",
@@ -401,6 +436,7 @@ const UNSUPPORTED: &str = "
 SELECT b.x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY x | ungrouped column `x` in aggregate query | b.x
 SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY b.x | ungrouped column `x` in aggregate query | x
 SELECT event_day::timestamp AS ts FROM ta JOIN tb USING (event_day) | cast of column `event_day` to TIMESTAMP | event_day
+SELECT x::date AS d FROM a JOIN b USING (x) | cast of column `x` to DATE | x
 SELECT a.x FROM a JOIN b USING (a.x) | qualified column name in JOIN USING | a.x
 SELECT a.x FROM a RIGHT JOIN b USING (x) | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | x
 SELECT a.x FROM a FULL OUTER JOIN b USING (x) | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | x
