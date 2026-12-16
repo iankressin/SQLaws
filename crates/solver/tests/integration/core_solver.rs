@@ -22,16 +22,16 @@ fn payments_key() -> Call {
     unique_axiom("payments", &["order_id"], false)
 }
 
-fn orders_payments_join_plan(kind: JoinKind) -> RelationalExpression {
-    let on = eq(qcol("o", "order_id"), qcol("p", "order_id"));
-    let joined = join(kind, scan("orders", Some("o")), scan("payments", Some("p")), on);
-    let items = vec![(qcol("o", "order_id"), "order_id"), (qcol("p", "payment_id"), "payment_id")];
-    project(joined, items)
+fn orders_join(kind: JoinKind, paid: RelationalExpression, alias: &str) -> RelationalExpression {
+    let on = eq(qcol("o", "order_id"), qcol(alias, "order_id"));
+    let joined = join(kind, scan("orders", Some("o")), paid, on);
+    let order_id = (qcol("o", "order_id"), "order_id");
+    project(joined, vec![order_id, (qcol(alias, "payment_id"), "payment_id")])
 }
 
 #[test]
 fn left_join_fans_out_until_payments_are_unique_and_null_pads_while_inner_join_only_fans_out() {
-    let left = orders_payments_join_plan(JoinKind::Left);
+    let left = orders_join(JoinKind::Left, scan("payments", Some("p")), "p");
     let unique_order = unique_law(&["order_id"], false);
     let keyed = orders_payments(3).with(vec![orders_key()]);
     let cx = keyed.violates(&left, &unique_order, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
@@ -46,7 +46,7 @@ fn left_join_fans_out_until_payments_are_unique_and_null_pads_while_inner_join_o
     assert_eq!(input_table(&cx, "orders").rows.len(), 1);
     assert!(input_table(&cx, "payments").rows.is_empty());
     assert_eq!(column_cells(&cx.output, "payment_id"), [CellValue::Null]);
-    let inner = orders_payments_join_plan(JoinKind::Inner);
+    let inner = orders_join(JoinKind::Inner, scan("payments", Some("p")), "p");
     keyed.proves(&inner, &not_null_payment);
     keyed.violates(&inner, &unique_order, INNER_JOIN_ORDERS_PAYMENTS_SQL);
 }
@@ -182,7 +182,7 @@ fn bag_semantics_keep_duplicate_bool_and_text_rows_even_through_a_rename() {
 
 #[test]
 fn dump_smt2_is_deterministic_ignores_a_rename_matches_snapshot_and_rejects_invalid_ir() {
-    let plan = orders_payments_join_plan(JoinKind::Left);
+    let plan = orders_join(JoinKind::Left, scan("payments", Some("p")), "p");
     let law = unique_law(&["order_id"], false);
     let keyed = orders_payments(2).with(vec![orders_key()]);
     let smt2 = keyed.assert_smt2_snapshot(&plan, &law, "core_solver__left_join_unique_bound2");
@@ -198,14 +198,11 @@ fn dump_smt2_is_deterministic_ignores_a_rename_matches_snapshot_and_rejects_inva
         dump_smt2(&bad_plan, &valid_spec, valid_claim, bound(2)),
         Err(SolverError::Ir(IrError::UnknownTable(TableName::public("nonexistent").qualifier()))),
     );
-    let mut dup_catalog = valid_spec.catalog.clone();
-    dup_catalog.tables.extend(tables(&[("extra", "x int not null, x int not null")]).tables);
-    let dup_col_spec = VerificationSpec {
-        catalog: dup_catalog,
-        axioms: Vec::new(),
-        laws: Vec::new(),
-        max_bound: bound(2),
-    };
+    let mut dup_col_spec = valid_spec.clone();
+    dup_col_spec
+        .catalog
+        .tables
+        .extend(tables(&[("extra", "x int not null, x int not null")]).tables);
     assert_eq!(
         dump_smt2(&plan, &dup_col_spec, valid_claim, bound(2)),
         Err(SolverError::Ir(IrError::DuplicateColumnName(ColumnName::new("x")))),
@@ -215,11 +212,7 @@ fn dump_smt2_is_deterministic_ignores_a_rename_matches_snapshot_and_rejects_inva
 #[test]
 fn renamed_subplans_pad_left_joins_keep_unique_keys_and_sum_to_null_on_empty_input() {
     let paid = rename(project_columns(scan("payments", None), &["order_id", "payment_id"]), "paid");
-    let on = eq(qcol("o", "order_id"), qcol("paid", "order_id"));
-    let joined = join(JoinKind::Left, scan("orders", Some("o")), paid, on);
-    let items =
-        vec![(qcol("o", "order_id"), "order_id"), (qcol("paid", "payment_id"), "payment_id")];
-    let plan = project(joined, items);
+    let plan = orders_join(JoinKind::Left, paid, "paid");
     let sql = "WITH paid AS (SELECT order_id, payment_id FROM payments) \
         SELECT o.order_id AS order_id, paid.payment_id AS payment_id \
         FROM orders o LEFT JOIN paid ON o.order_id = paid.order_id";

@@ -22,11 +22,12 @@ fn count_aggregate(group_by: Vec<ColumnRef>) -> RelationalExpression {
 
 fn assert_count_divergence(plan: &RelationalExpression, sql: &str) {
     let law = not_null_law("diff_marker");
-    let cx = orders_with_nullable_note().violates(plan, &law, sql);
+    let orders = orders_with_nullable_note();
+    let cx = orders.violates(plan, &law, sql);
     assert_eq!(input_cells(&cx, "orders", "note"), [CellValue::Null]);
     assert_eq!(column_cells(&cx.output, "all_rows"), [CellValue::Int(1)]);
     assert_eq!(column_cells(&cx.output, "non_null_rows"), [CellValue::Int(0)]);
-    orders_with_nullable_note().with(vec![not_null_axiom("orders", "note")]).proves(plan, &law);
+    orders.with(vec![not_null_axiom("orders", "note")]).proves(plan, &law);
 }
 
 fn amount_sum() -> Call {
@@ -91,10 +92,9 @@ fn distinct_breaks_preserves_sum_and_proves_unique_while_an_empty_ungrouped_sum_
     let cx = order_amounts.violates(&amounts, &amount_sum(), sql);
     assert_eq!(input_table(&cx, "orders").rows.len(), 2);
     assert_eq!(cx.output.rows.len(), 1);
-    let order_customers =
-        verifier(tables(&[("orders", "order_id int not null, customer_id int")]), 3);
     let customers = distinct(project_columns(scan("orders", None), &["customer_id"]));
-    order_customers.proves(&customers, &unique_law(&["customer_id"], false));
+    let order_customers = tables(&[("orders", "order_id int not null, customer_id int")]);
+    verifier(order_customers, 3).proves(&customers, &unique_law(&["customer_id"], false));
 
     let totals = vec![agg_sum(uref("amount"), "total"), agg_count_star("cnt")];
     let plan = aggregate(scan("orders", None), Vec::new(), totals);

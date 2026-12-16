@@ -108,7 +108,7 @@ fn a_finite_axiom_proves_the_output_and_nan_breaks_finite_past_filters_typmods_a
     let kx = verifier(tables(&[("t", "k int, x numeric")]), 3);
     let x_never_null = kx.with(vec![not_null_axiom("t", "x")]);
     for plan in [sum_of_x(&["k"]), x_minus_x(scan("t", None))] {
-        kx.with(vec![finite_axiom("t", "x")]).proves(&plan, &law);
+        kx.with(vec![axiom_on(&finite_law("x"), &TableName::public("t"))]).proves(&plan, &law);
         let witness = witness_of(&plan, &x_never_null, &law);
         let total = witness.as_ref().and_then(|witness| witness.row.cells.last());
         assert!(

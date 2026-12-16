@@ -30,9 +30,9 @@ fn t_cells(cx: &Counterexample, column: &str) -> Vec<CellValue> {
 
 #[test]
 fn typmods_store_nan_above_every_finite_value_but_only_unconstrained_numerics_store_infinities() {
-    for (columns, limit) in
-        [("x numeric(5,0) not null", "99999"), ("x numeric(10,2) not null", "99999999.99")]
-    {
+    let limits =
+        [("x numeric(5,0) not null", "99999"), ("x numeric(10,2) not null", "99999999.99")];
+    for (columns, limit) in limits {
         let cx =
             row_satisfying(columns, gt(x(), numeric_lit(limit))).expect("NaN exceeds the limit");
         assert!(t_cells(&cx, "x").contains(&numeric_cell("NaN")), "{cx:?}");

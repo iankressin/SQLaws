@@ -43,6 +43,10 @@ pub(crate) fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
     }
 }
 
+pub(crate) fn scan_table(table: &TableName) -> RelationalExpression {
+    RelationalExpression::Scan { table: table.clone(), alias: None }
+}
+
 pub(crate) fn rename(input: RelationalExpression, alias: &str) -> RelationalExpression {
     RelationalExpression::Rename { input: Box::new(input), alias: RelationName::new(alias) }
 }
@@ -103,15 +107,11 @@ pub(crate) fn agg_item(op: AggOp, alias: &str) -> AggregateExpression {
 }
 
 pub(crate) fn unique_axiom(table: &str, columns: &[&str], nulls_distinct: bool) -> Call {
-    on_public_table(&unique_law(columns, nulls_distinct), table)
+    axiom_on(&unique_law(columns, nulls_distinct), &TableName::public(table))
 }
 
 pub(crate) fn not_null_axiom(table: &str, column: &str) -> Call {
-    on_public_table(&not_null_law(column), table)
-}
-
-pub(crate) fn finite_axiom(table: &str, column: &str) -> Call {
-    on_public_table(&finite_law(column), table)
+    axiom_on(&not_null_law(column), &TableName::public(table))
 }
 
 pub(crate) fn fk_axiom(
@@ -125,11 +125,11 @@ pub(crate) fn fk_axiom(
         .with("parent_table", Value::table(parent_table))
         .with("parent_schema", Value::Schema(SchemaName::public()))
         .with("parent_column", Value::column(parent_column));
-    on_public_table(&call, child_table)
+    axiom_on(&call, &TableName::public(child_table))
 }
 
-fn on_public_table(call: &Call, table: &str) -> Call {
-    as_axiom(call, &TableName::public(table))
+pub(crate) fn axiom_on(call: &Call, table: &TableName) -> Call {
+    as_axiom(call, table)
         .unwrap_or_else(|err| panic!("{call:?} must have an axiom subject: {err:?}"))
 }
 
