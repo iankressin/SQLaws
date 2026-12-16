@@ -160,8 +160,8 @@ impl Lowerer<'_> {
     ) -> Result<LoweredQuery> {
         let select_span = select.span();
         self.reject_any(select, SELECT_CLAUSES)?;
-        let select_distinct = self.is_distinct(select.distinct.as_ref(), select_span)?;
-        let group_by = self.group_by_exprs(&select.group_by, select_span)?;
+        let select_distinct = self.is_distinct(select, select_span)?;
+        let group_by = self.group_by_exprs(select, select_span)?;
 
         // SQL logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
         let (mut input, from_scope) = self.lower_from(&select.from, select_span)?;
@@ -170,11 +170,8 @@ impl Lowerer<'_> {
             input = self.lower_where(input, predicate, &scope, &from_scope)?;
         }
         let mut aggs = SelectAggregates::new(self, &input, group_by, &from_scope, select_span)?;
-        let pending = select
-            .projection
-            .iter()
-            .map(|item| self.lower_select_item(item, &scope, &from_scope, &mut aggs))
-            .collect::<Result<_>>()?;
+        let lower_item = |item| self.lower_select_item(item, &scope, &from_scope, &mut aggs);
+        let pending = select.projection.iter().map(lower_item).collect::<Result<_>>()?;
         let (items, modifiers) =
             self.expand_wildcards(pending, (!aggs.is_aggregate()).then_some(&from_scope))?;
         let order_scope = OrderScope {
@@ -210,12 +207,8 @@ impl Lowerer<'_> {
         Ok(LoweredQuery { plan, output_schema })
     }
 
-    pub(super) fn is_distinct(
-        &self,
-        distinct: Option<&Distinct>,
-        select_span: Span,
-    ) -> Result<bool> {
-        match distinct {
+    pub(super) fn is_distinct(&self, select: &Select, select_span: Span) -> Result<bool> {
+        match &select.distinct {
             None => Ok(false),
             Some(Distinct::Distinct) => Ok(true),
             Some(Distinct::All) => Err(self.unsupported("SELECT ALL", select_span)),
@@ -226,16 +219,12 @@ impl Lowerer<'_> {
         }
     }
 
-    pub(super) fn group_by_exprs<'g>(
-        &self,
-        group_by: &'g GroupByExpr,
-        select_span: Span,
-    ) -> Result<&'g [Expr]> {
-        let span = group_by.span();
-        match group_by {
-            GroupByExpr::All(_) => Err(self.unsupported_or("GROUP BY ALL", span, select_span)),
+    pub(super) fn group_by_exprs<'s>(&self, select: &'s Select, at: Span) -> Result<&'s [Expr]> {
+        let span = select.group_by.span();
+        match &select.group_by {
+            GroupByExpr::All(_) => Err(self.unsupported_or("GROUP BY ALL", span, at)),
             GroupByExpr::Expressions(_, modifiers) if !modifiers.is_empty() => {
-                Err(self.unsupported_or("GROUP BY modifier", span, select_span))
+                Err(self.unsupported_or("GROUP BY modifier", span, at))
             }
             GroupByExpr::Expressions(exprs, _) => Ok(exprs),
         }
@@ -276,14 +265,10 @@ impl Lowerer<'_> {
         Ok(PendingItem::Projection((ProjectionItem { expr: lowered, alias }, modifier)))
     }
 
-    fn projected_modifier(
-        &self,
-        expr: &Expr,
-        from_scope: &FromScope,
-    ) -> Result<Option<NumericTypmod>> {
+    fn projected_modifier(&self, expr: &Expr, scope: &FromScope) -> Result<Option<NumericTypmod>> {
         let expr = unwrap_nested(expr);
-        if let Some(column) = self.bind_column(expr, Names::Local(from_scope))? {
-            return Ok(self.declared_type(&column, from_scope)?.and_then(|ty| ty.typmod));
+        if let Some(column) = self.bind_column(expr, Names::Local(scope))? {
+            return Ok(self.declared_type(&column, scope)?.and_then(|ty| ty.typmod));
         }
         let Some(constant) = self.typed_constant(expr)? else { return Ok(None) };
         let target = CastTarget::from_data_type(constant.data_type)

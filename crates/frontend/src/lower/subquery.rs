@@ -198,10 +198,10 @@ impl Lowerer<'_> {
         };
         self.reject_any(select.as_ref(), SELECT_CLAUSES)?;
         let span = select.span();
-        if !self.group_by_exprs(&select.group_by, span)?.is_empty() {
+        if !self.group_by_exprs(select, span)?.is_empty() {
             return Err(self.unsupported("grouped predicate subquery", span));
         }
-        if self.is_distinct(select.distinct.as_ref(), span)? && test.operand.is_none() {
+        if self.is_distinct(select, span)? && test.operand.is_none() {
             return Err(self.unsupported("DISTINCT in EXISTS", span));
         }
         Ok(select)

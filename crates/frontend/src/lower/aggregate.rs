@@ -279,11 +279,8 @@ fn argument_column(
     fn_name: &str,
     from_scope: &FromScope,
 ) -> Result<ColumnBinding> {
-    let problem = if let Expr::Function(_) = expr {
-        "nested aggregate inside"
-    } else {
-        "non-column argument to"
-    };
+    let nested = matches!(expr, Expr::Function(_));
+    let problem = if nested { "nested aggregate inside" } else { "non-column argument to" };
     let column = lowerer.bind_column(expr, Names::Local(from_scope))?;
     column.ok_or_else(|| lowerer.unsupported(format!("{problem} {fn_name}"), expr.span()))
 }

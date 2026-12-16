@@ -63,8 +63,7 @@ impl Lowerer<'_> {
                 self.lower_binary_expr(op, [left, right], span, cx)
             }
             Expr::In { expr: operand, target: InTarget::List(items), negated, global: false } => {
-                let matches = self.lower_membership(operand, items, span, cx)?;
-                Ok(negated_if(*negated, matches))
+                Ok(negated_if(*negated, self.lower_membership(operand, items, span, cx)?))
             }
             Expr::Like { expr, pattern, any: false, escape_char: None, negated } => {
                 Ok(negated_if(*negated, self.lower_pattern(BinaryOp::Like, expr, pattern, cx)?))
@@ -73,8 +72,7 @@ impl Lowerer<'_> {
                 Ok(negated_if(*negated, self.lower_pattern(BinaryOp::ILike, expr, pattern, cx)?))
             }
             Expr::Between { expr: operand, negated, low, high } => {
-                let in_range = self.lower_between(operand, [low, high], span, cx)?;
-                Ok(negated_if(*negated, in_range))
+                Ok(negated_if(*negated, self.lower_between(operand, [low, high], span, cx)?))
             }
             Expr::Cast { .. } | Expr::TypedString(_) => self.lower_typed_constant(expr, cx),
             Expr::Function(func) => self.lower_function_expr(func, span, cx),
@@ -159,16 +157,15 @@ impl Lowerer<'_> {
     }
 
     fn lower_literal(&self, value: &ValueWithSpan) -> Result<Literal> {
+        let span = value.span;
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         match &value.value {
             Value::Null => Ok(Literal::Null),
             Value::Boolean(value) => Ok(Literal::Bool(*value)),
             Value::SingleQuotedString(text) => Ok(Literal::Text(text.clone())),
-            Value::Number(_, true) => {
-                Err(self.unsupported("long integer literal suffix", value.span))
-            }
-            Value::Number(raw, false) => self.lower_number_literal(raw, value.span),
-            _ => Err(self.unsupported("unsupported literal", value.span)),
+            Value::Number(_, true) => Err(self.unsupported("long integer literal suffix", span)),
+            Value::Number(raw, false) => self.lower_number_literal(raw, span),
+            _ => Err(self.unsupported("unsupported literal", span)),
         }
     }
 

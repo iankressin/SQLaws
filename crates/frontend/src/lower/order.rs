@@ -124,12 +124,9 @@ impl Lowerer<'_> {
     ) -> Result<ScalarExpression> {
         let span = expr.span();
         if let Expr::Value(ValueWithSpan { value: Value::Number(position, false), .. }) = expr {
-            let item = position
-                .parse::<usize>()
-                .ok()
-                .and_then(|n| n.checked_sub(1))
-                .and_then(|index| scope.items.get(index))
-                .ok_or_else(|| self.unsupported("invalid ORDER BY position", span))?;
+            let invalid = || self.unsupported("invalid ORDER BY position", span);
+            let index = position.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+            let item = index.and_then(|index| scope.items.get(index)).ok_or_else(invalid)?;
             return Ok(item.expr.clone());
         }
         if let Expr::Identifier(name) = expr {
