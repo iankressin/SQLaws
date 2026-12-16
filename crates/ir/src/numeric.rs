@@ -542,7 +542,7 @@ mod tests {
 
     #[test]
     fn rounding_matches_postgres_16() {
-        let cases = [
+        for (input, scale, expected) in [
             ("1.005", 2, "1.01"),
             ("-1.005", 2, "-1.01"),
             ("9.995", 2, "10"),
@@ -554,8 +554,7 @@ mod tests {
             ("12345", -3, "12000"),
             ("12500", -3, "13000"),
             ("500", -3, "1000"),
-        ];
-        for (input, scale, expected) in cases {
+        ] {
             assert_eq!(dec(input).round_to_scale(scale), Ok(dec(expected)), "{input} at {scale}");
         }
     }
@@ -563,7 +562,7 @@ mod tests {
     #[test]
     fn typmod_enforcement_matches_postgres_16() {
         use NumericFieldOverflow::{Infinite, Magnitude};
-        let cases = [
+        for (value, typmod, expected) in [
             (finite("99.99"), typmod(4, 2), Ok(finite("99.99"))),
             (finite("100"), typmod(4, 2), Err(Magnitude(typmod(4, 2)))),
             (finite("99.995"), typmod(4, 2), Err(Magnitude(typmod(4, 2)))),
@@ -573,8 +572,7 @@ mod tests {
             (Numeric::NaN, typmod(5, 0), Ok(Numeric::NaN)),
             (Numeric::Infinity, typmod(5, 0), Err(Infinite(typmod(5, 0)))),
             (Numeric::NegInfinity, typmod(5, 2), Err(Infinite(typmod(5, 2)))),
-        ];
-        for (value, typmod, expected) in cases {
+        ] {
             assert_eq!(value.apply_typmod(typmod), expected, "{value} as {typmod}");
         }
     }

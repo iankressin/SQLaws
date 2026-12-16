@@ -377,7 +377,7 @@ fn validates_every_probe_and_every_piece_against_the_columns_it_returns() {
     let unknown_ghost = Err(IrError::UnknownColumn(cref("ghost")));
     let ambiguous_id = Err(IrError::AmbiguousColumn(ColumnName::new("id")));
     let self_join = join_on_true(scan("orders a"), scan("orders b"));
-    let cases = [
+    for (probes, expected) in [
         (vec![null_amount(returned)], Ok(())),
         (vec![], Err(IrError::ClaimWithoutProbes { claim: String::from("not_null(amount)") })),
         (vec![probe(scan("ghost"), vec![])], Err(IrError::UnknownTable(qualifier("public.ghost")))),
@@ -385,8 +385,7 @@ fn validates_every_probe_and_every_piece_against_the_columns_it_returns() {
         (vec![null_amount(vec![count("ghost")])], unknown_ghost.clone()),
         (vec![probe(self_join, vec![value("id")])], ambiguous_id),
         (vec![null_amount(vec![]), null_amount(vec![value("ghost")])], unknown_ghost),
-    ];
-    for (probes, expected) in cases {
+    ] {
         assert_eq!(validate_claim(&catalog, &claim("not_null(amount)", probes)), expected);
     }
 }
@@ -480,7 +479,7 @@ fn output_schema_resolves_unique_columns_and_detects_ambiguous_tables_before_col
     let unknown = |path| Err(IrError::UnknownColumn(cref(path)));
     let ambiguous_id = Err(IrError::AmbiguousColumn(ColumnName::new("id")));
     let ambiguous_orders = Err(IrError::AmbiguousTable(RelationName::new("orders")));
-    let cases = [
+    for (schema, path, expected) in [
         (&with_total, "public.orders.id", Ok(&order_id)),
         (&with_total, "billing.orders.id", Ok(&billing_order_id)),
         (&with_total, "only_public", Ok(&only_public)),
@@ -492,8 +491,7 @@ fn output_schema_resolves_unique_columns_and_detects_ambiguous_tables_before_col
         (&both, "ghost.id", unknown("ghost.id")),
         (&single, "orders.id", Ok(&order_id)),
         (&single, "billing.orders.id", unknown("billing.orders.id")),
-    ];
-    for (schema, path, expected) in cases {
+    ] {
         assert_eq!(schema.resolve(&cref(path)), expected, "{path}");
     }
     let unqualified = |name| with_total.resolve_unqualified(&ColumnName::new(name));
@@ -576,7 +574,7 @@ fn temporal_and_typed_null_projections_keep_their_types() {
 
 #[test]
 fn literal_sql_type_and_nullness_cover_every_variant() {
-    let cases = [
+    for (literal, ty, is_null) in [
         (Literal::Null, None, true),
         (Literal::TypedNull(Text), Some(Text), true),
         (Literal::Int(1), Some(Int), false),
@@ -586,8 +584,7 @@ fn literal_sql_type_and_nullness_cover_every_variant() {
         (Literal::Timestamp(TimestampValue::MIN), Some(Timestamp), false),
         (Literal::TimestampTz(TimestampValue::MAX), Some(TimestampTz), false),
         (Literal::Numeric(NumericValue::NaN), Some(Numeric), false),
-    ];
-    for (literal, ty, is_null) in cases {
+    ] {
         assert_eq!(literal.sql_type(), ty, "{literal}");
         assert_eq!(literal.is_null(), is_null, "{literal}");
     }
@@ -692,7 +689,7 @@ fn result_types_follow_postgresql_aggregate_signatures() {
     let (integer, fixed_scale) = (of(Int), Some(fixed(10, 2)));
     let count = Some(AggResult { ty: Int.into(), nullable: false });
     let nullable = |ty: Option<ColumnType>| ty.map(|ty| AggResult { ty, nullable: true });
-    let cases = [
+    for (func, argument, distinct, expected) in [
         (Count, None, false, count),
         (Count, None, true, None),
         (Count, of(Opaque), false, count),
@@ -706,8 +703,7 @@ fn result_types_follow_postgresql_aggregate_signatures() {
         (Max, fixed_scale, false, nullable(fixed_scale)),
         (Min, of(Text), false, nullable(of(Text))),
         (Min, of(Bool), false, None),
-    ];
-    for (func, argument, distinct, expected) in cases {
+    ] {
         assert_eq!(func.result(argument, distinct), expected, "{func:?} {argument:?}");
     }
 }
@@ -715,14 +711,13 @@ fn result_types_follow_postgresql_aggregate_signatures() {
 #[test]
 fn rejections_name_the_function_and_argument() {
     let opaque_equality = "COUNT(DISTINCT ...) requires known equality for opaque column `v`";
-    let cases = [
+    for (op, ty, message) in [
         (AggOp::count_star(), None, "COUNT does not accept this argument form"),
         (AggOp::distinct(Count, cref("v")), Some(Opaque), opaque_equality),
         (agg(Avg, "v"), Some(Numeric), "AVG requires a known numeric scale for column `v`"),
         (agg(Sum, "v"), Some(Text), "type mismatch in SUM argument: expected INT, found TEXT"),
         (agg(Max, "v"), Some(Bool), "MIN and MAX do not support BOOL arguments"),
-    ];
-    for (op, ty, message) in cases {
+    ] {
         assert_eq!(op.rejection(ty), message);
     }
 }
@@ -791,7 +786,7 @@ mod names {
 
     #[test]
     fn table_qualifier_matches_scope_and_conflicts_like_postgresql() {
-        let cases = [
+        for (reference, scope, matches, conflicts) in [
             ("orders", "s1.orders", true, true),
             ("orders", "s2.orders", true, true),
             ("orders", "orders", true, true),
@@ -799,8 +794,7 @@ mod names {
             ("s1.orders", "s2.orders", false, false),
             ("s1.orders", "orders", false, true),
             ("s1", "s1.orders", false, false),
-        ];
-        for (reference, scope, matches, conflicts) in cases {
+        ] {
             let (reference, scope) = (qualifier(reference), qualifier(scope));
             assert_eq!(reference.matches_scope(&scope), matches, "{reference} in {scope}");
             assert_eq!(reference.conflicts_with(&scope), conflicts, "{reference} vs {scope}");
@@ -809,7 +803,7 @@ mod names {
 
     #[test]
     fn column_ref_matches_respects_qualifier_and_name() {
-        let cases = [
+        for (reference, scope, column, expected) in [
             ("id", None, "id", true),
             ("id", Some("s1.orders"), "id", true),
             ("id", Some("s1.orders"), "amount", false),
@@ -824,8 +818,7 @@ mod names {
             ("public.orders.id", Some("public.orders"), "id", true),
             ("public.orders.id", Some("public.customers"), "id", false),
             ("id", Some("public.customers"), "id", true),
-        ];
-        for (reference, scope, column, expected) in cases {
+        ] {
             let column_ref = cref(reference);
             let scope = scope.map(qualifier);
             let matches = column_ref.matches(scope.as_ref(), &ColumnName::new(column));
@@ -878,7 +871,7 @@ mod traversal {
     #[test]
     fn max_rows_follows_sql_cardinality() {
         let one = count_rows(scan("a"), &[]);
-        let cases = [
+        for (plan, rows) in [
             (scan("a"), None),
             (one.clone(), Some(1)),
             (count_rows(scan("a"), &["g"]), None),
@@ -891,8 +884,7 @@ mod traversal {
             (join_on_a_eq_b(Inner, one.clone(), scan("b")), None),
             (join_on_a_eq_b(Semi, one.clone(), scan("b")), Some(1)),
             (join_on_a_eq_b(Anti, scan("a"), one), None),
-        ];
-        for (plan, rows) in cases {
+        ] {
             assert_eq!(plan.max_rows(), rows, "{plan}");
         }
     }
@@ -945,11 +937,10 @@ mod display {
         let like = Expr::binary(Like, col("o.note"), lit(Literal::Text("a%".into())));
         let neg = |value| Expr::unary(Neg, int(value));
         let conjunction = Expr::binary(And, like, eq(col("a"), neg(-5)));
-        let cases = [
+        for (expr, text) in [
             (conjunction, "([o.note] LIKE <'a%'> ESCAPE '!') AND ([a] = (-(<-5>)))"),
             (neg(5), "-<5>"),
-        ];
-        for (expr, text) in cases {
+        ] {
             assert_eq!(InDialect(&expr, &Bracketed).to_string(), text);
         }
         let count = AggOp::distinct(Count, cref("o.id"));
@@ -978,14 +969,13 @@ mod display {
         let positive = Expr::binary(Gt, col("amount"), int(0));
         let counts = [(AggOp::count_star(), "n"), (agg(Count, "id"), "non_null_n")];
         let counts_text = "Aggregate [aggs: COUNT(*) AS n, COUNT(id) AS non_null_n]";
-        let cases = [
+        for (plan, header) in [
             (rename(orders(), "recent"), "Rename AS recent"),
             (filter(orders(), positive), "Filter [amount > 0]"),
             (Plan::Distinct { input: Box::new(orders()) }, "Distinct"),
             (aggregate(orders(), &[], counts), counts_text),
             (aggregate(orders(), &[], []), "Aggregate []"),
-        ];
-        for (plan, header) in cases {
+        ] {
             assert_eq!(plan.to_string(), format!("{header}\n  Scan public.orders"));
         }
         assert_eq!(orders().to_string(), "Scan public.orders");
@@ -1054,7 +1044,7 @@ mod display {
         let timestamp = TimestampValue::from_civil(day, noon).expect("valid");
         let decimal = Decimal::from_plain_str("12.5").expect("valid");
         let text = |value: &str| Literal::Text(value.to_owned());
-        let cases = [
+        for (literal, expected) in [
             (Literal::Null, "NULL"),
             (Literal::TypedNull(Date), "NULL::DATE"),
             (Literal::TypedNull(Int), "NULL::INT"),
@@ -1077,8 +1067,7 @@ mod display {
             (Literal::Numeric(NumericValue::NaN), "NUMERIC 'NaN'"),
             (Literal::Numeric(NumericValue::Infinity), "NUMERIC 'Infinity'"),
             (Literal::Numeric(NumericValue::NegInfinity), "NUMERIC '-Infinity'"),
-        ];
-        for (literal, expected) in cases {
+        ] {
             assert_eq!(literal.to_string(), expected);
         }
     }
@@ -1086,7 +1075,7 @@ mod display {
     #[test]
     fn formats_scalar_expressions_with_explicit_compound_parens() {
         let (un, bin) = (Expr::unary, Expr::binary);
-        let cases = [
+        for (expr, expected) in [
             (eq(col("o.order_id"), col("p.order_id")), "o.order_id = p.order_id"),
             (un(Not, col("flag")), "NOT flag"),
             (un(Neg, col("x")), "-x"),
@@ -1098,8 +1087,7 @@ mod display {
             (un(Neg, bin(Add, col("a"), col("b"))), "-(a + b)"),
             (un(Neg, un(Neg, col("x"))), "-(-x)"),
             (un(IsNull, eq(col("a"), col("b"))), "(a = b) IS NULL"),
-        ];
-        for (expr, expected) in cases {
+        ] {
             assert_eq!(expr.to_string(), expected);
         }
     }
