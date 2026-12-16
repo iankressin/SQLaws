@@ -105,13 +105,10 @@ fn project<const N: usize>(input: Plan, items: [(Expr, &str); N]) -> Plan {
 }
 
 fn aggregate<const N: usize>(input: Plan, group_by: &[&str], aggs: [(AggOp, &str); N]) -> Plan {
-    Plan::Aggregate {
-        input: Box::new(input),
-        group_by: group_by.iter().map(|path| cref(path)).collect(),
-        aggregates: aggs
-            .map(|(op, alias)| AggregateExpression { op, alias: ColumnName::new(alias) })
-            .into(),
-    }
+    let group_by = group_by.iter().map(|path| cref(path)).collect();
+    let aggregates =
+        aggs.map(|(op, alias)| AggregateExpression { op, alias: ColumnName::new(alias) }).into();
+    Plan::Aggregate { input: Box::new(input), group_by, aggregates }
 }
 
 fn agg(func: AggFunc, column: &str) -> AggOp {
@@ -245,31 +242,23 @@ fn numeric_catalog() -> Catalog {
 fn valid_full_plan_computes_exact_output_schema_and_nullability() {
     let joined =
         join(Left, scan("orders o"), scan("customers c"), eq(col("o.customer_id"), col("c.id")));
-    let grouped = aggregate(
-        filter(joined, bin(Gt, col("o.amount"), int(0))),
-        &["o.customer_id", "c.name"],
-        [(agg(Sum, "o.amount"), "total_amount"), (AggOp::count_star(), "order_count")],
-    );
-    let plan = Plan::Distinct {
-        input: Box::new(project(
-            grouped,
-            [
-                (col("o.customer_id"), "customer_id"),
-                (col("c.name"), "customer_name"),
-                (col("total_amount"), "total_amount"),
-                (col("order_count"), "order_count"),
-            ],
-        )),
-    };
-    assert_eq!(
-        validate_plan(&sample_catalog(), &plan),
-        Ok(schema(vec![
-            out("customer_id", Int, false),
-            out("customer_name", Text, true),
-            out("total_amount", Int, true),
-            out("order_count", Int, false),
-        ]))
-    );
+    let positive = filter(joined, bin(Gt, col("o.amount"), int(0)));
+    let totals = [(agg(Sum, "o.amount"), "total_amount"), (AggOp::count_star(), "order_count")];
+    let grouped = aggregate(positive, &["o.customer_id", "c.name"], totals);
+    let items = [
+        (col("o.customer_id"), "customer_id"),
+        (col("c.name"), "customer_name"),
+        (col("total_amount"), "total_amount"),
+        (col("order_count"), "order_count"),
+    ];
+    let plan = Plan::Distinct { input: Box::new(project(grouped, items)) };
+    let expected = vec![
+        out("customer_id", Int, false),
+        out("customer_name", Text, true),
+        out("total_amount", Int, true),
+        out("order_count", Int, false),
+    ];
+    assert_eq!(validate_plan(&sample_catalog(), &plan), Ok(schema(expected)));
 }
 
 #[test]
@@ -304,10 +293,8 @@ fn self_join_requires_distinct_aliases() {
 fn rename_requalifies_columns_and_rejects_duplicate_names_and_scopes() {
     let catalog = sample_catalog();
     let recent = || project(scan("orders o"), [(col("o.id"), "id"), (col("discount"), "d")]);
-    assert_eq!(
-        validate_plan(&catalog, &rename(recent(), "recent")),
-        Ok(schema(vec![out("recent.id", Int, false), out("recent.d", Int, true)]))
-    );
+    let expected = vec![out("recent.id", Int, false), out("recent.d", Int, true)];
+    assert_eq!(validate_plan(&catalog, &rename(recent(), "recent")), Ok(schema(expected)));
     let self_join_on = eq(col("a.id"), col("b.id"));
     assert_outcomes(
         &catalog,
@@ -350,26 +337,18 @@ fn aggregate_typing_and_nullability_for_sum_and_count() {
     let sum_text = aggregate(scan("orders"), &[], [(agg(Sum, "note"), "bad_sum")]);
     assert_rejected(&catalog, &sum_text, "type mismatch in SUM argument: expected INT, found TEXT");
 
-    let valid = aggregate(
-        scan("orders"),
-        &[],
-        [
-            (agg(Sum, "amount"), "sum_amount"),
-            (AggOp::count_star(), "cnt_star"),
-            (agg(Count, "note"), "cnt_note"),
-        ],
-    );
-    assert_eq!(
-        validate_plan(&catalog, &valid),
-        Ok(OutputSchema::with_scopes(
-            vec![
-                out("sum_amount", Int, true),
-                out("cnt_star", Int, false),
-                out("cnt_note", Int, false),
-            ],
-            BTreeSet::from([qualifier("public.orders")]),
-        ))
-    );
+    let aggs = [
+        (agg(Sum, "amount"), "sum_amount"),
+        (AggOp::count_star(), "cnt_star"),
+        (agg(Count, "note"), "cnt_note"),
+    ];
+    let outputs = vec![
+        out("sum_amount", Int, true),
+        out("cnt_star", Int, false),
+        out("cnt_note", Int, false),
+    ];
+    let expected = OutputSchema::with_scopes(outputs, BTreeSet::from([qualifier("public.orders")]));
+    assert_eq!(validate_plan(&catalog, &aggregate(scan("orders"), &[], aggs)), Ok(expected));
 }
 
 #[test]
@@ -405,6 +384,7 @@ fn validates_every_probe_and_every_piece_against_the_columns_it_returns() {
     let returned =
         vec![Piece::Text(String::from("amount is NULL, id = ")), value("id"), count("amount")];
     let unknown_ghost = Err(IrError::UnknownColumn(cref("ghost")));
+    let ambiguous_id = Err(IrError::AmbiguousColumn(ColumnName::new("id")));
     let self_join = join_on_true(scan("orders a"), scan("orders b"));
     let cases = [
         (vec![null_amount(returned)], Ok(())),
@@ -412,10 +392,7 @@ fn validates_every_probe_and_every_piece_against_the_columns_it_returns() {
         (vec![probe(scan("ghost"), vec![])], Err(IrError::UnknownTable(qualifier("public.ghost")))),
         (vec![null_amount(vec![value("ghost")])], unknown_ghost.clone()),
         (vec![null_amount(vec![count("ghost")])], unknown_ghost.clone()),
-        (
-            vec![probe(self_join, vec![value("id")])],
-            Err(IrError::AmbiguousColumn(ColumnName::new("id"))),
-        ),
+        (vec![probe(self_join, vec![value("id")])], ambiguous_id),
         (vec![null_amount(vec![]), null_amount(vec![value("ghost")])], unknown_ghost),
     ];
     for (probes, expected) in cases {
@@ -442,20 +419,16 @@ fn project_and_aggregate_reject_empty_and_duplicate_output_names() {
     let catalog = sample_catalog();
     let bare_null = project(scan("orders"), [(null(), "nothing")]);
     assert_eq!(validate_plan(&catalog, &bare_null), Ok(schema(vec![out("nothing", Text, true)])));
-    let count_named_like_group = [(AggOp::count_star(), "customer_id")];
+    let duplicate_alias = project(scan("orders"), [(col("id"), "x"), (col("amount"), "x")]);
+    let count_named_like_group =
+        aggregate(scan("orders"), &["customer_id"], [(AggOp::count_star(), "customer_id")]);
     assert_outcomes(
         &catalog,
         vec![
             (project(scan("orders"), []), Err(IrError::EmptyProjection)),
-            (
-                project(scan("orders"), [(col("id"), "x"), (col("amount"), "x")]),
-                duplicate_column("x"),
-            ),
+            (duplicate_alias, duplicate_column("x")),
             (aggregate(scan("orders"), &[], []), Err(IrError::EmptyAggregate)),
-            (
-                aggregate(scan("orders"), &["customer_id"], count_named_like_group),
-                duplicate_column("customer_id"),
-            ),
+            (count_named_like_group, duplicate_column("customer_id")),
         ],
     );
 }
@@ -466,19 +439,14 @@ fn aggregate_allows_distinct_qualified_group_by_columns_and_rejects_collisions()
     let on = eq(col("o.customer_id"), col("c.id"));
     let joined = || join(Inner, scan("orders o"), scan("customers c"), on.clone());
     let valid = aggregate(joined(), &["o.id", "c.id"], [(agg(Sum, "o.amount"), "total")]);
-    assert_eq!(
-        validate_plan(&catalog, &valid),
-        Ok(schema(vec![out("o.id", Int, false), out("c.id", Int, false), out("total", Int, true)]))
-    );
-    let alias_collides_with_group = [(AggOp::count_star(), "id")];
+    let expected = vec![out("o.id", Int, false), out("c.id", Int, false), out("total", Int, true)];
+    assert_eq!(validate_plan(&catalog, &valid), Ok(schema(expected)));
+    let collides_with_group = aggregate(joined(), &["o.id", "c.id"], [(AggOp::count_star(), "id")]);
     assert_outcomes(
         &catalog,
         vec![
             (aggregate(joined(), &["o.id", "o.id"], []), duplicate_column("id")),
-            (
-                aggregate(joined(), &["o.id", "c.id"], alias_collides_with_group),
-                duplicate_column("id"),
-            ),
+            (collides_with_group, duplicate_column("id")),
         ],
     );
 }
@@ -991,21 +959,16 @@ mod traversal {
 
     #[test]
     fn scalar_helpers_split_conjuncts_and_map_columns() {
-        let rest = bin(
-            BinaryOp::And,
-            Expr::unary(UnaryOp::Not, col("b")),
-            bin(BinaryOp::Or, col("c"), col("a")),
-        );
+        let not_b = Expr::unary(UnaryOp::Not, col("b"));
+        let rest = bin(BinaryOp::And, not_b, bin(BinaryOp::Or, col("c"), col("a")));
         let predicate = bin(BinaryOp::And, eq(col("a"), int(1)), rest);
         let parts: Vec<_> = predicate.conjuncts().into_iter().map(ToString::to_string).collect();
         assert_eq!(parts, ["a = 1", "NOT b", "c OR a"]);
         let columns: Vec<_> = predicate.columns().into_iter().map(|c| c.column.as_str()).collect();
         assert_eq!(columns, ["a", "b", "c", "a"]);
         let renamed = predicate.try_map_columns::<()>(&mut |c| Ok(col(&format!("t_{}", c.column))));
-        assert_eq!(
-            renamed.map(|e| e.to_string()),
-            Ok("(t_a = 1) AND ((NOT t_b) AND (t_c OR t_a))".to_owned())
-        );
+        let expected = "(t_a = 1) AND ((NOT t_b) AND (t_c OR t_a))";
+        assert_eq!(renamed.map(|e| e.to_string()), Ok(expected.to_owned()));
         assert_eq!(predicate.try_map_columns(&mut |_| Err("stop")), Err("stop"));
         assert_eq!(int(1).children(), Vec::<&ScalarExpression>::new());
     }
