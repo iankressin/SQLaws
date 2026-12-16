@@ -79,13 +79,8 @@ impl Analysis {
         directives: &QueryDirectives,
         spec: VerificationSpec,
     ) {
-        if directives.laws.len() != spec.laws.len()
-            || directives
-                .laws
-                .iter()
-                .zip(&spec.laws)
-                .any(|(directive, claim)| directive.call.law() != &claim.label.law)
-        {
+        let directive_laws = directives.laws.iter().map(|directive| directive.call.law());
+        if !directive_laws.eq(spec.laws.iter().map(|claim| &claim.label.law)) {
             self.warn(text, "Check unavailable: prepared laws do not match the query directives");
             return;
         }
