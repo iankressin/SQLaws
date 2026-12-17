@@ -110,6 +110,28 @@ A reference is one SELECT under the same schema, axioms and bound. Only directiv
 
 Save both files before checking a rewrite in the editor. The checker compares the saved inputs with the editor’s copy. If they differ, save the query again to check the latest version.
 
+### `deterministic()`
+
+Can ties at a cutoff change which rows a caller receives? This law compares two legal selections from the same input, including duplicate copies. It ignores the order in which the result is displayed.
+
+```sql
+-- @law deterministic()
+SELECT player_id, score FROM players
+ORDER BY score DESC NULLS LAST LIMIT 1;
+```
+
+**FAIL** when two players can share the best score. The report identifies a row that appears in one selection and gives its copy count in each.
+
+```sql
+-- @law deterministic()
+SELECT player_id, score FROM players
+ORDER BY score DESC NULLS LAST, player_id LIMIT 1;
+```
+
+**PASS** when `player_id` is unique and non-NULL. Selecting just `score` also passes without the tiebreaker because tied players show the same score. A query can pass even if it returns no rows. This law makes no promise about how many winners there should be.
+
+For grouped reports, adding every grouping column to the sort breaks ties between groups. Choose a bound large enough to exercise the cutoff. For example, `LIMIT 10` over a single table with a bound of three can never drop a row. Both `deterministic()` and `same_as` can pass at that bound and find a difference at a larger one.
+
 ### `unique`
 
 A `PRIMARY KEY` or `UNIQUE` constraint can keep an order ID unique in `orders`. A `JOIN` can still repeat it. This law checks that each key appears at most once in the result.
@@ -471,6 +493,7 @@ Put at least one `-- @law` above the statement. A law can span consecutive `--` 
 | `-- @law finite(column)` | `numeric` output column `column` is never `NULL`, `NaN`, `Infinity` or `-Infinity`. |
 | `-- @law returns(columns = N or name [type], ...)` | Checks the output width, ordered names, or ordered names and sqlws types, even on empty input. Numeric precision and scale must match. Use `not_null` separately. |
 | `-- @law same_as("query.sql")` | Compares rows and copy counts with a reference query on the same inputs. Matches NULLs by position and ignores labels and display order. A tie that changes either result is inconclusive. |
+| `-- @law deterministic()` | Checks that every legal choice at a LIMIT cutoff produces the same visible rows and copy counts. Ignores display order. |
 <!-- laws:end -->
 
 </details>
@@ -675,7 +698,7 @@ A `NULL` or omitted bound is unbounded on that side, an empty range matches no r
 | Join keys, `GROUP BY`, `DISTINCT`, `COUNT(col)` | `<`, `<=`, `>`, `>=`, `+`, `-`, `SUM`, `preserves_sum` |
 | `unique`, `not_null`, and `foreign_key` axioms; a foreign key joins two `opaque` columns; row-count and `opaque`-keyed `by` forms of `preserves_count`, `at_most_once`, and `at_least_once` (and `opaque`-keyed `by` on `preserves_sum`) | Comparing with a column of another type (`text` included); casts such as `id::text`, `NULL::opaque`, or `'…'::uuid` |
 
-`same_as` requires `opaque_nulls = "scalar"` under `[session]` for `IS NULL` or `IS NOT NULL` on an opaque value. Regenerate the schema with `introspect.sql` to check the selected columns. The script writes the setting only when every opaque column has scalar NULL tests. An array has scalar NULL tests even if its elements are rows. For a composite such as `ROW(1, NULL)`, both tests are false. Leave the setting out for composites and domains over composites.
+`same_as` and `deterministic()` require `opaque_nulls = "scalar"` under `[session]` for `IS NULL` or `IS NOT NULL` on an opaque value. Regenerate the schema with `introspect.sql` to check the selected columns. The script writes the setting only when every opaque column has scalar NULL tests. An array has scalar NULL tests even if its elements are rows. For a composite such as `ROW(1, NULL)`, both tests are false. Leave the setting out for composites and domains over composites.
 
 String literals are rejected on `opaque` columns because PostgreSQL parses literals through the column's input function, where multiple spellings denote one value (uppercase and lowercase `uuid`, `jsonb` key order, `inet` `'10.0.0.1'` vs `'10.0.0.1/32'`, `citext` case). Treating a `uuid` as `text` would make `id = 'a0eebc99-...' AND id = 'A0EEBC99-...'` look impossible and yield a false proof. Opaque counterexample cells render as distinct labels `v0`, `v1`, ... (JSON: `{"Opaque": "v0"}`).
 

@@ -551,6 +551,8 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law unique(nulls_distinct = true) | `unique` needs `columns`
 @law not_null() | `not_null` needs `column`
 @law not_null(a, b) | too many arguments for `not_null`
+@law deterministic(id) | too many arguments for `deterministic`
+@law deterministic(by = id) | `deterministic` takes no option `by`
 @law unique(id, nulls_distinct = true, amount) | positional argument after an option
 @law unique(id, nulls_distinct = true,) | expected identifier
 @law unique(id, nulls_distinct = true, nulls_distinct = false) | `nulls_distinct` is given twice
@@ -1076,6 +1078,19 @@ fn opaque_schema(settings: &str) -> SchemaSpec {
     parse_schema(&format!("{settings}t(id int, x opaque)\nr(id int)"))
 }
 
+fn require_opaque_confirmation(law: &str, query: &str) {
+    let sql = header([law], query);
+    let err = prepare_query(&sql, &opaque_schema(""), None).unwrap_err();
+    assert!(err.to_string().contains("opaque_nulls"), "{sql}: {err}");
+    prepare(&opaque_schema("[session]\nopaque_nulls = \"scalar\"\n"), &sql);
+}
+
+#[test]
+fn deterministic_requires_confirmation_for_opaque_null_tests_at_a_cutoff() {
+    let query = "SELECT x IS NULL AS a, x IS NOT NULL AS b FROM t ORDER BY 1 LIMIT 1";
+    require_opaque_confirmation("deterministic()", query);
+}
+
 #[test]
 fn same_as_checks_opaque_null_tests_in_both_statements() {
     let prior = "SELECT id FROM t";
@@ -1134,6 +1149,21 @@ fn opaque_null_tests_leave_other_operations_and_existing_laws_intact() {
     let error = sqlws_frontend::parse_schema_toml(invalid).unwrap_err();
     assert!(error.to_string().contains("scalar"), "{error}");
     assert_eq!(span_text(invalid, &error), "\"yes\"");
+}
+
+#[test]
+fn deterministic_binds_without_arguments_only_as_a_query_law() {
+    let sql = header(["deterministic()"], "SELECT id FROM orders ORDER BY amount LIMIT 1");
+    assert_header(&sql, None, &[["deterministic()", "deterministic"]]);
+    let prepared = prepare(&catalog(), &sql);
+    assert_eq!(labels(&prepared), ["deterministic()"]);
+    assert!(prepared.spec.laws[0].prerequisite.is_none());
+
+    let schema = crate::common::schema_toml(
+        "orders(id int)\n[[axioms]]\nkind = 'deterministic'\ntable = 'orders'",
+    );
+    let error = sqlws_frontend::parse_schema_toml(&schema).unwrap_err();
+    assert!(error.to_string().contains("unknown variant `deterministic`"), "{error}");
 }
 
 #[test]
