@@ -19,6 +19,11 @@ env:
   INSTA_UPDATE: "no"
 
 jobs:
+  node:
+    uses: ./.github/workflows/npm.yml
+    with:
+      ref: ${{ github.sha }}
+
   format:
     name: format
     runs-on: ubuntu-latest
