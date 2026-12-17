@@ -20,6 +20,18 @@ test("unknown parameter types and misspelled options cannot fall back to inferen
   }
 })
 
+test("untyped overrides cannot silently choose one of several fixed values", async () => {
+  const verifier = await sqlws.fromFile(schemaFile)
+  const sql = "SELECT order_id FROM orders WHERE order_id = $1"
+  for (const fixed of [{ Int: "1", Text: "2" }, { Bool: false, Int: "1" }, { Text: "2", Bool: true }, {}, null]) {
+    const query = sqlws.withParams(sql, [{ fixed: fixed as never }])
+    await assert.rejects(verifier.verifySql(query, (law) => [law.unique("order_id")]), {
+      name: "CheckError",
+      message: /Parameter \$1 must have exactly one fixed value/,
+    })
+  }
+})
+
 test("a literal NULL override reaches the verifier", async () => {
   const verifier = await sqlws.fromFile(schemaFile)
   const query = sqlws.withParams("SELECT order_id FROM orders WHERE order_id = $1", [{ fixed: "Null" }])

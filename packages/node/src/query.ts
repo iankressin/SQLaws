@@ -115,8 +115,17 @@ function bindParameter(position: number, name: string | undefined, parameter: Pa
   if (name !== undefined) input.name = name
   if (type !== undefined) input.type = parameterTypes[type]
   if (nullable !== undefined) input.nullable = nullable
-  if (fixed !== undefined) input.fixed = fixed === "Null" ? binding.NullValue.Null : fixed
+  if (fixed !== undefined) input.fixed = bindFixed(position, fixed)
   return input
+}
+
+function bindFixed(position: number, fixed: FixedValue): NonNullable<NativeParameter["fixed"]> {
+  if (fixed === "Null") return binding.NullValue.Null
+  const cell = { ...fixed }
+  if (Object.keys(cell).length !== 1) {
+    throw new CheckError(`Parameter $${position} must have exactly one fixed value.`)
+  }
+  return cell
 }
 
 type FindOverride = (index: number) => Parameter | undefined

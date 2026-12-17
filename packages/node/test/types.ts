@@ -7,6 +7,7 @@ import type { drizzleRenderer } from "../src/drizzle.ts"
 import {
   type ColumnOf,
   type OutputKey,
+  type Parameter,
   type ParameterType,
   type PrismaQuery,
   type PrismaQueryEvent,
@@ -198,6 +199,12 @@ export type ParameterChecks = [
   Expect<Rejects<Domain, { type: "opaque" }>>,
   Expect<Accepts<FixedOptions, { type: "timestamptz" }>>,
   Expect<Rejects<FixedOptions, { type: "uuid" }>>,
+  Expect<Accepts<Parameter, { fixed: "Null" | { Int: string } | { Text: string } | { Bool: boolean } }>>,
+  Expect<Rejects<Parameter, { fixed: {} }>>,
+  Expect<Rejects<Parameter, { fixed: { Int: string; Text: string } }>>,
+  Expect<Rejects<Parameter, { fixed: { Bool: boolean; Int: string } }>>,
+  Expect<Rejects<Parameter, { fixed: { Bool: boolean; Text: string } }>>,
+  Expect<Rejects<Parameter, { fixed: { Bool: boolean; Int: string; Text: string } }>>,
 ]
 
 type OrdersOnly = QueryLaws<typeof orders, "orderId">
