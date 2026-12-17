@@ -141,7 +141,7 @@ impl TextPattern {
 }
 
 impl PatternCase {
-    // In builtin C.UTF-8 the two non-ASCII letters with ASCII simple lowercase mappings
+    // PostgreSQL: In builtin C.UTF-8 the two non-ASCII letters with ASCII simple lowercase mappings
     // are capital dotted I and the Kelvin sign. ILIKE patterns here contain only ASCII.
     fn fold(self, c: char) -> char {
         match self {

@@ -95,7 +95,7 @@ pub(crate) fn reject_duplicates<'a>(
     Ok(())
 }
 
-// SQL compares INT with NUMERIC by promoting the INT, so `2 = 2.0` is TRUE across key columns.
+// SQL: compares INT with NUMERIC by promoting the INT, so `2 = 2.0` is TRUE across key columns.
 pub(crate) fn keys_comparable(left: SqlType, right: SqlType) -> bool {
     left == right || (summable(left) && summable(right))
 }
@@ -111,7 +111,7 @@ pub(crate) fn bind_columns(
     Ok(columns)
 }
 
-// SQL GROUP BY puts every NULL key in one group, so two NULL keys are the same key here.
+// SQL: GROUP BY puts every NULL key in one group, so two NULL keys are the same key here.
 pub(crate) fn same_columns(
     left: &Relation<'_>,
     right: &Relation<'_>,
@@ -121,7 +121,7 @@ pub(crate) fn same_columns(
     Ok(all(parts.collect::<Result<Vec<_>, IrError>>()?))
 }
 
-// SQL promotes INT to NUMERIC when comparing them, so the INT key 2 and the NUMERIC key 2.0 fall in
+// SQL: promotes INT to NUMERIC when comparing them, so the INT key 2 and the NUMERIC key 2.0 fall in
 // one group.
 pub(crate) fn key_cell(cell: &CellValue) -> KeyCell {
     match cell {

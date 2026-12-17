@@ -22,7 +22,7 @@ use super::{Lowerer, Result};
 pub(super) const GROUPING_CLAUSES: &[Clause<Select>] =
     &[("HAVING", |select, _| select.having.as_ref().map(Spanned::span))];
 
-// SELECT DISTINCT matches ORDER BY before eliminating duplicate-insensitive
+// PostgreSQL: SELECT DISTINCT matches ORDER BY before eliminating duplicate-insensitive
 // modifiers and numeric relabels introduced by JOIN USING.
 #[derive(Debug, Eq, PartialEq)]
 struct ArgumentForm {
@@ -160,7 +160,7 @@ impl SelectAggregates {
         for ColumnBinding { target, form, span, .. } in self.bare_columns {
             let resolved =
                 pre_agg_schema.resolve(&target).map_err(|source| lowerer.ir_error(source, span))?;
-            // A grouped column permits a relabel of that column. Grouping by the
+            // PostgreSQL: A grouped column permits a relabel of that column. Grouping by the
             // relabeled expression alone does not group the original column.
             let grouped = self.grouped_columns.get(resolved);
             if !grouped.is_some_and(|key| *key == ColumnForm::Direct || *key == form) {

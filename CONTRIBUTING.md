@@ -1,6 +1,6 @@
 # Contributing
 
-Read [`AGENTS.md`](AGENTS.md) first; its rules apply to humans and agents alike.
+Read [`AGENTS.md`](AGENTS.md) and [`docs/architecture.md`](docs/architecture.md) first; their rules apply to humans and agents alike.
 
 ## Toolchain
 
@@ -8,22 +8,23 @@ Read [`AGENTS.md`](AGENTS.md) first; its rules apply to humans and agents alike.
 Install the task runner and cargo plugins once:
 
 ```sh
-cargo install --locked just cargo-nextest cargo-deny cargo-machete
+cargo install --locked just cargo-nextest cargo-insta cargo-deny cargo-machete
 ```
 
 (`cargo binstall` or `brew` work too, as long as the binaries are on `PATH`.)
 
 ## Daily loop
 
-| Command          | What it runs                                                          |
-| ---------------- | --------------------------------------------------------------------- |
-| `just fmt`       | `cargo fmt --all`                                                     |
-| `just lint`      | `cargo clippy --workspace --all-targets -- -D warnings`               |
-| `just docs`      | `cargo doc` with `RUSTDOCFLAGS=-D warnings`                           |
-| `just test`      | `cargo nextest run` + doctests, with `INSTA_UPDATE=no`                |
-| `just check-law` | Law isolation against the current branch's base                       |
-| `just policy`    | Law isolation, `cargo deny`, `cargo machete` and hygiene checks       |
-| `just check`     | All of the above, cheapest first. This is the definition of done.     |
+| Command             | What it runs                                                                        |
+| ------------------- | ----------------------------------------------------------------------------------- |
+| `just fmt`          | `cargo fmt --all`                                                                   |
+| `just lint`         | `cargo clippy --locked --workspace --all-targets -- -D warnings`                    |
+| `just docs`         | `cargo doc --locked` with `RUSTDOCFLAGS=-D warnings`                                |
+| `just test`         | `cargo insta test --check --unreferenced reject` (via `nextest`) + bounded doctests |
+| `just check-law`    | Law isolation against the current branch's base                                     |
+| `just check-policy` | Workspace manifests, `CODEOWNERS`, `#[expect]`, comments, errors, IR walks, ADRs    |
+| `just policy`       | Law isolation, policy checks, `cargo deny --all-features`, `cargo machete`, hygiene |
+| `just check`        | All of the above, cheapest first. This is the definition of done.                   |
 
 CI runs the same `just` recipes, so a green `just check` locally means a green pipeline.
 
@@ -64,8 +65,9 @@ needed. For offline or fully static builds, compile Z3 from source instead (slow
 cargo build -p sqlws-solver --no-default-features --features vendored-z3
 ```
 
-Do not pass `--all-features` to workspace-wide commands; it would enable `vendored-z3` and
-compile Z3 from source.
+Do not pass `--all-features` to workspace-wide build or test commands; it would enable
+`vendored-z3` and compile Z3 from source. (`just policy` passes `--all-features` only to
+`cargo deny`, which inspects metadata without compiling.)
 
 If linking fails with `Invalid archive terminator` for `libz3.a`, an earlier download was cut
 short. The `z3-sys` build script never re-downloads into an existing directory, so run

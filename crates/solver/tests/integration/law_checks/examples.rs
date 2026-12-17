@@ -55,6 +55,12 @@ fn check_example(session: &mut DuckDbSession, entry_forms: Forms, example: &Exam
     check_solver(&claim, example);
 }
 
+fn validated_subject<'c>(example: &Example, catalog: &'c Catalog) -> Relation<'c> {
+    example.site_subject(catalog).unwrap_or_else(|err| {
+        panic!("{}: the query must validate over the catalog: {err:?}", example.name)
+    })
+}
+
 fn check_duckdb(session: &mut DuckDbSession, claim: &Claim, example: &Example) {
     let (catalog, dataset, name) = (example.catalog(), example.dataset(), example.name);
     subject_is_query_output(session, example).unwrap_or_else(|err| {
@@ -73,9 +79,7 @@ fn subject_is_query_output(
         return Ok(());
     };
     let (catalog, dataset) = (example.catalog(), example.dataset());
-    let subject = example.site_subject(&catalog).unwrap_or_else(|err| {
-        panic!("{}: the query must validate over the catalog: {err:?}", example.name)
-    });
+    let subject = validated_subject(example, &catalog);
     let hints = OutputTypeHints::from_schema(subject.columns());
     let output = session.execute_one_with_hints(&render_sql(plan), &catalog, &dataset, &hints)?;
     assert_bag_eq(&dataset[&example.subject], &output)

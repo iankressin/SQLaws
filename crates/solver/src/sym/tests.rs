@@ -34,16 +34,20 @@ fn typed_nulls_report_their_type_and_zero_payload_and_expose_only_their_own_acce
     }
 }
 
-const KLEENE_INPUTS: [(bool, bool, TriBool); 4] =
-    [(false, true, True), (false, false, False), (true, false, Unknown), (true, true, Unknown)];
+const KLEENE_INPUTS: [(Nullity, bool, TriBool); 4] = [
+    (Nullity::Present, true, True),
+    (Nullity::Present, false, False),
+    (Nullity::Null, false, Unknown),
+    (Nullity::Null, true, Unknown),
+];
 
 #[test]
 fn kleene_truth_tables_and_symbolic_identities_hold() {
-    for (is_null, val, kind) in KLEENE_INPUTS {
-        let lhs = mk_bool(is_null, val);
+    for (nullity, val, kind) in KLEENE_INPUTS {
+        let lhs = mk_bool(nullity, val);
         assert_eq!(eval_z3_bool(&lhs.kleene_not().val), !val);
-        for (r_null, r_val, r_kind) in KLEENE_INPUTS {
-            let rhs = mk_bool(r_null, r_val);
+        for (r_nullity, r_val, r_kind) in KLEENE_INPUTS {
+            let rhs = mk_bool(r_nullity, r_val);
             let and = (lhs.kleene_and(&rhs), kind.min(r_kind), "AND");
             let or = (lhs.kleene_or(&rhs), kind.max(r_kind), "OR");
             for (result, expected, op) in [and, or] {
@@ -66,12 +70,17 @@ fn kleene_truth_tables_and_symbolic_identities_hold() {
 fn equality_samples() -> [[SymVal; 4]; 7] {
     let int = |is_null, val| SymVal::Int(mk_int(is_null, val));
     let text = |is_null, val| SymVal::Text(mk_int(is_null, val));
-    let boolean = |is_null, val| SymVal::Bool(mk_bool(is_null, val));
+    let boolean = |nullity, val| SymVal::Bool(mk_bool(nullity, val));
     let (day, noon) = (civil_date(2026, 11, 1), civil_timestamp(2026, 11, 1, 12));
     let (ts, tz) = (timestamp_val, timestamptz_val);
     [
         [int(false, 5), int(false, 6), int(true, 5), int(true, 99)],
-        [boolean(false, true), boolean(false, false), boolean(true, true), boolean(true, false)],
+        [
+            boolean(Nullity::Present, true),
+            boolean(Nullity::Present, false),
+            boolean(Nullity::Null, true),
+            boolean(Nullity::Null, false),
+        ],
         [text(false, 1), text(false, 2), text(true, 1), text(true, 7)],
         [date_val(Some(day)), date_val(Some(Date::INFINITY)), date_val(None), date_val(None)],
         [ts(Some(noon)), ts(Some(Timestamp::NEG_INFINITY)), ts(None), ts(None)],

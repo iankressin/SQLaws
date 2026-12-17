@@ -50,7 +50,7 @@ pub(crate) fn missing<'c>(
         .project(vec![(found_col, k.clone()), (always().into_expression(), hit.clone())])?
         .rename(&found_alias)?;
     let (w, f, mark) = (wanted.col(&k)?, found.col(&k)?, found.col(&hit)?);
-    // LEFT JOIN pads the right side with NULL when no row matches, so a NULL marker means no match.
+    // SQL: LEFT JOIN pads the right side with NULL when no row matches, so a NULL marker means no match.
     wanted
         .join(JoinKind::Left, found, is_true(eq(w.clone(), f)))?
         .filter(all([is_not_null(w.clone()), is_null(mark)]))?

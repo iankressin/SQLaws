@@ -9,20 +9,35 @@ fmt-check:
     cargo fmt --all -- --check
 
 lint:
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --locked --workspace --all-targets -- -D warnings
 
 docs:
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
 
 test profile="default":
-    INSTA_UPDATE=no cargo nextest run --workspace --profile {{profile}}
-    INSTA_UPDATE=no cargo test --workspace --doc
+    cargo metadata --locked --format-version 1 >/dev/null
+    INSTA_UPDATE=no cargo insta test --check --unreferenced reject --test-runner nextest --nextest-profile {{profile}} --disable-nextest-doctest --workspace
+    just doctest
+
+doctest:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if command -v timeout >/dev/null 2>&1; then
+        INSTA_UPDATE=no timeout 120 cargo test --locked --workspace --doc
+    elif command -v gtimeout >/dev/null 2>&1; then
+        INSTA_UPDATE=no gtimeout 120 cargo test --locked --workspace --doc
+    else
+        INSTA_UPDATE=no perl -e 'alarm shift; exec @ARGV' 120 cargo test --locked --workspace --doc
+    fi
 
 check-law name="" base="":
     @cargo run --locked --quiet -p check-law -- {{quote(name)}} {{quote(base)}}
 
-policy: check-law
-    cargo deny check --deny warnings --allow unused-wrapper
+check-policy base="":
+    @cargo run --locked --quiet -p check-policy -- {{quote(base)}}
+
+policy: check-law check-policy
+    cargo deny --all-features check --deny warnings --allow unused-wrapper
     cargo machete
     just source-hygiene
     just snapshot-hygiene
@@ -33,13 +48,13 @@ policy: check-law
 source-hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
-    lint_bypass="$(grep -rnE '#!?\[[[:space:]]*(cfg_attr\(.*)?allow\(' crates --include='*.rs' || true)"
+    lint_bypass="$(grep -rnE '#!?\[[[:space:]]*(cfg_attr\(.*)?allow\(' crates tools --include='*.rs' || true)"
     if [[ -n "$lint_bypass" ]]; then
         echo "#[allow]/#![allow] is banned; use #[expect(lint, reason = \"...\")] on the narrowest item:" >&2
         echo "$lint_bypass" >&2
         exit 1
     fi
-    process_exit="$(grep -rn 'process::exit' crates --include='*.rs' || true)"
+    process_exit="$(grep -rn 'process::exit' crates tools --include='*.rs' || true)"
     if [[ -n "$process_exit" ]]; then
         echo "std::process::exit skips destructors; return std::process::ExitCode from main instead:" >&2
         echo "$process_exit" >&2
@@ -90,4 +105,4 @@ lsp-isolation:
     check_tree sqlws-lsp normal,build,dev 'sqlws|sqlws-solver|z3|z3-sys|duckdb|comfy-table|clap|miette'
     check_tree sqlws normal,build 'sqlws-lsp|lsp-server|ls-types'
 
-check: check-law fmt-check lint docs test policy
+check: check-law check-policy fmt-check lint docs test policy

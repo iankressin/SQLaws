@@ -12,7 +12,7 @@ const DUCKDB_DATE_NEG_INFINITY: i32 = -i32::MAX;
 const DUCKDB_TIMESTAMP_INFINITY: i64 = i64::MAX;
 const DUCKDB_TIMESTAMP_NEG_INFINITY: i64 = -i64::MAX;
 
-// DuckDB stores TIMESTAMP and TIMESTAMPTZ as microseconds since 1970-01-01 and reserves i64::MAX
+// DuckDB: stores TIMESTAMP and TIMESTAMPTZ as microseconds since 1970-01-01 and reserves i64::MAX
 // for 'infinity', so its largest finite value is 294247-01-10 04:00:54.775806, short of
 // PostgreSQL's 294276-12-31 23:59:59.999999; its minimum and its DATE range cover PostgreSQL's.
 pub(crate) fn duckdb_max_timestamp() -> Timestamp {

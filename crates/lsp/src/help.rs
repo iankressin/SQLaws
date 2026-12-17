@@ -60,21 +60,35 @@ pub(crate) fn complete(
     let Some(prefix) = doc.text.get(word.offset..cursor) else { return Vec::new() };
     let Some(range) = position::range(&doc.text, word) else { return Vec::new() };
     let Some(rest) = doc.text.get(end..line.span.offset + line.span.len) else { return Vec::new() };
-    let arguments = rest.trim_start().starts_with('(');
+    let style = if rest.trim_start().starts_with('(') {
+        LawInsertStyle::NameOnly
+    } else if snippets {
+        LawInsertStyle::Snippet
+    } else {
+        LawInsertStyle::Example
+    };
     catalog
         .iter()
         .filter(|item| item.name.as_str().starts_with(prefix))
-        .map(|item| law_item(item, range, arguments, snippets))
+        .map(|item| law_item(item, range, style))
         .collect()
 }
 
-fn law_item(item: &DirectiveHelp, range: Range, arguments: bool, snippets: bool) -> CompletionItem {
-    let (text, format) = if arguments {
-        (item.name.to_string(), InsertTextFormat::PLAIN_TEXT)
-    } else if snippets && let Some(text) = snippet(item) {
-        (text, InsertTextFormat::SNIPPET)
-    } else {
-        (item.example.clone(), InsertTextFormat::PLAIN_TEXT)
+#[derive(Clone, Copy)]
+enum LawInsertStyle {
+    NameOnly,
+    Snippet,
+    Example,
+}
+
+fn law_item(item: &DirectiveHelp, range: Range, style: LawInsertStyle) -> CompletionItem {
+    let (text, format) = match style {
+        LawInsertStyle::NameOnly => (item.name.to_string(), InsertTextFormat::PLAIN_TEXT),
+        LawInsertStyle::Snippet => snippet(item).map_or_else(
+            || (item.example.clone(), InsertTextFormat::PLAIN_TEXT),
+            |text| (text, InsertTextFormat::SNIPPET),
+        ),
+        LawInsertStyle::Example => (item.example.clone(), InsertTextFormat::PLAIN_TEXT),
     };
     CompletionItem {
         label: item.name.to_string(),
