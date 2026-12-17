@@ -52,7 +52,7 @@ impl CastType {
         }
     }
 
-    // PostgreSQL's pg_cast among the modeled types: text converts to and from every type through
+    // PostgreSQL: pg_cast among the modeled types: text converts to and from every type through
     // the I/O functions, integers and numeric convert among themselves, date/timestamp/timestamptz
     // convert among themselves, and boolean converts only to and from the 4-byte integer.
     pub(super) const fn explicit_cast_from(self, source: SqlType) -> ExplicitCast {
@@ -168,7 +168,7 @@ impl CastTarget {
     }
 }
 
-// PostgreSQL accepts varchar lengths from 1 to 10485760 characters and has no length units.
+// PostgreSQL: accepts varchar lengths from 1 to 10485760 characters and has no length units.
 const fn is_valid_varchar_length(length: Option<&CharacterLength>) -> bool {
     match length {
         None => true,
@@ -179,7 +179,7 @@ const fn is_valid_varchar_length(length: Option<&CharacterLength>) -> bool {
     }
 }
 
-// PostgreSQL reads numeric(p) as numeric(p,0).
+// PostgreSQL: reads numeric(p) as numeric(p,0).
 fn numeric_typmod(info: &ExactNumberInfo) -> Result<Option<NumericTypmod>, NumericError> {
     let (precision, scale) = match *info {
         ExactNumberInfo::None => return Ok(None),

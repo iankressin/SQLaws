@@ -108,7 +108,7 @@ impl Lowerer<'_> {
         Ok([resolve(self, left, right_type)?, resolve(self, right, left_type)?])
     }
 
-    // PostgreSQL resolves an unknown-typed string literal added to or subtracted from a numeric
+    // PostgreSQL: resolves an unknown-typed string literal added to or subtracted from a numeric
     // operand as numeric; any other unknown-typed operand of `+` or `-` is read as text here.
     pub(super) fn resolve_arithmetic_operand(
         &self,
@@ -119,13 +119,13 @@ impl Lowerer<'_> {
             Operand::Untyped { text, span } if counterpart == Some(SqlType::Numeric) => {
                 self.untyped_numeric(&text, span)
             }
-            // PostgreSQL resolves a string literal with no typed counterpart as `text`.
+            // PostgreSQL: resolves a string literal with no typed counterpart as `text`.
             Operand::Untyped { text, .. } => Ok(ScalarExpression::Literal(Literal::Text(text))),
             Operand::Typed(expr) => Ok(expr),
         }
     }
 
-    // PostgreSQL resolves an unknown-typed string literal compared with a typed operand as a value
+    // PostgreSQL: resolves an unknown-typed string literal compared with a typed operand as a value
     // of that operand's type.
     pub(super) fn resolve_operand(
         &self,
@@ -136,7 +136,7 @@ impl Lowerer<'_> {
             Operand::Untyped { text, span } => (text, span),
             Operand::Typed(expr) => return Ok(expr),
         };
-        // PostgreSQL reads a string literal compared with an opaque operand through the input
+        // PostgreSQL: reads a string literal compared with an opaque operand through the input
         // function of the unmodelled type, which can give distinct spellings one value (`uuid`
         // ignores letter case, `jsonb` key order, `inet` a `/32` suffix), so the literal's value
         // cannot be modelled.
@@ -154,7 +154,7 @@ impl Lowerer<'_> {
         self.parse_numeric_text(text, span).map(Literal::Numeric).map(ScalarExpression::Literal)
     }
 
-    // PostgreSQL compares different temporal types by converting the narrower operand to the wider
+    // PostgreSQL: compares different temporal types by converting the narrower operand to the wider
     // type (date -> timestamp -> timestamptz). A literal being converted is folded into the other
     // operand's type; when the converted operand is not a literal, the wider literal is placed in
     // the narrower operand's domain instead, which gives the same truth value for every value.
@@ -170,7 +170,7 @@ impl Lowerer<'_> {
         let Some((lhs, rhs)) = operands.filter(|(lhs, rhs)| lhs.ty != rhs.ty) else {
             return Ok(op.apply(left, right));
         };
-        // SQL comparison operators are strict: a NULL operand makes the result NULL without
+        // SQL: comparison operators are strict: a NULL operand makes the result NULL without
         // converting the other operand, so a typed NULL of another temporal type can take the
         // other operand's type.
         if lhs.is_typed_null {
@@ -188,7 +188,7 @@ impl Lowerer<'_> {
             Side::Left => (&right, op.flipped()),
         };
         let (bound_op, bound) = comparison_bound(column_op, placement);
-        // PostgreSQL converts a date or timestamp operand compared with a timestamptz to
+        // PostgreSQL: converts a date or timestamp operand compared with a timestamptz to
         // timestamptz in the session time zone. Across a daylight-saving transition that
         // conversion skips or repeats instants, so the operand values satisfying the comparison
         // need not be those on one side of the literal's wall-clock time.
@@ -237,7 +237,7 @@ fn literal_conversion(left: TemporalOperand, right: TemporalOperand) -> Option<L
     Some(LiteralConversion { literal_side: wide.side, value, target: narrow.ty })
 }
 
-// A literal that falls strictly between two consecutive values of the kept operand's type equals
+// PostgreSQL: A literal that falls strictly between two consecutive values of the kept operand's type equals
 // none of them: `=` is FALSE and `<>` TRUE for every non-NULL operand, which comparing with
 // -infinity expresses while keeping the NULL result for a NULL operand.
 pub(super) fn comparison_bound(

@@ -93,7 +93,7 @@ impl Decoder {
         FieldMask::DATE
     }
 
-    // A month name after a lone number makes that number the day: `1 Nov 2026`.
+    // PostgreSQL: A month name after a lone number makes that number the day: `1 Nov 2026`.
     fn month_name(&mut self, month: u8) -> FieldMask {
         let number_was_day = self.seen.contains(FieldMask::MONTH)
             && !self.text_month

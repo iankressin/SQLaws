@@ -10,7 +10,7 @@ pub(super) const UNCONSTRAINED_NUMERIC_SCALE: u8 = 6;
 
 pub(super) const UNCONSTRAINED_NUMERIC_TYPE: &str = "DECIMAL(38, 6)";
 
-// DuckDB reads a bare NUMERIC as DECIMAL(18,3) and rounds silently, so every numeric column is
+// DuckDB: reads a bare NUMERIC as DECIMAL(18,3) and rounds silently, so every numeric column is
 // declared at DuckDB's full width with the PostgreSQL scale when the bounded domain fits 38 digits.
 pub(super) fn duckdb_numeric_scale(typmod: Option<NumericTypmod>) -> Result<u8, OracleError> {
     let Some(typmod) = typmod else {

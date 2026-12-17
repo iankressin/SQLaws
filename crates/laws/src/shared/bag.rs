@@ -46,7 +46,7 @@ pub fn needs_comparison(query: &Relation<'_>) -> bool {
         return false;
     }
     let RelationalExpression::Aggregate { group_by, .. } = input else { return true };
-    // GROUP BY produces one row per key tuple, including tuples containing NULL.
+    // SQL: GROUP BY produces one row per key tuple, including tuples containing NULL.
     let ordered = |column| {
         limit.keys.iter().any(|key| matches!(&key.expr, ScalarExpression::Column(c) if c == column))
     };
@@ -147,7 +147,7 @@ fn independent<'c>(
 ) -> Result<Relation<'c>, IrError> {
     let used = limit_ids(first);
     let available = (0..).map(LimitId).filter(|id| !used.contains(id));
-    // Each distinct LIMIT gets an independent choice. Repeated reads of a
+    // SQL: each distinct LIMIT gets an independent choice. Repeated reads of a
     // materialized CTE still share the same choice within one evaluation.
     let ids = limit_ids(other.plan()).into_iter().zip(available).collect();
     let plan = remap(other.plan().clone(), &ids);

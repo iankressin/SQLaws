@@ -1,4 +1,5 @@
 mod codeowners;
+mod comments;
 mod expects;
 mod git;
 mod manifests;
@@ -37,6 +38,7 @@ fn check(out: &mut dyn Write) -> io::Result<()> {
     let workspace = manifests::check(&mut violations)?;
     codeowners::check(&workspace.members, &mut violations)?;
     expects::check(&diff, &workspace.allowed_expects, &mut violations)?;
+    comments::check(&diff, &mut violations)?;
     regressions::check(&diff, &mut violations)?;
     if !violations.is_empty() {
         return Err(io::Error::other(violations.join("\n")));

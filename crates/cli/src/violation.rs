@@ -51,7 +51,7 @@ fn witness_cell<'r>(
 }
 
 fn sentence_cell(value: &CellValue) -> String {
-    // SQL SUM over zero non-NULL rows returns NULL, so a total in the sentence can be the SQL NULL.
+    // SQL: SUM over zero non-NULL rows returns NULL, so a total in the sentence can be the SQL NULL.
     if value.is_null() { String::from("NULL") } else { format_cell(value) }
 }
 

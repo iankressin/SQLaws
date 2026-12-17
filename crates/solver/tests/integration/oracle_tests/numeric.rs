@@ -97,7 +97,7 @@ fn duckdb_sum_over_numeric_ignores_nulls_and_is_null_without_values() {
     let sql = "SELECT SUM(amount) AS total, SUM(qty) AS qty_total FROM orders";
     let with_nulls = amounts("1 2 10.25; 2 NULL 10.25; 3 -5 NULL; 4 NULL -0.5");
     assert_eq!(with_nulls.execute(sql), Ok(rows("total qty_total", "20.0 -3")));
-    // SQL SUM over zero non-NULL rows returns NULL, for an empty table and an all-NULL column.
+    // SQL: SUM over zero non-NULL rows returns NULL, for an empty table and an all-NULL column.
     for data in ["", "1 NULL NULL"] {
         assert_eq!(amounts(data).execute(sql), Ok(rows("total qty_total", "NULL NULL")));
     }

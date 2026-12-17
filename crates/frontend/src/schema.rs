@@ -123,7 +123,7 @@ fn parse_numeric_with_typmod<E: de::Error>(raw: &str) -> Result<ColumnType, E> {
     Ok(ColumnType::numeric(Some(typmod)))
 }
 
-// PostgreSQL's numeric(p) means numeric(p,0); the scale may be negative.
+// PostgreSQL: numeric(p) means numeric(p,0); the scale may be negative.
 fn parse_typmod_numbers(modifiers: &str) -> Option<(u64, i64)> {
     let (precision, scale) = modifiers.split_once(',').unwrap_or((modifiers, "0"));
     let precision = precision.trim_ascii();
@@ -164,7 +164,7 @@ fn default_search_path() -> Vec<SchemaName> {
     vec![SchemaName::public()]
 }
 
-// PostgreSQL rejects zero-length and NUL-containing catalog identifiers.
+// PostgreSQL: rejects zero-length and NUL-containing catalog identifiers.
 pub(crate) fn validate_identifier<E: de::Error>(kind: &str, name: String) -> Result<String, E> {
     if name.is_empty() {
         return Err(E::custom(format!("{kind} cannot be empty")));
@@ -202,7 +202,7 @@ fn search_path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<SchemaN
     Ok(search_path)
 }
 
-// PostgreSQL rejects an empty TimeZone setting and a zone name its time zone database lacks;
+// PostgreSQL: rejects an empty TimeZone setting and a zone name its time zone database lacks;
 // any other text is a UTC offset or a zone name.
 fn time_zone<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SessionTimeZone, D::Error> {
     let setting = String::deserialize(deserializer)?;
@@ -256,7 +256,7 @@ impl<'de> Deserialize<'de> for RawAxiom {
     }
 }
 
-// SQL column nullability defaults to true unless NOT NULL is declared.
+// SQL: column nullability defaults to true unless NOT NULL is declared.
 fn default_nullable() -> bool {
     true
 }
@@ -286,7 +286,7 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
     Ok(SchemaSpec { catalog, axioms, default_max_bound, session, opaque_nulls })
 }
 
-// Every text column takes the session's collation, as PostgreSQL columns take the database default.
+// PostgreSQL: Every text column takes the session's collation, as PostgreSQL columns take the database default.
 fn build_catalog(
     raw_tables: Vec<RawTable>,
     collation: Option<Collation>,
