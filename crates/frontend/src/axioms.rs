@@ -1,15 +1,16 @@
 use std::fmt;
 
-use serde::de;
+use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use sqlws_ir::{Catalog, Claim, ColumnName, LawName, RelationName, SchemaName};
 use sqlws_laws::{
-    Call, Form, Host, LawError, Param, Params, Site, Value, axiom_subject, bind, forms, params,
+    Call, Form, Host, LawError, OutputContract, Param, Params, Site, Value, axiom_subject, bind,
+    forms, params,
 };
 
 use crate::directives::laws_with_form;
 use crate::error::{FrontendError, law_error};
 use crate::host::SessionHost;
-use crate::schema::validate_identifier;
+use crate::schema::{named_column_type, validate_identifier};
 use crate::temporal::SessionSettings;
 
 const KIND: &str = "kind";
@@ -22,7 +23,8 @@ enum FieldKind {
     Columns,
     Flag,
     Keyword(&'static [&'static str]),
-    QueryParameter,
+    Output,
+    Reference,
     KeyMap,
 }
 
@@ -37,9 +39,55 @@ const fn field(name: &'static str, kind: FieldKind, required: bool) -> Field {
     Field { name, kind, required }
 }
 
-pub(crate) fn axiom_call<E: de::Error>(entry: toml::Table) -> Result<Call, E> {
-    let (law, params) = axiom_law(entry.get(KIND))?;
-    read_call(law, &params, entry)
+#[doc = "A query law with the same table lookup rules as a `-- @law` directive. An output declaration is a column count, an array of names or an array of `[name, type]` pairs with `schema.toml` types."]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LawCall(pub Call);
+
+#[doc = "An input assumption in `[[axioms]]` format. Omitted schemas default to `public`."]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AxiomCall(pub Call);
+
+impl<'de> Deserialize<'de> for LawCall {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entry = deserializer.deserialize_map(DeclarationVisitor(Form::Law))?;
+        declared_call(Form::Law, entry).map(Self)
+    }
+}
+
+impl<'de> Deserialize<'de> for AxiomCall {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entry = deserializer.deserialize_map(DeclarationVisitor(Form::Axiom))?;
+        declared_call(Form::Axiom, entry).map(Self)
+    }
+}
+
+struct DeclarationVisitor(Form);
+
+impl<'de> Visitor<'de> for DeclarationVisitor {
+    type Value = toml::Table;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.0 {
+            Form::Law => "a law table",
+            Form::Axiom => "an axiom table",
+        })
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut entry = toml::Table::new();
+        while let Some((key, value)) = map.next_entry::<String, toml::Value>()? {
+            if entry.contains_key(&key) {
+                return Err(de::Error::custom(format!("duplicate field `{key}`")));
+            }
+            entry.insert(key, value);
+        }
+        Ok(entry)
+    }
+}
+
+fn declared_call<E: de::Error>(form: Form, entry: toml::Table) -> Result<Call, E> {
+    let (law, params) = declared_law(form, entry.get(KIND))?;
+    read_call(form, law, &params, entry)
 }
 
 pub(crate) fn bind_axioms(
@@ -57,53 +105,61 @@ pub(crate) fn bind_axioms(
 }
 
 fn bind_axiom(call: &Call, host: &SessionHost<'_>) -> Result<Vec<Claim>, LawError> {
-    let subject = host.relation(&axiom_subject(call)?)?;
-    bind(call, &Site { subject: &subject, host, form: Form::Axiom })
+    let call = with_public_schemas(call.clone(), &params(call.law())?);
+    let subject = host.relation(&axiom_subject(&call)?)?;
+    bind(&call, &Site { subject: &subject, host, form: Form::Axiom })
 }
 
-fn axiom_law<E: de::Error>(kind: Option<&toml::Value>) -> Result<(LawName, Params), E> {
+fn declared_law<E: de::Error>(
+    form: Form,
+    kind: Option<&toml::Value>,
+) -> Result<(LawName, Params), E> {
     let Some(kind) = kind else { return Err(E::missing_field(KIND)) };
     let Some(name) = kind.as_str() else {
         return Err(E::custom(format!("invalid type for `{KIND}`: expected a string")));
     };
     let law = LawName::new(name);
-    let has_axiom_form = forms(&law).is_ok_and(|forms| forms.has(Form::Axiom));
-    let Some(params) = params(&law).ok().filter(|_| has_axiom_form) else {
-        let laws = laws_with_form(Form::Axiom);
+    let has_form = forms(&law).is_ok_and(|forms| forms.has(form));
+    let Some(params) = params(&law).ok().filter(|_| has_form) else {
+        let laws = laws_with_form(form);
         return Err(E::custom(format!("unknown variant `{name}`, {}", one_of(&laws, "variants"))));
     };
     Ok((law, params))
 }
 
-fn read_call<E: de::Error>(law: LawName, params: &Params, entry: toml::Table) -> Result<Call, E> {
-    let fields = axiom_fields(params);
+fn read_call<E: de::Error>(
+    form: Form,
+    law: LawName,
+    params: &Params,
+    entry: toml::Table,
+) -> Result<Call, E> {
+    let fields = call_fields(form, params);
     let mut call = Call::new(law);
     for (key, value) in entry.into_iter().filter(|(key, _)| key != KIND) {
         let Some(field) = fields.iter().find(|field| field.name == key) else {
-            let known = params.fields(Form::Axiom);
+            let known = params.fields(form);
             return Err(E::custom(format!("unknown field `{key}`, {}", one_of(&known, "fields"))));
         };
         call = call.with(field.name, field_value(field, &value)?);
     }
-    for field in &fields {
-        if call.get(field.name).is_some() {
-            continue;
-        }
-        if field.required {
-            return Err(E::missing_field(field.name));
-        }
-        match field.kind {
-            FieldKind::Schema => call = call.with(field.name, Value::Schema(SchemaName::public())),
-            FieldKind::Table
-            | FieldKind::Column
-            | FieldKind::Columns
-            | FieldKind::Keyword(_)
-            | FieldKind::QueryParameter
-            | FieldKind::Flag
-            | FieldKind::KeyMap => {}
-        }
+    let is_missing = |field: &&Field| field.required && call.get(field.name).is_none();
+    if let Some(field) = fields.iter().find(is_missing) {
+        return Err(E::missing_field(field.name));
     }
-    Ok(call)
+    match form {
+        Form::Law => Ok(call),
+        Form::Axiom => Ok(with_public_schemas(call, params)),
+    }
+}
+
+fn with_public_schemas(call: Call, params: &Params) -> Call {
+    let fields = call_fields(Form::Axiom, params).into_iter();
+    fields.filter(|field| field.kind == FieldKind::Schema).fold(call, |call, field| {
+        if call.get(field.name).is_some() {
+            return call;
+        }
+        call.with(field.name, Value::Schema(SchemaName::public()))
+    })
 }
 
 fn one_of<T: fmt::Display>(names: &[T], nothing: &str) -> String {
@@ -116,11 +172,14 @@ fn one_of<T: fmt::Display>(names: &[T], nothing: &str) -> String {
     }
 }
 
-fn axiom_fields(params: &Params) -> Vec<Field> {
-    let mut fields = vec![
-        field(params.subject.table, FieldKind::Table, true),
-        field(params.subject.schema, FieldKind::Schema, false),
-    ];
+fn call_fields(form: Form, params: &Params) -> Vec<Field> {
+    let mut fields = match form {
+        Form::Law => Vec::new(),
+        Form::Axiom => vec![
+            field(params.subject.table, FieldKind::Table, true),
+            field(params.subject.schema, FieldKind::Schema, false),
+        ],
+    };
     for param in params.positional {
         push_fields(param, true, &mut fields);
     }
@@ -146,9 +205,8 @@ fn push_fields(param: &Param, positional: bool, fields: &mut Vec<Field>) {
         Param::Keyword { field: name, choices } => {
             fields.push(field(name, FieldKind::Keyword(choices), positional));
         }
-        Param::Reference(name) | Param::Output(name) => {
-            fields.push(field(name, FieldKind::QueryParameter, positional));
-        }
+        Param::Output(name) => fields.push(field(name, FieldKind::Output, positional)),
+        Param::Reference(name) => fields.push(field(name, FieldKind::Reference, positional)),
         Param::Flag(name) => fields.push(field(name, FieldKind::Flag, false)),
         Param::KeyMap(name) => fields.push(field(name, FieldKind::KeyMap, false)),
         Param::Arrow(from, to) => {
@@ -171,7 +229,8 @@ fn field_value<E: de::Error>(field: &Field, value: &toml::Value) -> Result<Value
             let names = strings(value).ok_or_else(|| invalid_type(field, "an array of strings"))?;
             names.into_iter().map(column_name).collect::<Result<_, _>>().map(Value::Columns)
         }
-        FieldKind::QueryParameter => Err(E::custom(format!("{} requires a query", field.name))),
+        FieldKind::Output => output_contract(field, value).map(Value::Output),
+        FieldKind::Reference => name(field, value, "reference name").map(Value::Reference),
         FieldKind::Keyword(choices) => choices
             .iter()
             .copied()
@@ -189,6 +248,24 @@ fn field_value<E: de::Error>(field: &Field, value: &toml::Value) -> Result<Value
             columns.collect::<Result<_, _>>().map(Value::Pairs)
         }
     }
+}
+
+fn output_contract<E: de::Error>(field: &Field, value: &toml::Value) -> Result<OutputContract, E> {
+    if let Some(width) = value.as_integer().and_then(|width| usize::try_from(width).ok())
+        && width > 0
+    {
+        return Ok(OutputContract::Width(width));
+    }
+    if let Some(names) = strings(value).filter(|names| !names.is_empty()) {
+        let names = names.into_iter().map(column_name);
+        return names.collect::<Result<_, _>>().map(OutputContract::Names);
+    }
+    let pairs = string_pairs(value).filter(|pairs| !pairs.is_empty()).ok_or_else(|| {
+        invalid_type(field, "a positive integer, an array of names or an array of [name, type]")
+    })?;
+    let columns =
+        pairs.into_iter().map(|[name, ty]| Ok((column_name(name)?, named_column_type(ty)?)));
+    columns.collect::<Result<_, _>>().map(OutputContract::Typed)
 }
 
 fn name<E: de::Error>(field: &Field, value: &toml::Value, kind: &str) -> Result<String, E> {
@@ -217,10 +294,12 @@ mod tests {
     use std::collections::BTreeSet;
 
     use serde::de::value::Error;
-    use sqlws_ir::LawName;
-    use sqlws_laws::{Call, Form, Value, forms, names, params};
+    use sqlws_ir::{ColumnName, ColumnType, LawName, NumericTypmod, SqlType};
+    use sqlws_laws::{
+        Call, Form, OutputContract, Param, Params, SubjectFields, Value, forms, names, params,
+    };
 
-    use super::{axiom_call, axiom_fields, read_call};
+    use super::{call_fields, declared_call, read_call};
     use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
 
     type Case = (&'static str, Result<Call, &'static str>);
@@ -234,14 +313,15 @@ mod tests {
     }
 
     #[test]
-    fn axiom_fields_are_the_registry_fields() {
-        let axiom_laws = names().into_iter().filter(|law| forms(law).unwrap().has(Form::Axiom));
-        for law in axiom_laws {
-            let law_params = params(&law).unwrap();
-            let read: BTreeSet<&str> =
-                axiom_fields(&law_params).iter().map(|field| field.name).collect();
-            let registry: BTreeSet<&str> = law_params.fields(Form::Axiom).into_iter().collect();
-            assert_eq!(read, registry, "{law}");
+    fn call_fields_are_the_registry_fields_of_each_open_form() {
+        for form in [Form::Law, Form::Axiom] {
+            for law in names().into_iter().filter(|law| forms(law).unwrap().has(form)) {
+                let law_params = params(&law).unwrap();
+                let read: BTreeSet<&str> =
+                    call_fields(form, &law_params).iter().map(|field| field.name).collect();
+                let registry: BTreeSet<&str> = law_params.fields(form).into_iter().collect();
+                assert_eq!(read, registry, "{form} {law}");
+            }
         }
     }
 
@@ -250,7 +330,7 @@ mod tests {
         for name in names().into_iter().filter(|law| !forms(law).unwrap().has(Form::Axiom)) {
             let text = format!("kind = '{name}'\ntable = 't'\ncolumns = 2");
             let entry = toml::from_str(&text).unwrap();
-            let error = axiom_call::<Error>(entry).unwrap_err();
+            let error = declared_call::<Error>(Form::Axiom, entry).unwrap_err();
             let prefix = format!("unknown variant `{name}`,");
             assert!(error.to_string().starts_with(&prefix), "{error}");
         }
@@ -290,13 +370,80 @@ mod tests {
         ];
         let interval_base = "table = 't'\nstart = 'a'\nend = 'b'";
         let counted_base = "output_table = 'blocks'";
-        assert_reads(|entry| read_call(law(), &KEYED, entry), "table = 't'", &keyed);
-        assert_reads(|entry| read_call(law(), &INTERVAL, entry), interval_base, &interval);
-        assert_reads(|entry| read_call(law(), &COUNTED, entry), counted_base, &counted);
+        let read = |params| move |entry| read_call(Form::Axiom, law(), params, entry);
+        assert_reads(read(&KEYED), "table = 't'", &keyed);
+        assert_reads(read(&INTERVAL), interval_base, &interval);
+        assert_reads(read(&COUNTED), counted_base, &counted);
     }
 
     #[test]
-    fn axiom_call_keeps_raw_names_fills_public_schemas_and_reads_flags() {
+    fn law_calls_keep_omitted_schemas_omitted_and_refuse_the_subject_table() {
+        let orders = call(&[&("input_table", Value::table("orders"))]);
+        let subject = "unknown field `output_table`, expected one of `input_table`, \
+                       `input_schema`, `output_column`, `filtered`";
+        let counted = [
+            ("input_table = 'orders'", Ok(orders.clone())),
+            (
+                "input_table = 'orders'\ninput_schema = 'billing'",
+                Ok(orders.with("input_schema", Value::schema("billing"))),
+            ),
+            ("input_table = 'orders'\noutput_table = 'out'", Err(subject)),
+            ("", Err("missing field `input_table`")),
+        ];
+        assert_reads(|entry| read_call(Form::Law, law(), &COUNTED, entry), "", &counted);
+    }
+
+    #[test]
+    fn law_calls_read_keywords_references_and_each_output_declaration() {
+        let params = Params {
+            positional: &[
+                Param::Keyword { field: "direction", choices: &["forward", "reverse"] },
+                Param::Output("shape"),
+            ],
+            options: &[Param::Reference("before")],
+            subject: SubjectFields::TABLE,
+        };
+        let shape = |output| {
+            let direction = ("direction", Value::Keyword("reverse"));
+            call(&[&direction]).with("shape", Value::Output(output))
+        };
+        let names = ["id", "Order ID"].map(ColumnName::new).to_vec();
+        let price = ColumnType::numeric(Some(NumericTypmod::from_raw(10, 2).unwrap()));
+        let typed =
+            vec![(ColumnName::new("id"), SqlType::Int.into()), (ColumnName::new("price"), price)];
+        let reference = Value::Reference("x.sql".to_owned());
+        let refused = "invalid type for `shape`: expected a positive integer, an array of names \
+                       or an array of [name, type]";
+        let cases = [
+            ("shape = 2", Ok(shape(OutputContract::Width(2)))),
+            ("shape = ['id', 'Order ID']", Ok(shape(OutputContract::Names(names)))),
+            (
+                "shape = [['id', 'int'], ['price', 'numeric(10,2)']]",
+                Ok(shape(OutputContract::Typed(typed))),
+            ),
+            (
+                "shape = 2\nbefore = 'x.sql'",
+                Ok(shape(OutputContract::Width(2)).with("before", reference)),
+            ),
+            ("shape = 2\nbefore = ''", Err("reference name cannot be empty")),
+            ("shape = 2\nbefore = 1", Err("invalid type for `before`: expected a string")),
+            ("shape = 0", Err(refused)),
+            ("shape = -1", Err(refused)),
+            ("shape = []", Err(refused)),
+            ("shape = ['id', ['price', 'int']]", Err(refused)),
+            ("", Err("missing field `shape`")),
+        ];
+        let read = |entry| read_call(Form::Law, law(), &params, entry);
+        assert_reads(read, "direction = 'reverse'", &cases);
+        let sideways = [(
+            "direction = 'sideways'\nshape = 2",
+            Err("invalid type for `direction`: expected forward or reverse"),
+        )];
+        assert_reads(read, "", &sideways);
+    }
+
+    #[test]
+    fn axiom_calls_keep_raw_names_fill_public_schemas_and_read_flags() {
         let foreign_key = Call::new(LawName::new("foreign_key"))
             .with("child_table", Value::table("Line.Items"))
             .with("child_schema", Value::schema("public"))
@@ -318,6 +465,6 @@ mod tests {
             ("kind = 'unique'\ntable = 't'\ncolumns = ['a']", Ok(unique)),
             ("kind = 'unique'\ntable = 't'\ncolumns = ['a']\nnulls_distinct = 'yes'", Err(flag)),
         ];
-        assert_reads(axiom_call, "", &cases);
+        assert_reads(|entry| declared_call(Form::Axiom, entry), "", &cases);
     }
 }

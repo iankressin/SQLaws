@@ -2,7 +2,7 @@ use sqlws_ir::{ColumnName, IrError, LawName, Prerequisite, Probe, Row, SqlType, 
 
 use crate::call::{Args, Call};
 use crate::example::{Example, QueryCase};
-use crate::host::HostError;
+use crate::host::{HostError, TableRef};
 use crate::params::{Form, Params};
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
@@ -62,6 +62,14 @@ pub(crate) trait Law: Sized {
 
     fn call() -> Call {
         Call::new(Self::name())
+    }
+
+    fn call_on(subject: Option<TableRef>) -> Call {
+        let fields = Self::PARAMS.subject;
+        match subject {
+            None => Self::call(),
+            Some(table) => Self::call().with_table(fields.table, fields.schema, table),
+        }
     }
 }
 

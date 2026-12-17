@@ -435,6 +435,31 @@ sqlws check --schema schema.toml queries/order_report.sql
 
 Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) includes CTEs, inner and left joins, filters, `DISTINCT`, grouping, aggregates and `ORDER BY` with an optional `LIMIT`. Queries with `HAVING` or window functions exit with code `2`.
 
+### Check a query from Rust
+
+Use the `sqlws` crate in your application's tests. Pass the same SQL string your application executes and supply the laws separately. The verifier reads the schema and checks the query without opening a database connection.
+
+```rust
+use sqlws::laws::{CountOptions, preserves_count, unique};
+use sqlws::sql::column;
+use sqlws::Verifier;
+
+fn check_report(sql: &str) -> sqlws::Result<()> {
+    let verifier = Verifier::from_toml(include_str!("../schema.toml"))?;
+    let count = CountOptions::default()
+        .output(column("payment_count"))
+        .by("order_id", column("order_id"));
+    verifier.assert_sql(sql, &[
+        unique(column("order_id")),
+        preserves_count("payments", count),
+    ])
+}
+```
+
+`assert_sql` returns `Error::Violated` with the counterexample if a law fails. Use `verify` to inspect every result and `verify_all` to check a batch of named queries. `with_axioms` derives a verifier for one scenario and keeps the original assumptions intact. Attach `.because("…")` to an axiom to include its justification in the report.
+
+For a query implementing [`sqlws::Query`](crates/cli/src/application.rs), `let row = sqlws::fields!(&query, order_id, total => "payment_count");` checks both Rust fields at compile time. Use `verifier.assert(query, &[unique(row.order_id)])`. The verifier checks the SQL labels referenced by the laws when it reads the query. See the [Rust examples](crates/cli/tests/application.rs) for a complete adapter and scoped assumptions.
+
 ### Check on save
 
 Install the language server alongside the CLI and make sure your editor can find both on `PATH`.

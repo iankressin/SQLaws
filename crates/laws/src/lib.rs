@@ -16,6 +16,13 @@ mod site;
 mod testing;
 
 pub use call::{Call, Value};
+pub mod calls {
+    pub use crate::counts::Comparison;
+    pub use crate::laws::{
+        at_least_once, at_most_once, finite, foreign_key, no_overlap, not_null, preserves_count,
+        preserves_sum, unique,
+    };
+}
 pub use example::{Example, ExampleTable, QueryCase};
 pub use host::{Host, HostError, TableRef};
 pub use law::{DuckDb, Evidence, FilterRefusal, LawDoc, LawError, QueryInput};

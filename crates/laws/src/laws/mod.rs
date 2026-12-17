@@ -16,7 +16,7 @@ mod unique;
 use sqlws_ir::{Claim, ColumnName, LawName, Prerequisite, Probe, Row, TableName};
 
 use crate::call::{Args, Call, Value};
-use crate::counts::Count;
+use crate::counts::{Comparison, Count};
 use crate::example::{Example, QueryCase};
 use crate::host::TableRef;
 use crate::label::label;
@@ -26,6 +26,28 @@ use crate::shared::world::World;
 use crate::site::Site;
 
 type Checks = (Option<Prerequisite>, Vec<Probe>);
+
+pub use finite::check_finite as finite;
+pub use foreign_key::foreign_key;
+pub use no_overlap::no_overlap;
+pub use not_null::not_null;
+pub use preserves_sum::preserves_sum;
+pub use unique::unique;
+
+#[must_use]
+pub fn preserves_count(comparison: Comparison, output: Option<ColumnName>) -> Call {
+    comparison.count::<preserves_count::PreservesCount>(output)
+}
+
+#[must_use]
+pub fn at_most_once(comparison: Comparison, output: Option<ColumnName>) -> Call {
+    comparison.count::<at_most_once::AtMostOnce>(output)
+}
+
+#[must_use]
+pub fn at_least_once(comparison: Comparison, output: Option<ColumnName>) -> Call {
+    comparison.count::<at_least_once::AtLeastOnce>(output)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LawDef {

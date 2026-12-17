@@ -195,23 +195,34 @@ fn next_job<I: Iterator>(queue: &Mutex<I>) -> Option<I::Item> {
     queue.lock().unwrap_or_else(PoisonError::into_inner).next()
 }
 
-fn verify_query(
-    PreparedFile { query, mut prepared }: PreparedFile,
-) -> Result<FileReport, CliError> {
+fn verify_query(PreparedFile { query, prepared }: PreparedFile) -> Result<FileReport, CliError> {
     let bound = prepared.spec.max_bound;
+    let results = solve(prepared).map_err(|error| match error {
+        SolveError::Solver(source) => CliError::Solver { query: query.clone(), source },
+        SolveError::Violation(source) => CliError::Violation { query: query.clone(), source },
+    })?;
+    Ok(FileReport { query, bound, results })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SolveError {
+    #[error("solver error: {0}")]
+    Solver(#[from] SolverError),
+    #[error("cannot describe the violation: {0}")]
+    Violation(#[from] ViolationError),
+}
+
+pub(crate) fn solve(mut prepared: PreparedQuery) -> Result<Vec<ReportedResult>, SolveError> {
     let output_schema = std::mem::take(&mut prepared.output_schema);
     let (plan, specs) = prepared.into_scoped_specs();
     let mut results = Vec::new();
     for spec in specs {
-        let verified = sqlws_solver::verify(&plan, &spec)
-            .map_err(|source| CliError::Solver { query: query.clone(), source })?;
+        let verified = sqlws_solver::verify(&plan, &spec)?;
         for (claim, result) in spec.laws.iter().zip(verified) {
-            let reported = report_result(&spec.catalog, claim, result, &output_schema)
-                .map_err(|source| CliError::Violation { query: query.clone(), source })?;
-            results.push(reported);
+            results.push(report_result(&spec.catalog, claim, result, &output_schema)?);
         }
     }
-    Ok(FileReport { query, bound, results })
+    Ok(results)
 }
 
 fn report_result(

@@ -4,6 +4,7 @@ use sqlws_ir::{
 
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable};
+use crate::host::TableRef;
 use crate::law::{DuckDb, Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::logic::{TwoValued, any, eq, is_null, is_true};
@@ -16,6 +17,11 @@ const NOT_FINITE: [Numeric; 3] = [Numeric::NaN, Numeric::Infinity, Numeric::NegI
 pub(crate) struct Finite {
     column: ColumnName,
     cell: ScalarExpression,
+}
+
+#[must_use]
+pub fn check_finite(subject: Option<TableRef>, column: ColumnName) -> Call {
+    Finite::call_on(subject).with("column", Value::Column(column))
 }
 
 impl Law for Finite {

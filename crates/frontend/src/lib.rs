@@ -3,6 +3,7 @@
 //!
 //! This crate never talks to the solver.
 
+pub mod application;
 mod axioms;
 mod directives;
 mod error;

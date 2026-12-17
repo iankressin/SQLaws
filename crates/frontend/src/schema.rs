@@ -1,15 +1,14 @@
 use std::collections::BTreeMap;
-use std::fmt;
 
 use serde::Deserialize;
-use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::de::{self, Deserializer};
 use sqlws_ir::{
     Catalog, Claim, Collation, ColumnDef, ColumnName, ColumnType, NumericTypmod, RelationName,
     SchemaName, SqlType, TableName, TableSchema, VerificationBound, validate_catalog,
 };
 use sqlws_laws::Call;
 
-use crate::axioms::{axiom_call, bind_axioms};
+use crate::axioms::{AxiomCall, bind_axioms};
 use crate::error::FrontendError;
 use crate::span::from_byte_range;
 use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone, TZDB_RELEASE, TextCollation};
@@ -38,6 +37,39 @@ pub struct SchemaSpec {
 }
 
 impl SchemaSpec {
+    #[doc = "Uses the default session and bound.\n\n# Errors\nRejects invalid or empty catalogs."]
+    pub fn from_catalog(catalog: Catalog) -> Result<Self, FrontendError> {
+        let bound = verification_bound(None)?;
+        Self::validated(catalog, SessionSettings::default(), OpaqueNulls::default(), bound)
+    }
+
+    #[doc = "Derives an independent schema. Omitted axiom schemas default to `public`.\n\n# Errors\nRejects invalid axioms."]
+    pub fn with_axioms(&self, calls: &[Call]) -> Result<Self, FrontendError> {
+        let mut derived = self.clone();
+        derived.extend_axioms(calls)?;
+        Ok(derived)
+    }
+
+    #[doc = "# Errors\nRejects invalid axioms and leaves the schema unchanged on failure."]
+    pub fn extend_axioms(&mut self, calls: &[Call]) -> Result<&[Claim], FrontendError> {
+        let first = self.axioms.len();
+        self.axioms.extend(bind_axioms(calls, &self.catalog, &self.session)?);
+        Ok(self.axioms.split_at(first).1)
+    }
+
+    fn validated(
+        catalog: Catalog,
+        session: SessionSettings,
+        opaque_nulls: OpaqueNulls,
+        default_max_bound: VerificationBound,
+    ) -> Result<Self, FrontendError> {
+        if catalog.tables.is_empty() {
+            return Err(FrontendError::EmptyCatalog);
+        }
+        validate_catalog(&catalog).map_err(|source| FrontendError::Ir { source, span: None })?;
+        Ok(Self { catalog, axioms: Vec::new(), default_max_bound, session, opaque_nulls })
+    }
+
     #[must_use]
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
@@ -62,13 +94,31 @@ impl SchemaSpec {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawSchema {
+pub(crate) struct RawSchema {
     max_bound: Option<usize>,
     session: Option<RawSession>,
     #[serde(default)]
     tables: Vec<RawTable>,
     #[serde(default)]
-    axioms: Vec<RawAxiom>,
+    axioms: Vec<AxiomCall>,
+}
+
+impl RawSchema {
+    pub(crate) fn build(self) -> Result<SchemaSpec, FrontendError> {
+        let default_max_bound = verification_bound(self.max_bound)?;
+        let (session, opaque_nulls) =
+            self.session.map(RawSession::into_settings).unwrap_or_default();
+        let catalog = build_catalog(self.tables, session.text_collation.collation())?;
+        let calls: Vec<Call> = self.axioms.into_iter().map(|AxiomCall(call)| call).collect();
+        let mut schema = SchemaSpec::validated(catalog, session, opaque_nulls, default_max_bound)?;
+        schema.extend_axioms(&calls)?;
+        Ok(schema)
+    }
+}
+
+fn verification_bound(max_bound: Option<usize>) -> Result<VerificationBound, FrontendError> {
+    let max_bound = max_bound.unwrap_or(DEFAULT_MAX_BOUND);
+    VerificationBound::new(max_bound).ok_or(FrontendError::InvalidBound { max_bound, span: None })
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,8 +143,11 @@ struct RawColumn {
 }
 
 fn column_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ColumnType, D::Error> {
-    let raw = String::deserialize(deserializer)?;
-    match raw.as_str() {
+    named_column_type(&String::deserialize(deserializer)?)
+}
+
+pub(crate) fn named_column_type<E: de::Error>(raw: &str) -> Result<ColumnType, E> {
+    match raw {
         "int" => Ok(SqlType::Int.into()),
         "bool" => Ok(SqlType::Bool.into()),
         "text" => Ok(SqlType::Text.into()),
@@ -103,7 +156,7 @@ fn column_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ColumnType,
         "timestamptz" => Ok(SqlType::TimestampTz.into()),
         "numeric" => Ok(SqlType::Numeric.into()),
         "opaque" => Ok(SqlType::Opaque.into()),
-        _ => parse_numeric_with_typmod(&raw),
+        _ => parse_numeric_with_typmod(raw),
     }
 }
 
@@ -228,34 +281,6 @@ fn date_order<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DateOrder, D
     })
 }
 
-#[derive(Debug)]
-struct RawAxiom(Call);
-
-struct AxiomTableVisitor;
-
-impl<'de> Visitor<'de> for AxiomTableVisitor {
-    type Value = toml::Table;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an axiom table")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut table = toml::Table::new();
-        while let Some((key, value)) = map.next_entry()? {
-            table.insert(key, value);
-        }
-        Ok(table)
-    }
-}
-
-impl<'de> Deserialize<'de> for RawAxiom {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let table = deserializer.deserialize_map(AxiomTableVisitor)?;
-        axiom_call(table).map(Self)
-    }
-}
-
 // SQL: column nullability defaults to true unless NOT NULL is declared.
 fn default_nullable() -> bool {
     true
@@ -272,18 +297,7 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
         message: err.message().to_owned(),
         span: err.span().map(from_byte_range),
     })?;
-    let raw_bound = raw.max_bound.unwrap_or(DEFAULT_MAX_BOUND);
-    let default_max_bound = VerificationBound::new(raw_bound)
-        .ok_or(FrontendError::InvalidBound { max_bound: raw_bound, span: None })?;
-    if raw.tables.is_empty() {
-        return Err(FrontendError::EmptyCatalog);
-    }
-    let (session, opaque_nulls) = raw.session.map(RawSession::into_settings).unwrap_or_default();
-    let catalog = build_catalog(raw.tables, session.text_collation.collation())?;
-    validate_catalog(&catalog).map_err(|source| FrontendError::Ir { source, span: None })?;
-    let calls: Vec<Call> = raw.axioms.into_iter().map(|RawAxiom(call)| call).collect();
-    let axioms = bind_axioms(&calls, &catalog, &session)?;
-    Ok(SchemaSpec { catalog, axioms, default_max_bound, session, opaque_nulls })
+    raw.build()
 }
 
 // PostgreSQL: Every text column takes the session's collation, as PostgreSQL columns take the database default.

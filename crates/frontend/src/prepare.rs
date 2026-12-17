@@ -4,9 +4,9 @@ use std::io;
 use sqlws_ir::{
     Claim, OutputSchema, RelationalExpression, VerificationBound, VerificationSpec, ZeroDivisorSite,
 };
-use sqlws_laws::{Form, QueryInput, Relation, Site, bind, query_input};
+use sqlws_laws::{Call, Form, QueryInput, Relation, Site, bind, query_input};
 
-use crate::directives::{SpannedLaw, parse_sql_directives};
+use crate::directives::{QueryDirectives, SpannedLaw, parse_sql_directives};
 use crate::error::{FrontendError, law_error};
 use crate::host::SessionHost;
 use crate::lower::{
@@ -14,6 +14,7 @@ use crate::lower::{
     parse_and_lower_sql,
 };
 use crate::schema::SchemaSpec;
+use crate::span::TextSpan;
 
 mod scope;
 
@@ -32,6 +33,12 @@ impl PreparedQuery {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DeclaredLaw<'a> {
+    pub(crate) call: &'a Call,
+    pub(crate) span: Option<TextSpan>,
+}
+
 /// Parses query directives and SQL, resolves verification bounds, binds each declared law at the
 /// query through the law registry, and returns a ready-to-verify [`PreparedQuery`].
 ///
@@ -43,9 +50,7 @@ pub fn prepare_query(
     schema: &SchemaSpec,
     cli_bound_override: Option<VerificationBound>,
 ) -> Result<PreparedQuery, FrontendError> {
-    prepare_query_with_loader(sql, schema, cli_bound_override, |_| {
-        Err(io::Error::other("no reference loader was supplied"))
-    })
+    prepare_query_with_loader(sql, schema, cli_bound_override, without_references)
 }
 
 /// Prepares a query with an explicit loader for its named reference statements.
@@ -58,25 +63,64 @@ pub fn prepare_query_with_loader(
     cli_bound_override: Option<VerificationBound>,
     load: impl FnMut(&str) -> io::Result<String>,
 ) -> Result<PreparedQuery, FrontendError> {
-    let directives = parse_sql_directives(sql)?;
-    if directives.laws.is_empty() {
-        return Err(FrontendError::NoLawsDeclared);
-    }
-    let max_bound = cli_bound_override
-        .or_else(|| directives.bound_override.map(|(bound, _)| bound))
-        .unwrap_or_else(|| schema.default_max_bound());
-    let needs = directives
-        .laws
+    let QueryDirectives { bound_override, laws } = parse_sql_directives(sql)?;
+    let laws: Vec<DeclaredLaw<'_>> = laws
         .iter()
-        .map(|law| query_input(law.call.law()).map_err(|error| law_error(error, Some(law.span))))
-        .collect::<Result<Vec<_>, _>>()?;
-    let (query, zero_divisors) = lower_inputs(sql, schema, &needs)?;
-    let references = load_references(&directives.laws, schema, load)?;
-    let laws = bind_laws(&directives.laws, &query, schema, &references, zero_divisors.as_deref())?;
-    let LoweredQuery { plan, output_schema } = query;
-    let (catalog, axioms) = scope::inputs(&plan, &laws, schema.catalog(), schema.axioms());
-    let spec = VerificationSpec { catalog, axioms, laws, max_bound };
-    Ok(PreparedQuery { plan, output_schema, spec })
+        .map(|SpannedLaw { call, span }| DeclaredLaw { call, span: Some(*span) })
+        .collect();
+    let bound = cli_bound_override.or_else(|| bound_override.map(|(bound, _)| bound));
+    LawInputs::lower(sql, schema, laws)?.bind(bound, load)
+}
+
+pub(crate) fn without_references(_path: &str) -> io::Result<String> {
+    Err(io::Error::other("no reference loader was supplied"))
+}
+
+#[derive(Debug)]
+pub(crate) struct LawInputs<'a> {
+    schema: &'a SchemaSpec,
+    laws: Vec<DeclaredLaw<'a>>,
+    query: LoweredQuery,
+    zero_divisors: Option<Vec<ZeroDivisorSite>>,
+    statement: TextSpan,
+}
+
+impl<'a> LawInputs<'a> {
+    pub(crate) fn lower(
+        sql: &str,
+        schema: &'a SchemaSpec,
+        laws: Vec<DeclaredLaw<'a>>,
+    ) -> Result<Self, FrontendError> {
+        if laws.is_empty() {
+            return Err(FrontendError::NoLawsDeclared);
+        }
+        let needs = laws
+            .iter()
+            .map(|law| query_input(law.call.law()).map_err(|error| law_error(error, law.span)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (query, zero_divisors) = lower_inputs(sql, schema, &needs)?;
+        let statement = TextSpan { offset: 0, len: sql.len() };
+        Ok(Self { schema, laws, query, zero_divisors, statement })
+    }
+
+    pub(crate) const fn output_schema(&self) -> &OutputSchema {
+        &self.query.output_schema
+    }
+
+    pub(crate) fn bind(
+        self,
+        bound: Option<VerificationBound>,
+        load: impl FnMut(&str) -> io::Result<String>,
+    ) -> Result<PreparedQuery, FrontendError> {
+        let Self { schema, laws, query, zero_divisors, statement } = self;
+        let references = load_references(&laws, schema, statement, load)?;
+        let laws = bind_laws(&laws, &query, schema, &references, zero_divisors.as_deref())?;
+        let LoweredQuery { plan, output_schema } = query;
+        let (catalog, axioms) = scope::inputs(&plan, &laws, schema.catalog(), schema.axioms());
+        let max_bound = bound.unwrap_or_else(|| schema.default_max_bound());
+        let spec = VerificationSpec { catalog, axioms, laws, max_bound };
+        Ok(PreparedQuery { plan, output_schema, spec })
+    }
 }
 
 fn lower_inputs(
@@ -107,12 +151,13 @@ fn lower_inputs(
 }
 
 fn load_references(
-    laws: &[SpannedLaw],
+    laws: &[DeclaredLaw<'_>],
     schema: &SchemaSpec,
+    statement: TextSpan,
     mut load: impl FnMut(&str) -> io::Result<String>,
 ) -> Result<BTreeMap<String, RelationalExpression>, FrontendError> {
     let mut references = BTreeMap::new();
-    for SpannedLaw { call, span } in laws {
+    for DeclaredLaw { call, span } in laws {
         for path in call.references() {
             if references.contains_key(path) {
                 continue;
@@ -120,7 +165,7 @@ fn load_references(
             let invalid = |reason| FrontendError::ReferenceQuery {
                 path: path.to_owned(),
                 reason,
-                span: *span,
+                span: span.unwrap_or(statement),
             };
             let sql = load(path).map_err(|error| invalid(error.to_string()))?;
             let query =
@@ -132,7 +177,7 @@ fn load_references(
 }
 
 fn bind_laws(
-    laws: &[SpannedLaw],
+    laws: &[DeclaredLaw<'_>],
     query: &LoweredQuery,
     schema: &SchemaSpec,
     references: &BTreeMap<String, RelationalExpression>,
@@ -150,8 +195,8 @@ fn bind_laws(
     };
     let site = Site { subject: &subject, host: &host, form: Form::Law };
     let mut claims = Vec::with_capacity(laws.len());
-    for SpannedLaw { call, span } in laws {
-        claims.extend(bind(call, &site).map_err(|error| law_error(error, Some(*span)))?);
+    for DeclaredLaw { call, span } in laws {
+        claims.extend(bind(call, &site).map_err(|error| law_error(error, *span))?);
     }
     Ok(claims)
 }
@@ -160,10 +205,10 @@ fn bind_laws(
 mod tests {
     use sqlws_ir::LawName;
     use sqlws_laws::QueryInput::{CheckedRows, Descriptor, Rows, ZeroDivisors};
-    use sqlws_laws::{Call, Value};
+    use sqlws_laws::Value;
 
     use super::*;
-    use crate::{TextSpan, parse_schema_toml};
+    use crate::parse_schema_toml;
 
     fn schema() -> SchemaSpec {
         parse_schema_toml(
@@ -217,9 +262,10 @@ mod tests {
             .with("old", Value::Reference("a.sql".to_owned()))
             .with("new", Value::Reference("b.sql".to_owned()))
             .with("ignored", Value::Keyword("c.sql"));
-        let item = SpannedLaw { call, span: TextSpan { offset: 1, len: 5 } };
+        let law = DeclaredLaw { call: &call, span: None };
+        let statement = TextSpan { offset: 0, len: 5 };
         let mut loaded = Vec::new();
-        let plans = load_references(&[item.clone(), item], &schema(), |path| {
+        let plans = load_references(&[law, law], &schema(), statement, |path| {
             loaded.push(path.to_owned());
             Ok("SELECT n FROM t".to_owned())
         })

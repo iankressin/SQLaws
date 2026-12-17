@@ -67,6 +67,14 @@ impl Call {
         self
     }
 
+    pub(crate) fn with_table(self, table: &str, schema: &str, input: TableRef) -> Self {
+        let call = self.with(table, Value::Table(input.name));
+        match input.schema {
+            Some(name) => call.with(schema, Value::Schema(name)),
+            None => call,
+        }
+    }
+
     #[must_use]
     pub const fn law(&self) -> &LawName {
         &self.law

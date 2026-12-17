@@ -4,6 +4,7 @@ use sqlws_ir::{CellValue, ColumnName, IrError, Message, Piece, Probe, ScalarExpr
 
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable, text};
+use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::keys::{key_values, repeated};
@@ -17,6 +18,12 @@ pub(crate) struct Unique {
     columns: Vec<ColumnName>,
     keys: Vec<ScalarExpression>,
     nulls_distinct: bool,
+}
+
+#[must_use]
+pub fn unique(subject: Option<TableRef>, columns: Vec<ColumnName>, nulls_distinct: bool) -> Call {
+    let call = Unique::call_on(subject).with("columns", Value::Columns(columns));
+    if nulls_distinct { call.with("nulls_distinct", Value::Flag(true)) } else { call }
 }
 
 impl Law for Unique {

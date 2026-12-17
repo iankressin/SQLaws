@@ -6,7 +6,7 @@ use sqlws_ir::{
 use crate::render::format_cell;
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
-pub(crate) enum ViolationError {
+pub enum ViolationError {
     #[error("the claim has no registered evidence format: {0}")]
     UnknownEvidence(String),
     #[error("the reported operands do not demonstrate a violation")]

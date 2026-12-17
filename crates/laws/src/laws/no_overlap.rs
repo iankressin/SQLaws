@@ -6,6 +6,7 @@ use sqlws_ir::{
 
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable, column, int_table, select_where, text};
+use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::relation::Relation;
@@ -30,6 +31,19 @@ pub(crate) struct NoOverlap {
 }
 
 type Bounds<'a> = (&'a CellValue, &'a CellValue);
+
+#[must_use]
+pub fn no_overlap(
+    subject: Option<TableRef>,
+    start: ColumnName,
+    end: ColumnName,
+    by: Vec<ColumnName>,
+) -> Call {
+    NoOverlap::call_on(subject)
+        .with("start", Value::Column(start))
+        .with("end", Value::Column(end))
+        .with("by", Value::Columns(by))
+}
 
 impl Law for NoOverlap {
     const DOC: LawDoc = LawDoc {
