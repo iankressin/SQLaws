@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ir", "crates/laws", "crates/frontend", "crates/solver", "crates/cli", "crates/lsp", "tools/check-law"]
+members = ["crates/ir", "crates/laws", "crates/frontend", "crates/solver", "crates/cli", "crates/lsp", "tools/check-law", "tools/check-policy"]
 
 [workspace.package]
 version = "0.9.0"
@@ -80,3 +80,18 @@ cognitive_complexity = "deny"
 too_many_lines = "deny"
 too_many_arguments = "deny"
 excessive_nesting = "warn"
+
+[workspace.metadata.policy]
+allowed-expects = [
+  { path = "crates/cli/src/main.rs", lint = "clippy::disallowed_methods" },
+  { path = "crates/frontend/src/lower/cast.rs", lint = "clippy::wildcard_enum_match_arm" },
+  { path = "crates/frontend/src/lower/cast_type.rs", lint = "clippy::wildcard_enum_match_arm" },
+  { path = "crates/frontend/src/lower/expr.rs", lint = "clippy::wildcard_enum_match_arm", count = 2 },
+  { path = "crates/frontend/src/lower/from.rs", lint = "clippy::wildcard_enum_match_arm" },
+  { path = "crates/frontend/src/lower/parse.rs", lint = "clippy::wildcard_enum_match_arm" },
+  { path = "crates/frontend/src/lower/select.rs", lint = "clippy::wildcard_enum_match_arm" },
+  { path = "crates/ir/src/temporal.rs", lint = "clippy::trivially_copy_pass_by_ref" },
+  { path = "crates/lsp/src/main.rs", lint = "clippy::disallowed_methods" },
+  { path = "tools/check-law/src/main.rs", lint = "clippy::disallowed_methods" },
+  { path = "tools/check-policy/src/main.rs", lint = "clippy::disallowed_methods" },
+]

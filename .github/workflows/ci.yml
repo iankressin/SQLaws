@@ -37,6 +37,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SQLWS_LAW_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.sha }}
+      SQLWS_POLICY_BASE: >-
+        ${{ github.event_name == 'pull_request' && 'HEAD^1'
+          || (github.event_name == 'push' && 'HEAD~1' || github.sha) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
