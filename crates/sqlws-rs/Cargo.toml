@@ -11,6 +11,7 @@ readme.workspace = true
 [features]
 default = []
 schema = ["dep:sqlws-macros"]
+typescript = ["dep:serde_json"]
 sqlx = ["dep:sqlx"]
 sea-orm = ["dep:sea-orm"]
 diesel = ["dep:diesel"]
@@ -19,12 +20,18 @@ diesel = ["dep:diesel"]
 diesel = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
 sqlws-frontend = { workspace = true }
 sqlws-ir = { workspace = true }
 sqlws-macros = { workspace = true, optional = true }
-sqlws-solver = { workspace = true }
 sqlx = { workspace = true, optional = true }
 thiserror = { workspace = true }
+
+[target.'cfg(not(any(target_env = "musl", target_os = "windows", sqlws_vendored_z3)))'.dependencies]
+sqlws-solver = { workspace = true, features = ["prebuilt-z3"] }
+
+[target.'cfg(any(target_env = "musl", target_os = "windows", sqlws_vendored_z3))'.dependencies]
+sqlws-solver = { workspace = true, features = ["vendored-z3"] }
 
 [lints]
 workspace = true

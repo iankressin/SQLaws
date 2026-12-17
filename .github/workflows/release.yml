@@ -1,4 +1,5 @@
 name: Release
+run-name: ${{ github.ref_type == 'tag' && format('Publish npm packages for {0}', github.ref_name) || 'Release' }}
 
 on:
   workflow_run:
@@ -14,10 +15,15 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/workflows/npm.yml
       - release-plz.toml
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', github.ref) || github.run_id }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -62,9 +68,8 @@ jobs:
     name: release
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    concurrency:
-      group: release
-      cancel-in-progress: false
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     permissions:
       contents: write
       id-token: write
@@ -77,17 +82,30 @@ jobs:
           ref: ${{ inputs.sha || github.sha }}
           fetch-depth: 0
       - run: rustup toolchain install
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: release-plz@0.4.3,cargo-semver-checks
       - name: Bump the workspace version
         run: |
+          git merge-base --is-ancestor HEAD origin/main
+          current="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sqlws") | .version')"
           release-plz update
-          if git diff --quiet; then
-            echo "No crate changed since the last release."
-            exit 0
+          if git diff --quiet && git rev-parse --verify --quiet "refs/tags/v$current" > /dev/null && ! git diff --quiet "v$current" HEAD -- crates/node packages/node; then
+            release-plz set-version "${current%.*}.$((${current##*.} + 1))"
           fi
           version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sqlws") | .version')"
+          if [[ "$(node -p 'require("./packages/node/package.json").version')" != "$version" ]]; then
+            npm --prefix packages/node version "$version" --no-git-tag-version --ignore-scripts
+          fi
+          cargo tree --locked --workspace --depth 0 > /dev/null
+          if git diff --quiet; then
+            echo "No package changed since the last release."
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --all --message "Release v${version}"
@@ -97,12 +115,76 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: release-plz release --git-token "$GITHUB_TOKEN"
       - name: Create the tag and GitHub Release
+        id: tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sqlws") | .version')"
           if gh release view "v${version}" > /dev/null 2>&1; then
-            echo "GitHub Release v${version} already exists."
-            exit 0
+            if [[ "$(git rev-parse "refs/tags/v$version^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+              echo "No new release."
+              exit 0
+            fi
+            status="$(curl --retry 3 --silent --show-error -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/sqlws/$version")"
+            case "$status" in
+              200) echo "sqlws@$version is already published."; exit 0 ;;
+              404) echo "Resuming npm release for v$version." ;;
+              *) echo "Cannot check npm publication status (HTTP $status)." >&2; exit 1 ;;
+            esac
+          else
+            gh release create "v${version}" --target "$(git rev-parse HEAD)" --title "v${version}" --generate-notes
           fi
-          gh release create "v${version}" --target "$(git rev-parse HEAD)" --title "v${version}" --generate-notes
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  dispatch-npm:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Start npm publication at the released commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+
+  native:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/npm.yml
+    with:
+      ref: ${{ github.sha }}
+
+  npm:
+    name: Publish to npm
+    needs: native
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the release tag and commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          test "$(git rev-parse "$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA"
+          gh release view "$GITHUB_REF_NAME" --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease) | not'
+          echo "SQLWS_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: npm-*
+          path: packages/node/artifacts
+      - name: Publish the platform packages, then sqlws
+        working-directory: packages/node
+        run: npm run publish:packages -- --publish

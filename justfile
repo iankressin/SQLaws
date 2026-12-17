@@ -108,15 +108,22 @@ library-isolation:
     #!/usr/bin/env bash
     set -euo pipefail
     tree="$(cargo tree -p sqlws-rs -e normal,build --prefix none --format '{p}')"
+    if grep -E '^(sqlws|sqlws-lsp|clap|comfy-table|miette|sqlws-macros|sqlws-node|napi|napi-build|napi-derive|sqlx|sea-orm|diesel|duckdb) ' <<< "$tree" >&2; then
+        echo "The default library build must exclude the CLI, Node binding, editor, schema macro, ORM adapters and test oracle." >&2
+        exit 1
+    fi
+    tree="$(cargo tree -p sqlws-node -e normal,build --prefix none --format '{p}')"
     if grep -E '^(sqlws|sqlws-lsp|clap|comfy-table|miette|sqlws-macros|sqlx|sea-orm|diesel|duckdb) ' <<< "$tree" >&2; then
-        echo "The default library build must exclude the CLI, editor, schema macro, ORM adapters and test oracle." >&2
+        echo "The Node binding must exclude the CLI, editor, schema macro, ORM adapters and test oracle." >&2
         exit 1
     fi
-    internal="$(cargo tree -p sqlws -e normal,build --depth 1 --prefix none --format '{p}' | awk '$1 ~ /^sqlws-/ {print $1}')"
-    if [[ "$internal" != sqlws-rs ]]; then
-        echo "The CLI must use sqlws-rs as its only direct workspace dependency. Found: $internal" >&2
-        exit 1
-    fi
+    for package in sqlws sqlws-node; do
+        internal="$(cargo tree -p "$package" -e normal,build --depth 1 --prefix none --format '{p}' | awk '$1 ~ /^sqlws-/ && NR > 1 {print $1}')"
+        if [[ "$internal" != sqlws-rs ]]; then
+            echo "$package must use sqlws-rs as its only direct workspace dependency. Found: $internal" >&2
+            exit 1
+        fi
+    done
 
 lsp-isolation:
     #!/usr/bin/env bash

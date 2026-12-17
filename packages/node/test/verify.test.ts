@@ -11,7 +11,7 @@ import { CheckError, type Report, sqlws, ViolationError } from "../src/index.ts"
 import { db, orderReport, orderReportCountingRows, orders, payments } from "./fixtures/drizzle.ts"
 import * as generated from "./fixtures/sqlws.generated.ts"
 import { offlineDataSource, Order, orderReport as typeOrmReport, Payment } from "./fixtures/typeorm.ts"
-import { realVerifier as options, schemaFile } from "./stub.ts"
+import { schemaFile } from "./stub.ts"
 
 const reportSql = (counted: string) => `
   SELECT orders.order_id, COUNT(${counted}) AS payment_count
@@ -32,7 +32,7 @@ function requireUnpaidOrder(report: Report) {
   assert.deepEqual(output.rows[0]?.[1], { Int: "1" })
 }
 
-test("raw SQL finds the unpaid order and proves the corrected report", options, async () => {
+test("raw SQL finds the unpaid order and proves the corrected report", async () => {
   const verifier = await sqlws.fromFile(schemaFile)
   const check = (counted: string) =>
     verifier.verifySql(reportSql(counted), (law) => [
@@ -45,7 +45,7 @@ test("raw SQL finds the unpaid order and proves the corrected report", options, 
   assert.equal(proven.bound, 3)
 })
 
-test("Drizzle finds the unpaid order and proves the corrected report", options, async () => {
+test("Drizzle finds the unpaid order and proves the corrected report", async () => {
   const verifier = await sqlws.fromDrizzle({ tables: { orders, payments } })
   const check = (query: ReturnType<typeof orderReport>) =>
     verifier.verify(query, (law) => [
@@ -58,7 +58,7 @@ test("Drizzle finds the unpaid order and proves the corrected report", options, 
   assert.deepEqual(new Set(proven.assumptions.map(({ source }) => source)), new Set(["adapter"]))
 })
 
-test("TypeORM finds the unpaid order and proves the corrected report", options, async () => {
+test("TypeORM finds the unpaid order and proves the corrected report", async () => {
   const dataSource = await offlineDataSource()
   const verifier = await sqlws.fromTypeORM({ dataSource, entities: [Order, Payment] })
   const check = (counted: "p.paymentId" | "*") =>
@@ -70,7 +70,7 @@ test("TypeORM finds the unpaid order and proves the corrected report", options, 
   assert.deepEqual(statuses(await check("p.paymentId")), ["proven", "proven"])
 })
 
-test("TypeORM entity queries prove laws on their own labels", options, async () => {
+test("TypeORM entity queries prove laws on their own labels", async () => {
   const dataSource = await offlineDataSource()
   const verifier = await sqlws.fromTypeORM({ dataSource, entities: [Order, Payment] })
   const query = dataSource.getRepository(Payment).createQueryBuilder("p").innerJoin("p.order", "o")
@@ -80,7 +80,7 @@ test("TypeORM entity queries prove laws on their own labels", options, async () 
   ])
 })
 
-test("extracted, generated and file schemas reach the same verdicts", options, async () => {
+test("extracted, generated and file schemas reach the same verdicts", async () => {
   const extracted = await sqlws.fromDrizzle({ tables: { orders, payments } })
   const fromFile = await sqlws.fromDrizzle({ tables: { orders, payments }, schemaFile })
   const fromNames = await sqlws.fromDrizzle({ schema: generated.schema })
@@ -104,14 +104,15 @@ test("extracted, generated and file schemas reach the same verdicts", options, a
   }
 })
 
-test("generated names check raw SQL and stay in step with the schema file", options, async () => {
+test("generated names check raw SQL and stay in step with the schema file", async () => {
   const verifier = await sqlws.fromSchema(generated.schema)
   await verifier.assertSql(reportSql("payments.order_id"), (law) => [
     law.unique("order_id"),
     law.preservesCount(generated.payments, { output: "payment_count", by: "order_id" }),
   ])
   const schema = fileURLToPath(schemaFile)
-  await promisify(execFile)(process.env["SQLWS_BIN"] ?? "sqlws", [
+  await promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL("../dist/cli.js", import.meta.url)),
     "generate",
     "--schema",
     schema,
@@ -121,7 +122,7 @@ test("generated names check raw SQL and stay in step with the schema file", opti
   ])
 })
 
-test("an application axiom changes only the verifier that declares it", options, async () => {
+test("an application axiom changes only the verifier that declares it", async () => {
   const prices = pgTable("prices", {
     planId: integer("plan_id").notNull(),
     startsAt: timestamp("starts_at").notNull(),
@@ -147,7 +148,7 @@ test("an application axiom changes only the verifier that declares it", options,
   assert.deepEqual(statuses(await billing.verifySql(touching, (law) => [law.unique("planId")])), ["violated"])
 })
 
-test("extracted UUID keys and constraints support proofs", options, async () => {
+test("extracted UUID keys and constraints support proofs", async () => {
   const users = pgTable("users", { id: uuid().primaryKey(), email: text().notNull().unique() })
   const invoices = pgTable("invoices", {
     id: uuid().primaryKey(),
@@ -176,7 +177,7 @@ test("extracted UUID keys and constraints support proofs", options, async () => 
   ])
 })
 
-test("a batch keeps the case names in order around a violation", options, async () => {
+test("a batch keeps the case names in order around a violation", async () => {
   const verifier = await sqlws.fromDrizzle({ tables: { orders, payments } })
   const cases = { counted: orderReport(), rows: orderReportCountingRows() }
   const failure = await verifier
@@ -196,7 +197,7 @@ test("a batch keeps the case names in order around a violation", options, async 
   )
 })
 
-test("the verifier accepts every law and axiom field the package sends", options, async () => {
+test("the verifier accepts every law and axiom field the package sends", async () => {
   const items = pgTable("items", {
     itemId: integer("item_id").primaryKey(),
     amount: integer("amount").notNull(),
@@ -238,10 +239,11 @@ test("the verifier accepts every law and axiom field the package sends", options
   )
 })
 
-test("problems found by the verifier raise CheckError with its message", options, async () => {
+test("problems found by the verifier raise CheckError with its message", async () => {
   const verifier = await sqlws.fromFile(schemaFile)
   for (const [sql, label, message] of [
     ["SELECT order_id FROM orders", "orderId", /orderId/],
+    ["-- @law returns(columns = 1)\nSELECT order_id FROM orders", "order_id", /laws are supplied separately/],
     ["SELECT nothing FROM orders", "nothing", /nothing/],
     ["DELETE FROM orders", "order_id", /./],
   ] as const) {

@@ -3,13 +3,22 @@ import { test } from "node:test"
 
 import { sqlws } from "../src/index.ts"
 import { offlineDataSource, Order, orderReport, Payment } from "./fixtures/typeorm.ts"
-import { onlyQuery, schemaFile, stubSqlws } from "./stub.ts"
+import { onlyQuery, schemaFile, captureRequest } from "./stub.ts"
 
 const dataSource = await offlineDataSource()
 const open = () => sqlws.fromTypeORM({ dataSource, entities: [Order, Payment] })
 
+test("a missing selection identifies both the entity property and the SQL label", async () => {
+  const verifier = await open()
+  const query = dataSource.getRepository(Payment).createQueryBuilder("p").select(["p.paymentId"])
+  await assert.rejects(verifier.assert(query, (law) => [law.notNull("orderId")]), {
+    name: "CheckError",
+    message: /result field `orderId` expects SQL column `p_order_id`/,
+  })
+})
+
 test("entity properties map to the labels getMany reads", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await open()
   const query = dataSource
     .getRepository(Payment)
@@ -20,7 +29,7 @@ test("entity properties map to the labels getMany reads", async (t) => {
     law.unique("paymentId"),
     law.atMostOnce(Payment, { by: ["paymentId", "orderId"] }),
   ])
-  const sent = onlyQuery(await request())
+  const sent = onlyQuery(request())
   assert.equal(
     sent.sql,
     'SELECT "p"."order_id" AS "p_order_id", "p"."payment_id" AS "p_payment_id" FROM "payments" "p" WHERE "p"."order_id" = $1',
@@ -30,14 +39,16 @@ test("entity properties map to the labels getMany reads", async (t) => {
     { field: "orderId", column: "p_order_id" },
   ])
   assert.deepEqual(sent.laws, [
-    { kind: "unique", columns: ["p_payment_id"] },
+    { columns: ["p_payment_id"] },
     {
       kind: "at_most_once",
-      input_table: "payments",
-      by: [
-        ["payment_id", "p_payment_id"],
-        ["order_id", "p_order_id"],
-      ],
+      count: {
+        input: { name: "payments" },
+        by: [
+          ["payment_id", "p_payment_id"],
+          ["order_id", "p_order_id"],
+        ],
+      },
     },
   ])
   assert.deepEqual(sent.parameters, [{ position: 1, name: "order" }])
@@ -45,11 +56,11 @@ test("entity properties map to the labels getMany reads", async (t) => {
 })
 
 test("entity metadata supplies columns, keys and foreign keys", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await open()
   const query = dataSource.getRepository(Order).createQueryBuilder("o")
   const report = await verifier.verify(query, (law) => [law.unique("orderId")])
-  assert.deepEqual((await request()).schema, {
+  assert.deepEqual(request().schema, {
     tables: [
       {
         name: "orders",
@@ -67,14 +78,13 @@ test("entity metadata supplies columns, keys and foreign keys", async (t) => {
       },
     ],
     axioms: [
-      { kind: "unique", table: "orders", columns: ["order_id"], nulls_distinct: false },
-      { kind: "unique", table: "payments", columns: ["payment_id"], nulls_distinct: false },
+      { table: { name: "orders" }, constraint: { columns: ["order_id"], nullsDistinct: false } },
+      { table: { name: "payments" }, constraint: { columns: ["payment_id"], nullsDistinct: false } },
       {
-        kind: "foreign_key",
-        child_table: "payments",
-        child_column: "order_id",
-        parent_table: "orders",
-        parent_column: "order_id",
+        child: { name: "payments" },
+        childColumn: "order_id",
+        parent: { name: "orders" },
+        parentColumn: "order_id",
       },
     ],
   })
@@ -82,7 +92,7 @@ test("entity metadata supplies columns, keys and foreign keys", async (t) => {
 })
 
 test("withProjection checks the statement getRawMany sends", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await open()
   const query = sqlws.withProjection(orderReport(dataSource, "p.paymentId"), {
     orderId: "order_id",
@@ -91,7 +101,7 @@ test("withProjection checks the statement getRawMany sends", async (t) => {
   await verifier.assert(query, (law) => [
     law.preservesCount(Payment, { output: "payments", by: "orderId" }),
   ])
-  const sent = onlyQuery(await request())
+  const sent = onlyQuery(request())
   assert.equal(sent.sql, orderReport(dataSource, "p.paymentId").getQuery())
   assert.deepEqual(sent.projection, [
     { field: "payments", column: "payment_count" },
@@ -100,7 +110,7 @@ test("withProjection checks the statement getRawMany sends", async (t) => {
 })
 
 test("named, repeated and spread parameters resolve to their positions", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await open()
   const query = dataSource
     .getRepository(Order)
@@ -108,27 +118,27 @@ test("named, repeated and spread parameters resolve to their positions", async (
     .where("o.customerId IN (:...customers)", { customers: [1, 2] })
     .andWhere("(o.orderId = :id OR o.customerId = :id)", { id: 9 })
   await verifier.assert(sqlws.withParams(query, { id: sqlws.fixed(42) }), (law) => [law.unique("orderId")])
-  const { sql, parameters } = onlyQuery(await request())
+  const { sql, parameters } = onlyQuery(request())
   assert.match(sql, /IN \(\$1, \$2\) AND \("o"\."order_id" = \$3 OR "o"\."customer_id" = \$3\)/)
   assert.deepEqual(parameters, [{ position: 3, name: "id", fixed: { Int: "42" } }])
 })
 
 test("a schema file works without entities", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await sqlws.fromTypeORM({ dataSource, schemaFile })
   const query = dataSource.getRepository(Payment).createQueryBuilder("p")
   await verifier.assert(query, (law) => [
     law.preservesCount("payments", { by: { input: "order_id", output: "orderId" } }),
   ])
-  const { schema, queries } = await request()
+  const { schema, queries } = request()
   assert.deepEqual(Object.keys(schema), ["toml"])
   assert.deepEqual(queries[0]?.laws, [
-    { kind: "preserves_count", input_table: "payments", by: [["order_id", "p_order_id"]] },
+    { kind: "preserves_count", count: { input: { name: "payments" }, by: [["order_id", "p_order_id"]] } },
   ])
 })
 
 test("queries TypeORM splits or relabels stop the check", async (t) => {
-  await stubSqlws(t)
+  captureRequest(t)
   const verifier = await open()
   const paged = dataSource
     .getRepository(Payment)

@@ -13,7 +13,7 @@ use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
 use sqlws_ir::{OutputSchema, VerificationBound};
 
 use crate::verify::{SolveError, solve};
-use crate::{Assumption, LawCall, Report, Source};
+use crate::{AdapterTable, Assumption, AxiomCall, LawCall, Report, SchemaInput, Source};
 
 use axioms::Axiom;
 pub use keys::Mapping;
@@ -164,6 +164,18 @@ pub struct QuerySpec<I = SqlNames> {
 }
 
 impl QuerySpec {
+    #[must_use]
+    pub fn with_projection(mut self, projection: impl IntoIterator<Item = Mapping>) -> Self {
+        let mut fields: Vec<_> = projection.into_iter().collect();
+        for key in self.projection {
+            if !fields.iter().any(|field| field.column == key.column) {
+                fields.push(key);
+            }
+        }
+        self.projection = fields;
+        self
+    }
+
     #[doc = "Build a statement from declarations supplied by a language binding. The verifier checks all names and output mappings before solving."]
     #[must_use]
     pub fn from_calls(
@@ -208,6 +220,16 @@ pub struct Verifier<A = RawSql, I = SqlNames> {
 }
 
 impl Verifier {
+    #[doc = "Load a catalog and constraints supplied by an adapter.\n\n# Errors\nRejects invalid definitions or unbound constraints."]
+    pub fn from_tables(
+        tables: impl IntoIterator<Item = AdapterTable>,
+        axioms: impl IntoIterator<Item = Axiom>,
+    ) -> Result<Self, CheckError> {
+        let calls = axioms.into_iter().map(|axiom| AxiomCall(axiom.call)).collect();
+        let schema = SchemaInput::from_tables(tables, calls)?.build()?;
+        Ok(Self::from_adapter_schema(schema))
+    }
+
     #[doc = "# Errors\nReturns a diagnostic for invalid schema contents or assumptions."]
     pub fn from_schema<I>(schema: Schema<'_, I>) -> Result<Verifier<RawSql, I>, CheckError> {
         Verifier::from_toml_for_adapter(schema.toml)

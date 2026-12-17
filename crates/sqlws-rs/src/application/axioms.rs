@@ -137,8 +137,16 @@ impl<I, T: Table<I>, U: Table<I>> Totals<I, T, U> {
         Axiom::from_call(calls::at_most_once(self.comparison(), None))
     }
 
+    pub fn at_most_once_in(self, output: impl InputColumn<I, U>) -> Axiom<I> {
+        Axiom::from_call(calls::at_most_once(self.comparison(), Some(output.name())))
+    }
+
     pub fn at_least_once(self) -> Axiom<I> {
         Axiom::from_call(calls::at_least_once(self.comparison(), None))
+    }
+
+    pub fn at_least_once_in(self, output: impl InputColumn<I, U>) -> Axiom<I> {
+        Axiom::from_call(calls::at_least_once(self.comparison(), Some(output.name())))
     }
 
     pub fn preserves_count_in(self, output: impl InputColumn<I, U>) -> Axiom<I> {

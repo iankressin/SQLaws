@@ -5,7 +5,7 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "types": ["node"],
-    "paths": { "@sqlws/node": ["./src/index.ts"] },
+    "paths": { "sqlws": ["./src/index.ts"] },
     "strict": true,
     "exactOptionalPropertyTypes": true,
     "noFallthroughCasesInSwitch": true,

@@ -20,9 +20,10 @@ import `sqlws_rs` and opt into `schema`, `sqlx`, `diesel` or `sea-orm` as needed
 The schema macro reads the file through the frontend at compile time.
 
 The `sqlws` executable owns files, command arguments, JSON transport and
-terminal output. It depends directly on `sqlws-rs`. The Node binding calls
-`sqlws verify-json` and the editor calls `sqlws check --format json`.
-The language server can still parse and bind SQL without linking Z3.
+terminal output. The CLI and the private `sqlws-node` Node-API binding each
+depend directly on `sqlws-rs`. Both use its `typescript` feature for schema
+generation. Only `sqlws-node` depends on napi-rs. The editor calls
+`sqlws check --format json` and can parse and bind SQL without linking Z3.
 
 ## Consequences
 
@@ -31,5 +32,5 @@ Rust tests that use the library link the solver. Cargo builds the optional
 adapters only for consumers that enable their features.
 
 `cargo deny` restricts direct solver use to `sqlws-rs`. `just library-isolation`
-checks the default library and CLI dependency trees. `just test` compares the
+checks the default library, Node binding and CLI dependency trees. `just test` compares the
 two verification paths and also runs the library with every adapter enabled.

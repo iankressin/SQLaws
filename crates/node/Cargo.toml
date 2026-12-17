@@ -1,0 +1,23 @@
+[package]
+name = "sqlws-node"
+description = "Node-API bindings for sqlws-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+napi = { workspace = true, features = ["tokio_rt"] }
+napi-derive.workspace = true
+sqlws-rs = { workspace = true, features = ["typescript"] }
+
+[build-dependencies]
+napi-build.workspace = true
+
+[lints]
+workspace = true

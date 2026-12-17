@@ -25,6 +25,8 @@ and `sea-orm` features each add an adapter for the corresponding query builder.
 
 mod application;
 mod report;
+#[cfg(feature = "typescript")]
+pub mod typescript;
 mod verify;
 mod violation;
 
@@ -37,7 +39,9 @@ pub use application::{
     with_params,
 };
 pub use report::{Assumption, Report, ReportedResult, Source, format_cell};
-pub use sqlws_frontend::application::{AxiomCall, LawCall, ParameterSpec, SchemaInput};
+pub use sqlws_frontend::application::{
+    AdapterColumn, AdapterTable, AxiomCall, LawCall, ParameterSpec, SchemaInput,
+};
 pub use sqlws_frontend::{
     Evidence, FrontendError, SchemaSpec, evidence_for, load_reference, parse_schema_toml,
 };

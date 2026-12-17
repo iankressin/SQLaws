@@ -12,6 +12,7 @@ The workspace is a strict dependency DAG enforced by `deny.toml` and `just polic
 | `crates/solver` | `ir` to Z3 encoding, bounded model checking, counterexample extraction | `ir`; `laws` in `[dev-dependencies]` only | `sqlparser`, `toml`, `clap` |
 | `crates/sqlws-rs` | Rust verifier API, optional ORM adapters, verification of application and annotated SQL, structured reports | `ir`, `frontend`, `solver`, optional `macros` | `sqlws` (CLI), `clap`, `comfy-table`, `miette`, direct `sqlparser` or `z3` |
 | `crates/macros` | Compile-time schema keys | `frontend` | `sqlws`, `sqlws-rs`, `sqlws-solver`, `z3` |
+| `crates/node` | Native Node-API bindings, generated declarations and asynchronous verification | `sqlws-rs` | `sqlws` (CLI), direct `sqlws-solver`, `z3`, `clap`, `miette` |
 | `crates/cli` | `sqlws` commands, file handling, JSON transport, diagnostics and terminal formatting | `sqlws-rs`, plus `ir` and `frontend` in `[dev-dependencies]` only | `sqlws-solver`, `sqlparser`, `z3` (direct) |
 | `crates/lsp` | Language server: diagnostics, completion and hover over directives; runs the `sqlws` binary for checks | `ir`, `frontend` | `sqlws` (the cli crate), `sqlws-rs`, `sqlws-solver`, `z3`, `duckdb`, `comfy-table`, `clap`, `miette` |
 | `tools/check-law` | Static law-isolation checker run by `just check-law` and `just policy` | None | — |

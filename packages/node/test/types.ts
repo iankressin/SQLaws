@@ -7,6 +7,7 @@ import type { drizzleRenderer } from "../src/drizzle.ts"
 import {
   type ColumnOf,
   type OutputKey,
+  type Parameter,
   type ParameterType,
   type PrismaQuery,
   type PrismaQueryEvent,
@@ -62,6 +63,23 @@ declare const fileLaw: Law<typeof drizzleFile.assert<Report>>
 declare const paymentLaw: Law<typeof typeorm.assert<PaymentQuery>>
 declare const snapshotLaw: Law<typeof snapshot.assertSql>
 declare const drizzleAxiom: Axiom<typeof drizzle.withAxioms>
+
+const combinedLaw = () => ({ ...reportLaw.unique("orderId"), ...reportLaw.notNull("paymentCount") })
+const combinedAxiom = () => ({
+  ...drizzleAxiom.unique(orders, "orderId"),
+  ...drizzleAxiom.notNull(orders, "customerId"),
+})
+
+type DeclaredLaw = ReturnType<typeof reportLaw.unique>
+type DeclaredAxiom = ReturnType<typeof drizzleAxiom.unique>
+
+export type DeclarationChecks = [
+  Expect<Rejects<DeclaredLaw, ReturnType<typeof combinedLaw>>>,
+  Expect<Rejects<DeclaredAxiom, ReturnType<typeof combinedAxiom>>>,
+  Expect<Rejects<DeclaredLaw, DeclaredAxiom>>,
+  Expect<Rejects<DeclaredAxiom, DeclaredLaw>>,
+  Expect<Rejects<DeclaredLaw, { columns: string[] }>>,
+]
 
 type PaymentCount = Parameters<typeof reportLaw.preservesCount<typeof payments>>[1]
 type EntityCount = Parameters<typeof paymentLaw.atMostOnce<typeof Payment>>[1]
@@ -198,6 +216,12 @@ export type ParameterChecks = [
   Expect<Rejects<Domain, { type: "opaque" }>>,
   Expect<Accepts<FixedOptions, { type: "timestamptz" }>>,
   Expect<Rejects<FixedOptions, { type: "uuid" }>>,
+  Expect<Accepts<Parameter, { fixed: "Null" | { Int: string } | { Text: string } | { Bool: boolean } }>>,
+  Expect<Rejects<Parameter, { fixed: {} }>>,
+  Expect<Rejects<Parameter, { fixed: { Int: string; Text: string } }>>,
+  Expect<Rejects<Parameter, { fixed: { Bool: boolean; Int: string } }>>,
+  Expect<Rejects<Parameter, { fixed: { Bool: boolean; Text: string } }>>,
+  Expect<Rejects<Parameter, { fixed: { Bool: boolean; Int: string; Text: string } }>>,
 ]
 
 type OrdersOnly = QueryLaws<typeof orders, "orderId">

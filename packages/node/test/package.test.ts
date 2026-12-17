@@ -1,19 +1,18 @@
-import assert from "node:assert/strict"
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { execFile } from "node:child_process"
+import { cp, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { pathToFileURL } from "node:url"
-
-import { schemaFile } from "./stub.ts"
+import { promisify } from "node:util"
 
 test("the built package loads without an ORM and names the one it needs", async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "sqlws-node-"))
   t.after(() => rm(folder, { recursive: true }))
-  await cp(new URL("../dist", import.meta.url), join(folder, "dist"), { recursive: true })
-  await writeFile(join(folder, "package.json"), '{ "type": "module" }')
-  const entry = pathToFileURL(join(folder, "dist", "index.js")).href
-  const { sqlws }: typeof import("../src/index.ts") = await import(entry)
-  await sqlws.fromFile(schemaFile)
-  await assert.rejects(sqlws.fromDrizzle({ schemaFile }), { name: "CheckError", message: /Install.*0\.44/ })
+  for (const file of ["dist", "native", "package.json"]) {
+    await cp(new URL(`../${file}`, import.meta.url), join(folder, file), { recursive: true })
+  }
+  for (const file of ["schema.toml", "without-orm.ts"]) {
+    await cp(new URL(`./fixtures/${file}`, import.meta.url), join(folder, file))
+  }
+  await promisify(execFile)(process.execPath, ["without-orm.ts"], { cwd: folder })
 })

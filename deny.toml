@@ -1,6 +1,8 @@
 [graph]
 targets = [
   "x86_64-unknown-linux-gnu",
+  "x86_64-unknown-linux-musl",
+  "x86_64-pc-windows-msvc",
   "aarch64-unknown-linux-gnu",
   "aarch64-apple-darwin",
   "x86_64-apple-darwin",
@@ -44,6 +46,9 @@ deny = [
   { crate = "anyhow", reason = "Libraries expose typed thiserror enums; cli uses miette." },
   { crate = "sqlws-frontend", wrappers = ["sqlws-rs", "sqlws-lsp", "sqlws-macros", "sqlws"], reason = "The Rust API, language server and schema macro share the frontend. CLI tests also inspect directive coverage." },
   { crate = "sqlws-solver", wrappers = ["sqlws-rs"], reason = "Only the Rust library may invoke the solver." },
+  { crate = "napi", wrappers = ["sqlws-node"], reason = "Node-API types belong to the native binding." },
+  { crate = "napi-derive", wrappers = ["sqlws-node"], reason = "Only the native binding exports Node-API functions." },
+  { crate = "napi-build", wrappers = ["sqlws-node"], reason = "Only the native binding configures Node-API linking." },
   { crate = "sqlws-laws", wrappers = ["sqlws-frontend", "sqlws-solver"], reason = "Only the frontend may bind laws; the solver reaches them in tests only (ADR 0009)." },
   { crate = "sqlparser", wrappers = ["sqlws-frontend"], reason = "SQL ASTs must not leak past the frontend." },
   { crate = "toml", wrappers = ["sqlws-frontend", "check-policy"], reason = "Law/schema file loading belongs to the frontend; policy checks inspect workspace manifests." },

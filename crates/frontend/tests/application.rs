@@ -6,15 +6,16 @@ use std::io::{self, ErrorKind};
 use serde::Deserialize;
 use serde::de::value::{Error as ValueError, MapDeserializer};
 use sqlws_frontend::application::{
-    ApplicationQuery, AxiomCall, Call, LawCall, SchemaInput, Value, prepare, prepare_with_loader,
+    AdapterColumn, AdapterTable, ApplicationQuery, AxiomCall, Call, LawCall, SchemaInput, Value,
+    prepare, prepare_with_loader,
 };
 use sqlws_frontend::{
-    FrontendError, PreparedQuery, SchemaSpec, TextSpan, directive_laws, parse_schema_toml,
-    prepare_query_with_loader,
+    FrontendError, NumericError, PreparedQuery, SchemaSpec, TextSpan, directive_laws,
+    parse_schema_toml, prepare_query_with_loader,
 };
 use sqlws_ir::{
-    Catalog, Claim, ColumnDef, ColumnName, ColumnRef, IrError, LawName, SqlType, TableName,
-    TableSchema, VerificationBound,
+    Catalog, Claim, ColumnDef, ColumnName, ColumnRef, IrError, LawName, NumericTypmodError,
+    SqlType, TableName, TableSchema, VerificationBound,
 };
 use sqlws_laws::{FilterRefusal, Form, LawError};
 
@@ -508,6 +509,16 @@ fn flat_laws_with_unknown_names_fields_or_kinds_are_refused() {
             "kind = 'preserves_count'\ninput_table = 'orders'\nby = ['id']",
             "invalid type for `by`: expected an array of [from, to] string pairs",
         ),
+        (
+            "kind = 'returns'\noutput = [['id', 'uuid']]",
+            "unknown variant `uuid`, expected one of `int`, `bool`, `text`, `date`, `timestamp`, \
+             `timestamptz`, `numeric`, `opaque`",
+        ),
+        (
+            "kind = 'returns'\noutput = [['id', 'numeric(x)']]",
+            "invalid type \"numeric(x)\": expected \"numeric(p)\" or \"numeric(p,s)\" with an \
+             unsigned integer precision p and an integer scale s",
+        ),
     ];
     for (entry, expected) in cases {
         let err = toml::from_str::<LawCall>(entry).expect_err(entry);
@@ -540,6 +551,171 @@ fn schema_input_builds_the_schema_that_the_toml_loader_builds() {
     assert!(invalid.iter().all(|text| parse_schema_toml(text).is_err()));
     let err = toml::from_str::<SchemaInput>("version = 1").expect_err("an unknown key");
     assert!(err.message().starts_with("unknown field `version`"), "{err}");
+}
+
+fn adapter_table(schema: Option<&str>, name: &str, columns: &[(&str, &str, bool)]) -> AdapterTable {
+    let column = |&(name, ty, nullable): &(&str, &str, bool)| AdapterColumn {
+        name: name.to_owned(),
+        ty: ty.to_owned(),
+        nullable,
+    };
+    AdapterTable {
+        schema: schema.map(str::to_owned),
+        name: name.to_owned(),
+        columns: columns.iter().map(column).collect(),
+    }
+}
+
+fn adapter_tables() -> [AdapterTable; 4] {
+    let orders = [("id", "int", false), ("amount", "int", true), ("price", "numeric(10,2)", true)];
+    let prices = [
+        ("plan_id", "int", true),
+        ("starts_at", "timestamptz", true),
+        ("ends_at", "timestamptz", true),
+    ];
+    [
+        adapter_table(None, "orders", &orders),
+        adapter_table(Some("billing"), "orders", &[("id", "int", true), ("amount", "int", true)]),
+        adapter_table(None, "payments", &[("order_id", "int", true), ("amount", "int", true)]),
+        adapter_table(None, "prices", &prices),
+    ]
+}
+
+fn build_adapter(
+    tables: impl IntoIterator<Item = AdapterTable>,
+    axioms: Vec<AxiomCall>,
+) -> Result<SchemaSpec, FrontendError> {
+    SchemaInput::from_tables(tables, axioms).expect("valid names and types").build()
+}
+
+#[test]
+fn adapter_tables_build_the_schema_that_the_toml_loader_builds() {
+    let read = AXIOMS.map(|entry| AxiomCall(axiom_call(entry)));
+    let without_schemas = [
+        call("unique", &[("table", Value::table("orders")), ("columns", Value::columns(&["id"]))]),
+        call(
+            "foreign_key",
+            &[
+                ("child_table", Value::table("payments")),
+                ("child_column", Value::column("order_id")),
+                ("parent_table", Value::table("orders")),
+                ("parent_column", Value::column("id")),
+            ],
+        ),
+        call(
+            "no_overlap",
+            &[
+                ("table", Value::table("prices")),
+                ("start", Value::column("starts_at")),
+                ("end", Value::column("ends_at")),
+                ("by", Value::columns(&["plan_id"])),
+            ],
+        ),
+    ]
+    .map(AxiomCall);
+    assert_eq!(build_adapter(adapter_tables(), Vec::new()), Ok(schema("", &[])));
+    for axioms in [read, without_schemas] {
+        let built = build_adapter(adapter_tables(), axioms.clone().into());
+        assert_eq!(built, Ok(schema("", &AXIOMS)), "{axioms:?}");
+    }
+}
+
+#[test]
+fn adapter_columns_read_every_type_as_the_toml_loader_does() {
+    let named = ["int", "bool", "text", "date", "timestamp", "timestamptz", "numeric", "opaque"];
+    let modified = ["numeric(10)", "numeric(10,2)", "numeric( 3 , 5 )", "numeric(2,-3)"];
+    for ty in named.into_iter().chain(modified) {
+        for nullable in [false, true] {
+            let toml = format!(
+                "[[tables]]\nname = 't'\n\
+                 columns = [{{ name = 'c', type = '{ty}', nullable = {nullable} }}]"
+            );
+            let expected = parse_schema_toml(&toml).expect(ty);
+            let built = build_adapter([adapter_table(None, "t", &[("c", ty, nullable)])], vec![]);
+            assert_eq!(built, Ok(expected), "{ty} {nullable}");
+        }
+    }
+}
+
+#[test]
+fn adapter_tables_refuse_invalid_names_and_types() {
+    let unsupported = |construct: &str| FrontendError::UnsupportedConstruct {
+        construct: construct.to_owned(),
+        span: None,
+    };
+    let typmod = |source| FrontendError::InvalidNumeric {
+        source: NumericError::InvalidTypmod(source),
+        span: None,
+    };
+    let unknown = |ty: &str| {
+        unsupported(&format!(
+            "column type `{ty}`, expected one of `int`, `bool`, `text`, `date`, `timestamp`, \
+             `timestamptz`, `numeric`, `opaque`"
+        ))
+    };
+    let malformed = |ty: &str| {
+        unsupported(&format!(
+            "column type `{ty}`, expected `numeric(p)` or `numeric(p,s)` with an unsigned integer \
+             precision p and an integer scale s"
+        ))
+    };
+    let column = |name, ty| adapter_table(None, "t", &[("id", "int", false), (name, ty, true)]);
+    let cases = [
+        (adapter_table(Some(""), "t", &[]), unsupported("empty schema name")),
+        (adapter_table(Some("a\0b"), "t", &[]), unsupported("schema name with a NUL byte")),
+        (adapter_table(None, "", &[]), unsupported("empty table name")),
+        (adapter_table(None, "a\0b", &[]), unsupported("table name with a NUL byte")),
+        (column("", "int"), unsupported("empty column name")),
+        (column("a\0b", "int"), unsupported("column name with a NUL byte")),
+        (column("c", "uuid"), unknown("uuid")),
+        (column("c", "INT"), unknown("INT")),
+        (column("c", "opaque(10)"), unknown("opaque(10)")),
+        (column("c", "numeric(x)"), malformed("numeric(x)")),
+        (column("c", "numeric(5,)"), malformed("numeric(5,)")),
+        (column("c", "numeric(0)"), typmod(NumericTypmodError::PrecisionOutOfRange(0))),
+        (column("c", "numeric(5,1001)"), typmod(NumericTypmodError::ScaleOutOfRange(1001))),
+    ];
+    for (table, expected) in cases {
+        let tables = [adapter_table(None, "valid", &[("id", "int", false)]), table.clone()];
+        let refused = SchemaInput::from_tables(tables, Vec::new()).expect_err("an invalid table");
+        assert_eq!(refused, expected, "{table:?}");
+    }
+}
+
+#[test]
+fn adapter_schemas_refuse_the_catalogs_and_axioms_that_the_toml_loader_refuses() {
+    let ir = |source| FrontendError::Ir { source, span: None };
+    let orders = |schema| adapter_table(schema, "orders", &[("id", "int", false)]);
+    let repeated = adapter_table(None, "t", &[("id", "int", false), ("id", "text", true)]);
+    let not_null = |table, column| {
+        let fields = [("table", Value::table(table)), ("column", Value::column(column))];
+        vec![AxiomCall(call("not_null", &fields))]
+    };
+    let unknown_column =
+        ColumnRef::qualified(TableName::public("orders").qualifier(), ColumnName::new("missing"));
+    let cases = [
+        (vec![], vec![], FrontendError::EmptyCatalog),
+        (
+            vec![orders(None), orders(Some("public"))],
+            vec![],
+            FrontendError::DuplicateTableName(TableName::public("orders")),
+        ),
+        (vec![repeated], vec![], ir(IrError::DuplicateColumnName(ColumnName::new("id")))),
+        (
+            vec![orders(Some("billing"))],
+            not_null("orders", "id"),
+            ir(IrError::UnknownTable(TableName::public("orders").qualifier())),
+        ),
+        (
+            vec![orders(None)],
+            not_null("orders", "missing"),
+            ir(IrError::UnknownColumn(unknown_column)),
+        ),
+    ];
+    for (tables, axioms, expected) in cases {
+        let description = format!("{tables:?} {axioms:?}");
+        assert_eq!(build_adapter(tables, axioms), Err(expected), "{description}");
+    }
 }
 
 #[test]
