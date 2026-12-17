@@ -71,7 +71,7 @@ impl Ranks {
     }
 }
 
-// PostgreSQL forbids NUL. In code point order the immediate successor of s is s followed
+// PostgreSQL: forbids NUL. In code point order the immediate successor of s is s followed
 // by U+0001. Only a chain of these successors leaves a finite number of words in between.
 fn finite_gap(lower: &str, upper: &str) -> Option<usize> {
     let tail = upper.strip_prefix(lower)?;

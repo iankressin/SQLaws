@@ -219,7 +219,7 @@ impl Decoder {
         Ok(())
     }
 
-    // AD/BC years have no year zero: 1 BC is astronomical year 0. One- and two-digit years
+    // PostgreSQL: AD/BC years have no year zero: 1 BC is astronomical year 0. One- and two-digit years
     // map to 1970..=2069, and Julian day input already carries an astronomical year.
     fn calendar_year(&self) -> Result<i64, DecodeError> {
         let year = self.date.year;
@@ -234,7 +234,7 @@ impl Decoder {
         }
     }
 
-    // 12 AM is midnight and 12 PM is noon; an hour above 12 cannot carry AM or PM.
+    // PostgreSQL: 12 AM is midnight and 12 PM is noon; an hour above 12 cannot carry AM or PM.
     fn apply_meridiem(&mut self) -> Result<(), DecodeError> {
         let Some(meridiem) = self.meridiem else { return Ok(()) };
         let hour = self.time.hour;
@@ -249,7 +249,7 @@ impl Decoder {
         Ok(())
     }
 
-    // A DST modifier only adjusts a fixed zone given in the same literal.
+    // PostgreSQL: A DST modifier only adjusts a fixed zone given in the same literal.
     fn input_zone(&mut self) -> Result<InputZone, DecodeError> {
         let modified = self.seen.contains(FieldMask::DST_MODIFIER);
         match self.named_zone.take() {

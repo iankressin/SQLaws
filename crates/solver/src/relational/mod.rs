@@ -92,7 +92,7 @@ fn project_item(
     vals: &[SymVal],
     text_domain: &TextDomain,
 ) -> Result<SymVal> {
-    // Bare untyped NULL in a projection defaults to nullable TEXT, matching IR validation.
+    // PostgreSQL: Bare untyped NULL in a projection defaults to nullable TEXT, matching IR validation.
     Ok(eval_scalar(expr, schema, vals, text_domain)?
         .unwrap_or_else(|| SymVal::null_of_type(SqlType::Text)))
 }
@@ -136,7 +136,7 @@ fn encode_join(
         match kind {
             JoinKind::Inner => {}
             JoinKind::Left => {
-                // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
+                // SQL: LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
                 let present = Bool::and(&[&l_row.present, &z3_or(&match_conds).not()]);
                 rows.push(SymRow { present, vals: [l_row.vals.as_slice(), &right_nulls].concat() });
             }
@@ -157,7 +157,7 @@ pub(crate) fn encode_distinct(input: &SymTable) -> Result<SymTable> {
         .iter()
         .enumerate()
         .map(|(idx, row)| {
-            // SQL DISTINCT compares tuples via IS NOT DISTINCT FROM so NULLs deduplicate together.
+            // SQL: DISTINCT compares tuples via IS NOT DISTINCT FROM so NULLs deduplicate together.
             let present = first_occurrence(rows.get(..idx).unwrap_or_default(), row, same_tuple)?;
             Ok(SymRow { present, vals: row.vals.clone() })
         })
@@ -187,7 +187,7 @@ fn same_tuple(left: &SymRow, right: &SymRow) -> Result<Bool> {
     try_and(left.vals.iter().zip(&right.vals).map(|(l, r)| l.is_not_distinct_from(r)))
 }
 
-// SQL GROUP BY treats NULL keys as equal via IS NOT DISTINCT FROM.
+// SQL: GROUP BY treats NULL keys as equal via IS NOT DISTINCT FROM.
 fn group_keys_match(left: &SymRow, right: &SymRow, group_indices: &[usize]) -> Result<Bool> {
     try_and(
         group_indices

@@ -49,7 +49,7 @@ impl Average {
 
     fn mean(self, group: &GroupView<'_>) -> Result<SymNumeric> {
         let typmod = match self.source {
-            // Every member has the representative key, including in the all-NULL group.
+            // SQL: GROUP BY places equal keys (and all NULLs) in one group, so AVG(key) equals the key.
             Source::GroupingKey => return group.representative()?.val(self.column)?.to_numeric(),
             Source::Integer => None,
             Source::Decimal(typmod) => Some(typmod),
@@ -63,7 +63,7 @@ impl Average {
             let endpoint = |direction| -> Result<Real> {
                 Ok(group.extreme(self.column, direction)?.to_numeric()?.val.finite)
             };
-            // PostgreSQL keeps at least the input scale. Rounding fixes both finite
+            // PostgreSQL: keeps at least the input scale. Rounding fixes both finite
             // endpoints, so even a rounded mean stays within the member interval.
             let low = endpoint(SortDirection::Asc)?;
             let high = endpoint(SortDirection::Desc)?;
@@ -114,7 +114,7 @@ fn rounded_quotient(total: &Real, count: u64, typmod: Option<NumericTypmod>) -> 
     let mut rounded = at_scale(places);
     while places > minimum {
         weight += 1;
-        // For numeric(p,s), |sum| < count × 10^(p-s). The next PostgreSQL
+        // PostgreSQL: For numeric(p,s), |sum| < count × 10^(p-s). The next PostgreSQL
         // weight threshold is at least count × 10^(4 × weight).
         if integer_digits.is_some_and(|digits| DIGITS * weight >= digits) {
             break;
@@ -133,7 +133,7 @@ fn rounded_quotient(total: &Real, count: u64, typmod: Option<NumericTypmod>) -> 
 }
 
 fn rounded_multiple(units: &Real, factor: &Int, count: u64) -> Real {
-    // Fixed-scale inputs sum to an integral number of units. With a nonnegative
+    // PostgreSQL: Fixed-scale inputs sum to an integral number of units. With a nonnegative
     // remainder, PostgreSQL rounds half ties up for positive sums and down for negative sums.
     let divisor = Int::from_u64(count);
     let scaled = units * factor.to_real();
@@ -149,7 +149,7 @@ fn rounded_multiple(units: &Real, factor: &Int, count: u64) -> Real {
     (scaled + adjustment.to_real()) / divisor.to_real()
 }
 
-// PostgreSQL compares the first nonzero base-10000 digits and reduces the quotient
+// PostgreSQL: compares the first nonzero base-10000 digits and reduces the quotient
 // weight by one on a tie. A count of 10001 therefore has the same cutoff as 19999.
 fn leading_cutoff(count: u64) -> (Real, i32) {
     let mut weight = 0;

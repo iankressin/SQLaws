@@ -116,7 +116,7 @@ impl NoOverlap {
         columns
     }
 
-    // SQL half-open ranges [s, e) overlap only when both are non-empty (s < e) and each starts
+    // SQL: half-open ranges [s, e) overlap only when both are non-empty (s < e) and each starts
     // before the other ends; a NULL bound makes `<` UNKNOWN, which counts as no overlap.
     fn overlaps(&self, a: &Relation<'_>, b: &Relation<'_>) -> Result<TwoValued, IrError> {
         let (a_start, a_end) = (a.col(&self.start)?, a.col(&self.end)?);

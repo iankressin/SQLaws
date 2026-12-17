@@ -44,7 +44,7 @@ impl TwoValued {
 
 #[must_use]
 pub fn same(a: ScalarExpression, b: ScalarExpression) -> TwoValued {
-    // SQL 3-valued logic: `a = b` is UNKNOWN when either side is NULL, so equal values need two
+    // SQL: 3-valued logic: `a = b` is UNKNOWN when either side is NULL, so equal values need two
     // non-NULL sides, and two NULLs are the same only through IS NULL.
     let both_present = all([is_not_null(a.clone()), is_not_null(b.clone())]);
     let equal = ScalarExpression::binary(BinaryOp::And, both_present.0, eq(a.clone(), b.clone()));
@@ -54,7 +54,7 @@ pub fn same(a: ScalarExpression, b: ScalarExpression) -> TwoValued {
 
 #[must_use]
 pub fn is_true(p: ScalarExpression) -> TwoValued {
-    // SQL 3-valued logic: FALSE AND UNKNOWN is FALSE, so the IS NOT NULL guard turns UNKNOWN into
+    // SQL: 3-valued logic: FALSE AND UNKNOWN is FALSE, so the IS NOT NULL guard turns UNKNOWN into
     // FALSE.
     let known = ScalarExpression::unary(UnaryOp::IsNotNull, p.clone());
     TwoValued(ScalarExpression::binary(BinaryOp::And, known, p))

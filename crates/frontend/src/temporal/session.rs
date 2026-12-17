@@ -94,7 +94,7 @@ impl UtcOffset {
 }
 
 impl SessionSettings {
-    // PostgreSQL looks up schema-qualified names directly and searches `search_path` in order
+    // PostgreSQL: looks up schema-qualified names directly and searches `search_path` in order
     // for unqualified names, skipping schemas that do not hold the table.
     pub(crate) fn resolve_table(
         &self,
@@ -183,13 +183,13 @@ impl SessionTimeZone {
     }
 }
 
-// PostgreSQL's SET TimeZone (pg_tz_acceptable) rejects a zone name whose local time at
+// PostgreSQL: SET TimeZone (pg_tz_acceptable) rejects a zone name whose local time at
 // 2000-01-01 00:00 UTC has nonzero seconds, taking it for a zone that counts leap seconds.
 fn reads_2000_on_a_whole_minute(rules: &ZoneRules) -> bool {
     rules.offset_at_instant(0).seconds_east() % 60 == 0
 }
 
-// PostgreSQL's SET TimeZone reads a bare number as hours EAST of UTC (the SQL convention), while
+// PostgreSQL: SET TimeZone reads a bare number as hours EAST of UTC (the SQL convention), while
 // the POSIX zone `UTC+5` counts hours west. It reads the number with strtod and truncates the
 // double `hours * 3600` to whole seconds, so `0.0002777778` is one second east. Like a POSIX
 // offset, it must stay below 168 hours.

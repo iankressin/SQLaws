@@ -260,3 +260,87 @@ fn rejects_deleted_proptest_regressions_and_removed_seeds_while_allowing_additio
     repo.remove("crates/sample/proptest-regressions/fuzz.txt");
     repo.check(&[], &["proptest regression file was deleted"]);
 }
+
+#[test]
+fn allows_tagged_sql_comments_doc_comments_and_comment_like_strings() {
+    let repo = Repo::new();
+    repo.put(
+        "crates/sample/src/lib.rs",
+        r##"//! Module docs are allowed.
+/// Function docs are allowed.
+#[expect(clippy::disallowed_methods, reason = "test fixture")]
+pub fn hello<'a>(_s: &'a str) -> &'static str {
+    // SQL: 3-valued logic treats NULL = NULL as UNKNOWN.
+    // Continuation lines in the same block do not repeat the tag.
+    // PostgreSQL: unquoted identifiers fold ASCII letters to lowercase.
+    let _sql = "/* @law unique(id) */ -- // not a comment";
+    let _raw = r#"/* also not a comment */ // neither is this"#;
+    let _ch = '\'';
+    "ok"
+}
+"##,
+    );
+    repo.put(
+        "crates/sample/tests/oracle.rs",
+        "/** Doc block comment allowed. */\r\n// DuckDB: stores TIMESTAMPTZ in microseconds.\r\nfn test_oracle<'a>(_x: &'a str) { let _c = 'a'; }\r\n",
+    );
+    repo.check(&[], &[]);
+}
+
+#[test]
+fn rejects_untagged_block_trailing_banner_and_todo_comments() {
+    let repo = Repo::new();
+    repo.put(
+        "crates/sample/src/lib.rs",
+        "#[expect(clippy::disallowed_methods, reason = \"test fixture\")]\npub fn hello() {\n    // iterate over columns\n}\n",
+    );
+    repo.check(&[], &["start with `// SQL: ` or `// PostgreSQL: `"]);
+
+    repo.put(
+        "crates/sample/src/lib.rs",
+        "#[expect(clippy::disallowed_methods, reason = \"test fixture\")]\npub fn hello() {\n    // SQL without colon\n}\n",
+    );
+    repo.check(&[], &["start with `// SQL: ` or `// PostgreSQL: `"]);
+
+    repo.put(
+        "crates/sample/src/lib.rs",
+        "#[expect(clippy::disallowed_methods, reason = \"test fixture\")]\npub fn hello() {\n    /* block comment */\n}\n",
+    );
+    repo.check(&[], &["block comments (/* ... */) are banned"]);
+
+    repo.put(
+        "crates/sample/src/lib.rs",
+        "#[expect(clippy::disallowed_methods, reason = \"test fixture\")]\npub fn hello() {\n    let _x = 1; // SQL: trailing\n}\n",
+    );
+    repo.check(&[], &["trailing inline comments are banned"]);
+
+    repo.put(
+        "crates/sample/src/lib.rs",
+        "#[expect(clippy::disallowed_methods, reason = \"test fixture\")]\npub fn hello() {\n    // SQL: TODO handle edge case\n}\n",
+    );
+    repo.check(&[], &["TODO/FIXME/HACK/XXX comments are banned"]);
+
+    repo.put(
+        "crates/sample/src/lib.rs",
+        "#[expect(clippy::disallowed_methods, reason = \"test fixture\")]\npub fn hello() {\n    // SQL: === helpers ===\n}\n",
+    );
+    repo.check(&[], &["section banner comments are banned"]);
+
+    repo.put(
+        "crates/sample/src/lib.rs",
+        "#[expect(clippy::disallowed_methods, reason = \"test fixture\")]\npub fn hello() {\n    /* outer /* nested */ */\n}\n",
+    );
+    repo.check(&[], &["block comments (/* ... */) are banned"]);
+
+    repo.put(
+        "crates/sample/src/lib.rs",
+        "#[expect(clippy::disallowed_methods, reason = \"test fixture\")]\npub fn hello() {\n    /**/\n}\n",
+    );
+    repo.check(&[], &["block comments (/* ... */) are banned"]);
+
+    repo.put(
+        "crates/sample/src/lib.rs",
+        "#[expect(clippy::disallowed_methods, reason = \"test fixture\")]\npub fn hello() {\n    // DuckDB: only allowed under tests/\n}\n",
+    );
+    repo.check(&[], &["start with `// SQL: ` or `// PostgreSQL: `"]);
+}

@@ -11,7 +11,7 @@ pub(super) enum Duplicates {
     Rejected,
     AllOnly,
     Counted,
-    // The extremum of a group is the same with or without its duplicates.
+    // SQL: The extremum of a group is the same with or without its duplicates.
     Ignored,
 }
 

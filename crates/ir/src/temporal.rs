@@ -276,7 +276,7 @@ fn civil_from_days(days_since_unix_epoch: i64) -> Option<CivilDate> {
     })
 }
 
-// PostgreSQL ISO output prints astronomical year 0 as 0001 BC, year -1 as 0002 BC, and so on.
+// PostgreSQL: ISO output prints astronomical year 0 as 0001 BC, year -1 as 0002 BC, and so on.
 fn write_iso(f: &mut fmt::Formatter<'_>, date: CivilDate, time_and_zone: &str) -> fmt::Result {
     let (year, era) = match date.year {
         year @ 1.. => (i64::from(year), ""),
@@ -285,7 +285,7 @@ fn write_iso(f: &mut fmt::Formatter<'_>, date: CivilDate, time_and_zone: &str) -
     write!(f, "{year:04}-{:02}-{:02}{time_and_zone}{era}", date.month, date.day)
 }
 
-// PostgreSQL prints fractional seconds only when non-zero, without trailing zeros.
+// PostgreSQL: prints fractional seconds only when non-zero, without trailing zeros.
 fn time_and_zone(time: CivilTime, zone: &str) -> String {
     let clock = format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second);
     if time.microsecond == 0 {

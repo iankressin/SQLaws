@@ -22,7 +22,7 @@ impl TimeOfDay {
         seconds.checked_mul(MICROS_PER_SECOND)?.checked_add(self.micros)
     }
 
-    // SQL accepts 24:00:00 and leap second 60, but nothing past the end of the day.
+    // PostgreSQL: accepts 24:00:00 and leap second 60, but nothing past the end of the day.
     pub(super) fn exceeds_one_day(self) -> bool {
         let fields_in_range = (0..=24).contains(&self.hour)
             && (0..60).contains(&self.minute)

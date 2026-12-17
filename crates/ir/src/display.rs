@@ -133,7 +133,7 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
             ScalarExpression::Unary { op: UnaryOp::Not, expr } => {
                 write!(f, "NOT {}", Operand(expr, dialect))
             }
-            // `--` starts a SQL comment, so a negative literal under a minus needs parentheses.
+            // SQL: `--` starts a SQL comment, so a negative literal under a minus needs parentheses.
             ScalarExpression::Unary { op: UnaryOp::Neg, expr } => match expr.as_ref() {
                 ScalarExpression::Literal(Literal::Int(value)) if *value < 0 => {
                     write!(f, "-({})", InDialect(expr.as_ref(), dialect))
