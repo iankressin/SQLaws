@@ -1,4 +1,4 @@
-use sqlws_ir::{ColumnName, IrError, LawName, Probe, SqlType, TableName};
+use sqlws_ir::{ColumnName, IrError, LawName, Prerequisite, Probe, SqlType, TableName};
 
 use crate::call::{Args, Call};
 use crate::example::Example;
@@ -24,6 +24,9 @@ pub(crate) trait Law: Sized {
     const PARAMS: Params;
     const DUCKDB: DuckDb = DuckDb::Judges;
     fn bind(args: &mut Args<'_>, site: &Site<'_>) -> Result<Self, LawError>;
+    fn prerequisite(&self, _site: &Site<'_>) -> Result<Option<Prerequisite>, LawError> {
+        Ok(None)
+    }
     fn probes(&self, site: &Site<'_>) -> Result<Vec<Probe>, LawError>;
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError>;
     fn candidates(site: &Site<'_>) -> Vec<Call>;

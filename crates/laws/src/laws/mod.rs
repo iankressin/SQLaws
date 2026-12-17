@@ -8,7 +8,7 @@ mod preserves_count;
 mod preserves_sum;
 mod unique;
 
-use sqlws_ir::{Claim, LawName, Probe, TableName};
+use sqlws_ir::{Claim, LawName, Prerequisite, Probe, TableName};
 
 use crate::call::{Args, Call, Value};
 use crate::counts::Count;
@@ -20,13 +20,15 @@ use crate::params::{Form, Forms, Params};
 use crate::shared::world::World;
 use crate::site::Site;
 
+type Checks = (Option<Prerequisite>, Vec<Probe>);
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LawDef {
     pub(crate) doc: LawDoc,
     pub(crate) params: Params,
     pub(crate) forms: Forms,
     pub(crate) duckdb: DuckDb,
-    pub(crate) probes: fn(&mut Args<'_>, &Site<'_>) -> Result<Vec<Probe>, LawError>,
+    pub(crate) probes: fn(&mut Args<'_>, &Site<'_>) -> Result<Checks, LawError>,
     pub(crate) holds: fn(&mut Args<'_>, &Site<'_>, &World<'_>) -> Result<bool, LawError>,
     pub(crate) candidates: fn(&Site<'_>) -> Vec<Call>,
     pub(crate) examples: fn() -> Vec<Example>,
@@ -39,7 +41,10 @@ impl LawDef {
             params: L::PARAMS,
             forms,
             duckdb: L::DUCKDB,
-            probes: |args, site| L::bind(args, site)?.probes(site),
+            probes: |args, site| {
+                let law = L::bind(args, site)?;
+                Ok((law.prerequisite(site)?, law.probes(site)?))
+            },
             holds: |args, site, world| Ok(L::bind(args, site)?.holds(world)?),
             candidates: L::candidates,
             examples: L::examples,
@@ -133,9 +138,9 @@ pub fn as_axiom(call: &Call, table: &TableName) -> Result<Call, LawError> {
 /// Returns [`LawError`] when the call does not fit the law's parameters or its site.
 pub fn bind(call: &Call, site: &Site<'_>) -> Result<Vec<Claim>, LawError> {
     let def = entry(call.law())?;
-    let probes = bound(def, call, site, |args| (def.probes)(args, site))?;
+    let (prerequisite, probes) = bound(def, call, site, |args| (def.probes)(args, site))?;
     let label = label(&def.params, call, site)?;
-    Ok(vec![Claim { label, probes }])
+    Ok(vec![Claim { label, prerequisite, probes }])
 }
 
 /// # Errors

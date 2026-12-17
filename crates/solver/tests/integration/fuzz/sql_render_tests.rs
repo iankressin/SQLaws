@@ -46,6 +46,26 @@ fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
 }
 
 #[test]
+fn coalesce_renders_as_a_function_and_preserves_duplicates_and_empty_sums() {
+    let db = db(&[("t", "nickname text, x int", "NULL 2; NULL 2; 'Ada' NULL")]);
+    let nickname =
+        ScalarExpression::binary(BinaryOp::Coalesce, ucol("nickname"), text_lit("unknown"));
+    let names = project(scan("t", None), vec![(nickname, "name")]);
+    db.assert_renders(
+        &names,
+        r#"SELECT COALESCE("nickname", 'unknown') AS "name" FROM "public"."t""#,
+    );
+    db.assert_replays(&names, "name", "'unknown'; 'unknown'; 'Ada'");
+    db.emptied().assert_replays(&names, "name", "");
+
+    let sum = aggregate(scan("t", None), vec![], vec![agg_sum(uref("x"), "total")]);
+    let total = ScalarExpression::binary(BinaryOp::Coalesce, ucol("total"), int_lit(0));
+    let totals = project(sum, vec![(total, "total")]);
+    db.assert_replays(&totals, "total", "4");
+    db.emptied().assert_replays(&totals, "total", "0");
+}
+
+#[test]
 fn renders_distinct_flat_project_stacked_filters_and_nested_joins() {
     let db = db(&[
         ("a", "id int not null, x int", ""),
