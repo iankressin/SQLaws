@@ -181,7 +181,10 @@ mod tests {
 
     pub(crate) fn parse_check(args: &[&str]) -> Result<CheckArgs, clap::Error> {
         let Cli::Check(check) = Cli::try_parse_from(["sqlws", "check"].iter().chain(args))? else {
-            panic!("expected the check subcommand");
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::InvalidSubcommand,
+                "expected the check subcommand",
+            ));
         };
         Ok(check)
     }
