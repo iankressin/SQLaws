@@ -24,6 +24,8 @@ function requireUnpaidOrder(report: Report) {
   assert.deepEqual(statuses(report), ["proven", "violated"])
   const violation = report.results[1]
   assert.ok(violation?.status === "violated")
+  assert.ok(violation.witness.probe >= 0)
+  assert.ok(violation.witness.row.length > 0)
   const { inputs, output } = violation.counterexample
   assert.equal(inputs.get("public.orders")?.rows.length, 1)
   assert.deepEqual(inputs.get("public.payments")?.rows, [])

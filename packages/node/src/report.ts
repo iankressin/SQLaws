@@ -1,7 +1,18 @@
 import { CheckError } from "./errors.ts"
-import type { Query, Request } from "./request.ts"
+import type { FixedValue, Parameter, Query, Request } from "./request.ts"
 
-export type Cell = "Null" | Readonly<Record<string, string | boolean>>
+export type Cell =
+  | FixedValue
+  | { readonly Date: string }
+  | { readonly Timestamp: string }
+  | { readonly TimestampTz: string }
+  | { readonly Numeric: string }
+  | { readonly Opaque: string }
+
+export interface Witness {
+  readonly probe: number
+  readonly row: readonly Cell[]
+}
 
 export interface TableRows {
   readonly columns: readonly string[]
@@ -29,6 +40,7 @@ export type LawResult =
       readonly status: "violated"
       readonly law: string
       readonly explanation: string | undefined
+      readonly witness: Witness
       readonly counterexample: Counterexample
     }
 
@@ -87,6 +99,9 @@ export function parseReply(reply: unknown, request: Request): readonly QueryRepo
     if (report?.name !== name) {
       throw new CheckError(`sqlws answered ${report?.name} where it should have answered ${name}.`)
     }
+    if (query.bound !== undefined && query.bound !== report.bound) {
+      throw new CheckError(`sqlws checked ${name} with bound ${report.bound}, expected ${query.bound}.`)
+    }
     const answered = report.results.length
     if (answered < laws.length) {
       throw new CheckError(`sqlws answered ${answered} of ${laws.length} laws for ${name}.`)
@@ -104,9 +119,34 @@ function hasSentParameters({ parameters }: QueryReport, { parameters: sent = [] 
     sent.filter(({ fixed }) => fixed !== undefined).map(({ position }) => reported.get(position)?.sharedPosition),
   )
   return (
-    sent.every(({ position, name }) => reported.has(position) && reported.get(position)?.name === name) &&
+    sent.every((input) => matchesInput(input, reported.get(input.position))) &&
     parameters.every(({ fixed, sharedPosition }) => (fixed !== undefined) === fixedInputs.has(sharedPosition))
   )
+}
+
+function matchesInput(sent: Parameter, reply: ReportedParameter | undefined): boolean {
+  if (reply === undefined || reply.name !== sent.name) {
+    return false
+  }
+  if (sent.type !== undefined && reply.type !== sent.type) {
+    return false
+  }
+  if (sent.nullable !== undefined && reply.nullable !== sent.nullable) {
+    return false
+  }
+  if (sent.fixed === undefined) {
+    return true
+  }
+  if (reply.fixed === undefined || reply.fixed === "Null" || sent.fixed === "Null") {
+    return sent.fixed === reply.fixed
+  }
+  if ("Bool" in sent.fixed) {
+    return "Bool" in reply.fixed && sent.fixed.Bool === reply.fixed.Bool
+  }
+  if ("Int" in sent.fixed) {
+    return "Numeric" in reply.fixed || ("Int" in reply.fixed && sent.fixed.Int === reply.fixed.Int)
+  }
+  return "Text" in reply.fixed ? sent.fixed.Text === reply.fixed.Text : reply.type !== "text"
 }
 
 export function formatReport(report: Report): string {
@@ -174,11 +214,12 @@ function formatAssumption({ axiom, source, because }: Assumption): string {
 function readReport(value: unknown, path: string): QueryReport {
   const report = readObject(value, path)
   const parameters = readParameters(report.get("parameters"), `${path}.parameters`)
+  const bound = readCount(report.get("bound"), `${path}.bound`)
   return {
     name: readString(report.get("name"), `${path}.name`),
-    bound: readCount(report.get("bound"), `${path}.bound`),
+    bound,
     parameters,
-    results: readList(report.get("results"), `${path}.results`, (result, at) => readResult(result, at, parameters)),
+    results: readList(report.get("results"), `${path}.results`, (result, at) => readResult(result, at, parameters, bound)),
     assumptions: readList(report.get("assumptions"), `${path}.assumptions`, readAssumption),
   }
 }
@@ -186,11 +227,25 @@ function readReport(value: unknown, path: string): QueryReport {
 function readParameters(value: unknown, path: string): readonly ReportedParameter[] {
   const parameters = readList(value, path, readParameter)
   const positions = new Set(parameters.map(({ position }) => position))
-  const areLinked = parameters.every(({ sharedPosition }) => positions.has(sharedPosition))
-  if (positions.size !== parameters.length || !areLinked) {
+  if (positions.size !== parameters.length) {
     throw malformed(path)
   }
+  const named = new Map<string, ReportedParameter>()
+  for (const input of parameters) {
+    const first = input.name === undefined ? input : named.get(input.name) ?? input
+    if (
+      input.sharedPosition !== first.position || input.nullable !== first.nullable ||
+      input.type !== first.type || !sameCell(input.fixed, first.fixed)
+    ) {
+      throw malformed(path)
+    }
+    if (input.name !== undefined) named.set(input.name, first)
+  }
   return parameters
+}
+
+function sameCell(a: Cell | undefined, b: Cell | undefined): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b)
 }
 
 function readParameter(value: unknown, path: string): ReportedParameter {
@@ -206,23 +261,41 @@ function readParameter(value: unknown, path: string): ReportedParameter {
   }
 }
 
-function readResult(value: unknown, path: string, parameters: readonly ReportedParameter[]): LawResult {
+function readResult(value: unknown, path: string, parameters: readonly ReportedParameter[], bound: number): LawResult {
   const result = readObject(value, path)
   const law = readLabel(result.get("label"), `${path}.label`)
   const outcome = readObject(result.get("outcome"), `${path}.outcome`)
+  if (outcome.size !== 1) {
+    throw malformed(`${path}.outcome`)
+  }
   if (outcome.has("Violated")) {
     const violated = readObject(outcome.get("Violated"), `${path}.outcome.Violated`)
     return {
       status: "violated",
       law,
       explanation: readOptionalString(result.get("violation"), `${path}.violation`),
+      witness: readWitness(violated.get("witness"), `${path}.witness`),
       counterexample: readCounterexample(violated.get("counterexample"), `${path}.counterexample`, parameters),
     }
   }
   if (outcome.has("Proven")) {
+    const proof = readObject(outcome.get("Proven"), `${path}.outcome.Proven`)
+    if (proof.get("bound") !== bound) {
+      throw malformed(`${path}.outcome.Proven.bound`)
+    }
+    readList(proof.get("uses"), `${path}.outcome.Proven.uses`, readLabel)
     return { status: "proven", law }
   }
   throw malformed(`${path}.outcome`)
+}
+
+function readWitness(value: unknown, path: string): Witness {
+  const witness = readObject(value, path)
+  const probe = witness.get("probe")
+  if (typeof probe !== "number" || !Number.isSafeInteger(probe) || probe < 0) {
+    throw malformed(`${path}.probe`)
+  }
+  return { probe, row: readRow(witness.get("row"), `${path}.row`) }
 }
 
 function readCounterexample(
@@ -251,15 +324,24 @@ function readAssignments(
   if (cells.size !== assignments.size) {
     throw malformed(path)
   }
+  for (const { position, sharedPosition, nullable, fixed, type } of parameters) {
+    const value = assignments.get(position)
+    const inDomain = value === "Null" ? nullable : value !== undefined && Object.keys(value)[0]?.toLowerCase() === type
+    if (!inDomain || (fixed !== undefined && !sameCell(value, fixed)) || !sameCell(value, assignments.get(sharedPosition))) {
+      throw malformed(`${path}.${position}`)
+    }
+  }
   return assignments
+}
+
+function readRow(value: unknown, path: string): Cell[] {
+  return readList(readObject(value, path).get("cells"), `${path}.cells`, readCell)
 }
 
 function readRows(value: unknown, path: string): TableRows {
   const table = readObject(value, path)
   const columns = readList(table.get("columns"), `${path}.columns`, readString)
-  const rows = readList(table.get("rows"), `${path}.rows`, (row, at) =>
-    readList(readObject(row, at).get("cells"), `${at}.cells`, readCell),
-  )
+  const rows = readList(table.get("rows"), `${path}.rows`, readRow)
   if (rows.some((cells) => cells.length !== columns.length)) {
     throw malformed(`${path}.rows`)
   }
@@ -275,10 +357,22 @@ function readCell(value: unknown, path: string): Cell {
     throw malformed(path)
   }
   const [type, content] = entry
-  if (typeof content !== "string" && typeof content !== "boolean") {
-    throw malformed(`${path}.${type}`)
+  const at = `${path}.${type}`
+  switch (type) {
+    case "Bool": return { Bool: readBoolean(content, at) }
+    case "Int": {
+      const digits = readString(content, at)
+      if (!/^-?\d+$/.test(digits)) throw malformed(at)
+      return { Int: digits }
+    }
+    case "Text": return { Text: readString(content, at) }
+    case "Date": return { Date: readString(content, at) }
+    case "Timestamp": return { Timestamp: readString(content, at) }
+    case "TimestampTz": return { TimestampTz: readString(content, at) }
+    case "Numeric": return { Numeric: readString(content, at) }
+    case "Opaque": return { Opaque: readString(content, at) }
+    default: throw malformed(at)
   }
-  return { [type]: content }
 }
 
 function readAssumption(value: unknown, path: string): Assumption {

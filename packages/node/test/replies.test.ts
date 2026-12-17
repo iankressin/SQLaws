@@ -24,7 +24,7 @@ const violated = {
           rows: [{ cells: [{ Int: "9007199254740993" }, { Int: "1" }] }],
         },
       },
-      witness: { probe: 0, row: { cells: [] } },
+      witness: { probe: 0, row: { cells: [{ Int: "9007199254740993" }, "Null"] } },
     },
   },
   violation: "The output counts 1 for a group with 0 input rows.",
@@ -85,6 +85,9 @@ test("a violation throws the counterexample with exact integers", async (t) => {
     )
   assert.ok(failure instanceof ViolationError)
   assert.equal(failure.reports.length, 1)
+  const result = failure.reports[0]?.results[1]
+  assert.ok(result?.status === "violated")
+  assert.deepEqual(result.witness, { probe: 0, row: [{ Int: "9007199254740993" }, "Null"] })
   assert.equal(
     failure.message,
     [
@@ -157,6 +160,18 @@ const unusable: readonly (readonly [string, StubReply, RegExp])[] = [
   ["an extra report", { stdout: json({ reports: [report, report] }) }, /2 of 1 queries/],
   ["a report for another query", { stdout: json({ reports: [{ ...report, name: "other" }] }) }, /other.*orders/],
   ["no results", { stdout: json({ reports: [{ ...report, results: [] }] }) }, /0 of 1 laws/],
+  ["an empty proof", { stdout: json({ reports: [report] }).replace('{"bound":3,"uses":[]}', "null") }, /outcome.Proven/],
+  ["a smaller proof bound", { stdout: json({ reports: [{ ...report, bound: 4 }] }) }, /outcome.Proven.bound/],
+  [
+    "an invalid witness number",
+    { stdout: json({ reports: [{ ...report, results: [violated] }] }).replace('"probe":0', '"probe":-1') },
+    /witness.probe/,
+  ],
+  [
+    "an unknown cell tag",
+    { stdout: json({ reports: [{ ...report, results: [violated] }] }).replace('{"Int":"1"}', '{"Other":"1"}') },
+    /cells\[1\]/,
+  ],
   [
     "an unknown outcome",
     { stdout: json({ reports: [{ ...report, results: [{ ...proven, outcome: { Unknown: {} } }] }] }) },
@@ -188,6 +203,19 @@ const badParameters: readonly (readonly [string, StubReply, RegExp])[] = [
   ["a fixed value in an unknown shape", withStore([{ ...region, fixed: {} }]), /parameters\[0\]\.fixed/],
   ["a counterexample without a value", withStore([store]), /counterexample\.parameters\.2/],
   ["a value for an unlisted position", withStore([], { 1: "Null" }), /counterexample\.parameters/],
+  ["NULL outside the declared domain", withStore([store], { 2: "Null" }), /counterexample\.parameters/],
+  ["a text assignment for an integer", withStore([store], { 2: { Text: "7" } }), /counterexample\.parameters/],
+  ["a changed fixed assignment", withStore([region], { 1: { Text: "south" } }), /counterexample\.parameters/],
+  [
+    "unequal assignments for a shared input",
+    withStore([{ ...store, name: "id" }, { ...store, name: "id", position: 3 }], { 2: { Int: "1" }, 3: { Int: "2" } }),
+    /counterexample\.parameters/,
+  ],
+  [
+    "a single shared position for different names",
+    withStore([{ ...store, name: "id" }, { ...store, name: "store", position: 3 }], { 2: { Int: "1" }, 3: { Int: "1" } }),
+    /reports\[0\]\.parameters/,
+  ],
   ["a rounded value", withStore([store], { 2: { Int: 1 } }), /counterexample\.parameters\.2\.Int/],
   ["a value nobody fixed", withStore([region], { 1: { Text: "north" } }), /other parameters/],
   [
@@ -214,6 +242,7 @@ for (const [change, parameters] of [
   ["renames", [{ ...customer, name: "store" }]],
   ["unnames", [{ ...customer, name: undefined }]],
   ["frees", [customer]],
+  ["changes", [{ ...customer, fixed: { Int: "8" } }]],
 ] as const) {
   test(`a reply that ${change} a sent parameter raises CheckError`, async (t) => {
     await stubSqlws(t, { stdout: json({ reports: [{ ...report, parameters }] }) })
@@ -230,6 +259,15 @@ for (const [change, parameters] of [
     )
   })
 }
+
+test("requests with a bound require the same bound in the reply", async (t) => {
+  await stubSqlws(t, { stdout: json({ reports: [report] }) })
+  const verifier = await sqlws.fromFile(schemaFile)
+  await assert.rejects(
+    verifier.verifySql("SELECT order_id FROM orders", (law) => [law.unique("order_id")], { name: "orders", bound: 5 }),
+    { name: "CheckError", message: /bound/ },
+  )
+})
 
 test("reports in another order raise CheckError", async (t) => {
   const named = (name: string) => ({ ...report, name })

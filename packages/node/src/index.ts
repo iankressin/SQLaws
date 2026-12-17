@@ -25,6 +25,7 @@ export {
   type LawResult,
   type Report,
   type ReportedParameter,
+  type Witness,
   ViolationError,
 } from "./report.ts"
 export type { Axiom, Law } from "./request.ts"
