@@ -1,10 +1,14 @@
 use ls_types::{Diagnostic, DiagnosticSeverity, Range};
 use sqlws_frontend::{
-    DirectiveLine, FrontendError, QueryDirectives, TextSpan, check_sql_syntax, diagnostic_span,
-    parse_sql_directives, prepare_query, scan_directives,
+    DirectiveLine, Evidence, FrontendError, QueryDirectives, TextSpan, check_sql_syntax,
+    diagnostic_span, evidence_for, parse_sql_directives, prepare_query_with_loader,
+    scan_directives,
 };
-use sqlws_ir::{ClaimLabel, VerificationBound, VerificationSpec};
+use sqlws_ir::{
+    Catalog, Claim, ClaimLabel, OutputSchema, VerificationBound, VerificationSpec, validate_plan,
+};
 
+use crate::check::References;
 use crate::position;
 use crate::schema::SchemaState;
 
@@ -12,11 +16,30 @@ use crate::schema::SchemaState;
 pub(crate) struct LawSite {
     pub(crate) span: TextSpan,
     pub(crate) label: ClaimLabel,
+    pub(crate) format: Evidence,
+    pub(crate) probes: Vec<OutputSchema>,
+}
+
+impl LawSite {
+    fn prepare(span: TextSpan, claim: Claim, catalog: &Catalog) -> Result<Self, FrontendError> {
+        let format = evidence_for(&claim.label)?;
+        let probes = match format {
+            Evidence::Operands { .. } => claim
+                .probes
+                .iter()
+                .map(|probe| validate_plan(catalog, &probe.rows))
+                .collect::<Result<_, _>>()
+                .map_err(|source| FrontendError::Ir { source, span: Some(span) })?,
+            Evidence::Schema | Evidence::Rows => Vec::new(),
+        };
+        Ok(Self { span, label: claim.label, format, probes })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CheckInput {
     pub(crate) bound: VerificationBound,
+    pub(crate) output: OutputSchema,
     pub(crate) sites: Vec<LawSite>,
 }
 
@@ -25,11 +48,12 @@ pub(crate) struct Analysis {
     pub(crate) lines: Vec<DirectiveLine>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) check_input: Option<CheckInput>,
+    pub(crate) references: References,
 }
 
-pub(crate) fn analyze(text: &str, schema: &SchemaState) -> Analysis {
+pub(crate) fn analyze(text: &str, schema: &SchemaState, known: &References) -> Analysis {
     let mut analysis = Analysis::scan(text);
-    if let Err(error) = analysis.validate(text, schema) {
+    if let Err(error) = analysis.validate(text, schema, known) {
         let span = diagnostic_span(text, &error);
         analysis.issue(text, span, DiagnosticSeverity::ERROR, error.to_string());
     }
@@ -45,13 +69,20 @@ impl Analysis {
         self.lines.iter().find(|line| line.kind.is_some()).map(|line| line.span)
     }
 
-    fn validate(&mut self, text: &str, schema: &SchemaState) -> Result<(), FrontendError> {
+    fn validate(
+        &mut self,
+        text: &str,
+        schema: &SchemaState,
+        known: &References,
+    ) -> Result<(), FrontendError> {
         let Some(first) = self.first_marker() else { return Ok(()) };
         let directives = parse_sql_directives(text)?;
         let message = match schema {
             SchemaState::Ready(spec) => {
-                let prepared = prepare_query(text, spec, None)?;
-                self.bind(text, &directives, prepared.spec);
+                let prepared = prepare_query_with_loader(text, spec, None, |name| {
+                    self.references.resolve(known, name)
+                })?;
+                self.bind(text, &directives, prepared.spec, prepared.output_schema);
                 return Ok(());
             }
             SchemaState::Missing(path) => format!("Schema not found at {}", path.display()),
@@ -72,6 +103,7 @@ impl Analysis {
         text: &str,
         directives: &QueryDirectives,
         spec: VerificationSpec,
+        output: OutputSchema,
     ) {
         let directive_laws = directives.laws.iter().map(|directive| directive.call.law());
         if !directive_laws.eq(spec.laws.iter().map(|claim| &claim.label.law)) {
@@ -82,9 +114,13 @@ impl Analysis {
             .laws
             .iter()
             .zip(spec.laws)
-            .map(|(directive, claim)| LawSite { span: directive.span, label: claim.label })
-            .collect();
-        self.check_input = Some(CheckInput { bound: spec.max_bound, sites });
+            .map(|(directive, claim)| LawSite::prepare(directive.span, claim, &spec.catalog));
+        match sites.collect::<Result<_, _>>() {
+            Ok(sites) => {
+                self.check_input = Some(CheckInput { bound: spec.max_bound, output, sites });
+            }
+            Err(error) => self.check_unavailable(text, error),
+        }
     }
 
     pub(crate) fn issue(

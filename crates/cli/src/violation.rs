@@ -7,6 +7,10 @@ use crate::render::format_cell;
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum ViolationError {
+    #[error("the claim has no registered evidence format: {0}")]
+    UnknownEvidence(String),
+    #[error("the reported operands do not demonstrate a violation")]
+    InvalidOperands,
     #[error("the witness names probe {probe}, which the claim lacks")]
     MissingProbe { probe: usize },
     #[error("the witness row has no cell for `{column}`")]
@@ -19,7 +23,7 @@ pub(crate) fn violation(
     catalog: &Catalog,
     claim: &Claim,
     witness: &Witness,
-) -> Result<String, ViolationError> {
+) -> Result<(String, Vec<OutputColumn>), ViolationError> {
     let Some(probe) = claim.probes.get(witness.probe) else {
         return Err(ViolationError::MissingProbe { probe: witness.probe });
     };
@@ -30,7 +34,8 @@ pub(crate) fn violation(
             witness_cell(&columns, &witness.row, column).map(sentence_cell)
         }
     };
-    probe.says.0.iter().map(piece_text).collect()
+    let reason = probe.says.0.iter().map(piece_text).collect::<Result<_, _>>()?;
+    Ok((reason, columns))
 }
 
 fn witness_cell<'r>(
@@ -105,7 +110,7 @@ mod tests {
         for (sql, index, cells, expected) in cases {
             let (catalog, claims) = law_claims(sql);
             assert_eq!(claims.len(), sql.matches("@law").count(), "one claim per law in {sql}");
-            let described = violation(&catalog, &claims[index], &witness(0, cells)).unwrap();
+            let (described, _) = violation(&catalog, &claims[index], &witness(0, cells)).unwrap();
             assert_eq!(described, expected, "{sql}");
         }
     }
@@ -127,7 +132,11 @@ mod tests {
         ];
         for (rows, value_column, witness, expected) in cases {
             let described = violation(&catalog, &duplicate_a_claim(rows, value_column), &witness);
-            assert_eq!(described, expected.map(String::from), "{witness:?}");
+            assert_eq!(
+                described.map(|(reason, _)| reason),
+                expected.map(String::from),
+                "{witness:?}"
+            );
         }
     }
 
