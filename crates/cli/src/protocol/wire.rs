@@ -4,12 +4,11 @@ use std::num::NonZeroUsize;
 use serde::de::Error as _;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use sqlws_ir::{
-    CellValue, ClaimLabel, ColumnName, ParameterValues, ReportOutcome, ReportViolation, Row,
+use sqlws_rs::{
+    Assumption, CellValue, ClaimLabel, ColumnName, Literal, ParameterInfo, ParameterSpec,
+    ParameterValues, ReportOutcome, ReportViolation, ReportedResult, Row, Source, SqlType,
     TableInstance, TableName, VerificationBound, Witness,
 };
-
-use crate::{Assumption, Literal, ParameterInfo, ParameterSpec, ReportedResult, Source, SqlType};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,8 +98,8 @@ pub(super) struct Report<'a> {
     assumptions: &'a [Assumption],
 }
 
-impl<'a> From<&'a crate::Report> for Report<'a> {
-    fn from(report: &'a crate::Report) -> Self {
+impl<'a> From<&'a sqlws_rs::Report> for Report<'a> {
+    fn from(report: &'a sqlws_rs::Report) -> Self {
         Self {
             name: &report.name,
             schema_source: report.schema_source,

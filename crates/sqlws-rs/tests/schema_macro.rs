@@ -1,16 +1,16 @@
 #![cfg(all(test, feature = "schema"))]
 
-use sqlws::axioms::foreign_key;
-use sqlws::laws::{CountOptions, preserves_count, unique};
-use sqlws::sql::column;
-use sqlws::{ColumnName, InputColumn, RelationName, SchemaName, Table, Verifier};
+use sqlws_rs::axioms::foreign_key;
+use sqlws_rs::laws::{CountOptions, preserves_count, unique};
+use sqlws_rs::sql::column;
+use sqlws_rs::{ColumnName, InputColumn, RelationName, SchemaName, Table, Verifier};
 
 mod db {
-    sqlws::schema!("tests/fixtures/schemas/schema.toml");
+    sqlws_rs::schema!("tests/fixtures/schema.toml");
 }
 
 mod two_schemas {
-    sqlws::schema!("tests/fixtures/sql/qualified_names/multipart_search_path_orders.toml");
+    sqlws_rs::schema!("tests/fixtures/qualified.toml");
 }
 
 const REPORT: &str = "SELECT o.order_id, COUNT(*) AS payment_count
@@ -27,7 +27,7 @@ fn typed_keys_and_string_names_give_equal_reports() {
             db::orders::ORDER_ID,
         )])
         .unwrap();
-    let named = Verifier::from_toml(include_str!("fixtures/schemas/schema.toml"))
+    let named = Verifier::from_toml(include_str!("fixtures/schema.toml"))
         .unwrap()
         .with_axioms([foreign_key("payments", "order_id", "orders", "order_id")])
         .unwrap();

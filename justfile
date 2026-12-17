@@ -10,6 +10,7 @@ fmt-check:
 
 lint:
     cargo clippy --locked --workspace --all-targets -- -D warnings
+    cargo clippy --locked -p sqlws-rs --all-features --all-targets -- -D warnings
 
 docs:
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
@@ -17,6 +18,7 @@ docs:
 test profile="default":
     cargo metadata --locked --format-version 1 >/dev/null
     INSTA_UPDATE=no cargo insta test --check --unreferenced reject --test-runner nextest --nextest-profile {{profile}} --disable-nextest-doctest --workspace
+    INSTA_UPDATE=no cargo nextest run --locked -p sqlws-rs --all-features --profile {{profile}}
     just doctest
 
 doctest:
@@ -44,6 +46,7 @@ policy: check-law check-policy
     just oracle-isolation
     just laws-isolation
     just sea-orm-macros
+    just library-isolation
     just lsp-isolation
 
 sea-orm-macros:
@@ -101,6 +104,20 @@ laws-isolation:
         exit 1
     fi
 
+library-isolation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tree="$(cargo tree -p sqlws-rs -e normal,build --prefix none --format '{p}')"
+    if grep -E '^(sqlws|sqlws-lsp|clap|comfy-table|miette|sqlws-macros|sqlx|sea-orm|diesel|duckdb) ' <<< "$tree" >&2; then
+        echo "The default library build must exclude the CLI, editor, schema macro, ORM adapters and test oracle." >&2
+        exit 1
+    fi
+    internal="$(cargo tree -p sqlws -e normal,build --depth 1 --prefix none --format '{p}' | awk '$1 ~ /^sqlws-/ {print $1}')"
+    if [[ "$internal" != sqlws-rs ]]; then
+        echo "The CLI must use sqlws-rs as its only direct workspace dependency. Found: $internal" >&2
+        exit 1
+    fi
+
 lsp-isolation:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -112,7 +129,7 @@ lsp-isolation:
             exit 1
         fi
     }
-    check_tree sqlws-lsp normal,build,dev 'sqlws|sqlws-solver|z3|z3-sys|duckdb|comfy-table|clap|miette'
+    check_tree sqlws-lsp normal,build,dev 'sqlws|sqlws-rs|sqlws-solver|z3|z3-sys|duckdb|comfy-table|clap|miette'
     check_tree sqlws normal,build 'sqlws-lsp|lsp-server|ls-types'
 
 check: check-law check-policy fmt-check lint docs test policy

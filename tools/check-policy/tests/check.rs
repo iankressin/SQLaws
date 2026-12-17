@@ -356,9 +356,11 @@ fn rejects_untyped_public_library_errors_while_allowing_typed_and_test_errors() 
     );
     repo.check(&[], &[]);
 
-    let repo = Repo::new();
-    repo.put("crates/ir/src/lib.rs", "pub fn bad_string() -> Result<(), String> { Ok(()) }\n");
-    repo.check(&[], &["public library function `bad_string` returns `String` error"]);
+    for path in ["crates/ir/src/lib.rs", "crates/sqlws-rs/src/lib.rs"] {
+        let repo = Repo::new();
+        repo.put(path, "pub fn bad_string() -> Result<(), String> { Ok(()) }\n");
+        repo.check(&[], &["public library function `bad_string` returns `String` error"]);
+    }
 
     let repo = Repo::new();
     repo.put(

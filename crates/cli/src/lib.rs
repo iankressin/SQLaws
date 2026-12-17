@@ -1,31 +1,9 @@
-#![doc = "Check application queries and annotated SQL using the same bounded verifier."]
+#![doc = "Commands and terminal output for the sqlws verifier."]
 
-mod application;
 mod generate;
 mod protocol;
 mod render;
 mod runner;
-mod violation;
-
-#[cfg(any(feature = "sqlx", feature = "diesel", feature = "sea-orm"))]
-pub use application::adapters;
-pub use application::{
-    Assumption, CheckError, Error, Field, InputColumn, Law, Override, Param, ParameterInfo,
-    ParameterKey, Projection, Query, QuerySpec, RawSql, Report, Result, RowType, Schema, Source,
-    SqlNames, SqlRow, Statement, Table, UnmappedQuery, Verifier, WithParams, axioms, laws, sql,
-    with_params,
-};
-pub use render::ReportedResult;
-pub use runner::SolveError;
-pub use sqlws_frontend::SchemaSpec;
-pub use sqlws_frontend::application::{ParameterSpec, SchemaInput};
-pub use sqlws_ir::{
-    CellValue, ClaimLabel, ColumnName, Literal, RelationName, ReportOutcome, ReportViolation,
-    SchemaName, SqlType, VerificationBound,
-};
-#[cfg(feature = "schema")]
-pub use sqlws_macros::schema;
-pub use violation::ViolationError;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -34,6 +12,8 @@ use std::process::ExitCode;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{ArgGroup, Args, Parser, ValueEnum};
+
+use sqlws_rs::VerificationBound;
 
 use crate::runner::CliError;
 
@@ -145,12 +125,9 @@ mod tests {
     use std::path::PathBuf;
 
     use clap::{CommandFactory, Parser};
-    use sqlws_ir::{Catalog, CellValue, Claim, Row, VerificationBound, Witness};
+    use sqlws_ir::{CellValue, Row, VerificationBound, Witness};
 
     use super::{CheckArgs, Cli, ExitStatus, OutputFormat, QueryInput, run};
-
-    const TABLE_T_SCHEMA: &str = r#"tables = [{ name = "t", columns = [
-  { name = "a", type = "int", nullable = true }, { name = "b", type = "text", nullable = true }] }]"#;
 
     pub(crate) struct BrokenPipe;
 
@@ -162,12 +139,6 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
-    }
-
-    pub(crate) fn law_claims(sql: &str) -> (Catalog, Vec<Claim>) {
-        let schema = sqlws_frontend::parse_schema_toml(TABLE_T_SCHEMA).unwrap();
-        let prepared = sqlws_frontend::prepare_query(sql, &schema, None).unwrap();
-        (prepared.spec.catalog, prepared.spec.laws)
     }
 
     pub(crate) fn text(value: &str) -> CellValue {

@@ -1,18 +1,41 @@
 #![cfg(test)]
 
-use sqlws::axioms::{Interval, foreign_key, no_overlap};
-use sqlws::laws::{
+use sqlws_rs::axioms::{Interval, foreign_key, no_overlap};
+use sqlws_rs::laws::{
     CountOptions, at_least_once, at_most_once, not_null, preserves_count, preserves_sum, unique,
 };
-use sqlws::sql::{TableName, column};
-use sqlws::{
-    CheckError, ColumnName, Error, Query, RawSql, ReportOutcome, ReportViolation, Result, Source,
-    Statement, Verifier, fields,
+use sqlws_rs::sql::{TableName, column};
+use sqlws_rs::{
+    AnnotatedQuery, CheckError, ColumnName, Error, Query, RawSql, ReportOutcome, ReportViolation,
+    Result, Source, Statement, VerificationBound, Verifier, fields, parse_schema_toml,
 };
 
-const SCHEMA: &str = include_str!("fixtures/schemas/schema.toml");
+const SCHEMA: &str = include_str!("fixtures/schema.toml");
 const REPORT: &str = "SELECT o.order_id, COUNT(*) AS payment_count
     FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id";
+
+#[test]
+fn annotated_and_application_results_agree() {
+    let toml = include_str!("fixtures/qualified.toml");
+    let schema = parse_schema_toml(toml).unwrap();
+    let verifier = Verifier::from_toml(toml).unwrap();
+    let sql = "SELECT id FROM public.orders";
+    let annotated = format!("-- @law unique(id)\n-- @law not_null(id)\n{sql}");
+    let bound = VerificationBound::MIN;
+    let prepared = AnnotatedQuery::prepare(&annotated, &schema, Some(bound)).unwrap();
+    let laws = [unique(column("id")), not_null(column("id"))];
+    let case = verifier.query(sql, &laws).unwrap().bound(bound);
+    let reports = verifier.verify_all([case]).unwrap();
+    let [report] = reports.as_slice() else { panic!("expected one report") };
+
+    assert_eq!(prepared.bound(), report.bound);
+    assert_eq!(prepared.verify().unwrap(), report.results);
+    let text = report.to_string();
+    assert!(text.contains("PASS  unique(id"), "{text}");
+    assert!(text.contains("FAIL  not_null(id)"), "{text}");
+    assert!(text.contains("id is NULL"), "{text}");
+    assert!(text.contains("Query output (1 row)\n    id = <NULL>"), "{text}");
+}
 
 #[test]
 fn a_counterexample_is_a_completed_check_and_a_failed_assertion() {
@@ -95,7 +118,7 @@ fn batch_preserves_query_order_bounds_and_sql_bag_semantics() {
     let laws = [unique(column("order_id"))];
     let reports = v
         .verify_all([
-            v.query(sql, &laws).unwrap().named("one").bound(sqlws::VerificationBound::MIN),
+            v.query(sql, &laws).unwrap().named("one").bound(VerificationBound::MIN),
             v.query(sql, &laws).unwrap().named("two or more"),
             v.query("SELECT order_id FROM payments WHERE FALSE", &laws).unwrap().named("empty"),
         ])

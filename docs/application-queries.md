@@ -9,7 +9,8 @@ annotated SQL files.
 ## Available in this checkout
 
 Build the [Node package and CLI](../packages/node/README.md) from the same
-checkout. For Rust, enable the [Cargo features](../README.md#use-an-existing-rust-query-builder)
+checkout. For Rust, add [`sqlws-rs`](../README.md#check-a-query-from-rust) as a path
+dependency and enable the [Cargo features](../README.md#use-an-existing-rust-query-builder)
 for the libraries you use. Each link in the first column opens a working test.
 
 | Application query | Entry point | Source of typed keys |
@@ -17,13 +18,14 @@ for the libraries you use. Each link in the first column opens a working test.
 | [Drizzle](../packages/node/test/drizzle.test.ts) | `sqlws.fromDrizzle({ tables })` | Table columns and the selected fields of a flat PostgreSQL query |
 | [TypeORM](../packages/node/test/typeorm.test.ts) | `sqlws.fromTypeORM({ dataSource, entities })` | Entity properties or a caller-supplied `withProjection` mapping |
 | [Prisma](../packages/node/test/prisma.test.ts) | `sqlws.fromPrisma({ schemaFile })` | Generated input schema if supplied, explicit output mapping or SQL labels |
-| [SQLx](../crates/cli/tests/sqlx.rs) | `Verifier::from_sqlx(db::SCHEMA)?` | `schema!` for input columns and `QueryAs` or `Map` for result fields |
-| [SeaORM](../crates/cli/tests/sea_orm.rs) | `Verifier::from_sea_orm((order::Entity,))?` | Entity columns and model selectors or an explicit result struct |
-| [Diesel](../crates/cli/tests/diesel.rs) | `Verifier::from_diesel((orders::table,))?` | Table declarations and an explicit result struct in select order |
-| [TypeScript SQL](../packages/node/test/verify.test.ts) and [Rust SQL](../crates/cli/tests/application.rs) | `sqlws.fromFile(path)` or `Verifier::from_toml(contents)?` | Optional generated input keys and SQL result labels |
+| [SQLx](../crates/sqlws-rs/tests/sqlx.rs) | `Verifier::from_sqlx(db::SCHEMA)?` | `schema!` for input columns and `QueryAs` or `Map` for result fields |
+| [SeaORM](../crates/sqlws-rs/tests/sea_orm.rs) | `Verifier::from_sea_orm((order::Entity,))?` | Entity columns and model selectors or an explicit result struct |
+| [Diesel](../crates/sqlws-rs/tests/diesel.rs) | `Verifier::from_diesel((orders::table,))?` | Table declarations and an explicit result struct in select order |
+| [TypeScript SQL](../packages/node/test/verify.test.ts) and [Rust SQL](../crates/sqlws-rs/tests/application.rs) | `sqlws.fromFile(path)` or `Verifier::from_toml(contents)?` | Optional generated input keys and SQL result labels |
 
 The Node binding runs `sqlws verify-json` asynchronously. It needs the
-matching Rust executable. Native Node binaries and automatic discovery of
+matching `sqlws` executable. Rust tests call the `sqlws-rs` library directly
+and don't need the CLI. Native Node binaries and automatic discovery of
 application queries are outside this implementation.
 
 ## Goal
@@ -85,15 +87,15 @@ with the application's `OrderReport` result type. A test can reuse the
 factory and name the fields it needs without changing that struct.
 
 ```rust
-use sqlws::{Verifier, fields};
-use sqlws::laws::{CountOptions, preserves_count, unique};
+use sqlws_rs::{Verifier, fields};
+use sqlws_rs::laws::{CountOptions, preserves_count, unique};
 
 mod db {
-    sqlws::schema!("schema.toml");
+    sqlws_rs::schema!("schema.toml");
 }
 
 #[test]
-fn order_report_counts_payments() -> sqlws::Result<()> {
+fn order_report_counts_payments() -> sqlws_rs::Result<()> {
     let verifier = Verifier::from_sqlx(db::SCHEMA)?;
     let query = order_report();
     let row = fields!(&query, order_id, payment_count);
@@ -414,11 +416,23 @@ provides no compile-time result keys.
 
 ## Rust API
 
-Use `sqlws` as a development dependency with a [Cargo feature](https://doc.rust-lang.org/cargo/reference/features.html)
-for each required adapter. Keep the query factory, result structs and
-execution code in the application. The test gives the adapter a fresh
-query so it can consume the builder if necessary. Rendering never fetches
-rows. The verifier needs no database connection of its own.
+Use `sqlws-rs` as a development dependency with a [Cargo feature](https://doc.rust-lang.org/cargo/reference/features.html)
+for each required adapter, `sqlx`, `sea-orm` or `diesel`. The `schema` feature
+adds the [`schema!` macro](#optional-compile-time-schema-names). Until the
+package is published, point Cargo at a checkout of this repository.
+
+```toml
+[dev-dependencies]
+sqlws-rs = { path = "../sqlws/crates/sqlws-rs", features = ["sqlx", "schema"] }
+```
+
+Rust code imports the package as `sqlws_rs` by default. Both `schema!` and
+`fields!` also work if you rename the dependency in `Cargo.toml`.
+
+Keep the query factory, result structs and execution code in the application.
+Give the adapter a fresh query so it can consume the builder if necessary.
+Rendering never fetches rows. The verifier needs no database connection of
+its own.
 
 ### Selecting the schema
 
@@ -487,7 +501,7 @@ even if it has identically named fields. For [`query_as!`](https://docs.rs/sqlx/
 and [`query!`](https://docs.rs/sqlx/latest/sqlx/macro.query.html), target
 the output of the [`Map`](https://docs.rs/sqlx/latest/sqlx/query/struct.Map.html)
 closure. `fields!(&query, ...)` can check an anonymous record without
-naming it. The [SQLx tests](../crates/cli/tests/sqlx.rs) cover `QueryAs`,
+naming it. The [SQLx tests](../crates/sqlws-rs/tests/sqlx.rs) cover `QueryAs`,
 `Map`, `QueryBuilder`, `Query` and `QueryScalar`. Use the SQL path if the
 application exposes only the statement. Keep SQLx's own compile-time
 checks and offline setup unchanged.
@@ -547,7 +561,7 @@ declarations immediately and returns a new verifier. The reason is optional.
 
 ```rust
 use price::Column as Price;
-use sqlws::axioms::{Interval, no_overlap};
+use sqlws_rs::axioms::{Interval, no_overlap};
 
 let base = Verifier::from_sea_orm((price::Entity,))?;
 let period = Interval::new(Price::StartsAt, Price::EndsAt).by(Price::PlanId);
@@ -562,7 +576,7 @@ billing.assert_as(active_prices_at(instant), &row, &[unique(row.plan_id)])
 
 The same `base` can still check the query without the axiom. The two
 comparisons in this example must share an input. For builders that render
-two independent positions, see the [Rust pricing test](../crates/cli/tests/parameters.rs)
+two independent positions, see the [Rust pricing test](../crates/sqlws-rs/tests/parameters.rs)
 for an explicit mapping from two positions to one named instant.
 
 ### Where Rust reports a mistake
@@ -586,7 +600,7 @@ listing fields across tests becomes repetitive.
 
 ### Optional compile-time schema names
 
-The `schema` feature provides `sqlws::schema!` as an opt-in
+The `schema` feature provides `sqlws_rs::schema!` as an opt-in
 [procedural macro](https://doc.rust-lang.org/reference/procedural-macros.html).
 Declare it once in a test module, as in the [order report](#example-workflow).
 It generates `db::SCHEMA` and typed table and column keys from the same
@@ -626,10 +640,11 @@ query, validates its projection and runs the solver.
 flowchart TD
     TS[TypeScript tests] --> A[Explicit ORM adapter or SQL input]
     A --> N[Node binding]
-    N --> V[Rust verifier]
+    N --> C[sqlws CLI]
     R[Rust tests] --> RA[Explicit Rust adapter or SQL input]
-    RA --> V
-    C[SQL files and CLI] --> V
+    RA --> V[sqlws-rs library]
+    Q[SQL files] --> C
+    C --> V
     V --> F[Frontend and law binding]
     F --> I[Validated relational IR and claims]
     I --> S[Solver and Z3]
@@ -656,7 +671,7 @@ for an ordered batch. Use `verify_sql` and `query_sql` for SQL strings or
 
 In Rust, `verify` returns `Result<Report, CheckError>`. A violation is a
 completed check with a counterexample. The test helpers `assert`,
-`assert_as` and `assert_sql` return `sqlws::Result<()>`. They require every
+`assert_as` and `assert_sql` return `sqlws_rs::Result<()>`. They require every
 law to pass and distinguish `Error::Violated(report)` from
 `Error::Check(diagnostic)`. A test can return that result directly or use
 `?`. Include the witness or diagnostic in the error's
@@ -684,9 +699,10 @@ as `result.witness`, alongside `result.counterexample`.
 2. Let [query preparation](../crates/frontend/src/prepare.rs) accept laws
    supplied separately. Both input paths share SQL lowering, binding, bound
    resolution and selection of the relevant schema axioms.
-3. Extract the reusable work in the [CLI runner](../crates/cli/src/runner.rs)
-   into the `sqlws` library interface. Keep file handling, terminal rendering
-   and exit codes in the CLI. Preserve existing CLI and editor behavior.
+3. Route annotated SQL and [application queries](../crates/sqlws-rs/src/application.rs)
+   through the [same solver and counterexample handling](../crates/sqlws-rs/src/verify.rs)
+   in `sqlws-rs`. The [CLI](../crates/cli/src/runner.rs) handles files, JSON
+   transport, terminal rendering and exit codes.
 4. Keep ORM types out of the IR. The [solver](../crates/solver/src/lib.rs)
    consumes validated plans and claims regardless of their origin.
 
@@ -774,7 +790,7 @@ names with `Statement::new(sql).with_parameter_names(["customerId", "storeId"])`
 an adapter. The table schema alone cannot supply parameter names.
 
 ```rust
-let scoped = sqlws::with_params(query, [(OrderParam::StoreId, Param::fixed(42))]);
+let scoped = sqlws_rs::with_params(query, [(OrderParam::StoreId, Param::fixed(42))]);
 let row = fields!(&scoped, order_id);
 verifier.assert(scoped, &[unique(row.order_id)])
 ```
@@ -801,7 +817,7 @@ await verifier.assert(scoped, law => [law.unique("orderId")])
 ```
 
 ```rust
-let scoped = sqlws::with_params(query, [Param::symbolic(), Param::fixed(42)]);
+let scoped = sqlws_rs::with_params(query, [Param::symbolic(), Param::fixed(42)]);
 let row = fields!(&scoped, order_id);
 verifier.assert(scoped, &[unique(row.order_id)])
 ```
@@ -870,7 +886,7 @@ logic to the host language and its ORM.
 
 ## Acceptance criteria
 
-The [Rust integration tests](../crates/cli/tests) and the
+The [Rust integration tests](../crates/sqlws-rs/tests) and the
 [TypeScript suite](../packages/node/test) cover the application APIs.
 Automatic discovery and comparisons with live database executions remain
 separate from these offline checks.

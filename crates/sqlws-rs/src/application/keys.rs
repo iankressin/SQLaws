@@ -45,11 +45,11 @@ pub(super) fn table_ref<I>(table: impl Table<I>) -> TableRef {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Mapping {
-    pub(crate) field: String,
-    pub(crate) column: String,
+pub struct Mapping {
+    pub field: String,
+    pub column: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) position: Option<usize>,
+    pub position: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -118,19 +118,27 @@ pub trait Projection {
 
 #[doc = r#"Select fields on the query's Rust row. Use `field => "alias"` for renamed SQL outputs.
 
+```
+use sqlws_rs::{Law, SqlNames, fields, laws::unique};
+
+struct Order { id: i64 }
+let row = fields!(Order { id => "order_id" });
+let law: Law<SqlNames, Order> = unique(row.id);
+```
+
 ```compile_fail
 struct Order { id: i64 }
-let row = sqlws::fields!(Order { order_id });
+let row = sqlws_rs::fields!(Order { order_id });
 ```
 
 ```compile_fail
 struct Order { id: i64 }
 struct Customer { id: i64 }
-let order = sqlws::fields!(Order { id });
-let customer = sqlws::fields!(Customer { id });
-let _: [sqlws::Law<sqlws::SqlNames, Order>; 2] = [
-    sqlws::laws::unique(order.id),
-    sqlws::laws::unique(customer.id),
+let order = sqlws_rs::fields!(Order { id });
+let customer = sqlws_rs::fields!(Customer { id });
+let _: [sqlws_rs::Law<sqlws_rs::SqlNames, Order>; 2] = [
+    sqlws_rs::laws::unique(order.id),
+    sqlws_rs::laws::unique(customer.id),
 ];
 ```
 "#]

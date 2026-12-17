@@ -1,0 +1,11 @@
+session = { search_path = ["billing", "public"] }
+tables = [
+  { schema = "billing", name = "orders", columns = [
+    { name = "id", type = "int", nullable = false },
+    { name = "billing_code", type = "int" },
+  ] },
+  { schema = "public", name = "orders", columns = [
+    { name = "id", type = "int" },
+    { name = "public_code", type = "int" },
+  ] },
+]

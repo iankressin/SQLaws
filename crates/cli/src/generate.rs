@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 use serde_json::Value;
-use sqlws_frontend::SchemaSpec;
-use sqlws_ir::{Catalog, TableName, TableSchema};
+use sqlws_rs::{Catalog, SchemaSpec, TableName, TableSchema, parse_schema_toml};
 
 use crate::ExitStatus;
 use crate::render;
@@ -192,7 +191,7 @@ fn load_schema(path: &Path) -> Result<(String, SchemaSpec), CliError> {
         path: display_path.clone(),
         source,
     })?;
-    match sqlws_frontend::parse_schema_toml(&text) {
+    match parse_schema_toml(&text) {
         Ok(spec) => Ok((text, spec)),
         Err(error) => Err(CliError::Frontend {
             error: Box::new(error),

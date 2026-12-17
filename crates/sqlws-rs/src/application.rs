@@ -6,19 +6,17 @@ pub mod laws;
 mod parameters;
 
 use std::collections::BTreeSet;
-use std::fmt;
 use std::marker::PhantomData;
 
-use serde::Serialize;
 use sqlws_frontend::application::{ApplicationQuery, Call, ParameterSpec};
 use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
-use sqlws_ir::{ClaimLabel, OutputSchema, ReportOutcome, VerificationBound};
+use sqlws_ir::{OutputSchema, VerificationBound};
 
-use crate::render::ReportedResult;
-use crate::runner::{SolveError, solve};
+use crate::verify::{SolveError, solve};
+use crate::{Assumption, LawCall, Report, Source};
 
 use axioms::Axiom;
-pub(crate) use keys::Mapping;
+pub use keys::Mapping;
 pub use keys::{Field, InputColumn, Projection, RowType, SqlNames, SqlRow, Table, sql};
 pub use laws::Law;
 pub use parameters::{Override, Param, ParameterInfo, ParameterKey, WithParams, with_params};
@@ -66,67 +64,6 @@ pub enum Error {
 impl From<CheckError> for Error {
     fn from(error: CheckError) -> Self {
         Self::Check(Box::new(error))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Source {
-    Schema,
-    Adapter,
-    Application,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct Assumption {
-    pub label: ClaimLabel,
-    pub source: Source,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub because: Option<String>,
-}
-
-#[derive(Debug, Eq, PartialEq, Serialize)]
-pub struct Report {
-    pub name: String,
-    pub schema_source: Source,
-    pub bound: VerificationBound,
-    pub parameters: Vec<ParameterInfo>,
-    pub results: Vec<ReportedResult>,
-    pub assumptions: Vec<Assumption>,
-}
-
-impl Report {
-    #[must_use]
-    pub fn passed(&self) -> bool {
-        !self.results.is_empty()
-            && self.results.iter().all(|item| matches!(item.outcome, ReportOutcome::Proven { .. }))
-    }
-
-    #[doc = "# Errors\nReturns the full report if any law was violated."]
-    pub fn assert(self) -> Result<()> {
-        if self.passed() { Ok(()) } else { Err(Error::Violated(Box::new(self))) }
-    }
-}
-
-impl fmt::Display for Report {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "{} (bound {}, schema {:?})", self.name, self.bound, self.schema_source)?;
-        for input in &self.parameters {
-            writeln!(f, "{input}")?;
-        }
-        for result in &self.results {
-            let mut rendered = Vec::new();
-            crate::render::write_result(result, &mut rendered).map_err(|_| fmt::Error)?;
-            f.write_str(std::str::from_utf8(&rendered).map_err(|_| fmt::Error)?)?;
-        }
-        for assumption in &self.assumptions {
-            write!(f, "assuming {} ({:?})", assumption.label.text, assumption.source)?;
-            if let Some(reason) = &assumption.because {
-                write!(f, " ({reason})")?;
-            }
-            writeln!(f)?;
-        }
-        Ok(())
     }
 }
 
@@ -218,16 +155,28 @@ pub trait UnmappedQuery<A> {
 
 #[derive(Debug)]
 pub struct QuerySpec<I = SqlNames> {
-    pub(crate) name: String,
-    pub(crate) statement: Statement,
-    pub(crate) laws: Vec<Call>,
-    pub(crate) projection: Vec<Mapping>,
-    pub(crate) bound: Option<VerificationBound>,
+    name: String,
+    statement: Statement,
+    laws: Vec<Call>,
+    projection: Vec<Mapping>,
+    bound: Option<VerificationBound>,
     inputs: PhantomData<fn(I)>,
 }
 
+impl QuerySpec {
+    #[doc = "Build a statement from declarations supplied by a language binding. The verifier checks all names and output mappings before solving."]
+    #[must_use]
+    pub fn from_calls(
+        statement: Statement,
+        laws: impl IntoIterator<Item = LawCall>,
+        projection: Vec<Mapping>,
+    ) -> Self {
+        Self::new(statement, laws.into_iter().map(|LawCall(call)| call).collect(), projection)
+    }
+}
+
 impl<I> QuerySpec<I> {
-    pub(crate) fn new(statement: Statement, laws: Vec<Call>, projection: Vec<Mapping>) -> Self {
+    fn new(statement: Statement, laws: Vec<Call>, projection: Vec<Mapping>) -> Self {
         Self { name: "query".into(), statement, laws, projection, bound: None, inputs: PhantomData }
     }
 
@@ -281,7 +230,7 @@ impl<A, I> Verifier<A, I> {
         Ok(Self::new(parse_schema_toml(toml)?, Source::Schema))
     }
 
-    pub(crate) fn new(schema: SchemaSpec, source: Source) -> Self {
+    fn new(schema: SchemaSpec, source: Source) -> Self {
         let assumptions = schema
             .axioms()
             .iter()

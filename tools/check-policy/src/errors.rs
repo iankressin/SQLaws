@@ -11,8 +11,13 @@ use syn::{
 
 use crate::git::Diff;
 
-const LIBRARY_CRATES: &[&str] =
-    &["crates/ir/src/", "crates/laws/src/", "crates/frontend/src/", "crates/solver/src/"];
+const LIBRARY_CRATES: &[&str] = &[
+    "crates/ir/src/",
+    "crates/laws/src/",
+    "crates/frontend/src/",
+    "crates/solver/src/",
+    "crates/sqlws-rs/src/",
+];
 
 pub(crate) fn check(diff: &Diff, violations: &mut Vec<String>) -> io::Result<()> {
     for path in diff.files.iter().filter(|path| is_library_source(path)) {

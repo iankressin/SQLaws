@@ -1,0 +1,268 @@
+use sqlws_frontend::{
+    Evidence, FrontendError, PreparedQuery, SchemaSpec, accepts_operands, evidence_for,
+    prepare_query, prepare_query_with_loader,
+};
+use sqlws_ir::{
+    Catalog, Claim, ClaimResult, OperandEvidence, Outcome, OutputSchema, Parameter, ReportOutcome,
+    ReportViolation, TableInstance, VerificationBound,
+};
+use sqlws_solver::{InputDomain, SolverError};
+
+use crate::ReportedResult;
+use crate::violation::{ViolationError, violation};
+
+#[derive(Debug)]
+pub struct AnnotatedQuery(PreparedQuery);
+
+impl AnnotatedQuery {
+    #[doc = "Bind the laws declared in an annotated statement before solving it.\n\nLaws that name a reference query need [`Self::prepare_with_loader`].\n\n# Errors\nReturns a diagnostic for invalid SQL, directives or law bindings."]
+    pub fn prepare(
+        sql: &str,
+        schema: &SchemaSpec,
+        bound: Option<VerificationBound>,
+    ) -> Result<Self, FrontendError> {
+        prepare_query(sql, schema, bound).map(Self)
+    }
+
+    #[doc = "Bind the declared laws, calling `load` with the name of each reference query to get its SQL.\n\n# Errors\nReturns a diagnostic for invalid SQL, directives, law bindings or references."]
+    pub fn prepare_with_loader(
+        sql: &str,
+        schema: &SchemaSpec,
+        bound: Option<VerificationBound>,
+        load: impl FnMut(&str) -> std::io::Result<String>,
+    ) -> Result<Self, FrontendError> {
+        prepare_query_with_loader(sql, schema, bound, load).map(Self)
+    }
+
+    #[must_use]
+    pub fn bound(&self) -> VerificationBound {
+        self.0.spec.max_bound
+    }
+
+    #[doc = "# Errors\nReturns a solver or witness diagnostic if the check cannot complete."]
+    pub fn verify(self) -> Result<Vec<ReportedResult>, SolveError> {
+        solve(self.0, &[])
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SolveError {
+    #[error("solver error: {0}")]
+    Solver(#[from] SolverError),
+    #[error("cannot describe the violation: {0}")]
+    Violation(#[from] ViolationError),
+}
+
+pub(crate) fn solve(
+    mut prepared: PreparedQuery,
+    parameters: &[Parameter],
+) -> Result<Vec<ReportedResult>, SolveError> {
+    let output_schema = std::mem::take(&mut prepared.output_schema);
+    let (plan, specs) = prepared.into_scoped_specs();
+    let mut results = Vec::new();
+    for spec in specs {
+        let verified =
+            sqlws_solver::verify_with_parameters(&plan, &spec, InputDomain::POSTGRES, parameters)?;
+        for (claim, result) in spec.laws.iter().zip(verified) {
+            results.push(report_result(&spec.catalog, claim, result, &output_schema)?);
+        }
+    }
+    Ok(results)
+}
+
+fn report_result(
+    catalog: &Catalog,
+    claim: &Claim,
+    result: ClaimResult,
+    output: &OutputSchema,
+) -> Result<ReportedResult, ViolationError> {
+    let (outcome, violation) = match result.outcome {
+        Outcome::Proven { bound, uses } => (ReportOutcome::Proven { bound, uses }, None),
+        Outcome::Violated { mut counterexample, witness } => {
+            let (reason, columns) = violation(catalog, claim, &witness)?;
+            let format = evidence_for(&claim.label)
+                .map_err(|source| ViolationError::UnknownEvidence(source.to_string()))?;
+            let evidence = match format {
+                Evidence::Schema => ReportViolation::Schema { schema: output.clone() },
+                Evidence::Operands { key, .. } => {
+                    let operands = TableInstance {
+                        columns: columns.into_iter().map(|column| column.name).collect(),
+                        rows: vec![witness.row.clone()],
+                    };
+                    if !accepts_operands(&claim.label.law, &operands.columns, &witness.row) {
+                        return Err(ViolationError::InvalidOperands);
+                    }
+                    let data = OperandEvidence {
+                        inputs: counterexample.inputs,
+                        parameters: counterexample.parameters,
+                        operands,
+                    };
+                    ReportViolation::Operands { key: key.to_owned(), data, witness }
+                }
+                Evidence::Rows => {
+                    counterexample.output.columns =
+                        output.columns.iter().map(|column| column.name.clone()).collect();
+                    ReportViolation::Rows { counterexample, witness }
+                }
+            };
+            (ReportOutcome::Violated(evidence), Some(reason))
+        }
+    };
+    Ok(ReportedResult { label: result.label, outcome, violation })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::io;
+    use std::num::NonZeroUsize;
+
+    use sqlws_frontend::{SchemaSpec, parse_schema_toml};
+    use sqlws_ir::{
+        CellValue, ClaimResult, ColumnName, Counterexample, Outcome, OutputSchema, ParameterValues,
+        ReportOutcome, ReportViolation, Row, SqlType, TableInstance, TableName, VerificationBound,
+    };
+
+    use super::{AnnotatedQuery, report_result};
+    use crate::tests::{law_claims, witness};
+    use crate::{ReportedResult, ViolationError};
+
+    const SCHEMA: &str = r#"
+[[tables]]
+name = "t"
+columns = [{ name = "a", type = "int", nullable = true }]
+"#;
+    const SAME_AS_PRIOR: &str = "-- @law same_as(\"prior.sql\")\nSELECT a FROM t";
+
+    fn schema() -> SchemaSpec {
+        parse_schema_toml(SCHEMA).unwrap()
+    }
+
+    fn violated(probe: usize) -> Outcome {
+        let counterexample = Counterexample {
+            parameters: ParameterValues::new(),
+            inputs: BTreeMap::new(),
+            output: TableInstance::default(),
+        };
+        Outcome::Violated { counterexample, witness: witness(probe, Vec::new()) }
+    }
+
+    fn reported_violation(law: &str, query: &str) -> ReportViolation {
+        let sql = format!("-- @law {law}\n{query}");
+        let bound = Some(VerificationBound::MIN);
+        let results = AnnotatedQuery::prepare(&sql, &schema(), bound).unwrap().verify().unwrap();
+        let [result] = results.as_slice() else { panic!("expected one result: {results:?}") };
+        assert!(result.violation.is_some(), "{result:?}");
+        let ReportOutcome::Violated(evidence) = &result.outcome else {
+            panic!("expected a violation of {law}, got: {result:?}")
+        };
+        evidence.clone()
+    }
+
+    #[test]
+    fn prepare_with_loader_checks_against_the_sql_the_caller_supplies() {
+        let (schema, bound) = (schema(), VerificationBound::MIN);
+        let cases = [("SELECT a FROM t", true), ("SELECT a FROM t WHERE a IS NOT NULL", false)];
+        for (reference, same) in cases {
+            let mut names = Vec::new();
+            let load = |name: &str| {
+                names.push(name.to_owned());
+                Ok(reference.to_owned())
+            };
+            let prepared =
+                AnnotatedQuery::prepare_with_loader(SAME_AS_PRIOR, &schema, Some(bound), load);
+            let prepared = prepared.unwrap();
+            assert_eq!(names, ["prior.sql"]);
+            assert_eq!(prepared.bound(), bound);
+            let results = prepared.verify().unwrap();
+            let [result] = results.as_slice() else { panic!("expected one result: {results:?}") };
+            let proven = matches!(result.outcome, ReportOutcome::Proven { .. });
+            assert_eq!(proven, same, "{reference}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn references_fail_without_a_loader_and_forward_its_errors() {
+        let denied = |_: &str| Err(io::Error::other("access denied"));
+        let loaded = AnnotatedQuery::prepare_with_loader(SAME_AS_PRIOR, &schema(), None, denied);
+        let plain = AnnotatedQuery::prepare(SAME_AS_PRIOR, &schema(), None);
+        for (prepared, reason) in [(loaded, "access denied"), (plain, "no reference loader")] {
+            let error = prepared.unwrap_err().to_string();
+            assert!(error.contains("prior.sql") && error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn verify_reports_the_evidence_each_law_declares() {
+        let rows = reported_violation("not_null(item)", "SELECT a AS item FROM t");
+        let ReportViolation::Rows { counterexample, .. } = rows else {
+            panic!("expected rows, got: {rows:?}")
+        };
+        assert_eq!(counterexample.output.columns, [ColumnName::new("item")]);
+        assert_eq!(counterexample.output.rows, [Row { cells: vec![CellValue::Null] }]);
+
+        let columns = reported_violation("returns(item text)", "SELECT a AS item FROM t");
+        let ReportViolation::Schema { schema } = columns else {
+            panic!("expected a schema, got: {columns:?}")
+        };
+        let found: Vec<_> = schema.columns.iter().map(|c| (c.name.as_str(), c.ty.sql)).collect();
+        assert_eq!(found, [("item", SqlType::Int)]);
+
+        let division = reported_violation("safe_division()", "SELECT 1 / a AS item FROM t");
+        let ReportViolation::Operands { key, data, witness } = division else {
+            panic!("expected operands, got: {division:?}")
+        };
+        assert_eq!(key, "division");
+        assert_eq!(data.operands.rows, [Row { cells: vec![CellValue::Int(1), CellValue::Int(0)] }]);
+        assert_eq!(data.operands.rows, [witness.row]);
+        assert_eq!(data.inputs[&TableName::public("t")].rows.len(), 1);
+    }
+
+    #[test]
+    fn operand_evidence_keeps_exact_parameters_and_rejects_harmless_operands() {
+        let (catalog, claims) = law_claims("-- @law safe_division()\nSELECT 1 / a AS q FROM t");
+        let [claim] = claims.as_slice() else { panic!("expected one law claim, got: {claims:?}") };
+        let parameters = ParameterValues::from([(NonZeroUsize::MIN, CellValue::Int(i128::MAX))]);
+        let report = |denominator| {
+            let counterexample = Counterexample {
+                parameters: parameters.clone(),
+                inputs: BTreeMap::new(),
+                output: TableInstance::default(),
+            };
+            let witness = witness(0, vec![CellValue::Int(1), CellValue::Int(denominator)]);
+            let outcome = Outcome::Violated { counterexample, witness };
+            let result = ClaimResult { label: claim.label.clone(), outcome };
+            report_result(&catalog, claim, result, &OutputSchema::default())
+        };
+        let outcome = report(0).unwrap().outcome;
+        let ReportOutcome::Violated(ReportViolation::Operands { data, .. }) = outcome else {
+            panic!("expected operands, got: {outcome:?}")
+        };
+        assert_eq!(data.parameters, parameters);
+        assert_eq!(report(1), Err(ViolationError::InvalidOperands));
+    }
+
+    #[test]
+    fn report_result_describes_violations_only() {
+        let (catalog, claims) = law_claims("-- @law not_null(a)\nSELECT a FROM t");
+        let [claim] = claims.as_slice() else { panic!("expected one law claim, got: {claims:?}") };
+        let proven = Outcome::Proven { bound: VerificationBound::MIN, uses: Vec::new() };
+        let cases = [
+            (proven, Ok(None)),
+            (violated(0), Ok(Some(String::from("a is NULL")))),
+            (violated(1), Err(ViolationError::MissingProbe { probe: 1 })),
+        ];
+        for (outcome, expected) in cases {
+            let label = claim.label.clone();
+            let result = ClaimResult { label: label.clone(), outcome: outcome.clone() };
+            let outcome = match outcome {
+                Outcome::Proven { bound, uses } => ReportOutcome::Proven { bound, uses },
+                Outcome::Violated { counterexample, witness } => {
+                    ReportOutcome::Violated(ReportViolation::Rows { counterexample, witness })
+                }
+            };
+            let expected = expected.map(|violation| ReportedResult { label, outcome, violation });
+            assert_eq!(report_result(&catalog, claim, result, &OutputSchema::default()), expected);
+        }
+    }
+}

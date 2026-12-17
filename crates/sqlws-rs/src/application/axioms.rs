@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use sqlws_frontend::application::{Call, calls};
+use sqlws_frontend::application::{AxiomCall, Call, calls};
 use sqlws_ir::ColumnName;
 
 use super::keys::{InputColumn, SqlNames, Table, table_ref};
@@ -13,8 +13,14 @@ pub struct Axiom<I = SqlNames> {
     inputs: PhantomData<fn(I)>,
 }
 
+impl From<AxiomCall> for Axiom {
+    fn from(AxiomCall(call): AxiomCall) -> Self {
+        Self::from_call(call)
+    }
+}
+
 impl<I> Axiom<I> {
-    pub(crate) const fn from_call(call: Call) -> Self {
+    const fn from_call(call: Call) -> Self {
         Self { call, reason: None, inputs: PhantomData }
     }
 

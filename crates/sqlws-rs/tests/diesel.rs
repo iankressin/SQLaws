@@ -5,10 +5,10 @@ use diesel::data_types::{PgDate, PgNumeric, PgTimestamp};
 use diesel::dsl::{exists, sql};
 use diesel::pg::Pg;
 use diesel::prelude::*;
-use sqlws::adapters::Diesel;
-use sqlws::axioms::{self, foreign_key};
-use sqlws::laws::{CountOptions, not_null, preserves_count, unique};
-use sqlws::{
+use sqlws_rs::adapters::Diesel;
+use sqlws_rs::axioms::{self, foreign_key};
+use sqlws_rs::laws::{CountOptions, not_null, preserves_count, unique};
+use sqlws_rs::{
     CheckError, Error, InputColumn, Param, Report, Result, Schema, Source, SqlType, Statement,
     UnmappedQuery, Verifier, fields, with_params,
 };
@@ -278,13 +278,16 @@ fn parenthesized_joins_preserve_duplicate_matches_and_unmatched_rows() {
     assert!(left.results[0].violation.is_some());
     assert!(inner.results[0].violation.is_some());
     assert!(inner.results[1].violation.is_none());
-    let sqlws::ReportOutcome::Violated(sqlws::ReportViolation::Rows { counterexample, .. }) =
-        &left.results[1].outcome
+    let sqlws_rs::ReportOutcome::Violated(sqlws_rs::ReportViolation::Rows {
+        counterexample, ..
+    }) = &left.results[1].outcome
     else {
         panic!("a left join must preserve an order without lines");
     };
-    assert_eq!(counterexample.output.rows[0].cells[1], sqlws::CellValue::Null);
-    assert!(counterexample.inputs[&sqlws::sql::TableName::public("order_lines")].rows.is_empty());
+    assert_eq!(counterexample.output.rows[0].cells[1], sqlws_rs::CellValue::Null);
+    assert!(
+        counterexample.inputs[&sqlws_rs::sql::TableName::public("order_lines")].rows.is_empty()
+    );
 }
 
 #[test]

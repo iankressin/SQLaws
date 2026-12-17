@@ -1,14 +1,14 @@
 #![cfg(test)]
 
-use sqlws::axioms::{Interval, no_overlap};
-use sqlws::laws::{CountOptions, not_null, preserves_count, unique};
-use sqlws::sql::column;
-use sqlws::{
+use sqlws_rs::axioms::{Interval, no_overlap};
+use sqlws_rs::laws::{CountOptions, not_null, preserves_count, unique};
+use sqlws_rs::sql::column;
+use sqlws_rs::{
     CellValue, CheckError, Param, ParameterKey, Query, RawSql, ReportOutcome, ReportViolation,
     Result, SqlRow, SqlType, Statement, Verifier, with_params,
 };
 
-const SCHEMA: &str = include_str!("fixtures/schemas/schema.toml");
+const SCHEMA: &str = include_str!("fixtures/schema.toml");
 const PAYMENTS: &str = "SELECT payment_id FROM payments WHERE payment_id = $1 AND order_id = $2";
 
 #[derive(Clone, Copy)]
@@ -74,7 +74,7 @@ fn named_overrides_follow_the_rendered_mapping_when_filters_move() {
     let positional = with_params(query(), [Param::symbolic(), Param::fixed(42)]);
     let named = verifier.verify_sql(named, &laws).unwrap();
     let positional = verifier.verify_sql(positional, &laws).unwrap();
-    let fixed = |report: &sqlws::Report| {
+    let fixed = |report: &sqlws_rs::Report| {
         report.parameters.iter().find(|p| p.fixed.is_some()).unwrap().name.clone()
     };
     assert_eq!(fixed(&named).as_deref(), Some("order"));
