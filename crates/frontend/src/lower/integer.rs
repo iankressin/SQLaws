@@ -21,7 +21,7 @@ pub(super) enum IntegerResult {
 
 impl IntegerResult {
     pub(super) fn aggregated(self, func: AggFunc) -> Self {
-        // PostgreSQL COUNT and SUM(int4) return bigint. A further SUM over
+        // PostgreSQL: COUNT and SUM(int4) return bigint. A further SUM over
         // bigint returns numeric, even though all stored values are integral.
         match func {
             AggFunc::Count => Self::Bigint,

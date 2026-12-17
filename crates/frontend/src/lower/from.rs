@@ -46,7 +46,7 @@ impl Lowerer<'_> {
         for cte in cte_tables {
             let Cte { alias, query, from, materialized, closing_paren_token: _ } = cte;
             let (name, name_span) = self.lower_table_alias(alias)?;
-            // PostgreSQL rejects a WITH clause that declares the same query name twice.
+            // PostgreSQL: rejects a WITH clause that declares the same query name twice.
             if !declared.insert(name.clone()) {
                 let source = IrError::DuplicateTableScope(TableQualifier::unqualified(name));
                 return Err(self.ir_error(source, name_span));
@@ -54,9 +54,9 @@ impl Lowerer<'_> {
             if let Some(from) = from {
                 return Err(self.unsupported("CTE FROM clause", from.span));
             }
-            // A non-recursive CTE sees outer CTEs and earlier siblings, never itself or later ones.
+            // SQL: a non-recursive CTE sees outer CTEs and earlier siblings, never itself or later ones.
             let definition = scope.lower_projection(query, mode)?;
-            // Inlining a CTE can duplicate even an earlier CTE's choice of tied rows.
+            // PostgreSQL: inlining a CTE can duplicate even an earlier CTE's choice of tied rows.
             if matches!(materialized, Some(CteAsMaterialized::NotMaterialized))
                 && contains_limit(&definition.query.plan)
             {
@@ -167,7 +167,7 @@ impl Lowerer<'_> {
         let [left_column, right_column] =
             [left, right].map(|bound| ScalarExpression::Column(bound.target.clone()));
         let eq = ScalarExpression::binary(BinaryOp::Eq, left_column, right_column);
-        // PostgreSQL prefers an unmodified input for INNER JOIN USING. Equal numerics
+        // PostgreSQL: prefers an unmodified input for INNER JOIN USING. Equal numerics
         // can have different display scales, which changes the rounding of AVG.
         let typmod = left.ty.typmod.filter(|m| Some(*m) == right.ty.typmod);
         let prefer_right =
@@ -273,7 +273,7 @@ impl Lowerer<'_> {
         alias_name: Option<RelationName>,
         table_span: Span,
     ) -> Result<(RelationalExpression, TableScope)> {
-        // An unqualified FROM name binds to an in-scope CTE before searching `search_path`;
+        // PostgreSQL: an unqualified FROM name binds to an in-scope CTE before searching `search_path`;
         // a schema-qualified `s.t` bypasses CTEs and reads the base table directly.
         if qualifier.schema().is_none()
             && let Some(cte) = self.ctes.get(qualifier.name())

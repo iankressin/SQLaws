@@ -87,7 +87,7 @@ impl Law for Finite {
 }
 
 fn not_finite(cell: &ScalarExpression) -> TwoValued {
-    // PostgreSQL numeric equality treats NaN as equal to NaN, so `cell = 'NaN'` finds it.
+    // PostgreSQL: numeric equality treats NaN as equal to NaN, so `cell = 'NaN'` finds it.
     let equal_to_special = NOT_FINITE
         .map(|value| is_true(eq(cell.clone(), ScalarExpression::Literal(Literal::Numeric(value)))));
     any([is_null(cell.clone())].into_iter().chain(equal_to_special))

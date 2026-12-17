@@ -168,7 +168,7 @@ impl OutputSchema {
     /// Returns the same errors as [`OutputSchema::resolve`].
     pub fn position(&self, col_ref: &ColumnRef) -> Result<usize, IrError> {
         if let Some(table) = &col_ref.table {
-            // PostgreSQL resolves a qualified table reference before looking up the column name,
+            // PostgreSQL: resolves a qualified table reference before looking up the column name,
             // so `orders.only_s1` is ambiguous whenever both `s1.orders` and `s2.orders` are in scope.
             let visible = self.visible_scopes();
             let mut matching_scopes = visible.iter().filter(|scope| table.matches_scope(scope));

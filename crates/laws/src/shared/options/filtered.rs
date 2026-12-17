@@ -96,7 +96,7 @@ impl Filtered {
     }
 }
 
-// SQL evaluates WHERE after FROM and before GROUP BY, SELECT, DISTINCT and LIMIT.
+// SQL: evaluates WHERE after FROM and before GROUP BY, SELECT, DISTINCT and LIMIT.
 fn query_where(plan: &RelationalExpression) -> Option<(&RelationalExpression, &ScalarExpression)> {
     match plan {
         RelationalExpression::Limit { input, .. }
@@ -128,7 +128,7 @@ fn input_scope(rows: &RelationalExpression, table: &TableName) -> Option<TableQu
     }
 }
 
-// A FROM item with an alias is visible only by its alias; without one, by its table name.
+// SQL: A FROM item with an alias is visible only by its alias; without one, by its table name.
 fn scan_scope(table: &TableName, alias: Option<&RelationName>) -> TableQualifier {
     alias.map_or_else(|| table.qualifier(), |alias| TableQualifier::unqualified(alias.clone()))
 }

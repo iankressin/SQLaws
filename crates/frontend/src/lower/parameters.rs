@@ -212,8 +212,7 @@ impl Lowerer<'_> {
         Ok(fixed.map_or(ScalarExpression::Parameter(symbolic), ScalarExpression::Literal))
     }
 
-    // PostgreSQL types a parameter under IS NULL from its other uses, which can come later in the
-    // statement.
+    // PostgreSQL: a later use can supply the type of a parameter tested with IS NULL.
     pub(super) fn defer_untyped_null_test(&self, operand: &Expr) -> Result<bool> {
         let Some(parameter) = self.parameter_use(operand)? else { return Ok(false) };
         if self.known_parameter_type(parameter).is_some() {
@@ -238,8 +237,7 @@ impl Lowerer<'_> {
         self.unsupported(format!("parameter {label} {problem}"), parameter.span)
     }
 
-    // PostgreSQL gives an undeclared parameter the type its context expects and rejects a second
-    // context that expects another type.
+    // PostgreSQL: all uses of an undeclared parameter must agree on its inferred type.
     fn parameter_type(
         &self,
         parameter: ParameterUse,

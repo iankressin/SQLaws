@@ -183,7 +183,7 @@ impl Lowerer<'_> {
         let select_distinct = self.is_distinct(select, select_span)?;
         let group_by = self.group_by_exprs(select, select_span)?;
 
-        // SQL logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
+        // SQL: logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
         let (mut input, from_scope) = self.lower_from(&select.from, select_span)?;
         let scope = self.static_scope(&input);
         if let Some(predicate) = &select.selection {

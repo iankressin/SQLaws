@@ -46,7 +46,7 @@ deny = [
   { crate = "sqlws-solver", wrappers = ["sqlws"], reason = "Only the cli shell may wire the solver." },
   { crate = "sqlws-laws", wrappers = ["sqlws-frontend", "sqlws-solver"], reason = "Only the frontend may bind laws; the solver reaches them in tests only (ADR 0009)." },
   { crate = "sqlparser", wrappers = ["sqlws-frontend"], reason = "SQL ASTs must not leak past the frontend." },
-  { crate = "toml", wrappers = ["sqlws-frontend"], reason = "Law/schema file loading belongs to the frontend." },
+  { crate = "toml", wrappers = ["sqlws-frontend", "check-policy"], reason = "Law/schema file loading belongs to the frontend; policy checks inspect workspace manifests." },
   { crate = "jiff", wrappers = ["sqlws-frontend"], reason = "Time-zone rules resolve literals at lowering time (ADR 0004); the bundled tzdb must not leak into ir or solver." },
   { crate = "z3", wrappers = ["sqlws-solver"], reason = "Z3 must stay behind the solver boundary." },
   { crate = "clap", wrappers = ["sqlws"], reason = "Argument parsing belongs to the cli shell." },

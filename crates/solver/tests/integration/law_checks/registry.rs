@@ -86,6 +86,8 @@ fn reaches_module(source: &str, law: &str) -> bool {
         let continues_identifier = |rest: &str| {
             rest.chars().next().is_some_and(|next| next.is_alphanumeric() || next == '_')
         };
-        source.match_indices(&path).any(|(at, _)| !continues_identifier(&source[at + path.len()..]))
+        source.match_indices(&path).any(|(at, _)| {
+            source.get(at + path.len()..).is_none_or(|rest| !continues_identifier(rest))
+        })
     })
 }

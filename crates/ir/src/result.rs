@@ -71,7 +71,7 @@ pub struct Row {
     pub cells: Vec<CellValue>,
 }
 
-// SQL tables use bag (multiset) semantics: identical rows are distinct unless DISTINCT is present.
+// SQL: tables use bag (multiset) semantics: identical rows are distinct unless DISTINCT is present.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct TableInstance {
     pub columns: Vec<ColumnName>,

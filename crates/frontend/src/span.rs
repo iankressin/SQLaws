@@ -84,8 +84,12 @@ mod tests {
         ];
         for (sql, start, end, expected) in cases {
             let span = Span::new(Location::from(start), Location::from(end));
-            let found = from_sqlparser_span(sql, span)
-                .map(|found| (found.offset, &sql[found.offset..][..found.len]));
+            let found = from_sqlparser_span(sql, span).map(|found| {
+                let slice = sql
+                    .get(found.offset..found.offset + found.len)
+                    .expect("span points to valid UTF-8 boundaries");
+                (found.offset, slice)
+            });
             assert_eq!(found, expected, "{sql:?} {span:?}");
         }
 
@@ -95,7 +99,7 @@ mod tests {
             let token = tokens.iter().find(|token| token.to_string() == text).expect(text);
             let span = from_sqlparser_span(sql, token.span).expect(text);
             assert_eq!(span.len, len, "{text}");
-            assert_eq!(&sql[span.offset..][..span.len], text);
+            assert_eq!(sql.get(span.offset..span.offset + span.len), Some(text));
         }
     }
 }

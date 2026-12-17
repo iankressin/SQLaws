@@ -398,7 +398,7 @@ fn duckdb_evaluates_rendered_mixed_int_numeric_arithmetic_and_sums_exactly() {
     let sums = ["n", "u", "i"].map(|column| agg_sum(uref(column), &format!("sum_{column}")));
     let sums_plan = aggregate(scan("t", None), Vec::new(), sums.into());
     db.assert_replays(&sums_plan, "sum_n sum_u sum_i", "-12345675.99 999999999999.999997 1");
-    // SQL SUM over zero non-NULL rows returns NULL for numeric and int columns alike.
+    // SQL: SUM over zero non-NULL rows returns NULL for numeric and int columns alike.
     db.emptied().assert_replays(&sums_plan, "sum_n sum_u sum_i", "NULL NULL NULL");
 }
 

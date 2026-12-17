@@ -13,7 +13,7 @@ pub(crate) const TZDB_RELEASE: &str = "2026f";
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const UNIX_SECONDS_AT_2000: i64 = 946_684_800;
-// PostgreSQL's tz code extrapolates a zone past the end of its transition table by whole
+// PostgreSQL: tz code extrapolates a zone past the end of its transition table by whole
 // 400-year Gregorian cycles (146 097 days), so the rules of year Y also govern year Y + 400.
 const SECONDS_PER_CYCLE: i64 = 146_097 * SECONDS_PER_DAY;
 const CYCLES_FROM_2000_TO_WINDOW_END: i64 = 17;
@@ -41,7 +41,7 @@ impl ZoneRules {
     /// (case-insensitively), else a POSIX `TZ` specification such as `UTC+05` (five hours WEST
     /// of UTC) or `EST5EDT`.
     pub(crate) fn named(name: &str) -> Option<Self> {
-        // PostgreSQL's tzload drops one leading colon (the POSIX `TZ=:name` form), but a
+        // PostgreSQL: tzload drops one leading colon (the POSIX `TZ=:name` form), but a
         // colon-prefixed name never falls back to a POSIX specification.
         let database_name = name.strip_prefix(':').unwrap_or(name);
         if let Some(zone) = BUNDLED_TZDB.get(database_name).ok().filter(|zone| !zone.is_unknown()) {
@@ -151,7 +151,7 @@ fn named_offset_at(zone: &TimeZone, unix_seconds: i64) -> UtcOffset {
     UtcOffset::from_seconds_east(seconds_east)
 }
 
-// PostgreSQL (DetermineTimeZoneOffset) reads a wall-clock time against the first transition
+// PostgreSQL: DetermineTimeZoneOffset reads a wall-clock time against the first transition
 // after that wall-clock reading minus one day taken as UTC. When the reading maps to an
 // instant before the transition under one offset and after it under the other (a skipped or a
 // repeated time), it takes the later of the two instants.
@@ -174,7 +174,7 @@ fn named_offset_of_local(zone: &TimeZone, local_seconds: i64) -> UtcOffset {
     UtcOffset::from_seconds_east(if reads_before { before } else { after })
 }
 
-// PostgreSQL (DetermineTimeZoneAbbrevOffset) gives an abbreviation the offset of the latest
+// PostgreSQL: DetermineTimeZoneAbbrevOffset gives an abbreviation the offset of the latest
 // transition at or before the instant that used it, else of the earliest one after; an
 // abbreviation the zone never used leaves the zone's own offset. Past the last tabulated
 // transition the rules repeat every year, so the search is capped at 2400.

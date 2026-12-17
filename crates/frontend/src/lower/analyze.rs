@@ -94,7 +94,7 @@ impl Lowerer<'_> {
         scope.bound(&column.reference).map_err(|source| self.ir_error(source, column.span))
     }
 
-    // PostgreSQL compares, sorts and coerces values of an opaque type with that type's own
+    // PostgreSQL: compares, sorts and coerces values of an opaque type with that type's own
     // operators and input function, which sqlws does not model.
     pub(super) fn reject_opaque(
         &self,
@@ -108,7 +108,7 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    // PostgreSQL orders and matches text under its collation, which sqlws models only for the
+    // PostgreSQL: orders and matches text under its collation, which sqlws models only for the
     // byte order of C.UTF-8.
     pub(super) fn require_collation(&self, construct: impl Display, span: Span) -> Result<()> {
         if self.session.text_collation != TextCollation::BuiltinCUtf8 {
@@ -179,13 +179,13 @@ pub(super) fn operator_type(scope: &OutputSchema, expr: &ScalarExpression) -> Op
     }
 }
 
-// PostgreSQL promotes an integer operand of `+`, `-` or unary `-` to numeric when another
+// PostgreSQL: promotes an integer operand of `+`, `-` or unary `-` to numeric when another
 // operand is numeric, so the result is numeric; otherwise it is an integer.
 fn arithmetic_type(operands: &[Option<SqlType>]) -> SqlType {
     if operands.contains(&Some(SqlType::Numeric)) { SqlType::Numeric } else { SqlType::Int }
 }
 
-// PostgreSQL implicitly widens integer to numeric and date -> timestamp -> timestamptz.
+// PostgreSQL: implicitly widens integer to numeric and date -> timestamp -> timestamptz.
 pub(super) fn wider_type(a: SqlType, b: SqlType) -> Option<SqlType> {
     if a == b {
         return Some(a);

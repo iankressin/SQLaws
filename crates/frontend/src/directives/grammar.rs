@@ -393,7 +393,7 @@ impl<'a> Cursor<'a> {
         if let Some(quoted) = self.rest.strip_prefix('"') {
             return self.quoted_ident(quoted);
         }
-        // SQL unquoted identifiers fold ASCII letters to lowercase.
+        // SQL: unquoted identifiers fold ASCII letters to lowercase.
         self.bare_word().map(str::to_ascii_lowercase).ok_or(GrammarError::ExpectedIdentifier)
     }
 
