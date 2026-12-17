@@ -369,9 +369,12 @@ the report. It cannot change the constraints or the verification outcome.
 
 ## Typed law functions
 
-Each function returns a law specification. TypeScript builds a list in a
-callback. Rust passes a slice of laws. Neither step executes the application
-query. Reusable groups of laws can declare the result properties they require.
+Each function returns one law specification. TypeScript callbacks return an
+array of opaque declarations. Combine groups with array spread, as in
+`[...keyChecks, law.notNull("orderId")]`. Object spread drops the declaration
+and fails type checking. Rust passes a slice of laws. Neither step executes
+the application query. Reusable groups of laws can declare the result
+properties they require.
 
 The host language checks which arguments and options a function accepts.
 For example, `preservesCount` takes an input table and an optional output

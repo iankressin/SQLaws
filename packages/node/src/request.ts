@@ -1,9 +1,10 @@
 import type { AdapterSchema, Assumption, Count, NullValue, Parameter, Query, Relation, Request } from "../native/index.cjs"
+import { CheckError } from "./errors.ts"
 
 export type { ColumnKind, CountKind, Parameter, Query, Request, Table } from "../native/index.cjs"
 export type Schema = Request["schema"]
-export type Law = Query["laws"][number]
-export type Axiom = Assumption
+export type Law = Declaration<Query["laws"][number]>
+export type Axiom = Declaration<Assumption>
 export type Constraint = AdapterSchema["axioms"][number]
 export type KeyPair = NonNullable<Count["by"]>[number]
 
@@ -13,6 +14,23 @@ type Exclusive<T, Keys extends PropertyKey = KeysOfUnion<T>> =
 
 type FixedCell = Exclude<NonNullable<Parameter["fixed"]>, NullValue>
 export type FixedValue = `${NullValue}` | Exclusive<FixedCell>
+
+export class Declaration<out T> {
+  readonly #value: T
+
+  constructor(value: T) {
+    this.#value = value
+  }
+
+  static values<T>(declarations: readonly Declaration<T>[]): T[] {
+    return declarations.map((declaration) => {
+      if (!(declaration instanceof Declaration)) {
+        throw new CheckError("Return the laws or axioms from the builder as separate list entries.")
+      }
+      return declaration.#value
+    })
+  }
+}
 
 export function relation({ name, schema }: { name: string; schema: string | undefined }): Relation {
   return schema === undefined ? { name } : { name, schema }

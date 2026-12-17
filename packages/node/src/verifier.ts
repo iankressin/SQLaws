@@ -4,7 +4,7 @@ import { inputAxioms, type InputAxioms, queryLaws, type QueryLaws } from "./laws
 import { verify } from "./native.ts"
 import { asScoped, bindParameters, type ParameterOverrides, type ScopedQuery } from "./query.ts"
 import { hasPassed, type Report, ViolationError } from "./report.ts"
-import type { Axiom, Law, Query } from "./request.ts"
+import { type Axiom, Declaration, type Law, type Query } from "./request.ts"
 import type { SchemaSource } from "./source.ts"
 import { unknownName } from "./tables.ts"
 
@@ -71,7 +71,7 @@ export class SqlVerifier<Table> {
 
   protected async submit(queries: Query[]): Promise<readonly Report[]> {
     const { name, schema, omitted } = this.source
-    const reports = await verify({ schema, axioms: [...this.axioms], queries })
+    const reports = await verify({ schema, axioms: Declaration.values(this.axioms), queries })
     return reports.map((report) => ({ ...report, schemaSource: name, omittedConstraints: omitted }))
   }
 }
@@ -163,7 +163,7 @@ function checks(
   }
   const parameters = bindParameters(overrides, parameterNames)
   return {
-    laws: [...laws],
+    laws: Declaration.values(laws),
     ...(bound === undefined ? {} : { bound }),
     ...(parameters.length === 0 ? {} : { parameters }),
   }

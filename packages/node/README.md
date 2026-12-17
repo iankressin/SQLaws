@@ -149,6 +149,16 @@ const verifier = await sqlws.fromDrizzle({ tables: { orders, payments }, schemaF
 
 ## Laws
 
+Return each law or axiom as a separate entry in the callback's array. To reuse
+checks, spread the array of declarations. Each law gets its own result.
+
+```ts
+await verifier.assertSql("SELECT order_id FROM orders", (law) => {
+  const keys = [law.unique("order_id")]
+  return [...keys, law.notNull("order_id")]
+})
+```
+
 | Law | What must hold |
 | --- | --- |
 | `unique(columns)` | No two rows share a key. |
