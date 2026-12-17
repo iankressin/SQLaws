@@ -1,4 +1,4 @@
-use super::pin::pin_dataset;
+use super::pin::{largest_table, pin_dataset};
 use crate::support::prelude::*;
 
 pub(crate) type Violation = (Counterexample, Witness);
@@ -145,9 +145,11 @@ pub(crate) fn pinned_outcome(
 pub(crate) fn holds_on_scan(catalog: &Catalog, table: &str, law: &Call, dataset: &Dataset) -> bool {
     let plan = scan(table, None);
     let rows = &dataset[&TableName::public(table)];
-    let checked = spec(catalog.clone(), Vec::new(), vec![law.clone()], 2);
+    let max_bound = largest_table(dataset).max(2);
+    let checked = spec(catalog.clone(), Vec::new(), vec![law.clone()], max_bound);
     let holds = checked.law_holds(&plan, law, dataset, rows).expect("holds must judge the scan");
-    let violation = violation_up_to(pinned_outcome(catalog, &plan, law, dataset, 2), 2);
+    let violation =
+        violation_up_to(pinned_outcome(catalog, &plan, law, dataset, max_bound), max_bound);
     assert_eq!(violation.is_none(), holds, "{dataset:?}: holds is {holds}, solver {violation:#?}");
     if let Some((counterexample, _)) = violation {
         let found = input_table(&counterexample, table);

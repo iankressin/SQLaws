@@ -429,15 +429,22 @@ text_collation AS (
       )
   ) AS builtin_c_utf8
 ),
+opaque_nulls AS (
+  SELECT bool_and(b.typtype IN ('b', 'e', 'r', 'm')) AS all_scalar
+  FROM typed t JOIN pg_type b ON b.oid = t.base
+  WHERE t.opaque
+),
 session_block AS (
   SELECT format(E'[session]\ntime_zone = %s\ndate_order = %s\nsearch_path = [%s]',
     tz.quoted, d.quoted, sp.items)
-    || CASE WHEN tc.builtin_c_utf8 THEN E'\ntext_collation = "builtin_c_utf8"' ELSE '' END AS block
+    || CASE WHEN tc.builtin_c_utf8 THEN E'\ntext_collation = "builtin_c_utf8"' ELSE '' END
+    || CASE WHEN o.all_scalar THEN E'\nopaque_nulls = "scalar"' ELSE '' END AS block
   FROM session_value s
   JOIN toml_string tz ON tz.raw = s.time_zone
   JOIN toml_string d ON d.raw = s.date_order
   CROSS JOIN session_search_path sp
   CROSS JOIN text_collation tc
+  CROSS JOIN opaque_nulls o
 ),
 table_block AS (
   SELECT
@@ -513,10 +520,14 @@ notes_block AS (
   SELECT concat_ws(E'\n',
     '# Notes. The database enforces more than this file says, and sqlws assumes only what the file says.',
     (SELECT '#   Columns with a "# type" comment hold a type (or nondeterministic collation) sqlws cannot model.'
-      || E'\n#   They are written as type = "opaque": =, <>, IS NULL, GROUP BY, DISTINCT and COUNT between'
-      || E'\n#   columns match the database (types without an = operator such as json, point or xml are not'
-      || E'\n#   detected). Comparing one with a string literal, ordering and arithmetic are rejected.'
-      WHERE EXISTS (SELECT 1 FROM quoted WHERE opaque)),
+      || E'\n#   They are written as type = "opaque". Equality, grouping and counts use opaque values.'
+      || E'\n#   Types without equality such as json, point or xml are not detected. String literals,'
+      || E'\n#   ordering and arithmetic on opaque columns are rejected.'
+      || CASE WHEN o.all_scalar
+         THEN E'\n#   All opaque columns have scalar NULL tests. Recheck opaque_nulls if you add columns.'
+         ELSE E'\n#   A composite can satisfy neither IS NULL nor IS NOT NULL. Leave opaque_nulls unset.'
+         END
+      FROM opaque_nulls o WHERE o.all_scalar IS NOT NULL),
     (SELECT string_agg(regexp_replace(format('#   [session]: %s', n.text), :'control_chars', '?', 'g'), E'\n' ORDER BY n.ord) FROM session_note n),
     (SELECT string_agg(regexp_replace(format('#   %s.%s: %s', n.nsp, n.rel, n.text), :'control_chars', '?', 'g'), E'\n' ORDER BY n.nsp COLLATE "C", n.rel COLLATE "C", n.ord, n.text COLLATE "C") FROM note n),
     nullif(current_setting('sqlws.selection_notes'), '')) AS block

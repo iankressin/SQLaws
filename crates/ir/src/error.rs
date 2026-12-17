@@ -78,4 +78,7 @@ pub enum IrError {
 
     #[error("claim `{claim}` has no probes")]
     ClaimWithoutProbes { claim: String },
+
+    #[error("axiom `{claim}` cannot have a prerequisite")]
+    ConditionalAxiom { claim: String },
 }

@@ -1,24 +1,23 @@
-use std::collections::BTreeMap;
-
 use sqlparser::ast::{
     Distinct, Expr, GroupByExpr, OrderBy, Query, Select, SelectFlavor, SelectItem,
     SelectItemQualifiedWildcardKind, SetExpr, Spanned, WildcardAdditionalOptions,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    Catalog, ColumnName, IrError, NumericTypmod, OutputSchema, ProjectionItem,
-    RelationalExpression, ScalarExpression, validate_plan,
+    Catalog, ColumnName, IrError, OutputSchema, ProjectionItem, RelationalExpression,
+    ScalarExpression, validate_plan,
 };
 
-use super::analyze::Names;
-
 use crate::error::FrontendError;
+use crate::schema::SchemaSpec;
 use crate::temporal::SessionSettings;
 
 use super::aggregate::{self, SelectAggregates};
-use super::cast_type::CastTarget;
+use super::coalesce::is_coalesce;
+use super::integer::{Projection, ProjectionType};
 use super::order::{self, LimitCount, OrderScope};
-use super::parameters::{ParameterSpec, Parameters, ResolvedParameter};
+use super::output::{ProjectionMode, disambiguate_repeated_labels};
+use super::parameters::Parameters;
 use super::parse::{QualifiedNameRole, normalize_ident, parse_query};
 use super::rewrite::unwrap_nested;
 use super::scope::{BoundColumn, FromScope};
@@ -84,29 +83,29 @@ pub fn parse_and_lower_sql(
     catalog: &Catalog,
     session: &SessionSettings,
 ) -> Result<LoweredQuery, FrontendError> {
-    let query = parse_query(sql)?;
-    let parameters = Parameters::default();
-    Lowerer { sql, catalog, session, ctes: BTreeMap::new(), parameters: &parameters }
-        .lower_query(&query)
+    lower_sql(sql, catalog, session, &Parameters::default())
 }
 
-pub(crate) fn parse_and_lower_application_sql(
+pub(crate) fn lower_sql(
     sql: &str,
     catalog: &Catalog,
     session: &SessionSettings,
-    specs: &[ParameterSpec],
-) -> Result<(LoweredQuery, Vec<ResolvedParameter>)> {
-    let statement = parse_query(sql)?;
-    let parameters = Parameters::declare(specs)?;
-    let lowerer = Lowerer { sql, catalog, session, ctes: BTreeMap::new(), parameters: &parameters };
-    let mut query = lowerer.lower_query(&statement)?;
-    if lowerer.needs_second_pass()? {
-        query = lowerer.lower_query(&statement)?;
-    }
-    Ok((query, parameters.into_resolved()?))
+    parameters: &Parameters,
+) -> Result<LoweredQuery> {
+    let query = parse_query(sql)?;
+    Lowerer::new(sql, catalog, session, parameters).lower_query(&query)
 }
 
-type BoundProjection = (ProjectionItem, Option<NumericTypmod>);
+pub(crate) fn lower_checked_sql(
+    sql: &str,
+    schema: &SchemaSpec,
+    parameters: &Parameters,
+) -> Result<LoweredQuery> {
+    let query = parse_query(sql)?;
+    Lowerer::from_schema(sql, schema, parameters).lower_query(&query)
+}
+
+pub(super) type BoundProjection = (ProjectionItem, ProjectionType);
 
 enum PendingItem<'a> {
     Projection(BoundProjection),
@@ -143,6 +142,14 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn lower_query(&self, query: &Query) -> Result<LoweredQuery> {
+        self.lower_projection(query, ProjectionMode::Values).map(Projection::exposed)
+    }
+
+    pub(super) fn lower_projection(
+        &self,
+        query: &Query,
+        mode: ProjectionMode,
+    ) -> Result<Projection> {
         self.reject_any(query, QUERY_CLAUSES)?;
         let Query { with, body, order_by, limit_clause, .. } = query;
         let limit = limit_clause
@@ -150,12 +157,12 @@ impl Lowerer<'_> {
             .map(|clause| self.lower_limit(clause, order_by.is_some()))
             .transpose()?
             .flatten();
-        let with_scope = with.as_ref().map(|with| self.lower_with(with)).transpose()?;
+        let with_scope = with.as_ref().map(|with| self.lower_with(with, mode)).transpose()?;
         let lowerer = with_scope.as_ref().unwrap_or(self);
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         let construct = match body.as_ref() {
             SetExpr::Select(select) => {
-                return lowerer.lower_select(select, order_by.as_ref(), limit);
+                return lowerer.lower_select(select, order_by.as_ref(), limit, mode);
             }
             SetExpr::Query(_) => "parenthesized query",
             SetExpr::SetOperation { .. } => "set operation (UNION/INTERSECT/EXCEPT)",
@@ -170,7 +177,8 @@ impl Lowerer<'_> {
         select: &Select,
         order: Option<&OrderBy>,
         limit: Option<LimitCount>,
-    ) -> Result<LoweredQuery> {
+        mode: ProjectionMode,
+    ) -> Result<Projection> {
         let select_span = select.span();
         self.reject_any(select, SELECT_CLAUSES)?;
         let select_distinct = self.is_distinct(select, select_span)?;
@@ -183,9 +191,16 @@ impl Lowerer<'_> {
             input = self.lower_where(input, predicate, &scope, &from_scope)?;
         }
         let mut aggs = SelectAggregates::new(self, &input, group_by, &from_scope, select_span)?;
-        let lower_item = |item| self.lower_select_item(item, &scope, &from_scope, &mut aggs);
+        let lower_item = |item| {
+            if mode == ProjectionMode::Descriptor
+                && let Some(item) = self.describe_item(item, &from_scope, &mut aggs)?
+            {
+                return Ok(PendingItem::Projection(item));
+            }
+            self.lower_select_item(item, &scope, &from_scope, &mut aggs)
+        };
         let pending = select.projection.iter().map(lower_item).collect::<Result<_>>()?;
-        let (items, modifiers) =
+        let (mut items, modifiers) =
             self.expand_wildcards(pending, (!aggs.is_aggregate()).then_some(&from_scope))?;
         let order_scope = OrderScope {
             projection: &select.projection,
@@ -203,21 +218,34 @@ impl Lowerer<'_> {
             let rows = self.plan_schema(&input, select_span)?;
             self.validate_sort_keys(&keys, &rows, limit)?;
         }
-        let limit = limit.map(|count| self.bind_limit(count, keys, &order_scope)).transpose()?;
+        let labels = if mode == ProjectionMode::Descriptor {
+            disambiguate_repeated_labels(&mut items)
+        } else {
+            Vec::new()
+        };
+        let limit =
+            limit.map(|count| self.bind_limit(count, keys, &items, select_distinct)).transpose()?;
         let plan = order::project(input, items, select_distinct, limit);
-        let mut output_schema = validate_plan(self.catalog, &plan).map_err(|source| {
+        let mut output_schema = self.validate_projection(&plan, select_span, order)?;
+        for (column, modifier) in output_schema.columns.iter_mut().zip(&modifiers) {
+            column.ty.typmod = modifier.typmod;
+        }
+        Ok(Projection { query: LoweredQuery { plan, output_schema }, types: modifiers, labels })
+    }
+
+    fn validate_projection(
+        &self,
+        plan: &RelationalExpression,
+        select_span: Span,
+        order: Option<&OrderBy>,
+    ) -> Result<OutputSchema> {
+        validate_plan(self.catalog, plan).map_err(|source| {
             if let IrError::UnorderedLimitKey(ty) = source {
                 let span = order.map_or(select_span, Spanned::span);
                 return self.unsupported(format!("ordered LIMIT on {ty}"), span);
             }
             self.ir_error(source, select_span)
-        })?;
-        // A cast or JOIN USING can drop the SQL type modifier without changing
-        // the stored value's scale. Subsequent joins see the exposed modifier.
-        for (column, modifier) in output_schema.columns.iter_mut().zip(modifiers) {
-            column.ty.typmod = modifier;
-        }
-        Ok(LoweredQuery { plan, output_schema })
+        })
     }
 
     pub(super) fn is_distinct(&self, select: &Select, select_span: Span) -> Result<bool> {
@@ -253,15 +281,21 @@ impl Lowerer<'_> {
         let (expr, alias, lowered) = match item {
             SelectItem::UnnamedExpr(expr) => {
                 let lowered = self.lower_local_expr(expr, scope, from_scope, Some(aggs))?;
-                let Some(column) = self.column_ref(expr)? else {
+                let alias = if let Some(column) = self.column_ref(expr)? {
+                    column.column
+                } else if matches!(unwrap_nested(expr), Expr::Function(func) if is_coalesce(func)) {
+                    ColumnName::new("coalesce")
+                } else {
                     let span = self.span(expr.span());
                     return Err(FrontendError::MissingAlias { expr: expr.to_string(), span });
                 };
-                (expr, column.column, lowered)
+                (expr, alias, lowered)
             }
             SelectItem::ExprWithAlias { expr, alias } => {
                 let alias = ColumnName::new(normalize_ident(alias));
-                let lowered = if let Expr::Function(func) = unwrap_nested(expr) {
+                let lowered = if let Expr::Function(func) = unwrap_nested(expr)
+                    && !is_coalesce(func)
+                {
                     aggs.aggregate(self, func, Some(&alias), from_scope)?
                 } else {
                     self.lower_local_expr(expr, scope, from_scope, Some(aggs))?
@@ -278,19 +312,8 @@ impl Lowerer<'_> {
                 return Ok(PendingItem::Wildcard { item, options, qualifier: Some(kind) });
             }
         };
-        let modifier = self.projected_modifier(expr, from_scope)?;
+        let modifier = self.projected_type(expr, &lowered, from_scope, aggs)?;
         Ok(PendingItem::Projection((ProjectionItem { expr: lowered, alias }, modifier)))
-    }
-
-    fn projected_modifier(&self, expr: &Expr, scope: &FromScope) -> Result<Option<NumericTypmod>> {
-        let expr = unwrap_nested(expr);
-        if let Some(column) = self.bind_column(expr, Names::Local(scope))? {
-            return Ok(self.declared_type(&column, scope)?.and_then(|ty| ty.typmod));
-        }
-        let Some(constant) = self.typed_constant(expr)? else { return Ok(None) };
-        let target = CastTarget::from_data_type(constant.data_type)
-            .map_err(|source| self.numeric_error(source, constant.span))?;
-        Ok(target.and_then(|cast| cast.typmod))
     }
 
     /// The projection with each wildcard expanded in `row_scope`. An aggregate query has no row
@@ -299,7 +322,7 @@ impl Lowerer<'_> {
         &self,
         pending: Vec<PendingItem<'_>>,
         row_scope: Option<&FromScope>,
-    ) -> Result<(Vec<ProjectionItem>, Vec<Option<NumericTypmod>>)> {
+    ) -> Result<(Vec<ProjectionItem>, Vec<ProjectionType>)> {
         let mut items = Vec::with_capacity(pending.len());
         for entry in pending {
             match (entry, row_scope) {
@@ -338,7 +361,7 @@ impl Lowerer<'_> {
         };
         let project = |col: &BoundColumn| {
             let expr = ScalarExpression::Column(col.target.clone());
-            (ProjectionItem { expr, alias: col.name.clone() }, col.ty.typmod)
+            (ProjectionItem { expr, alias: col.name.clone() }, ProjectionType::column(col))
         };
         Ok(columns.iter().map(project).collect())
     }

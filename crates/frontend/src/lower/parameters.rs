@@ -12,6 +12,7 @@ use super::rewrite::unwrap_nested;
 use super::temporal::{TemporalType, TemporalValue};
 use super::{Lowerer, Result, unsupported_at};
 use crate::error::FrontendError;
+use crate::schema::SchemaSpec;
 
 #[doc = "What an application states about the parameter at one `$n` position. Positions with the same name are one input: they share its type, nullability and value."]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,7 +45,7 @@ pub(super) struct ParameterUse {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Parameters {
+pub(crate) struct Parameters {
     accepted: bool,
     first_positions: BTreeMap<NonZeroUsize, NonZeroUsize>,
     inputs: BTreeMap<NonZeroUsize, ParameterSpec>,
@@ -97,7 +98,7 @@ fn merge_field<T: Clone + Eq>(shared: &mut Option<T>, other: Option<&T>) -> bool
 }
 
 impl Parameters {
-    pub(super) fn declare(specs: &[ParameterSpec]) -> Result<Self> {
+    pub(crate) fn declare(specs: &[ParameterSpec]) -> Result<Self> {
         let mut declared = BTreeMap::new();
         for spec in specs {
             if declared.insert(spec.position, spec).is_some() {
@@ -124,13 +125,26 @@ impl Parameters {
         Ok(parameters)
     }
 
+    pub(crate) fn resolve<T>(
+        self,
+        sql: &str,
+        schema: &SchemaSpec,
+        lower: impl Fn(&Self) -> Result<T>,
+    ) -> Result<(T, Vec<ResolvedParameter>)> {
+        let mut lowered = lower(&self)?;
+        if Lowerer::from_schema(sql, schema, &self).needs_second_pass()? {
+            lowered = lower(&self)?;
+        }
+        Ok((lowered, self.into_resolved()?))
+    }
+
     fn input(&self, position: NonZeroUsize) -> ParameterSpec {
         let first = self.first_positions.get(&position);
         let input = first.and_then(|first| self.inputs.get(first));
         input.cloned().unwrap_or_else(|| ParameterSpec::symbolic(position))
     }
 
-    pub(super) fn into_resolved(self) -> Result<Vec<ResolvedParameter>> {
+    fn into_resolved(self) -> Result<Vec<ResolvedParameter>> {
         let resolved = self.resolved.into_inner();
         for (position, first) in &self.first_positions {
             if !resolved.contains_key(position) {
@@ -215,7 +229,7 @@ impl Lowerer<'_> {
         Ok(true)
     }
 
-    pub(super) fn needs_second_pass(&self) -> Result<bool> {
+    fn needs_second_pass(&self) -> Result<bool> {
         let tests = self.parameters.deferred_null_tests.take();
         tests.iter().try_for_each(|test| self.parameter_type(*test, None).map(drop))?;
         Ok(!tests.is_empty())

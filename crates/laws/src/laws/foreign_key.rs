@@ -19,6 +19,14 @@ pub(crate) struct ForeignKey {
     parent_column: ColumnName,
 }
 
+#[must_use]
+pub fn foreign_key(child: TableRef, from: ColumnName, parent: TableRef, to: ColumnName) -> Call {
+    ForeignKey::call_on(Some(child))
+        .with("child_column", Value::Column(from))
+        .with_table("parent_table", "parent_schema", parent)
+        .with("parent_column", Value::Column(to))
+}
+
 impl Law for ForeignKey {
     const DOC: LawDoc = LawDoc {
         name: "foreign_key",

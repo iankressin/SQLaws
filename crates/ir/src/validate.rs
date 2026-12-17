@@ -21,8 +21,21 @@ pub fn validate_catalog(catalog: &Catalog) -> Result<(), IrError> {
 /// Returns [`IrError`] if any catalog table is invalid, or if any axiom claim and then any law
 /// claim fails [`validate_claim`]. The first error wins.
 pub fn validate_spec(spec: &VerificationSpec) -> Result<(), IrError> {
+    validate_assumptions(spec)?;
+    spec.laws.iter().try_for_each(|claim| validate_claim(&spec.catalog, claim))
+}
+
+/// # Errors
+/// Returns [`IrError`] for an invalid catalog, conditional axiom or invalid axiom probe.
+pub fn validate_assumptions(spec: &VerificationSpec) -> Result<(), IrError> {
     validate_catalog(&spec.catalog)?;
-    spec.axioms.iter().chain(&spec.laws).try_for_each(|claim| validate_claim(&spec.catalog, claim))
+    for axiom in &spec.axioms {
+        if axiom.prerequisite.is_some() {
+            return Err(IrError::ConditionalAxiom { claim: axiom.label.text.clone() });
+        }
+        validate_claim(&spec.catalog, axiom)?;
+    }
+    Ok(())
 }
 
 #[doc = "Collects the shared parameter domain of a statement and its probes.\n\n# Errors\nRejects two declarations of one position with different types or nullability."]
@@ -45,10 +58,10 @@ pub fn collect_parameters<'a>(
 /// or [`IrError::AmbiguousColumn`] for the first message piece that names no single column the
 /// probe returns.
 pub fn validate_claim(catalog: &Catalog, claim: &Claim) -> Result<(), IrError> {
-    if claim.probes.is_empty() {
+    if claim.probes.is_empty() || claim.prerequisite.as_ref().is_some_and(|p| p.probes.is_empty()) {
         return Err(IrError::ClaimWithoutProbes { claim: claim.label.text.clone() });
     }
-    claim.probes.iter().try_for_each(|probe| validate_probe(catalog, probe))
+    claim.all_probes().try_for_each(|probe| validate_probe(catalog, probe))
 }
 
 fn validate_probe(catalog: &Catalog, probe: &Probe) -> Result<(), IrError> {
@@ -340,6 +353,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
     let nullable = left.nullable || right.nullable;
     let promoted = promotes_to_numeric(left.sql(), right.sql());
     let (operand_ty, result_ty, context) = match op {
+        BinaryOp::Coalesce => return typecheck_coalesce(left, right),
         BinaryOp::Eq
         | BinaryOp::Neq
         | BinaryOp::Lt
@@ -381,6 +395,15 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
     Ok(Typed::known(result_ty, nullable))
 }
 
+fn typecheck_coalesce(left: Typed, right: Typed) -> Result<Typed, IrError> {
+    require_operand_type(right, left.sql(), TypeContext::EqualityComparison)?;
+    let mut ty = left.ty.or(right.ty).unwrap_or_else(|| SqlType::Text.into());
+    if left.ty != right.ty {
+        ty.typmod = None;
+    }
+    Ok(Typed::known(ty, left.nullable && right.nullable))
+}
+
 // PostgreSQL implicitly casts an int operand to numeric when the other operand is numeric.
 fn promotes_to_numeric(left: Option<SqlType>, right: Option<SqlType>) -> bool {
     let operands = [left, right];
@@ -407,5 +430,48 @@ fn require_operand_type(
             Err(IrError::TypeMismatch { expected, actual, context })
         }
         (Some(_), Some(_)) | (None, _) | (_, None) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Typed, typecheck_binary};
+    use crate::{BinaryOp, ColumnType, IrError, NumericTypmod, SqlType};
+
+    #[test]
+    fn coalesce_needs_a_common_type_and_is_nullable_only_if_both_inputs_are() {
+        let null = Typed::UNTYPED_NULL;
+        let flag = Typed::known(SqlType::Bool, true);
+        let required = Typed::known(SqlType::Bool, false);
+        for (left, right, expected) in [
+            (null, null, Typed::known(SqlType::Text, true)),
+            (null, flag, flag),
+            (flag, null, flag),
+            (flag, required, required),
+            (required, flag, required),
+        ] {
+            assert_eq!(typecheck_binary(BinaryOp::Coalesce, left, right), Ok(expected));
+        }
+        let int = Typed::known(SqlType::Int, false);
+        for ty in [SqlType::Numeric, SqlType::Text, SqlType::Bool] {
+            assert!(matches!(
+                typecheck_binary(BinaryOp::Coalesce, Typed::known(ty, true), int),
+                Err(IrError::TypeMismatch { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn coalesce_preserves_only_a_shared_numeric_typmod() {
+        let fixed = |scale| {
+            let typmod = NumericTypmod::new(12, scale).unwrap();
+            Typed::known(ColumnType::numeric(Some(typmod)), true)
+        };
+        let amount = fixed(2);
+        let numeric = Typed::known(SqlType::Numeric, false);
+        let coalesce = |right| typecheck_binary(BinaryOp::Coalesce, amount, right);
+        assert_eq!(coalesce(amount), Ok(amount));
+        assert_eq!(coalesce(fixed(3)), Ok(Typed::known(SqlType::Numeric, true)));
+        assert_eq!(coalesce(numeric), Ok(numeric));
     }
 }

@@ -50,7 +50,7 @@ display_keywords!(UnaryOp {
 display_keywords!(BinaryOp {
     Eq => "=", Neq => "!=", Lt => "<", Lte => "<=", Gt => ">", Gte => ">=",
     TextBefore => "<", Like => "LIKE", ILike => "ILIKE",
-    And => "AND", Or => "OR", Add => "+", Sub => "-",
+    And => "AND", Or => "OR", Add => "+", Sub => "-", Coalesce => "COALESCE",
 });
 display_keywords!(SortDirection { Asc => "ASC", Desc => "DESC" });
 display_keywords!(NullPlacement { First => "NULLS FIRST", Last => "NULLS LAST" });
@@ -147,6 +147,14 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
             },
             ScalarExpression::Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
                 write!(f, "{} {op}", Operand(expr, dialect))
+            }
+            ScalarExpression::Binary { op: op @ BinaryOp::Coalesce, left, right } => {
+                write!(
+                    f,
+                    "{op}({}, {})",
+                    InDialect(left.as_ref(), dialect),
+                    InDialect(right.as_ref(), dialect)
+                )
             }
             ScalarExpression::Binary { op, left, right } => {
                 write!(f, "{} {op} {}", Operand(left, dialect), Operand(right, dialect))?;
