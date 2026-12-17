@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
 import { test, type TestContext } from "node:test"
 
+import { eq, sql } from "drizzle-orm"
+
 import { CheckError, sqlws, ViolationError } from "../src/index.ts"
+import { db, orders } from "./fixtures/drizzle.ts"
 import { schemaFile, stubSqlws, type StubReply } from "./stub.ts"
 
 const proven = { label: { text: "unique(order_id)" }, outcome: { Proven: { bound: 3, uses: [] } }, violation: null }
@@ -11,6 +14,7 @@ const violated = {
   outcome: {
     Violated: {
       counterexample: {
+        parameters: {},
         inputs: {
           "public.orders": { columns: ["order_id", "paid"], rows: [{ cells: [{ Int: "9007199254740993" }, "Null"] }] },
           "public.payments": { columns: ["order_id"], rows: [] },
@@ -32,7 +36,15 @@ const assumption = {
   because: "The API requires it.",
 }
 
-const report = { name: "orders", bound: 3, results: [proven], assumptions: [assumption] }
+const report = { name: "orders", bound: 3, parameters: [], results: [proven], assumptions: [assumption] }
+
+const region = { position: 1, shared_position: 1, type: "text", nullable: true, fixed: { Text: "north" } }
+const store = { position: 2, shared_position: 2, type: "int", nullable: false }
+
+function violatedWith(parameters: object) {
+  const { counterexample, witness } = violated.outcome.Violated
+  return { ...violated, outcome: { Violated: { counterexample: { ...counterexample, parameters }, witness } } }
+}
 
 function check(t: TestContext, reply: StubReply) {
   return stubSqlws(t, reply).then(async () => {
@@ -58,7 +70,8 @@ test("a proof carries its bound, assumptions and schema source", async (t) => {
 })
 
 test("a violation throws the counterexample with exact integers", async (t) => {
-  await stubSqlws(t, { stdout: json({ reports: [{ ...report, results: [proven, violated] }] }) })
+  const failed = violatedWith({ 1: { Text: "north" }, 2: { Int: "9007199254740993" } })
+  await stubSqlws(t, { stdout: json({ reports: [{ ...report, parameters: [region, store], results: [proven, failed] }] }) })
   const verifier = await sqlws.fromFile(schemaFile)
   const query = sqlws.withParams("SELECT $1, $2", [
     sqlws.fixed("north"),
@@ -79,18 +92,46 @@ test("a violation throws the counterexample with exact integers", async (t) => {
       "PROVEN    unique(order_id)",
       "VIOLATED  preserves_count(payments -> payment_count, by = order_id)",
       "  The output counts 1 for a group with 0 input rows.",
+      "  Parameter $1 = north",
+      "  Parameter $2 = 9007199254740993",
       "  Input table public.orders (1 row)",
       "    order_id = 9007199254740993, paid = NULL",
       "  Input table public.payments (0 rows)",
       "  Query output (1 row)",
       "    order_id = 9007199254740993, payment_count = 1",
-      "Parameter $1: north",
-      "Parameter $2: any int except NULL",
+      "Parameter $1: fixed at north",
+      "Parameter $2: any int",
       "Assuming not_null(orders.order_id) (application)",
       "  The API requires it.",
       `Schema: ${String(schemaFile)}`,
     ].join("\n"),
   )
+})
+
+test("parameters report their names, links, types and assignments", async (t) => {
+  const parameters = [
+    { position: 1, name: "from", shared_position: 1, type: "timestamp", nullable: true },
+    { position: 3, name: "from", shared_position: 1, type: "timestamp", nullable: true },
+  ]
+  const at = { Timestamp: "2026-01-01 00:00:00" }
+  const results = [violatedWith({ 1: at, 3: at })]
+  const linked = await check(t, { stdout: json({ reports: [{ ...report, parameters, results }] }) })
+  const [result] = linked.results
+  const from = { name: "from", sharedPosition: 1, type: "timestamp", nullable: true, fixed: undefined }
+  assert.deepEqual(linked.parameters, [
+    { position: 1, ...from },
+    { position: 3, ...from },
+  ])
+  assert.ok(result?.status === "violated")
+  assert.deepEqual(
+    result.counterexample.parameters,
+    new Map([
+      [1, at],
+      [3, at],
+    ]),
+  )
+  const { message } = new ViolationError([linked])
+  assert.match(message, /Parameter \$1 \(from\): any timestamp or NULL\nParameter \$3 \(from\): same input as \$1/)
 })
 
 test("verifySql returns a violation without throwing", async (t) => {
@@ -132,7 +173,31 @@ const unusable: readonly (readonly [string, StubReply, RegExp])[] = [
   ],
 ]
 
-for (const [subject, reply, message] of unusable) {
+const withStore = (parameters: unknown, assignments: object = {}) => ({
+  stdout: json({ reports: [{ ...report, parameters, results: [violatedWith(assignments)] }] }),
+})
+
+const badParameters: readonly (readonly [string, StubReply, RegExp])[] = [
+  ["no parameter list", withStore(undefined), /reports\[0\]\.parameters/],
+  ["a parameter without a type", withStore([{ ...store, type: undefined }]), /parameters\[0\]\.type/],
+  ["a parameter without nullability", withStore([{ ...store, nullable: undefined }]), /parameters\[0\]\.nullable/],
+  ["position zero", withStore([{ ...store, position: 0 }]), /parameters\[0\]\.position/],
+  ["a position in text", withStore([{ ...store, position: "2" }]), /parameters\[0\]\.position/],
+  ["one position twice", withStore([store, store], { 2: "Null" }), /reports\[0\]\.parameters/],
+  ["a link to an unlisted position", withStore([{ ...store, shared_position: 1 }]), /reports\[0\]\.parameters/],
+  ["a fixed value in an unknown shape", withStore([{ ...region, fixed: {} }]), /parameters\[0\]\.fixed/],
+  ["a counterexample without a value", withStore([store]), /counterexample\.parameters\.2/],
+  ["a value for an unlisted position", withStore([], { 1: "Null" }), /counterexample\.parameters/],
+  ["a rounded value", withStore([store], { 2: { Int: 1 } }), /counterexample\.parameters\.2\.Int/],
+  ["a value nobody fixed", withStore([region], { 1: { Text: "north" } }), /other parameters/],
+  [
+    "a short row",
+    { stdout: json({ reports: [{ ...report, results: [violated] }] }).replace(',{"Int":"1"}', "") },
+    /output\.rows/,
+  ],
+]
+
+for (const [subject, reply, message] of [...unusable, ...badParameters]) {
   test(`${subject} raises CheckError`, async (t) => {
     await assert.rejects(check(t, reply), (error) => {
       assert.ok(error instanceof CheckError)
@@ -142,10 +207,33 @@ for (const [subject, reply, message] of unusable) {
   })
 }
 
+const customer = { position: 1, name: "customer", shared_position: 1, type: "int", nullable: true }
+
+for (const [change, parameters] of [
+  ["drops", []],
+  ["renames", [{ ...customer, name: "store" }]],
+  ["unnames", [{ ...customer, name: undefined }]],
+  ["frees", [customer]],
+] as const) {
+  test(`a reply that ${change} a sent parameter raises CheckError`, async (t) => {
+    await stubSqlws(t, { stdout: json({ reports: [{ ...report, parameters }] }) })
+    const verifier = await sqlws.fromDrizzle({ tables: { orders } })
+    const query = db
+      .select({ orderId: orders.orderId })
+      .from(orders)
+      .where(eq(orders.customerId, sql.placeholder("customer")))
+    await assert.rejects(
+      verifier.verify(sqlws.withParams(query, { customer: sqlws.fixed(7) }), (law) => [law.unique("orderId")], {
+        name: "orders",
+      }),
+      { name: "CheckError", message: /other parameters/ },
+    )
+  })
+}
+
 test("reports in another order raise CheckError", async (t) => {
   const named = (name: string) => ({ ...report, name })
   await stubSqlws(t, { stdout: json({ reports: [named("second"), named("first")] }) })
-  const { db, orders } = await import("./fixtures/drizzle.ts")
   const verifier = await sqlws.fromDrizzle({ tables: { orders } })
   const query = db.select({ orderId: orders.orderId }).from(orders)
   await assert.rejects(

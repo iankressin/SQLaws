@@ -113,6 +113,10 @@ pub enum LawError {
     },
     #[error("{operation} in `{expression}` requires integer or numeric operands, found {actual}")]
     OperandType { operation: &'static str, expression: String, actual: SqlType },
+    #[error(
+        "a symbolic parameter determines whether PostgreSQL can evaluate `{expression}` before reading rows. Fix the parameter value to check this expression"
+    )]
+    ParameterDependentEvaluation { expression: String },
     #[error("reference has {reference} columns, query has {query}")]
     ReferenceWidth { reference: usize, query: usize },
     #[error("cannot compare column {position} of type {query} with reference type {reference}")]

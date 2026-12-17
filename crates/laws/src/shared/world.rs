@@ -1,13 +1,16 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use sqlws_ir::{CellValue, ColumnName, Decimal, Numeric, Row, TableInstance, TableName};
+use sqlws_ir::{
+    CellValue, ColumnName, Decimal, Numeric, ParameterValues, Row, TableInstance, TableName,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct World<'a> {
     subject: &'a TableInstance,
     comparison: Option<&'a TableInstance>,
     tables: &'a BTreeMap<TableName, TableInstance>,
+    parameters: Option<&'a ParameterValues>,
 }
 
 impl<'a> World<'a> {
@@ -16,7 +19,17 @@ impl<'a> World<'a> {
         subject: &'a TableInstance,
         tables: &'a BTreeMap<TableName, TableInstance>,
     ) -> Self {
-        Self { subject, comparison: None, tables }
+        Self { subject, comparison: None, tables, parameters: None }
+    }
+
+    #[must_use]
+    pub const fn with_parameters(mut self, parameters: &'a ParameterValues) -> Self {
+        self.parameters = Some(parameters);
+        self
+    }
+
+    pub(crate) const fn parameters(&self) -> Option<&'a ParameterValues> {
+        self.parameters
     }
 
     #[must_use]
@@ -45,6 +58,10 @@ impl<'a> World<'a> {
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum WorldError {
+    #[error("missing assignment for parameter ${0}")]
+    MissingParameter(std::num::NonZeroUsize),
+    #[error("assignment does not match the type or nullability of parameter ${0}")]
+    InvalidParameter(std::num::NonZeroUsize),
     #[error("the world needs the second query result for comparison")]
     MissingComparison,
     #[error("the world holds no table `{0}`")]
@@ -216,6 +233,25 @@ mod tests {
         for (world, missing) in [(world, "orders"), (World::new(&subject, &no_tables), "nope")] {
             let missing = TableName::public(missing);
             assert_eq!(world.table(&missing), Err(WorldError::MissingTable(missing.clone())));
+        }
+    }
+
+    #[test]
+    fn world_keeps_the_comparison_and_the_parameters_in_either_order() {
+        let (subject, peer) = (table_instance("a", "1"), table_instance("a", ""));
+        let tables = BTreeMap::new();
+        let parameters = ParameterValues::from([(std::num::NonZeroUsize::MIN, CellValue::Null)]);
+        let bare = World::new(&subject, &tables);
+
+        assert_eq!(bare.comparison(), Err(WorldError::MissingComparison));
+        assert_eq!(bare.parameters(), None);
+        for world in [
+            bare.with_comparison(&peer).with_parameters(&parameters),
+            bare.with_parameters(&parameters).with_comparison(&peer),
+        ] {
+            assert_eq!(world.subject(), &subject);
+            assert_eq!(world.comparison(), Ok(&peer));
+            assert_eq!(world.parameters(), Some(&parameters));
         }
     }
 

@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::claim::ClaimLabel;
+use crate::expression::Literal;
 use crate::law::VerificationBound;
 use crate::names::{ColumnName, TableName};
 use crate::numeric::Numeric;
@@ -20,6 +22,21 @@ pub enum CellValue {
     TimestampTz(#[serde(with = "crate::temporal::utc_text")] Timestamp),
     Numeric(Numeric),
     Opaque(String),
+}
+
+impl From<&Literal> for CellValue {
+    fn from(literal: &Literal) -> Self {
+        match literal {
+            Literal::Null | Literal::TypedNull(_) => Self::Null,
+            Literal::Int(value) => Self::Int(i128::from(*value)),
+            Literal::Bool(value) => Self::Bool(*value),
+            Literal::Text(text) => Self::Text(text.clone()),
+            Literal::Date(date) => Self::Date(*date),
+            Literal::Timestamp(at) => Self::Timestamp(*at),
+            Literal::TimestampTz(at) => Self::TimestampTz(*at),
+            Literal::Numeric(number) => Self::Numeric(number.clone()),
+        }
+    }
 }
 
 impl CellValue {
@@ -68,9 +85,13 @@ impl TableInstance {
     }
 }
 
+pub type ParameterValues = BTreeMap<NonZeroUsize, CellValue>;
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct Counterexample {
     pub inputs: BTreeMap<TableName, TableInstance>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: ParameterValues,
     pub output: TableInstance,
 }
 
@@ -78,6 +99,8 @@ pub struct Counterexample {
 #[serde(deny_unknown_fields)]
 pub struct OperandEvidence {
     pub inputs: BTreeMap<TableName, TableInstance>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: ParameterValues,
     pub operands: TableInstance,
 }
 

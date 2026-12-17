@@ -11,6 +11,7 @@ use super::cast::ConstantOperand;
 use super::cast_type::CastTarget;
 use super::coalesce::is_coalesce;
 use super::integer::ProjectionType;
+use super::parameters::Parameters;
 use super::parse::{normalize_ident, parse_query};
 use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
@@ -28,9 +29,10 @@ pub(crate) fn describe_sql(
     sql: &str,
     catalog: &Catalog,
     session: &SessionSettings,
+    parameters: &Parameters,
 ) -> Result<LoweredQuery> {
     let query = parse_query(sql)?;
-    let lowerer = Lowerer::new(sql, catalog, session);
+    let lowerer = Lowerer::new(sql, catalog, session, parameters);
     lowerer.lower_query(&query).or_else(|_| lowerer.describe_query(&query))
 }
 

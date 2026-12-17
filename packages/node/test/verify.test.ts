@@ -4,18 +4,14 @@ import { fileURLToPath } from "node:url"
 import { test } from "node:test"
 import { promisify } from "node:util"
 
-import { and, count, eq, gt, lte, sql } from "drizzle-orm"
+import { count, eq, gt, sql } from "drizzle-orm"
 import { integer, numeric, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core"
 
 import { CheckError, type Report, sqlws, ViolationError } from "../src/index.ts"
 import { db, orderReport, orderReportCountingRows, orders, payments } from "./fixtures/drizzle.ts"
 import * as generated from "./fixtures/sqlws.generated.ts"
 import { offlineDataSource, Order, orderReport as typeOrmReport, Payment } from "./fixtures/typeorm.ts"
-import { schemaFile } from "./stub.ts"
-
-const options = {
-  skip: process.env["SQLWS_BIN"] === undefined && "Set SQLWS_BIN to the sqlws binary to run the real verifier.",
-}
+import { realVerifier as options, schemaFile } from "./stub.ts"
 
 const reportSql = (counted: string) => `
   SELECT orders.order_id, COUNT(${counted}) AS payment_count
@@ -253,16 +249,4 @@ test("problems found by the verifier raise CheckError with its message", options
       return true
     })
   }
-})
-
-test("a query with placeholders never passes unchecked", options, async () => {
-  const verifier = await sqlws.fromDrizzle({ tables: { orders } })
-  const query = db
-    .select({ customerId: orders.customerId })
-    .from(orders)
-    .where(and(eq(orders.customerId, 7), lte(orders.orderId, 9)))
-  await assert.rejects(
-    verifier.assert(query, (law) => [law.unique("customerId")]),
-    (error) => error instanceof ViolationError || error instanceof CheckError,
-  )
 })

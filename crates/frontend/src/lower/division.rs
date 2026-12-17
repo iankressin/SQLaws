@@ -8,6 +8,7 @@ use sqlws_ir::{ColumnName, ZeroDivisorSite};
 
 use super::cast::ConstantOperand;
 use super::cast_type::{CastTarget, CastType};
+use super::parameters::Parameters;
 use super::parse::parse_query_with_divisions;
 use super::rewrite::unwrap_nested;
 use super::{LoweredQuery, Lowerer, Result};
@@ -23,9 +24,10 @@ pub(crate) fn lower_zero_divisors(
     sql: &str,
     schema: &SchemaSpec,
     projection: ProjectionUse,
+    parameters: &Parameters,
 ) -> Result<(LoweredQuery, Vec<ZeroDivisorSite>)> {
     let (mut query, total) = parse_query_with_divisions(sql)?;
-    let lowerer = Lowerer::from_schema(sql, schema);
+    let lowerer = Lowerer::from_schema(sql, schema, parameters);
     if total == 0 {
         return Ok((lowerer.lower_query(&query)?, Vec::new()));
     }

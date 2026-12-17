@@ -111,7 +111,7 @@ fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()
     Ok(())
 }
 
-fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> {
+pub(crate) fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> {
     let label = &result.label.text;
     let format = evidence_for(&result.label).map_err(io::Error::other)?;
     let tables = match &result.outcome {
@@ -126,14 +126,17 @@ fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> 
             writeln!(out, "FAIL  {label}  [output schema]")?;
             None
         }
-        ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) => {
-            Some((&counterexample.inputs, "Query output", &counterexample.output))
-        }
+        ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) => Some((
+            &counterexample.inputs,
+            &counterexample.parameters,
+            "Query output",
+            &counterexample.output,
+        )),
         ReportOutcome::Violated(ReportViolation::Operands { data, .. }) => {
             let Evidence::Operands { title, .. } = format else {
                 return Err(io::Error::other("missing operand heading"));
             };
-            Some((&data.inputs, title, &data.operands))
+            Some((&data.inputs, &data.parameters, title, &data.operands))
         }
     };
     if let Some((inputs, ..)) = tables {
@@ -143,7 +146,10 @@ fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> 
     if let Some(violation) = &result.violation {
         writeln!(out, "  Violation: {violation}")?;
     }
-    let Some((inputs, title, table)) = tables else { return Ok(()) };
+    let Some((inputs, parameters, title, table)) = tables else { return Ok(()) };
+    for (position, value) in parameters {
+        writeln!(out, "  ${position} = {}", format_cell(value))?;
+    }
     for (table_name, instance) in inputs {
         write_table(&format!("Input table: {table_name}"), instance, out)?;
     }
@@ -247,7 +253,11 @@ mod tests {
 
     fn counterexample(inputs: Vec<(&str, TableInstance)>, output: TableInstance) -> Counterexample {
         let inputs = inputs.into_iter().map(|(name, rows)| (TableName::public(name), rows));
-        Counterexample { inputs: inputs.collect(), output }
+        Counterexample {
+            parameters: sqlws_ir::ParameterValues::new(),
+            inputs: inputs.collect(),
+            output,
+        }
     }
 
     fn label(text: &str) -> ClaimLabel {
@@ -280,8 +290,14 @@ mod tests {
                 columns: vec![ColumnName::new("value")],
                 rows: vec![witness.row.clone()],
             };
-            let data =
-                sqlws_ir::OperandEvidence { inputs: std::collections::BTreeMap::new(), operands };
+            let data = sqlws_ir::OperandEvidence {
+                inputs: std::collections::BTreeMap::new(),
+                parameters: sqlws_ir::ParameterValues::from([(
+                    std::num::NonZeroUsize::MIN,
+                    CellValue::Int(7),
+                )]),
+                operands,
+            };
             ReportViolation::Operands { key: key.to_owned(), data, witness }
         };
         for key in ["schema", "counterexample", "witness", ""] {
@@ -291,6 +307,14 @@ mod tests {
         let encoded = serde_json::to_string(&evidence).unwrap();
         let decoded: ReportViolation = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, evidence);
+        let report = ReportedResult {
+            label: label("safe_division()"),
+            outcome: ReportOutcome::Violated(with_key("division")),
+            violation: None,
+        };
+        let mut text = Vec::new();
+        super::write_result(&report, &mut text).unwrap();
+        assert!(String::from_utf8(text).unwrap().contains("  $1 = 7\n"));
         for duplicate in ["witness", "calculation"] {
             let mut extra = serde_json::to_value(&evidence).unwrap();
             let value = extra[duplicate].take();

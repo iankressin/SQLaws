@@ -1,13 +1,14 @@
 pub mod axioms;
 mod keys;
 pub mod laws;
+mod parameters;
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::marker::PhantomData;
 
 use serde::Serialize;
-use sqlws_frontend::application::{ApplicationQuery, Call};
+use sqlws_frontend::application::{ApplicationQuery, Call, ParameterSpec};
 use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
 use sqlws_ir::{ClaimLabel, OutputSchema, ReportOutcome, VerificationBound};
 
@@ -18,6 +19,7 @@ use axioms::Axiom;
 pub(crate) use keys::Mapping;
 pub use keys::{Field, InputColumn, Projection, RowType, SqlNames, SqlRow, Table, sql};
 pub use laws::Law;
+pub use parameters::{Override, Param, ParameterInfo, ParameterKey, WithParams, with_params};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -35,6 +37,12 @@ pub enum CheckError {
     Query { name: String, source: Box<Self> },
     #[error("cannot render query: {0}")]
     Render(String),
+    #[error("no verified mapping for parameter `{0}`, use a positional list")]
+    UnknownName(String),
+    #[error("parameter `{0}` has more than one override")]
+    DuplicateName(String),
+    #[error("conflicting overrides for parameter ${0}")]
+    ConflictingOverride(std::num::NonZeroUsize),
     #[error("cannot check a projection when the selected laws examine only operands")]
     NoOutput,
     #[error(
@@ -80,6 +88,7 @@ pub struct Report {
     pub name: String,
     pub schema_source: Source,
     pub bound: VerificationBound,
+    pub parameters: Vec<ParameterInfo>,
     pub results: Vec<ReportedResult>,
     pub assumptions: Vec<Assumption>,
 }
@@ -99,13 +108,17 @@ impl Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "{} (bound {})", self.name, self.bound)?;
+        writeln!(f, "{} (bound {}, schema {:?})", self.name, self.bound, self.schema_source)?;
+        for input in &self.parameters {
+            writeln!(f, "{input}")?;
+        }
         for result in &self.results {
-            let verdict = result.violation.as_deref().unwrap_or("proven");
-            writeln!(f, "{}: {verdict}", result.label.text)?;
+            let mut rendered = Vec::new();
+            crate::render::write_result(result, &mut rendered).map_err(|_| fmt::Error)?;
+            f.write_str(std::str::from_utf8(&rendered).map_err(|_| fmt::Error)?)?;
         }
         for assumption in &self.assumptions {
-            write!(f, "assuming {}", assumption.label.text)?;
+            write!(f, "assuming {} ({:?})", assumption.label.text, assumption.source)?;
             if let Some(reason) = &assumption.because {
                 write!(f, " ({reason})")?;
             }
@@ -156,6 +169,7 @@ impl<'a, I> Schema<'a, I> {
 #[derive(Debug)]
 pub struct Statement {
     pub sql: String,
+    pub parameters: Vec<ParameterSpec>,
 }
 
 pub trait Query {
@@ -171,7 +185,7 @@ impl Query for String {
     type Row = SqlRow;
 
     fn render(self) -> Result<Statement, CheckError> {
-        Ok(Statement { sql: self })
+        Ok(Statement::new(self))
     }
 }
 
@@ -362,23 +376,40 @@ impl<A, I> Verifier<A, I> {
         if case.laws.is_empty() {
             return Err(CheckError::EmptyLaws);
         }
-        let query = ApplicationQuery::parse(&case.statement.sql, &self.schema, &case.laws)?;
+        let query = ApplicationQuery::parse_with_params(
+            &case.statement.sql,
+            &self.schema,
+            &case.laws,
+            &case.statement.parameters,
+        )?;
         if !case.projection.is_empty() {
             validate_projection(
                 &case.projection,
                 query.output_schema().ok_or(CheckError::NoOutput)?,
             )?;
         }
+        let symbolic: Vec<_> = query
+            .parameters()
+            .iter()
+            .filter(|input| input.fixed.is_none() && input.position == input.parameter.position)
+            .map(|input| input.parameter)
+            .collect();
+        let parameters: Vec<_> = query.parameters().iter().map(ParameterInfo::from).collect();
         let prepared = query.bind(case.bound)?;
         let active: BTreeSet<_> = prepared.spec.axioms.iter().map(|claim| &claim.label).collect();
         let assumptions =
             self.assumptions.iter().filter(|a| active.contains(&a.label)).cloned().collect();
         let bound = prepared.spec.max_bound;
+        let mut results = solve(prepared, &symbolic)?;
+        for result in &mut results {
+            parameters::record_assignments(&mut result.outcome, &parameters);
+        }
         Ok(Report {
             name: case.name,
             schema_source: self.schema_source,
             bound,
-            results: solve(prepared)?,
+            parameters,
+            results,
             assumptions,
         })
     }

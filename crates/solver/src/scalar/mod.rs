@@ -19,6 +19,9 @@ pub(crate) fn eval_scalar(
             Ok(Some(val_at(vals, schema.position(col_ref)?)?.clone()))
         }
         ScalarExpression::Literal(lit) => eval_literal(lit, text_domain),
+        ScalarExpression::Parameter(parameter) => {
+            Ok(Some(crate::encode::parameter_value(*parameter)))
+        }
         ScalarExpression::Unary { op, expr: inner } => {
             eval_unary(*op, eval_scalar(inner, schema, vals, text_domain)?.as_ref())
         }

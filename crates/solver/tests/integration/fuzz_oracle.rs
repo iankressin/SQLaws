@@ -90,7 +90,7 @@ fn assert_violated(
     let witnessed = counts.first().and_then(|probe_counts| probe_counts.get(witness.probe));
     let found = witnessed.is_some_and(|count| *count >= 1);
     assert!(found, "DuckDB finds no row for the witness probe: {counts:?}\n{}", context());
-    let verdict = spec.law_holds(&case.plan, law, &inputs, &cx.output);
+    let verdict = spec.law_holds_on(&case.plan, law, cx);
     assert_eq!(verdict, Ok(false), "holds must reject the counterexample\n{}", context());
 }
 
@@ -187,7 +187,11 @@ fn committed_regression_case_replays_postgres_domain_witnesses_in_duckdb() {
     };
     let t0 = table_rows(&["c0", "c1", "c2"], vec![t0_row(0), t0_row(1)]);
     let duplicate_p0 = table_rows(&["p0"], vec![row([CellValue::Int(0)]); 2]);
-    let inside_duckdb_range = Counterexample { inputs: inputs([("t0", t0)]), output: duplicate_p0 };
+    let inside_duckdb_range = Counterexample {
+        parameters: ParameterValues::new(),
+        inputs: inputs([("t0", t0)]),
+        output: duplicate_p0,
+    };
     assert_replays_or_exceeds_duckdb(&unique_law(&["p0"], false), &inside_duckdb_range);
     assert_bidirectional_soundness(&case, 455_010_624_383_219_941, &mut session);
 }

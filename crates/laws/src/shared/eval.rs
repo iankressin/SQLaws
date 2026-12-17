@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 
 use sqlws_ir::{
-    BinaryOp, CellValue, ColumnName, ColumnRef, Literal, Numeric, Row, ScalarExpression, SqlType,
-    TextPattern, UnaryOp,
+    BinaryOp, CellValue, ColumnName, ColumnRef, Numeric, ParameterValues, Row, ScalarExpression,
+    SqlType, TextPattern, UnaryOp,
 };
 
 use crate::shared::world::{Total, WorldError};
@@ -12,8 +12,9 @@ pub(crate) fn passes(
     condition: &ScalarExpression,
     columns: &[ColumnName],
     row: &Row,
+    parameters: Option<&ParameterValues>,
 ) -> Result<bool, WorldError> {
-    let value = evaluate(condition, columns, row)?;
+    let value = evaluate(condition, columns, row, parameters)?;
     Ok(truth(value)? == Some(true))
 }
 
@@ -21,21 +22,34 @@ pub(crate) fn evaluate(
     expression: &ScalarExpression,
     columns: &[ColumnName],
     row: &Row,
+    parameters: Option<&ParameterValues>,
 ) -> Result<CellValue, WorldError> {
-    RowScope { columns, row }.evaluate(expression)
+    RowScope { columns, row, parameters }.evaluate(expression)
 }
 
 #[derive(Clone, Copy)]
 struct RowScope<'a> {
     columns: &'a [ColumnName],
     row: &'a Row,
+    parameters: Option<&'a ParameterValues>,
 }
 
 impl RowScope<'_> {
     fn evaluate(self, expression: &ScalarExpression) -> Result<CellValue, WorldError> {
         match expression {
             ScalarExpression::Column(column) => self.cell(column),
-            ScalarExpression::Literal(literal) => Ok(literal_cell(literal)),
+            ScalarExpression::Parameter(parameter) => {
+                let position = parameter.position;
+                let value = self
+                    .parameters
+                    .and_then(|values| values.get(&position))
+                    .ok_or(WorldError::MissingParameter(position))?;
+                if !value.matches_type(parameter.ty) || (!parameter.nullable && value.is_null()) {
+                    return Err(WorldError::InvalidParameter(position));
+                }
+                Ok(value.clone())
+            }
+            ScalarExpression::Literal(literal) => Ok(literal.into()),
             ScalarExpression::Unary { op, expr } => unary(*op, self.evaluate(expr)?),
             ScalarExpression::Binary { op, left, right } => {
                 binary(*op, self.evaluate(left)?, || self.evaluate(right))
@@ -50,19 +64,6 @@ impl RowScope<'_> {
             .and_then(|index| self.row.cells.get(index))
             .cloned()
             .ok_or_else(|| WorldError::MissingColumn(column.column.clone()))
-    }
-}
-
-fn literal_cell(literal: &Literal) -> CellValue {
-    match literal {
-        Literal::Null | Literal::TypedNull(_) => CellValue::Null,
-        Literal::Int(value) => CellValue::Int(i128::from(*value)),
-        Literal::Bool(value) => CellValue::Bool(*value),
-        Literal::Text(text) => CellValue::Text(text.clone()),
-        Literal::Date(date) => CellValue::Date(*date),
-        Literal::Timestamp(at) => CellValue::Timestamp(*at),
-        Literal::TimestampTz(at) => CellValue::TimestampTz(*at),
-        Literal::Numeric(number) => CellValue::Numeric(number.clone()),
     }
 }
 
@@ -343,13 +344,64 @@ mod tests {
 
     struct OnRow<'a>(&'a [(&'a str, CellValue)]);
 
+    #[test]
+    fn replay_requires_a_matching_assignment_and_reuses_it() {
+        let position = std::num::NonZeroUsize::MIN;
+        let parameter = ScalarExpression::Parameter(sqlws_ir::Parameter {
+            position,
+            ty: sqlws_ir::SqlType::Int,
+            nullable: false,
+        });
+        let condition = eq(parameter.clone(), parameter);
+        let row = Row::default();
+        assert_eq!(
+            passes(&condition, &[], &row, None),
+            Err(WorldError::MissingParameter(position))
+        );
+        for value in [CellValue::Null, CellValue::Bool(false)] {
+            let params = [(position, value)].into();
+            assert_eq!(
+                passes(&condition, &[], &row, Some(&params)),
+                Err(WorldError::InvalidParameter(position))
+            );
+        }
+        let params = [(position, CellValue::Int(42))].into();
+        assert_eq!(passes(&condition, &[], &row, Some(&params)), Ok(true));
+    }
+
+    #[test]
+    fn coalesce_reads_a_parameter_only_when_it_needs_it() {
+        let position = std::num::NonZeroUsize::MIN;
+        let parameter = ScalarExpression::Parameter(sqlws_ir::Parameter {
+            position,
+            ty: sqlws_ir::SqlType::Bool,
+            nullable: true,
+        });
+        let first = binary(Coalesce, parameter.clone(), TRUE);
+        let fallback = |left| binary(Coalesce, left, parameter.clone());
+        let missing = || Err(WorldError::MissingParameter(position));
+        let assigned = |value| Some(sqlws_ir::ParameterValues::from([(position, value)]));
+        let cases = [
+            (first.clone(), assigned(CellValue::Null), Ok(true)),
+            (first.clone(), assigned(CellValue::Bool(false)), Ok(false)),
+            (first, None, missing()),
+            (fallback(TRUE), None, Ok(true)),
+            (fallback(NULL), None, missing()),
+            (fallback(NULL), assigned(CellValue::Bool(true)), Ok(true)),
+        ];
+        for (condition, params, expected) in cases {
+            let verdict = passes(&condition, &[], &Row::default(), params.as_ref());
+            assert_eq!(verdict, expected, "{condition} with {params:?}");
+        }
+    }
+
     impl OnRow<'_> {
         fn check(&self, cases: impl IntoIterator<Item = Case>) {
             let columns: Vec<ColumnName> =
                 self.0.iter().map(|(name, _)| ColumnName::new(*name)).collect();
             let row = Row { cells: self.0.iter().map(|(_, cell)| cell.clone()).collect() };
             for (condition, expected) in cases {
-                assert_eq!(passes(&condition, &columns, &row), expected, "{condition}");
+                assert_eq!(passes(&condition, &columns, &row, None), expected, "{condition}");
             }
         }
     }

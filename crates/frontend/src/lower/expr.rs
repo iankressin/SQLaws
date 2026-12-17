@@ -2,7 +2,7 @@ use sqlparser::ast::{
     BinaryOperator, Expr, Function, InTarget, Spanned, UnaryOperator, Value, ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, UnaryOp};
+use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlType, UnaryOp};
 
 use super::aggregate::SelectAggregates;
 use super::analyze::{ColumnBinding, Names, sql_type};
@@ -43,6 +43,9 @@ impl Lowerer<'_> {
         let expr = unwrap_nested(expr);
         if let Some(column) = self.bind_column(expr, cx.names)? {
             return Ok(cx.read_column(column));
+        }
+        if let Some(parameter) = self.parameter_use(expr)? {
+            return self.parameter_value(parameter, None);
         }
         let span = expr.span();
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
@@ -91,6 +94,9 @@ impl Lowerer<'_> {
         inner: &Expr,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
+        if self.defer_untyped_null_test(inner)? {
+            return Ok(ScalarExpression::unary(op, ScalarExpression::Literal(Literal::Null)));
+        }
         let value = self.lower_expr(inner, cx)?;
         // PostgreSQL: a partially NULL composite satisfies neither IS NULL nor IS NOT NULL.
         if self.opaque_nulls == OpaqueNulls::Unconfirmed {
@@ -120,6 +126,9 @@ impl Lowerer<'_> {
         };
         if op == UnaryOp::Neg && is_untyped_literal(inner) {
             return Err(self.unsupported("ambiguous unary `-` on an untyped literal", span));
+        }
+        if op == UnaryOp::Not {
+            self.expect_type(inner, SqlType::Bool)?;
         }
         let lowered = self.lower_expr(inner, cx)?;
         if op == UnaryOp::Neg
@@ -159,13 +168,25 @@ impl Lowerer<'_> {
             {
                 Err(self.unsupported(format!("ambiguous `{op}` on two untyped literals"), span))
             }
-            OperatorKind::Arithmetic(op) | OperatorKind::Logical(op) => {
-                let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
-                let [left, right] =
-                    self.resolve_operands(operands, cx.scope, Self::resolve_arithmetic_operand)?;
-                Ok(ScalarExpression::binary(op, left, right))
+            OperatorKind::Arithmetic(op) => self.lower_operator(op, [left, right], cx),
+            OperatorKind::Logical(op) => {
+                self.expect_type(left, SqlType::Bool)?;
+                self.expect_type(right, SqlType::Bool)?;
+                self.lower_operator(op, [left, right], cx)
             }
         }
+    }
+
+    fn lower_operator(
+        &self,
+        op: BinaryOp,
+        [left, right]: [&Expr; 2],
+        cx: &mut ExprCx<'_>,
+    ) -> Result<ScalarExpression> {
+        let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
+        let [left, right] =
+            self.resolve_operands(operands, cx.scope, Self::resolve_arithmetic_operand)?;
+        Ok(ScalarExpression::binary(op, left, right))
     }
 
     fn lower_function_expr(

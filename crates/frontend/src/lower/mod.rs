@@ -13,6 +13,7 @@ mod integer;
 mod operators;
 mod order;
 mod output;
+mod parameters;
 mod parse;
 mod pattern;
 mod preimage;
@@ -38,11 +39,13 @@ use crate::temporal::{SessionSettings, TemporalError};
 pub use self::cast_type::CastType;
 pub(crate) use self::division::{ProjectionUse, lower_zero_divisors};
 pub(crate) use self::output::describe_sql;
+pub(crate) use self::parameters::Parameters;
+pub use self::parameters::{ParameterSpec, ResolvedParameter};
 pub use self::parse::check_sql_syntax;
 pub use self::range::{MalformedRangeDetail, RangeError, RangeType};
 pub use self::scope::{JoinSide, JoinUsingError};
-pub(crate) use self::select::lower_checked_sql;
 pub use self::select::{LoweredQuery, parse_and_lower_sql};
+pub(crate) use self::select::{lower_checked_sql, lower_sql};
 
 type Result<T, E = FrontendError> = std::result::Result<T, E>;
 
@@ -57,17 +60,30 @@ pub(super) struct Lowerer<'a> {
     session: &'a SessionSettings,
     opaque_nulls: OpaqueNulls,
     ctes: BTreeMap<RelationName, integer::Projection>,
+    parameters: &'a Parameters,
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(sql: &'a str, catalog: &'a Catalog, session: &'a SessionSettings) -> Self {
-        Self { sql, catalog, session, opaque_nulls: OpaqueNulls::Scalar, ctes: BTreeMap::new() }
+    fn new(
+        sql: &'a str,
+        catalog: &'a Catalog,
+        session: &'a SessionSettings,
+        parameters: &'a Parameters,
+    ) -> Self {
+        Self {
+            sql,
+            catalog,
+            session,
+            opaque_nulls: OpaqueNulls::Scalar,
+            ctes: BTreeMap::new(),
+            parameters,
+        }
     }
 
-    fn from_schema(sql: &'a str, schema: &'a SchemaSpec) -> Self {
+    fn from_schema(sql: &'a str, schema: &'a SchemaSpec, parameters: &'a Parameters) -> Self {
         Self {
             opaque_nulls: schema.opaque_nulls,
-            ..Self::new(sql, schema.catalog(), schema.session())
+            ..Self::new(sql, schema.catalog(), schema.session(), parameters)
         }
     }
 

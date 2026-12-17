@@ -55,7 +55,7 @@ impl Lowerer<'_> {
         let right = self.lower_operand(second, cx)?;
         let grouped = self.grouped_scope(cx, func.span())?;
         let scope = grouped.as_ref().unwrap_or(cx.scope);
-        let types = [left.sql_type(scope), right.sql_type(scope)];
+        let types = [&left, &right].map(|operand| self.operand_type(operand, scope, sql_type));
         self.reject_opaque(types, "COALESCE on an opaque column", func.span())?;
         let target = match types {
             [Some(a), Some(b)] => wider_type(a, b).ok_or_else(|| {

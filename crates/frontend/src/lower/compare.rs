@@ -8,6 +8,7 @@ use crate::temporal::TemporalError;
 use super::analyze::{operator_type, sql_type};
 use super::expr::ExprCx;
 use super::operators::{ComparisonOp, Side};
+use super::parameters::ParameterUse;
 use super::parse::single_quoted;
 use super::preimage::Preimage;
 use super::rewrite::unwrap_nested;
@@ -22,6 +23,7 @@ const OPAQUE_LITERAL_COMPARISON: &str = "comparing an opaque column with a strin
 #[derive(Clone, Debug)]
 pub(super) enum Operand {
     Untyped { text: String, span: Span },
+    Parameter(ParameterUse),
     Typed(ScalarExpression),
 }
 
@@ -40,26 +42,26 @@ struct LiteralConversion {
     target: TemporalType,
 }
 
-impl Operand {
-    pub(super) fn operator_type(&self, scope: &OutputSchema) -> Option<SqlType> {
-        match self {
-            Self::Untyped { .. } => None,
-            Self::Typed(expr) => operator_type(scope, expr),
-        }
-    }
-
-    pub(super) fn sql_type(&self, scope: &OutputSchema) -> Option<SqlType> {
-        match self {
-            Self::Untyped { .. } => None,
-            Self::Typed(expr) => sql_type(scope, expr),
-        }
-    }
-}
-
 impl Lowerer<'_> {
+    pub(super) fn operand_type(
+        &self,
+        operand: &Operand,
+        scope: &OutputSchema,
+        typed: fn(&OutputSchema, &ScalarExpression) -> Option<SqlType>,
+    ) -> Option<SqlType> {
+        match operand {
+            Operand::Untyped { .. } => None,
+            Operand::Parameter(parameter) => self.known_parameter_type(*parameter),
+            Operand::Typed(expr) => typed(scope, expr),
+        }
+    }
+
     pub(super) fn lower_operand(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<Operand> {
         if let Some((text, span)) = single_quoted(unwrap_nested(expr)) {
             return Ok(Operand::Untyped { text: text.to_owned(), span });
+        }
+        if let Some(parameter) = self.parameter_use(expr)? {
+            return Ok(Operand::Parameter(parameter));
         }
         self.lower_expr(expr, cx).map(Operand::Typed)
     }
@@ -104,7 +106,8 @@ impl Lowerer<'_> {
         scope: &OutputSchema,
         resolve: fn(&Self, Operand, Option<SqlType>) -> Result<ScalarExpression>,
     ) -> Result<[ScalarExpression; 2]> {
-        let (left_type, right_type) = (left.operator_type(scope), right.operator_type(scope));
+        let [left_type, right_type] =
+            [&left, &right].map(|operand| self.operand_type(operand, scope, operator_type));
         Ok([resolve(self, left, right_type)?, resolve(self, right, left_type)?])
     }
 
@@ -121,6 +124,7 @@ impl Lowerer<'_> {
             }
             // PostgreSQL: resolves a string literal with no typed counterpart as `text`.
             Operand::Untyped { text, .. } => Ok(ScalarExpression::Literal(Literal::Text(text))),
+            Operand::Parameter(parameter) => self.parameter_value(parameter, counterpart),
             Operand::Typed(expr) => Ok(expr),
         }
     }
@@ -134,6 +138,7 @@ impl Lowerer<'_> {
     ) -> Result<ScalarExpression> {
         let (text, span) = match operand {
             Operand::Untyped { text, span } => (text, span),
+            Operand::Parameter(parameter) => return self.parameter_value(parameter, counterpart),
             Operand::Typed(expr) => return Ok(expr),
         };
         // PostgreSQL: reads a string literal compared with an opaque operand through the input
@@ -217,6 +222,7 @@ fn temporal_operand(
             (TemporalValue::from_literal(literal), literal.is_null())
         }
         ScalarExpression::Column(_)
+        | ScalarExpression::Parameter(_)
         | ScalarExpression::Unary { .. }
         | ScalarExpression::Binary { .. } => (None, false),
     };

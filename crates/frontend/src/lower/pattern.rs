@@ -1,5 +1,6 @@
 use sqlparser::ast::{Expr, Spanned};
-use sqlws_ir::{BinaryOp, Literal, ScalarExpression};
+use sqlparser::tokenizer::Span;
+use sqlws_ir::{BinaryOp, Literal, ScalarExpression, SqlType};
 
 use super::expr::ExprCx;
 use super::parse::single_quoted;
@@ -15,13 +16,29 @@ impl Lowerer<'_> {
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
         self.require_collation(op, pattern.span())?;
-        let (text, span) = single_quoted(unwrap_nested(pattern))
-            .ok_or_else(|| self.unsupported(format!("nonliteral {op} pattern"), pattern.span()))?;
+        let (text, span) = self.pattern_text(op, pattern)?;
         if op == BinaryOp::ILike && !text.is_ascii() {
             return Err(self.unsupported("non-ASCII ILIKE pattern", span));
         }
+        self.expect_type(value, SqlType::Text)?;
         let left = self.lower_expr(value, cx)?;
-        let right = ScalarExpression::Literal(Literal::Text(text.to_owned()));
+        let right = ScalarExpression::Literal(Literal::Text(text));
         Ok(ScalarExpression::binary(op, left, right))
+    }
+
+    fn pattern_text(&self, op: BinaryOp, pattern: &Expr) -> Result<(String, Span)> {
+        if let Some((text, span)) = single_quoted(unwrap_nested(pattern)) {
+            return Ok((text.to_owned(), span));
+        }
+        let Some(parameter) = self.parameter_use(pattern)? else {
+            return Err(self.unsupported(format!("nonliteral {op} pattern"), pattern.span()));
+        };
+        let ScalarExpression::Literal(Literal::Text(text)) =
+            self.parameter_value(parameter, Some(SqlType::Text))?
+        else {
+            let problem = format!("as a {op} pattern (give it a fixed text value)");
+            return Err(self.unsupported_parameter(parameter, &problem));
+        };
+        Ok((text, pattern.span()))
     }
 }

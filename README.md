@@ -495,6 +495,24 @@ await verifier.assert(query, law => [law.unique("orderId")])
 
 For TypeORM use `sqlws.fromTypeORM({ dataSource, entities: [Order, Payment] })`. Either adapter accepts `schemaFile: "schema.toml"` as an explicit replacement for inferred schema constraints. For plain SQL, use `sqlws.fromFile("schema.toml")` and `assertSql`.
 
+### Check parameterized statements
+
+Application queries use PostgreSQL placeholders. Each position is symbolic by default, including `NULL`. The verifier uses the same `$1` for every row and every law probe. `$2` can vary independently. The sample values an ORM binds while constructing SQL do not restrict the proof.
+
+```rust
+use sqlws::{Param, Verifier, laws::unique, sql::column, with_params};
+
+fn check_payment_ids(verifier: &Verifier) -> sqlws::Result<()> {
+    let sql = "SELECT payment_id FROM payments WHERE payment_id = $1 AND order_id = $2";
+    let scoped = with_params(sql, [Param::symbolic(), Param::fixed(42)]);
+    verifier.assert_sql(scoped, &[unique(column("payment_id"))])
+}
+```
+
+The check covers every payment ID for order 42. A counterexample includes the concrete values needed to replay it. Use `Param::symbolic().typed(sqlws::SqlType::Int).not_null()` to declare a narrower domain. A typed positional list starts at `$1`. An adapter that maps names to positions can also accept `with_params(query, [("order", Param::fixed(42))])`. Positions mapped to the same name share one value.
+
+Use a fixed value for a parameterized `LIMIT` or `LIKE` pattern. Unknown names, absent positions, incompatible types and unsupported symbolic expressions return a diagnostic. The [Rust parameter examples](crates/cli/tests/parameters.rs) cover named inputs, fixed values and replay.
+
 ### Check on save
 
 Install the language server alongside the CLI and make sure your editor can find both on `PATH`.

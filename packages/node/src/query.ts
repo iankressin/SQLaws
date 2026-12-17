@@ -3,17 +3,7 @@ import type { OutputKey } from "./keys.ts"
 import type { FixedValue, Parameter as WireParameter } from "./request.ts"
 import { unknownName } from "./tables.ts"
 
-export type ParameterType =
-  | "int"
-  | "bool"
-  | "text"
-  | "date"
-  | "timestamp"
-  | "timestamptz"
-  | "numeric"
-  | `numeric(${number})`
-  | `numeric(${number},${number})`
-  | "opaque"
+export type ParameterType = "int" | "bool" | "text" | "numeric" | "date" | "timestamp" | "timestamptz"
 
 export interface Parameter {
   readonly fixed?: FixedValue
@@ -27,11 +17,15 @@ export type ParameterOverrides = ParameterList | Readonly<Record<string, Paramet
 
 export class ScopedQuery<out Query, out Key extends string> {
   readonly query: Query
-  readonly overrides: ParameterOverrides
+  readonly overrides: ParameterOverrides | undefined
   readonly columns: ReadonlyMap<string, string> | undefined
   protected readonly key?: Key
 
-  constructor(query: Query, overrides: ParameterOverrides, columns: ReadonlyMap<string, string> | undefined) {
+  constructor(
+    query: Query,
+    overrides: ParameterOverrides | undefined,
+    columns: ReadonlyMap<string, string> | undefined,
+  ) {
     this.query = query
     this.overrides = overrides
     this.columns = columns
@@ -57,6 +51,9 @@ export function withParams<Query extends object>(
 ): ScopedQuery<Query, OutputKey<Query>>
 export function withParams(query: unknown, overrides: ParameterOverrides): ScopedQuery<unknown, string> {
   const scoped = asScoped(query)
+  if (scoped.overrides !== undefined) {
+    throw new CheckError("This query already has parameter overrides. Pass them all in one withParams call.")
+  }
   return new ScopedQuery(scoped.query, overrides, scoped.columns)
 }
 
@@ -77,20 +74,18 @@ export function withProjection(
 }
 
 export function asScoped<Query>(query: Query | ScopedQuery<Query, string>): ScopedQuery<Query, string> {
-  return query instanceof ScopedQuery ? query : new ScopedQuery(query, [], undefined)
+  return query instanceof ScopedQuery ? query : new ScopedQuery(query, undefined, undefined)
 }
 
 export function bindParameters(
-  overrides: ParameterOverrides,
+  overrides: ParameterOverrides = [],
   names: readonly (string | undefined)[],
 ): readonly WireParameter[] {
   const override = isList(overrides) ? byPosition(overrides) : byName(overrides, names)
   const length = isList(overrides) ? Math.max(names.length, overrides.length) : names.length
-  return Array.from({ length }, (_, index) => ({
-    position: index + 1,
-    name: names[index],
-    ...override(index),
-  })).filter(({ position, ...rest }) => Object.values(rest).some((value) => value !== undefined))
+  return Array.from({ length }, (_, index) => ({ position: index + 1, name: names[index], parameter: override(index) }))
+    .filter(({ name, parameter }) => name !== undefined || parameter !== undefined)
+    .map(({ position, name, parameter }) => ({ position, name, ...parameter }))
 }
 
 type FindOverride = (index: number) => Parameter | undefined
@@ -135,6 +130,6 @@ function fixedValue(value: unknown): FixedValue {
     return { Int: String(value) }
   }
   throw new CheckError(
-    `fixed() cannot hold ${String(value)} exactly. Pass a safe integer, bigint, string, boolean or null.`,
+    `fixed() cannot hold ${String(value)} exactly. Pass a bigint, or a string with { type: "numeric" }.`,
   )
 }

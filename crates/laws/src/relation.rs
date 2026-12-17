@@ -1,8 +1,8 @@
 use sqlws_ir::{
-    AggOp, AggregateExpression, Catalog, ColumnName, ColumnRef, IrError, JoinKind, OutputColumn,
-    OutputSchema, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType,
-    TableName, aggregate_schema, join_schema, project_schema, rename_schema, validate_plan,
-    validate_predicate,
+    AggOp, AggregateExpression, BinaryOp, Catalog, ColumnName, ColumnRef, IrError, JoinKind,
+    OutputColumn, OutputSchema, ProjectionItem, RelationName, RelationalExpression,
+    ScalarExpression, SqlType, TableName, aggregate_schema, join_schema, project_schema,
+    rename_schema, validate_plan, validate_predicate,
 };
 
 use crate::shared::logic::TwoValued;
@@ -10,6 +10,8 @@ use crate::shared::logic::TwoValued;
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ProjectedNumber {
     Constant(ScalarExpression),
+    ParameterDependent,
+    NullOrRow,
     PerRow,
 }
 
@@ -185,7 +187,14 @@ impl<'c> Relation<'c> {
             return None;
         }
         let item = items.iter().find(|item| item.alias == *name)?;
-        Some(constant_number(&item.expr).map_or(ProjectedNumber::PerRow, ProjectedNumber::Constant))
+        Some(match constant_number(&item.expr) {
+            Some(value) => ProjectedNumber::Constant(value),
+            None => match folded_values(&item.expr) {
+                FoldedValues { number: true, .. } => ProjectedNumber::ParameterDependent,
+                FoldedValues { null: true, .. } => ProjectedNumber::NullOrRow,
+                FoldedValues { null: false, number: false } => ProjectedNumber::PerRow,
+            },
+        })
     }
 
     fn wrap(self, plan: impl FnOnce(Box<RelationalExpression>) -> RelationalExpression) -> Self {
@@ -208,19 +217,24 @@ impl<'c> Relation<'c> {
 // PostgreSQL: folds strict arithmetic with a constant NULL and can discard
 // unreachable COALESCE arguments before it checks a constant operand.
 fn constant_number(expr: &ScalarExpression) -> Option<ScalarExpression> {
-    use sqlws_ir::BinaryOp;
     let null =
         |value: &ScalarExpression| matches!(value, ScalarExpression::Literal(n) if n.is_null());
     match expr {
         ScalarExpression::Column(_) => None,
-        ScalarExpression::Literal(_) => Some(expr.clone()),
+        ScalarExpression::Literal(_) | ScalarExpression::Parameter(_) => Some(expr.clone()),
         ScalarExpression::Unary { op, expr } => {
             let inner = constant_number(expr)?;
             Some(if null(&inner) { inner } else { ScalarExpression::unary(*op, inner) })
         }
         ScalarExpression::Binary { op: BinaryOp::Coalesce, left, right } => {
             let first = constant_number(left)?;
-            if null(&first) { constant_number(right) } else { Some(first) }
+            if null(&first) {
+                return constant_number(right);
+            }
+            if !folded_values(&first).null {
+                return Some(first);
+            }
+            Some(ScalarExpression::binary(BinaryOp::Coalesce, first, constant_number(right)?))
         }
         ScalarExpression::Binary { op, left, right } => {
             let left = constant_number(left);
@@ -233,11 +247,46 @@ fn constant_number(expr: &ScalarExpression) -> Option<ScalarExpression> {
     }
 }
 
+struct FoldedValues {
+    null: bool,
+    number: bool,
+}
+
+fn folded_values(expr: &ScalarExpression) -> FoldedValues {
+    match expr {
+        ScalarExpression::Column(_) => FoldedValues { null: false, number: false },
+        ScalarExpression::Literal(value) => {
+            FoldedValues { null: value.is_null(), number: !value.is_null() }
+        }
+        ScalarExpression::Parameter(parameter) => {
+            FoldedValues { null: parameter.nullable, number: true }
+        }
+        ScalarExpression::Unary { expr, .. } => folded_values(expr),
+        ScalarExpression::Binary { op, left, right } => {
+            let left = folded_values(left);
+            let right = folded_values(right);
+            if *op == BinaryOp::Coalesce {
+                return FoldedValues {
+                    null: left.null && right.null,
+                    number: left.number || (left.null && right.number),
+                };
+            }
+            FoldedValues { null: left.null || right.null, number: left.number && right.number }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+
+    use sqlws_ir::{Literal, Parameter};
+
     use super::*;
-    use crate::shared::logic::{always, is_null};
-    use crate::testing::{name, names, schema_catalog, table_relation};
+    use crate::shared::logic::{always, int, is_null};
+    use crate::testing::{
+        binary, coalesce, column, name, names, plus, schema_catalog, table_relation,
+    };
 
     fn catalog() -> Catalog {
         schema_catalog(&["t: a int, b int", "u: a int"])
@@ -356,5 +405,56 @@ mod tests {
         assert_eq!(r.fresh_name("a"), name("a_1"));
         assert_eq!(r.fresh_name("copies"), name("copies"));
         assert_eq!(crowded.fresh_name("a"), name("a_2"));
+    }
+
+    fn input(nullable: bool) -> ScalarExpression {
+        let position = NonZeroUsize::MIN;
+        ScalarExpression::Parameter(Parameter { position, ty: SqlType::Int, nullable })
+    }
+
+    fn classified(expr: ScalarExpression) -> ProjectedNumber {
+        let catalog = catalog();
+        let rows = table_relation(&catalog, "t").project(vec![(expr, name("n"))]).unwrap();
+        rows.projected_number(&name("n")).unwrap()
+    }
+
+    #[test]
+    fn a_parameter_is_constant_and_coalesce_keeps_the_fallback_it_can_reach() {
+        let minus_one = |left| binary(BinaryOp::Sub, left, int(1));
+        let null = ScalarExpression::Literal(Literal::TypedNull(SqlType::Int));
+        let guarded = coalesce(input(true), int(0));
+        let cases = [
+            (input(true), input(true)),
+            (minus_one(input(true)), minus_one(input(true))),
+            (plus(column("a"), null.clone()), null.clone()),
+            (guarded.clone(), guarded.clone()),
+            (coalesce(null.clone(), input(true)), input(true)),
+            (coalesce(int(1), column("a")), int(1)),
+            (coalesce(minus_one(int(1)), column("a")), minus_one(int(1))),
+            (coalesce(input(false), column("a")), input(false)),
+            (coalesce(guarded.clone(), column("a")), guarded),
+            (coalesce(input(true), null.clone()), coalesce(input(true), null)),
+        ];
+        for (expr, constant) in cases {
+            let text = expr.to_string();
+            assert_eq!(classified(expr), ProjectedNumber::Constant(constant), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_column_beside_a_parameter_folds_only_when_coalesce_can_drop_it() {
+        let a = || column("a");
+        for (expr, expected) in [
+            (coalesce(input(true), a()), ProjectedNumber::ParameterDependent),
+            (coalesce(plus(a(), input(true)), int(0)), ProjectedNumber::ParameterDependent),
+            (coalesce(plus(a(), input(false)), int(0)), ProjectedNumber::PerRow),
+            (coalesce(a(), input(true)), ProjectedNumber::PerRow),
+            (plus(a(), coalesce(input(true), column("b"))), ProjectedNumber::PerRow),
+            (plus(a(), input(true)), ProjectedNumber::NullOrRow),
+            (a(), ProjectedNumber::PerRow),
+        ] {
+            let text = expr.to_string();
+            assert_eq!(classified(expr), expected, "{text}");
+        }
     }
 }

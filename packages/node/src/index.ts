@@ -16,7 +16,15 @@ export { CheckError }
 export type { ColumnOf, OutputKey } from "./keys.ts"
 export type { InputAxioms, QueryLaws } from "./laws.ts"
 export type { Parameter, ParameterOverrides, ParameterType, ScopedQuery } from "./query.ts"
-export { type Assumption, type Cell, type Counterexample, type LawResult, type Report, ViolationError } from "./report.ts"
+export {
+  type Assumption,
+  type Cell,
+  type Counterexample,
+  type LawResult,
+  type Report,
+  type ReportedParameter,
+  ViolationError,
+} from "./report.ts"
 export type { Axiom, Law } from "./request.ts"
 export { defineSchema, type GeneratedSchema, type SqlTable, type TableDefinition } from "./tables.ts"
 export type { BatchOptions, CheckOptions, QueryVerifier, SqlVerifier } from "./verifier.ts"

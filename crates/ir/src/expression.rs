@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use serde::{Deserialize, Serialize};
 
 use crate::names::{ColumnName, ColumnRef};
@@ -16,6 +18,36 @@ pub enum Literal {
     Timestamp(Timestamp),
     TimestampTz(#[serde(with = "crate::temporal::utc_text")] Timestamp),
     Numeric(Numeric),
+}
+
+impl From<i64> for Literal {
+    fn from(value: i64) -> Self {
+        Self::Int(value)
+    }
+}
+
+impl From<i32> for Literal {
+    fn from(value: i32) -> Self {
+        Self::Int(value.into())
+    }
+}
+
+impl From<bool> for Literal {
+    fn from(value: bool) -> Self {
+        Self::Bool(value)
+    }
+}
+
+impl From<String> for Literal {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<&str> for Literal {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
 }
 
 impl Literal {
@@ -67,10 +99,18 @@ pub enum BinaryOp {
     Coalesce,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct Parameter {
+    pub position: NonZeroUsize,
+    pub ty: SqlType,
+    pub nullable: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum ScalarExpression {
     Column(ColumnRef),
     Literal(Literal),
+    Parameter(Parameter),
     Unary { op: UnaryOp, expr: Box<ScalarExpression> },
     Binary { op: BinaryOp, left: Box<ScalarExpression>, right: Box<ScalarExpression> },
 }
@@ -90,7 +130,7 @@ impl ScalarExpression {
     #[must_use]
     pub fn children(&self) -> Vec<&Self> {
         match self {
-            Self::Column(_) | Self::Literal(_) => Vec::new(),
+            Self::Column(_) | Self::Literal(_) | Self::Parameter(_) => Vec::new(),
             Self::Unary { expr, .. } => vec![expr],
             Self::Binary { left, right, .. } => vec![left, right],
         }
@@ -110,7 +150,10 @@ impl ScalarExpression {
             .into_iter()
             .filter_map(|node| match node {
                 Self::Column(column) => Some(column),
-                Self::Literal(_) | Self::Unary { .. } | Self::Binary { .. } => None,
+                Self::Literal(_)
+                | Self::Parameter(_)
+                | Self::Unary { .. }
+                | Self::Binary { .. } => None,
             })
             .collect()
     }
@@ -124,7 +167,11 @@ impl ScalarExpression {
             Self::Binary { op: BinaryOp::And, left, right } => {
                 [left.conjuncts(), right.conjuncts()].concat()
             }
-            Self::Binary { .. } | Self::Column(_) | Self::Literal(_) | Self::Unary { .. } => {
+            Self::Binary { .. }
+            | Self::Column(_)
+            | Self::Literal(_)
+            | Self::Parameter(_)
+            | Self::Unary { .. } => {
                 vec![self]
             }
         }
@@ -141,6 +188,7 @@ impl ScalarExpression {
         Ok(match self {
             Self::Column(column) => f(column)?,
             Self::Literal(literal) => Self::Literal(literal.clone()),
+            Self::Parameter(parameter) => Self::Parameter(*parameter),
             Self::Unary { op, expr } => Self::unary(*op, expr.try_map_columns(f)?),
             Self::Binary { op, left, right } => {
                 Self::binary(*op, left.try_map_columns(f)?, right.try_map_columns(f)?)

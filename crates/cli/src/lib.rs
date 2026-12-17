@@ -8,17 +8,18 @@ mod runner;
 mod violation;
 
 pub use application::{
-    Assumption, CheckError, Error, Field, InputColumn, Law, Projection, Query, QuerySpec, RawSql,
-    Report, Result, RowType, Schema, Source, SqlNames, SqlRow, Statement, Table, UnmappedQuery,
-    Verifier, axioms, laws, sql,
+    Assumption, CheckError, Error, Field, InputColumn, Law, Override, Param, ParameterInfo,
+    ParameterKey, Projection, Query, QuerySpec, RawSql, Report, Result, RowType, Schema, Source,
+    SqlNames, SqlRow, Statement, Table, UnmappedQuery, Verifier, WithParams, axioms, laws, sql,
+    with_params,
 };
 pub use render::ReportedResult;
 pub use runner::SolveError;
 pub use sqlws_frontend::SchemaSpec;
-pub use sqlws_frontend::application::SchemaInput;
+pub use sqlws_frontend::application::{ParameterSpec, SchemaInput};
 pub use sqlws_ir::{
-    CellValue, ClaimLabel, ColumnName, RelationName, ReportOutcome, ReportViolation, SchemaName,
-    VerificationBound,
+    CellValue, ClaimLabel, ColumnName, Literal, RelationName, ReportOutcome, ReportViolation,
+    SchemaName, SqlType, VerificationBound,
 };
 #[cfg(feature = "schema")]
 pub use sqlws_macros::schema;

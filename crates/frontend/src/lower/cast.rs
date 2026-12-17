@@ -6,6 +6,7 @@ use super::analyze::ColumnBinding;
 use super::cast_type::{CastTarget, CastType, ExplicitCast};
 use super::expr::ExprCx;
 use super::functions::range_type_named;
+use super::parameters::ParameterUse;
 use super::parse::{single_quoted, single_quoted_value};
 use super::range::RangeType;
 use super::rewrite::unwrap_nested;
@@ -74,7 +75,12 @@ impl Lowerer<'_> {
                 };
                 self.text_constant(target, text, value.span, constant.span)
             }
-            ConstantOperand::Expr(operand) => self.lower_cast(operand, target, constant.span, cx),
+            ConstantOperand::Expr(operand) => {
+                if let Some(parameter) = self.parameter_use(operand)? {
+                    return self.cast_parameter(parameter, target, &constant);
+                }
+                self.lower_cast(operand, target, constant.span, cx)
+            }
         }
     }
 
@@ -99,6 +105,7 @@ impl Lowerer<'_> {
             }
             ScalarExpression::Unary { .. }
             | ScalarExpression::Binary { .. }
+            | ScalarExpression::Parameter(_)
             | ScalarExpression::Column(_) => None,
         };
         let Some(literal) = literal else {
@@ -106,6 +113,38 @@ impl Lowerer<'_> {
             return Err(self.unsupported(construct, operand.span()));
         };
         self.cast_literal(&literal, target, span)
+    }
+
+    // PostgreSQL: a cast sets an undeclared parameter's type. Only the modifier,
+    // such as the scale of numeric(10, 2) or the length of varchar(5), still applies.
+    fn cast_parameter(
+        &self,
+        parameter: ParameterUse,
+        target: CastTarget,
+        constant: &TypedConstant<'_>,
+    ) -> Result<ScalarExpression> {
+        let ty = target.ty.sql_type();
+        if limits_length(constant.data_type) {
+            let problem = format!("cast to {}", constant.data_type);
+            return Err(self.unsupported_parameter(parameter, &problem));
+        }
+        let value = self.parameter_value(parameter, Some(ty))?;
+        let ScalarExpression::Literal(literal) = &value else {
+            let declared = self.known_parameter_type(parameter);
+            if declared == Some(ty) && target.rounding.is_none() && target.typmod.is_none() {
+                return Ok(value);
+            }
+            let problem = format!("cast to {} (give it a fixed value)", constant.data_type);
+            return Err(self.unsupported_parameter(parameter, &problem));
+        };
+        if matches!(literal, Literal::Int(_) | Literal::Numeric(_)) {
+            let cast = self.cast_numeric_literal(literal, target, constant.span)?;
+            return Ok(ScalarExpression::Literal(cast));
+        }
+        if literal.sql_type() == Some(ty) && target.rounding.is_none() {
+            return Ok(value);
+        }
+        self.cast_literal(literal, target, constant.span)
     }
 
     fn cast_column(
@@ -273,6 +312,10 @@ fn negated_integer(mut expr: &ScalarExpression) -> Option<Literal> {
     let ScalarExpression::Literal(Literal::Int(value)) = expr else { return None };
     let signed = if negate { i128::from(*value).checked_neg()? } else { i128::from(*value) };
     Some(Literal::Numeric(Numeric::from_i128(signed)))
+}
+
+const fn limits_length(data_type: &DataType) -> bool {
+    matches!(data_type, DataType::Varchar(Some(_)) | DataType::CharacterVarying(Some(_)))
 }
 
 pub(super) fn range_type_of(data_type: &DataType) -> Option<RangeType> {

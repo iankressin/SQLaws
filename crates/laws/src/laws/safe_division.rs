@@ -1,6 +1,6 @@
 use sqlws_ir::{
-    CellValue, ColumnName, IrError, Literal, Message, Numeric, Piece, Probe, Row, ScalarExpression,
-    TableInstance, ZeroDivisorSite,
+    CellValue, ColumnName, IrError, Literal, Message, Numeric, ParameterValues, Piece, Probe, Row,
+    ScalarExpression, ZeroDivisorSite,
 };
 
 use crate::call::{Args, Call};
@@ -52,7 +52,7 @@ impl Law for SafeDivision {
 
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError> {
         for check in &self.checks {
-            if !check.holds(world.subject())? {
+            if !check.holds(world)? {
                 return Ok(false);
             }
         }
@@ -123,8 +123,9 @@ struct DivisionCheck {
 
 impl DivisionCheck {
     fn bind(division: &ZeroDivisorSite, rows: &Relation<'_>) -> Result<Self, LawError> {
-        let names = [&division.numerator, &division.denominator];
-        for name in names.into_iter().chain(&division.null_if) {
+        use ProjectedNumber::{Constant, NullOrRow, ParameterDependent, PerRow};
+
+        let operand = |name: &ColumnName| {
             let actual = rows.column_type(name)?;
             if !actual.is_numeric() {
                 return Err(LawError::OperandType {
@@ -133,32 +134,38 @@ impl DivisionCheck {
                     actual,
                 });
             }
-        }
-        let constant = |name: &ColumnName| match rows.projected_number(name) {
-            Some(ProjectedNumber::Constant(value)) => Ok(Some(value)),
-            Some(ProjectedNumber::PerRow) => Ok(None),
-            None => Err(HostError::MissingOperands),
+            rows.projected_number(name).ok_or_else(|| HostError::MissingOperands.into())
         };
-        let numerator = constant(&division.numerator)?;
-        let denominator = constant(&division.denominator)?;
-        let guard = division.null_if.as_ref().map(constant).transpose()?;
-        if let (Some(numerator), Some(denominator)) = (numerator, denominator)
-            && !matches!(guard, Some(None))
+        let numerator = operand(&division.numerator)?;
+        let denominator = operand(&division.denominator)?;
+        let guard = division.null_if.as_ref().map(operand).transpose()?;
+        let expression = division.expression.clone();
+        if matches!(numerator, PerRow | NullOrRow)
+            || matches!(denominator, PerRow | NullOrRow)
+            || matches!(guard, Some(PerRow))
         {
-            return Ok(DivisionCheck {
-                expression: division.expression.clone(),
-                numerator,
-                denominator,
-                null_if: guard.flatten(),
-                evaluation: Evaluation::Constant,
+            return Ok(Self {
+                expression,
+                numerator: rows.col(&division.numerator)?,
+                denominator: rows.col(&division.denominator)?,
+                null_if: division.null_if.as_ref().map(|name| rows.col(name)).transpose()?,
+                evaluation: Evaluation::PerRow,
             });
         }
-        Ok(DivisionCheck {
-            expression: division.expression.clone(),
-            numerator: rows.col(&division.numerator)?,
-            denominator: rows.col(&division.denominator)?,
-            null_if: division.null_if.as_ref().map(|name| rows.col(name)).transpose()?,
-            evaluation: Evaluation::PerRow,
+        let constant = |value| match value {
+            Constant(expr) => Ok(expr),
+            ParameterDependent | NullOrRow | PerRow => {
+                Err(LawError::ParameterDependentEvaluation {
+                    expression: division.expression.clone(),
+                })
+            }
+        };
+        Ok(Self {
+            expression,
+            numerator: constant(numerator)?,
+            denominator: constant(denominator)?,
+            null_if: guard.map(constant).transpose()?,
+            evaluation: Evaluation::Constant,
         })
     }
 
@@ -197,20 +204,27 @@ impl DivisionCheck {
         Ok(Probe { rows, says })
     }
 
-    fn holds(&self, result: &TableInstance) -> Result<bool, WorldError> {
+    fn holds(&self, world: &World<'_>) -> Result<bool, WorldError> {
+        let parameters = world.parameters();
         if matches!(self.evaluation, Evaluation::Constant) {
-            return self.safe_row(&[], &Row::default());
+            return self.safe_row(&[], &Row::default(), parameters);
         }
+        let result = world.subject();
         for row in &result.rows {
-            if !self.safe_row(&result.columns, row)? {
+            if !self.safe_row(&result.columns, row, parameters)? {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 
-    fn safe_row(&self, columns: &[ColumnName], row: &Row) -> Result<bool, WorldError> {
-        let value = |expr| evaluate(expr, columns, row);
+    fn safe_row(
+        &self,
+        columns: &[ColumnName],
+        row: &Row,
+        parameters: Option<&ParameterValues>,
+    ) -> Result<bool, WorldError> {
+        let value = |expr| evaluate(expr, columns, row, parameters);
         let numerator = value(&self.numerator)?;
         let denominator = value(&self.denominator)?;
         let guard = self.null_if.as_ref().map(value).transpose()?;
@@ -230,4 +244,107 @@ fn division_by_zero(
     !matches!(numerator, CellValue::Null | CellValue::Numeric(Numeric::NaN))
         && zero(denominator)
         && !guard.is_some_and(zero)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::num::NonZeroUsize;
+
+    use sqlws_ir::{Parameter, SqlType};
+
+    use super::*;
+    use crate::testing::{coalesce, column, plus, schema_catalog, table_instance, table_relation};
+
+    const POSITION: NonZeroUsize = NonZeroUsize::MIN;
+
+    fn input() -> ScalarExpression {
+        let ty = SqlType::Int;
+        ScalarExpression::Parameter(Parameter { position: POSITION, ty, nullable: true })
+    }
+
+    fn input_or(fallback: ScalarExpression) -> ScalarExpression {
+        coalesce(input(), fallback)
+    }
+
+    fn bound(
+        numerator: ScalarExpression,
+        denominator: ScalarExpression,
+        guard: Option<ScalarExpression>,
+    ) -> Result<DivisionCheck, LawError> {
+        let catalog = schema_catalog(&["t: a int, b int"]);
+        let [n, d, g] = ["n", "d", "g"].map(ColumnName::new);
+        let null_if = guard.is_some().then(|| g.clone());
+        let mut items = vec![(numerator, n.clone()), (denominator, d.clone())];
+        items.extend(guard.map(|guard| (guard, g)));
+        let rows = table_relation(&catalog, "t").project(items)?;
+        let expression = "n / d".to_owned();
+        let division = ZeroDivisorSite { expression, numerator: n, denominator: d, null_if };
+        DivisionCheck::bind(&division, &rows)
+    }
+
+    fn verdict(
+        check: &DivisionCheck,
+        rows: &str,
+        value: Option<CellValue>,
+    ) -> Result<bool, WorldError> {
+        let (subject, tables) = (table_instance("n d", rows), BTreeMap::new());
+        let parameters = value.map(|value| ParameterValues::from([(POSITION, value)]));
+        let world = World::new(&subject, &tables);
+        check.holds(&parameters.as_ref().map_or(world, |values| world.with_parameters(values)))
+    }
+
+    #[test]
+    fn a_constant_divisor_replays_its_parameter_even_without_rows() {
+        let zero = || Some(CellValue::Int(0));
+        let five = || Some(CellValue::Int(5));
+        let null = || Some(CellValue::Null);
+        let missing = || Err(WorldError::MissingParameter(POSITION));
+        let mistyped = Some(CellValue::Bool(false));
+        let cases = [
+            (input(), None, zero(), Ok(false)),
+            (input(), None, five(), Ok(true)),
+            (input(), None, null(), Ok(true)),
+            (input(), None, None, missing()),
+            (input(), None, mistyped, Err(WorldError::InvalidParameter(POSITION))),
+            (input_or(int(0)), None, null(), Ok(false)),
+            (input_or(int(0)), None, zero(), Ok(false)),
+            (input_or(int(0)), None, five(), Ok(true)),
+            (input_or(int(1)), None, null(), Ok(true)),
+            (input(), Some(int(0)), zero(), Ok(true)),
+            (input(), Some(int(1)), zero(), Ok(false)),
+            (input(), Some(int(0)), None, missing()),
+        ];
+        for (denominator, guard, value, expected) in cases {
+            let text = format!("100 / {denominator}, null_if {guard:?}, {value:?}");
+            let check = bound(int(100), denominator, guard).unwrap();
+            for rows in ["", "100 5, 100 5"] {
+                assert_eq!(verdict(&check, rows, value.clone()), expected, "{text} on {rows:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_dependent_division_reads_the_projected_operands() {
+        for denominator in [input(), input_or(column("b"))] {
+            let check = bound(column("a"), denominator, None).unwrap();
+            let cases = [("", true), ("7 0, 7 0", false), ("NULL 0", true), ("7 NULL, 0 5", true)];
+            for (rows, expected) in cases {
+                assert_eq!(verdict(&check, rows, None), Ok(expected), "{rows:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_a_constant_division_that_folds_only_for_some_parameters() {
+        let refused =
+            Some(LawError::ParameterDependentEvaluation { expression: "n / d".to_owned() });
+        let mixed = || input_or(column("b"));
+        assert_eq!(bound(int(100), mixed(), None).err(), refused);
+        assert_eq!(bound(mixed(), int(0), None).err(), refused);
+        assert_eq!(bound(int(100), input(), Some(mixed())).err(), refused);
+        let nullable_sum = || plus(column("b"), input());
+        assert_eq!(bound(int(100), input(), Some(nullable_sum())).err(), refused);
+        assert!(bound(int(100), nullable_sum(), None).is_ok());
+    }
 }

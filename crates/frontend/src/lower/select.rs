@@ -17,6 +17,7 @@ use super::coalesce::is_coalesce;
 use super::integer::{Projection, ProjectionType};
 use super::order::{self, LimitCount, OrderScope};
 use super::output::{ProjectionMode, disambiguate_repeated_labels};
+use super::parameters::Parameters;
 use super::parse::{QualifiedNameRole, normalize_ident, parse_query};
 use super::rewrite::unwrap_nested;
 use super::scope::{BoundColumn, FromScope};
@@ -82,13 +83,26 @@ pub fn parse_and_lower_sql(
     catalog: &Catalog,
     session: &SessionSettings,
 ) -> Result<LoweredQuery, FrontendError> {
-    let query = parse_query(sql)?;
-    Lowerer::new(sql, catalog, session).lower_query(&query)
+    lower_sql(sql, catalog, session, &Parameters::default())
 }
 
-pub(crate) fn lower_checked_sql(sql: &str, schema: &SchemaSpec) -> Result<LoweredQuery> {
+pub(crate) fn lower_sql(
+    sql: &str,
+    catalog: &Catalog,
+    session: &SessionSettings,
+    parameters: &Parameters,
+) -> Result<LoweredQuery> {
     let query = parse_query(sql)?;
-    Lowerer::from_schema(sql, schema).lower_query(&query)
+    Lowerer::new(sql, catalog, session, parameters).lower_query(&query)
+}
+
+pub(crate) fn lower_checked_sql(
+    sql: &str,
+    schema: &SchemaSpec,
+    parameters: &Parameters,
+) -> Result<LoweredQuery> {
+    let query = parse_query(sql)?;
+    Lowerer::from_schema(sql, schema, parameters).lower_query(&query)
 }
 
 pub(super) type BoundProjection = (ProjectionItem, ProjectionType);

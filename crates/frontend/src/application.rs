@@ -7,6 +7,8 @@ pub use sqlws_laws::{Call, TableRef, Value, calls};
 pub use crate::axioms::{AxiomCall, LawCall};
 use crate::directives::{QueryDirectives, parse_sql_directives};
 use crate::error::FrontendError;
+use crate::lower::Parameters;
+pub use crate::lower::{ParameterSpec, ResolvedParameter};
 use crate::prepare::{DeclaredLaw, LawInputs, PreparedQuery, without_references};
 use crate::schema::{RawSchema, SchemaSpec};
 
@@ -26,15 +28,32 @@ impl SchemaInput {
 pub struct ApplicationQuery<'a>(LawInputs<'a>);
 
 impl<'a> ApplicationQuery<'a> {
-    #[doc = "Lowers the query for the specified laws before checking field mappings.\n\n# Errors\nRejects directives, unknown or empty laws and unsupported SQL."]
+    #[doc = "Lowers the query for the specified laws before checking field mappings. Leaves every `$n` symbolic and infers its type from the query.\n\n# Errors\nRejects directives, unknown or empty laws and unsupported SQL."]
     pub fn parse(
         sql: &str,
         schema: &'a SchemaSpec,
         laws: &'a [Call],
     ) -> Result<Self, FrontendError> {
+        Self::parse_with_params(sql, schema, laws, &[])
+    }
+
+    #[doc = "# Errors\nRejects what `parse` rejects, conflicting or absent parameters, and parameters without a type."]
+    pub fn parse_with_params(
+        sql: &str,
+        schema: &'a SchemaSpec,
+        laws: &'a [Call],
+        params: &[ParameterSpec],
+    ) -> Result<Self, FrontendError> {
         reject_directives(sql)?;
+        let parameters = Parameters::declare(params)?;
         let laws = laws.iter().map(|call| DeclaredLaw { call, span: None }).collect();
-        LawInputs::lower(sql, schema, laws).map(Self)
+        LawInputs::lower(sql, schema, laws, parameters).map(Self)
+    }
+
+    #[doc = "Every `$n` in the SQL, by position."]
+    #[must_use]
+    pub fn parameters(&self) -> &[ResolvedParameter] {
+        self.0.parameters()
     }
 
     #[doc = "The selected fields, unless the verifier needs only operand evidence."]

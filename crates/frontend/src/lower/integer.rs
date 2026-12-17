@@ -83,6 +83,9 @@ impl Lowerer<'_> {
         aggs: &SelectAggregates,
     ) -> Result<ProjectionType> {
         let expr = unwrap_nested(expr);
+        if self.parameter_use(expr)?.is_some() {
+            return Ok(ProjectionType::default());
+        }
         if let Expr::Function(func) = expr
             && let ScalarExpression::Binary { op: BinaryOp::Coalesce, left, right } = lowered
         {
@@ -129,6 +132,7 @@ impl Lowerer<'_> {
                 lhs.max(rhs)
             }
             ScalarExpression::Literal(_)
+            | ScalarExpression::Parameter(_)
             | ScalarExpression::Unary { .. }
             | ScalarExpression::Binary { .. } => IntegerResult::Integer,
         };

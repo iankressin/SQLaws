@@ -2,7 +2,7 @@ use sqlparser::ast::{Expr, Spanned, UnaryOperator};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlType, UnaryOp};
 
-use super::analyze::wider_type;
+use super::analyze::{sql_type, wider_type};
 use super::compare::Operand;
 use super::expr::ExprCx;
 use super::operators::ComparisonOp;
@@ -86,14 +86,19 @@ impl Lowerer<'_> {
         let expr = unwrap_nested(expr);
         let operand = self.lower_operand(expr, cx)?;
         let construct = "IN comparison on an opaque column";
-        self.reject_opaque([operand.sql_type(cx.scope)], construct, expr.span())?;
+        let ty = self.operand_type(&operand, cx.scope, sql_type);
+        self.reject_opaque([ty], construct, expr.span())?;
         if let Operand::Typed(ScalarExpression::Unary { op: UnaryOp::Neg, expr }) = &operand
             && matches!(expr.as_ref(), ScalarExpression::Literal(Literal::Int(_)))
         {
             return Ok(operand);
         }
-        if matches!(operand, Operand::Untyped { .. } | Operand::Typed(ScalarExpression::Literal(_)))
-            || self.column_ref(expr)?.is_some()
+        if matches!(
+            operand,
+            Operand::Untyped { .. }
+                | Operand::Parameter(_)
+                | Operand::Typed(ScalarExpression::Literal(_))
+        ) || self.column_ref(expr)?.is_some()
         {
             return Ok(operand);
         }
@@ -113,8 +118,12 @@ impl Lowerer<'_> {
         if constants.clone().take(2).count() < 2 {
             return Ok(None);
         }
-        let mut types = std::iter::once(left).chain(constants).filter_map(|v| v.sql_type(scope));
-        let first = types.next().unwrap_or(SqlType::Text);
+        let operands = std::iter::once(left).chain(constants);
+        let has_parameter = operands.clone().any(|v| matches!(v, Operand::Parameter(_)));
+        let mut types = operands.filter_map(|v| self.operand_type(v, scope, sql_type));
+        let Some(first) = types.next() else {
+            return Ok((!has_parameter).then_some(SqlType::Text));
+        };
         let incompatible = || self.unsupported("incompatible types in IN list", span);
         types.try_fold(first, |a, b| wider_type(a, b).ok_or_else(incompatible)).map(Some)
     }

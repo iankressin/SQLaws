@@ -57,11 +57,16 @@ struct Query {
     laws: Vec<LawCall>,
     #[serde(default)]
     projection: Vec<Mapping>,
+    #[serde(default)]
+    parameters: Vec<wire::ParameterInput>,
 }
 
 impl From<Query> for QuerySpec {
     fn from(query: Query) -> Self {
-        let statement = Statement { sql: query.sql };
+        let statement = Statement {
+            sql: query.sql,
+            parameters: query.parameters.into_iter().map(Into::into).collect(),
+        };
         let laws = query.laws.into_iter().map(|LawCall(call)| call).collect();
         let mut spec = Self::new(statement, laws, query.projection);
         if let Some(name) = query.name {

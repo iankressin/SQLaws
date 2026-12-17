@@ -72,12 +72,7 @@ export class SqlVerifier<Table> {
   protected async submit(queries: readonly Query[]): Promise<readonly Report[]> {
     const { name, schema, omitted } = this.source
     const reports = await verify({ version: 1, schema, axioms: this.axioms, queries })
-    return reports.map((report, index) => ({
-      ...report,
-      parameters: queries[index]?.parameters ?? [],
-      schemaSource: name,
-      omittedConstraints: omitted,
-    }))
+    return reports.map((report) => ({ ...report, schemaSource: name, omittedConstraints: omitted }))
   }
 }
 
@@ -157,7 +152,7 @@ export class QueryVerifier<Table, Builder extends object> extends SqlVerifier<Ta
 function checks(
   name: string,
   laws: readonly Law[],
-  overrides: ParameterOverrides,
+  overrides: ParameterOverrides | undefined,
   parameterNames: readonly (string | undefined)[],
 ) {
   if (laws.length === 0) {

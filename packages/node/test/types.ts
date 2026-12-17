@@ -3,7 +3,7 @@ import { integer, pgTable } from "drizzle-orm/pg-core"
 import type { DataSource, SelectQueryBuilder } from "typeorm"
 
 import type { DrizzleTable } from "../src/drizzle-types.ts"
-import { type ColumnOf, type OutputKey, type QueryLaws, sqlws } from "../src/index.ts"
+import { type ColumnOf, type OutputKey, type ParameterType, type QueryLaws, sqlws } from "../src/index.ts"
 import { db, orderReport, orders, payments } from "./fixtures/drizzle.ts"
 import * as generated from "./fixtures/sqlws.generated.ts"
 import { Order, Payment } from "./fixtures/typeorm.ts"
@@ -106,6 +106,9 @@ const everyColumn = () => db.select().from(payments)
 const summary = () => db.select({ id: orders.orderId, size: count().as("size") }).from(orders)
 const overrides = () => sqlws.withParams(orderReport(), [sqlws.symbolic()])
 const projected = (query: SelectQueryBuilder<Order>) => sqlws.withProjection(query, { total: "total_count" })
+const entityParams = (query: PaymentQuery) => sqlws.withParams(query, { order: sqlws.fixed(1) })
+const projectedParams = (query: SelectQueryBuilder<Order>) => sqlws.withParams(projected(query), { id: sqlws.fixed(1) })
+const rawParams = () => sqlws.withParams("SELECT $1", [sqlws.fixed("2026-01-01", { type: "date" })])
 
 export type ResultChecks = [
   Expect<Equal<OutputKey<ReturnType<typeof unlabeled>>, "orderId">>,
@@ -114,7 +117,24 @@ export type ResultChecks = [
   Expect<Equal<OutputKey<ReturnType<typeof projected>>, "total">>,
   Expect<Equal<OutputKey<Report | ReturnType<typeof unlabeled>>, "orderId">>,
   Expect<Equal<OutputKey<Report | ReturnType<typeof summary>>, never>>,
+]
+
+type Domain = NonNullable<Parameters<typeof sqlws.symbolic>[0]>
+type FixedOptions = NonNullable<Parameters<typeof sqlws.fixed>[1]>
+
+export type ParameterChecks = [
+  Expect<Equal<OutputKey<ReturnType<typeof entityParams>>, OutputKey<PaymentQuery>>>,
+  Expect<Equal<OutputKey<ReturnType<typeof projectedParams>>, "total">>,
+  Expect<Accepts<Parameters<typeof snapshot.assertSql>[0], ReturnType<typeof rawParams>>>,
+  Expect<Rejects<Parameters<typeof drizzle.assert>[0], ReturnType<typeof rawParams>>>,
+  Expect<Rejects<Parameters<typeof drizzle.assert>[0], ReturnType<typeof entityParams>>>,
   Expect<Rejects<Parameters<typeof sqlws.withParams<string, string>>[1], { store: object }>>,
+  Expect<Equal<ParameterType, "int" | "bool" | "text" | "numeric" | "date" | "timestamp" | "timestamptz">>,
+  Expect<Accepts<Domain, { type: "numeric"; nullable: false }>>,
+  Expect<Rejects<Domain, { type: "numeric(12,2)" }>>,
+  Expect<Rejects<Domain, { type: "opaque" }>>,
+  Expect<Accepts<FixedOptions, { type: "timestamptz" }>>,
+  Expect<Rejects<FixedOptions, { type: "uuid" }>>,
 ]
 
 type OrdersOnly = QueryLaws<typeof orders, "orderId">

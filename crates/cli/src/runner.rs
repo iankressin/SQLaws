@@ -10,10 +10,10 @@ use sqlws_frontend::{
     Evidence, FrontendError, PreparedQuery, SchemaSpec, accepts_operands, evidence_for,
 };
 use sqlws_ir::{
-    Catalog, Claim, ClaimResult, OperandEvidence, Outcome, OutputSchema, ReportOutcome,
+    Catalog, Claim, ClaimResult, OperandEvidence, Outcome, OutputSchema, Parameter, ReportOutcome,
     ReportViolation, TableInstance, VerificationBound,
 };
-use sqlws_solver::SolverError;
+use sqlws_solver::{InputDomain, SolverError};
 
 use crate::render::{FileReport, Report, ReportedResult};
 use crate::violation::{ViolationError, violation};
@@ -197,7 +197,7 @@ fn next_job<I: Iterator>(queue: &Mutex<I>) -> Option<I::Item> {
 
 fn verify_query(PreparedFile { query, prepared }: PreparedFile) -> Result<FileReport, CliError> {
     let bound = prepared.spec.max_bound;
-    let results = solve(prepared).map_err(|error| match error {
+    let results = solve(prepared, &[]).map_err(|error| match error {
         SolveError::Solver(source) => CliError::Solver { query: query.clone(), source },
         SolveError::Violation(source) => CliError::Violation { query: query.clone(), source },
     })?;
@@ -212,12 +212,16 @@ pub enum SolveError {
     Violation(#[from] ViolationError),
 }
 
-pub(crate) fn solve(mut prepared: PreparedQuery) -> Result<Vec<ReportedResult>, SolveError> {
+pub(crate) fn solve(
+    mut prepared: PreparedQuery,
+    parameters: &[Parameter],
+) -> Result<Vec<ReportedResult>, SolveError> {
     let output_schema = std::mem::take(&mut prepared.output_schema);
     let (plan, specs) = prepared.into_scoped_specs();
     let mut results = Vec::new();
     for spec in specs {
-        let verified = sqlws_solver::verify(&plan, &spec)?;
+        let verified =
+            sqlws_solver::verify_with_parameters(&plan, &spec, InputDomain::POSTGRES, parameters)?;
         for (claim, result) in spec.laws.iter().zip(verified) {
             results.push(report_result(&spec.catalog, claim, result, &output_schema)?);
         }
@@ -247,7 +251,11 @@ fn report_result(
                     if !accepts_operands(&claim.label.law, &operands.columns, &witness.row) {
                         return Err(ViolationError::InvalidOperands);
                     }
-                    let data = OperandEvidence { inputs: counterexample.inputs, operands };
+                    let data = OperandEvidence {
+                        inputs: counterexample.inputs,
+                        parameters: counterexample.parameters,
+                        operands,
+                    };
                     ReportViolation::Operands { key: key.to_owned(), data, witness }
                 }
                 Evidence::Rows => {
@@ -303,8 +311,11 @@ mod tests {
     }
 
     fn violated(probe: usize) -> Outcome {
-        let counterexample =
-            Counterexample { inputs: BTreeMap::new(), output: TableInstance::default() };
+        let counterexample = Counterexample {
+            parameters: sqlws_ir::ParameterValues::new(),
+            inputs: BTreeMap::new(),
+            output: TableInstance::default(),
+        };
         Outcome::Violated { counterexample, witness: witness(probe, Vec::new()) }
     }
 

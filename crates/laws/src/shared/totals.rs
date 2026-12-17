@@ -102,7 +102,8 @@ impl Totals {
     }
 
     pub(crate) fn holds(&self, world: &World<'_>) -> Result<bool, WorldError> {
-        let input_rows = self.input.filter.keep(world.table(&self.input_table)?)?;
+        let input_rows =
+            self.input.filter.keep(world.table(&self.input_table)?, world.parameters())?;
         if !self.by.is_empty() {
             return self.keyed_holds(&input_rows, world.subject());
         }
@@ -336,7 +337,8 @@ fn breaks_zero(compare: Compare, o: ScalarExpression) -> TwoValued {
 #[cfg(test)]
 mod tests {
     use sqlws_ir::{
-        BinaryOp, Catalog, LawName, ProjectionItem, RelationalExpression, validate_plan,
+        BinaryOp, Catalog, CellValue, LawName, ParameterValues, ProjectionItem,
+        RelationalExpression, validate_plan,
     };
 
     use super::*;
@@ -595,5 +597,33 @@ mod tests {
             ("", "", true),
         ];
         assert_holds(&totals, ("block_hash a", "hash"), &cases);
+    }
+
+    #[test]
+    fn filtered_inputs_replay_the_parameter_in_the_filter() {
+        let position = std::num::NonZeroUsize::MIN;
+        let least = ScalarExpression::Parameter(sqlws_ir::Parameter {
+            position,
+            ty: SqlType::Int,
+            nullable: true,
+        });
+        let above = filter(scan("t", None), gt(column("a"), least));
+        let subject = project(above, &[(column("a"), "a")]);
+        let (totals, _) = bind(Spec { subject, ..ungrouped(Measure::Rows, Compare::Equal) });
+        let table = TableName::public("t");
+        let tables = BTreeMap::from([(table.clone(), table_instance("a", "1, NULL, 0, 1"))]);
+        let output = table_instance("a", "1, 1");
+        let world = World::new(&output, &tables);
+        let cases = [(0, true), (1, false)].map(|(least, holds)| (CellValue::Int(least), holds));
+
+        for (value, expected) in cases.into_iter().chain([(CellValue::Null, false)]) {
+            let parameters = ParameterValues::from([(position, value)]);
+            let verdict = totals.holds(&world.with_parameters(&parameters));
+            assert_eq!(verdict, Ok(expected), "{parameters:?}");
+        }
+        assert_eq!(totals.holds(&world), Err(WorldError::MissingParameter(position)));
+        let empty = table_instance("a", "");
+        let no_rows = BTreeMap::from([(table, empty.clone())]);
+        assert_eq!(totals.holds(&World::new(&empty, &no_rows)), Ok(true));
     }
 }
