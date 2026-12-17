@@ -23,10 +23,9 @@ for the libraries you use. Each link in the first column opens a working test.
 | [Diesel](../crates/sqlws-rs/tests/diesel.rs) | `Verifier::from_diesel((orders::table,))?` | Table declarations and an explicit result struct in select order |
 | [TypeScript SQL](../packages/node/test/verify.test.ts) and [Rust SQL](../crates/sqlws-rs/tests/application.rs) | `sqlws.fromFile(path)` or `Verifier::from_toml(contents)?` | Optional generated input keys and SQL result labels |
 
-The Node binding runs `sqlws verify-json` asynchronously. It needs the
-matching `sqlws` executable. Rust tests call the `sqlws-rs` library directly
-and don't need the CLI. Native Node binaries and automatic discovery of
-application queries are outside this implementation.
+The Node package loads a [native add-on](#typescript-distribution) that
+calls `sqlws-rs` asynchronously. Rust tests call the same library directly.
+Pass each application query to the adapter you selected.
 
 ## Goal
 
@@ -639,11 +638,11 @@ query, validates its projection and runs the solver.
 ```mermaid
 flowchart TD
     TS[TypeScript tests] --> A[Explicit ORM adapter or SQL input]
-    A --> N[Node binding]
-    N --> C[sqlws CLI]
+    A --> N[Node-API binding]
+    N --> V[sqlws-rs library]
     R[Rust tests] --> RA[Explicit Rust adapter or SQL input]
-    RA --> V[sqlws-rs library]
-    Q[SQL files] --> C
+    RA --> V
+    Q[SQL files] --> C[sqlws CLI]
     C --> V
     V --> F[Frontend and law binding]
     F --> I[Validated relational IR and claims]

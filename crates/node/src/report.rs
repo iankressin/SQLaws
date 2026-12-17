@@ -117,7 +117,7 @@ impl From<SqlType> for ReportedType {
 #[derive(Debug)]
 #[napi(object, object_from_js = false)]
 pub struct Proven {
-    pub law: String,
+    pub proven: String,
 }
 
 #[derive(Debug)]
@@ -132,7 +132,7 @@ pub struct Violated {
 fn law_result(result: ReportedResult) -> Result<Either<Proven, Violated>> {
     let law = result.label.text;
     match result.outcome {
-        Outcome::Proven { .. } => Ok(Either::A(Proven { law })),
+        Outcome::Proven { .. } => Ok(Either::A(Proven { proven: law })),
         Outcome::Violated { witness, counterexample } => Ok(Either::B(Violated {
             law,
             explanation: result.violation,
@@ -165,7 +165,7 @@ impl TryFrom<sqlws_rs::Counterexample> for Counterexample {
             .parameters
             .into_iter()
             .map(|(position, value)| {
-                Ok(Assignment { position: count(position.get())?, value: Cell::from(value) })
+                Ok(Assignment { position: count(position.get())?, cell: Cell::from(value) })
             })
             .collect::<Result<_>>()?;
         let inputs = example
@@ -204,7 +204,7 @@ fn cells(row: Row) -> Vec<Cell> {
 #[napi(object, object_from_js = false)]
 pub struct Assignment {
     pub position: u32,
-    pub value: Cell,
+    pub cell: Cell,
 }
 
 #[derive(Debug)]

@@ -9,8 +9,7 @@ repository.workspace = true
 publish = false
 
 [lib]
-crate-type = ["cdylib"]
-doctest = false
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 napi.workspace = true

@@ -101,6 +101,31 @@ fn writes_a_module_beside_the_schema_and_repeats_it_exactly() {
 }
 
 #[test]
+fn checkout_line_endings_do_not_make_a_generated_module_stale() {
+    let windows = SCHEMA.replace('\n', "\r\n");
+    let project = Project::new("line-endings", SCHEMA);
+    for (source, checkout, newline) in
+        [(SCHEMA, windows.as_str(), "\r\n"), (&windows, SCHEMA, "\n")]
+    {
+        project.write_schema(source);
+        let (result, _, _) = project.generate(&[]);
+        assert_eq!(result, ExitStatus::Pass);
+        let contents = project.read_module().replace('\n', newline);
+        fs::write(project.module(), &contents).unwrap();
+        project.write_schema(checkout);
+        for flags in MODES {
+            let (result, _, err) = project.generate(flags);
+            assert_eq!(result, ExitStatus::Pass, "{err}");
+            assert_eq!(project.read_module(), contents);
+        }
+        project.write_schema(&checkout.replace("max_bound = 2", "max_bound = 3"));
+        assert_eq!(project.generate(&["--check"]).0, ExitStatus::Violated);
+        assert_eq!(project.read_module(), contents);
+        fs::remove_file(project.module()).unwrap();
+    }
+}
+
+#[test]
 fn check_reports_a_missing_module_without_creating_it() {
     let project = Project::new("missing", SCHEMA);
     let (status, out, err) = project.generate(&["--check"]);

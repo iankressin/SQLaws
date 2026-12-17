@@ -1,6 +1,6 @@
 import type * as Native from "../native/index.cjs"
 
-export type Cell = Readonly<Native.Cell["value"]>
+export type Cell = `${Native.NullValue}` | Readonly<Exclude<Native.Cell["value"], Native.NullValue>>
 
 export interface Witness {
   readonly probe: number
@@ -71,7 +71,6 @@ export function hasPassed(report: QueryReport): boolean {
   return report.results.length > 0 && report.results.every(({ status }) => status === "proven")
 }
 
-
 export function queryReport(report: Native.Report): QueryReport {
   return {
     name: report.name,
@@ -86,9 +85,9 @@ export function queryReport(report: Native.Report): QueryReport {
   }
 }
 
-function lawResult(result: Native.Proven | Native.Violated): LawResult {
-  if (!("counterexample" in result)) {
-    return { status: "proven", law: result.law }
+function lawResult(result: Native.Report["results"][number]): LawResult {
+  if ("proven" in result) {
+    return { status: "proven", law: result.proven }
   }
   const { law, explanation, witness, counterexample } = result
   return {
@@ -97,7 +96,7 @@ function lawResult(result: Native.Proven | Native.Violated): LawResult {
     explanation,
     witness: { probe: witness.probe, row: witness.row.map(cellValue) },
     counterexample: {
-      parameters: new Map(counterexample.parameters.map(({ position, value }) => [position, value.value])),
+      parameters: new Map(counterexample.parameters.map(({ position, cell }) => [position, cell.value])),
       inputs: new Map(counterexample.inputs.map(({ name, table }) => [name, tableRows(table)])),
       output: tableRows(counterexample.output),
     },

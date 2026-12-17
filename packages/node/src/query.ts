@@ -14,7 +14,7 @@ const parameterTypes = {
   date: binding.ParameterType.Date,
   timestamp: binding.ParameterType.Timestamp,
   timestamptz: binding.ParameterType.Timestamptz,
-} satisfies Record<ParameterType, binding.ParameterType>
+} satisfies { [Domain in ParameterType]: Domain }
 
 export interface Parameter {
   readonly fixed?: FixedValue
@@ -47,7 +47,9 @@ export function symbolic(domain: Pick<Parameter, "type" | "nullable"> = {}): Par
   return domain
 }
 
-export function fixed(value: number | bigint | string | boolean | null, options: Pick<Parameter, "type"> = {}): Parameter {
+type FixedInput = number | bigint | string | boolean | null
+
+export function fixed(value: FixedInput, options: Pick<Parameter, "type"> = {}): Parameter {
   return { ...options, fixed: fixedValue(value) }
 }
 
@@ -96,13 +98,24 @@ export function bindParameters(
   const length = isList(overrides) ? Math.max(names.length, overrides.length) : names.length
   return Array.from({ length }, (_, index) => ({ position: index + 1, name: names[index], parameter: override(index) }))
     .filter(({ name, parameter }) => name !== undefined || parameter !== undefined)
-    .map(({ position, name, parameter }) => {
-      const { type, ...options } = parameter ?? {}
-      const input: NativeParameter = { position, ...options }
-      if (name !== undefined) input.name = name
-      if (type !== undefined) input.type = parameterTypes[type]
-      return input
-    })
+    .map(({ position, name, parameter }) => bindParameter(position, name, parameter))
+}
+
+function bindParameter(position: number, name: string | undefined, parameter: Parameter = {}): NativeParameter {
+  const { type, nullable, fixed, ...extra } = parameter
+  const [unknown] = Object.keys(extra)
+  if (unknown !== undefined) {
+    throw new CheckError(`Unknown option "${unknown}" for parameter $${position}.`)
+  }
+  if (type !== undefined && !Object.hasOwn(parameterTypes, type)) {
+    throw new CheckError(`Unknown type "${type}" for parameter $${position}.`)
+  }
+  const input: NativeParameter = { position }
+  if (name !== undefined) input.name = name
+  if (type !== undefined) input.type = parameterTypes[type]
+  if (nullable !== undefined) input.nullable = nullable
+  if (fixed !== undefined) input.fixed = fixed === "Null" ? binding.NullValue.Null : fixed
+  return input
 }
 
 type FindOverride = (index: number) => Parameter | undefined
@@ -133,9 +146,9 @@ function isList(overrides: ParameterOverrides): overrides is ParameterList {
   return Array.isArray(overrides)
 }
 
-function fixedValue(value: unknown): FixedValue {
+function fixedValue(value: FixedInput): FixedValue {
   if (value === null) {
-    return binding.NullValue.Null
+    return "Null"
   }
   if (typeof value === "string") {
     return { Text: value }

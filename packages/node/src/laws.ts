@@ -93,7 +93,6 @@ export interface InputAxioms<Table> {
 
 type Rename = (key: string) => string
 
-
 export function queryLaws(resolveTable: ResolveTable, output: Rename): QueryLaws<unknown, string> {
   const count =
     (kind: CountKind): CountLaw<unknown, string> =>

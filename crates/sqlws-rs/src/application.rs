@@ -164,7 +164,13 @@ pub struct QuerySpec<I = SqlNames> {
 impl QuerySpec {
     #[must_use]
     pub fn with_projection(mut self, projection: impl IntoIterator<Item = Mapping>) -> Self {
-        self.projection.extend(projection);
+        let mut fields: Vec<_> = projection.into_iter().collect();
+        for key in self.projection {
+            if !fields.iter().any(|field| field.column == key.column) {
+                fields.push(key);
+            }
+        }
+        self.projection = fields;
         self
     }
 

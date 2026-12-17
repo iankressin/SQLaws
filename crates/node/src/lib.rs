@@ -4,6 +4,7 @@ pub mod input;
 pub mod laws;
 pub mod report;
 
+use std::panic::catch_unwind;
 use std::path::PathBuf;
 
 use napi::bindgen_prelude::AsyncTask;
@@ -24,7 +25,8 @@ impl Task for Verification {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let request = self.0.take().ok_or_else(|| Error::from_reason("Request already checked"))?;
-        request.verify()?.into_iter().map(Report::try_from).collect()
+        catch_unwind(|| request.verify()?.into_iter().map(Report::try_from).collect())
+            .map_err(|_| Error::from_reason("The Rust verifier failed unexpectedly"))?
     }
 
     fn resolve(&mut self, _: Env, reports: Self::Output) -> Result<Self::JsValue> {
@@ -45,7 +47,7 @@ pub struct Generation {
     pub message: String,
 }
 
-#[napi]
+#[napi(catch_unwind)]
 #[doc = "# Errors\nReturns a diagnostic for invalid schemas or file errors."]
 pub fn generate_schema(schema: String, check: bool) -> Result<Generation> {
     match typescript::generate(&PathBuf::from(schema), check) {

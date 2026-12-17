@@ -3,11 +3,29 @@ import { test } from "node:test"
 
 import { and, eq, sql } from "drizzle-orm"
 
-import { sqlws } from "../src/index.ts"
+import { type ParameterType, sqlws } from "../src/index.ts"
 import { db, orders } from "./fixtures/drizzle.ts"
 import { onlyQuery, schemaFile, captureRequest } from "./stub.ts"
 
 const open = () => sqlws.fromDrizzle({ tables: { orders } })
+
+test("unknown parameter types and misspelled options cannot fall back to inference", async () => {
+  const verifier = await sqlws.fromFile(schemaFile)
+  const statement = "SELECT order_id FROM orders WHERE order_id = $1"
+  const misspelled = { type: "int", nulable: false } as const
+  const unsupported = sqlws.symbolic({ type: "decimal" as ParameterType })
+  for (const [input, message] of [[misspelled, /nulable/], [unsupported, /decimal/]] as const) {
+    const query = sqlws.withParams(statement, [input])
+    await assert.rejects(verifier.assertSql(query, (law) => [law.unique("order_id")]), { name: "CheckError", message })
+  }
+})
+
+test("a literal NULL override reaches the verifier", async () => {
+  const verifier = await sqlws.fromFile(schemaFile)
+  const query = sqlws.withParams("SELECT order_id FROM orders WHERE order_id = $1", [{ fixed: "Null" }])
+  const report = await verifier.verifySql(query, (law) => [law.unique("order_id")])
+  assert.equal(report.parameters[0]?.fixed, "Null")
+})
 
 function lookup() {
   return db

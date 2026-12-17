@@ -10,7 +10,7 @@ export function captureRequest(t: TestContext): () => Request {
       name,
       bound,
       parameters: [],
-      results: laws.map(() => ({ law: "proven" })),
+      results: laws.map(() => ({ proven: "test law" })),
       assumptions: [],
     })),
   )

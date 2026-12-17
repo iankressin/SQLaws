@@ -295,7 +295,6 @@ pub(crate) fn validate_identifier<E: de::Error>(kind: &str, name: String) -> Res
     check_identifier(kind, name).map_err(EntryError::into_serde)
 }
 
-// PostgreSQL rejects zero-length and NUL-containing catalog identifiers.
 fn check_identifier(kind: &str, name: String) -> Result<String, EntryError<'_>> {
     if name.is_empty() {
         return Err(EntryError::EmptyName { kind });

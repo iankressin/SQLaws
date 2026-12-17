@@ -8,6 +8,15 @@ import { onlyQuery, schemaFile, captureRequest } from "./stub.ts"
 const dataSource = await offlineDataSource()
 const open = () => sqlws.fromTypeORM({ dataSource, entities: [Order, Payment] })
 
+test("a missing selection identifies both the entity property and the SQL label", async () => {
+  const verifier = await open()
+  const query = dataSource.getRepository(Payment).createQueryBuilder("p").select(["p.paymentId"])
+  await assert.rejects(verifier.assert(query, (law) => [law.notNull("orderId")]), {
+    name: "CheckError",
+    message: /result field `orderId` expects SQL column `p_order_id`/,
+  })
+})
+
 test("entity properties map to the labels getMany reads", async (t) => {
   const request = captureRequest(t)
   const verifier = await open()
