@@ -699,3 +699,76 @@ fn each_failure_renders_only_its_own_inputs() {
     assert!(!first.contains("public.payments"));
     assert!(second.contains("Input table: public.payments"));
 }
+
+#[test]
+fn editor_comparisons_require_the_exact_checked_sources() {
+    let root = Path::new(FIXTURES).join("laws/same_as");
+    let read = |name| fs::read_to_string(root.join(name)).unwrap();
+    let query = "pass/foreign_key.sql";
+    let inputs = serde_json::json!({
+        "query": read(query),
+        "schema": read("schema.toml"),
+        "references": { "teams.pgsql": read("pass/teams.pgsql") },
+    });
+    let run = |args: &[&str], input: &Value| {
+        run_sqlws_in(&root, "schema.toml", args, &serde_json::to_vec(input).unwrap())
+    };
+    let args = [query, "--confirm-editor-inputs", "--format", "json"];
+    let checked = run(&args, &inputs);
+    assert_eq!(checked.code, Some(0), "{}", checked.stderr);
+    assert_eq!(outcome_names(&serde_json::from_str(&checked.stdout).unwrap()), ["Proven"]);
+
+    for key in ["/query", "/schema", "/references/teams.pgsql"] {
+        let mut stale = inputs.clone();
+        let value = stale.pointer_mut(key).unwrap();
+        *value = Value::String(format!("{}\n", value.as_str().unwrap()));
+        let failed = run(&args, &stale);
+        assert_eq!(failed.code, Some(2), "{key}");
+        assert!(failed.stdout.is_empty());
+        assert!(failed.stderr.contains("changed"), "{key}: {}", failed.stderr);
+    }
+
+    let mut missing = inputs.clone();
+    missing["references"] = serde_json::json!({});
+    assert_eq!(run(&args, &missing).code, Some(2));
+    assert_eq!(run(&args, &Value::Null).code, Some(2));
+    assert_eq!(run(&["--confirm-editor-inputs", "-"], &inputs).code, Some(2));
+    assert_eq!(run(&["--confirm-editor-inputs", query, query], &inputs).code, Some(2));
+}
+
+#[test]
+fn same_as_uses_the_query_directory_and_cwd_for_stdin_and_inline_queries() {
+    let root = Path::new(FIXTURES).join("laws/same_as");
+    let sql = "-- @law same_as(\"pass/teams.pgsql\")\nSELECT team_id AS team FROM players";
+    for (args, stdin) in [(vec!["--query", sql], &[][..]), (vec!["-"], sql.as_bytes())] {
+        let run = run_sqlws_in(&root, "schema.toml", &args, stdin);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert!(run.stdout.contains("PASS  same_as(\"pass/teams.pgsql\")"));
+    }
+    let run = run_sqlws_in(&root, "schema.toml", &["fail/duplicate_nulls.sql"], &[]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    for part in ["score = NULL", "query copies = 1", "reference copies = 2"] {
+        assert!(run.stdout.contains(part), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn same_as_inconclusive_on_a_tie_in_either_statement_or_an_unusable_reference() {
+    let root = Path::new(FIXTURES).join("laws/same_as");
+    for (file, query, expected) in [
+        ("pass/teams.pgsql", "SELECT team_id FROM players ORDER BY score LIMIT 1", "inconclusive"),
+        ("fail/tied.pgsql", "SELECT player_id FROM players", "inconclusive"),
+        ("fail/null_tie.pgsql", "SELECT FALSE AS flag, team_id FROM teams", "inconclusive"),
+        ("pass/teams.pgsql/", "SELECT team_id FROM players", "teams.pgsql"),
+        ("pass/teams.pgsql/.", "SELECT team_id FROM players", "teams.pgsql"),
+        ("missing.sql", "SELECT player_id FROM players", "missing.sql"),
+        ("../outside.sql", "SELECT player_id FROM players", "outside.sql"),
+        ("schema.toml", "SELECT player_id FROM players", "schema.toml"),
+    ] {
+        let sql = format!("-- @law same_as(\"{file}\")\n{query}");
+        let run = run_sqlws_in(&root, "schema.toml", &["--query", &sql], &[]);
+        assert_eq!(run.code, Some(2), "{sql}: {} {}", run.stdout, run.stderr);
+        assert!(run.stdout.is_empty());
+        assert!(run.stderr.contains(expected), "{}", run.stderr);
+    }
+}

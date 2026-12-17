@@ -13,6 +13,7 @@ mod numeric;
 mod opaque;
 mod oracle;
 mod oracle_tests;
+mod same_as;
 mod support;
 mod temporal;
 mod typed_null;

@@ -30,6 +30,7 @@ use crate::server::{Worker, serve, serve_with_worker};
 use crate::session::{Session, Trigger};
 use crate::worker;
 
+mod session;
 mod support;
 
 use support::{

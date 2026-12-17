@@ -173,6 +173,7 @@ at_most_once | at_most_once(orders) | orders
 at_least_once | at_least_once(orders) | orders
 finite | finite(amount) | amount
 returns | returns(order_id integer, amount numeric(12, 2)) | order_id, amount
+same_as | same_as(\"prior.sql\") | \"prior.sql\"
 ";
 
 #[test]
@@ -564,6 +565,10 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law preserves_sum(db.analytics.orders.amount -> total) | catalog-qualified table name is not supported; expected table.column or schema.table.column
 @law preserves_sum("db"."analytics"."orders"."amount" -> total) | catalog-qualified table name is not supported; expected table.column or schema.table.column
 @law unique(id) extra | unexpected trailing token `extra`
+@law same_as(prior) | expected a double-quoted query path such as "prior.sql"
+@law same_as("") | expected a double-quoted query path such as "prior.sql"
+@law same_as('prior.sql') | expected a double-quoted query path such as "prior.sql"
+@law same_as("prior.sql", "other.sql") | too many arguments for `same_as`
 "#;
 
 #[test]
@@ -1065,4 +1070,110 @@ fn returns_preserves_grouped_and_merged_widths_across_ctes() {
     let prepared = prepare(&schema, &header([law], query));
     let types: Vec<_> = prepared.output_schema.columns.iter().map(|column| column.ty.sql).collect();
     assert_eq!(types, [Numeric, Numeric, Int, Numeric, Numeric]);
+}
+
+fn opaque_schema(settings: &str) -> SchemaSpec {
+    parse_schema(&format!("{settings}t(id int, x opaque)\nr(id int)"))
+}
+
+#[test]
+fn same_as_checks_opaque_null_tests_in_both_statements() {
+    let prior = "SELECT id FROM t";
+    let compare = |schema: &SchemaSpec, query: &str, reference: &str| {
+        let sql = header(["same_as(\"prior.sql\")"], query);
+        sqlws_frontend::prepare_query_with_loader(&sql, schema, None, |_| Ok(reference.to_owned()))
+    };
+    let legacy = opaque_schema("");
+    for query in [
+        "SELECT id FROM t WHERE x IS NOT NULL",
+        "SELECT id FROM t WHERE NOT (x IS NULL)",
+        "SELECT id FROM t WHERE x ISNULL",
+        "SELECT id FROM t WHERE x NOTNULL",
+        "WITH c AS (SELECT id, x AS y FROM t) SELECT id FROM c WHERE y IS NULL",
+        "SELECT r.id FROM r LEFT JOIN t ON t.id = r.id AND t.x IS NULL",
+        "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM r WHERE r.id = t.id AND t.x IS NULL)",
+        "SELECT id FROM r WHERE EXISTS (SELECT 1 FROM t WHERE t.id = r.id AND t.x IS NULL)",
+    ] {
+        for (a, b) in [(query, prior), (prior, query)] {
+            let err = compare(&legacy, a, b).unwrap_err();
+            assert!(err.to_string().contains("opaque_nulls"), "{a} vs {b}: {err}");
+            let scalar = opaque_schema("[session]\nopaque_nulls = \"scalar\"\n");
+            compare(&scalar, a, b).unwrap_or_else(|e| panic!("{a} vs {b}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn same_as_resolves_aggregate_nulls_against_the_grouped_columns() {
+    let schema = parse_schema("t(__agg_0 opaque, id int)");
+    let prepare = |query| {
+        let sql = header(["same_as(\"prior.sql\")"], query);
+        sqlws_frontend::prepare_query_with_loader(&sql, &schema, None, |_| Ok(query.to_owned()))
+    };
+    prepare("SELECT COUNT(*) IS NULL AS x FROM t").unwrap();
+    prepare("SELECT SUM(id) IS NOT NULL AS x FROM t").unwrap();
+    let query = "SELECT COUNT(*) IS NULL AS x, __agg_0 IS NULL AS y FROM t GROUP BY __agg_0";
+    let error = prepare(query).unwrap_err();
+    assert!(error.to_string().contains("opaque_nulls"), "{error}");
+    let sql = header(["same_as(\"prior.sql\")"], query);
+    assert_eq!(span_text(&sql, &error), "__agg_0");
+}
+
+#[test]
+fn opaque_null_tests_leave_other_operations_and_existing_laws_intact() {
+    let schema = opaque_schema("[session]\n");
+    let sql = header(["same_as(\"prior.sql\")"], "SELECT id FROM t WHERE x = x AND id IS NULL");
+    sqlws_frontend::prepare_query_with_loader(&sql, &schema, None, |_| {
+        Ok("SELECT id FROM t WHERE (x = x) IS NULL".to_owned())
+    })
+    .unwrap();
+    let query = "SELECT id FROM t WHERE x IS NULL";
+    prepare(&schema, &header(["unique(id)"], query));
+    prepare(&schema, &header(["returns(id)"], query));
+    let invalid = "[session]\nopaque_nulls = \"yes\"\n[[tables]]\nname = \"t\"\ncolumns = []";
+    let error = sqlws_frontend::parse_schema_toml(invalid).unwrap_err();
+    assert!(error.to_string().contains("scalar"), "{error}");
+    assert_eq!(span_text(invalid, &error), "\"yes\"");
+}
+
+#[test]
+fn same_as_loads_each_reference_once_and_scopes_reference_only_tables() {
+    let schema = parse_schema("orders(id int)\nprior(id int)\nextra(id int)");
+    let sql = "-- @law same_as(\"Case Sensitive.sql\")\n-- @law same_as(\"Case Sensitive.sql\")\n\
+               SELECT id FROM orders";
+    let mut reads = 0;
+    let prepared = sqlws_frontend::prepare_query_with_loader(sql, &schema, None, |name| {
+        assert_eq!(name, "Case Sensitive.sql");
+        reads += 1;
+        Ok("-- @bound 1\nSELECT id AS item FROM prior".into())
+    })
+    .unwrap();
+    assert_eq!(reads, 1);
+    assert_eq!(labels(&prepared), ["same_as(\"Case Sensitive.sql\")"; 2]);
+    assert_eq!(prepared.spec.catalog.tables.len(), 2);
+    assert_eq!(prepared.spec.max_bound, schema.default_max_bound());
+    let error = prepare_query(sql, &schema, None).unwrap_err();
+    assert!(error.to_string().contains("no reference loader"));
+    assert!(span_text(sql, &error).contains("Case Sensitive.sql"));
+}
+
+#[test]
+fn same_as_rejects_bad_statements_and_incompatible_shapes() {
+    let sql = "-- @law same_as(\"prior.sql\")\nSELECT id FROM orders";
+    for (source, message) in [
+        ("SELECT missing FROM orders", "missing"),
+        ("SELECT id FROM orders WHERE id == id", "=="),
+        ("SELECT id FROM orders WHERE id = id = TRUE", "chained comparison"),
+        ("SELECT id FROM orders AS user", "reserved word"),
+        ("SELECT TRUE ISNULL FROM orders", "alias"),
+        ("SELECT id FROM orders; SELECT id FROM orders", "single SQL"),
+        ("SELECT * FROM orders", "2 columns"),
+        ("SELECT hash FROM transactions", "column 1"),
+    ] {
+        let error =
+            sqlws_frontend::prepare_query_with_loader(sql, &catalog(), None, |_| Ok(source.into()))
+                .unwrap_err();
+        assert!(error.to_string().contains(message), "{source}: {error}");
+        assert!(span_text(sql, &error).contains("prior.sql"));
+    }
 }
