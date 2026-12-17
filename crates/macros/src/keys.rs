@@ -5,7 +5,8 @@ use std::{env, fmt, fs, io};
 
 use quote::{ToTokens, quote};
 use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
-use syn::{Ident, LitStr};
+use syn::parse::ParseStream;
+use syn::{Ident, LitStr, Token};
 
 const MANIFEST_DIR: &str = "CARGO_MANIFEST_DIR";
 const PUBLIC: &str = "public";
@@ -42,9 +43,12 @@ impl fmt::Display for KeyError {
     }
 }
 
-pub(crate) fn expand(path: &LitStr) -> syn::Result<impl ToTokens + use<>> {
+pub(crate) fn expand(input: ParseStream<'_>) -> syn::Result<impl ToTokens + use<>> {
+    let library: syn::Path = input.parse()?;
+    input.parse::<Token![,]>()?;
+    let path: LitStr = input.parse()?;
     SchemaFile::load(&path.value())
-        .and_then(|file| file.keys())
+        .and_then(|file| file.keys(&library))
         .map_err(|error| syn::Error::new_spanned(path, error))
 }
 
@@ -75,14 +79,14 @@ impl SchemaFile {
         }
     }
 
-    fn keys(&self) -> Result<impl ToTokens + use<>, KeyError> {
+    fn keys(&self, library: &syn::Path) -> Result<impl ToTokens + use<>, KeyError> {
         let path = &self.path;
         let mut modules = RustNames::default();
-        let public_tables = self.tables(PUBLIC, &mut modules)?;
+        let public_tables = self.tables(library, PUBLIC, &mut modules)?;
         let mut schemas = Vec::new();
         for schema in self.other_schemas() {
             let module = modules.claim(schema.to_lowercase(), format!("schema `{schema}`"))?;
-            let tables = self.tables(schema, &mut RustNames::default())?;
+            let tables = self.tables(library, schema, &mut RustNames::default())?;
             schemas.push(quote! {
                 pub mod #module {
                     use super::Inputs;
@@ -95,8 +99,8 @@ impl SchemaFile {
             #[derive(Debug, Clone, Copy)]
             pub struct Inputs;
 
-            pub const SCHEMA: ::sqlws::Schema<'static, Inputs> =
-                ::sqlws::Schema::generated(::core::include_str!(#path));
+            pub const SCHEMA: #library::Schema<'static, Inputs> =
+                #library::Schema::generated(::core::include_str!(#path));
 
             #public_tables
             #(#schemas)*
@@ -110,6 +114,7 @@ impl SchemaFile {
 
     fn tables(
         &self,
+        library: &syn::Path,
         schema: &str,
         modules: &mut RustNames,
     ) -> Result<impl ToTokens + use<>, KeyError> {
@@ -123,7 +128,7 @@ impl SchemaFile {
             let columns: Vec<_> =
                 definition.columns.iter().map(|column| column.name.as_str()).collect();
             let constants = column_constants(&table.to_string(), &columns)?;
-            items.push(table_module(&module, (schema, relation), &constants, &columns));
+            items.push(table_module(library, &module, (schema, relation), &constants, &columns));
         }
         Ok(quote!(#(#items)*))
     }
@@ -146,6 +151,7 @@ fn column_constants(table: &str, columns: &[&str]) -> Result<Vec<Ident>, KeyErro
 }
 
 fn table_module(
+    library: &syn::Path,
     module: &Ident,
     (schema, relation): (&str, &str),
     constants: &[Ident],
@@ -158,13 +164,13 @@ fn table_module(
 
             pub const TABLE: Table = Table;
 
-            impl ::sqlws::Table<super::Inputs> for Table {
+            impl #library::Table<super::Inputs> for Table {
                 fn relation(
                     self,
-                ) -> (::core::option::Option<::sqlws::SchemaName>, ::sqlws::RelationName) {
+                ) -> (::core::option::Option<#library::SchemaName>, #library::RelationName) {
                     (
-                        ::core::option::Option::Some(::sqlws::SchemaName::new(#schema)),
-                        ::sqlws::RelationName::new(#relation),
+                        ::core::option::Option::Some(#library::SchemaName::new(#schema)),
+                        #library::RelationName::new(#relation),
                     )
                 }
             }
@@ -172,9 +178,9 @@ fn table_module(
             #[derive(Debug, Clone, Copy)]
             pub struct Column(&'static str);
 
-            impl ::sqlws::InputColumn<super::Inputs, Table> for Column {
-                fn name(self) -> ::sqlws::ColumnName {
-                    ::sqlws::ColumnName::new(self.0)
+            impl #library::InputColumn<super::Inputs, Table> for Column {
+                fn name(self) -> #library::ColumnName {
+                    #library::ColumnName::new(self.0)
                 }
             }
 
@@ -223,7 +229,8 @@ mod tests {
 
     fn keys(toml: &str) -> Result<String, String> {
         let file = SchemaFile::parse("schema.toml".to_owned(), toml);
-        let keys = file.and_then(|file| file.keys().map(|keys| keys.to_token_stream()));
+        let library = syn::parse_quote!(::checks);
+        let keys = file.and_then(|file| file.keys(&library).map(|keys| keys.to_token_stream()));
         keys.map(|keys| keys.to_string()).map_err(|error| error.to_string())
     }
 
@@ -245,8 +252,10 @@ mod tests {
         for (part, expected) in [
             (public, quote!(::core::include_str!("schema.toml"))),
             (public, quote!(pub mod orders)),
-            (public, quote!(::sqlws::SchemaName::new("public"))),
-            (public, quote!(::sqlws::RelationName::new("Orders"))),
+            (public, quote!(::checks::Schema::generated)),
+            (public, quote!(impl ::checks::Table<super::Inputs> for Table)),
+            (public, quote!(::checks::SchemaName::new("public"))),
+            (public, quote!(::checks::RelationName::new("Orders"))),
             (
                 public,
                 quote!(
@@ -260,8 +269,8 @@ mod tests {
                 ),
             ),
             (billing, quote!(pub mod orders)),
-            (billing, quote!(::sqlws::SchemaName::new("billing"))),
-            (billing, quote!(::sqlws::RelationName::new("orders"))),
+            (billing, quote!(::checks::SchemaName::new("billing"))),
+            (billing, quote!(::checks::RelationName::new("orders"))),
             (
                 billing,
                 quote!(

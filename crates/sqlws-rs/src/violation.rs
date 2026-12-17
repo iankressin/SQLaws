@@ -3,7 +3,7 @@ use sqlws_ir::{
     validate_plan,
 };
 
-use crate::render::format_cell;
+use crate::format_cell;
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum ViolationError {

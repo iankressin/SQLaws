@@ -3,11 +3,13 @@ mod wire;
 use std::io::{Read, Write};
 
 use serde::{Deserialize, Serialize};
-use sqlws_frontend::application::{AxiomCall, LawCall, SchemaInput};
+use sqlws_rs::axioms::Axiom;
+use sqlws_rs::{
+    AxiomCall, CheckError, LawCall, OutputMapping, QuerySpec, Report, SchemaInput, Statement,
+    VerificationBound, Verifier,
+};
 
-use crate::application::Mapping;
-use crate::axioms::Axiom;
-use crate::{CheckError, ExitStatus, QuerySpec, Report, Statement, VerificationBound, Verifier};
+use crate::ExitStatus;
 
 const VERSION: u32 = 1;
 
@@ -43,7 +45,7 @@ struct Assumption {
 
 impl From<Assumption> for Axiom {
     fn from(input: Assumption) -> Self {
-        let axiom = Self::from_call(input.call.0);
+        let axiom = Self::from(input.call);
         if let Some(reason) = input.because { axiom.because(reason) } else { axiom }
     }
 }
@@ -56,7 +58,7 @@ struct Query {
     bound: Option<VerificationBound>,
     laws: Vec<LawCall>,
     #[serde(default)]
-    projection: Vec<Mapping>,
+    projection: Vec<OutputMapping>,
     #[serde(default)]
     parameters: Vec<wire::ParameterInput>,
 }
@@ -67,12 +69,13 @@ impl From<Query> for QuerySpec {
             sql: query.sql,
             parameters: query.parameters.into_iter().map(Into::into).collect(),
         };
-        let laws = query.laws.into_iter().map(|LawCall(call)| call).collect();
-        let mut spec = Self::new(statement, laws, query.projection);
+        let mut spec = Self::from_calls(statement, query.laws, query.projection);
         if let Some(name) = query.name {
             spec = spec.named(name);
         }
-        spec.bound = query.bound;
+        if let Some(bound) = query.bound {
+            spec = spec.bound(bound);
+        }
         spec
     }
 }

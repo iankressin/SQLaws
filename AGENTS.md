@@ -16,8 +16,10 @@ The workspace is a strict dependency DAG enforced by `Cargo.toml`. Never bypass 
 | `crates/laws` | Law definitions: the `Law` trait, the registry, the `shared` module, probes and `holds` | `ir` | `sqlparser`, `z3`, `toml`, `clap`, `miette` |
 | `crates/frontend` | SQL parsing (`sqlparser`), TOML schema loading, the directive grammar, binding laws and axioms through `laws`, lowering to `ir` | `ir`, `laws` | `z3`, `clap`, `comfy-table` |
 | `crates/solver` | `ir` to Z3 encoding, bounded model checking, counterexample extraction | `ir`; `laws` in `[dev-dependencies]` only | `sqlparser`, `toml`, `clap` |
-| `crates/cli` | Thin CLI entrypoint and terminal formatting (`clap`, `comfy-table`, `miette`) | `ir`, `frontend`, `solver` | `sqlparser`, `z3` (direct) |
-| `crates/lsp` | Language server: diagnostics, completion and hover over directives; runs the `sqlws` binary for checks | `ir`, `frontend` | `sqlws` (the cli crate), `sqlws-solver`, `z3`, `duckdb`, `comfy-table`, `clap`, `miette` |
+| `crates/sqlws-rs` | Rust verifier API, optional ORM adapters, verification of application and annotated SQL, structured reports | `ir`, `frontend`, `solver`, optional `macros` | `sqlws` (CLI), `clap`, `comfy-table`, `miette`, direct `sqlparser` or `z3` |
+| `crates/macros` | Compile-time schema keys | `frontend` | `sqlws`, `sqlws-rs`, `sqlws-solver`, `z3` |
+| `crates/cli` | `sqlws` commands, file handling, JSON transport, diagnostics and terminal formatting | `sqlws-rs`, plus `ir` and `frontend` in `[dev-dependencies]` only | `sqlws-solver`, `sqlparser`, `z3` (direct) |
+| `crates/lsp` | Language server: diagnostics, completion and hover over directives; runs the `sqlws` binary for checks | `ir`, `frontend` | `sqlws` (the cli crate), `sqlws-rs`, `sqlws-solver`, `z3`, `duckdb`, `comfy-table`, `clap`, `miette` |
 
 ### Where SQL support lives
 

@@ -8,10 +8,10 @@ use sea_orm::{
     ColumnTrait, EntityTrait, FromQueryResult, Insert, QueryFilter, QueryOrder, QuerySelect,
     Select, SelectModel, Selector,
 };
-use sqlws::adapters::SeaOrm;
-use sqlws::axioms::{Interval, foreign_key, no_overlap};
-use sqlws::laws::{CountOptions, not_null, preserves_count, unique, unique_nulls_distinct};
-use sqlws::{
+use sqlws_rs::adapters::SeaOrm;
+use sqlws_rs::axioms::{Interval, foreign_key, no_overlap};
+use sqlws_rs::laws::{CountOptions, not_null, preserves_count, unique, unique_nulls_distinct};
+use sqlws_rs::{
     CellValue, CheckError, Error, InputColumn, Param, Query, Report, Result, Schema, Source,
     UnmappedQuery, Verifier, fields, with_params,
 };

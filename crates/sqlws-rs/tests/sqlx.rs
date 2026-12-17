@@ -1,13 +1,13 @@
 #![cfg(all(test, feature = "sqlx"))]
 
-use sqlws::axioms::foreign_key;
-use sqlws::laws::{CountOptions, not_null, preserves_count, unique};
-use sqlws::sql::column;
-use sqlws::{CellValue, CheckError, Param, Result, Source, Verifier, fields, with_params};
+use sqlws_rs::axioms::foreign_key;
+use sqlws_rs::laws::{CountOptions, not_null, preserves_count, unique};
+use sqlws_rs::sql::column;
+use sqlws_rs::{CellValue, CheckError, Param, Result, Source, Verifier, fields, with_params};
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, Postgres, QueryBuilder, Row, query, query_as, query_scalar};
 
-const SCHEMA: &str = include_str!("fixtures/schemas/schema.toml");
+const SCHEMA: &str = include_str!("fixtures/schema.toml");
 const REPORT: &str = "SELECT o.order_id, COUNT(*) AS payment_count
     FROM orders o LEFT JOIN payments p ON p.order_id = o.order_id GROUP BY o.order_id";
 
@@ -98,7 +98,7 @@ fn scalar_queries_use_the_sql_label() -> Result<()> {
 #[test]
 fn generated_input_keys_work_with_sqlx_rows() -> Result<()> {
     mod db {
-        sqlws::schema!("tests/fixtures/schemas/schema.toml");
+        sqlws_rs::schema!("tests/fixtures/schema.toml");
     }
     let verifier = Verifier::from_sqlx(db::SCHEMA)?;
     let report = query_as::<Postgres, OrderReport>(REPORT);

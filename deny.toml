@@ -42,8 +42,8 @@ allow-wildcard-paths = true
 highlight = "all"
 deny = [
   { crate = "anyhow", reason = "Libraries expose typed thiserror enums; cli uses miette." },
-  { crate = "sqlws-frontend", wrappers = ["sqlws", "sqlws-lsp", "sqlws-macros"], reason = "The CLI, language server and schema macro share the frontend's parser." },
-  { crate = "sqlws-solver", wrappers = ["sqlws"], reason = "Only the cli shell may wire the solver." },
+  { crate = "sqlws-frontend", wrappers = ["sqlws-rs", "sqlws-lsp", "sqlws-macros", "sqlws"], reason = "The Rust API, language server and schema macro share the frontend. CLI tests also inspect directive coverage." },
+  { crate = "sqlws-solver", wrappers = ["sqlws-rs"], reason = "Only the Rust library may invoke the solver." },
   { crate = "sqlws-laws", wrappers = ["sqlws-frontend", "sqlws-solver"], reason = "Only the frontend may bind laws; the solver reaches them in tests only (ADR 0009)." },
   { crate = "sqlparser", wrappers = ["sqlws-frontend"], reason = "SQL ASTs must not leak past the frontend." },
   { crate = "toml", wrappers = ["sqlws-frontend"], reason = "Law/schema file loading belongs to the frontend." },

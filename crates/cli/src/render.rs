@@ -3,18 +3,13 @@ use std::io::{self, Write};
 use comfy_table::{Table, presets};
 use miette::{Diagnostic, GraphicalReportHandler, GraphicalTheme, NamedSource, SourceSpan};
 use serde::{Deserialize, Serialize};
-use sqlws_frontend::FrontendError;
-use sqlws_ir::{CellValue, ClaimLabel, ColumnName, Outcome, Row, TableInstance, VerificationBound};
+use sqlws_rs::{
+    ColumnName, FrontendError, Outcome, ReportedResult, Row, TableInstance, VerificationBound,
+    format_cell,
+};
 
 use crate::runner::{CliError, SourceFile};
 use crate::{ExitStatus, OutputFormat};
-
-#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ReportedResult {
-    pub label: ClaimLabel,
-    pub outcome: Outcome,
-    pub violation: Option<String>,
-}
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct FileReport {
@@ -108,7 +103,7 @@ fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()
     Ok(())
 }
 
-pub(crate) fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> {
+fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> {
     let label = &result.label.text;
     let counterexample = match &result.outcome {
         Outcome::Proven { bound, .. } => {
@@ -150,20 +145,6 @@ fn row_cells(row: &Row, column_count: usize) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn format_cell(value: &CellValue) -> String {
-    match value {
-        CellValue::Null => String::from("<NULL>"),
-        CellValue::Int(v) => v.to_string(),
-        CellValue::Bool(v) => v.to_string(),
-        CellValue::Text(s) => format!("{s:?}"),
-        CellValue::Date(date) => date.to_string(),
-        CellValue::Timestamp(timestamp) => timestamp.to_string(),
-        CellValue::TimestampTz(timestamp) => timestamp.display_utc().to_string(),
-        CellValue::Numeric(value) => value.to_string(),
-        CellValue::Opaque(value) => value.clone(),
-    }
-}
-
 fn row_word(count: usize) -> &'static str {
     if count == 1 { "row" } else { "rows" }
 }
@@ -179,14 +160,13 @@ mod tests {
         CellValue, CivilDate, CivilTime, ClaimLabel, ColumnName, Counterexample, Date, Decimal,
         LawName, Numeric, Outcome, Row, TableInstance, TableName, Timestamp, VerificationBound,
     };
-    use sqlws_solver::SolverError;
+    use sqlws_rs::{SolverError, ViolationError};
 
     use super::{
         FileReport, Report, ReportedResult, format_cell, frontend_diagnostic, write_error,
     };
     use crate::runner::{CliError, SourceFile, SourceKind};
     use crate::tests::{BrokenPipe, text, witness};
-    use crate::violation::ViolationError;
     use crate::{ExitStatus, OutputFormat};
 
     const NOV_1: CivilDate = CivilDate::new(2026, 11, 1);

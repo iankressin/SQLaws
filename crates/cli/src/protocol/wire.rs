@@ -3,11 +3,10 @@ use std::num::NonZeroUsize;
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use sqlws_ir::{
-    CellValue, ClaimLabel, ColumnName, Row, TableInstance, TableName, VerificationBound,
+use sqlws_rs::{
+    Assumption, CellValue, ClaimLabel, ColumnName, Literal, ParameterInfo, ParameterSpec,
+    ReportedResult, Row, Source, SqlType, TableInstance, TableName, VerificationBound,
 };
-
-use crate::{Assumption, Literal, ParameterInfo, ParameterSpec, ReportedResult, Source, SqlType};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,8 +96,8 @@ pub(super) struct Report<'a> {
     assumptions: &'a [Assumption],
 }
 
-impl<'a> From<&'a crate::Report> for Report<'a> {
-    fn from(report: &'a crate::Report) -> Self {
+impl<'a> From<&'a sqlws_rs::Report> for Report<'a> {
+    fn from(report: &'a sqlws_rs::Report) -> Self {
         Self {
             name: &report.name,
             schema_source: report.schema_source,
@@ -139,8 +138,8 @@ struct Witness<'a> {
 impl<'a> From<&'a ReportedResult> for LawResult<'a> {
     fn from(result: &'a ReportedResult) -> Self {
         let outcome = match &result.outcome {
-            crate::Outcome::Proven { bound, uses } => Outcome::Proven { bound: *bound, uses },
-            crate::Outcome::Violated { counterexample, witness } => {
+            sqlws_rs::Outcome::Proven { bound, uses } => Outcome::Proven { bound: *bound, uses },
+            sqlws_rs::Outcome::Violated { counterexample, witness } => {
                 let inputs = counterexample
                     .inputs
                     .iter()

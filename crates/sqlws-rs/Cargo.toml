@@ -1,0 +1,30 @@
+[package]
+name = "sqlws-rs"
+description = "Verify PostgreSQL queries and Rust query builders against bounded SQL laws."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[features]
+default = []
+schema = ["dep:sqlws-macros"]
+sqlx = ["dep:sqlx"]
+sea-orm = ["dep:sea-orm"]
+diesel = ["dep:diesel"]
+
+[dependencies]
+diesel = { workspace = true, optional = true }
+sea-orm = { workspace = true, optional = true }
+serde = { workspace = true }
+sqlws-frontend = { workspace = true }
+sqlws-ir = { workspace = true }
+sqlws-macros = { workspace = true, optional = true }
+sqlws-solver = { workspace = true }
+sqlx = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

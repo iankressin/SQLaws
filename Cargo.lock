@@ -2852,17 +2852,13 @@ version = "0.8.4"
 dependencies = [
  "clap",
  "comfy-table",
- "diesel",
  "insta",
  "miette",
- "sea-orm",
  "serde",
  "serde_json",
  "sqlws-frontend",
  "sqlws-ir",
- "sqlws-macros",
- "sqlws-solver",
- "sqlx",
+ "sqlws-rs",
  "thiserror",
 ]
 
@@ -2916,6 +2912,21 @@ dependencies = [
  "quote",
  "sqlws-frontend",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "sqlws-rs"
+version = "0.8.4"
+dependencies = [
+ "diesel",
+ "sea-orm",
+ "serde",
+ "sqlws-frontend",
+ "sqlws-ir",
+ "sqlws-macros",
+ "sqlws-solver",
+ "sqlx",
+ "thiserror",
 ]
 
 [[package]]

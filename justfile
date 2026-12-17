@@ -10,12 +10,14 @@ fmt-check:
 
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -p sqlws-rs --all-features --all-targets -- -D warnings
 
 docs:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 
 test profile="default":
     INSTA_UPDATE=no cargo nextest run --workspace --profile {{profile}}
+    INSTA_UPDATE=no cargo nextest run -p sqlws-rs --all-features --profile {{profile}}
     INSTA_UPDATE=no cargo test --workspace --doc
 
 policy:
@@ -25,6 +27,7 @@ policy:
     just snapshot-hygiene
     just oracle-isolation
     just laws-isolation
+    just library-isolation
     just lsp-isolation
 
 source-hygiene:
@@ -73,6 +76,20 @@ laws-isolation:
         exit 1
     fi
 
+library-isolation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tree="$(cargo tree -p sqlws-rs -e normal,build --prefix none --format '{p}')"
+    if grep -E '^(sqlws|sqlws-lsp|clap|comfy-table|miette|sqlws-macros|sqlx|sea-orm|diesel|duckdb) ' <<< "$tree" >&2; then
+        echo "The default library build must exclude the CLI, editor, schema macro, ORM adapters and test oracle." >&2
+        exit 1
+    fi
+    internal="$(cargo tree -p sqlws -e normal,build --depth 1 --prefix none --format '{p}' | awk '$1 ~ /^sqlws-/ {print $1}')"
+    if [[ "$internal" != sqlws-rs ]]; then
+        echo "The CLI must use sqlws-rs as its only direct workspace dependency. Found: $internal" >&2
+        exit 1
+    fi
+
 lsp-isolation:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -84,7 +101,7 @@ lsp-isolation:
             exit 1
         fi
     }
-    check_tree sqlws-lsp normal,build,dev 'sqlws|sqlws-solver|z3|z3-sys|duckdb|comfy-table|clap|miette'
+    check_tree sqlws-lsp normal,build,dev 'sqlws|sqlws-rs|sqlws-solver|z3|z3-sys|duckdb|comfy-table|clap|miette'
     check_tree sqlws normal,build 'sqlws-lsp|lsp-server|ls-types'
 
 check: fmt-check lint docs test policy

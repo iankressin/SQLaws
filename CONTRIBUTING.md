@@ -18,13 +18,19 @@ cargo install --locked just cargo-nextest cargo-deny cargo-machete
 | Command        | What it runs                                                          |
 | -------------- | --------------------------------------------------------------------- |
 | `just fmt`     | `cargo fmt --all`                                                     |
-| `just lint`    | `cargo clippy --workspace --all-targets -- -D warnings`               |
+| `just lint`    | Clippy with warnings denied for the workspace and all `sqlws-rs` features |
 | `just docs`    | `cargo doc` with `RUSTDOCFLAGS=-D warnings`                           |
-| `just test`    | `cargo nextest run` + doctests, with `INSTA_UPDATE=no`                |
-| `just policy`  | `cargo deny`, `cargo machete`, source/snapshot/oracle hygiene         |
+| `just test`    | Workspace tests, all `sqlws-rs` features and doctests with `INSTA_UPDATE=no` |
+| `just policy`  | `cargo deny`, `cargo machete`, source and snapshot hygiene, dependency checks |
 | `just check`   | All of the above, cheapest first. This is the definition of done.     |
 
 CI runs the same `just` recipes, so a green `just check` locally means a green pipeline.
+
+For a focused check of the [Rust library](docs/adr/rust-library.md), run
+`INSTA_UPDATE=no cargo nextest run -p sqlws-rs --all-features`. This enables
+`schema!` and the three ORM adapters for that package. `just library-isolation`
+checks that they stay optional and that the CLI reaches the verifier through
+`sqlws-rs`.
 
 ## Z3
 

@@ -201,7 +201,7 @@ impl fmt::Display for ParameterInfo {
             write!(f, " ({name})")?;
         }
         if let Some(value) = &self.fixed {
-            return write!(f, " = {}", crate::render::format_cell(value));
+            return write!(f, " = {}", crate::format_cell(value));
         }
         if self.position != self.shared_position {
             return write!(f, " = ${}", self.shared_position);

@@ -288,14 +288,21 @@ Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) inc
 
 ### Check a query from Rust
 
-Use the `sqlws` crate in your application's tests. Pass the same SQL string your application executes and supply the laws separately. The verifier reads the schema and checks the query without opening a database connection.
+Use the `sqlws-rs` library in your application's tests. Until it is published, add it as a path dependency on a checkout of this repository. Adjust the path to match your checkout.
+
+```toml
+[dev-dependencies]
+sqlws-rs = { path = "../sqlws/crates/sqlws-rs" }
+```
+
+Rust code imports the package as `sqlws_rs`. The library runs the verifier in your test process, so these tests don't need the `sqlws` CLI. Pass the same SQL string your application executes and supply the laws separately. The verifier reads the schema and checks the query without opening a database connection.
 
 ```rust
-use sqlws::laws::{CountOptions, preserves_count, unique};
-use sqlws::sql::column;
-use sqlws::Verifier;
+use sqlws_rs::laws::{CountOptions, preserves_count, unique};
+use sqlws_rs::sql::column;
+use sqlws_rs::Verifier;
 
-fn check_report(sql: &str) -> sqlws::Result<()> {
+fn check_report(sql: &str) -> sqlws_rs::Result<()> {
     let verifier = Verifier::from_toml(include_str!("../schema.toml"))?;
     let count = CountOptions::default()
         .output(column("payment_count"))
@@ -309,18 +316,18 @@ fn check_report(sql: &str) -> sqlws::Result<()> {
 
 `assert_sql` returns `Error::Violated` with the counterexample if a law fails. Use `verify` to inspect every result and `verify_all` to check a batch of named queries. `with_axioms` derives a verifier for one scenario and keeps the original assumptions intact. Attach `.because("…")` to an axiom to include its justification in the report.
 
-For a query implementing [`sqlws::Query`](crates/cli/src/application.rs), `let row = sqlws::fields!(&query, order_id, total => "payment_count");` checks both Rust fields at compile time. Use `verifier.assert(query, &[unique(row.order_id)])`. The verifier checks the SQL labels referenced by the laws when it reads the query. See the [Rust examples](crates/cli/tests/application.rs) for a complete adapter and scoped assumptions.
+For a query implementing [`sqlws_rs::Query`](crates/sqlws-rs/src/application.rs), `let row = sqlws_rs::fields!(&query, order_id, total => "payment_count");` checks both Rust fields at compile time. Use `verifier.assert(query, &[unique(row.order_id)])`. The verifier checks the SQL labels referenced by the laws when it reads the query. See the [Rust examples](crates/sqlws-rs/tests/application.rs) for a complete adapter and scoped assumptions.
 
-Enable the `schema` Cargo feature to check input references at compile time too. The macro reads a file relative to the application's `Cargo.toml` and tracks it as a build input. This example requires the `orders` and `payments` tables from the [sample schema](crates/cli/tests/fixtures/schemas/schema.toml).
+Enable the `schema` Cargo feature to check input references at compile time too. The macro reads a file relative to the application's `Cargo.toml` and tracks it as a build input. This example requires the `orders` and `payments` tables from the [sample schema](crates/sqlws-rs/tests/fixtures/schema.toml).
 
 ```rust
-use sqlws::{Verifier, axioms::foreign_key};
+use sqlws_rs::{Verifier, axioms::foreign_key};
 
 mod db {
-    sqlws::schema!("schema.toml");
+    sqlws_rs::schema!("schema.toml");
 }
 
-fn check_schema() -> sqlws::Result<()> {
+fn check_schema() -> sqlws_rs::Result<()> {
     let verifier = Verifier::from_schema(db::SCHEMA)?;
     let _scoped = verifier.with_axioms([foreign_key(
         db::payments::TABLE, db::payments::ORDER_ID,
@@ -334,19 +341,24 @@ Renaming `payments.order_id` in TOML invalidates `db::payments::ORDER_ID` on the
 
 #### Use an existing Rust query builder
 
-Enable the Cargo feature for your PostgreSQL library. In a local checkout, add `sqlws = { path = "../sqlws/crates/cli", features = ["sqlx", "schema"] }` to your application's dev dependencies, adjusting the path and feature list as needed.
+Enable the `sqlws-rs` feature for your PostgreSQL library. For example, this dev dependency adds SQLx support and the `schema!` macro.
+
+```toml
+[dev-dependencies]
+sqlws-rs = { path = "../sqlws/crates/sqlws-rs", features = ["sqlx", "schema"] }
+```
 
 | Feature | Create a verifier | Specify the result fields |
 | --- | --- | --- |
-| [`sqlx`](crates/cli/tests/sqlx.rs) (0.8.6) | `Verifier::from_sqlx(db::SCHEMA)?` or `Verifier::from_sqlx(include_str!("../schema.toml"))?` | Use `fields!(&query, order_id)` with `QueryAs` and `Map`. Use SQL labels for `Query`, `QueryScalar` and `QueryBuilder`. |
-| [`sea-orm`](crates/cli/tests/sea_orm.rs) (1.1.20) | `Verifier::from_sea_orm((order::Entity, payment::Entity))?` | Use `fields!(&query, order_id)` after `into_model::<OrderReport>()`. For a select without a model, pass an explicit mapping to `assert_as`. |
-| [`diesel`](crates/cli/tests/diesel.rs) (2.4) | `Verifier::from_diesel((orders::table, order_lines::table))?` | Pass every field in select order to `assert_as`. The verifier checks the width and SQL label at each position. |
+| [`sqlx`](crates/sqlws-rs/tests/sqlx.rs) (0.8.6) | `Verifier::from_sqlx(db::SCHEMA)?` or `Verifier::from_sqlx(include_str!("../schema.toml"))?` | Use `fields!(&query, order_id)` with `QueryAs` and `Map`. Use SQL labels for `Query`, `QueryScalar` and `QueryBuilder`. |
+| [`sea-orm`](crates/sqlws-rs/tests/sea_orm.rs) (1.1.20) | `Verifier::from_sea_orm((order::Entity, payment::Entity))?` | Use `fields!(&query, order_id)` after `into_model::<OrderReport>()`. For a select without a model, pass an explicit mapping to `assert_as`. |
+| [`diesel`](crates/sqlws-rs/tests/diesel.rs) (2.4) | `Verifier::from_diesel((orders::table, order_lines::table))?` | Pass every field in select order to `assert_as`. The verifier checks the width and SQL label at each position. |
 
 For example, a Diesel test can use an existing `OrderKey` struct and a query that returns its one field.
 
 ```rust
 use diesel::prelude::*;
-use sqlws::{Verifier, fields, laws::unique};
+use sqlws_rs::{Verifier, fields, laws::unique};
 
 let verifier = Verifier::from_diesel((orders::table,))?;
 let row = fields!(OrderKey { order_id });
@@ -381,20 +393,20 @@ For Prisma, use `sqlws.fromPrisma({ schemaFile: "schema.toml" })` and pass a [re
 Application queries use PostgreSQL placeholders. Each position is symbolic by default, including `NULL`. The verifier uses the same `$1` for every row and every law probe. `$2` can vary independently. The sample values an ORM binds while constructing SQL do not restrict the proof.
 
 ```rust
-use sqlws::{Param, Verifier, laws::unique, sql::column, with_params};
+use sqlws_rs::{Param, Verifier, laws::unique, sql::column, with_params};
 
-fn check_payment_ids(verifier: &Verifier) -> sqlws::Result<()> {
+fn check_payment_ids(verifier: &Verifier) -> sqlws_rs::Result<()> {
     let sql = "SELECT payment_id FROM payments WHERE payment_id = $1 AND order_id = $2";
     let scoped = with_params(sql, [Param::symbolic(), Param::fixed(42)]);
     verifier.assert_sql(scoped, &[unique(column("payment_id"))])
 }
 ```
 
-The check covers every payment ID for order 42. A counterexample includes the concrete values needed to replay it. Use `Param::symbolic().typed(sqlws::SqlType::Int).not_null()` to declare a narrower domain. A typed positional list starts at `$1`.
+The check covers every payment ID for order 42. A counterexample includes the concrete values needed to replay it. Use `Param::symbolic().typed(sqlws_rs::SqlType::Int).not_null()` to declare a narrower domain. A typed positional list starts at `$1`.
 
 When the renderer supplies a reliable name for each position, use `Statement::new(sql).with_parameter_names(["payment", "order"])` and `with_params(statement, [("order", Param::fixed(42))])`. Positions mapped to the same name share one value. Only assign the same name when the program guarantees those binds are equal. The built-in Rust query builders expose positional placeholders.
 
-Use a fixed value for a parameterized `LIMIT` or `LIKE` pattern. Unknown names, absent positions, incompatible types and unsupported symbolic expressions return a diagnostic. The [Rust parameter examples](crates/cli/tests/parameters.rs) cover named inputs, fixed values and replay.
+Use a fixed value for a parameterized `LIMIT` or `LIKE` pattern. Unknown names, absent positions, incompatible types and unsupported symbolic expressions return a diagnostic. The [Rust parameter examples](crates/sqlws-rs/tests/parameters.rs) cover named inputs, fixed values and replay.
 
 ### Check on save
 
@@ -807,7 +819,7 @@ flowchart LR
 
 ### Workspace architecture
 
-The seven workspace crates form a one-way dependency graph.
+The eight workspace crates form a one-way dependency graph.
 
 | Crate | Role | External Boundary |
 | :--- | :--- | :--- |
@@ -815,8 +827,9 @@ The seven workspace crates form a one-way dependency graph.
 | `crates/laws` | Each law as violation queries (probes) and as a plain check over rows; the registry the frontend binds through. | Depends on `ir` only. |
 | `crates/frontend` | Parses `schema.toml`, `-- @law` directives, and PostgreSQL SQL; binds laws and axioms through `laws`; lowers them into validated `ir` plans and claims. | Owns `sqlparser` and `toml`. |
 | `crates/solver` | Encodes `ir` plans and claims into Z3 constraints and extracts concrete counterexamples and witness rows. | Owns `z3`. |
-| `crates/cli` | The `sqlws` application API, optional ORM adapters, command-line interface and JSON protocol. | Owns `clap`, `comfy-table`, `miette` and optional ORM dependencies. |
-| `crates/macros` | The optional `schema!` procedural macro for typed input keys. | Reads the schema through the frontend. |
+| `crates/macros` | Generates typed input keys for `schema!`. | Reads the schema through the frontend. The generated code uses the caller's name for `sqlws-rs`. |
+| `crates/sqlws-rs` | The Rust API for annotated SQL, application queries and structured reports. | Connects the frontend to the solver. ORM adapters and `schema!` are opt-in features. |
+| `crates/cli` | The `sqlws` executable, with the command-line interface and JSON protocol. | Depends on `sqlws-rs`. Owns `clap`, `comfy-table` and `miette`. |
 | `crates/lsp` | Standalone language server (`sqlws-lsp` binary) for directive highlighting, completion, hover, inlay hints, and check-on-save via `sqlws --format json`. | Depends on `frontend` and `ir` only; never links Z3 or the solver. |
 
 All maps and sets across IR and solver are ordered (`BTreeMap`/`BTreeSet`) with stable Z3 symbol names (`t{i}_{table}__r{r}__present`, `t{i}_{table}__r{r}__c{j}_{col}__null`, `t{i}_{table}__r{r}__c{j}_{col}__val`), keeping SMT output deterministic across runs.
