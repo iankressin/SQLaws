@@ -10,11 +10,16 @@ import { promisify } from "node:util"
 import { CheckError, sqlws, ViolationError } from "../src/index.ts"
 import { schemaFile } from "./stub.ts"
 
+test("proofs leave Node's file system worker available", async () => {
+  const probe = fileURLToPath(new URL("./fixtures/native-io.ts", import.meta.url))
+  await promisify(execFile)(process.execPath, [probe], { env: { ...process.env, UV_THREADPOOL_SIZE: "1" } })
+})
+
 test("proofs retain their own bound, assumptions and schema across parallel checks", async () => {
   const base = await sqlws.fromFile(schemaFile)
   const because = "One account per customer."
   const verifier = base.withAxioms((axiom) => [axiom.unique("orders", "customer_id", { because })])
-  const checks = [1, 2, 3, 4].map((bound) =>
+  const checks = [1, 2, 3, 4, 5, 6].map((bound) =>
     verifier.verifySql("SELECT customer_id FROM orders", (law) => [law.unique("customer_id")], {
       bound,
       name: "orders-" + bound,

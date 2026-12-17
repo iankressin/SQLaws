@@ -12,7 +12,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-napi.workspace = true
+napi = { workspace = true, features = ["tokio_rt"] }
 napi-derive.workspace = true
 sqlws-rs = { workspace = true, features = ["typescript"] }
 

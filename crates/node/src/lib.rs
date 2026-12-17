@@ -4,40 +4,29 @@ pub mod input;
 pub mod laws;
 pub mod report;
 
-use std::panic::catch_unwind;
 use std::path::PathBuf;
 
-use napi::bindgen_prelude::AsyncTask;
-use napi::{Env, Error, Result, Task};
+use napi::tokio::{sync::Semaphore, task::spawn_blocking};
+use napi::{Error, Result};
 use napi_derive::napi;
 use sqlws_rs::typescript::{self, GenerateError};
 
 use input::Request;
 use report::Report;
 
-#[derive(Debug)]
-pub struct Verification(Option<Request>);
+static PROOF_SLOTS: Semaphore = Semaphore::const_new(4);
 
 #[napi]
-impl Task for Verification {
-    type Output = Vec<Report>;
-    type JsValue = Vec<Report>;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        let request = self.0.take().ok_or_else(|| Error::from_reason("Request already checked"))?;
-        catch_unwind(|| request.verify()?.into_iter().map(Report::try_from).collect())
-            .map_err(|_| Error::from_reason("The Rust verifier failed unexpectedly"))?
-    }
-
-    fn resolve(&mut self, _: Env, reports: Self::Output) -> Result<Self::JsValue> {
-        Ok(reports)
-    }
-}
-
-#[napi]
-#[must_use]
-pub fn verify(request: Request) -> AsyncTask<Verification> {
-    AsyncTask::new(Verification(Some(request)))
+#[doc = "# Errors\nRejects invalid requests and verification failures."]
+pub async fn verify(request: Request) -> Result<Vec<Report>> {
+    let permit =
+        PROOF_SLOTS.acquire().await.map_err(|error| Error::from_reason(error.to_string()))?;
+    spawn_blocking(move || {
+        let _permit = permit;
+        request.verify()?.into_iter().map(Report::try_from).collect()
+    })
+    .await
+    .map_err(|_| Error::from_reason("The Rust verifier failed unexpectedly"))?
 }
 
 #[derive(Debug)]
