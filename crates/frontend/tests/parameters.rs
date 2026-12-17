@@ -147,6 +147,7 @@ fn undeclared_parameters_take_the_type_their_context_expects() {
                 name: None,
                 parameter,
                 fixed: None,
+                parsed_from: None,
             };
             assert_eq!(resolved, &expected, "`{condition}`");
         }
@@ -189,6 +190,7 @@ fn every_use_of_one_input_lowers_to_one_parameter() {
         name: name.map(str::to_owned),
         parameter,
         fixed: None,
+        parsed_from: None,
     };
     let expected = [
         resolved(1, None, other),
@@ -246,6 +248,7 @@ fn fixed_dates_lower_like_the_same_string_literal() {
         let literal = lower_where(&format!("{column} >= '{value}'"), &[]);
         let parameter = lower_where(&format!("{column} >= $1"), &[fixed(1, text(value))]);
         assert_eq!(parameter.plan, literal.plan, "{column}");
+        assert_eq!(parameter.parameters[0].parsed_from.as_deref(), Some(value));
     }
 }
 

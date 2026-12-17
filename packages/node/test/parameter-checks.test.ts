@@ -246,6 +246,41 @@ test("fixed text becomes the declared type without rounding", realVerifier, asyn
   assert.deepEqual([...parameters.keys()], [1, 2, 3, 4, 5, 6])
 })
 
+test("Rust resolves fixed input text using the session and preserves exact numeric values", realVerifier, async () => {
+  const schema = defineSchema(
+    `[session]
+date_order = "DMY"
+time_zone = "+05:30"
+[[tables]]
+name = "items"
+columns = [{ name = "id", type = "int" }]`,
+    [{ schema: "public", name: "items", columns: ["id"] }],
+  )
+  const verifier = await sqlws.fromSchema(schema)
+  const query = sqlws.withParams(
+    "SELECT id FROM items WHERE $1 IS NOT NULL AND $2 IS NOT NULL AND id < $3 AND id < $4",
+    [
+      sqlws.fixed("03/02/2026", { type: "date" }),
+      sqlws.fixed("03/02/2026 08:30", { type: "timestamptz" }),
+      sqlws.fixed("0007.00", { type: "numeric" }),
+      sqlws.fixed(9007199254740993n, { type: "numeric" }),
+    ],
+  )
+  const report = await verifier.verifySql(query, (law) => [law.unique("id")])
+  assert.deepEqual(report.parameters.map(({ parsedFrom }) => parsedFrom), [
+    "03/02/2026",
+    "03/02/2026 08:30",
+    "0007.00",
+    undefined,
+  ])
+  assert.deepEqual(report.parameters.map(({ fixed }) => fixed), [
+    { Date: "2026-02-03" },
+    { TimestampTz: "2026-02-03 03:00:00+00" },
+    { Numeric: "7" },
+    { Numeric: "9007199254740993" },
+  ])
+})
+
 test("overrides that do not fit the statement raise CheckError", realVerifier, async () => {
   const verifier = await sqlws.fromDrizzle({ tables: { visits } })
   const both = sql.placeholder("both")

@@ -1,5 +1,8 @@
+import { isDeepStrictEqual } from "node:util"
+
 import { CheckError } from "./errors.ts"
-import type { FixedValue, Parameter, Query, Request } from "./request.ts"
+import type { ParameterType } from "./query.ts"
+import type { FixedValue, Query, Request } from "./request.ts"
 
 export type Cell =
   | FixedValue
@@ -23,9 +26,10 @@ export interface ReportedParameter {
   readonly position: number
   readonly name: string | undefined
   readonly sharedPosition: number
-  readonly type: string
+  readonly type: ParameterType | "opaque"
   readonly nullable: boolean
   readonly fixed: Cell | undefined
+  readonly parsedFrom?: string
 }
 
 export interface Counterexample {
@@ -114,39 +118,36 @@ export function parseReply(reply: unknown, request: Request): readonly QueryRepo
 }
 
 function hasSentParameters({ parameters }: QueryReport, { parameters: sent = [] }: Query): boolean {
-  const reported = new Map(parameters.map((parameter) => [parameter.position, parameter]))
-  const fixedInputs = new Set(
-    sent.filter(({ fixed }) => fixed !== undefined).map(({ position }) => reported.get(position)?.sharedPosition),
-  )
-  return (
-    sent.every((input) => matchesInput(input, reported.get(input.position))) &&
-    parameters.every(({ fixed, sharedPosition }) => (fixed !== undefined) === fixedInputs.has(sharedPosition))
-  )
+  const pending = new Map(sent.map((input) => [input.position, input]))
+  const nonNull = new Set<string | number>()
+  const fixed = new Map<string | number, FixedValue>()
+  for (const input of sent) {
+    const key = input.name ?? input.position
+    if (input.nullable === false) nonNull.add(key)
+    if (input.fixed !== undefined) fixed.set(key, input.fixed)
+  }
+
+  for (const reply of parameters) {
+    const { position, name, type, nullable } = reply
+    const spec = pending.get(position)
+    const key = name ?? position
+    const expected = {
+      name: spec?.name,
+      type: spec?.type ?? type,
+      nullable: spec?.nullable ?? !nonNull.has(key),
+      fixed: spec?.fixed ?? fixed.get(key),
+    }
+    const actual = { name, type, nullable, fixed: suppliedValue(reply) }
+    if (!isDeepStrictEqual(expected, actual)) return false
+    pending.delete(position)
+  }
+  return pending.size === 0
 }
 
-function matchesInput(sent: Parameter, reply: ReportedParameter | undefined): boolean {
-  if (reply === undefined || reply.name !== sent.name) {
-    return false
-  }
-  if (sent.type !== undefined && reply.type !== sent.type) {
-    return false
-  }
-  if (sent.nullable !== undefined && reply.nullable !== sent.nullable) {
-    return false
-  }
-  if (sent.fixed === undefined) {
-    return true
-  }
-  if (reply.fixed === undefined || reply.fixed === "Null" || sent.fixed === "Null") {
-    return sent.fixed === reply.fixed
-  }
-  if ("Bool" in sent.fixed) {
-    return "Bool" in reply.fixed && sent.fixed.Bool === reply.fixed.Bool
-  }
-  if ("Int" in sent.fixed) {
-    return "Numeric" in reply.fixed || ("Int" in reply.fixed && sent.fixed.Int === reply.fixed.Int)
-  }
-  return "Text" in reply.fixed ? sent.fixed.Text === reply.fixed.Text : reply.type !== "text"
+function suppliedValue({ fixed, parsedFrom }: ReportedParameter): Cell | undefined {
+  if (parsedFrom !== undefined) return { Text: parsedFrom }
+  if (fixed && fixed !== "Null" && "Numeric" in fixed) return { Int: fixed.Numeric }
+  return fixed
 }
 
 export function formatReport(report: Report): string {
@@ -230,35 +231,59 @@ function readParameters(value: unknown, path: string): readonly ReportedParamete
   if (positions.size !== parameters.length) {
     throw malformed(path)
   }
-  const named = new Map<string, ReportedParameter>()
-  for (const input of parameters) {
-    const first = input.name === undefined ? input : named.get(input.name) ?? input
-    if (
-      input.sharedPosition !== first.position || input.nullable !== first.nullable ||
-      input.type !== first.type || !sameCell(input.fixed, first.fixed)
-    ) {
-      throw malformed(path)
+  const named = new Map<string, Omit<ReportedParameter, "position">>()
+  for (const { position, ...input } of parameters) {
+    const first = input.name === undefined ? undefined : named.get(input.name)
+    if (first !== undefined) {
+      if (!isDeepStrictEqual(input, first)) throw malformed(path)
+      continue
     }
-    if (input.name !== undefined) named.set(input.name, first)
+    if (input.sharedPosition !== position) throw malformed(path)
+    if (input.name !== undefined) named.set(input.name, input)
   }
   return parameters
 }
 
-function sameCell(a: Cell | undefined, b: Cell | undefined): boolean {
-  return a === b || JSON.stringify(a) === JSON.stringify(b)
+const CELL_TAGS: Record<ReportedParameter["type"], string> = {
+  bool: "Bool",
+  int: "Int",
+  text: "Text",
+  numeric: "Numeric",
+  date: "Date",
+  timestamp: "Timestamp",
+  timestamptz: "TimestampTz",
+  opaque: "Opaque",
 }
+
+function isParameterType(value: unknown): value is ReportedParameter["type"] {
+  return typeof value === "string" && Object.hasOwn(CELL_TAGS, value)
+}
+
+function inDomain({ type, nullable }: ReportedParameter, cell: Cell): boolean {
+  return cell === "Null" ? nullable : CELL_TAGS[type] in cell
+}
+
+const PARSED_TYPES = new Set<ReportedParameter["type"]>(["date", "timestamp", "timestamptz", "numeric"])
 
 function readParameter(value: unknown, path: string): ReportedParameter {
   const parameter = readObject(value, path)
+  const type = parameter.get("type")
+  if (!isParameterType(type)) throw malformed(`${path}.type`)
   const fixed = parameter.get("fixed")
-  return {
+  const input: ReportedParameter = {
     position: readCount(parameter.get("position"), `${path}.position`),
     name: readOptionalString(parameter.get("name"), `${path}.name`),
     sharedPosition: readCount(parameter.get("shared_position"), `${path}.shared_position`),
-    type: readString(parameter.get("type"), `${path}.type`),
+    type,
     nullable: readBoolean(parameter.get("nullable"), `${path}.nullable`),
     fixed: fixed === undefined ? undefined : readCell(fixed, `${path}.fixed`),
   }
+  if (input.fixed !== undefined && !inDomain(input, input.fixed)) throw malformed(`${path}.fixed`)
+  if (!parameter.has("parsed_from")) return input
+  if (input.fixed === undefined || input.fixed === "Null" || !PARSED_TYPES.has(type)) {
+    throw malformed(`${path}.parsed_from`)
+  }
+  return { ...input, parsedFrom: readString(parameter.get("parsed_from"), `${path}.parsed_from`) }
 }
 
 function readResult(value: unknown, path: string, parameters: readonly ReportedParameter[], bound: number): LawResult {
@@ -324,12 +349,12 @@ function readAssignments(
   if (cells.size !== assignments.size) {
     throw malformed(path)
   }
-  for (const { position, sharedPosition, nullable, fixed, type } of parameters) {
+  for (const input of parameters) {
+    const { position, sharedPosition, fixed } = input
     const value = assignments.get(position)
-    const inDomain = value === "Null" ? nullable : value !== undefined && Object.keys(value)[0]?.toLowerCase() === type
-    if (!inDomain || (fixed !== undefined && !sameCell(value, fixed)) || !sameCell(value, assignments.get(sharedPosition))) {
-      throw malformed(`${path}.${position}`)
-    }
+    if (value === undefined || !inDomain(input, value)) throw malformed(`${path}.${position}`)
+    if (fixed !== undefined && !isDeepStrictEqual(value, fixed)) throw malformed(`${path}.${position}`)
+    if (!isDeepStrictEqual(value, assignments.get(sharedPosition))) throw malformed(`${path}.${position}`)
   }
   return assignments
 }

@@ -190,6 +190,8 @@ pub struct ParameterInfo {
     pub ty: SqlType,
     pub nullable: bool,
     pub fixed: Option<CellValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parsed_from: Option<String>,
 }
 
 impl fmt::Display for ParameterInfo {
@@ -218,6 +220,7 @@ impl From<&ResolvedParameter> for ParameterInfo {
             ty: input.parameter.ty,
             nullable: input.parameter.nullable,
             fixed: input.fixed.as_ref().map(CellValue::from),
+            parsed_from: input.parsed_from.clone(),
         }
     }
 }

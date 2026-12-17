@@ -115,6 +115,26 @@ fn named_inputs_share_assignments_and_fixed_values_remain_exact() {
 }
 
 #[test]
+fn parsed_parameters_retain_the_supplied_text_and_the_checked_value() {
+    let mut input = request();
+    let query = &mut input["queries"][0];
+    query["sql"] = json!("SELECT id AS item FROM items WHERE id < $1 AND id < $2 AND id < $3");
+    query["parameters"] = json!([
+        {"position":1,"name":"amount","type":"numeric"},
+        {"position":2,"name":"amount","fixed":{"Text":"0007.000"}},
+        {"position":3,"type":"numeric","fixed":{"Int":"9007199254740993"}}
+    ]);
+    let result = exchange(&input.to_string(), ExitStatus::Pass);
+    let inputs = &result["reports"][0]["parameters"];
+    for index in [0, 1] {
+        assert_eq!(inputs[index]["parsed_from"], "0007.000");
+        assert_eq!(inputs[index]["fixed"], json!({"Numeric":"7"}));
+    }
+    assert!(inputs[2].get("parsed_from").is_none());
+    assert_eq!(inputs[2]["fixed"], json!({"Numeric":"9007199254740993"}));
+}
+
+#[test]
 fn malformed_fixed_inputs_do_not_become_symbolic() {
     for invalid in [
         json!({"position":0}),

@@ -69,6 +69,8 @@ struct Parameter<'a> {
     nullable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     fixed: Option<ExactCell<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parsed_from: Option<&'a str>,
 }
 
 impl<'a> From<&'a ParameterInfo> for Parameter<'a> {
@@ -80,6 +82,7 @@ impl<'a> From<&'a ParameterInfo> for Parameter<'a> {
             ty: input.ty.to_string().to_ascii_lowercase(),
             nullable: input.nullable,
             fixed: input.fixed.as_ref().map(ExactCell),
+            parsed_from: input.parsed_from.as_deref(),
         }
     }
 }

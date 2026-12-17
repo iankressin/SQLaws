@@ -34,6 +34,7 @@ pub struct ResolvedParameter {
     pub parameter: Parameter,
     #[doc = "The fixed value as a literal of the parameter's type."]
     pub fixed: Option<Literal>,
+    pub parsed_from: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -188,11 +189,16 @@ impl Lowerer<'_> {
         }
         let symbolic =
             Parameter { position: input.position, ty, nullable: input.nullable.unwrap_or(true) };
+        let parsed_from = input.fixed.and_then(|value| {
+            let Literal::Text(text) = value else { return None };
+            (ty != SqlType::Text).then_some(text)
+        });
         let resolved = ResolvedParameter {
             position: parameter.position,
             name: input.name,
             parameter: symbolic,
             fixed: fixed.clone(),
+            parsed_from,
         };
         self.parameters.resolved.borrow_mut().insert(parameter.position, resolved);
         Ok(fixed.map_or(ScalarExpression::Parameter(symbolic), ScalarExpression::Literal))
