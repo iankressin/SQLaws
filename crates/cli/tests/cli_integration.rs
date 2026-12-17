@@ -701,6 +701,46 @@ fn each_failure_renders_only_its_own_inputs() {
 }
 
 #[test]
+fn deterministic_reports_the_changed_player_and_both_copy_counts() {
+    let root = Path::new(FIXTURES).join("laws/deterministic");
+    let pass = run_sqlws_in(&root, "schema.toml", &["pass/unique_tiebreaker.sql"], &[]);
+    assert_eq!(pass.code, Some(0), "{}", pass.stderr);
+    assert!(pass.stdout.contains("PASS  deterministic()"), "{}", pass.stdout);
+
+    let fail = run_sqlws_in(&root, "schema.toml", &["fail/tied_player.sql"], &[]);
+    assert_eq!(fail.code, Some(1), "{}", fail.stderr);
+    assert!(fail.stdout.contains("FAIL  deterministic()"), "{}", fail.stdout);
+    let (player, violation) = fail
+        .stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Violation: row (player_id = "))
+        .and_then(|row| row.split_once(", score = "))
+        .unwrap_or_else(|| panic!("missing changed player in {}", fail.stdout));
+    assert!(player.parse::<i128>().is_ok(), "{}", fail.stdout);
+    let counts = [
+        ("first result copies = 1", "second result copies = 0"),
+        ("first result copies = 0", "second result copies = 1"),
+    ];
+    assert!(
+        counts.into_iter().any(|(a, b)| violation.contains(a) && violation.contains(b)),
+        "{violation}"
+    );
+}
+
+#[test]
+fn deterministic_rejects_volatile_functions_and_unordered_limits() {
+    let schema = fixture("laws/deterministic/schema.toml");
+    for (query, reason) in [
+        ("SELECT random() AS draw FROM players", "function `random`"),
+        ("SELECT clock_timestamp() AS t FROM players", "depends on the current time"),
+        ("SELECT player_id FROM players LIMIT 1", "LIMIT/OFFSET"),
+    ] {
+        let sql = format!("-- @law deterministic()\n{query}");
+        assert_rejected(&schema, &["--query", &sql], &[], &["unsupported SQL construct", reason]);
+    }
+}
+
+#[test]
 fn editor_comparisons_require_the_exact_checked_sources() {
     let root = Path::new(FIXTURES).join("laws/same_as");
     let read = |name| fs::read_to_string(root.join(name)).unwrap();

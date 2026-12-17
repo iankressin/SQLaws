@@ -1,5 +1,6 @@
 mod at_least_once;
 mod at_most_once;
+mod deterministic;
 mod finite;
 mod foreign_key;
 mod no_overlap;
@@ -74,6 +75,7 @@ pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<finite::Finite>(Forms::Both, QueryInput::Rows),
     LawDef::of::<returns::Returns>(Forms::Law, QueryInput::Descriptor),
     LawDef::of::<same_as::SameAs>(Forms::Law, QueryInput::CheckedRows),
+    LawDef::of::<deterministic::Deterministic>(Forms::Law, QueryInput::CheckedRows),
 ];
 
 pub(crate) fn bound<T>(
