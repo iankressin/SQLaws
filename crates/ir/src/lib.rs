@@ -19,10 +19,10 @@ pub mod temporal;
 pub mod validate;
 
 pub use aggregate::{AggArg, AggFunc, AggOp, AggResult, AggregateExpression};
-pub use claim::{Claim, ClaimLabel, Message, Piece, Probe};
+pub use claim::{Claim, ClaimLabel, Message, Piece, Prerequisite, Probe};
 pub use display::{InDialect, Postgres, SqlDialect};
 pub use error::{IrError, TypeContext};
-pub use expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
+pub use expression::{BinaryOp, Literal, ScalarExpression, UnaryOp, ZeroDivisorSite};
 pub use law::{VerificationBound, VerificationSpec};
 pub use names::{
     ColumnName, ColumnRef, LawName, RelationName, SchemaName, TableName, TableQualifier,
@@ -35,12 +35,16 @@ pub use relational::{
     JoinKind, LimitId, NullPlacement, OrderKey, OrderedLimit, ProjectionItem, RelationalExpression,
     SortDirection,
 };
-pub use result::{CellValue, ClaimResult, Counterexample, Outcome, Row, TableInstance, Witness};
+pub use result::{
+    CellValue, ClaimResult, Counterexample, OperandEvidence, Outcome, ReportOutcome,
+    ReportViolation, Row, TableInstance, Witness,
+};
 pub use schema::{
     Catalog, Collation, ColumnDef, ColumnType, OutputColumn, OutputSchema, SqlType, TableSchema,
 };
 pub use temporal::{CivilDate, CivilTime, Date, Timestamp, TimestampTzDisplay};
 pub use validate::{
     aggregate_schema, expression_type, join_schema, project_schema, rename_schema, scan_qualifier,
-    validate_catalog, validate_claim, validate_plan, validate_predicate, validate_spec,
+    validate_assumptions, validate_catalog, validate_claim, validate_plan, validate_predicate,
+    validate_spec,
 };

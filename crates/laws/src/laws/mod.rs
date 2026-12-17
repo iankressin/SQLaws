@@ -1,24 +1,53 @@
 mod at_least_once;
 mod at_most_once;
+mod deterministic;
 mod finite;
 mod foreign_key;
 mod no_overlap;
 mod not_null;
+mod on_empty;
 mod preserves_count;
 mod preserves_sum;
+mod returns;
+mod safe_division;
+mod same_as;
 mod unique;
 
-use sqlws_ir::{Claim, LawName, Probe, TableName};
+use sqlws_ir::{Claim, ColumnName, LawName, Prerequisite, Probe, Row, TableName};
 
 use crate::call::{Args, Call, Value};
-use crate::counts::Count;
-use crate::example::Example;
+use crate::counts::{Comparison, Count};
+use crate::example::{Example, QueryCase};
 use crate::host::TableRef;
 use crate::label::label;
-use crate::law::{DuckDb, Law, LawDoc, LawError};
+use crate::law::{DuckDb, Evidence, Law, LawDoc, LawError, QueryInput};
 use crate::params::{Form, Forms, Params};
 use crate::shared::world::World;
 use crate::site::Site;
+
+type Checks = (Option<Prerequisite>, Vec<Probe>);
+
+pub use finite::check_finite as finite;
+pub use foreign_key::foreign_key;
+pub use no_overlap::no_overlap;
+pub use not_null::not_null;
+pub use preserves_sum::preserves_sum;
+pub use unique::unique;
+
+#[must_use]
+pub fn preserves_count(comparison: Comparison, output: Option<ColumnName>) -> Call {
+    comparison.count::<preserves_count::PreservesCount>(output)
+}
+
+#[must_use]
+pub fn at_most_once(comparison: Comparison, output: Option<ColumnName>) -> Call {
+    comparison.count::<at_most_once::AtMostOnce>(output)
+}
+
+#[must_use]
+pub fn at_least_once(comparison: Comparison, output: Option<ColumnName>) -> Call {
+    comparison.count::<at_least_once::AtLeastOnce>(output)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LawDef {
@@ -26,37 +55,53 @@ pub(crate) struct LawDef {
     pub(crate) params: Params,
     pub(crate) forms: Forms,
     pub(crate) duckdb: DuckDb,
-    pub(crate) probes: fn(&mut Args<'_>, &Site<'_>) -> Result<Vec<Probe>, LawError>,
+    pub(crate) input: QueryInput,
+    pub(crate) evidence: Evidence,
+    pub(crate) accepts_operands: fn(&[ColumnName], &Row) -> bool,
+    pub(crate) probes: fn(&mut Args<'_>, &Site<'_>) -> Result<Checks, LawError>,
     pub(crate) holds: fn(&mut Args<'_>, &Site<'_>, &World<'_>) -> Result<bool, LawError>,
     pub(crate) candidates: fn(&Site<'_>) -> Vec<Call>,
     pub(crate) examples: fn() -> Vec<Example>,
+    pub(crate) query_cases: fn() -> Vec<QueryCase>,
 }
 
 impl LawDef {
-    pub(crate) const fn of<L: Law>(forms: Forms) -> Self {
+    pub(crate) const fn of<L: Law>(forms: Forms, input: QueryInput) -> Self {
         Self {
             doc: L::DOC,
             params: L::PARAMS,
             forms,
             duckdb: L::DUCKDB,
-            probes: |args, site| L::bind(args, site)?.probes(site),
+            input,
+            evidence: L::EVIDENCE,
+            accepts_operands: L::accepts_operands,
+            probes: |args, site| {
+                let law = L::bind(args, site)?;
+                Ok((law.prerequisite(site)?, law.probes(site)?))
+            },
             holds: |args, site, world| Ok(L::bind(args, site)?.holds(world)?),
             candidates: L::candidates,
             examples: L::examples,
+            query_cases: L::query_cases,
         }
     }
 }
 
 pub(crate) const REGISTRY: &[LawDef] = &[
-    LawDef::of::<unique::Unique>(Forms::Both),
-    LawDef::of::<not_null::NotNull>(Forms::Both),
-    LawDef::of::<preserves_sum::PreservesSum>(Forms::Both),
-    LawDef::of::<Count<preserves_count::PreservesCount>>(Forms::Both),
-    LawDef::of::<foreign_key::ForeignKey>(Forms::Axiom),
-    LawDef::of::<no_overlap::NoOverlap>(Forms::Both),
-    LawDef::of::<Count<at_most_once::AtMostOnce>>(Forms::Both),
-    LawDef::of::<Count<at_least_once::AtLeastOnce>>(Forms::Both),
-    LawDef::of::<finite::Finite>(Forms::Both),
+    LawDef::of::<unique::Unique>(Forms::Both, QueryInput::Rows),
+    LawDef::of::<not_null::NotNull>(Forms::Both, QueryInput::Rows),
+    LawDef::of::<preserves_sum::PreservesSum>(Forms::Both, QueryInput::Rows),
+    LawDef::of::<Count<preserves_count::PreservesCount>>(Forms::Both, QueryInput::Rows),
+    LawDef::of::<foreign_key::ForeignKey>(Forms::Axiom, QueryInput::Rows),
+    LawDef::of::<no_overlap::NoOverlap>(Forms::Both, QueryInput::Rows),
+    LawDef::of::<Count<at_most_once::AtMostOnce>>(Forms::Both, QueryInput::Rows),
+    LawDef::of::<Count<at_least_once::AtLeastOnce>>(Forms::Both, QueryInput::Rows),
+    LawDef::of::<finite::Finite>(Forms::Both, QueryInput::Rows),
+    LawDef::of::<returns::Returns>(Forms::Law, QueryInput::Descriptor),
+    LawDef::of::<same_as::SameAs>(Forms::Law, QueryInput::CheckedRows),
+    LawDef::of::<deterministic::Deterministic>(Forms::Law, QueryInput::CheckedRows),
+    LawDef::of::<on_empty::OnEmpty>(Forms::Law, QueryInput::CheckedRows),
+    LawDef::of::<safe_division::SafeDivision>(Forms::Law, QueryInput::ZeroDivisors),
 ];
 
 pub(crate) fn bound<T>(
@@ -103,8 +148,16 @@ macro_rules! registry_getter {
 registry_getter!(doc -> LawDoc, |def| def.doc);
 registry_getter!(params -> Params, |def| def.params);
 registry_getter!(forms -> Forms, |def| def.forms);
+registry_getter!(query_input -> QueryInput, |def| def.input);
+registry_getter!(evidence -> Evidence, |def| def.evidence);
 registry_getter!(duckdb -> DuckDb, |def| def.duckdb);
+registry_getter!(query_cases -> Vec<QueryCase>, |def| (def.query_cases)());
 registry_getter!(examples -> Vec<Example>, |def| (def.examples)());
+
+#[must_use]
+pub fn accepts_operands(law: &LawName, columns: &[ColumnName], row: &Row) -> bool {
+    entry(law).is_ok_and(|def| (def.accepts_operands)(columns, row))
+}
 
 /// # Errors
 /// Returns [`LawError::UnknownLaw`] when no law has that name.
@@ -133,9 +186,9 @@ pub fn as_axiom(call: &Call, table: &TableName) -> Result<Call, LawError> {
 /// Returns [`LawError`] when the call does not fit the law's parameters or its site.
 pub fn bind(call: &Call, site: &Site<'_>) -> Result<Vec<Claim>, LawError> {
     let def = entry(call.law())?;
-    let probes = bound(def, call, site, |args| (def.probes)(args, site))?;
+    let (prerequisite, probes) = bound(def, call, site, |args| (def.probes)(args, site))?;
     let label = label(&def.params, call, site)?;
-    Ok(vec![Claim { label, probes }])
+    Ok(vec![Claim { label, prerequisite, probes }])
 }
 
 /// # Errors
@@ -369,7 +422,10 @@ mod tests {
 
     #[test]
     fn duckdb_judges_a_law_that_does_not_say_otherwise() {
-        assert_eq!(LawDef::of::<ReadsNothing>(Forms::Both).duckdb, DuckDb::Judges);
+        assert_eq!(
+            LawDef::of::<ReadsNothing>(Forms::Both, QueryInput::Rows).duckdb,
+            DuckDb::Judges
+        );
         assert_eq!(duckdb(&law("nope")), Err(LawError::UnknownLaw { law: law("nope") }));
     }
 
@@ -382,7 +438,7 @@ mod tests {
             (Forms::Axiom, "nope", LawError::FormNotOpen { law: reads_nothing, form: LAW }),
         ];
         for (forms, field, expected) in cases {
-            let def = LawDef::of::<ReadsNothing>(forms);
+            let def = LawDef::of::<ReadsNothing>(forms, QueryInput::Rows);
             let call = Call::new(law("reads_nothing")).with(field, Value::column("a"));
             let result = table_t()
                 .site(LAW, |site| bound(&def, &call, site, |args| (def.probes)(args, site)));
@@ -492,9 +548,12 @@ mod tests {
 
     #[test]
     fn names_list_the_laws_in_registry_order() {
-        let registry = "unique not_null preserves_sum preserves_count foreign_key no_overlap \
-                        at_most_once at_least_once finite";
-        assert_eq!(names(), words(registry).into_iter().map(law).collect::<Vec<_>>());
+        let declared: Vec<_> = REGISTRY.iter().map(|def| law(def.doc.name)).collect();
+        assert_eq!(names(), declared);
+        assert_eq!(
+            declared.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            declared.len()
+        );
         assert_eq!(params(&law("nope")), Err(LawError::UnknownLaw { law: law("nope") }));
         for name in words("no_overlap preserves_sum preserves_count at_most_once at_least_once") {
             assert_eq!(forms(&law(name)), Ok(Forms::Both), "{name}");

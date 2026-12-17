@@ -142,6 +142,9 @@ const fn flag_field(param: &Param) -> Option<&'static str> {
         | Param::TableColumn { .. }
         | Param::Column(_)
         | Param::Columns(_)
+        | Param::Keyword { .. }
+        | Param::Reference(_)
+        | Param::Output(_)
         | Param::KeyMap(_)
         | Param::Arrow(..)
         | Param::OptionalArrow(..) => None,

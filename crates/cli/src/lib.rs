@@ -17,7 +17,8 @@ pub use runner::SolveError;
 pub use sqlws_frontend::SchemaSpec;
 pub use sqlws_frontend::application::SchemaInput;
 pub use sqlws_ir::{
-    CellValue, ClaimLabel, ColumnName, Outcome, RelationName, SchemaName, VerificationBound,
+    CellValue, ClaimLabel, ColumnName, RelationName, ReportOutcome, ReportViolation, SchemaName,
+    VerificationBound,
 };
 pub use violation::ViolationError;
 
@@ -63,6 +64,8 @@ pub(crate) struct CheckArgs {
     pub(crate) bound: Option<VerificationBound>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub(crate) format: OutputFormat,
+    #[arg(long, hide = true)]
+    pub(crate) confirm_editor_inputs: bool,
     #[arg(
         long,
         value_name = "SQL",

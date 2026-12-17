@@ -4,12 +4,13 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    ColumnName, ColumnRef, LimitId, NullPlacement, NumericTypmod, OrderKey, OrderedLimit,
-    OutputSchema, ProjectionItem, RelationalExpression, ScalarExpression, SortDirection, SqlType,
+    ColumnName, ColumnRef, LimitId, NullPlacement, OrderKey, OrderedLimit, OutputSchema,
+    ProjectionItem, RelationalExpression, ScalarExpression, SortDirection, SqlType,
 };
 
 use super::aggregate::SelectAggregates;
 use super::analyze::sql_type;
+use super::integer::ProjectionType;
 use super::parse::{normalize_ident, reserved_name};
 use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
@@ -28,10 +29,36 @@ pub(super) const SORT_CLAUSES: &[Clause<Select>] = &[
 pub(super) struct OrderScope<'s> {
     pub projection: &'s [SelectItem],
     pub items: &'s [ProjectionItem],
-    pub modifiers: &'s [Option<NumericTypmod>],
+    pub modifiers: &'s [ProjectionType],
     pub input: &'s OutputSchema,
     pub from: &'s FromScope,
     pub distinct: bool,
+}
+
+impl OrderScope<'_> {
+    fn same_expression(&self, first: usize, other: usize) -> bool {
+        let column = |index: usize| {
+            let ScalarExpression::Column(target) = &self.items.get(index)?.expr else {
+                return None;
+            };
+            Some((self.input.position(target).ok()?, self.modifiers.get(index)?))
+        };
+        if column(first).is_some_and(|source| Some(source) == column(other)) {
+            return true;
+        }
+        if self.items.len() != self.projection.len() {
+            return false;
+        }
+        let expression = |index| match self.projection.get(index)? {
+            SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                Some(unwrap_nested(expr))
+            }
+            SelectItem::ExprWithAliases { .. }
+            | SelectItem::Wildcard(_)
+            | SelectItem::QualifiedWildcard(..) => None,
+        };
+        expression(first).is_some_and(|expr| Some(expr) == expression(other))
+    }
 }
 
 pub(super) struct SortKey {
@@ -67,18 +94,18 @@ impl Lowerer<'_> {
         &self,
         count: LimitCount,
         keys: Vec<SortKey>,
-        scope: &OrderScope<'_>,
+        items: &[ProjectionItem],
+        distinct: bool,
     ) -> Result<OrderedLimit> {
         let keys = keys
             .into_iter()
             .map(|SortKey { mut key, span }| {
-                if !scope.distinct {
+                if !distinct {
                     return Ok(key);
                 }
-                let item =
-                    scope.items.iter().find(|item| item.expr == key.expr).ok_or_else(|| {
-                        self.unsupported("ORDER BY key missing from SELECT DISTINCT", span)
-                    })?;
+                let item = items.iter().find(|item| item.expr == key.expr).ok_or_else(|| {
+                    self.unsupported("ORDER BY key missing from SELECT DISTINCT", span)
+                })?;
                 key.expr = ScalarExpression::Column(ColumnRef::unqualified(item.alias.clone()));
                 Ok(key)
             })
@@ -134,7 +161,15 @@ impl Lowerer<'_> {
                 return Err(self.unsupported("unquoted reserved word in ORDER BY", span));
             }
             let alias = normalize_ident(name);
-            if let Some(item) = scope.items.iter().find(|item| item.alias.as_str() == alias) {
+            let mut matches =
+                scope.items.iter().enumerate().filter(|(_, item)| item.alias.as_str() == alias);
+            let projected = matches.next();
+            if let Some((first, _)) = projected
+                && matches.any(|(index, _)| !scope.same_expression(first, index))
+            {
+                return Err(self.unsupported("ambiguous ORDER BY alias", span));
+            }
+            if let Some((_, item)) = projected {
                 return Ok(item.expr.clone());
             }
         }
@@ -157,7 +192,7 @@ impl Lowerer<'_> {
         let selected = scope.items.iter().zip(scope.modifiers).find(|(item, claimed)| {
             matches!(&item.expr, ScalarExpression::Column(projected)
                 if scope.input.resolve(projected).ok() == Some(resolved))
-                && **claimed == modifier
+                && claimed.typmod == modifier
                 && projects_column(scope.projection, &item.alias)
         });
         selected

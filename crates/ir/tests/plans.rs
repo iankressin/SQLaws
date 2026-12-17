@@ -357,7 +357,11 @@ fn null_tests_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
 
 fn claim(text: &str, probes: Vec<Probe>) -> Claim {
     let law = LawName::new(text.split('(').next().unwrap_or(text));
-    Claim { label: ClaimLabel { law, text: text.to_owned(), part_of: None, on: None }, probes }
+    Claim {
+        label: ClaimLabel { law, text: text.to_owned(), part_of: None, on: None },
+        prerequisite: None,
+        probes,
+    }
 }
 
 #[test]

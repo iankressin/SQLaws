@@ -429,14 +429,16 @@ mod tests {
     }
 
     fn holds(predicate: &ScalarExpression, value: TemporalValue) -> bool {
-        use BinaryOp::{Add, And, Eq, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
+        use BinaryOp::{
+            Add, And, Coalesce, Eq, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore,
+        };
         let ScalarExpression::Binary { op, left, right } = predicate else {
             panic!("unexpected predicate {predicate}");
         };
         match op {
             And => holds(left, value) && holds(right, value),
             Or => holds(left, value) || holds(right, value),
-            Eq | Neq | Lt | Lte | Gt | Gte | TextBefore | Like | ILike | Add | Sub => {
+            Eq | Neq | Lt | Lte | Gt | Gte | TextBefore | Like | ILike | Add | Sub | Coalesce => {
                 let ScalarExpression::Literal(literal) = right.as_ref() else {
                     panic!("unexpected comparison {predicate}");
                 };
