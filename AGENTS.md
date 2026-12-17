@@ -45,7 +45,9 @@ Do **not** edit any of the following without first presenting a written plan and
 
 **Add missing capabilities in a separate prerequisite PR.** Expose reusable facts or operations and leave the violation criteria to the law. Test the capability directly. The prerequisite must pass `just check` without the new law.
 
-**Check the diff before opening the PR.** Review `git diff <base>...HEAD` against its immediate base, including the contents of `mod.rs`. Split out any other production changes. Test files, `#[cfg(test)]` code, documentation, fixtures and snapshots may accompany the law under the existing approval rules.
+**Run `just check-law <name>` while building the law.** For a stack, pass the immediate parent as `just check-law <name> <parent-branch>` and run `SQLWS_LAW_BASE=<parent-branch> just check`. The check includes uncommitted changes. Test files, `#[cfg(test)]` code, documentation, fixtures and snapshots may accompany the law under the existing approval rules.
+
+**Review the diff against the immediate base before opening the PR.** Check the contents of `mod.rs` and look for indirect dependencies the [static check](CONTRIBUTING.md#adding-a-law) cannot resolve. Split out any other production changes.
 
 ### Adding SQL support
 

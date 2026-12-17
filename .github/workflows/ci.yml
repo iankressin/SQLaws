@@ -35,9 +35,12 @@ jobs:
   policy:
     name: policy
     runs-on: ubuntu-latest
+    env:
+      SQLWS_LAW_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - run: rustup toolchain install
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
