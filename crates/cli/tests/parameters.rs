@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use sqlws::axioms::{Interval, no_overlap};
 use sqlws::laws::{CountOptions, not_null, preserves_count, unique};
 use sqlws::sql::column;
 use sqlws::{
@@ -61,6 +62,56 @@ fn fixed_named_and_positional_inputs_have_equal_reports_and_replay() {
     assert!(!verifier.verify(replay, &laws).unwrap().passed());
     assert!(report.to_string().contains("$2 (order) = 42"));
     assert!(verifier.verify(PAYMENTS, &laws).unwrap().parameters.iter().all(|p| p.fixed.is_none()));
+}
+
+#[test]
+fn named_overrides_follow_the_rendered_mapping_when_filters_move() {
+    let verifier = Verifier::from_toml(SCHEMA).unwrap();
+    let reordered = "SELECT payment_id FROM payments WHERE order_id = $1 AND payment_id = $2";
+    let query = || Statement::new(reordered).with_parameter_names(["order", "payment"]);
+    let laws = [unique(column("payment_id"))];
+    let named = with_params(query(), [("order", Param::fixed(42))]);
+    let positional = with_params(query(), [Param::symbolic(), Param::fixed(42)]);
+    let named = verifier.verify_sql(named, &laws).unwrap();
+    let positional = verifier.verify_sql(positional, &laws).unwrap();
+    let fixed = |report: &sqlws::Report| {
+        report.parameters.iter().find(|p| p.fixed.is_some()).unwrap().name.clone()
+    };
+    assert_eq!(fixed(&named).as_deref(), Some("order"));
+    assert_eq!(fixed(&positional).as_deref(), Some("payment"));
+}
+
+#[test]
+fn active_prices_use_one_instant_and_half_open_periods() {
+    let base = Verifier::from_toml(
+        r#"tables = [{ name = "prices", columns = [
+        { name = "plan_id", type = "int", nullable = false },
+        { name = "starts_at", type = "timestamp", nullable = false },
+        { name = "ends_at", type = "timestamp", nullable = false }
+    ] }]"#,
+    )
+    .unwrap();
+    let interval = Interval::new("starts_at", "ends_at").by("plan_id");
+    let billing = base.with_axioms([no_overlap("prices", interval)]).unwrap();
+    let policies = [unique(column("plan_id"))];
+    let sql = "SELECT plan_id FROM prices WHERE starts_at <= $1 AND $2 < ends_at";
+    let same_instant = |sql: &str| Statement::new(sql).with_parameter_names(["now", "now"]);
+    assert!(!base.verify_sql(same_instant(sql), &policies).unwrap().passed());
+    assert!(!billing.verify_sql(sql, &policies).unwrap().passed());
+    billing.assert_sql(same_instant(sql), &policies).unwrap();
+    let inclusive = sql.replace("$2 <", "$2 <=");
+    let report = billing.verify_sql(same_instant(&inclusive), &policies).unwrap();
+    let ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) =
+        &report.results[0].outcome
+    else {
+        panic!("two adjacent periods can include their shared endpoint");
+    };
+    let [start, end] = report.parameters.as_slice() else { panic!("expected two positions") };
+    assert_eq!(start.shared_position, end.shared_position);
+    assert_eq!(
+        counterexample.parameters[&start.position],
+        counterexample.parameters[&end.position]
+    );
 }
 
 #[test]

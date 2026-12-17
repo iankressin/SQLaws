@@ -142,7 +142,9 @@ macro_rules! fields {
     ($row:path { $($field:ident $(=> $alias:literal)?),+ $(,)? }) => {
         $crate::fields!(@build $crate::RowType::<$row>::named(), $($field $(=> $alias)?),+)
     };
-    (@column $field:ident) => { stringify!($field) };
+    (@column $field:ident) => {
+        stringify!($field).strip_prefix("r#").unwrap_or(stringify!($field))
+    };
     (@column $field:ident $alias:literal) => { $alias };
     (@build $ty:expr, $($field:ident $(=> $alias:literal)?),+) => {{
         #[derive(Debug)]

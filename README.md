@@ -481,6 +481,34 @@ fn check_schema() -> sqlws::Result<()> {
 
 Renaming `payments.order_id` in TOML invalidates `db::payments::ORDER_ID` on the next build. A column from `db::orders` cannot stand in for a payment column. Use `db::billing::payments` for tables in a non-public schema. If names collide or cannot be written as Rust identifiers, `Verifier::from_toml` keeps the string-based path available.
 
+#### Use an existing Rust query builder
+
+Enable the Cargo feature for your PostgreSQL library. In a local checkout, add `sqlws = { path = "../sqlws/crates/cli", features = ["sqlx", "schema"] }` to your application's dev dependencies, adjusting the path and feature list as needed.
+
+| Feature | Create a verifier | Specify the result fields |
+| --- | --- | --- |
+| [`sqlx`](crates/cli/tests/sqlx.rs) (0.8.6) | `Verifier::from_sqlx(db::SCHEMA)?` or `Verifier::from_sqlx(include_str!("../schema.toml"))?` | Use `fields!(&query, order_id)` with `QueryAs` and `Map`. Use SQL labels for `Query`, `QueryScalar` and `QueryBuilder`. |
+| [`sea-orm`](crates/cli/tests/sea_orm.rs) (1.1.20) | `Verifier::from_sea_orm((order::Entity, payment::Entity))?` | Use `fields!(&query, order_id)` after `into_model::<OrderReport>()`. For a select without a model, pass an explicit mapping to `assert_as`. |
+| [`diesel`](crates/cli/tests/diesel.rs) (2.4) | `Verifier::from_diesel((orders::table, order_lines::table))?` | Pass every field in select order to `assert_as`. The verifier checks the width and SQL label at each position. |
+
+For example, a Diesel test can use an existing `OrderKey` struct and a query that returns its one field.
+
+```rust
+use diesel::prelude::*;
+use sqlws::{Verifier, fields, laws::unique};
+
+let verifier = Verifier::from_diesel((orders::table,))?;
+let row = fields!(OrderKey { order_id });
+let query = orders::table.select(orders::order_id);
+verifier.assert_as(query, &row, &[unique(row.order_id)])?;
+```
+
+Use `verify_as` for a report or `query_as` to build a named case for `verify_all`. For plain SQL on the same verifier, use `verify_sql` or `query_sql`. These checks cover the rendered SQL. Keep the ORM's checks for decoding and for any changes made when executing a query.
+
+Diesel and SeaORM read columns and primary keys from up to eight tables per tuple. SeaORM also supplies single-column unique declarations. Declare foreign keys with `with_axioms` when the database enforces them. A relation or a join alone cannot establish that guarantee.
+
+To replace **all** inferred constraints while keeping typed keys, pass `Schema::toml(include_str!("../schema.toml")).with_names((orders::table,))` to `from_diesel`, or the equivalent entity tuple to `from_sea_orm`. This works even when metadata extraction fails, including Diesel tables wider than 32 columns. Pass just the TOML contents for SQL input names. If your library version cannot use a native adapter, pass its rendered SQL to `Verifier::from_toml(…)?.assert_sql(…)`.
+
 ### Check a query from TypeScript
 
 Use [`@sqlws/node`](packages/node/README.md) with the matching `sqlws` binary. Choose the adapter explicitly. This example reads the table definitions from Drizzle and checks a selected result property.
@@ -509,7 +537,9 @@ fn check_payment_ids(verifier: &Verifier) -> sqlws::Result<()> {
 }
 ```
 
-The check covers every payment ID for order 42. A counterexample includes the concrete values needed to replay it. Use `Param::symbolic().typed(sqlws::SqlType::Int).not_null()` to declare a narrower domain. A typed positional list starts at `$1`. An adapter that maps names to positions can also accept `with_params(query, [("order", Param::fixed(42))])`. Positions mapped to the same name share one value.
+The check covers every payment ID for order 42. A counterexample includes the concrete values needed to replay it. Use `Param::symbolic().typed(sqlws::SqlType::Int).not_null()` to declare a narrower domain. A typed positional list starts at `$1`.
+
+When the renderer supplies a reliable name for each position, use `Statement::new(sql).with_parameter_names(["payment", "order"])` and `with_params(statement, [("order", Param::fixed(42))])`. Positions mapped to the same name share one value. Only assign the same name when the program guarantees those binds are equal. The built-in Rust query builders expose positional placeholders.
 
 Use a fixed value for a parameterized `LIMIT` or `LIKE` pattern. Unknown names, absent positions, incompatible types and unsupported symbolic expressions return a diagnostic. The [Rust parameter examples](crates/cli/tests/parameters.rs) cover named inputs, fixed values and replay.
 
@@ -932,7 +962,7 @@ flowchart LR
 
 ### Workspace architecture
 
-The workspace is split into six crates with a strict one-way dependency DAG:
+The seven workspace crates form a one-way dependency graph.
 
 | Crate | Role | External Boundary |
 | :--- | :--- | :--- |
@@ -940,7 +970,8 @@ The workspace is split into six crates with a strict one-way dependency DAG:
 | `crates/laws` | Each law as violation queries (probes) and as a plain check over rows; the registry the frontend binds through. | Depends on `ir` only. |
 | `crates/frontend` | Parses `schema.toml`, `-- @law` directives, and PostgreSQL SQL; binds laws and axioms through `laws`; lowers them into validated `ir` plans and claims. | Owns `sqlparser` and `toml`. |
 | `crates/solver` | Encodes `ir` plans and claims into Z3 constraints and extracts concrete counterexamples and witness rows. | Owns `z3`. |
-| `crates/cli` | CLI parsing, text/JSON rendering, exit codes, and `miette` diagnostics (`sqlws` binary). | Owns `clap`, `comfy-table`, `miette`. |
+| `crates/cli` | The `sqlws` application API, optional ORM adapters, command-line interface and JSON protocol. | Owns `clap`, `comfy-table`, `miette` and optional ORM dependencies. |
+| `crates/macros` | The optional `schema!` procedural macro for typed input keys. | Reads the schema through the frontend. |
 | `crates/lsp` | Standalone language server (`sqlws-lsp` binary) for directive highlighting, completion, hover, inlay hints, and check-on-save via `sqlws --format json`. | Depends on `frontend` and `ir` only; never links Z3 or the solver. |
 
 All maps and sets across IR and solver are ordered (`BTreeMap`/`BTreeSet`) with stable Z3 symbol names (`t{i}_{table}__r{r}__present`, `t{i}_{table}__r{r}__c{j}_{col}__null`, `t{i}_{table}__r{r}__c{j}_{col}__val`), keeping SMT output deterministic across runs.

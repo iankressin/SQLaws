@@ -207,6 +207,21 @@ fn separate_laws_prepare_the_same_query_as_their_directives_for_every_law() {
 }
 
 #[test]
+fn unaliased_left_join_groups_keep_the_flat_plan_and_column_scopes() {
+    let schema = schema("", &AXIOMS);
+    let laws = [call("not_null", &[("column", Value::column("id"))])];
+    let check = |from| prepare(&format!("SELECT o.id, p.amount FROM {from}"), &schema, &laws, None);
+    let join = "orders o LEFT JOIN payments p ON p.order_id = o.id";
+    let next = "LEFT JOIN orders other ON other.id = p.order_id";
+    let flat = check(format!("{join} {next}")).unwrap();
+    assert_eq!(check(format!("(({join}) {next})")), Ok(flat));
+    assert!(check(format!("({join}) AS grouped")).is_err());
+    assert!(check(format!("({join}) LEFT JOIN orders o ON o.id = p.order_id")).is_err());
+    let right = "orders o LEFT JOIN (payments p JOIN orders t ON p.order_id = t.id) ON o.id = t.id";
+    assert!(check(right.to_owned()).is_err());
+}
+
+#[test]
 fn a_parsed_query_describes_its_columns_and_binds_by_what_each_law_reads() {
     let schema = schema("", &[]);
     let sql = "SELECT id::text AS label FROM orders";

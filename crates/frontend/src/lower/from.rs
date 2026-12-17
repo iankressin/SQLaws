@@ -81,8 +81,21 @@ impl Lowerer<'_> {
                 return Err(self.unsupported(construct, second.span()));
             }
         };
-        let (mut plan, first_table, _) = self.lower_table_factor(&table_with_joins.relation)?;
-        let mut from_scope = FromScope::from_table(first_table);
+        self.lower_join_chain(table_with_joins)
+    }
+
+    fn lower_join_chain(
+        &self,
+        table_with_joins: &TableWithJoins,
+    ) -> Result<(RelationalExpression, FromScope)> {
+        let first = &table_with_joins.relation;
+        let (mut plan, mut from_scope) =
+            if let TableFactor::NestedJoin { table_with_joins: nested, alias: None } = first {
+                self.lower_join_chain(nested)?
+            } else {
+                let (plan, table, _) = self.lower_table_factor(first)?;
+                (plan, FromScope::from_table(table))
+            };
         for join in &table_with_joins.joins {
             let (kind, condition) = self.join_kind_and_constraint(join)?;
             let (right, right_table, scope_span) = self.lower_table_factor(&join.relation)?;

@@ -43,7 +43,17 @@ policy: check-law check-policy
     just snapshot-hygiene
     just oracle-isolation
     just laws-isolation
+    just sea-orm-macros
     just lsp-isolation
+
+sea-orm-macros:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    parents="$(cargo tree --locked --workspace --all-features --target all --invert heck@0.4.1 --depth 1 --prefix none --format '{p}' | awk 'NR > 1 {print $1}')"
+    if grep -Ev '^(ouroboros_macro|sea-bae)$' <<< "$parents" >&2; then
+        echo "Only the SeaORM proc macros may depend on heck 0.4.1." >&2
+        exit 1
+    fi
 
 source-hygiene:
     #!/usr/bin/env bash

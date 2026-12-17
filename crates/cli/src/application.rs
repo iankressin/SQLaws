@@ -1,3 +1,5 @@
+#[cfg(any(feature = "sqlx", feature = "diesel", feature = "sea-orm"))]
+pub mod adapters;
 pub mod axioms;
 mod keys;
 pub mod laws;
@@ -180,6 +182,15 @@ pub trait Query {
     fn render(self) -> Result<Statement, CheckError>;
 }
 
+impl Query for Statement {
+    type Adapter = RawSql;
+    type Row = SqlRow;
+
+    fn render(self) -> Result<Statement, CheckError> {
+        Ok(self)
+    }
+}
+
 impl Query for String {
     type Adapter = RawSql;
     type Row = SqlRow;
@@ -339,13 +350,65 @@ impl<A, I> Verifier<A, I> {
         self.verify(query, laws)?.assert()
     }
 
+    #[doc = "# Errors\nReturns a rendering or parameter error while preparing the SQL case."]
+    pub fn query_sql(
+        &self,
+        sql: impl Query<Adapter = RawSql, Row = SqlRow>,
+        laws: &[Law<I, SqlRow>],
+    ) -> Result<QuerySpec<I>, CheckError> {
+        Ok(QuerySpec::from_laws(sql.render()?, laws))
+    }
+
+    #[doc = "# Errors\nReturns a rendering, binding or solver error."]
+    pub fn verify_sql(
+        &self,
+        sql: impl Query<Adapter = RawSql, Row = SqlRow>,
+        laws: &[Law<I, SqlRow>],
+    ) -> Result<Report, CheckError> {
+        self.run(self.query_sql(sql, laws)?)
+    }
+
     #[doc = "# Errors\nReturns a diagnostic or a report with the counterexample."]
     pub fn assert_sql(
         &self,
         sql: impl Query<Adapter = RawSql, Row = SqlRow>,
         laws: &[Law<I, SqlRow>],
     ) -> Result<()> {
-        self.run(QuerySpec::from_laws(sql.render()?, laws))?.assert()
+        self.verify_sql(sql, laws)?.assert()
+    }
+
+    #[doc = "# Errors\nReturns a diagnostic for rendering errors or fields outside the projection."]
+    pub fn query_as<P: Projection, Q: UnmappedQuery<A>>(
+        &self,
+        query: Q,
+        row: &P,
+        laws: &[Law<I, P::Row>],
+    ) -> Result<QuerySpec<I>, CheckError> {
+        let mut case = QuerySpec::from_laws(query.render_unmapped()?, laws);
+        let mut projection: Vec<_> = row.fields().into_iter().map(Field::mapping).collect();
+        for key in &case.projection {
+            if !projection.contains(key) {
+                let columns = projection.iter().map(|key| key.column.clone()).collect();
+                return Err(key.mismatch(columns));
+            }
+        }
+        if Q::POSITIONAL {
+            for (index, key) in projection.iter_mut().enumerate() {
+                key.position = Some(index);
+            }
+        }
+        case.projection = projection;
+        Ok(case)
+    }
+
+    #[doc = "# Errors\nReturns a rendering, projection, binding or solver error."]
+    pub fn verify_as<P: Projection, Q: UnmappedQuery<A>>(
+        &self,
+        query: Q,
+        row: &P,
+        laws: &[Law<I, P::Row>],
+    ) -> Result<Report, CheckError> {
+        self.run(self.query_as(query, row, laws)?)
     }
 
     #[doc = "# Errors\nReturns an error for a mismatched projection, failed check or violation."]
@@ -355,21 +418,7 @@ impl<A, I> Verifier<A, I> {
         row: &P,
         laws: &[Law<I, P::Row>],
     ) -> Result<()> {
-        let mut case = QuerySpec::from_laws(query.render_unmapped()?, laws);
-        let mut projection: Vec<_> = row.fields().into_iter().map(Field::mapping).collect();
-        for key in &case.projection {
-            if !projection.contains(key) {
-                let columns = projection.iter().map(|key| key.column.clone()).collect();
-                return Err(key.mismatch(columns).into());
-            }
-        }
-        if Q::POSITIONAL {
-            for (index, key) in projection.iter_mut().enumerate() {
-                key.position = Some(index);
-            }
-        }
-        case.projection = projection;
-        self.run(case)?.assert()
+        self.verify_as(query, row, laws)?.assert()
     }
 
     fn run(&self, case: QuerySpec<I>) -> Result<Report, CheckError> {
