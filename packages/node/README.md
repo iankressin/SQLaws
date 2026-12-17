@@ -1,24 +1,30 @@
-# @sqlws/node
+# sqlws
 
 Check the SQL your TypeScript application builds. Pass a query and the laws its rows must satisfy. [sqlws](https://github.com/iankressin/sqlws) proves each law for every input up to a row limit, or shows the rows that break it. Checks need no database and never run your query.
 
-You need Node 20.19 or later and the `sqlws` command. Set `SQLWS_BIN` to its path if it is not on your `PATH`. The package works with Drizzle 0.44 and 0.45, and with TypeORM 0.3.20 or later and 1.x.
-
-To try this checkout, build the CLI and the local package from the repository root. To run the TypeScript test sources directly, use Node 22.18 or later.
-
 ```sh
-cargo build -p sqlws
-npm ci --prefix packages/node
-npm run build --prefix packages/node
-SQLWS_BIN="$PWD/target/debug/sqlws" npm test --prefix packages/node
+npm install sqlws
 ```
 
-In the consuming application, use `npm install --save-dev /path/to/sqlws/packages/node` and point `SQLWS_BIN` at the binary you built.
+Use Node.js 20.19 or later. npm installs a matching native verifier with Z3 included.
+Keep optional dependencies enabled. You can disable install scripts. No Rust toolchain,
+separate CLI, or database server is required.
+
+| Platform | Architectures |
+| --- | --- |
+| macOS 13.3 or later | Apple silicon and Intel |
+| Linux with glibc | x64 and arm64 |
+| Linux with musl (Alpine) | x64 |
+| Windows | x64 |
+
+Use the ORM already installed in your application. The adapters support Drizzle 0.44 and 0.45,
+TypeORM 0.3.20 or later and 1.x, and Prisma statements or query events.
+For raw SQL, pass a schema file to `sqlws.fromFile`.
 
 ## Check a Drizzle query
 
 ```ts
-import { sqlws } from "@sqlws/node"
+import { sqlws } from "sqlws"
 import { count, eq } from "drizzle-orm"
 import { test } from "node:test"
 import { db, orders, payments } from "./schema"
@@ -86,7 +92,7 @@ Prisma leaves middleware out of `toSql`. If middleware rewrites your statement, 
 For clients with [query events](https://www.prisma.io/docs/orm/v7/prisma-client/observability-and-logging/logging), enable `log: [{ emit: "event", level: "query" }]` on your test client. Capturing events requires running the operation against a test database.
 
 ```ts
-import type { PrismaQueryEvent } from "@sqlws/node"
+import type { PrismaQueryEvent } from "sqlws"
 
 const events: PrismaQueryEvent[] = []
 prisma.$on("query", (event) => {
@@ -116,7 +122,7 @@ Use SQL names here. Every verifier has `assertSql`.
 To check table and column names as you type, generate them from the schema file.
 
 ```sh
-sqlws generate --schema schema.toml --lang typescript
+npx sqlws generate --schema schema.toml --lang typescript
 ```
 
 ```ts

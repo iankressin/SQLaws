@@ -4,7 +4,7 @@ import { getTableConfig, PgSelectQueryBuilderBase, PgTable } from "drizzle-orm/p
 
 import type { DrizzleQuery } from "./drizzle-types.ts"
 import { CheckError } from "./errors.ts"
-import type { Axiom } from "./request.ts"
+import { type Constraint, relation } from "./request.ts"
 import type { AdapterTables, DescribedTable } from "./source.ts"
 import { modeledType } from "./sql-type.ts"
 import { type InputTable, unknownName } from "./tables.ts"
@@ -98,10 +98,10 @@ function describeTable(
   nameOf: ColumnName,
 ): DescribedTable {
   const config = getTableConfig(table)
-  const axioms: Axiom[] = []
+  const axioms: Constraint[] = []
   const omitted = config.checks.map((check) => `check ${check.name} on ${name}`)
   const addUnique = (columns: readonly Column[], nullsDistinct: boolean) => {
-    axioms.push({ kind: "unique", table: name, schema, columns: columns.map(nameOf), nulls_distinct: nullsDistinct })
+    axioms.push({ table: relation({ name, schema }), constraint: { columns: columns.map(nameOf), nullsDistinct } })
   }
 
   const primaryKeys = [
@@ -136,13 +136,10 @@ function describeTable(
       omitted.push(`foreign key ${key.getName()} on ${name}, whose parent table is not in tables`)
     } else {
       axioms.push({
-        kind: "foreign_key",
-        child_table: name,
-        child_schema: schema,
-        child_column: nameOf(child),
-        parent_table: target.name,
-        parent_schema: target.schema,
-        parent_column: nameOf(parent),
+        child: relation({ name, schema }),
+        childColumn: nameOf(child),
+        parent: relation(target),
+        parentColumn: nameOf(parent),
       })
     }
   }
@@ -153,7 +150,7 @@ function describeTable(
     type: modeledType(column.getSQLType()),
     nullable: !column.notNull && !required.has(nameOf(column)),
   }))
-  return { table: { name, schema, columns }, axioms, omitted }
+  return { table: { ...relation({ name, schema }), columns }, axioms, omitted }
 }
 
 function indexedColumns(indexed: IndexColumns, { columns }: TableConfig): readonly Column[] | undefined {

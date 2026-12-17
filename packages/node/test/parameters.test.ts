@@ -5,7 +5,7 @@ import { and, eq, sql } from "drizzle-orm"
 
 import { sqlws } from "../src/index.ts"
 import { db, orders } from "./fixtures/drizzle.ts"
-import { onlyQuery, schemaFile, stubSqlws } from "./stub.ts"
+import { onlyQuery, schemaFile, captureRequest } from "./stub.ts"
 
 const open = () => sqlws.fromDrizzle({ tables: { orders } })
 
@@ -17,18 +17,18 @@ function lookup() {
 }
 
 test("a named override follows its parameter to the rendered position", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await open()
   const query = sqlws.withParams(lookup(), { order: sqlws.fixed(42) })
   await verifier.assert(query, (law) => [law.unique("orderId")])
-  assert.deepEqual(onlyQuery(await request()).parameters, [
+  assert.deepEqual(onlyQuery(request()).parameters, [
     { position: 1, name: "customer" },
     { position: 2, name: "order", fixed: { Int: "42" } },
   ])
 })
 
 test("one name at several positions stays one input", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await open()
   const id = sql.placeholder("id")
   const query = db
@@ -38,25 +38,25 @@ test("one name at several positions stays one input", async (t) => {
   await verifier.assert(sqlws.withParams(query, { id: sqlws.symbolic({ nullable: false }) }), (law) => [
     law.unique("orderId"),
   ])
-  assert.deepEqual(onlyQuery(await request()).parameters, [
+  assert.deepEqual(onlyQuery(request()).parameters, [
     { position: 1, name: "id", nullable: false },
     { position: 2, name: "id", nullable: false },
   ])
 })
 
 test("sample values stay out of the request", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await open()
   const query = db.select({ orderId: orders.orderId }).from(orders).where(eq(orders.customerId, 31337))
   await verifier.assert(query, (law) => [law.unique("orderId")])
-  const sent = onlyQuery(await request())
+  const sent = onlyQuery(request())
   assert.equal(sent.parameters, undefined)
   assert.match(sent.sql, /\$1/)
   assert.doesNotMatch(JSON.stringify(sent), /31337/)
 })
 
 test("every listed position reaches sqlws, even one without a restriction", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await sqlws.fromFile(schemaFile)
   const query = sqlws.withParams("SELECT order_id FROM orders WHERE a = $1 AND b = $2 AND c = $3 AND d = $4", [
     sqlws.symbolic(),
@@ -65,7 +65,7 @@ test("every listed position reaches sqlws, even one without a restriction", asyn
     sqlws.fixed(null, { type: "date" }),
   ])
   await verifier.assertSql(query, (law) => [law.unique("order_id")])
-  assert.deepEqual(onlyQuery(await request()).parameters, [
+  assert.deepEqual(onlyQuery(request()).parameters, [
     { position: 1 },
     { position: 2, fixed: { Int: "1180591620717411303424" } },
     { position: 3, fixed: { Text: "it's" } },
@@ -74,7 +74,7 @@ test("every listed position reaches sqlws, even one without a restriction", asyn
 })
 
 test("an unknown parameter name stops the check", async (t) => {
-  await stubSqlws(t)
+  captureRequest(t)
   const verifier = await open()
   const query = sqlws.withParams(lookup(), { store: sqlws.fixed(1) })
   await assert.rejects(

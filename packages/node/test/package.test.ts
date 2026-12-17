@@ -11,6 +11,7 @@ test("the built package loads without an ORM and names the one it needs", async 
   const folder = await mkdtemp(join(tmpdir(), "sqlws-node-"))
   t.after(() => rm(folder, { recursive: true }))
   await cp(new URL("../dist", import.meta.url), join(folder, "dist"), { recursive: true })
+  await cp(new URL("../native", import.meta.url), join(folder, "native"), { recursive: true })
   await writeFile(join(folder, "package.json"), '{ "type": "module" }')
   const entry = pathToFileURL(join(folder, "dist", "index.js")).href
   const { sqlws }: typeof import("../src/index.ts") = await import(entry)

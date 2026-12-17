@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import { CheckError, type PrismaQueryEvent, type PrismaStatement, type Report, sqlws } from "../src/index.ts"
 import * as generated from "./fixtures/sqlws.generated.ts"
-import { onlyQuery, realVerifier, schemaFile, stubSqlws } from "./stub.ts"
+import { onlyQuery, schemaFile, captureRequest } from "./stub.ts"
 
 const listSql = `SELECT "public"."orders"."order_id", "public"."orders"."customer_id"
   FROM "public"."orders" WHERE "public"."orders"."customer_id" = $1`
@@ -28,14 +28,14 @@ const open = () => sqlws.fromPrisma({ schemaFile })
 const statuses = ({ results }: Report) => results.map(({ status }) => status)
 
 test("statements and query events send their SQL and nothing else", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await open()
   await verifier.assertEach(
     { statement: statement(listSql, ["secret-31337"]), event: queryEvent(listSql, '["secret-31337"]') },
     (law) => [law.unique("order_id")],
   )
-  const sent = await request()
-  const laws = [{ kind: "unique", columns: ["order_id"] }]
+  const sent = request()
+  const laws = [{ columns: ["order_id"] }]
   const projection = [{ field: "order_id", column: "order_id" }]
   assert.deepEqual(sent.queries, [
     { name: "statement", sql: listSql, laws, projection },
@@ -45,7 +45,7 @@ test("statements and query events send their SQL and nothing else", async (t) =>
 })
 
 test("sample values are never read and the input never changes", async (t) => {
-  await stubSqlws(t)
+  captureRequest(t)
   const verifier = await open()
   const unreadable = (field: string) => ({
     enumerable: true,
@@ -77,11 +77,11 @@ test("sample values are never read and the input never changes", async (t) => {
 })
 
 test("overrides go by position because Prisma statements carry no names", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await open()
   const query = statement(listSql, [31337])
   await verifier.assert(sqlws.withParams(query, [sqlws.fixed(7, { type: "int" })]), (law) => [law.unique("order_id")])
-  assert.deepEqual(onlyQuery(await request()).parameters, [{ position: 1, type: "int", fixed: { Int: "7" } }])
+  assert.deepEqual(onlyQuery(request()).parameters, [{ position: 1, type: "int", fixed: { Int: "7" } }])
   for (const unnamed of [query, queryEvent(listSql, "[31337]")]) {
     await assert.rejects(
       verifier.assert(sqlws.withParams(unnamed, { customerId: sqlws.fixed(7) }), (law) => [law.unique("order_id")]),
@@ -91,7 +91,7 @@ test("overrides go by position because Prisma statements carry no names", async 
 })
 
 test("withProjection names results and rejects any other property", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await sqlws.fromPrisma({ schema: generated.schema })
   const report = sqlws.withProjection(statement(reportSql('"p"."payment_id"')), {
     orderId: "order_id",
@@ -100,7 +100,7 @@ test("withProjection names results and rejects any other property", async (t) =>
   await verifier.assert(report, (law) => [
     law.preservesCount(generated.payments, { output: "payments", by: { input: "order_id", output: "orderId" } }),
   ])
-  const sent = onlyQuery(await request())
+  const sent = onlyQuery(request())
   assert.deepEqual(sent.projection, [
     { field: "payments", column: "payment_count" },
     { field: "orderId", column: "order_id" },
@@ -108,10 +108,7 @@ test("withProjection names results and rejects any other property", async (t) =>
   assert.deepEqual(sent.laws, [
     {
       kind: "preserves_count",
-      input_schema: "public",
-      input_table: "payments",
-      output_column: "payment_count",
-      by: [["order_id", "order_id"]],
+      count: { input: { name: "payments", schema: "public" }, output: "payment_count", by: [["order_id", "order_id"]] },
     },
   ])
   const misspelled: string = "order_id"
@@ -142,7 +139,7 @@ const unusable: Readonly<Record<string, unknown>> = {
 }
 
 test("anything but one Prisma statement stops the check", async (t) => {
-  await stubSqlws(t)
+  captureRequest(t)
   const verifier = await open()
   for (const [kind, query] of Object.entries(unusable)) {
     await assert.rejects(
@@ -162,7 +159,7 @@ test("fromPrisma needs exactly one schema", async () => {
   )
 })
 
-test("Prisma statements find the unpaid order and prove the corrected report", realVerifier, async () => {
+test("Prisma statements find the unpaid order and prove the corrected report", async () => {
   const verifier = await sqlws.fromPrisma({ schema: generated.schema })
   const reports = await verifier.verifyEach(
     {
@@ -184,7 +181,7 @@ test("Prisma statements find the unpaid order and prove the corrected report", r
   )
 })
 
-test("a Prisma parameter covers every value until a position fixes it", realVerifier, async () => {
+test("a Prisma parameter covers every value until a position fixes it", async () => {
   const verifier = await open()
   const query = queryEvent(
     'SELECT "o"."customer_id" FROM "public"."orders" AS "o" WHERE "o"."order_id" = 1 OR "o"."order_id" = $1',
@@ -200,7 +197,7 @@ test("a Prisma parameter covers every value until a position fixes it", realVeri
   await assert.rejects(check(sqlws.withParams(query, [sqlws.symbolic(), sqlws.symbolic()])), /parameter \$2/)
 })
 
-test("a fixed zero offset preserves duplicate matches and the replay value", realVerifier, async () => {
+test("a fixed zero offset preserves duplicate matches and the replay value", async () => {
   const verifier = await open()
   const event = queryEvent(`${listSql} OFFSET $2`, "[7,0]")
   const atOffset = (offset: number) => sqlws.withParams(event, [sqlws.symbolic(), sqlws.fixed(offset)])
@@ -213,7 +210,7 @@ test("a fixed zero offset preserves duplicate matches and the replay value", rea
   await assert.rejects(verifier.verify(atOffset(1), (law) => [law.unique("customer_id")]), /OFFSET/)
 })
 
-test("statements sqlws cannot check raise CheckError", realVerifier, async () => {
+test("statements sqlws cannot check raise CheckError", async () => {
   const verifier = await open()
   const cases = [
     [queryEvent(`${listSql} OFFSET $2`, "[7,0]"), /LIMIT\/OFFSET/],

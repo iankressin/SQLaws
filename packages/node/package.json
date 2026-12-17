@@ -1,5 +1,6 @@
 {
-  "name": "@sqlws/node",
+  "name": "sqlws",
+  "private": true,
   "version": "0.8.4",
   "description": "Check the SQL your TypeScript application builds against laws its results must satisfy",
   "license": "MIT OR Apache-2.0",
@@ -15,15 +16,42 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "bin": {
+    "sqlws": "./dist/cli.js"
+  },
+  "napi": {
+    "name": "sqlws",
+    "package": {
+      "name": "@sqlws/native"
+    },
+    "triples": {
+      "defaults": false,
+      "additional": [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        "x86_64-pc-windows-msvc"
+      ]
+    }
+  },
   "engines": {
     "node": ">=20.19"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json",
+    "build:native": "napi build native --cargo-cwd ../../crates/node --platform --js index.cjs --dts index.d.cts --no-const-enum --cargo-flags=--locked",
+    "prebuild:ts": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build:ts": "tsc -p tsconfig.build.json",
+    "build": "npm run build:native && npm run build:ts",
+    "check:ts": "tsc -p tsconfig.json",
+    "typecheck": "npm run build:native && npm run check:ts",
     "pretest": "npm run build",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "npm run test:ts",
+    "test:ts": "node --test \"test/**/*.test.ts\"",
+    "pack:platform": "napi create-npm-dir --target . && node scripts/pack.mjs",
+    "test:install": "node scripts/smoke.mjs",
+    "publish:packages": "node scripts/publish.mjs"
   },
   "peerDependencies": {
     "drizzle-orm": ">=0.44 <1",
@@ -38,6 +66,7 @@
     }
   },
   "devDependencies": {
+    "@napi-rs/cli": "2.18.4",
     "@types/node": "^24.0.0",
     "drizzle-orm": "^0.45.4",
     "pg": "^8.16.0",

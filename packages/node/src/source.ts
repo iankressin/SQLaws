@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 
 import { CheckError } from "./errors.ts"
-import type { Axiom, Schema, Table } from "./request.ts"
+import type { Constraint, Schema, Table } from "./request.ts"
 import { type GeneratedSchema, resolveGeneratedTable, resolveSqlTable, type ResolveTable } from "./tables.ts"
 
 export interface SchemaSource {
@@ -18,7 +18,7 @@ export interface SchemaOverride {
 
 export interface DescribedTable {
   readonly table: Table
-  readonly axioms: readonly Axiom[]
+  readonly axioms: readonly Constraint[]
   readonly omitted: readonly string[]
 }
 

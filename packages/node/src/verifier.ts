@@ -1,7 +1,7 @@
 import { CheckError } from "./errors.ts"
 import type { OutputKey } from "./keys.ts"
 import { inputAxioms, type InputAxioms, queryLaws, type QueryLaws } from "./laws.ts"
-import { verify } from "./process.ts"
+import { verify } from "./native.ts"
 import { asScoped, bindParameters, type ParameterOverrides, type ScopedQuery } from "./query.ts"
 import { hasPassed, type Report, ViolationError } from "./report.ts"
 import type { Axiom, Law, Query } from "./request.ts"
@@ -50,7 +50,7 @@ export class SqlVerifier<Table> {
   ): Promise<Report> {
     const { query, overrides } = asScoped<string>(sql)
     const declared = laws(queryLaws(this.source.resolveTable, (label) => label))
-    return this.submitOne({ name, sql: query, bound, ...checks(name, declared, overrides, []) })
+    return this.submitOne({ name, sql: query, ...checks(name, bound, declared, overrides, []) })
   }
 
   async assertSql(sql: Checkable<string>, laws: DeclareLaws<Table, string>, options?: CheckOptions): Promise<void> {
@@ -69,9 +69,9 @@ export class SqlVerifier<Table> {
     return report
   }
 
-  protected async submit(queries: readonly Query[]): Promise<readonly Report[]> {
+  protected async submit(queries: Query[]): Promise<readonly Report[]> {
     const { name, schema, omitted } = this.source
-    const reports = await verify({ version: 1, schema, axioms: this.axioms, queries })
+    const reports = await verify({ schema, axioms: [...this.axioms], queries })
     return reports.map((report) => ({ ...report, schemaSource: name, omittedConstraints: omitted }))
   }
 }
@@ -142,8 +142,7 @@ export class QueryVerifier<Table, Builder extends object> extends SqlVerifier<Ta
     return {
       name,
       sql: rendered.sql,
-      bound,
-      ...checks(name, declared, overrides, rendered.parameterNames),
+      ...checks(name, bound, declared, overrides, rendered.parameterNames),
       projection: Array.from(projection, ([field, label]) => ({ field, column: label })),
     }
   }
@@ -151,6 +150,7 @@ export class QueryVerifier<Table, Builder extends object> extends SqlVerifier<Ta
 
 function checks(
   name: string,
+  bound: number | undefined,
   laws: readonly Law[],
   overrides: ParameterOverrides | undefined,
   parameterNames: readonly (string | undefined)[],
@@ -158,8 +158,15 @@ function checks(
   if (laws.length === 0) {
     throw new CheckError(`Declare at least one law for ${name}.`)
   }
+  if (bound !== undefined && (!Number.isInteger(bound) || bound < 1 || bound > 0xffff_ffff)) {
+    throw new CheckError("The row bound must be a positive 32-bit integer.")
+  }
   const parameters = bindParameters(overrides, parameterNames)
-  return { laws, parameters: parameters.length > 0 ? parameters : undefined }
+  return {
+    laws: [...laws],
+    ...(bound === undefined ? {} : { bound }),
+    ...(parameters.length === 0 ? {} : { parameters }),
+  }
 }
 
 function declaredColumn(columns: ReadonlyMap<string, string>, field: string): string {

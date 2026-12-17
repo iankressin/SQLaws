@@ -8,7 +8,7 @@ import { DataSource, EntitySchema } from "typeorm"
 import { CheckError, defineSchema, type Report, sqlws, ViolationError } from "../src/index.ts"
 import { db, orders, payments } from "./fixtures/drizzle.ts"
 import { offlineDataSource, Order } from "./fixtures/typeorm.ts"
-import { realVerifier, schemaFile } from "./stub.ts"
+import { schemaFile } from "./stub.ts"
 
 const visits = pgTable("visits", {
   customerId: integer("customer_id").notNull(),
@@ -57,7 +57,7 @@ async function refuses(check: Promise<unknown>, message: RegExp) {
   })
 }
 
-test("Drizzle values stay symbolic and the counterexample names the ones it chose", realVerifier, async () => {
+test("Drizzle values stay symbolic and the counterexample names the ones it chose", async () => {
   const verifier = await sqlws.fromDrizzle({ tables: { visits } })
   const query = db
     .select({ customerId: visits.customerId })
@@ -78,7 +78,7 @@ test("Drizzle values stay symbolic and the counterexample names the ones it chos
   assert.ok(matching !== undefined && matching.length >= 2)
 })
 
-test("a name follows the store through reordered filters and a position does not", realVerifier, async () => {
+test("a name follows the store through reordered filters and a position does not", async () => {
   const verifier = await sqlws.fromDrizzle({ tables: { visits } })
   const byCustomer = eq(visits.customerId, sql.placeholder("customerId"))
   const byStore = eq(visits.storeId, sql.placeholder("storeId"))
@@ -104,7 +104,7 @@ test("a name follows the store through reordered filters and a position does not
   }
 })
 
-test("one Drizzle name links two positions and equal samples do not", realVerifier, async () => {
+test("one Drizzle name links two positions and equal samples do not", async () => {
   const base = await sqlws.fromDrizzle({ tables: { prices } })
   const verifier = base.withAxioms((axiom) => [
     axiom.noOverlap(prices, { start: "startsAt", end: "endsAt", by: "planId" }),
@@ -133,7 +133,7 @@ test("one Drizzle name links two positions and equal samples do not", realVerifi
   assert.deepEqual(touching.parameters.get(1), touching.parameters.get(2))
 })
 
-test("TypeORM reuses one position for a repeated name", realVerifier, async () => {
+test("TypeORM reuses one position for a repeated name", async () => {
   const dataSource = new DataSource({ type: "postgres", entities: [priceSchema] })
   await dataSource["buildMetadatas"]()
   const base = await sqlws.fromTypeORM({ dataSource, entities: [Price] })
@@ -151,7 +151,7 @@ test("TypeORM reuses one position for a repeated name", realVerifier, async () =
   assert.equal(status(await verifier.verify(active("<="), (law) => [law.unique("planId")])), "violated")
 })
 
-test("TypeORM fixes a named value beside a spread list", realVerifier, async () => {
+test("TypeORM fixes a named value beside a spread list", async () => {
   const dataSource = await offlineDataSource()
   const verifier = await sqlws.fromTypeORM({ dataSource, entities: [Order] })
   const query = dataSource
@@ -170,7 +170,7 @@ test("TypeORM fixes a named value beside a spread list", realVerifier, async () 
   ])
 })
 
-test("raw SQL links repeated positions and keeps separate ones apart", realVerifier, async () => {
+test("raw SQL links repeated positions and keeps separate ones apart", async () => {
   const base = await sqlws.fromDrizzle({ tables: { prices } })
   const verifier = base.withAxioms((axiom) => [
     axiom.noOverlap(prices, { start: "startsAt", end: "endsAt", by: "planId" }),
@@ -183,14 +183,14 @@ test("raw SQL links repeated positions and keeps separate ones apart", realVerif
   assert.equal(status(await verifier.verifySql(pinned, (law) => [law.unique("plan_id")])), "proven")
 })
 
-test("a parameter in an unused CTE still has a counterexample value", realVerifier, async () => {
+test("a parameter in an unused CTE still has a counterexample value", async () => {
   const verifier = await sqlws.fromFile(schemaFile)
   const query = "WITH u AS (SELECT order_id FROM orders WHERE order_id = $1) SELECT customer_id FROM orders"
   const report = await verifier.verifySql(query, (law) => [law.unique("customer_id")])
   assert.equal(counterexample(report).parameters.has(1), true)
 })
 
-test("NULL is checked unless the parameter excludes it", realVerifier, async () => {
+test("NULL is checked unless the parameter excludes it", async () => {
   const verifier = await sqlws.fromFile(schemaFile)
   const optionalFilter = "SELECT customer_id FROM orders WHERE $1 IS NULL OR order_id = $1"
   const check = (query: Parameters<typeof verifier.verifySql>[0]) =>
@@ -210,7 +210,7 @@ test("NULL is checked unless the parameter excludes it", realVerifier, async () 
   }
 })
 
-test("fixed text becomes the declared type without rounding", realVerifier, async () => {
+test("fixed text becomes the declared type without rounding", async () => {
   const ledger = pgTable("ledger", {
     amount: numeric({ precision: 30, scale: 2 }),
     size: integer(),
@@ -246,7 +246,7 @@ test("fixed text becomes the declared type without rounding", realVerifier, asyn
   assert.deepEqual([...parameters.keys()], [1, 2, 3, 4, 5, 6])
 })
 
-test("Rust resolves fixed input text using the session and preserves exact numeric values", realVerifier, async () => {
+test("Rust resolves fixed input text using the session and preserves exact numeric values", async () => {
   const schema = defineSchema(
     `[session]
 date_order = "DMY"
@@ -281,7 +281,7 @@ columns = [{ name = "id", type = "int" }]`,
   ])
 })
 
-test("overrides that do not fit the statement raise CheckError", realVerifier, async () => {
+test("overrides that do not fit the statement raise CheckError", async () => {
   const verifier = await sqlws.fromDrizzle({ tables: { visits } })
   const both = sql.placeholder("both")
   const shared = db
@@ -304,7 +304,7 @@ test("overrides that do not fit the statement raise CheckError", realVerifier, a
   await refuses(checkRaw([{ ...sqlws.fixed(null), nullable: false }]), /fixed NULL.*not nullable/)
 })
 
-test("LIMIT, LIKE and opaque comparisons need a value sqlws can model", realVerifier, async () => {
+test("LIMIT, LIKE and opaque comparisons need a value sqlws can model", async () => {
   const verifier = await sqlws.fromDrizzle({ tables: { orders } })
   const firstOrders = db
     .select({ customerId: orders.customerId })
@@ -341,7 +341,7 @@ columns = [{ name = "name", type = "text", nullable = false }]`,
   await refuses(byToken.verify(found, (law) => [law.unique("id")]), /\$1 of an opaque type/)
 })
 
-test("each case of a batch keeps its own parameters", realVerifier, async () => {
+test("each case of a batch keeps its own parameters", async () => {
   const verifier = await sqlws.fromDrizzle({ tables: { orders, payments } })
   const listOrders = (customer?: number) => {
     const query = db.select({ customerId: orders.customerId }).from(orders).$dynamic()

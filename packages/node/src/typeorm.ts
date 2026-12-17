@@ -1,5 +1,5 @@
 import { CheckError } from "./errors.ts"
-import type { Axiom } from "./request.ts"
+import { type Constraint, relation } from "./request.ts"
 import type { AdapterTables, DescribedTable } from "./source.ts"
 import { modeledType } from "./sql-type.ts"
 import { type InputTable, unknownName } from "./tables.ts"
@@ -202,13 +202,13 @@ function describeEntity(
   driver: Driver,
 ): DescribedTable {
   const { tableName: name, schema } = metadata
-  const axioms: Axiom[] = []
+  const axioms: Constraint[] = []
   const omitted = [
     ...metadata.checks.map((check) => `check ${check.name} on ${name}`),
     ...metadata.exclusions.map((exclusion) => `exclusion ${exclusion.name} on ${name}`),
   ]
   const addUnique = (columns: readonly ColumnMetadata[], nullsDistinct: boolean) => {
-    axioms.push({ kind: "unique", table: name, schema, columns: columns.map(databaseName), nulls_distinct: nullsDistinct })
+    axioms.push({ table: relation({ name, schema }), constraint: { columns: columns.map(databaseName), nullsDistinct } })
   }
 
   if (metadata.primaryColumns.length > 0) {
@@ -234,13 +234,10 @@ function describeEntity(
       omitted.push(`foreign key ${key.name} on ${name}, whose parent entity is not in entities`)
     } else {
       axioms.push({
-        kind: "foreign_key",
-        child_table: name,
-        child_schema: schema,
-        child_column: child.databaseName,
-        parent_table: target.name,
-        parent_schema: target.schema,
-        parent_column: parent.databaseName,
+        child: relation({ name, schema }),
+        childColumn: child.databaseName,
+        parent: relation(target),
+        parentColumn: parent.databaseName,
       })
     }
   }
@@ -252,7 +249,7 @@ function describeEntity(
       type: columnType(column, driver),
       nullable: column.isNullable && !column.isPrimary,
     }))
-  return { table: { name, schema, columns }, axioms, omitted }
+  return { table: { ...relation({ name, schema }), columns }, axioms, omitted }
 }
 
 function databaseName(column: ColumnMetadata): string {

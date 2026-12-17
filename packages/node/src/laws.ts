@@ -1,5 +1,6 @@
+import binding from "../native/index.cjs"
 import type { ColumnOf } from "./keys.ts"
-import type { Axiom, CountKind, KeyPair, Law } from "./request.ts"
+import { type Axiom, type ColumnKind, type Constraint, type CountKind, type KeyPair, type Law, relation } from "./request.ts"
 import type { InputTable, ResolveTable } from "./tables.ts"
 
 type OneOrMore<T> = T | readonly [T, ...T[]]
@@ -92,28 +93,36 @@ export interface InputAxioms<Table> {
 
 type Rename = (key: string) => string
 
+
 export function queryLaws(resolveTable: ResolveTable, output: Rename): QueryLaws<unknown, string> {
   const count =
     (kind: CountKind): CountLaw<unknown, string> =>
     (table, options = {}) => {
       const input = resolveTable(table)
-      return { kind, ...inputTable(input), ...countFields(options, input.column, output), filtered: options.filtered }
+      return {
+        kind,
+        count: {
+          input: relation(input),
+          ...countOutput(options, output),
+          ...keyPairs(options.by, input.column, output),
+          ...filter(options),
+        },
+      }
     }
   return {
-    unique: (columns, options) => ({ kind: "unique", ...uniqueFields(columns, options, output) }),
-    notNull: (column) => ({ kind: "not_null", column: output(column) }),
-    finite: (column) => ({ kind: "finite", column: output(column) }),
-    noOverlap: (options) => ({ kind: "no_overlap", ...overlapFields(options, output) }),
-    preservesCount: count("preserves_count"),
-    atMostOnce: count("at_most_once"),
-    atLeastOnce: count("at_least_once"),
+    unique: (columns, options) => uniqueFields(columns, options, output),
+    notNull: (column) => ({ kind: binding.ColumnKind.NotNull, column: output(column) }),
+    finite: (column) => ({ kind: binding.ColumnKind.Finite, column: output(column) }),
+    noOverlap: (options) => overlapFields(options, output),
+    preservesCount: count(binding.CountKind.PreservesCount),
+    atMostOnce: count(binding.CountKind.AtMostOnce),
+    atLeastOnce: count(binding.CountKind.AtLeastOnce),
     preservesSum: (table, options) => {
       const input = resolveTable(table)
       return {
-        kind: "preserves_sum",
-        ...inputTable(input),
-        ...sumFields(options, input.column, output),
-        filtered: options.filtered,
+        count: { input: relation(input), ...keyPairs(options.by, input.column, output), ...filter(options) },
+        inputColumn: input.column(options.input),
+        outputColumn: output(options.output),
       }
     },
   }
@@ -123,105 +132,89 @@ export function inputAxioms(resolveTable: ResolveTable): InputAxioms<unknown> {
   const count =
     (kind: CountKind): CountAxiom<unknown> =>
     (input, output, options = {}) => {
-      const [from, to] = [resolveTable(input), resolveTable(output)]
-      return {
-        kind,
-        ...inputTable(from),
-        ...outputTable(to),
-        ...countFields(options, from.column, to.column),
-        because: options.because,
-      }
+      const from = resolveTable(input)
+      const to = resolveTable(output)
+      const tables = pairing(from, to, options.by)
+      return assumption({ kind, tables, ...countOutput(options, to.column) }, options.because)
     }
   const column =
-    (kind: "not_null" | "finite"): ColumnAxiom<unknown> =>
+    (kind: ColumnKind): ColumnAxiom<unknown> =>
     (table, name, { because } = {}) => {
       const on = resolveTable(table)
-      return { kind, ...axiomTable(on), column: on.column(name), because }
+      return assumption({ table: relation(on), constraint: { kind, column: on.column(name) } }, because)
     }
   return {
     unique: (table, columns, options = {}) => {
       const on = resolveTable(table)
-      const fields = uniqueFields(columns, options, on.column)
-      return { kind: "unique", ...axiomTable(on), ...fields, because: options.because }
+      const constraint = uniqueFields(columns, options, on.column)
+      return assumption({ table: relation(on), constraint }, options.because)
     },
-    notNull: column("not_null"),
-    finite: column("finite"),
+    notNull: column(binding.ColumnKind.NotNull),
+    finite: column(binding.ColumnKind.Finite),
     noOverlap: (table, options) => {
       const on = resolveTable(table)
-      return { kind: "no_overlap", ...axiomTable(on), ...overlapFields(options, on.column), because: options.because }
+      const constraint = overlapFields(options, on.column)
+      return assumption({ table: relation(on), constraint }, options.because)
     },
     foreignKey: (child, childColumn, parent, parentColumn, { because } = {}) => {
-      const [from, to] = [resolveTable(child), resolveTable(parent)]
-      return {
-        kind: "foreign_key",
-        child_table: from.name,
-        child_schema: from.schema,
-        child_column: from.column(childColumn),
-        parent_table: to.name,
-        parent_schema: to.schema,
-        parent_column: to.column(parentColumn),
-        because,
-      }
+      const from = resolveTable(child)
+      const to = resolveTable(parent)
+      return assumption({
+        child: relation(from),
+        childColumn: from.column(childColumn),
+        parent: relation(to),
+        parentColumn: to.column(parentColumn),
+      }, because)
     },
-    preservesCount: count("preserves_count"),
-    atMostOnce: count("at_most_once"),
-    atLeastOnce: count("at_least_once"),
+    preservesCount: count(binding.CountKind.PreservesCount),
+    atMostOnce: count(binding.CountKind.AtMostOnce),
+    atLeastOnce: count(binding.CountKind.AtLeastOnce),
     preservesSum: (input, output, options) => {
-      const [from, to] = [resolveTable(input), resolveTable(output)]
-      return {
-        kind: "preserves_sum",
-        ...inputTable(from),
-        ...outputTable(to),
-        ...sumFields(options, from.column, to.column),
-        because: options.because,
-      }
+      const from = resolveTable(input)
+      const to = resolveTable(output)
+      return assumption({
+        tables: pairing(from, to, options.by),
+        inputColumn: from.column(options.input),
+        outputColumn: to.column(options.output),
+      }, options.because)
     },
   }
 }
 
-function axiomTable({ name, schema }: InputTable) {
-  return { table: name, schema }
+function assumption(axiom: Constraint, because?: string): Axiom {
+  return because === undefined ? { axiom } : { axiom, because }
 }
 
-function inputTable({ name, schema }: InputTable) {
-  return { input_table: name, input_schema: schema }
+function pairing(from: InputTable, to: InputTable, by: Keys<string, string> | undefined) {
+  return { input: relation(from), output: relation(to), ...keyPairs(by, from.column, to.column) }
 }
 
-function outputTable({ name, schema }: InputTable) {
-  return { output_table: name, output_schema: schema }
-}
-
-function uniqueFields(columns: OneOrMore<string>, options: UniqueOptions | undefined, rename: Rename) {
-  return { columns: list(columns).map(rename), nulls_distinct: options?.nullsDistinct }
+function uniqueFields(columns: OneOrMore<string>, options: UniqueOptions = {}, rename: Rename) {
+  const fields = { columns: list(columns).map(rename) }
+  return options.nullsDistinct === undefined ? fields : { ...fields, nullsDistinct: options.nullsDistinct }
 }
 
 function overlapFields({ start, end, by }: OverlapOptions<string>, rename: Rename) {
-  return { start: rename(start), end: rename(end), by: by === undefined ? undefined : list(by).map(rename) }
+  const interval = { start: rename(start), end: rename(end) }
+  return by === undefined ? interval : { ...interval, by: list(by).map(rename) }
 }
 
-function countFields({ output: name, by }: CountOptions<string, string>, input: Rename, output: Rename) {
-  return { output_column: name === undefined ? undefined : output(name), by: keyPairs(by, input, output) }
+function countOutput({ output }: CountOptions<string, string>, rename: Rename) {
+  return output === undefined ? {} : { output: rename(output) }
 }
 
-function sumFields(options: SumOptions<string, string>, input: Rename, output: Rename) {
-  return {
-    input_column: input(options.input),
-    output_column: output(options.output),
-    by: keyPairs(options.by, input, output),
-  }
+function filter({ filtered }: FilterOption) {
+  return filtered === undefined ? {} : { filtered }
 }
 
-function keyPairs(
-  keys: Keys<string, string> | undefined,
-  input: Rename,
-  output: Rename,
-): readonly KeyPair[] | undefined {
+function keyPairs(keys: Keys<string, string> | undefined, input: Rename, output: Rename): { by?: KeyPair[] } {
   if (keys === undefined) {
-    return undefined
+    return {}
   }
-  return list(keys).map((key) =>
+  const by = list(keys).map((key): KeyPair =>
     typeof key === "string" ? [input(key), output(key)] : [input(key.input), output(key.output)],
   )
+  return { by }
 }
 
 function list<T>(items: OneOrMore<T>): readonly T[] {

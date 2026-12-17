@@ -374,10 +374,16 @@ To replace **all** inferred constraints while keeping typed keys, pass `Schema::
 
 ### Check a query from TypeScript
 
-Use [`@sqlws/node`](packages/node/README.md) with the matching `sqlws` binary. Choose the adapter explicitly. This example reads the table definitions from Drizzle and checks a selected result property.
+Install [`sqlws`](packages/node/README.md) with Node.js 20.19 or later. npm selects a native verifier for your platform and includes Z3.
+
+```sh
+npm install sqlws
+```
+
+Choose the adapter explicitly. This example reads the table definitions from Drizzle and checks a selected result property.
 
 ```ts
-import { sqlws } from "@sqlws/node"
+import { sqlws } from "sqlws"
 
 const verifier = await sqlws.fromDrizzle({ tables: { orders, payments } })
 const query = db.select({ orderId: orders.orderId }).from(orders)
@@ -496,7 +502,7 @@ JSON
 
 Exit `0` means verification finished. Inspect `reports[].results[].outcome` for `Proven` or `Violated`. A violation includes input and output rows and a witness. Integer cells use decimal strings so JavaScript can read them exactly. Exit `2` indicates an error. A failed request returns `error.message` and no partial results.
 
-`sqlws generate --lang typescript --schema schema.toml` writes `sqlws.generated.ts` beside the schema. The module embeds the TOML and exposes typed table and column names for `@sqlws/node`. Add `--check` to compare the module without writing. Exit `1` means it is missing or stale. An invalid schema, unrelated target file or I/O error yields exit `2`.
+`sqlws generate --lang typescript --schema schema.toml` writes `sqlws.generated.ts` beside the schema. The module embeds the TOML and exposes typed table and column names for the `sqlws` npm package. The npm command `npx sqlws generate` uses the same generator. Add `--check` to compare the module without writing. Exit `1` means it is missing or stale. An invalid schema, unrelated target file or I/O error yields exit `2`.
 
 ### Check SQL without a query file
 
@@ -819,7 +825,7 @@ flowchart LR
 
 ### Workspace architecture
 
-The eight workspace crates form a one-way dependency graph.
+The nine workspace crates form a one-way dependency graph.
 
 | Crate | Role | External Boundary |
 | :--- | :--- | :--- |
@@ -829,6 +835,7 @@ The eight workspace crates form a one-way dependency graph.
 | `crates/solver` | Encodes `ir` plans and claims into Z3 constraints and extracts concrete counterexamples and witness rows. | Owns `z3`. |
 | `crates/macros` | Generates typed input keys for `schema!`. | Reads the schema through the frontend. The generated code uses the caller's name for `sqlws-rs`. |
 | `crates/sqlws-rs` | The Rust API for annotated SQL, application queries and structured reports. | Connects the frontend to the solver. ORM adapters and `schema!` are opt-in features. |
+| `crates/node` | Native Node-API binding for the `sqlws` npm package. | Depends on `sqlws-rs`. Owns napi-rs and generates the native TypeScript declarations. |
 | `crates/cli` | The `sqlws` executable, with the command-line interface and JSON protocol. | Depends on `sqlws-rs`. Owns `clap`, `comfy-table` and `miette`. |
 | `crates/lsp` | Standalone language server (`sqlws-lsp` binary) for directive highlighting, completion, hover, inlay hints, and check-on-save via `sqlws --format json`. | Depends on `frontend` and `ir` only; never links Z3 or the solver. |
 

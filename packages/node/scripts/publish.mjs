@@ -1,0 +1,66 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
+
+const source = JSON.parse(readFileSync("package.json", "utf8"))
+const version = process.env.SQLWS_VERSION ?? source.version
+const prefix = source.napi.package.name + "-"
+const publishing = process.argv.includes("--publish")
+assert.equal(version, source.version)
+assert.match(version, /^\d+\.\d+\.\d+$/)
+
+function archive(platform, name) {
+  const filename = name.replace("@", "").replace("/", "-") + "-" + version + ".tgz"
+  const path = join("artifacts", "npm-" + platform, filename)
+  const manifest = JSON.parse(execFileSync("tar", ["-xOf", path, "package/package.json"], { encoding: "utf8" }))
+  assert.equal(manifest.name, name)
+  assert.equal(manifest.version, version)
+  assert.equal(manifest.repository.url, source.repository.url)
+  const integrity = "sha512-" + createHash("sha512").update(readFileSync(path)).digest("base64")
+  return { path, manifest, integrity }
+}
+
+function packages() {
+  const root = archive("linux-x64-gnu", source.name)
+  const dependencies = Object.entries(root.manifest.optionalDependencies)
+  assert.equal(dependencies.length, source.napi.triples.additional.length)
+  const platforms = dependencies.map(([name, expected]) => {
+    assert.ok(name.startsWith(prefix))
+    assert.equal(expected, version)
+    const platform = name.slice(prefix.length)
+    assert.match(platform, /^[a-z0-9-]+$/)
+    const pkg = archive(platform, name)
+    assert.equal(pkg.manifest.main, `sqlws.${platform}.node`)
+    return pkg
+  })
+  return [...platforms, root]
+}
+
+async function available({ manifest: { name }, integrity }) {
+  const response = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2F")}/${version}`)
+  if (response.status === 404) return false
+  if (!response.ok) throw new Error(`Cannot check ${name}@${version} on npm (HTTP ${response.status})`)
+  const published = await response.json()
+  assert.equal(published.dist.integrity, integrity, `${name}@${version} already exists with different contents`)
+  return true
+}
+
+async function publish(pkg) {
+  if (await available(pkg)) return
+  execFileSync(process.execPath, [
+    process.env.npm_execpath, "publish", pkg.path, "--ignore-scripts", "--access", "public", "--provenance",
+  ], { stdio: "inherit" })
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if (await available(pkg)) return
+    await delay(5000)
+  }
+  throw new Error(`npm has not served ${pkg.manifest.name}@${version} yet`)
+}
+
+for (const pkg of packages()) {
+  process.stdout.write(`Checked ${pkg.manifest.name}@${version}\n`)
+  if (publishing) await publish(pkg)
+}

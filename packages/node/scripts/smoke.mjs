@@ -1,0 +1,66 @@
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { once } from "node:events"
+import { createReadStream, existsSync, readFileSync, readdirSync } from "node:fs"
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { promisify } from "node:util"
+
+const manifest = (folder) => JSON.parse(readFileSync(join(folder, "package.json"), "utf8"))
+const root = manifest("artifacts/package")
+const platforms = readdirSync("npm").map((name) => manifest(join("npm", name)))
+const packages = new Map([root, ...platforms].map((pkg) => [pkg.name, pkg]))
+const tarballs = new Set(readdirSync("artifacts").filter((file) => file.endsWith(".tgz")))
+const { version } = root
+const registry = createServer((request, response) => {
+  const key = decodeURIComponent(request.url.slice(1))
+  const pkg = packages.get(key)
+  if (pkg) {
+    const filename = pkg.name.replace("@", "").replace("/", "-") + "-" + version + ".tgz"
+    const dist = { tarball: url + "/" + filename }
+    response.setHeader("content-type", "application/json")
+    response.end(JSON.stringify({
+      name: pkg.name,
+      "dist-tags": { latest: version },
+      versions: { [version]: { ...pkg, version, dist } },
+    }))
+  } else if (tarballs.has(key)) {
+    createReadStream(join("artifacts", key)).pipe(response)
+  } else {
+    response.writeHead(404).end()
+  }
+})
+
+registry.listen(0, "127.0.0.1")
+await once(registry, "listening")
+const url = "http://127.0.0.1:" + registry.address().port
+const cwd = await mkdtemp(join(tmpdir(), "sqlws-install-"))
+const run = (...args) => promisify(execFile)(process.execPath, args, { cwd })
+
+try {
+  await writeFile(join(cwd, "package.json"), JSON.stringify({ private: true, type: "module" }))
+  await run(process.env.npm_execpath, "install", "sqlws", "--registry", url, "--cache", join(cwd, "cache"),
+    "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=0")
+  const installed = join(cwd, "node_modules", "sqlws")
+  assert.equal(manifest(installed).version, version)
+  assert.deepEqual(readdirSync(join(installed, "native")).sort(), ["index.cjs", "index.d.cts"])
+  assert.equal(readdirSync(join(cwd, "node_modules", "@sqlws")).length, 1)
+  assert.ok(!existsSync(join(installed, "dist", "process.js")))
+  await copyFile("test/fixtures/schema.toml", join(cwd, "schema.toml"))
+  await run(join(installed, root.bin.sqlws), "generate", "--schema", "schema.toml", "--lang", "typescript")
+  await writeFile(join(cwd, "consumer.ts"), [
+    'import { sqlws } from "sqlws"',
+    'import { schema } from "./sqlws.generated.js"',
+    'const verifier = await sqlws.fromSchema(schema)',
+    'await verifier.assertSql("SELECT order_id FROM orders", (law) => [law.unique("order_id")])',
+  ].join("\n"))
+  await run(resolve("node_modules/typescript/bin/tsc"), "--strict", "--target", "ES2022", "--module", "NodeNext",
+    "--verbatimModuleSyntax", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "consumer.ts")
+  await run("consumer.js")
+  process.stdout.write(`Installed and verified sqlws@${version} on ${process.platform}-${process.arch}\n`)
+} finally {
+  registry.close()
+  await rm(cwd, { recursive: true, force: true })
+}

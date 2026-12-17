@@ -1,9 +1,20 @@
+import binding from "../native/index.cjs"
 import { CheckError } from "./errors.ts"
 import type { OutputKey } from "./keys.ts"
-import type { FixedValue, Parameter as WireParameter } from "./request.ts"
+import type { FixedValue, Parameter as NativeParameter } from "./request.ts"
 import { unknownName } from "./tables.ts"
 
-export type ParameterType = "int" | "bool" | "text" | "numeric" | "date" | "timestamp" | "timestamptz"
+export type ParameterType = `${binding.ParameterType}`
+
+const parameterTypes = {
+  int: binding.ParameterType.Int,
+  bool: binding.ParameterType.Bool,
+  text: binding.ParameterType.Text,
+  numeric: binding.ParameterType.Numeric,
+  date: binding.ParameterType.Date,
+  timestamp: binding.ParameterType.Timestamp,
+  timestamptz: binding.ParameterType.Timestamptz,
+} satisfies Record<ParameterType, binding.ParameterType>
 
 export interface Parameter {
   readonly fixed?: FixedValue
@@ -80,12 +91,18 @@ export function asScoped<Query>(query: Query | ScopedQuery<Query, string>): Scop
 export function bindParameters(
   overrides: ParameterOverrides = [],
   names: readonly (string | undefined)[],
-): readonly WireParameter[] {
+): NativeParameter[] {
   const override = isList(overrides) ? byPosition(overrides) : byName(overrides, names)
   const length = isList(overrides) ? Math.max(names.length, overrides.length) : names.length
   return Array.from({ length }, (_, index) => ({ position: index + 1, name: names[index], parameter: override(index) }))
     .filter(({ name, parameter }) => name !== undefined || parameter !== undefined)
-    .map(({ position, name, parameter }) => ({ position, name, ...parameter }))
+    .map(({ position, name, parameter }) => {
+      const { type, ...options } = parameter ?? {}
+      const input: NativeParameter = { position, ...options }
+      if (name !== undefined) input.name = name
+      if (type !== undefined) input.type = parameterTypes[type]
+      return input
+    })
 }
 
 type FindOverride = (index: number) => Parameter | undefined
@@ -118,7 +135,7 @@ function isList(overrides: ParameterOverrides): overrides is ParameterList {
 
 function fixedValue(value: unknown): FixedValue {
   if (value === null) {
-    return "Null"
+    return binding.NullValue.Null
   }
   if (typeof value === "string") {
     return { Text: value }

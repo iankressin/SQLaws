@@ -2,12 +2,12 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { CheckError, defineSchema, sqlws } from "../src/index.ts"
-import { onlyQuery, schemaFile, stubSqlws } from "./stub.ts"
+import { onlyQuery, schemaFile, captureRequest } from "./stub.ts"
 
 const sql = "SELECT order_id, payment_count FROM report"
 
 test("each law reaches sqlws with its own fields", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await sqlws.fromFile(schemaFile)
   await verifier.assertSql(sql, (law) => [
     law.unique("order_id"),
@@ -21,41 +21,26 @@ test("each law reaches sqlws with its own fields", async (t) => {
     law.atLeastOnce("payments", { by: ["order_id", { input: "store_id", output: "store" }] }),
     law.preservesSum("payments", { input: "amount", output: "total", by: "order_id" }),
   ])
-  assert.deepEqual(onlyQuery(await request()).laws, [
-    { kind: "unique", columns: ["order_id"] },
-    { kind: "unique", columns: ["order_id", "payment_count"], nulls_distinct: true },
+  const input = { name: "payments" }
+  assert.deepEqual(onlyQuery(request()).laws, [
+    { columns: ["order_id"] },
+    { columns: ["order_id", "payment_count"], nullsDistinct: true },
     { kind: "not_null", column: "order_id" },
     { kind: "finite", column: "payment_count" },
-    { kind: "no_overlap", start: "starts_at", end: "ends_at", by: ["order_id"] },
-    { kind: "preserves_count", input_table: "payments" },
+    { start: "starts_at", end: "ends_at", by: ["order_id"] },
+    { kind: "preserves_count", count: { input } },
     {
       kind: "preserves_count",
-      input_table: "payments",
-      input_schema: "billing",
-      output_column: "payment_count",
-      by: [["order_id", "order_id"]],
+      count: { input: { ...input, schema: "billing" }, output: "payment_count", by: [["order_id", "order_id"]] },
     },
-    { kind: "at_most_once", input_table: "payments", by: [["order_id", "id"]], filtered: true },
-    {
-      kind: "at_least_once",
-      input_table: "payments",
-      by: [
-        ["order_id", "order_id"],
-        ["store_id", "store"],
-      ],
-    },
-    {
-      kind: "preserves_sum",
-      input_table: "payments",
-      input_column: "amount",
-      output_column: "total",
-      by: [["order_id", "order_id"]],
-    },
+    { kind: "at_most_once", count: { input, by: [["order_id", "id"]], filtered: true } },
+    { kind: "at_least_once", count: { input, by: [["order_id", "order_id"], ["store_id", "store"]] } },
+    { count: { input, by: [["order_id", "order_id"]] }, inputColumn: "amount", outputColumn: "total" },
   ])
 })
 
 test("each axiom reaches sqlws with its reason", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const base = await sqlws.fromFile(schemaFile)
   const verifier = base.withAxioms((axiom) => [
     axiom.unique("payments", "order_id", { nullsDistinct: true, because: "One payment per order." }),
@@ -69,48 +54,46 @@ test("each axiom reaches sqlws with its reason", async (t) => {
     axiom.preservesSum("payments", "invoices", { input: "amount", output: "total", because: "Nightly audit." }),
   ])
   await verifier.assertSql(sql, (law) => [law.unique("order_id")])
-  assert.deepEqual((await request()).axioms, [
+  const payments = { name: "payments" }
+  const invoices = { name: "invoices" }
+  const tables = { input: { name: "orders" }, output: invoices }
+  assert.deepEqual(request().axioms, [
     {
-      kind: "unique",
-      table: "payments",
-      columns: ["order_id"],
-      nulls_distinct: true,
+      axiom: { table: payments, constraint: { columns: ["order_id"], nullsDistinct: true } },
       because: "One payment per order.",
     },
-    { kind: "not_null", table: "payments", column: "amount" },
-    { kind: "finite", table: "payments", column: "amount", because: "The API rejects NaN." },
+    { axiom: { table: payments, constraint: { kind: "not_null", column: "amount" } } },
     {
-      kind: "no_overlap",
-      table: "prices",
-      start: "starts_at",
-      end: "ends_at",
-      by: ["plan_id"],
+      axiom: { table: payments, constraint: { kind: "finite", column: "amount" } },
+      because: "The API rejects NaN.",
+    },
+    {
+      axiom: {
+        table: { name: "prices" },
+        constraint: { start: "starts_at", end: "ends_at", by: ["plan_id"] },
+      },
       because: "Checked on save.",
     },
     {
-      kind: "foreign_key",
-      child_table: "payments",
-      child_column: "order_id",
-      parent_table: "orders",
-      parent_schema: "sales",
-      parent_column: "id",
+      axiom: {
+        child: payments,
+        childColumn: "order_id",
+        parent: { name: "orders", schema: "sales" },
+        parentColumn: "id",
+      },
     },
-    { kind: "preserves_count", input_table: "orders", output_table: "invoices", by: [["order_id", "id"]] },
-    { kind: "at_most_once", input_table: "orders", output_table: "invoices" },
-    { kind: "at_least_once", input_table: "orders", output_table: "invoices", output_column: "order_count" },
+    { axiom: { kind: "preserves_count", tables: { ...tables, by: [["order_id", "id"]] } } },
+    { axiom: { kind: "at_most_once", tables } },
+    { axiom: { kind: "at_least_once", tables, output: "order_count" } },
     {
-      kind: "preserves_sum",
-      input_table: "payments",
-      output_table: "invoices",
-      input_column: "amount",
-      output_column: "total",
+      axiom: { tables: { input: payments, output: invoices }, inputColumn: "amount", outputColumn: "total" },
       because: "Nightly audit.",
     },
   ])
 })
 
 test("withAxioms leaves the original verifier unchanged", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const base = await sqlws.fromFile(schemaFile)
   const first = base.withAxioms((axiom) => [axiom.notNull("orders", "order_id")])
   const second = first.withAxioms((axiom) => [axiom.notNull("orders", "customer_id")])
@@ -120,23 +103,23 @@ test("withAxioms leaves the original verifier unchanged", async (t) => {
     [second, 2],
   ] as const) {
     await verifier.assertSql(sql, (law) => [law.unique("order_id")])
-    assert.equal((await request()).axioms.length, expected)
+    assert.equal(request().axioms.length, expected)
   }
 })
 
 test("raw SQL sends no projection, parameters or bound of its own", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const verifier = await sqlws.fromFile(schemaFile)
   await verifier.assertSql(sql, (law) => [law.unique("order_id")], { name: "order report" })
-  assert.deepEqual(onlyQuery(await request()), {
+  assert.deepEqual(onlyQuery(request()), {
     name: "order report",
     sql,
-    laws: [{ kind: "unique", columns: ["order_id"] }],
+    laws: [{ columns: ["order_id"] }],
   })
 })
 
 test("a query without laws cannot pass", async (t) => {
-  await stubSqlws(t)
+  captureRequest(t)
   const verifier = await sqlws.fromFile(schemaFile)
   await assert.rejects(verifier.assertSql(sql, () => []), new CheckError("Declare at least one law for query."))
 })
@@ -146,7 +129,7 @@ test("a missing schema file names its path", async () => {
 })
 
 test("a generated schema supplies its TOML and checks input names", async (t) => {
-  const request = await stubSqlws(t)
+  const request = captureRequest(t)
   const schema = defineSchema("snapshot", [
     { schema: "public", name: "payments", columns: ["order_id"] },
     { schema: "public", name: "__proto__", columns: ["__proto__"] },
@@ -156,11 +139,11 @@ test("a generated schema supplies its TOML and checks input names", async (t) =>
     law.preservesCount(schema.tables.public.payments, { by: "order_id" }),
     law.preservesCount(schema.tables.public["__proto__"], { by: { input: "__proto__", output: "order_id" } }),
   ])
-  const sent = await request()
+  const sent = request()
   assert.deepEqual(sent.schema, { toml: "snapshot" })
   assert.deepEqual(onlyQuery(sent).laws, [
-    { kind: "preserves_count", input_table: "payments", input_schema: "public", by: [["order_id", "order_id"]] },
-    { kind: "preserves_count", input_table: "__proto__", input_schema: "public", by: [["__proto__", "order_id"]] },
+    { kind: "preserves_count", count: { input: { name: "payments", schema: "public" }, by: [["order_id", "order_id"]] } },
+    { kind: "preserves_count", count: { input: { name: "__proto__", schema: "public" }, by: [["__proto__", "order_id"]] } },
   ])
   const stale: string = "orderId"
   const { column } = verifier["source"].resolveTable(schema.tables.public.payments)
