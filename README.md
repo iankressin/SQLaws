@@ -84,6 +84,32 @@ The schema stores every integer column as `int`. When a result type depends on t
 
 When every law is `returns`, sqlws can also check direct column casts and repeated output labels by position. A law that reads values requires the usual supported expressions and unambiguous output names.
 
+### `same_as`
+
+Compare a rewrite with a trusted query before replacing it. Save the original query as `prior.sql` beside the rewrite.
+
+```sql
+SELECT team_id FROM players;
+```
+
+The first rewrite **fails** when two players share a team. The second **passes** because it only changes the label and display order.
+
+```sql
+-- @law same_as("prior.sql")
+SELECT DISTINCT team_id FROM players;
+```
+
+```sql
+-- @law same_as("prior.sql")
+SELECT team_id AS team FROM players ORDER BY team_id DESC;
+```
+
+Each row must occur equally often in both results. sqlws matches values by position, including NULLs. The widths must agree and each pair of types must be comparable. An integer and an equivalent numeric compare equal. Use [`returns`](#returns) as well if the caller relies on names or types.
+
+A reference is one SELECT under the same schema, axioms and bound. Only directives on the query being checked apply. Keep the files in a trusted local directory. Use a relative path to a `.sql` or `.pgsql` file up to 4 MiB inside the query directory. For stdin or `--query`, paths start in the current directory. If a tie at a `LIMIT` cutoff can change either result, sqlws reports the comparison as inconclusive (exit 2). [How the comparison works](docs/adr/0018-result-comparison.md).
+
+Save both files before checking a rewrite in the editor. The checker compares the saved inputs with the editor’s copy. If they differ, save the query again to check the latest version.
+
 ### `unique`
 
 A `PRIMARY KEY` or `UNIQUE` constraint can keep an order ID unique in `orders`. A `JOIN` can still repeat it. This law checks that each key appears at most once in the result.
@@ -444,6 +470,7 @@ Put at least one `-- @law` above the statement. A law can span consecutive `--` 
 | `-- @law at_least_once([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has at least as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
 | `-- @law finite(column)` | `numeric` output column `column` is never `NULL`, `NaN`, `Infinity` or `-Infinity`. |
 | `-- @law returns(columns = N or name [type], ...)` | Checks the output width, ordered names, or ordered names and sqlws types, even on empty input. Numeric precision and scale must match. Use `not_null` separately. |
+| `-- @law same_as("query.sql")` | Compares rows and copy counts with a reference query on the same inputs. Matches NULLs by position and ignores labels and display order. A tie that changes either result is inconclusive. |
 <!-- laws:end -->
 
 </details>
@@ -647,6 +674,8 @@ A `NULL` or omitted bound is unbounded on that side, an empty range matches no r
 | `=` and `<>` between `opaque` columns, `IS [NOT] NULL`, comparison with `NULL` | Comparing an `opaque` column with a string literal: `id = '…'`, `'…' <> id`, `id BETWEEN '…' AND '…'` |
 | Join keys, `GROUP BY`, `DISTINCT`, `COUNT(col)` | `<`, `<=`, `>`, `>=`, `+`, `-`, `SUM`, `preserves_sum` |
 | `unique`, `not_null`, and `foreign_key` axioms; a foreign key joins two `opaque` columns; row-count and `opaque`-keyed `by` forms of `preserves_count`, `at_most_once`, and `at_least_once` (and `opaque`-keyed `by` on `preserves_sum`) | Comparing with a column of another type (`text` included); casts such as `id::text`, `NULL::opaque`, or `'…'::uuid` |
+
+`same_as` requires `opaque_nulls = "scalar"` under `[session]` for `IS NULL` or `IS NOT NULL` on an opaque value. Regenerate the schema with `introspect.sql` to check the selected columns. The script writes the setting only when every opaque column has scalar NULL tests. An array has scalar NULL tests even if its elements are rows. For a composite such as `ROW(1, NULL)`, both tests are false. Leave the setting out for composites and domains over composites.
 
 String literals are rejected on `opaque` columns because PostgreSQL parses literals through the column's input function, where multiple spellings denote one value (uppercase and lowercase `uuid`, `jsonb` key order, `inet` `'10.0.0.1'` vs `'10.0.0.1/32'`, `citext` case). Treating a `uuid` as `text` would make `id = 'a0eebc99-...' AND id = 'A0EEBC99-...'` look impossible and yield a false proof. Opaque counterexample cells render as distinct labels `v0`, `v1`, ... (JSON: `{"Opaque": "v0"}`).
 
