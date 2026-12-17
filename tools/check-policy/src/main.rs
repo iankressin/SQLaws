@@ -1,9 +1,12 @@
+mod adr;
 mod codeowners;
 mod comments;
+mod errors;
 mod expects;
 mod git;
 mod manifests;
 mod regressions;
+mod walks;
 
 use std::env;
 use std::io::{self, Write};
@@ -39,6 +42,9 @@ fn check(out: &mut dyn Write) -> io::Result<()> {
     codeowners::check(&workspace.members, &mut violations)?;
     expects::check(&diff, &workspace.allowed_expects, &mut violations)?;
     comments::check(&diff, &mut violations)?;
+    errors::check(&diff, &mut violations)?;
+    walks::check(&diff, &mut violations)?;
+    adr::check(&mut violations)?;
     regressions::check(&diff, &mut violations)?;
     if !violations.is_empty() {
         return Err(io::Error::other(violations.join("\n")));
