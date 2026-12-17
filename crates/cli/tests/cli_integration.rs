@@ -526,6 +526,128 @@ fn verify_fixtures(
 }
 
 #[test]
+fn returns_reports_visible_names_even_when_two_positions_share_a_label() {
+    let schema = fixture("laws/returns/schema.toml");
+    let sql = "-- @law returns(value integer, value integer)\n\
+               SELECT score AS value, score::text AS value FROM players WHERE FALSE";
+    let text = run_sqlws(&schema, &["--query", sql], &[]);
+    assert_eq!(text.code, Some(1), "{}", text.stderr);
+    assert!(text.stdout.contains("[output schema]"));
+    let reason = "column 2 (value) has type text, expected integer";
+    assert!(text.stdout.contains(reason), "{}", text.stdout);
+    assert!(!text.stdout.contains("Query output"));
+    let json = run_sqlws(&schema, &["--query", sql, "--format", "json"], &[]);
+    assert_eq!(json.code, Some(1), "{}", json.stderr);
+    let report: Value = serde_json::from_str(&json.stdout).unwrap();
+    let result = law_results(&report)[0];
+    assert_eq!(result["violation"], reason);
+    let evidence = &result["outcome"]["Violated"];
+    assert!(evidence.get("counterexample").is_none());
+    assert!(evidence.get("witness").is_none());
+    let columns = evidence["schema"]["columns"].as_array().unwrap();
+    assert_eq!(columns.len(), 2);
+    for (column, ty) in columns.iter().zip(["Int", "Text"]) {
+        assert_eq!(column["name"], "value");
+        assert_eq!(column["ty"]["sql"], ty);
+    }
+}
+
+#[test]
+fn returns_reports_the_count_schema_without_fabricating_an_empty_result() {
+    let schema = fixture("laws/returns/schema.toml");
+    let sql = "-- @law returns(n text)\n\
+               WITH c AS (SELECT player_id::text AS a FROM players) SELECT COUNT(*) AS n FROM c;";
+    let run = run_sqlws(&schema, &["--query", sql, "--format", "json"], &[]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let report: Value = serde_json::from_str(&run.stdout).unwrap();
+    let result = law_results(&report)[0];
+    assert_eq!(result["violation"], "column 1 (n) has type integer, expected text");
+    assert_eq!(
+        result["outcome"],
+        serde_json::json!({"Violated": {"schema": {
+            "columns": [{
+                "qualifier": null, "name": "n", "nullable": false,
+                "ty": {"sql": "Int", "typmod": null, "collation": null}
+            }],
+            "scopes": []
+        }}})
+    );
+
+    let passing = sql.replace("returns(n text)", "returns(n integer)");
+    let args = ["--query", &passing, "--format", "json", "--bound", "2"];
+    let run = run_sqlws(&schema, &args, &[]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let report: Value = serde_json::from_str(&run.stdout).unwrap();
+    let result = law_results(&report)[0];
+    assert_eq!(result["outcome"], serde_json::json!({"Proven": {"bound": 2, "uses": []}}));
+    assert_eq!(result.get("violation"), Some(&Value::Null));
+}
+
+#[test]
+fn safe_division_reports_constant_operands_even_when_the_query_returns_no_rows() {
+    let schema = fixture("laws/safe_division/schema.toml");
+    let sql = "-- @law safe_division()\nSELECT 1 / 0 AS q FROM players WHERE FALSE";
+    let text = run_sqlws(&schema, &["--query", sql], &[]);
+    assert_eq!(text.code, Some(1), "{}", text.stderr);
+    for expected in
+        ["FAIL  safe_division()", "division by zero", "1 / 0", "Division operands (1 row)"]
+    {
+        assert!(text.stdout.contains(expected), "{}", text.stdout);
+    }
+    assert!(!text.stdout.contains("Query output"));
+
+    let run = run_sqlws(&schema, &["--query", sql, "--format", "json"], &[]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let report: Value = serde_json::from_str(&run.stdout).unwrap();
+    let result = law_results(&report)[0];
+    let evidence = &result["outcome"]["Violated"];
+    let row = serde_json::json!({"cells": [{"Int": 1}, {"Int": 0}]});
+    assert_eq!(evidence["witness"], serde_json::json!({"probe": 0, "row": row}));
+    assert_eq!(
+        evidence["division"]["operands"],
+        serde_json::json!({"columns": ["numerator", "denominator"], "rows": [row]})
+    );
+    assert_eq!(evidence["division"]["inputs"]["public.players"]["rows"], serde_json::json!([]));
+    assert!(evidence["division"].get("output").is_none());
+    assert!(evidence.get("counterexample").is_none());
+    assert!(evidence.get("schema").is_none());
+}
+
+#[test]
+fn safe_division_reports_only_the_failing_probe_and_its_inputs() {
+    let schema = fixture("laws/safe_division/schema.toml");
+    let sql = "-- @law safe_division()\n\
+               SELECT score / 1 AS safe_rate, score / NULLIF(games, 1) AS rate \
+               FROM players WHERE score = 7 AND games = 0";
+    let text = run_sqlws(&schema, &["--query", sql], &[]);
+    assert_eq!(text.code, Some(1), "{}", text.stderr);
+    for expected in ["Input table: public.players (1 row)", "Division operands (1 row)", "null_if"]
+    {
+        assert!(text.stdout.contains(expected), "{}", text.stdout);
+    }
+    assert!(!text.stdout.contains("Query output"));
+
+    let run = run_sqlws(&schema, &["--query", sql, "--format", "json"], &[]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let report: Value = serde_json::from_str(&run.stdout).unwrap();
+    let result = law_results(&report)[0];
+    let reason = result["violation"].as_str().unwrap();
+    assert!(reason.contains("division by zero"), "{reason}");
+    assert!(reason.contains("score / NULLIF(games, 1)"), "{reason}");
+    let evidence = &result["outcome"]["Violated"];
+    let row = serde_json::json!({"cells": [{"Int": 7}, {"Int": 0}, {"Int": 1}]});
+    assert_eq!(evidence["witness"], serde_json::json!({"probe": 1, "row": row}));
+    assert_eq!(
+        evidence["division"]["operands"],
+        serde_json::json!({"columns": ["numerator", "denominator", "null_if"], "rows": [row]})
+    );
+    let inputs = &evidence["division"]["inputs"]["public.players"];
+    assert_eq!(inputs["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(inputs["rows"][0]["cells"][2], serde_json::json!({"Int": 7}));
+    assert_eq!(inputs["rows"][0]["cells"][3], serde_json::json!({"Int": 0}));
+}
+
+#[test]
 fn every_fixture_meets_its_checks() {
     let project = FixtureProject::new();
     let sections = verify_fixtures(&project.root, project.stage());
@@ -640,4 +762,160 @@ fn each_failure_renders_only_its_own_inputs() {
     assert!(first.contains("FAIL  unique(amount)  [counterexample found: 2 input rows]"));
     assert!(!first.contains("public.payments"));
     assert!(second.contains("Input table: public.payments"));
+}
+
+#[test]
+fn deterministic_reports_the_changed_player_and_both_copy_counts() {
+    let root = Path::new(FIXTURES).join("laws/deterministic");
+    let pass = run_sqlws_in(&root, "schema.toml", &["pass/unique_tiebreaker.sql"], &[]);
+    assert_eq!(pass.code, Some(0), "{}", pass.stderr);
+    assert!(pass.stdout.contains("PASS  deterministic()"), "{}", pass.stdout);
+
+    let fail = run_sqlws_in(&root, "schema.toml", &["fail/tied_player.sql"], &[]);
+    assert_eq!(fail.code, Some(1), "{}", fail.stderr);
+    assert!(fail.stdout.contains("FAIL  deterministic()"), "{}", fail.stdout);
+    let (player, violation) = fail
+        .stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Violation: row (player_id = "))
+        .and_then(|row| row.split_once(", score = "))
+        .unwrap_or_else(|| panic!("missing changed player in {}", fail.stdout));
+    assert!(player.parse::<i128>().is_ok(), "{}", fail.stdout);
+    let counts = [
+        ("first result copies = 1", "second result copies = 0"),
+        ("first result copies = 0", "second result copies = 1"),
+    ];
+    assert!(
+        counts.into_iter().any(|(a, b)| violation.contains(a) && violation.contains(b)),
+        "{violation}"
+    );
+}
+
+#[test]
+fn deterministic_rejects_volatile_functions_and_unordered_limits() {
+    let schema = fixture("laws/deterministic/schema.toml");
+    for (query, reason) in [
+        ("SELECT random() AS draw FROM players", "function `random`"),
+        ("SELECT clock_timestamp() AS t FROM players", "depends on the current time"),
+        ("SELECT player_id FROM players LIMIT 1", "LIMIT/OFFSET"),
+    ] {
+        let sql = format!("-- @law deterministic()\n{query}");
+        assert_rejected(&schema, &["--query", &sql], &[], &["unsupported SQL construct", reason]);
+    }
+}
+
+#[test]
+fn on_empty_reports_the_row_count_width_and_value() {
+    let root = Path::new(FIXTURES).join("laws/on_empty");
+    for (file, detail) in [
+        ("global_count", "expected no rows on empty input, got 1"),
+        ("no_scalar", "expected one row on empty input, got 0"),
+        ("multiple_columns", "expected one column on empty input, got 2"),
+        ("null_sum", "expected zero on empty input, got NULL"),
+        ("default_max", "expected null on empty input, got 0"),
+    ] {
+        let path = format!("fail/{file}.sql");
+        let run = run_sqlws_in(&root, "schema.toml", &[&path], &[]);
+        assert_eq!(run.code, Some(1), "{path}: {}", run.stderr);
+        assert!(run.stdout.contains(detail), "{path}: {}", run.stdout);
+    }
+}
+
+#[test]
+fn on_empty_uses_mathematical_integers_even_across_postgresql_overflow() {
+    let schema = fixture("laws/on_empty/schema.toml");
+    for (contract, expression) in [
+        ("zero", "COALESCE(MAX(score), 2147483647) + 1 - 2147483648"),
+        ("null", "SUM(score) + (2147483647 + 1)"),
+        ("no_rows", "2147483647 + 1"),
+    ] {
+        let sql = format!("-- @law on_empty({contract})\nSELECT {expression} AS n FROM players");
+        let report = run_sqlws(&schema, &["--query", &sql], &[]);
+        assert_eq!(report.code, Some(0), "{sql}: {} {}", report.stderr, report.stdout);
+        assert!(report.stdout.contains(&format!("PASS  on_empty({contract})")), "{sql}");
+    }
+}
+
+#[test]
+fn on_empty_does_not_restrict_other_laws_to_empty_tables() {
+    let schema = fixture("laws/on_empty/schema.toml");
+    let sql = "-- @law on_empty(no_rows)\n-- @law not_null(score)\nSELECT score FROM players";
+    let report = run_sqlws(&schema, &["--query", sql], &[]);
+    assert_eq!(report.code, Some(1), "{}", report.stderr);
+    assert!(report.stdout.contains("PASS  on_empty(no_rows)"), "{}", report.stdout);
+    assert!(report.stdout.contains("FAIL  not_null(score)"), "{}", report.stdout);
+    assert!(report.stdout.contains("1 input row"), "{}", report.stdout);
+}
+
+#[test]
+fn editor_comparisons_require_the_exact_checked_sources() {
+    let root = Path::new(FIXTURES).join("laws/same_as");
+    let read = |name| fs::read_to_string(root.join(name)).unwrap();
+    let query = "pass/foreign_key.sql";
+    let inputs = serde_json::json!({
+        "query": read(query),
+        "schema": read("schema.toml"),
+        "references": { "teams.pgsql": read("pass/teams.pgsql") },
+    });
+    let run = |args: &[&str], input: &Value| {
+        run_sqlws_in(&root, "schema.toml", args, &serde_json::to_vec(input).unwrap())
+    };
+    let args = [query, "--confirm-editor-inputs", "--format", "json"];
+    let checked = run(&args, &inputs);
+    assert_eq!(checked.code, Some(0), "{}", checked.stderr);
+    assert_eq!(outcome_names(&serde_json::from_str(&checked.stdout).unwrap()), ["Proven"]);
+
+    for key in ["/query", "/schema", "/references/teams.pgsql"] {
+        let mut stale = inputs.clone();
+        let value = stale.pointer_mut(key).unwrap();
+        *value = Value::String(format!("{}\n", value.as_str().unwrap()));
+        let failed = run(&args, &stale);
+        assert_eq!(failed.code, Some(2), "{key}");
+        assert!(failed.stdout.is_empty());
+        assert!(failed.stderr.contains("changed"), "{key}: {}", failed.stderr);
+    }
+
+    let mut missing = inputs.clone();
+    missing["references"] = serde_json::json!({});
+    assert_eq!(run(&args, &missing).code, Some(2));
+    assert_eq!(run(&args, &Value::Null).code, Some(2));
+    assert_eq!(run(&["--confirm-editor-inputs", "-"], &inputs).code, Some(2));
+    assert_eq!(run(&["--confirm-editor-inputs", query, query], &inputs).code, Some(2));
+}
+
+#[test]
+fn same_as_uses_the_query_directory_and_cwd_for_stdin_and_inline_queries() {
+    let root = Path::new(FIXTURES).join("laws/same_as");
+    let sql = "-- @law same_as(\"pass/teams.pgsql\")\nSELECT team_id AS team FROM players";
+    for (args, stdin) in [(vec!["--query", sql], &[][..]), (vec!["-"], sql.as_bytes())] {
+        let run = run_sqlws_in(&root, "schema.toml", &args, stdin);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert!(run.stdout.contains("PASS  same_as(\"pass/teams.pgsql\")"));
+    }
+    let run = run_sqlws_in(&root, "schema.toml", &["fail/duplicate_nulls.sql"], &[]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    for part in ["score = NULL", "query copies = 1", "reference copies = 2"] {
+        assert!(run.stdout.contains(part), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn same_as_inconclusive_on_a_tie_in_either_statement_or_an_unusable_reference() {
+    let root = Path::new(FIXTURES).join("laws/same_as");
+    for (file, query, expected) in [
+        ("pass/teams.pgsql", "SELECT team_id FROM players ORDER BY score LIMIT 1", "inconclusive"),
+        ("fail/tied.pgsql", "SELECT player_id FROM players", "inconclusive"),
+        ("fail/null_tie.pgsql", "SELECT FALSE AS flag, team_id FROM teams", "inconclusive"),
+        ("pass/teams.pgsql/", "SELECT team_id FROM players", "teams.pgsql"),
+        ("pass/teams.pgsql/.", "SELECT team_id FROM players", "teams.pgsql"),
+        ("missing.sql", "SELECT player_id FROM players", "missing.sql"),
+        ("../outside.sql", "SELECT player_id FROM players", "outside.sql"),
+        ("schema.toml", "SELECT player_id FROM players", "schema.toml"),
+    ] {
+        let sql = format!("-- @law same_as(\"{file}\")\n{query}");
+        let run = run_sqlws_in(&root, "schema.toml", &["--query", &sql], &[]);
+        assert_eq!(run.code, Some(2), "{sql}: {} {}", run.stdout, run.stderr);
+        assert!(run.stdout.is_empty());
+        assert!(run.stderr.contains(expected), "{}", run.stderr);
+    }
 }

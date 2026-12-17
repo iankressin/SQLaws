@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::output::OutputContract;
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Form {
     Law,
@@ -41,6 +43,9 @@ pub enum Param {
     TableColumn { table: &'static str, schema: &'static str, column: &'static str },
     Column(&'static str),
     Columns(&'static str),
+    Output(&'static str),
+    Reference(&'static str),
+    Keyword { field: &'static str, choices: &'static [&'static str] },
     Flag(&'static str),
     KeyMap(&'static str),
     Arrow(&'static Param, &'static Param),
@@ -53,6 +58,9 @@ impl Param {
             Self::Table { table, schema } => format!("[{schema}.]{table}"),
             Self::TableColumn { table, schema, column } => format!("[{schema}.]{table}.{column}"),
             Self::Column(name) | Self::Columns(name) => (*name).to_owned(),
+            Self::Keyword { choices, .. } => choices.join(" or "),
+            Self::Reference(_) => "\"query.sql\"".to_owned(),
+            Self::Output(_) => format!("{} = N or name [type], ...", OutputContract::WIDTH_KEY),
             Self::Flag(name) => format!("{name} = true"),
             Self::KeyMap(name) => format!("{name} = (a -> b)"),
             Self::Arrow(from, to) => format!("{} -> {}", from.syntax(), to.syntax()),
@@ -64,7 +72,11 @@ impl Param {
         match self {
             Self::Column(name) => format!("{name} = col"),
             Self::Columns(name) => format!("{name} = (a, b)"),
-            Self::Table { .. }
+            Self::Keyword { field, .. } | Self::Reference(field) => {
+                format!("{field} = {}", self.syntax())
+            }
+            Self::Output(_)
+            | Self::Table { .. }
             | Self::TableColumn { .. }
             | Self::Flag(_)
             | Self::KeyMap(_)
@@ -77,7 +89,13 @@ impl Param {
         match *self {
             Self::Table { table, schema } => vec![table, schema],
             Self::TableColumn { table, schema, column } => vec![table, schema, column],
-            Self::Column(name) | Self::Columns(name) | Self::Flag(name) | Self::KeyMap(name) => {
+            Self::Keyword { field: name, .. }
+            | Self::Reference(name)
+            | Self::Output(name)
+            | Self::Column(name)
+            | Self::Columns(name)
+            | Self::Flag(name)
+            | Self::KeyMap(name) => {
                 vec![name]
             }
             Self::Arrow(from, to) | Self::OptionalArrow(from, to) => {

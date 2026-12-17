@@ -18,7 +18,10 @@ test profile="default":
     INSTA_UPDATE=no cargo nextest run --workspace --profile {{profile}}
     INSTA_UPDATE=no cargo test --workspace --doc
 
-policy:
+check-law name="" base="":
+    @cargo run --locked --quiet -p check-law -- {{quote(name)}} {{quote(base)}}
+
+policy: check-law
     cargo deny check --deny warnings --allow unused-wrapper
     cargo machete
     just source-hygiene
@@ -87,4 +90,4 @@ lsp-isolation:
     check_tree sqlws-lsp normal,build,dev 'sqlws|sqlws-solver|z3|z3-sys|duckdb|comfy-table|clap|miette'
     check_tree sqlws normal,build 'sqlws-lsp|lsp-server|ls-types'
 
-check: fmt-check lint docs test policy
+check: check-law fmt-check lint docs test policy

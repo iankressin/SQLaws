@@ -71,6 +71,142 @@ fn a_violation_reports_rows_and_witness_and_does_not_abort_the_batch() {
 }
 
 #[test]
+fn descriptor_and_operand_evidence_retain_their_shapes_and_exact_values() {
+    let mut input = request();
+    input["queries"] = json!([
+        {"sql":"SELECT id FROM items", "laws":[{"kind":"returns", "output":2}]},
+        {"sql":"SELECT 9007199254740993 / id AS ratio FROM items", "laws":[{"kind":"safe_division"}]}
+    ]);
+    let reply = exchange(&input.to_string(), ExitStatus::Pass);
+    let reports = &reply["reports"];
+    let descriptor = &reports[0]["results"][0]["outcome"]["Violated"];
+    assert_eq!(descriptor["schema"]["columns"][0]["name"], "id");
+    assert!(descriptor.get("witness").is_none());
+    assert!(descriptor.get("counterexample").is_none());
+    let violation = &reports[1]["results"][0]["outcome"]["Violated"];
+    let operands = &violation["division"]["operands"];
+    assert_eq!(operands["columns"], json!(["numerator", "denominator"]));
+    assert_eq!(operands["rows"][0], violation["witness"]["row"]);
+    assert_eq!(operands["rows"][0]["cells"][0]["Int"], "9007199254740993");
+    assert!(violation.get("counterexample").is_none());
+
+    input["queries"][1]["projection"] = json!([{"field":"ratio","column":"ratio"}]);
+    let refused = exchange(&input.to_string(), ExitStatus::Error);
+    assert!(refused["error"]["message"].as_str().unwrap().contains("only operands"));
+    assert!(refused.get("reports").is_none());
+}
+
+#[test]
+fn independent_limit_choices_and_empty_aggregates_use_the_declared_parameters() {
+    let mut input = request();
+    input["queries"] = json!([
+        {
+            "sql":"SELECT id FROM items WHERE id = $1 ORDER BY id LIMIT 1",
+            "laws":[{"kind":"deterministic"}, {"kind":"returns","output":[["id","int"]]}]
+        },
+        {
+            "sql":"SELECT COALESCE(SUM(id), $1) AS amount FROM items",
+            "parameters":[{"position":1,"type":"int","fixed":{"Int":"0"}}],
+            "laws":[{"kind":"on_empty","expected":"zero"}]
+        }
+    ]);
+    let reply = exchange(&input.to_string(), ExitStatus::Pass);
+    let reports = &reply["reports"];
+    assert_eq!(reports[0]["parameters"][0]["type"], "int");
+    for (query, result) in [(0, 0), (0, 1), (1, 0)] {
+        assert!(reports[query]["results"][result]["outcome"]["Proven"].is_object(), "{reply}");
+    }
+    input["queries"][1]["parameters"][0]["fixed"] = json!({"Int":"1"});
+    let reply = exchange(&input.to_string(), ExitStatus::Pass);
+    let example = &reply["reports"][1]["results"][0]["outcome"]["Violated"]["counterexample"];
+    assert_eq!(example["inputs"]["public.items"]["rows"], json!([]));
+    assert_eq!(example["parameters"]["1"]["Int"], "1");
+}
+
+#[test]
+fn operand_assignments_replay_when_the_filter_removes_every_row() {
+    let mut input = request();
+    input["queries"] = json!([{
+        "sql":"SELECT $3 / $1 AS ratio FROM items WHERE id = $2 AND FALSE",
+        "parameters":[
+            {"position":1, "name":"divisor", "type":"int"},
+            {"position":2, "name":"divisor"},
+            {"position":3, "type":"int", "fixed":{"Int":"9007199254740993"}}
+        ],
+        "laws":[{"kind":"safe_division"}]
+    }]);
+    let verify = |request: &Value| {
+        let reply = exchange(&request.to_string(), ExitStatus::Pass);
+        reply["reports"][0]["results"][0]["outcome"]["Violated"]["division"].clone()
+    };
+    let evidence = verify(&input);
+    assert_eq!(
+        evidence["parameters"],
+        json!({
+            "1":{"Int":"0"}, "2":{"Int":"0"}, "3":{"Int":"9007199254740993"}
+        })
+    );
+    assert_eq!(
+        evidence["operands"]["rows"][0]["cells"],
+        json!([
+            {"Int":"9007199254740993"}, {"Int":"0"}
+        ])
+    );
+    input["queries"][0]["parameters"][0]["fixed"] = evidence["parameters"]["1"].clone();
+    assert_eq!(verify(&input), evidence);
+    input["queries"][0]["parameters"][2].as_object_mut().unwrap().remove("type");
+    let error = exchange(&input.to_string(), ExitStatus::Error);
+    assert!(error["error"]["message"].as_str().unwrap().contains("parameter $3 has no type"));
+}
+
+#[test]
+fn a_nullable_parameter_can_remove_a_column_from_a_nullif_guard() {
+    let mut input = request();
+    input["queries"] = json!([{
+        "sql":"SELECT 100 / NULLIF($1, id + $2) AS ratio FROM items WHERE FALSE",
+        "parameters":[{"position":1,"type":"int"},{"position":2,"type":"int"}],
+        "laws":[{"kind":"safe_division"}]
+    }]);
+    let error = exchange(&input.to_string(), ExitStatus::Error);
+    assert!(error["error"]["message"].as_str().unwrap().contains("before reading rows"));
+    for (value, violated) in [(json!("Null"), true), (json!({"Int":"0"}), false)] {
+        input["queries"][0]["parameters"][1]["fixed"] = value;
+        let reply = exchange(&input.to_string(), ExitStatus::Pass);
+        let outcome = &reply["reports"][0]["results"][0]["outcome"];
+        if violated {
+            let assignments = &outcome["Violated"]["division"]["parameters"];
+            assert_eq!(assignments, &json!({"1":{"Int":"0"}, "2":"Null"}));
+        } else {
+            assert!(outcome["Proven"].is_object(), "{outcome}");
+        }
+    }
+}
+
+#[test]
+fn nullable_divisors_respect_the_fallback_and_the_null_guard() {
+    for (denominator, fixed, violated) in [
+        ("COALESCE($1, 0)", json!("Null"), true),
+        ("COALESCE($1, 0)", json!({"Int":"0"}), true),
+        ("NULLIF($1, 0)", json!({"Int":"0"}), false),
+        ("$1", json!({"Int":"5"}), false),
+    ] {
+        let mut input = request();
+        input["queries"] = json!([{
+            "sql":format!("SELECT 100 / {denominator} AS ratio FROM items"),
+            "parameters":[{"position":1, "type":"int", "fixed":fixed}],
+            "laws":[{"kind":"safe_division"}]
+        }]);
+        let reply = exchange(&input.to_string(), ExitStatus::Pass);
+        let outcome = &reply["reports"][0]["results"][0]["outcome"];
+        if violated {
+            assert_eq!(outcome["Violated"]["division"]["parameters"]["1"], fixed);
+        } else {
+            assert!(outcome["Proven"].is_object(), "{reply}");
+        }
+    }
+}
+
+#[test]
 fn explicit_toml_accepts_key_pairs_and_preserves_exact_integers() {
     let input = json!({
         "version":1,

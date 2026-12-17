@@ -24,7 +24,7 @@ without_numeric() {
 
 without_opaque() {
   local out="${1%.toml}.pre-opaque.toml"
-  sed -E 's/type = "opaque"/type = "text"/' "$1" >"$out"
+  sed -E '/^opaque_nulls =/d;s/type = "opaque"/type = "text"/' "$1" >"$out"
   echo "$out"
 }
 
@@ -216,7 +216,27 @@ for image in "${images[@]}"; do
   expect_note "varchar is written as text" 'name = "referral_code", type = "text", nullable = true },$' "$schema"
   expect_text "varchar length warning names the column" 'referral_code character varying(12) as unrestricted text. Counterexamples can exceed the column length.' "$schema"
   expect_note "nondeterministic-collation text is written as opaque" 'name = "handle", type = "opaque", nullable = false }, # text \(nondeterministic collation\)$' "$schema"
-  expect_note "opaque columns are explained" '^#   They are written as type = "opaque": =, <>, IS NULL, GROUP BY, DISTINCT and COUNT between' "$schema"
+  expect_text "opaque columns are explained" 'They are written as type = "opaque". Equality, grouping and counts use opaque values.' "$schema"
+  expect_text "all selected opaque types are scalar" 'opaque_nulls = "scalar"' "$schema"
+  psql "$url" -X -v tables='shapes.batches' -f "$script" -o "$work/batches.toml"
+  expect_text "arrays of composites use scalar NULL tests" 'opaque_nulls = "scalar"' "$work/batches.toml"
+  psql "$url" -X -v tables='kv' -f "$script" -o "$work/plain.toml"
+  expect_absent "omits the setting when no columns are opaque" '^opaque_nulls =' "$work/plain.toml"
+  for table in composites wrapped; do
+    psql "$url" -X -v tables="public.customers,shapes.$table" -f "$script" -o "$work/$table.toml"
+    expect_absent "mixed schema with $table cannot confirm scalar NULL tests" '^opaque_nulls =' "$work/$table.toml"
+    expect_text "composite warning for $table" 'Leave opaque_nulls unset.' "$work/$table.toml"
+  done
+  if [[ $opaque != 0 ]]; then
+    psql "$url" -X -At -c 'SELECT v IS NULL, v IS NOT NULL FROM shapes.composites' >"$work/nulls.txt"
+    expect_text "both NULL tests can be false on a composite" 'f|f' "$work/nulls.txt"
+    printf '%s\n' 'SELECT NOT (v IS NULL) AS flag FROM shapes.composites' >"$work/prior.sql"
+    printf '%s\n' '-- @law same_as("prior.sql")' 'SELECT v IS NOT NULL AS flag FROM shapes.composites' >"$work/compare.sql"
+    expect_exit "declines composite NULL tests" 2 "$work/composites.toml" "$work/compare.sql"
+    printf '%s\n' 'SELECT NOT (id IS NULL) AS flag FROM customers' >"$work/prior.sql"
+    printf '%s\n' '-- @law same_as("prior.sql")' 'SELECT id IS NOT NULL AS flag FROM customers' >"$work/compare.sql"
+    expect_exit "confirms scalar NULL tests on UUIDs" 0 "$schema" "$work/compare.sql"
+  fi
   expect_note "foreign key between uuid columns is written" '^child_column = "customer_id"$' "$schema"
   expect_note "foreign key through a uuid domain is written" '^child_column = "referrer"$' "$schema"
   expect_note "foreign key from cidr to inet is reported" 'public\.routes: foreign key "routes_net_fkey" joins cidr to inet\. sqlws writes both as opaque' "$schema"

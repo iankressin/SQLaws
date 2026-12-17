@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
 
-use crate::names::ColumnRef;
+use crate::names::{ColumnName, ColumnRef};
 use crate::numeric::Numeric;
 use crate::schema::SqlType;
 use crate::temporal::{Date, Timestamp};
@@ -96,6 +96,7 @@ pub enum BinaryOp {
     Or,
     Add,
     Sub,
+    Coalesce,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -194,4 +195,14 @@ impl ScalarExpression {
             }
         })
     }
+}
+
+// A filtered count can be reduced when the divisor is zero. These projected
+// operands preserve division-by-zero behavior only, never quotient values.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ZeroDivisorSite {
+    pub expression: String,
+    pub numerator: ColumnName,
+    pub denominator: ColumnName,
+    pub null_if: Option<ColumnName>,
 }

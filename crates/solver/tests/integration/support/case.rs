@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use crate::support::prelude::*;
 
 #[derive(Debug, Clone)]
@@ -47,10 +49,29 @@ impl CallSpec {
         inputs: &BTreeMap<TableName, TableInstance>,
         output: &TableInstance,
     ) -> Result<bool, LawError> {
+        self.judge(plan, law, &World::new(output, inputs))
+    }
+
+    pub(crate) fn law_holds_on(
+        &self,
+        plan: &RelationalExpression,
+        law: &Call,
+        cx: &Counterexample,
+    ) -> Result<bool, LawError> {
+        let world = World::new(&cx.output, &cx.inputs).with_parameters(&cx.parameters);
+        self.judge(plan, law, &world)
+    }
+
+    fn judge(
+        &self,
+        plan: &RelationalExpression,
+        law: &Call,
+        world: &World<'_>,
+    ) -> Result<bool, LawError> {
         let host = CatalogHost { catalog: &self.catalog };
         let query = Relation::from_plan(&self.catalog, plan.clone())?;
         let site = Site { subject: &query, host: &host, form: Form::Law };
-        holds(law, &site, &World::new(output, inputs))
+        holds(law, &site, world)
     }
 
     pub(crate) fn axiom_holds(
@@ -96,7 +117,10 @@ pub(crate) fn verified_in_domain(
 pub(crate) fn sets(call: &Call, param: &Param) -> bool {
     match param {
         Param::Flag(field) => call.get(field) == Some(&Value::Flag(true)),
-        Param::Column(field) => call.get(field).is_some(),
+        Param::Column(field)
+        | Param::Keyword { field, .. }
+        | Param::Output(field)
+        | Param::Reference(field) => call.get(field).is_some(),
         Param::Columns(field) => {
             matches!(call.get(field), Some(Value::Columns(columns)) if !columns.is_empty())
         }
@@ -116,6 +140,9 @@ pub(crate) fn sets(call: &Call, param: &Param) -> bool {
 pub(crate) const fn option_field(param: &Param) -> Option<&'static str> {
     match *param {
         Param::Column(field)
+        | Param::Keyword { field, .. }
+        | Param::Reference(field)
+        | Param::Output(field)
         | Param::Columns(field)
         | Param::Flag(field)
         | Param::KeyMap(field) => Some(field),
@@ -137,4 +164,51 @@ fn bind_pairs_each_claim_with_its_call() {
     let labels: Vec<&str> = bound.spec.laws.iter().map(|claim| claim.label.text.as_str()).collect();
     assert_eq!(labels, ["unique(a, nulls_distinct = true)", "not_null(a)"]);
     assert_eq!(bound.spec.axioms.len(), 1);
+}
+
+fn store_is_the_first_parameter() -> ScalarExpression {
+    let parameter = Parameter { position: NonZeroUsize::MIN, ty: SqlType::Int, nullable: true };
+    eq(ucol("store"), ScalarExpression::Parameter(parameter))
+}
+
+#[test]
+fn a_counterexample_replays_only_with_its_parameter_values() {
+    let check = verifier(tables(&[("sales", "store int, paid int, due int")]), 1);
+    let plan = project_columns(scan_where("sales", store_is_the_first_parameter()), &["due"]);
+    let law = preserves_sum_law("sales", "paid", "due").with("filtered", Value::Flag(true));
+    let cx = check.find_violation(&plan, &law).expect("the two columns can differ");
+    let spec = check.spec(&law);
+    let missing = LawError::from(WorldError::MissingParameter(NonZeroUsize::MIN));
+    assert_eq!(spec.law_holds_on(&plan, &law, &cx), Ok(false), "{cx:?}");
+    assert_eq!(spec.law_holds(&plan, &law, &cx.inputs, &cx.output), Err(missing));
+}
+
+#[test]
+fn both_evaluations_of_a_limit_read_the_same_parameter() {
+    let catalog =
+        tables(&[("sales", "store int, score int, value int"), ("prior", "original int")]);
+    let order = OrderKey {
+        expr: ucol("score"),
+        direction: SortDirection::Desc,
+        nulls: NullPlacement::Last,
+    };
+    let limit = OrderedLimit { id: LimitId(0), count: 1, keys: vec![order] };
+    let input = Box::new(scan_where("sales", store_is_the_first_parameter()));
+    let top = RelationalExpression::Limit { input, limit };
+    let store = project_columns(top.clone(), &["store"]);
+    let value = project_columns(top, &["value"]);
+    let check = verifier(catalog, 2);
+
+    let deterministic = Call::new(LawName::new("deterministic"));
+    check.proves(&store, &deterministic);
+    let cx = check.find_violation(&value, &deterministic).expect("a tie can change the value");
+    let assigned = cx.parameters[&NonZeroUsize::MIN].clone();
+    assert_eq!(input_cells(&cx, "sales", "store"), [assigned.clone(), assigned]);
+
+    let same_as = Call::new(LawName::new("same_as"))
+        .with("reference", Value::Reference("prior.sql".to_owned()));
+    let cx = check.find_violation(&store, &same_as).expect("the tables can differ");
+    assert_eq!(cx.parameters.len(), 1);
+    let (tied, _) = check.spec(&same_as).bind_one(&value);
+    assert!(matches!(verify(&value, &tied), Err(SolverError::Inconclusive { .. })));
 }
