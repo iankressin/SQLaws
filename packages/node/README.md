@@ -70,6 +70,35 @@ await verifier.assert(report, (law) => [
 
 `getMany()` runs two statements when a query has a join and `skip` or `take`. The verifier rejects such a query, so check each statement with `assertSql`.
 
+## Check a Prisma query
+
+Pass the result of `db.toSql(plan)`. It needs no database.
+
+```ts
+const verifier = await sqlws.fromPrisma({ schemaFile: "schema.toml" })
+const plan = db.sql.public.orders.select("order_id", "customer_id").build()
+
+await verifier.assert(db.toSql(plan), (law) => [law.unique("order_id")])
+```
+
+Prisma leaves middleware out of `toSql`, so the check misses any change your `beforeCompile` hooks make.
+
+If your client has no `toSql`, collect its query events. Prisma sends an event only when it runs a query, so this step needs a database.
+
+```ts
+const prisma = new PrismaClient({ log: [{ emit: "event", level: "query" }] })
+const events: PrismaQueryEvent[] = []
+prisma.$on("query", (event) => {
+  events.push(event)
+})
+```
+
+Import the `PrismaQueryEvent` type from `@sqlws/node`. One call can send several statements. Pass each event to `assert` with its own laws.
+
+sqlws does not support `OFFSET`, which Prisma may add even when you do not ask to skip rows. Such a statement raises `CheckError`.
+
+`fromPrisma` does not read your Prisma schema. Pass a `schemaFile` or a generated `schema`. It reads only the SQL text, never the values in `params`. Laws use the SQL labels of the result, such as `order_id`. Use `withProjection` to give them other names.
+
 ## Check plain SQL
 
 ```ts
@@ -163,7 +192,7 @@ sqlws.withParams(query, { storeId: sqlws.fixed(42) })
 sqlws.withParams(query, [sqlws.symbolic({ nullable: false }), sqlws.fixed(42)])
 ```
 
-Names come from `sql.placeholder("storeId")` in Drizzle and `:storeId` in TypeORM. In a list, the first entry is `$1`. Use `symbolic()` to skip a position. Plain SQL takes only a list. A name or position that the statement lacks raises `CheckError`.
+Names come from `sql.placeholder("storeId")` in Drizzle and `:storeId` in TypeORM. In a list, the first entry is `$1`. Use `symbolic()` to skip a position. Plain SQL and Prisma take only a list. A name or position that the statement lacks raises `CheckError`.
 
 Positions that share a name hold one value. So does a repeated `$1`. If you pass the same JavaScript value twice, Drizzle sends two parameters and sqlws checks them apart. Use one placeholder to link them.
 

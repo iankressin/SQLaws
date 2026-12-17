@@ -1,4 +1,5 @@
 import type { DrizzleQuery, DrizzleTable } from "./drizzle-types.ts"
+import type { PrismaQuery } from "./prisma.ts"
 import type { ScopedQuery } from "./query.ts"
 import type { SqlTable, TableDefinition } from "./tables.ts"
 import type { EntityClass } from "./typeorm.ts"
@@ -41,7 +42,7 @@ type RowKey<Query> =
       ? IsAny<Key> extends true
         ? never
         : Key
-      : Query extends string
+      : Query extends string | PrismaQuery
         ? string
         : Query extends DrizzleQuery
           ? LabeledKey<Query["_"]["selectedFields"]>

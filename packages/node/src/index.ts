@@ -1,5 +1,6 @@
 import type { DrizzleQuery, DrizzleTable } from "./drizzle-types.ts"
 import { CheckError } from "./errors.ts"
+import { type PrismaQuery, renderPrisma } from "./prisma.ts"
 import { fixed, symbolic, withParams, withProjection } from "./query.ts"
 import { adapterSource, fileSource, generatedSource, type SchemaOverride } from "./source.ts"
 import type { GeneratedSchema, SqlTable, TableDefinition } from "./tables.ts"
@@ -15,6 +16,7 @@ import { QueryVerifier, SqlVerifier } from "./verifier.ts"
 export { CheckError }
 export type { ColumnOf, OutputKey } from "./keys.ts"
 export type { InputAxioms, QueryLaws } from "./laws.ts"
+export type { PrismaQuery, PrismaQueryEvent, PrismaStatement } from "./prisma.ts"
 export type { Parameter, ParameterOverrides, ParameterType, ScopedQuery } from "./query.ts"
 export {
   type Assumption,
@@ -104,11 +106,23 @@ async function fromTypeORM({
   return new QueryVerifier(render, await adapterSource("TypeORM", override, registered))
 }
 
+async function fromPrisma<Definitions extends readonly TableDefinition[]>(
+  options: GeneratedOnly<Definitions>,
+): Promise<QueryVerifier<Definitions[number], PrismaQuery>>
+async function fromPrisma(options: FileOnly): Promise<QueryVerifier<SqlTable, PrismaQuery>>
+async function fromPrisma({ schema, schemaFile }: SchemaOverride): Promise<QueryVerifier<unknown, PrismaQuery>> {
+  if (schema === undefined && schemaFile === undefined) {
+    throw new CheckError("fromPrisma does not read your Prisma schema. Pass schemaFile or a generated schema.")
+  }
+  return new QueryVerifier(renderPrisma, await adapterSource("Prisma", { schema, schemaFile }, undefined))
+}
+
 export const sqlws = {
   fromFile,
   fromSchema,
   fromDrizzle,
   fromTypeORM,
+  fromPrisma,
   withParams,
   withProjection,
   fixed,
