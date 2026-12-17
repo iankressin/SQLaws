@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use serde::{Deserialize, Serialize};
-use sqlws_frontend::application::{Call, Value};
+use sqlws_frontend::application::TableRef;
 use sqlws_ir::{ColumnName, RelationName, SchemaName, TableName};
 
 use super::Query;
@@ -38,13 +38,9 @@ impl<T: Table<SqlNames>> InputColumn<SqlNames, T> for &str {
     }
 }
 
-pub(super) fn with_table<I>(call: Call, table: impl Table<I>, names: (&str, &str)) -> Call {
-    let (schema, relation) = table.relation();
-    let call = call.with(names.0, Value::Table(relation));
-    match schema {
-        Some(schema) => call.with(names.1, Value::Schema(schema)),
-        None => call,
-    }
+pub(super) fn table_ref<I>(table: impl Table<I>) -> TableRef {
+    let (schema, name) = table.relation();
+    TableRef { schema, name }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

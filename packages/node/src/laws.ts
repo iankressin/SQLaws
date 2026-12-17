@@ -1,4 +1,4 @@
-import binding from "../native/index.cjs"
+import { binding } from "./binding.ts"
 import type { ColumnOf } from "./keys.ts"
 import { type Axiom, type ColumnKind, type Constraint, type CountKind, type KeyPair, type Law, relation } from "./request.ts"
 import type { InputTable, ResolveTable } from "./tables.ts"

@@ -4,8 +4,8 @@ use comfy_table::{Table, presets};
 use miette::{Diagnostic, GraphicalReportHandler, GraphicalTheme, NamedSource, SourceSpan};
 use serde::{Deserialize, Serialize};
 use sqlws_rs::{
-    ColumnName, FrontendError, Outcome, ReportedResult, Row, TableInstance, VerificationBound,
-    format_cell,
+    ColumnName, Evidence, FrontendError, ReportOutcome, ReportViolation, ReportedResult, Row,
+    TableInstance, VerificationBound, evidence_for, format_cell,
 };
 
 use crate::runner::{CliError, SourceFile};
@@ -30,8 +30,8 @@ impl Report {
             .iter()
             .flat_map(|file| &file.results)
             .map(|result| match result.outcome {
-                Outcome::Proven { .. } => ExitStatus::Pass,
-                Outcome::Violated { .. } => ExitStatus::Violated,
+                ReportOutcome::Proven { .. } => ExitStatus::Pass,
+                ReportOutcome::Violated(_) => ExitStatus::Violated,
             })
             .max()
             .unwrap_or(ExitStatus::Pass)
@@ -105,25 +105,47 @@ fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()
 
 fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> {
     let label = &result.label.text;
-    let counterexample = match &result.outcome {
-        Outcome::Proven { bound, .. } => {
+    let format = evidence_for(&result.label).map_err(io::Error::other)?;
+    let tables = match &result.outcome {
+        ReportOutcome::Proven { .. } if format == Evidence::Schema => {
+            return writeln!(out, "PASS  {label}  [output schema]");
+        }
+        ReportOutcome::Proven { bound, .. } => {
             let row_unit = row_word(bound.get());
             return writeln!(out, "PASS  {label}  [proven up to {bound} {row_unit}/table]");
         }
-        Outcome::Violated { counterexample, .. } => counterexample,
+        ReportOutcome::Violated(ReportViolation::Schema { .. }) => {
+            writeln!(out, "FAIL  {label}  [output schema]")?;
+            None
+        }
+        ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) => Some((
+            &counterexample.inputs,
+            &counterexample.parameters,
+            "Query output",
+            &counterexample.output,
+        )),
+        ReportOutcome::Violated(ReportViolation::Operands { data, .. }) => {
+            let Evidence::Operands { title, .. } = format else {
+                return Err(io::Error::other("missing operand heading"));
+            };
+            Some((&data.inputs, &data.parameters, title, &data.operands))
+        }
     };
-    let rows: usize = counterexample.inputs.values().map(|table| table.rows.len()).sum();
-    writeln!(out, "FAIL  {label}  [counterexample found: {rows} input {}]", row_word(rows))?;
+    if let Some((inputs, ..)) = tables {
+        let rows: usize = inputs.values().map(|table| table.rows.len()).sum();
+        writeln!(out, "FAIL  {label}  [counterexample found: {rows} input {}]", row_word(rows))?;
+    }
     if let Some(violation) = &result.violation {
         writeln!(out, "  Violation: {violation}")?;
     }
-    for (position, value) in &counterexample.parameters {
+    let Some((inputs, parameters, title, table)) = tables else { return Ok(()) };
+    for (position, value) in parameters {
         writeln!(out, "  ${position} = {}", format_cell(value))?;
     }
-    for (table_name, instance) in &counterexample.inputs {
+    for (table_name, instance) in inputs {
         write_table(&format!("Input table: {table_name}"), instance, out)?;
     }
-    write_table("Query output", &counterexample.output, out)
+    write_table(title, table, out)
 }
 
 fn write_table(title: &str, instance: &TableInstance, out: &mut dyn Write) -> io::Result<()> {
@@ -158,7 +180,8 @@ mod tests {
     use sqlws_frontend::{FrontendError, TextSpan};
     use sqlws_ir::{
         CellValue, CivilDate, CivilTime, ClaimLabel, ColumnName, Counterexample, Date, Decimal,
-        LawName, Numeric, Outcome, Row, TableInstance, TableName, Timestamp, VerificationBound,
+        LawName, Numeric, ReportOutcome, ReportViolation, Row, TableInstance, TableName, Timestamp,
+        VerificationBound,
     };
     use sqlws_rs::{SolverError, ViolationError};
 
@@ -221,19 +244,82 @@ mod tests {
 
     fn proven(text: &str, value: usize) -> ReportedResult {
         let outcome =
-            Outcome::Proven { bound: VerificationBound::new(value).unwrap(), uses: vec![] };
+            ReportOutcome::Proven { bound: VerificationBound::new(value).unwrap(), uses: vec![] };
         ReportedResult { label: label(text), outcome, violation: None }
     }
 
     fn violated(text: &str, counterexample: Counterexample, violation: &str) -> ReportedResult {
         let witness = witness(0, vec![CellValue::Int(-1), CellValue::Int(-2)]);
-        let outcome = Outcome::Violated { counterexample, witness };
+        let outcome = ReportOutcome::Violated(ReportViolation::Rows { counterexample, witness });
         ReportedResult { label: label(text), outcome, violation: Some(String::from(violation)) }
     }
 
     fn file(query: &str, bound: usize, results: Vec<ReportedResult>) -> FileReport {
         let bound = VerificationBound::new(bound).unwrap();
         FileReport { query: String::from(query), bound, results }
+    }
+
+    #[test]
+    fn operand_evidence_round_trips_without_colliding_with_report_fields() {
+        let with_key = |key: &str| {
+            let witness = witness(0, vec![CellValue::Int(7)]);
+            let operands = TableInstance {
+                columns: vec![ColumnName::new("value")],
+                rows: vec![witness.row.clone()],
+            };
+            let data = sqlws_ir::OperandEvidence {
+                inputs: std::collections::BTreeMap::new(),
+                parameters: sqlws_ir::ParameterValues::from([(
+                    std::num::NonZeroUsize::MIN,
+                    CellValue::Int(7),
+                )]),
+                operands,
+            };
+            ReportViolation::Operands { key: key.to_owned(), data, witness }
+        };
+        for key in ["schema", "counterexample", "witness", ""] {
+            assert!(serde_json::to_value(with_key(key)).is_err());
+        }
+        let evidence = with_key("calculation");
+        let encoded = serde_json::to_string(&evidence).unwrap();
+        let decoded: ReportViolation = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, evidence);
+        let report = ReportedResult {
+            label: label("safe_division()"),
+            outcome: ReportOutcome::Violated(with_key("division")),
+            violation: None,
+        };
+        let mut text = Vec::new();
+        super::write_result(&report, &mut text).unwrap();
+        assert!(String::from_utf8(text).unwrap().contains("  $1 = 7\n"));
+        for duplicate in ["witness", "calculation"] {
+            let mut extra = serde_json::to_value(&evidence).unwrap();
+            let value = extra[duplicate].take();
+            let prefix = encoded.strip_suffix('}').unwrap();
+            let repeated = format!(r#"{prefix},"{duplicate}":{value}}}"#);
+            assert!(serde_json::from_str::<ReportViolation>(&repeated).is_err());
+        }
+    }
+
+    #[test]
+    fn decoded_proofs_keep_the_declared_text_format() {
+        for law in sqlws_frontend::directive_laws() {
+            let original = proven(&format!("{law}()"), 2);
+            let json = serde_json::to_string(&original).unwrap();
+            let decoded = serde_json::from_str(&json).unwrap();
+            let mut text = Vec::new();
+            super::write_result(&decoded, &mut text).unwrap();
+            let format = sqlws_frontend::evidence_for(&original.label).unwrap();
+            let summary = match format {
+                sqlws_frontend::Evidence::Schema => "[output schema]",
+                sqlws_frontend::Evidence::Rows => "[proven up to 2 rows/table]",
+                sqlws_frontend::Evidence::Operands { key, .. } => {
+                    assert!(ReportViolation::valid_operand_key(key));
+                    "[proven up to 2 rows/table]"
+                }
+            };
+            assert_eq!(String::from_utf8(text).unwrap(), format!("PASS  {law}()  {summary}\n"));
+        }
     }
 
     #[test]
@@ -350,6 +436,14 @@ mod tests {
         let files = vec![file("queries/sample.sql", 2, proven_then_violated)];
         let report = Report { schema: String::from("schema.toml"), files };
         assert_eq!(report.exit_status(), ExitStatus::Violated);
+    }
+
+    #[test]
+    fn row_evidence_round_trips_full_width_integers() {
+        let output = table(&["id"], vec![vec![CellValue::Int(i128::MAX)]]);
+        let result = violated("unique(id)", counterexample(vec![], output), "duplicate id");
+        let json = serde_json::to_string(&result).unwrap();
+        assert_eq!(serde_json::from_str::<ReportedResult>(&json).unwrap(), result);
     }
 
     #[test]

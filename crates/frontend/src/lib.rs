@@ -12,6 +12,7 @@ mod lower;
 mod numeric;
 mod prepare;
 mod reference;
+mod reference_file;
 mod schema;
 mod span;
 mod temporal;
@@ -29,10 +30,18 @@ pub use lower::{
     check_sql_syntax, parse_and_lower_sql,
 };
 pub use numeric::{IntegerTarget, NumericError};
-pub use prepare::{PreparedQuery, prepare_query};
+pub use prepare::{PreparedQuery, prepare_query, prepare_query_with_loader};
 pub use reference::sql_reference_table;
+pub use reference_file::load_reference;
 pub use schema::{SchemaSpec, parse_schema_toml};
 pub use span::{TextSpan, diagnostic_span};
+pub use sqlws_laws::{Evidence, accepts_operands};
 pub use temporal::{
     DateOrder, SessionSettings, SessionTimeZone, TemporalError, TextCollation, UtcOffset,
 };
+
+/// # Errors
+/// Returns a frontend error when a claim names an unregistered law.
+pub fn evidence_for(label: &sqlws_ir::ClaimLabel) -> Result<Evidence, FrontendError> {
+    sqlws_laws::evidence(&label.law).map_err(|source| error::law_error(source, None))
+}

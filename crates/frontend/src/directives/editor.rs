@@ -152,9 +152,10 @@ fn argument_token(
     match first {
         '=' => Some((DirectiveTokenKind::Operator, 1)),
         '-' if text.starts_with("->") => Some((DirectiveTokenKind::Operator, 2)),
-        '0'..='9' => {
-            let len = text.bytes().take_while(u8::is_ascii_digit).count();
-            Some((DirectiveTokenKind::Number, len))
+        '-' | '0'..='9' => {
+            let sign = usize::from(first == '-');
+            let digits = text.bytes().skip(sign).take_while(u8::is_ascii_digit).count();
+            (digits > 0).then_some((DirectiveTokenKind::Number, sign + digits))
         }
         _ => None,
     }

@@ -1,10 +1,11 @@
-import binding from "../native/index.cjs"
+import type { ParameterType as NativeParameterType } from "../native/index.cjs"
+import { binding } from "./binding.ts"
 import { CheckError } from "./errors.ts"
 import type { OutputKey } from "./keys.ts"
 import type { FixedValue, Parameter as NativeParameter } from "./request.ts"
 import { unknownName } from "./tables.ts"
 
-export type ParameterType = `${binding.ParameterType}`
+export type ParameterType = `${NativeParameterType}`
 
 const parameterTypes = {
   int: binding.ParameterType.Int,

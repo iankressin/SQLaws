@@ -4,7 +4,7 @@ use sqlws_ir::{
 };
 
 use crate::call::{Args, Call, Value};
-use crate::counts::filtered;
+use crate::counts::{Comparison, filtered};
 use crate::example::{Example, ExampleTable, column, int_cell, int_table, select_where, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
@@ -18,6 +18,14 @@ use crate::site::Site;
 #[derive(Debug, Clone)]
 pub(crate) struct PreservesSum {
     totals: Totals,
+}
+
+#[must_use]
+pub fn preserves_sum(comparison: Comparison, input: ColumnName, output: ColumnName) -> Call {
+    comparison
+        .call::<PreservesSum>()
+        .with("input_column", Value::Column(input))
+        .with("output_column", Value::Column(output))
 }
 
 impl Law for PreservesSum {

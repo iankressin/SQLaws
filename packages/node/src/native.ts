@@ -1,4 +1,5 @@
-import binding, { type Request } from "../native/index.cjs"
+import type { Request } from "../native/index.cjs"
+import { binding } from "./binding.ts"
 import { CheckError } from "./errors.ts"
 import { queryReport, type QueryReport } from "./report.ts"
 

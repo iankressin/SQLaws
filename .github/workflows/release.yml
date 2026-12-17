@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', github.ref_type) || github.run_id }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', github.ref) || github.run_id }}
   cancel-in-progress: false
 
 env:
@@ -97,12 +97,15 @@ jobs:
           if git diff --quiet && git rev-parse --verify --quiet "refs/tags/v$current" > /dev/null && ! git diff --quiet "v$current" HEAD -- crates/node packages/node; then
             release-plz set-version "${current%.*}.$((${current##*.} + 1))"
           fi
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sqlws") | .version')"
+          if [[ "$(node -p 'require("./packages/node/package.json").version')" != "$version" ]]; then
+            npm --prefix packages/node version "$version" --no-git-tag-version --ignore-scripts
+          fi
+          cargo tree --locked --workspace --depth 0 > /dev/null
           if git diff --quiet; then
             echo "No package changed since the last release."
             exit 0
           fi
-          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sqlws") | .version')"
-          npm --prefix packages/node version "$version" --allow-same-version --no-git-tag-version --ignore-scripts
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --all --message "Release v${version}"
@@ -118,10 +121,19 @@ jobs:
         run: |
           version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sqlws") | .version')"
           if gh release view "v${version}" > /dev/null 2>&1; then
-            echo "GitHub Release v${version} already exists."
-            exit 0
+            if [[ "$(git rev-parse "refs/tags/v$version^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+              echo "No new release."
+              exit 0
+            fi
+            status="$(curl --retry 3 --silent --show-error -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/sqlws/$version")"
+            case "$status" in
+              200) echo "sqlws@$version is already published."; exit 0 ;;
+              404) echo "Resuming npm release for v$version." ;;
+              *) echo "Cannot check npm publication status (HTTP $status)." >&2; exit 1 ;;
+            esac
+          else
+            gh release create "v${version}" --target "$(git rev-parse HEAD)" --title "v${version}" --generate-notes
           fi
-          gh release create "v${version}" --target "$(git rev-parse HEAD)" --title "v${version}" --generate-notes
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
   dispatch-npm:

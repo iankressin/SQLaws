@@ -6,11 +6,14 @@ use std::num::NonZeroUsize;
 use sqlws_frontend::application::{
     ApplicationQuery, Call, ParameterSpec, ResolvedParameter, Value,
 };
-use sqlws_frontend::{FrontendError, SchemaSpec, parse_and_lower_sql, parse_schema_toml};
+use sqlws_frontend::{
+    FrontendError, SchemaSpec, parse_and_lower_sql, parse_schema_toml, prepare_query,
+};
 use sqlws_ir::{
     LawName, Literal, Numeric, Parameter, RelationalExpression, ScalarExpression, SqlType,
     collect_parameters,
 };
+use sqlws_laws::OutputContract;
 
 const SCHEMA: &str = r#"
 [session]
@@ -38,6 +41,8 @@ const INT: SqlType = SqlType::Int;
 const TEXT: SqlType = SqlType::Text;
 const BOOL: SqlType = SqlType::Bool;
 const NUMERIC: SqlType = SqlType::Numeric;
+
+const UNTYPED: &str = "parameter $1 has no type the query determines (declare its type)";
 
 fn schema() -> SchemaSpec {
     parse_schema_toml(SCHEMA).expect("the test schema is valid")
@@ -84,13 +89,29 @@ struct Lowered {
     parameters: Vec<ResolvedParameter>,
 }
 
-fn lower(sql: &str, specs: &[ParameterSpec]) -> Result<Lowered, FrontendError> {
+fn law(name: &str) -> Call {
+    Call::new(LawName::new(name))
+}
+
+fn not_null() -> Call {
+    law("not_null").with("column", Value::column("id"))
+}
+
+fn no_rows_on_empty() -> Call {
+    law("on_empty").with("expected", Value::Keyword("no_rows"))
+}
+
+fn lower_for(law: &Call, sql: &str, specs: &[ParameterSpec]) -> Result<Lowered, FrontendError> {
     let schema = schema();
-    let query = ApplicationQuery::parse_with_params(sql, &schema, specs)?;
+    let laws = std::slice::from_ref(law);
+    let query = ApplicationQuery::parse_with_params(sql, &schema, laws, specs)?;
     let parameters = query.parameters().to_vec();
-    let law = Call::new(LawName::new("not_null")).with("column", Value::column("id"));
-    let plan = query.bind(&[law], None)?.plan;
+    let plan = query.bind(None)?.plan;
     Ok(Lowered { plan, parameters })
+}
+
+fn lower(sql: &str, specs: &[ParameterSpec]) -> Result<Lowered, FrontendError> {
+    lower_for(&not_null(), sql, specs)
 }
 
 fn lower_where(condition: &str, specs: &[ParameterSpec]) -> Lowered {
@@ -102,8 +123,24 @@ fn types(parameters: &[ResolvedParameter]) -> Vec<(usize, SqlType)> {
     parameters.iter().map(|p| (p.position.get(), p.parameter.ty)).collect()
 }
 
+fn parameter_uses(plan: &RelationalExpression) -> usize {
+    let nodes = plan.scalar_nodes().into_iter();
+    nodes.filter(|node| matches!(node, ScalarExpression::Parameter(_))).count()
+}
+
 fn assert_refused(sql: &str, specs: &[ParameterSpec], expected: &str, at: Option<&str>) {
-    let error = lower(sql, specs).err().unwrap_or_else(|| panic!("`{sql}` should be refused"));
+    assert_refused_for(&not_null(), sql, specs, expected, at);
+}
+
+fn assert_refused_for(
+    law: &Call,
+    sql: &str,
+    specs: &[ParameterSpec],
+    expected: &str,
+    at: Option<&str>,
+) {
+    let error = lower_for(law, sql, specs).err();
+    let error = error.unwrap_or_else(|| panic!("`{sql}` should be refused"));
     let FrontendError::UnsupportedConstruct { construct, span } = error else {
         panic!("`{sql}` gave another error: {error:?}");
     };
@@ -114,7 +151,7 @@ fn assert_refused(sql: &str, specs: &[ParameterSpec], expected: &str, at: Option
 
 #[test]
 fn undeclared_parameters_take_the_type_their_context_expects() {
-    let cases: [(&str, &str, &[SqlType]); 18] = [
+    let cases: [(&str, &str, &[SqlType]); 20] = [
         ("store_id = $1", "store_id = $1", &[INT]),
         ("$1 = store_id", "$1 = store_id", &[INT]),
         ("store_id <> $1", "store_id != $1", &[INT]),
@@ -128,6 +165,8 @@ fn undeclared_parameters_take_the_type_their_context_expects() {
         ("$1 OR $2", "$1 OR $2", &[BOOL, BOOL]),
         ("paid = $1", "paid = $1", &[BOOL]),
         ("store_id = $1 + 1", "store_id = ($1 + 1)", &[INT]),
+        ("store_id - $1 = 2", "(store_id - $1) = 2", &[INT]),
+        ("$1 + price > 0", "($1 + price) > 0", &[NUMERIC]),
         ("id BETWEEN $1 AND $2", "(id >= $1) AND (id <= $2)", &[INT, INT]),
         ("id IN ($1, $2)", "(id = $1) OR (id = $2)", &[INT, INT]),
         ("id IN ($1, 1.5)", "(id = $1) OR (id = NUMERIC '1.5')", &[NUMERIC]),
@@ -164,11 +203,154 @@ fn a_null_test_takes_its_type_from_a_later_use() {
         assert_eq!(uses.count(), 2, "`{condition}`");
     }
     let sql = "SELECT id FROM orders WHERE $1 IS NOT NULL";
-    let expected = "parameter $1 has no type the query determines (declare its type)";
-    assert_refused(sql, &[], expected, Some("$1"));
+    assert_refused(sql, &[], UNTYPED, Some("$1"));
     let declared = lower(sql, &[typed(1, TEXT)]).expect("a declared type is enough");
     assert_eq!(predicate(&declared.plan).to_string(), "$1 IS NOT NULL");
     assert_eq!(types(&declared.parameters), [(1, TEXT)]);
+}
+
+#[test]
+fn every_lowering_mode_types_a_null_test_from_a_later_use() {
+    let returns = law("returns").with("output", Value::Output(OutputContract::Width(1)));
+    let cases = [
+        (not_null(), "id"),
+        (no_rows_on_empty(), "id"),
+        (returns.clone(), "id"),
+        (returns, "store_id::text AS label"),
+        (law("safe_division"), "id"),
+        (law("safe_division"), "id / store_id AS ratio, id"),
+    ];
+    for (law, items) in cases {
+        let sql = format!("SELECT {items} FROM orders WHERE $1 IS NULL OR store_id = $1");
+        let lower = |specs: &[ParameterSpec]| {
+            lower_for(&law, &sql, specs).unwrap_or_else(|err| panic!("{law:?} `{sql}`: {err:?}"))
+        };
+        let [inferred, declared] = [lower(&[]), lower(&[typed(1, INT)])];
+        assert_eq!(inferred.plan, declared.plan, "{law:?} `{sql}`");
+        assert_eq!(inferred.parameters, declared.parameters, "{law:?} `{sql}`");
+        assert_eq!(types(&inferred.parameters), [(1, INT)], "{law:?} `{sql}`");
+        assert_eq!(parameter_uses(&inferred.plan), 2, "{law:?} `{sql}`");
+    }
+}
+
+#[test]
+fn a_reduced_count_ratio_still_reads_the_parameters_of_its_filter() {
+    let share = |filter: &str| {
+        format!("SELECT COUNT(*) FILTER (WHERE {filter}) / COUNT(*) AS share FROM orders")
+    };
+    let sql = share("$1 IS NULL OR store_id = $1");
+    let lowered = lower_for(&law("safe_division"), &sql, &[]).expect("the ratio lowers");
+    assert_eq!(types(&lowered.parameters), [(1, INT)]);
+    assert_eq!(parameter_uses(&lowered.plan), 0);
+    let untyped = share("$1 IS NULL");
+    assert_refused_for(&law("safe_division"), &untyped, &[], UNTYPED, Some("$1"));
+}
+
+#[test]
+fn division_operands_take_a_declared_cast_or_coalesced_type() {
+    let schema = schema();
+    let laws = [law("safe_division")];
+    let cases = [
+        ("100 / $1", vec![typed(1, INT)], INT),
+        ("100 / NULLIF($1, 0)", vec![typed(1, INT)], INT),
+        ("100 / COALESCE($1, 0)", vec![], INT),
+        ("price / $1::int", vec![], INT),
+        ("price / $1::numeric", vec![], NUMERIC),
+    ];
+    for (division, specs, ty) in cases {
+        let sql = format!("SELECT {division} AS ratio FROM orders");
+        let query = ApplicationQuery::parse_with_params(&sql, &schema, &laws, &specs)
+            .unwrap_or_else(|err| panic!("`{sql}`: {err:?}"));
+        assert_eq!(types(query.parameters()), [(1, ty)], "`{sql}`");
+        assert_eq!(query.output_schema(), None, "`{sql}`");
+    }
+    let sql = "SELECT price / $1 AS ratio FROM orders";
+    assert_refused_for(&laws[0], sql, &[], UNTYPED, Some("$1"));
+}
+
+#[test]
+fn parameters_keep_the_opaque_null_checks() {
+    let token = "SELECT id FROM orders WHERE store_id = $1 AND token IS NULL";
+    let parameter = "SELECT id FROM orders WHERE $1 IS NULL AND token = $1";
+    for law in [no_rows_on_empty(), law("deterministic"), law("safe_division")] {
+        for (sql, specs) in [(token, vec![]), (parameter, vec![fixed(1, Literal::Null)])] {
+            let error = lower_for(&law, sql, &specs).err();
+            let error = error.unwrap_or_else(|| panic!("{law:?} should refuse `{sql}`"));
+            assert!(error.to_string().contains("opaque_nulls"), "{law:?} `{sql}`: {error}");
+        }
+    }
+    assert!(lower(token, &[]).is_ok());
+    let confirmed = SCHEMA.replacen("[session]", "[session]\nopaque_nulls = \"scalar\"", 1);
+    let confirmed = parse_schema_toml(&confirmed).expect("the confirmed schema is valid");
+    let parsed = ApplicationQuery::parse(token, &confirmed, &[no_rows_on_empty()])
+        .map(|query| types(query.parameters()));
+    assert_eq!(parsed, Ok(vec![(1, INT)]));
+}
+
+#[test]
+fn coalesce_types_a_parameter_from_its_other_argument() {
+    let cases: [(&str, &str, &[SqlType]); 7] = [
+        ("COALESCE(store_id, $1) = 1", "(COALESCE(store_id, $1)) = 1", &[INT]),
+        ("COALESCE($1, price) > 1", "(COALESCE($1, price)) > 1", &[NUMERIC]),
+        ("COALESCE($1, paid)", "COALESCE($1, paid)", &[BOOL]),
+        ("COALESCE(day, $1) IS NULL", "(COALESCE(day, $1)) IS NULL", &[SqlType::Date]),
+        ("COALESCE($1, $2) = 'a'", "(COALESCE($1, $2)) = 'a'", &[TEXT, TEXT]),
+        ("email = COALESCE($1, 'a')", "email = (COALESCE($1, 'a'))", &[TEXT]),
+        (
+            "$1 IS NULL OR COALESCE($1, store_id) = 3",
+            "($1 IS NULL) OR ((COALESCE($1, store_id)) = 3)",
+            &[INT],
+        ),
+    ];
+    for (condition, expected, expected_types) in cases {
+        let Lowered { plan, parameters } = lower_where(condition, &[]);
+        assert_eq!(predicate(&plan).to_string(), expected, "`{condition}`");
+        let actual: Vec<_> = parameters.iter().map(|p| p.parameter.ty).collect();
+        assert_eq!(actual, expected_types, "`{condition}`");
+    }
+    let grouped = "SELECT id, COALESCE(SUM(price), $1) AS total FROM orders GROUP BY id";
+    let lowered = lower(grouped, &[]).expect("a grouped argument has a type");
+    assert_eq!(types(&lowered.parameters), [(1, NUMERIC)]);
+
+    for (value, expected) in [
+        (Literal::Int(5), "(COALESCE(price, NUMERIC '5')) > 1"),
+        (Literal::Null, "(COALESCE(price, NULL::NUMERIC)) > 1"),
+    ] {
+        let Lowered { plan, .. } = lower_where("COALESCE(price, $1) > 1", &[fixed(1, value)]);
+        assert_eq!(predicate(&plan).to_string(), expected);
+    }
+    let sql = "SELECT id FROM orders WHERE COALESCE(price, $1) > 1";
+    let expected = "COALESCE argument requiring conversion to NUMERIC";
+    assert_refused(sql, &[typed(1, INT)], expected, Some("$1"));
+    let opaque = lower("SELECT id FROM orders WHERE COALESCE(token, $1) IS NULL", &[]).err();
+    let opaque = opaque.expect("an opaque argument is refused").to_string();
+    assert!(opaque.contains("COALESCE on an opaque column"), "{opaque}");
+}
+
+#[test]
+fn a_fixed_value_does_not_set_the_integer_width_of_its_parameter() {
+    let schema = schema();
+    let laws = [not_null()];
+    let fixed = ParameterSpec { ty: Some(INT), ..fixed(1, Literal::Int(3_000_000_000)) };
+    for spec in [typed(1, INT), fixed] {
+        for (projected, expected) in [
+            ("$1", INT),
+            ("-$1", INT),
+            ("$1 + 1", INT),
+            ("COALESCE($1, 0)", INT),
+            ("$1 + 3000000000", NUMERIC),
+            ("$1::bigint", NUMERIC),
+        ] {
+            let sql = format!(
+                "WITH t AS (SELECT {projected} AS n FROM orders) SELECT SUM(n) AS total FROM t"
+            );
+            let specs = std::slice::from_ref(&spec);
+            let query = ApplicationQuery::parse_with_params(&sql, &schema, &laws, specs)
+                .unwrap_or_else(|err| panic!("`{sql}`: {err:?}"));
+            let output = query.output_schema().expect("a row query keeps its fields");
+            assert_eq!(output.columns[0].ty.sql, expected, "`{projected}` with {spec:?}");
+        }
+    }
 }
 
 #[test]
@@ -323,17 +505,17 @@ fn a_fixed_limit_lowers_like_a_number() {
 
 #[test]
 fn conflicting_or_untyped_uses_are_refused_at_the_placeholder() {
-    let untyped = "parameter $1 has no type the query determines (declare its type)";
     let cases = [
         (
             "store_id = $1 AND price = $1",
             "parameter $1 used both as INT and as NUMERIC (declare its type)",
         ),
         ("store_id = $1 AND $1", "parameter $1 used both as INT and as BOOL (declare its type)"),
-        ("$1 = $2", untyped),
-        ("$1 = 'a'", untyped),
-        ("$1 IN ('a', 'b')", untyped),
-        ("-$1 = $2", untyped),
+        ("$1 = $2", UNTYPED),
+        ("$1 = 'a'", UNTYPED),
+        ("$1 IN ('a', 'b')", UNTYPED),
+        ("-$1 = $2", UNTYPED),
+        ("store_id = NULL + $1", UNTYPED),
         ("email LIKE $1", "parameter $1 as a LIKE pattern (give it a fixed text value)"),
         ("token = $1", "parameter $1 of an opaque type, such as uuid, without a fixed value"),
         ("price = $1::numeric(10,2)", "parameter $1 cast to NUMERIC(10,2) (give it a fixed value)"),
@@ -346,7 +528,7 @@ fn conflicting_or_untyped_uses_are_refused_at_the_placeholder() {
         assert_refused(&sql, &[], expected, Some(at));
     }
     let projected = "SELECT id, $1 AS label FROM orders";
-    assert_refused(projected, &[], untyped, Some("$1"));
+    assert_refused(projected, &[], UNTYPED, Some("$1"));
 }
 
 #[test]
@@ -420,6 +602,34 @@ fn directive_queries_keep_refusing_placeholders() {
         panic!("expected a refusal, got {error:?}");
     };
     assert_eq!(construct, "unsupported literal");
-    let parsed = ApplicationQuery::parse(sql, &schema).expect("application SQL takes parameters");
+    for law in ["not_null(id)", "on_empty(no_rows)", "returns(id)", "safe_division()"] {
+        let error = prepare_query(&format!("-- @law {law}\n{sql}"), &schema, None).err();
+        let Some(FrontendError::UnsupportedConstruct { construct, .. }) = error else {
+            panic!("{law} should refuse the placeholder, got {error:?}");
+        };
+        assert_eq!(construct, "unsupported literal", "{law}");
+    }
+    let laws = [not_null()];
+    let parsed = ApplicationQuery::parse(sql, &schema, &laws);
+    let parsed = parsed.expect("application SQL takes parameters");
     assert_eq!(types(parsed.parameters()), [(1, INT)]);
+}
+
+#[test]
+fn reference_queries_keep_refusing_placeholders() {
+    let schema = schema();
+    let sql = "SELECT id FROM orders WHERE store_id = $1";
+    let laws = [law("same_as").with("reference", Value::Reference("prior.sql".to_owned()))];
+    let bind = |reference: &str| {
+        let query = ApplicationQuery::parse(sql, &schema, &laws).expect("the query lowers");
+        query.bind_with_loader(None, |_| Ok(reference.to_owned()))
+    };
+    let plain = bind("SELECT id FROM orders");
+    assert!(plain.is_ok(), "{plain:?}");
+    let error = bind(sql).err();
+    let Some(FrontendError::ReferenceQuery { path, reason, .. }) = error else {
+        panic!("expected a refused reference, got {error:?}");
+    };
+    assert_eq!(path, "prior.sql");
+    assert_eq!(reason, "unsupported SQL construct: unsupported literal");
 }

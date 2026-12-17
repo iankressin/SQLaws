@@ -19,18 +19,29 @@ const DEFAULT_MAX_BOUND: usize = 3;
 const COLUMN_TYPE_NAMES: &[&str] =
     &["int", "bool", "text", "date", "timestamp", "timestamptz", "numeric", "opaque"];
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OpaqueNulls {
+    #[default]
+    #[serde(skip)]
+    Unconfirmed,
+    Scalar,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SchemaSpec {
     catalog: Catalog,
     axioms: Vec<Claim>,
     default_max_bound: VerificationBound,
     session: SessionSettings,
+    pub(crate) opaque_nulls: OpaqueNulls,
 }
 
 impl SchemaSpec {
     #[doc = "Uses the default session and bound.\n\n# Errors\nRejects invalid or empty catalogs."]
     pub fn from_catalog(catalog: Catalog) -> Result<Self, FrontendError> {
-        Self::validated(catalog, SessionSettings::default(), verification_bound(None)?)
+        let bound = verification_bound(None)?;
+        Self::validated(catalog, SessionSettings::default(), OpaqueNulls::default(), bound)
     }
 
     #[doc = "Derives an independent schema. Omitted axiom schemas default to `public`.\n\n# Errors\nRejects invalid axioms."]
@@ -50,13 +61,14 @@ impl SchemaSpec {
     fn validated(
         catalog: Catalog,
         session: SessionSettings,
+        opaque_nulls: OpaqueNulls,
         default_max_bound: VerificationBound,
     ) -> Result<Self, FrontendError> {
         if catalog.tables.is_empty() {
             return Err(FrontendError::EmptyCatalog);
         }
         validate_catalog(&catalog).map_err(|source| FrontendError::Ir { source, span: None })?;
-        Ok(Self { catalog, axioms: Vec::new(), default_max_bound, session })
+        Ok(Self { catalog, axioms: Vec::new(), default_max_bound, session, opaque_nulls })
     }
 
     #[must_use]
@@ -119,10 +131,11 @@ impl RawSchema {
 
     pub(crate) fn build(self) -> Result<SchemaSpec, FrontendError> {
         let default_max_bound = verification_bound(self.max_bound)?;
-        let session = self.session.map_or_else(SessionSettings::default, SessionSettings::from);
+        let (session, opaque_nulls) =
+            self.session.map(RawSession::into_settings).unwrap_or_default();
         let catalog = build_catalog(self.tables, session.text_collation.collation())?;
         let calls: Vec<Call> = self.axioms.into_iter().map(|AxiomCall(call)| call).collect();
-        let mut schema = SchemaSpec::validated(catalog, session, default_max_bound)?;
+        let mut schema = SchemaSpec::validated(catalog, session, opaque_nulls, default_max_bound)?;
         schema.extend_axioms(&calls)?;
         Ok(schema)
     }
@@ -224,7 +237,11 @@ impl From<EntryError<'_>> for FrontendError {
 }
 
 fn column_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ColumnType, D::Error> {
-    parse_column_type(&String::deserialize(deserializer)?).map_err(EntryError::into_serde)
+    named_column_type(&String::deserialize(deserializer)?)
+}
+
+pub(crate) fn named_column_type<E: de::Error>(raw: &str) -> Result<ColumnType, E> {
+    parse_column_type(raw).map_err(EntryError::into_serde)
 }
 
 fn parse_column_type(ty: &str) -> Result<ColumnType, EntryError<'_>> {
@@ -279,11 +296,14 @@ struct RawSession {
     search_path: Vec<SchemaName>,
     #[serde(default)]
     text_collation: TextCollation,
+    #[serde(default)]
+    opaque_nulls: OpaqueNulls,
 }
 
-impl From<RawSession> for SessionSettings {
-    fn from(RawSession { time_zone, date_order, search_path, text_collation }: RawSession) -> Self {
-        Self { time_zone, date_order, search_path, text_collation }
+impl RawSession {
+    fn into_settings(self) -> (SessionSettings, OpaqueNulls) {
+        let Self { time_zone, date_order, search_path, text_collation, opaque_nulls } = self;
+        (SessionSettings { time_zone, date_order, search_path, text_collation }, opaque_nulls)
     }
 }
 

@@ -93,13 +93,22 @@ jobs:
         run: |
           npm run pack:platform
           npm run test:install
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: matrix.platform == 'linux-x64-gnu'
+        with:
+          node-version: 20.19.0
+          package-manager-cache: false
+      - name: Verify the minimum supported Node version
+        if: matrix.platform == 'linux-x64-gnu'
+        working-directory: packages/node
+        run: npm run test:install
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: npm-${{ matrix.platform }}
           path: packages/node/artifacts/*.tgz
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.ref_type == 'tag' && 90 || 7 }}
 
   verify:
     name: Check release tarballs
@@ -118,5 +127,7 @@ jobs:
         with:
           pattern: npm-*
           path: packages/node/artifacts
+      - run: node --test scripts/publish.test.mjs
+        working-directory: packages/node
       - run: npm run publish:packages
         working-directory: packages/node

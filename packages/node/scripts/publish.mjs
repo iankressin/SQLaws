@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { globSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { setTimeout as delay } from "node:timers/promises"
+import { publishMissing } from "./registry.mjs"
 
 const source = JSON.parse(readFileSync("package.json", "utf8"))
 const prefix = source.napi.package.name + "-"
@@ -45,38 +45,15 @@ function packages() {
   return [...platforms, root]
 }
 
-async function available({ manifest: { name }, integrity }) {
-  const response = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2F")}/${version}`)
-  if (response.status === 404) return false
-  if (!response.ok) throw new Error(`Cannot check ${name}@${version} on npm (HTTP ${response.status})`)
-  const published = await response.json()
-  assert.equal(published.dist.integrity, integrity, `${name}@${version} already exists with different contents`)
-  return true
-}
-
 function npmPublish(pkg, ...options) {
   execFileSync(process.execPath, [
     process.env.npm_execpath, "publish", pkg.path, "--ignore-scripts", "--access", "public", ...options,
   ], { stdio: "inherit" })
 }
 
-async function publish(pkg) {
-  npmPublish(pkg, "--provenance")
-  for (let attempt = 0; attempt < 12; attempt++) {
-    if (await available(pkg)) return
-    await delay(5000)
-  }
-  throw new Error(`npm has not served ${pkg.manifest.name}@${version} yet`)
+const archives = packages()
+if (publishing) {
+  await publishMissing(archives, (pkg) => npmPublish(pkg, "--provenance"))
+} else {
+  for (const pkg of archives) npmPublish(pkg, "--dry-run", "--offline")
 }
-
-const pending = []
-for (const pkg of packages()) {
-  process.stdout.write(`Checked ${pkg.manifest.name}@${version}\n`)
-  if (!publishing) {
-    npmPublish(pkg, "--dry-run", "--offline")
-  } else if (!(await available(pkg))) {
-    pending.push(pkg)
-  }
-}
-
-for (const pkg of pending) await publish(pkg)

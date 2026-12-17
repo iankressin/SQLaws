@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util"
-import binding from "../native/index.cjs"
 
 const usage = "Usage: sqlws generate --schema <path> --lang typescript [--check]"
 
-function main(): number {
+async function main(): Promise<number> {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: {
@@ -21,6 +20,7 @@ function main(): number {
   if (positionals.length !== 1 || positionals[0] !== "generate" || !values.schema || values.lang !== "typescript") {
     throw new Error(usage)
   }
+  const { binding } = await import("./binding.ts")
   const { current, message } = binding.generateSchema(values.schema, values.check)
   const output = current ? process.stdout : process.stderr
   output.write(message + "\n")
@@ -28,7 +28,7 @@ function main(): number {
 }
 
 try {
-  process.exitCode = main()
+  process.exitCode = await main()
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : String(error)) + "\n")
   process.exitCode = 2

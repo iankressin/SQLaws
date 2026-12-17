@@ -87,10 +87,8 @@ pub fn dump_smt2(
     bound: VerificationBound,
 ) -> Result<String, SolverError> {
     let output_schema = sqlws_ir::validate_plan(&spec.catalog, plan)?;
-    sqlws_ir::validate_catalog(&spec.catalog)?;
-    for checked in spec.axioms.iter().chain(std::iter::once(claim)) {
-        sqlws_ir::validate_claim(&spec.catalog, checked)?;
-    }
+    sqlws_ir::validate_assumptions(spec)?;
+    sqlws_ir::validate_claim(&spec.catalog, claim)?;
     let engine =
         Engine::new(plan, &spec.catalog, &spec.axioms, output_schema, InputDomain::POSTGRES);
     engine.dump_smt2(claim, bound)

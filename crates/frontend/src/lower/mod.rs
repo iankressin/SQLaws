@@ -2,13 +2,17 @@ mod aggregate;
 mod analyze;
 mod cast;
 mod cast_type;
+mod coalesce;
 mod compare;
 mod containment;
+mod division;
 mod expr;
 mod from;
 mod functions;
+mod integer;
 mod operators;
 mod order;
+mod output;
 mod parameters;
 mod parse;
 mod pattern;
@@ -28,18 +32,20 @@ use sqlws_ir::{Catalog, IrError, RelationName};
 
 use crate::error::FrontendError;
 use crate::numeric::NumericError;
+use crate::schema::{OpaqueNulls, SchemaSpec};
 use crate::span::{TextSpan, from_sqlparser_span};
 use crate::temporal::{SessionSettings, TemporalError};
 
-use self::parameters::Parameters;
-
 pub use self::cast_type::CastType;
+pub(crate) use self::division::{ProjectionUse, lower_zero_divisors};
+pub(crate) use self::output::describe_sql;
+pub(crate) use self::parameters::Parameters;
 pub use self::parameters::{ParameterSpec, ResolvedParameter};
 pub use self::parse::check_sql_syntax;
 pub use self::range::{MalformedRangeDetail, RangeError, RangeType};
 pub use self::scope::{JoinSide, JoinUsingError};
-pub(crate) use self::select::parse_and_lower_application_sql;
 pub use self::select::{LoweredQuery, parse_and_lower_sql};
+pub(crate) use self::select::{lower_checked_sql, lower_sql};
 
 type Result<T, E = FrontendError> = std::result::Result<T, E>;
 
@@ -52,11 +58,35 @@ pub(super) struct Lowerer<'a> {
     sql: &'a str,
     pub(super) catalog: &'a Catalog,
     session: &'a SessionSettings,
-    ctes: BTreeMap<RelationName, LoweredQuery>,
+    opaque_nulls: OpaqueNulls,
+    ctes: BTreeMap<RelationName, integer::Projection>,
     parameters: &'a Parameters,
 }
 
-impl Lowerer<'_> {
+impl<'a> Lowerer<'a> {
+    fn new(
+        sql: &'a str,
+        catalog: &'a Catalog,
+        session: &'a SessionSettings,
+        parameters: &'a Parameters,
+    ) -> Self {
+        Self {
+            sql,
+            catalog,
+            session,
+            opaque_nulls: OpaqueNulls::Scalar,
+            ctes: BTreeMap::new(),
+            parameters,
+        }
+    }
+
+    fn from_schema(sql: &'a str, schema: &'a SchemaSpec, parameters: &'a Parameters) -> Self {
+        Self {
+            opaque_nulls: schema.opaque_nulls,
+            ..Self::new(sql, schema.catalog(), schema.session(), parameters)
+        }
+    }
+
     pub(super) fn span(&self, span: Span) -> Option<TextSpan> {
         from_sqlparser_span(self.sql, span)
     }

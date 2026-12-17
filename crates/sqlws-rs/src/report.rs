@@ -1,37 +1,67 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use sqlws_ir::{CellValue, ClaimLabel, Outcome, TableInstance, VerificationBound};
+use sqlws_frontend::{Evidence, evidence_for};
+use sqlws_ir::{
+    CellValue, ClaimLabel, ReportOutcome, ReportViolation, TableInstance, VerificationBound,
+};
 
 use crate::{Error, ParameterInfo, Result};
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReportedResult {
     pub label: ClaimLabel,
-    pub outcome: Outcome,
+    pub outcome: ReportOutcome,
     pub violation: Option<String>,
 }
 
 impl fmt::Display for ReportedResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let label = &self.label.text;
-        let example = match &self.outcome {
-            Outcome::Proven { bound, .. } => return write!(f, "PASS  {label} (bound {bound})"),
-            Outcome::Violated { counterexample, .. } => counterexample,
+        let declared = evidence_for(&self.label).ok();
+        let evidence = match &self.outcome {
+            ReportOutcome::Proven { .. } if declared == Some(Evidence::Schema) => {
+                return write!(f, "PASS  {label} (output schema)");
+            }
+            ReportOutcome::Proven { bound, .. } => {
+                return write!(f, "PASS  {label} (bound {bound})");
+            }
+            ReportOutcome::Violated(evidence) => evidence,
         };
         write!(f, "FAIL  {label}")?;
+        let tables = match evidence {
+            ReportViolation::Schema { .. } => {
+                write!(f, " (output schema)")?;
+                None
+            }
+            ReportViolation::Rows { counterexample: example, .. } => {
+                Some((&example.inputs, &example.parameters, "Query output", &example.output))
+            }
+            ReportViolation::Operands { key, data, .. } => {
+                let title = operands_title(declared, key);
+                Some((&data.inputs, &data.parameters, title, &data.operands))
+            }
+        };
         if let Some(reason) = &self.violation {
             write!(f, "\n  {reason}")?;
         }
-        for (position, value) in &example.parameters {
+        let Some((inputs, parameters, title, rows)) = tables else { return Ok(()) };
+        for (position, value) in parameters {
             write!(f, "\n  ${position} = {}", format_cell(value))?;
         }
-        for (name, table) in &example.inputs {
+        for (name, table) in inputs {
             write!(f, "\n  Input table {name}")?;
             write_rows(f, table)?;
         }
-        write!(f, "\n  Query output")?;
-        write_rows(f, &example.output)
+        write!(f, "\n  {title}")?;
+        write_rows(f, rows)
+    }
+}
+
+fn operands_title(declared: Option<Evidence>, key: &str) -> &str {
+    match declared {
+        Some(Evidence::Operands { title, .. }) => title,
+        Some(Evidence::Rows | Evidence::Schema) | None => key,
     }
 }
 
@@ -81,7 +111,7 @@ impl Report {
     #[must_use]
     pub fn passed(&self) -> bool {
         !self.results.is_empty()
-            && self.results.iter().all(|item| matches!(item.outcome, Outcome::Proven { .. }))
+            && self.results.iter().all(|item| matches!(item.outcome, ReportOutcome::Proven { .. }))
     }
 
     #[doc = "# Errors\nReturns the full report if any law was violated."]
@@ -122,5 +152,95 @@ pub fn format_cell(value: &CellValue) -> String {
         CellValue::TimestampTz(timestamp) => timestamp.display_utc().to_string(),
         CellValue::Numeric(value) => value.to_string(),
         CellValue::Opaque(value) => value.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::num::NonZeroUsize;
+
+    use sqlws_ir::{
+        CellValue, ClaimLabel, ColumnName, Counterexample, LawName, OperandEvidence, OutputSchema,
+        ParameterValues, ReportOutcome, ReportViolation, Row, TableInstance, TableName,
+        VerificationBound,
+    };
+
+    use super::ReportedResult;
+    use crate::tests::witness;
+
+    fn table(column: &str, value: CellValue) -> TableInstance {
+        TableInstance {
+            columns: vec![ColumnName::new(column)],
+            rows: vec![Row { cells: vec![value] }],
+        }
+    }
+
+    fn inputs() -> BTreeMap<TableName, TableInstance> {
+        BTreeMap::from([(TableName::public("t"), table("a", CellValue::Null))])
+    }
+
+    fn parameters() -> ParameterValues {
+        ParameterValues::from([(NonZeroUsize::MIN, CellValue::Int(7))])
+    }
+
+    fn rows() -> ReportViolation {
+        let output = table("b", CellValue::Int(0));
+        let counterexample = Counterexample { inputs: inputs(), parameters: parameters(), output };
+        ReportViolation::Rows { counterexample, witness: witness(0, Vec::new()) }
+    }
+
+    fn operands() -> ReportViolation {
+        let operands = table("b", CellValue::Int(0));
+        let data = OperandEvidence { inputs: inputs(), parameters: parameters(), operands };
+        ReportViolation::Operands {
+            key: String::from("calculation"),
+            data,
+            witness: witness(0, vec![CellValue::Int(0)]),
+        }
+    }
+
+    fn printed(law: &str, outcome: ReportOutcome) -> String {
+        let label = ClaimLabel {
+            law: LawName::new(law),
+            text: format!("{law}()"),
+            part_of: None,
+            on: None,
+        };
+        let violation = match &outcome {
+            ReportOutcome::Proven { .. } => None,
+            ReportOutcome::Violated(_) => Some(String::from("the reason")),
+        };
+        ReportedResult { label, outcome, violation }.to_string()
+    }
+
+    #[test]
+    fn proofs_print_the_bound_unless_the_law_reads_only_the_output_schema() {
+        for (law, expected) in
+            [("unique", "PASS  unique() (bound 1)"), ("returns", "PASS  returns() (output schema)")]
+        {
+            let proven = ReportOutcome::Proven { bound: VerificationBound::MIN, uses: Vec::new() };
+            assert_eq!(printed(law, proven), expected);
+        }
+    }
+
+    #[test]
+    fn each_evidence_form_prints_its_reason_inputs_and_rows() {
+        let schema = ReportViolation::Schema { schema: OutputSchema::default() };
+        let example = "\n  the reason\n  $1 = 7\n  Input table public.t (1 row)\n    a = <NULL>";
+        let cases = [
+            ("returns", schema, String::from(" (output schema)\n  the reason")),
+            ("unique", rows(), format!("{example}\n  Query output (1 row)\n    b = 0")),
+            (
+                "safe_division",
+                operands(),
+                format!("{example}\n  Division operands (1 row)\n    b = 0"),
+            ),
+            ("unregistered", operands(), format!("{example}\n  calculation (1 row)\n    b = 0")),
+        ];
+        for (law, evidence, expected) in cases {
+            let text = printed(law, ReportOutcome::Violated(evidence));
+            assert_eq!(text, format!("FAIL  {law}(){expected}"));
+        }
     }
 }

@@ -4,8 +4,10 @@ use sqlws_frontend::{
     FrontendError, PreparedQuery, QueryDirectives, SchemaSpec, TextSpan, directive_help,
     directive_laws, parse_sql_directives, prepare_query, scan_directives,
 };
-use sqlws_ir::{ColumnName, ColumnRef, IrError, LawName, VerificationBound};
-use sqlws_laws::{Call, Value};
+use sqlws_ir::{
+    ColumnName, ColumnRef, ColumnType, IrError, NumericTypmod, SqlType, VerificationBound,
+};
+use sqlws_laws::{Call, OutputContract, Value};
 
 use crate::common::{
     cases, described_ir_error, ir_source, join_wrapped_cells, parse_schema, rows, span_slice,
@@ -32,6 +34,9 @@ fn rendered_value(value: &Value) -> String {
         Value::Schema(schema) => format!("Schema({})", quoted(schema.as_str())),
         Value::Column(column) => format!("Column({})", name(column)),
         Value::Columns(columns) => format!("Columns({})", joined(columns.iter().map(name))),
+        Value::Output(output) => output.to_string(),
+        Value::Reference(path) => format!("Reference({path})"),
+        Value::Keyword(word) => (*word).to_owned(),
         Value::Flag(flag) => format!("Flag({flag})"),
         Value::Pairs(pairs) => format!("Pairs({})", joined(pairs.iter().map(pair))),
     }
@@ -104,6 +109,10 @@ fn labels(prepared: &PreparedQuery) -> Vec<&str> {
 }
 
 const COLUMN_LAWS: &str = r#"
+returns(columns = 2) | returns output=columns = 2
+returns(player_id, score) | returns output=player_id, score
+returns(player_id integer, score integer) | returns output=player_id integer, score integer
+returns("ID" int, price DECIMAL(12,2)) | returns output="ID" integer, price numeric(12, 2)
 unique(id) | unique columns=Columns(id)
 unique(id, amount, nulls_distinct = true) | unique columns=Columns(id, amount) nulls_distinct=Flag(true)
 unique(id, nulls_distinct = false) | unique columns=Columns(id) nulls_distinct=Flag(false)
@@ -163,22 +172,44 @@ no_overlap | no_overlap(open_time, close_time) | open_time, close_time
 at_most_once | at_most_once(orders) | orders
 at_least_once | at_least_once(orders) | orders
 finite | finite(amount) | amount
+returns | returns(order_id integer, amount numeric(12, 2)) | order_id, amount
+same_as | same_as(\"prior.sql\") | \"prior.sql\"
+on_empty | on_empty(zero) | zero
 ";
 
 #[test]
 fn directive_laws_are_the_law_forms_with_readme_help_whose_examples_parse() {
     let help = directive_help().unwrap();
-    let rows = rows::<3>(LAW_HELP);
-    let laws: Vec<LawName> = rows.iter().map(|[law, ..]| LawName::new(*law)).collect();
+    let laws: Vec<_> = sqlws_laws::names()
+        .into_iter()
+        .filter(|law| sqlws_laws::forms(law).unwrap().has(sqlws_laws::Form::Law))
+        .collect();
     assert_eq!(directive_laws(), laws);
-    assert_eq!(help.len(), rows.len());
-    assert_eq!(help[0].signature, "unique(columns[, nulls_distinct = true])");
+    assert_eq!(help.len(), laws.len());
     let readme = sqlws_laws::readme_table();
-    for (item, [law, example, required]) in help.iter().zip(rows) {
-        assert_eq!(item.name.as_str(), law);
+    for (item, law) in help.iter().zip(laws) {
+        assert_eq!(item.name, law);
         let row = format!("| `-- @law {}` | {} |", item.signature, item.meaning);
         assert!(readme.lines().any(|line| line == row), "{law}");
-        assert!(parse_sql_directives(&format!("-- @law {example}")).is_ok(), "{item:?}");
+        let parsed = parsed(&format!("-- @law {}", item.example));
+        assert_eq!(parsed.laws.len(), 1);
+        assert_eq!(parsed.laws[0].call.law(), &law);
+        if sqlws_laws::params(&law).unwrap().positional.is_empty() {
+            assert!(item.arguments.is_empty());
+            if sqlws_laws::params(&law).unwrap().options.is_empty() {
+                assert_eq!(item.signature, item.example);
+            }
+            assert_eq!(item.example, format!("{law}()"));
+        }
+    }
+}
+
+#[test]
+fn directive_help_keeps_example_arguments_and_their_byte_spans() {
+    let help = directive_help().unwrap();
+    assert_eq!(help[0].signature, "unique(columns[, nulls_distinct = true])");
+    for [law, example, required] in rows::<3>(LAW_HELP) {
+        let item = help.iter().find(|item| item.name.as_str() == law).unwrap();
         assert_eq!(item.example, example);
         let identifiers: Vec<_> =
             item.arguments.iter().map(|span| span_slice(example, *span)).collect();
@@ -192,6 +223,209 @@ fn laws_parse_with_and_without_a_bound() {
     let without_bound = header(laws.iter().map(|[law, _]| law), "SELECT 1");
     assert_header(&without_bound, None, &laws);
     assert_header(&format!("-- @bound 4\n{without_bound}"), Some((4, "@bound 4")), &laws);
+}
+
+#[test]
+fn returns_keeps_width_or_ordered_names_with_optional_types() {
+    let name = ColumnName::new;
+    let numeric = |p, s| ColumnType::numeric(Some(NumericTypmod::new(p, s).unwrap()));
+    let cases = [
+        ("columns = 2", OutputContract::Width(2)),
+        ("columns", OutputContract::Names(vec![name("columns")])),
+        (
+            r#"PLAYER_ID, "Score", "a,""b", player_id"#,
+            OutputContract::Names(vec![
+                name("player_id"),
+                name("Score"),
+                name("a,\"b"),
+                name("player_id"),
+            ]),
+        ),
+        (
+            "player_id integer, score INT, score decimal(12, 2)",
+            OutputContract::Typed(vec![
+                (name("player_id"), SqlType::Int.into()),
+                (name("score"), SqlType::Int.into()),
+                (name("score"), numeric(12, 2)),
+            ]),
+        ),
+        (
+            "a boolean, b BOOL, c text, d date, e timestamp, f timestamptz",
+            OutputContract::Typed(vec![
+                (name("a"), SqlType::Bool.into()),
+                (name("b"), SqlType::Bool.into()),
+                (name("c"), SqlType::Text.into()),
+                (name("d"), SqlType::Date.into()),
+                (name("e"), SqlType::Timestamp.into()),
+                (name("f"), SqlType::TimestampTz.into()),
+            ]),
+        ),
+        (
+            "\"é)\" NUMERIC (12,\n--   2), x numeric, y decimal(3),\n-- z numeric(2, -3)",
+            OutputContract::Typed(vec![
+                (name("é)"), numeric(12, 2)),
+                (name("x"), ColumnType::numeric(None)),
+                (name("y"), numeric(3, 0)),
+                (name("z"), numeric(2, -3)),
+            ]),
+        ),
+    ];
+    for (args, expected) in cases {
+        let directive = format!("@law returns({args})");
+        let sql = format!("-- {directive}\nSELECT 1");
+        let directives = parsed(&sql);
+        let [law] = directives.laws.as_slice() else { panic!("{sql}") };
+        assert_eq!(span_slice(&sql, law.span), directive);
+        assert_eq!(law.call.get("output"), Some(&Value::Output(expected)), "{sql}");
+    }
+}
+
+#[test]
+fn returns_keeps_cte_labels_separate_from_their_column_positions() {
+    let schema = parse_schema("players(player_id int, nickname text)");
+    let cte = r#"WITH t AS (
+        SELECT player_id AS "__sqlws_output_1", nickname AS x, player_id AS x
+        FROM players
+    )"#;
+    let query = format!(r#"{cte} SELECT "__sqlws_output_1" AS value FROM t"#);
+    let sql = header(["returns(value integer)", "returns(value text)"], &query);
+    let checked = prepare(&schema, &sql);
+    assert!(checked.spec.laws[0].probes[0].says.0.is_empty());
+    assert!(!checked.spec.laws[1].probes[0].says.0.is_empty());
+    for star in ["*", "t.*"] {
+        let query = format!("{cte} SELECT {star} FROM t");
+        let sql = header([r#"returns("__sqlws_output_1" integer, x text, x integer)"#], &query);
+        let checked = prepare(&schema, &sql);
+        assert!(checked.spec.laws[0].probes[0].says.0.is_empty());
+    }
+    for name in ["x", "t.x", "__sqlws_output_0", "t.__sqlws_output_2"] {
+        let query = format!("{cte} SELECT {name} FROM t");
+        let sql = header(["returns(columns = 1)"], &query);
+        assert!(prepare_query(&sql, &schema, None).is_err(), "{query}");
+    }
+}
+
+#[test]
+fn returns_allows_repeated_sort_aliases_only_for_the_same_expression() {
+    let schema = catalog();
+    for select in ["id AS x, id AS x", "id AS x, (id) AS x", "id::text AS x, id::text AS x"] {
+        let query = format!("SELECT {select} FROM orders ORDER BY x");
+        let sql = header(["returns(x, x)"], &query);
+        prepare(&schema, &sql);
+    }
+    for select in [
+        "id AS x, amount AS x",
+        "id::text AS x, amount::text AS x",
+        "NULL::integer AS x, NULL::bigint AS x",
+        "orders.*, id::text AS x, amount::text AS x",
+    ] {
+        let query = format!("SELECT {select} FROM orders ORDER BY x");
+        let sql = header(["returns(x, x)"], &query);
+        assert!(prepare_query(&sql, &schema, None).is_err(), "{query}");
+    }
+}
+
+#[test]
+fn returns_orders_repeated_labels_by_their_expanded_source_column() {
+    let schema = parse_schema("t(id int, n int)\nu(id int)");
+    for (projection, names) in [
+        ("t.*, id AS id", "id, n, id"),
+        ("id, *", "id, id, n"),
+        ("id AS id, t.id", "id, id"),
+        ("t.*, t.*", "id, n, id, n"),
+        ("t.id, (id) AS id, t.*", "id, id, id, n"),
+    ] {
+        let body = format!("SELECT {projection} FROM t ORDER BY id");
+        let sql = header([format!("returns({names})")], &body);
+        let prepared = prepare(&schema, &sql);
+        assert!(prepared.spec.laws[0].probes[0].says.0.is_empty(), "{body}");
+    }
+    for body in [
+        "SELECT t.*, n AS id FROM t ORDER BY id",
+        "SELECT t.*, u.id FROM t JOIN u ON t.id = u.id ORDER BY id",
+        "SELECT t.id, u.id FROM t LEFT JOIN u USING (id) ORDER BY id",
+        "SELECT t.*, id::text AS id FROM t ORDER BY id",
+        "SELECT t.*, id::text AS x, n::text AS x FROM t ORDER BY x",
+    ] {
+        let err =
+            prepare_query(&header(["returns(columns = 3)"], body), &schema, None).unwrap_err();
+        assert!(err.to_string().contains("ambiguous ORDER BY alias"), "{body}: {err}");
+    }
+}
+
+#[test]
+fn returns_folds_only_literal_signs_at_the_bigint_boundary() {
+    let schema = parse_schema("t(id int)");
+    for (expression, expected) in [
+        ("-9223372036854775808", SqlType::Int),
+        ("-(-9223372036854775808)", SqlType::Numeric),
+        ("-(-(-9223372036854775808))", SqlType::Int),
+        ("-(-(-9_223_372_036_854_775_808))", SqlType::Int),
+        ("-(-(-9223372036854775809))", SqlType::Numeric),
+        ("-(-(-9223372036854775807))", SqlType::Int),
+        ("-(-(-9223372036854775808.0))", SqlType::Numeric),
+        ("-((-9223372036854775808.0)::bigint)", SqlType::Int),
+    ] {
+        let body = format!("SELECT {expression} AS n FROM t");
+        let sql = header(["returns(n integer)", "returns(n numeric)"], &body);
+        let prepared = prepare(&schema, &sql);
+        let matches = |index: usize| prepared.spec.laws[index].probes[0].says.0.is_empty();
+        assert_eq!(matches(0), expected == SqlType::Int, "{body}");
+        assert_eq!(matches(1), expected == SqlType::Numeric, "{body}");
+    }
+}
+
+#[test]
+fn returns_checks_the_visible_descriptor_without_loosening_value_laws() {
+    let schema = parse_schema("players(id int, score int, bonus numeric(12,2))");
+    let query = "-- @law returns(id integer, id text, bonus numeric)\n\
+                 SELECT id, score::text AS id, bonus::numeric AS bonus FROM players";
+    let prepared = prepare(&schema, query);
+    let columns = &prepared.output_schema.columns;
+    assert_eq!(columns.len(), 3);
+    assert_eq!(columns[0].name, columns[1].name);
+    assert_eq!(columns[0].ty.sql, SqlType::Int);
+    assert_eq!(columns[1].ty.sql, SqlType::Text);
+    assert_eq!(columns[2].ty, ColumnType::numeric(None));
+
+    for body in [
+        "SELECT missing::text AS score FROM players",
+        "SELECT score::date AS score FROM players",
+        "SELECT score::text AS score, COUNT(*) AS n FROM players",
+        "SELECT score::text AS score FROM players WHERE missing = 1",
+        "SELECT id AS a, score AS a FROM players ORDER BY a",
+        "-- @law not_null(score)\nSELECT score::text AS score FROM players",
+    ] {
+        let query = format!("-- @law returns(score text)\n{body}");
+        assert!(prepare_query(&query, &schema, None).is_err(), "{query}");
+    }
+    let mixed = "-- @law returns(id integer)\n-- @law not_null(id)\nSELECT id FROM players";
+    assert_eq!(labels(&prepare(&schema, mixed)), ["returns(id integer)", "not_null(id)"]);
+}
+
+#[test]
+fn editor_distinguishes_output_names_width_and_signed_scale() {
+    use sqlws_frontend::DirectiveTokenKind::{Identifier, Number, Operator, Option};
+
+    let sql = "-- @law returns(columns = 2)\n-- @law returns(columns numeric(12, -2))";
+    let lines = scan_directives(sql);
+    let tokens: Vec<_> = lines
+        .iter()
+        .flat_map(|line| line.tokens.iter().skip(2))
+        .map(|token| (token.kind, span_slice(sql, token.span)))
+        .collect();
+    assert_eq!(
+        tokens,
+        [
+            (Option, "columns"),
+            (Operator, "="),
+            (Number, "2"),
+            (Identifier, "columns"),
+            (Identifier, "numeric"),
+            (Number, "12"),
+            (Number, "-2"),
+        ]
+    );
 }
 
 const INTERLEAVED_COMMENTS: &str = "\n\
@@ -265,8 +499,35 @@ fn header_and_editor_scan_skip_comments_and_literals_and_keep_utf8_byte_spans() 
 }
 
 const MALFORMED_DIRECTIVES: &str = r#"
-@law uniq(a) | unknown law `uniq`; expected `unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`
-@law (a) | expected law kind (`unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`)
+@law uniq(a) | unknown law `uniq`; expected <directive-laws>
+@law (a) | expected law kind (<directive-laws>)
+@law returns() | `returns` needs `output`
+@law returns(columns = ) | expected a positive integer for `columns`
+@law returns(columns = 0) | expected a positive integer for `columns`
+@law returns(columns = -1) | expected a positive integer for `columns`
+@law returns(columns = +2) | expected a positive integer for `columns`
+@law returns(columns = 1.5) | expected a positive integer for `columns`
+@law returns(columns = 18446744073709551616) | expected a positive integer for `columns`
+@law returns(columns = 2, score) | expected `)`
+@law returns(names = (id, score), types = (int, int)) | `returns` takes no option `names`
+@law returns(columns = (id, score), types = (int, int)) | expected a positive integer for `columns`
+@law returns(id, score, types = (int, int)) | expected `)`
+@law returns(id integer, score) | give a type for every output column or omit all types
+@law returns(id, score integer) | give a type for every output column or omit all types
+@law returns(id bigint) | unsupported output type `bigint`
+@law returns(id opaque) | unsupported output type `opaque`
+@law returns("id"integer) | expected `)`
+@law returns(score numeric()) | expected an unsigned integer precision
+@law returns(score numeric(-1)) | expected an unsigned integer precision
+@law returns(score numeric(0)) | NUMERIC precision 0 must be between 1 and 1000
+@law returns(score numeric(1001, 2)) | NUMERIC precision 1001 must be between 1 and 1000
+@law returns(score decimal(1, -1001)) | NUMERIC scale -1001 must be between -1000 and 1000
+@law returns(score numeric(12,)) | expected an integer scale
+@law returns(score numeric(12, 2) | expected `)`
+@law returns(score numeric(12, 2, 1)) | expected `)`
+@law returns(score text(8)) | expected `)`
+@law returns(id,) | expected identifier
+@law returns(id) extra | unexpected trailing token `extra`
 @law | expected whitespace and law specification after `@law`
 @law(id) | expected whitespace and law specification after `@law`
 @law; foo | expected whitespace and law specification after `@law`
@@ -291,6 +552,18 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law unique(nulls_distinct = true) | `unique` needs `columns`
 @law not_null() | `not_null` needs `column`
 @law not_null(a, b) | too many arguments for `not_null`
+@law deterministic(id) | too many arguments for `deterministic`
+@law deterministic(by = id) | `deterministic` takes no option `by`
+@law on_empty() | expected `zero`, `null`, or `no_rows`
+@law on_empty(none) | expected `zero`, `null`, or `no_rows`
+@law on_empty(0) | expected `zero`, `null`, or `no_rows`
+@law on_empty("zero") | expected `zero`, `null`, or `no_rows`
+@law on_empty('null') | expected `zero`, `null`, or `no_rows`
+@law on_empty(zero, null) | too many arguments for `on_empty`
+@law on_empty(expected = zero) | `on_empty` takes no option `expected`
+@law safe_division | expected `(`
+@law safe_division(games) | too many arguments for `safe_division`
+@law safe_division(by = games) | `safe_division` takes no option `by`
 @law unique(id, nulls_distinct = true, amount) | positional argument after an option
 @law unique(id, nulls_distinct = true,) | expected identifier
 @law unique(id, nulls_distinct = true, nulls_distinct = false) | `nulls_distinct` is given twice
@@ -305,6 +578,10 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law preserves_sum(db.analytics.orders.amount -> total) | catalog-qualified table name is not supported; expected table.column or schema.table.column
 @law preserves_sum("db"."analytics"."orders"."amount" -> total) | catalog-qualified table name is not supported; expected table.column or schema.table.column
 @law unique(id) extra | unexpected trailing token `extra`
+@law same_as(prior) | expected a double-quoted query path such as "prior.sql"
+@law same_as("") | expected a double-quoted query path such as "prior.sql"
+@law same_as('prior.sql') | expected a double-quoted query path such as "prior.sql"
+@law same_as("prior.sql", "other.sql") | too many arguments for `same_as`
 "#;
 
 #[test]
@@ -313,13 +590,17 @@ fn malformed_directives_are_refused_with_their_message_and_full_span() {
         message: message.to_owned(),
         span,
     };
+    let names: Vec<_> = directive_laws().into_iter().map(|law| format!("`{law}`")).collect();
+    let (last, rest) = names.split_last().unwrap();
+    let choices = format!("{}, or {last}", rest.join(", "));
     for [directive, message] in rows(MALFORMED_DIRECTIVES) {
+        let message = message.replace("<directive-laws>", &choices);
         for sql in [
             format!("-- {directive}"),
             format!("-- {directive}\nSELECT 1\n"),
             format!("-- header\n-- {directive}\nSELECT 1\n"),
         ] {
-            assert_refused(&sql, directive, |span| invalid(message, span));
+            assert_refused(&sql, directive, |span| invalid(&message, span));
         }
     }
 }
@@ -363,6 +644,7 @@ syntax unexpected trailing token `(` | -- @law unique(id) (\n--   more\n-- )\nSE
 syntax expected whitespace and law specification after `@law` | -- @law(\n--   id\n-- )\nSELECT 1\n | @law(
 syntax expected `(` | -- @law unique)(\n--   id\n-- )\nSELECT 1\n | @law unique)(
 syntax expected `)` | -- @law unique(id\n--\nSELECT 1\n | @law unique(id
+syntax give a type for every output column or omit all types | -- @law returns(\n--   "ID" integer,\n--   score\n-- )\nSELECT 1 | @law returns(\n--   "ID" integer,\n--   score\n-- )
 "#;
 
 #[test]
@@ -568,5 +850,424 @@ fn at_most_once_and_at_least_once_directives_parse_and_bind() {
         let expected: Vec<String> =
             forms.iter().map(|[_, label, _]| format!("{law}({label})")).collect();
         assert_eq!(labels(&prepare(&catalog(), &sql)), expected);
+    }
+}
+
+#[test]
+fn returns_requires_a_boundary_between_a_numeric_literal_and_an_unquoted_name() {
+    let schema = catalog();
+    for token in ["2foo", "2.0foo", "2e1foo", "2.5foo", "1_000foo", "2FROM"] {
+        let query = format!("SELECT {token} FROM orders");
+        let sql = header(["returns(columns = 1)"], &query);
+        assert!(prepare_query(&sql, &schema, None).is_err(), "{query}");
+    }
+    for expr in ["2 foo", "2/**/foo", "2\"foo\"", "2e1 AS foo", "1_000 AS foo"] {
+        let query = format!("SELECT {expr} FROM orders");
+        let sql = header(["returns(foo)"], &query);
+        let prepared = prepare(&schema, &sql);
+        assert!(prepared.spec.laws[0].probes[0].says.0.is_empty(), "{query}");
+    }
+}
+
+#[test]
+fn returns_rejects_empty_identifiers_but_keeps_quotes_in_literals_comments_and_names() {
+    let schema = catalog();
+    for query in [
+        r#"SELECT id AS "" FROM orders"#,
+        r#"SELECT "" FROM orders"#,
+        r#"SELECT id FROM orders AS """#,
+        r#"SELECT id FROM "".orders"#,
+        r#"WITH "" AS (SELECT id FROM orders) SELECT id FROM orders"#,
+        r#"SELECT id FROM orders ORDER BY """#,
+    ] {
+        let sql = header(["returns(columns = 1)"], query);
+        let error = prepare_query(&sql, &schema, None).expect_err(query);
+        crate::common::assert_unsupported(&sql, &error, "zero-length delimited identifier", "\"\"");
+    }
+    let query = r#"SELECT '""' AS """" FROM orders /* "" */"#;
+    let prepared = prepare(&schema, &header(["returns(columns = 1)"], query));
+    assert_eq!(prepared.output_schema.columns[0].name.as_str(), "\"");
+}
+
+#[test]
+fn returns_rejects_ambiguous_arithmetic_at_the_untyped_operands() {
+    let schema = catalog();
+    for expr in [
+        "-NULL",
+        "-((NULL))",
+        "NULL + NULL",
+        "NULL - NULL",
+        "((NULL)) + (NULL)",
+        "NULL - ((NULL))",
+        "1 + (NULL + NULL)",
+        "-('1')",
+        "'1' + '2'",
+        "('1') - NULL",
+        "NULL + ('1')",
+    ] {
+        let query = format!("SELECT {expr} AS result FROM orders WHERE false");
+        let sql = header(["returns(result integer)"], &query);
+        let error = prepare_query(&sql, &schema, None).expect_err(expr);
+        let spanned = span_text(&sql, &error);
+        assert!(expr.contains(spanned), "{expr}: {spanned:?}");
+        assert!(error.to_string().contains("ambiguous"), "{expr}: {error}");
+    }
+}
+
+#[test]
+fn returns_preserves_typed_arithmetic_and_logical_nulls() {
+    let schema = catalog();
+    for (expr, expected) in [
+        ("-((NULL::integer))", SqlType::Int),
+        ("NULL + 1", SqlType::Int),
+        ("id - (NULL)", SqlType::Int),
+        ("NULL + NULL::numeric", SqlType::Numeric),
+        ("NULL::numeric - '2'", SqlType::Numeric),
+        ("NULL AND NULL", SqlType::Bool),
+        ("NULL OR NULL", SqlType::Bool),
+        ("NOT NULL", SqlType::Bool),
+        ("NULL = NULL", SqlType::Bool),
+    ] {
+        let query = format!("SELECT {expr} AS result FROM orders");
+        let prepared = prepare(&schema, &header(["returns(result)"], &query));
+        assert_eq!(prepared.output_schema.columns[0].ty.sql, expected, "{expr}");
+    }
+}
+
+#[test]
+fn value_and_returns_queries_reject_reserved_table_aliases_and_invalid_comparisons() {
+    let schema = catalog();
+    for (query, spanned) in [
+        ("SELECT id FROM orders AS UsEr", "UsEr"),
+        ("SELECT id FROM orders current_user", "current_user"),
+        ("WITH user AS (SELECT id FROM orders) SELECT id FROM orders", "user"),
+        ("SELECT id FROM orders a JOIN orders b USING (id) AS user", "user"),
+        ("SELECT id FROM orders WHERE id == 1", "=="),
+        ("SELECT id==1 AS id FROM orders", "=="),
+        ("SELECT id FROM orders WHERE id=1=true", "id=1=true"),
+        ("SELECT id < 1 <> false AS id FROM orders", "id < 1 <> false"),
+        ("SELECT id FROM orders WHERE (id >= 1 = true)", "id >= 1 = true"),
+    ] {
+        for law in ["unique(id)", "returns(columns = 1)"] {
+            let sql = header([law], query);
+            let error = prepare_query(&sql, &schema, None).expect_err(query);
+            assert_eq!(span_text(&sql, &error), spanned, "{query}");
+        }
+    }
+}
+
+#[test]
+fn value_and_returns_queries_keep_quoted_aliases_grouped_comparisons_and_literal_operators() {
+    let schema = catalog();
+    for query in [
+        r#"SELECT "user".id FROM orders AS "user""#,
+        "SELECT value.id FROM orders AS value",
+        "SELECT id FROM orders WHERE (id = 1) = true",
+        "SELECT id FROM orders WHERE false <> (id <= 2)",
+        "SELECT id FROM orders WHERE ((id != 1)) = (amount > 2)",
+        "SELECT id FROM orders WHERE id = 1 AND amount = 2",
+        "SELECT id FROM orders WHERE 'a==b' = 'a==b' /* == */",
+        r#"SELECT "==".id FROM orders AS "==" -- =="#,
+    ] {
+        for law in ["unique(id)", "returns(id integer)"] {
+            prepare(&schema, &header([law], query));
+        }
+    }
+}
+
+#[test]
+fn postgres_postfix_isnull_is_a_null_test_even_in_a_select_list() {
+    let schema = catalog();
+    sqlws_frontend::check_sql_syntax("SELECT id FROM orders ORDER BY id IsNuLl").unwrap();
+    for law in ["unique(isnull)", "returns(columns = 1)"] {
+        let sql = header([law], "SELECT TRUE ISNULL FROM orders");
+        let error = prepare_query(&sql, &schema, None).expect_err(&sql);
+        assert!(matches!(error, FrontendError::MissingAlias { .. }), "{error:?}");
+    }
+    for query in [
+        "SELECT TRUE ISNULL AS missing FROM orders ORDER BY missing",
+        "SELECT (id) /* comment */ ISNULL AS missing FROM orders WHERE NULL ISNULL",
+        "SELECT MAX(id) ISNULL AS missing FROM orders",
+        "SELECT (id = 1) ISNULL AS missing FROM orders ORDER BY 1",
+    ] {
+        let sql = header(["returns(missing bool)"], query);
+        let expected = prepare(&schema, &sql.replace("ISNULL", "IS NULL"));
+        assert_eq!(prepare(&schema, &sql).plan, expected.plan, "{query}");
+    }
+}
+
+#[test]
+fn postgres_isnull_keeps_explicit_aliases_quoted_names_qualified_columns_and_strings() {
+    let schema = catalog();
+    for query in [
+        r#"SELECT id AS /* comment */ isnull FROM orders ORDER BY "isnull""#,
+        r#"SELECT id "isnull" FROM orders ORDER BY "isnull""#,
+        "WITH t AS (SELECT id AS isnull FROM orders) SELECT t.isnull FROM t",
+    ] {
+        let prepared = prepare(&schema, &header(["returns(columns = 1)"], query));
+        let column = &prepared.output_schema.columns[0];
+        assert_eq!(column.name.as_str(), "isnull", "{query}");
+        assert_eq!(column.ty.sql, SqlType::Int, "{query}");
+    }
+    let sql = header(["returns(id text)"], "SELECT 'ISNULL' AS id FROM orders");
+    assert_eq!(prepare(&schema, &sql).output_schema.columns[0].ty.sql, SqlType::Text);
+    let query = r#"SELECT id::text AS isnull FROM orders ORDER BY "isnull""#;
+    let prepared = prepare(&schema, &header(["returns(isnull text)"], query));
+    assert_eq!(prepared.output_schema.columns[0].name.as_str(), "isnull");
+}
+
+#[test]
+fn returns_keeps_integer_width_through_nested_arithmetic_before_sum() {
+    let schema = parse_schema("players(team_id int)");
+    for (expr, expected) in [
+        ("-(NULL::bigint)", SqlType::Numeric),
+        ("team_id - (1 + -(NULL::int8))", SqlType::Numeric),
+        ("-(2147483648.0::bigint)", SqlType::Numeric),
+        ("-2147483648", SqlType::Int),
+        ("-(-2147483648)", SqlType::Numeric),
+        ("-(-(-2147483648))", SqlType::Int),
+        ("-(-(-(-2147483648)))", SqlType::Numeric),
+        ("-(-(2_147_483_648))", SqlType::Numeric),
+        ("-(-2147483647)", SqlType::Int),
+        ("-(-2147483649)", SqlType::Numeric),
+        ("-(-2147483648.0::bigint)", SqlType::Numeric),
+        ("-(-2147483648) + team_id", SqlType::Numeric),
+        ("-(NULL::integer)", SqlType::Int),
+        ("(NULL::bigint)::int + team_id", SqlType::Int),
+    ] {
+        let query =
+            format!("WITH c AS (SELECT {expr} AS n FROM players) SELECT SUM(n) AS s FROM c");
+        let sql = header(["returns(s numeric)", "returns(s integer)"], &query);
+        let prepared = prepare(&schema, &sql);
+        assert_eq!(prepared.output_schema.columns[0].ty.sql, expected, "{expr}");
+        let matches = |index: usize| prepared.spec.laws[index].probes[0].says.0.is_empty();
+        assert_eq!(matches(0), expected == SqlType::Numeric, "{expr}");
+        assert_eq!(matches(1), expected == SqlType::Int, "{expr}");
+    }
+}
+
+#[test]
+fn returns_uses_the_merged_width_only_for_the_using_key_and_its_alias() {
+    let schema = parse_schema("players(team_id int)");
+    for (from, key, expected) in [
+        ("players JOIN counts USING (team_id)", "team_id", SqlType::Numeric),
+        ("players JOIN counts USING (team_id) AS j", "j.team_id", SqlType::Numeric),
+        ("players JOIN counts USING (team_id)", "players.team_id", SqlType::Int),
+        ("players JOIN counts USING (team_id)", "counts.team_id", SqlType::Numeric),
+        ("counts JOIN players USING (team_id)", "players.team_id", SqlType::Int),
+        ("players LEFT JOIN counts USING (team_id)", "team_id", SqlType::Numeric),
+    ] {
+        let query = format!(
+            "WITH counts AS (SELECT COUNT(*) AS team_id FROM players) \
+             SELECT SUM({key}) AS total FROM {from}"
+        );
+        let prepared = prepare(&schema, &header(["returns(total numeric)"], &query));
+        assert_eq!(prepared.output_schema.columns[0].ty.sql, expected, "{query}");
+        let matches = prepared.spec.laws[0].probes[0].says.0.is_empty();
+        assert_eq!(matches, expected == SqlType::Numeric, "{query}");
+    }
+}
+
+#[test]
+fn returns_preserves_grouped_and_merged_widths_across_ctes() {
+    use SqlType::{Int, Numeric};
+
+    let schema = parse_schema("players(team_id int, score int)");
+    let query = "WITH counts AS (SELECT COUNT(*) AS team_id FROM players GROUP BY score), \
+                 grouped AS (SELECT -(team_id + 1) AS k, MIN(team_id) AS lo, \
+                 MAX(p.team_id) AS narrow, MAX(c.team_id) AS hi, SUM(team_id) + 1 AS amount \
+                 FROM players p JOIN counts c USING (team_id) GROUP BY team_id) \
+                 SELECT SUM(k) AS a, SUM(lo) AS b, SUM(narrow) AS c, SUM(hi) AS d, amount \
+                 FROM grouped GROUP BY amount";
+    let law = "returns(a numeric, b numeric, c integer, d numeric, amount numeric)";
+    let prepared = prepare(&schema, &header([law], query));
+    let types: Vec<_> = prepared.output_schema.columns.iter().map(|column| column.ty.sql).collect();
+    assert_eq!(types, [Numeric, Numeric, Int, Numeric, Numeric]);
+}
+
+fn opaque_schema(settings: &str) -> SchemaSpec {
+    parse_schema(&format!("{settings}t(id int, x opaque)\nr(id int)"))
+}
+
+fn require_opaque_confirmation(law: &str, query: &str) {
+    let sql = header([law], query);
+    let err = prepare_query(&sql, &opaque_schema(""), None).unwrap_err();
+    assert!(err.to_string().contains("opaque_nulls"), "{sql}: {err}");
+    prepare(&opaque_schema("[session]\nopaque_nulls = \"scalar\"\n"), &sql);
+}
+
+#[test]
+fn deterministic_requires_confirmation_for_opaque_null_tests_at_a_cutoff() {
+    let query = "SELECT x IS NULL AS a, x IS NOT NULL AS b FROM t ORDER BY 1 LIMIT 1";
+    require_opaque_confirmation("deterministic()", query);
+}
+
+#[test]
+fn on_empty_requires_confirmation_for_opaque_null_tests_in_filters() {
+    let query = "SELECT COUNT(*) AS n FROM t WHERE x IS NOT NULL";
+    require_opaque_confirmation("on_empty(zero)", query);
+}
+
+#[test]
+fn safe_division_checks_opaque_null_tests_even_in_reduced_counts() {
+    for query in [
+        "SELECT id FROM t WHERE x IS NULL",
+        "SELECT 1 / id AS rate FROM t WHERE x IS NOT NULL",
+        "SELECT 1 / r.id AS rate FROM r JOIN t ON t.id = r.id AND t.x IS NULL",
+        "SELECT COUNT(*) FILTER (WHERE x IS NULL) / COUNT(*) AS rate FROM t",
+        "SELECT COUNT(CASE WHEN x IS NOT NULL THEN id END) / COUNT(*) AS rate FROM t",
+    ] {
+        require_opaque_confirmation("safe_division()", query);
+    }
+}
+
+#[test]
+fn same_as_checks_opaque_null_tests_in_both_statements() {
+    let prior = "SELECT id FROM t";
+    let compare = |schema: &SchemaSpec, query: &str, reference: &str| {
+        let sql = header(["same_as(\"prior.sql\")"], query);
+        sqlws_frontend::prepare_query_with_loader(&sql, schema, None, |_| Ok(reference.to_owned()))
+    };
+    let legacy = opaque_schema("");
+    for query in [
+        "SELECT id FROM t WHERE x IS NOT NULL",
+        "SELECT id FROM t WHERE NOT (x IS NULL)",
+        "SELECT id FROM t WHERE x ISNULL",
+        "SELECT id FROM t WHERE x NOTNULL",
+        "WITH c AS (SELECT id, x AS y FROM t) SELECT id FROM c WHERE y IS NULL",
+        "SELECT r.id FROM r LEFT JOIN t ON t.id = r.id AND t.x IS NULL",
+        "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM r WHERE r.id = t.id AND t.x IS NULL)",
+        "SELECT id FROM r WHERE EXISTS (SELECT 1 FROM t WHERE t.id = r.id AND t.x IS NULL)",
+    ] {
+        for (a, b) in [(query, prior), (prior, query)] {
+            let err = compare(&legacy, a, b).unwrap_err();
+            assert!(err.to_string().contains("opaque_nulls"), "{a} vs {b}: {err}");
+            let scalar = opaque_schema("[session]\nopaque_nulls = \"scalar\"\n");
+            compare(&scalar, a, b).unwrap_or_else(|e| panic!("{a} vs {b}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn same_as_resolves_aggregate_nulls_against_the_grouped_columns() {
+    let schema = parse_schema("t(__agg_0 opaque, id int)");
+    let prepare = |query| {
+        let sql = header(["same_as(\"prior.sql\")"], query);
+        sqlws_frontend::prepare_query_with_loader(&sql, &schema, None, |_| Ok(query.to_owned()))
+    };
+    prepare("SELECT COUNT(*) IS NULL AS x FROM t").unwrap();
+    prepare("SELECT SUM(id) IS NOT NULL AS x FROM t").unwrap();
+    let query = "SELECT COUNT(*) IS NULL AS x, __agg_0 IS NULL AS y FROM t GROUP BY __agg_0";
+    let error = prepare(query).unwrap_err();
+    assert!(error.to_string().contains("opaque_nulls"), "{error}");
+    let sql = header(["same_as(\"prior.sql\")"], query);
+    assert_eq!(span_text(&sql, &error), "__agg_0");
+}
+
+#[test]
+fn opaque_null_tests_leave_other_operations_and_existing_laws_intact() {
+    let schema = opaque_schema("[session]\n");
+    let sql = header(["same_as(\"prior.sql\")"], "SELECT id FROM t WHERE x = x AND id IS NULL");
+    sqlws_frontend::prepare_query_with_loader(&sql, &schema, None, |_| {
+        Ok("SELECT id FROM t WHERE (x = x) IS NULL".to_owned())
+    })
+    .unwrap();
+    let query = "SELECT id FROM t WHERE x IS NULL";
+    prepare(&schema, &header(["unique(id)"], query));
+    prepare(&schema, &header(["returns(id)"], query));
+    let invalid = "[session]\nopaque_nulls = \"yes\"\n[[tables]]\nname = \"t\"\ncolumns = []";
+    let error = sqlws_frontend::parse_schema_toml(invalid).unwrap_err();
+    assert!(error.to_string().contains("scalar"), "{error}");
+    assert_eq!(span_text(invalid, &error), "\"yes\"");
+}
+
+#[test]
+fn deterministic_binds_without_arguments_only_as_a_query_law() {
+    let sql = header(["deterministic()"], "SELECT id FROM orders ORDER BY amount LIMIT 1");
+    assert_header(&sql, None, &[["deterministic()", "deterministic"]]);
+    let prepared = prepare(&catalog(), &sql);
+    assert_eq!(labels(&prepared), ["deterministic()"]);
+    assert!(prepared.spec.laws[0].prerequisite.is_none());
+
+    let schema = crate::common::schema_toml(
+        "orders(id int)\n[[axioms]]\nkind = 'deterministic'\ntable = 'orders'",
+    );
+    let error = sqlws_frontend::parse_schema_toml(&schema).unwrap_err();
+    assert!(error.to_string().contains("unknown variant `deterministic`"), "{error}");
+}
+
+#[test]
+fn on_empty_binds_one_unquoted_expectation_only_as_a_query_law() {
+    let schema = catalog();
+    for (keyword, query) in [
+        ("zero", "SELECT COUNT(*) AS n FROM orders"),
+        ("null", "SELECT SUM(amount) AS total FROM orders"),
+        ("no_rows", "SELECT id, amount FROM orders"),
+    ] {
+        let law = format!("on_empty({keyword})");
+        let sql = header([&law], query);
+        let directives = parsed(&sql);
+        assert_eq!(directives.laws[0].call.get("expected"), Some(&Value::Keyword(keyword)));
+        assert_eq!(labels(&prepare(&schema, &sql)), [law.as_str()]);
+    }
+
+    let schema = crate::common::schema_toml(
+        "orders(id int)\n[[axioms]]\nkind = 'on_empty'\ntable = 'orders'\nexpected = 'zero'",
+    );
+    let error = sqlws_frontend::parse_schema_toml(&schema).unwrap_err();
+    assert!(error.to_string().contains("unknown variant `on_empty`"), "{error}");
+}
+
+#[test]
+fn safe_division_binds_without_arguments_only_as_a_query_law() {
+    let sql = header(["safe_division()"], "SELECT amount / id AS rate FROM orders");
+    assert_header(&sql, None, &[["safe_division()", "safe_division"]]);
+    assert_eq!(labels(&prepare(&catalog(), &sql)), ["safe_division()"]);
+
+    let schema = crate::common::schema_toml(
+        "orders(id int)\n[[axioms]]\nkind = 'safe_division'\ntable = 'orders'",
+    );
+    assert!(sqlws_frontend::parse_schema_toml(&schema).is_err());
+}
+
+#[test]
+fn same_as_loads_each_reference_once_and_scopes_reference_only_tables() {
+    let schema = parse_schema("orders(id int)\nprior(id int)\nextra(id int)");
+    let sql = "-- @law same_as(\"Case Sensitive.sql\")\n-- @law same_as(\"Case Sensitive.sql\")\n\
+               SELECT id FROM orders";
+    let mut reads = 0;
+    let prepared = sqlws_frontend::prepare_query_with_loader(sql, &schema, None, |name| {
+        assert_eq!(name, "Case Sensitive.sql");
+        reads += 1;
+        Ok("-- @bound 1\nSELECT id AS item FROM prior".into())
+    })
+    .unwrap();
+    assert_eq!(reads, 1);
+    assert_eq!(labels(&prepared), ["same_as(\"Case Sensitive.sql\")"; 2]);
+    assert_eq!(prepared.spec.catalog.tables.len(), 2);
+    assert_eq!(prepared.spec.max_bound, schema.default_max_bound());
+    let error = prepare_query(sql, &schema, None).unwrap_err();
+    assert!(error.to_string().contains("no reference loader"));
+    assert!(span_text(sql, &error).contains("Case Sensitive.sql"));
+}
+
+#[test]
+fn same_as_rejects_bad_statements_and_incompatible_shapes() {
+    let sql = "-- @law same_as(\"prior.sql\")\nSELECT id FROM orders";
+    for (source, message) in [
+        ("SELECT missing FROM orders", "missing"),
+        ("SELECT id FROM orders WHERE id == id", "=="),
+        ("SELECT id FROM orders WHERE id = id = TRUE", "chained comparison"),
+        ("SELECT id FROM orders AS user", "reserved word"),
+        ("SELECT TRUE ISNULL FROM orders", "alias"),
+        ("SELECT id FROM orders; SELECT id FROM orders", "single SQL"),
+        ("SELECT * FROM orders", "2 columns"),
+        ("SELECT hash FROM transactions", "column 1"),
+    ] {
+        let error =
+            sqlws_frontend::prepare_query_with_loader(sql, &catalog(), None, |_| Ok(source.into()))
+                .unwrap_err();
+        assert!(error.to_string().contains(message), "{source}: {error}");
+        assert!(span_text(sql, &error).contains("prior.sql"));
     }
 }

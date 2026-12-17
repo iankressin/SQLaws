@@ -3,7 +3,8 @@ use napi::bindgen_prelude::{Either, Either9};
 use napi::{Error, Result};
 use napi_derive::napi;
 use sqlws_rs::{
-    CellValue, Outcome, ParameterInfo, ReportedResult, Row, Source, SqlType, TableInstance,
+    CellValue, ParameterInfo, ReportOutcome, ReportViolation, ReportedResult, Row, Source, SqlType,
+    TableInstance,
 };
 
 #[derive(Debug)]
@@ -132,13 +133,18 @@ pub struct Violated {
 fn law_result(result: ReportedResult) -> Result<Either<Proven, Violated>> {
     let law = result.label.text;
     match result.outcome {
-        Outcome::Proven { .. } => Ok(Either::A(Proven { proven: law })),
-        Outcome::Violated { witness, counterexample } => Ok(Either::B(Violated {
-            law,
-            explanation: result.violation,
-            witness: Witness { probe: count(witness.probe)?, row: cells(witness.row) },
-            counterexample: Counterexample::try_from(counterexample)?,
-        })),
+        ReportOutcome::Proven { .. } => Ok(Either::A(Proven { proven: law })),
+        ReportOutcome::Violated(ReportViolation::Rows { witness, counterexample }) => {
+            Ok(Either::B(Violated {
+                law,
+                explanation: result.violation,
+                witness: Witness { probe: count(witness.probe)?, row: cells(witness.row) },
+                counterexample: Counterexample::try_from(counterexample)?,
+            }))
+        }
+        ReportOutcome::Violated(
+            ReportViolation::Schema { .. } | ReportViolation::Operands { .. },
+        ) => Err(Error::from_reason(format!("The Node binding requires row evidence for {law}"))),
     }
 }
 

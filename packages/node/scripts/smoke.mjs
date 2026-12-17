@@ -59,6 +59,15 @@ try {
   await run(resolve("node_modules/typescript/bin/tsc"), "--strict", "--target", "ES2022", "--module", "NodeNext",
     "--verbatimModuleSyntax", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "consumer.ts")
   await run("consumer.js")
+  await rm(join(cwd, "node_modules", "@sqlws"), { recursive: true })
+  const cli = join(installed, root.bin.sqlws)
+  const diagnostic = new RegExp(`${process.platform}-${process.arch}.*npm install --include=optional sqlws`)
+  await run(cli, "--help")
+  await assert.rejects(run(cli, "generate", "--schema", "schema.toml", "--lang", "typescript", "--check"), {
+    code: 2,
+    stderr: diagnostic,
+  })
+  await assert.rejects(run("consumer.js"), { stderr: diagnostic })
   process.stdout.write(`Installed and verified sqlws@${version} on ${process.platform}-${process.arch}\n`)
 } finally {
   registry.close()

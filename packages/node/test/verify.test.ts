@@ -243,6 +243,7 @@ test("problems found by the verifier raise CheckError with its message", async (
   const verifier = await sqlws.fromFile(schemaFile)
   for (const [sql, label, message] of [
     ["SELECT order_id FROM orders", "orderId", /orderId/],
+    ["-- @law returns(columns = 1)\nSELECT order_id FROM orders", "order_id", /laws are supplied separately/],
     ["SELECT nothing FROM orders", "nothing", /nothing/],
     ["DELETE FROM orders", "order_id", /./],
   ] as const) {
