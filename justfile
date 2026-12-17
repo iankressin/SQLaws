@@ -15,8 +15,20 @@ docs:
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
 
 test profile="default":
-    INSTA_UPDATE=no cargo nextest run --locked --workspace --profile {{profile}}
-    INSTA_UPDATE=no cargo test --locked --workspace --doc
+    cargo metadata --locked --format-version 1 >/dev/null
+    INSTA_UPDATE=no cargo insta test --check --unreferenced reject --test-runner nextest --nextest-profile {{profile}} --disable-nextest-doctest --workspace
+    just doctest
+
+doctest:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if command -v timeout >/dev/null 2>&1; then
+        INSTA_UPDATE=no timeout 120 cargo test --locked --workspace --doc
+    elif command -v gtimeout >/dev/null 2>&1; then
+        INSTA_UPDATE=no gtimeout 120 cargo test --locked --workspace --doc
+    else
+        INSTA_UPDATE=no perl -e 'alarm shift; exec @ARGV' 120 cargo test --locked --workspace --doc
+    fi
 
 check-law name="" base="":
     @cargo run --locked --quiet -p check-law -- {{quote(name)}} {{quote(base)}}

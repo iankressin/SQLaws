@@ -8,7 +8,7 @@ Read [`AGENTS.md`](AGENTS.md) first; its rules apply to humans and agents alike.
 Install the task runner and cargo plugins once:
 
 ```sh
-cargo install --locked just cargo-nextest cargo-deny cargo-machete
+cargo install --locked just cargo-nextest cargo-insta cargo-deny cargo-machete
 ```
 
 (`cargo binstall` or `brew` work too, as long as the binaries are on `PATH`.)
