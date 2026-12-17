@@ -344,3 +344,101 @@ fn rejects_untagged_block_trailing_banner_and_todo_comments() {
     );
     repo.check(&[], &["start with `// SQL: ` or `// PostgreSQL: `"]);
 }
+
+#[test]
+fn rejects_untyped_public_library_errors_while_allowing_typed_and_test_errors() {
+    let repo = Repo::new();
+    repo.put(
+        "crates/ir/src/lib.rs",
+        "pub fn ok_typed() -> Result<(), MyError> { Ok(()) }\n\
+         #[cfg(test)]\n\
+         mod tests { pub fn test_only() -> Result<(), String> { Ok(()) } }\n",
+    );
+    repo.check(&[], &[]);
+
+    let repo = Repo::new();
+    repo.put("crates/ir/src/lib.rs", "pub fn bad_string() -> Result<(), String> { Ok(()) }\n");
+    repo.check(&[], &["public library function `bad_string` returns `String` error"]);
+
+    let repo = Repo::new();
+    repo.put(
+        "crates/solver/src/lib.rs",
+        "pub fn bad_str() -> Result<(), &'static str> { Ok(()) }\n",
+    );
+    repo.check(&[], &["public library function `bad_str` returns `&str` error"]);
+
+    let repo = Repo::new();
+    repo.put(
+        "crates/frontend/src/lib.rs",
+        "pub fn bad_box() -> Result<(), Box<dyn std::error::Error>> { Ok(()) }\n",
+    );
+    repo.check(&[], &["public library function `bad_box` returns `Box<dyn Error>` error"]);
+}
+
+#[test]
+fn rejects_unlisted_exhaustive_ir_matches_including_local_imports_aliases_and_bindings() {
+    let repo = Repo::new();
+    repo.put(
+        "crates/cli/src/lib.rs",
+        "fn walk(e: ScalarExpression) {\n\
+             use sqlws_ir::ScalarExpression::{Binary, Column, Literal, Unary};\n\
+             match e {\n\
+                 x @ Column(_) => {}\n\
+                 Literal(_) => {}\n\
+                 Unary { .. } => {}\n\
+                 Binary { .. } => {}\n\
+             }\n\
+         }\n",
+    );
+    repo.check(&[], &["exhaustive match over ScalarExpression outside allowlisted"]);
+
+    let repo = Repo::new();
+    repo.put(
+        "crates/cli/src/lib.rs",
+        "use sqlws_ir::ScalarExpression as Expr;\n\
+         fn walk(e: Expr) {\n\
+             match e {\n\
+                 Expr::Column(_) => {}\n\
+                 Expr::Literal(_) => {}\n\
+                 Expr::Unary { .. } => {}\n\
+                 Expr::Binary { .. } => {}\n\
+             }\n\
+         }\n",
+    );
+    repo.check(&[], &["exhaustive match over ScalarExpression outside allowlisted"]);
+
+    let repo = Repo::new();
+    repo.put(
+        "crates/ir/src/lib.rs",
+        "fn walk(e: ScalarExpression) {\n\
+             match e {\n\
+                 ScalarExpression::Column(_) => {}\n\
+                 ScalarExpression::Literal(_) => {}\n\
+                 ScalarExpression::Unary(_) => {}\n\
+                 ScalarExpression::Binary(_) => {}\n\
+             }\n\
+         }\n",
+    );
+    repo.check(&[], &[]);
+}
+
+#[test]
+fn validates_adr_numbering_uniqueness_sequence_and_drafts() {
+    let repo = Repo::new();
+    repo.put("docs/adr/0000-template.md", "# Template\n");
+    repo.put("docs/adr/0001-first.md", "# First\n");
+    repo.put("docs/adr/0002-second.md", "# Second\n");
+    repo.put("docs/adr/draft-pending.md", "# Draft\n");
+    repo.check(&[], &[]);
+
+    repo.put("docs/adr/0002-duplicate.md", "# Dup\n");
+    repo.check(&[], &["duplicate ADR number 0002"]);
+
+    repo.remove("docs/adr/0002-duplicate.md");
+    repo.put("docs/adr/0004-gap.md", "# Gap\n");
+    repo.check(&[], &["expected sequential ADR number 0003, found 0004"]);
+
+    repo.remove("docs/adr/0004-gap.md");
+    repo.put("docs/adr/bad-name.md", "# Bad\n");
+    repo.check(&[], &["ADR filenames must start with `NNNN-`"]);
+}
