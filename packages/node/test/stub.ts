@@ -52,13 +52,17 @@ const report = (sent) => {
   const input = ({ position, name }) => sent.find((other) => name !== undefined && other.name === name) ?? { position }
   const fixed = (parameter) =>
     sent.find((other) => other.fixed !== undefined && input(other).position === input(parameter).position)?.fixed
-  return sent.map((parameter) => ({
-    type: "int",
-    nullable: true,
-    ...parameter,
-    shared_position: input(parameter).position,
-    fixed: fixed(parameter),
-  }))
+  return sent.map((parameter) => {
+    const value = fixed(parameter)
+    const [tag] = typeof value === "object" ? Object.keys(value) : []
+    return {
+      type: tag?.toLowerCase() ?? "int",
+      nullable: true,
+      ...parameter,
+      shared_position: input(parameter).position,
+      fixed: value,
+    }
+  })
 }
 const reports = JSON.parse(input).queries.map(({ name, bound = 3, laws, parameters = [] }) => ({
   name,

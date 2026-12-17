@@ -26,7 +26,7 @@ export interface RenderedQuery {
   readonly column: (field: string) => string
 }
 
-export type RenderQuery = (query: unknown, keys: "inferred" | "declared") => RenderedQuery
+export type RenderQuery<Builder> = (query: Builder, keys: "inferred" | "declared") => RenderedQuery
 
 type Checkable<Builder> = Builder | ScopedQuery<Builder, string>
 
@@ -77,9 +77,9 @@ export class SqlVerifier<Table> {
 }
 
 export class QueryVerifier<Table, Builder extends object> extends SqlVerifier<Table> {
-  readonly #render: RenderQuery
+  readonly #render: RenderQuery<Builder>
 
-  constructor(render: RenderQuery, source: SchemaSource, axioms: readonly Axiom[] = []) {
+  constructor(render: RenderQuery<Builder>, source: SchemaSource, axioms: readonly Axiom[] = []) {
     super(source, axioms)
     this.#render = render
   }

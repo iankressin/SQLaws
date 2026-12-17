@@ -70,6 +70,36 @@ await verifier.assert(report, (law) => [
 
 `getMany()` runs two statements when a query has a join and `skip` or `take`. The verifier rejects such a query, so check each statement with `assertSql`.
 
+## Check a Prisma query
+
+Pass the result of [`db.toSql(plan)`](https://www.prisma.io/docs/orm/reference/transactions-and-runtime#dbtosqlplan). It needs no database.
+
+```ts
+const verifier = await sqlws.fromPrisma({ schemaFile: "schema.toml" })
+const plan = db.sql.public.orders.select("order_id", "customer_id").build()
+
+await verifier.assert(db.toSql(plan), (law) => [law.unique("order_id")])
+```
+
+Prisma leaves middleware out of `toSql`. If middleware rewrites your statement, check the final SQL.
+
+For clients with [query events](https://www.prisma.io/docs/orm/v7/prisma-client/observability-and-logging/logging), enable `log: [{ emit: "event", level: "query" }]` on your test client. Capturing events requires running the operation against a test database.
+
+```ts
+import type { PrismaQueryEvent } from "@sqlws/node"
+
+const events: PrismaQueryEvent[] = []
+prisma.$on("query", (event) => {
+  events.push(event)
+})
+```
+
+One call can send several statements. Check that the expected event was captured and pass each statement to `assert` with its own laws.
+
+If the statement has `OFFSET $2` and the application guarantees a zero offset, use `sqlws.withParams(event, [sqlws.symbolic(), sqlws.fixed(0)])`. Other offsets raise `CheckError`. The adapter never infers a zero offset from an observed value.
+
+`fromPrisma` does not read your Prisma schema. Pass a `schemaFile` or a generated `schema`. It reads only the SQL text, never the values in `params`. Laws use the SQL labels of the result, such as `order_id`. Use `withProjection` to give them other names.
+
 ## Check plain SQL
 
 ```ts
@@ -163,7 +193,7 @@ sqlws.withParams(query, { storeId: sqlws.fixed(42) })
 sqlws.withParams(query, [sqlws.symbolic({ nullable: false }), sqlws.fixed(42)])
 ```
 
-Names come from `sql.placeholder("storeId")` in Drizzle and `:storeId` in TypeORM. In a list, the first entry is `$1`. Use `symbolic()` to skip a position. Plain SQL takes only a list. A name or position that the statement lacks raises `CheckError`.
+Names come from `sql.placeholder("storeId")` in Drizzle and `:storeId` in TypeORM. In a list, the first entry is `$1`. Use `symbolic()` to skip a position. Plain SQL and Prisma take only a list. A name or position that the statement lacks raises `CheckError`.
 
 Positions that share a name hold one value. So does a repeated `$1`. If you pass the same JavaScript value twice, Drizzle sends two parameters and sqlws checks them apart. Use one placeholder to link them.
 
@@ -184,6 +214,8 @@ sqlws cannot check a parameter compared with a column type it does not model, su
 ## Read the result
 
 `assert`, `assertEach` and `assertSql` throw a `ViolationError` if a law fails. Its message shows the parameter values, the input rows and the output rows that break the law. `reports` holds them as data. `verify`, `verifyEach` and `verifySql` return the same reports without throwing.
+
+For a result with `status === "violated"`, `result.witness` identifies the failed probe and its row. `result.counterexample` contains the input tables, output rows and parameter assignments. Integer cells such as `{ Int: "9007199254740993" }` store decimal strings so the result stays exact.
 
 All of them throw a `CheckError` if sqlws cannot check the query, for example because it uses SQL that sqlws does not support. A query never passes unchecked.
 

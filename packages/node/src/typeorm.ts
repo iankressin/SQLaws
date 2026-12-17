@@ -91,12 +91,12 @@ class ParameterName {
 
 const POSTGRES_DRIVERS = ["postgres", "aurora-postgres"]
 
-export function typeOrmRenderer({ driver, options }: TypeOrmDataSource): RenderQuery {
+export function typeOrmRenderer({ driver, options }: TypeOrmDataSource): RenderQuery<TypeOrmQuery> {
   if (!POSTGRES_DRIVERS.includes(options.type)) {
     throw new CheckError(`sqlws checks PostgreSQL, but this data source uses ${options.type}.`)
   }
   return (query, keys) => {
-    if (!isSelectQuery(query)) {
+    if (query?.["@instanceof"] !== Symbol.for("SelectQueryBuilder")) {
       throw new CheckError("fromTypeORM checks select query builders. Pass other statements to assertSql.")
     }
     const rendered = query.clone()
@@ -140,15 +140,6 @@ export function typeOrmTables(entities: readonly EntityClass[], dataSource: Type
     describe: () =>
       Array.from(registered.values(), ({ metadata }) => describeEntity(metadata, byMetadata, dataSource.driver)),
   }
-}
-
-function isSelectQuery(query: unknown): query is TypeOrmQuery {
-  return (
-    typeof query === "object" &&
-    query !== null &&
-    "@instanceof" in query &&
-    query["@instanceof"] === Symbol.for("SelectQueryBuilder")
-  )
 }
 
 function requireOneStatement({ expressionMap: { skip, take, joinAttributes } }: TypeOrmQuery): void {

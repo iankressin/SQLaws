@@ -189,6 +189,7 @@ fn undeclared_parameters_take_the_type_their_context_expects() {
                 name: None,
                 parameter,
                 fixed: None,
+                parsed_from: None,
             };
             assert_eq!(resolved, &expected, "`{condition}`");
         }
@@ -374,6 +375,7 @@ fn every_use_of_one_input_lowers_to_one_parameter() {
         name: name.map(str::to_owned),
         parameter,
         fixed: None,
+        parsed_from: None,
     };
     let expected = [
         resolved(1, None, other),
@@ -431,6 +433,7 @@ fn fixed_dates_lower_like_the_same_string_literal() {
         let literal = lower_where(&format!("{column} >= '{value}'"), &[]);
         let parameter = lower_where(&format!("{column} >= $1"), &[fixed(1, text(value))]);
         assert_eq!(parameter.plan, literal.plan, "{column}");
+        assert_eq!(parameter.parameters[0].parsed_from.as_deref(), Some(value));
     }
 }
 
@@ -465,6 +468,26 @@ fn explicit_casts_type_a_parameter() {
     let rounded = lower_where("price = $1::numeric(10,2)", &[fixed(1, text("1.005"))]);
     let literal = lower_where("price = 1.005::numeric(10,2)", &[]);
     assert_eq!(rounded.plan, literal.plan);
+}
+
+#[test]
+fn a_fixed_zero_offset_retains_every_row_and_parameter() {
+    let base = "SELECT id FROM orders";
+    for sql in [base.to_owned(), format!("{base} ORDER BY id LIMIT 2")] {
+        let plain = lower(&sql, &[]).unwrap();
+        let literal = lower(&format!("{sql} OFFSET 0"), &[]).unwrap();
+        let offset = format!("{sql} OFFSET $1");
+        let fixed_zero = lower(&offset, &[fixed(1, Literal::Int(0))]).unwrap();
+        assert_eq!(plain.plan, literal.plan);
+        assert_eq!(plain.plan, fixed_zero.plan);
+        assert_eq!(types(&fixed_zero.parameters), [(1, INT)]);
+        assert_eq!(fixed_zero.parameters[0].fixed, Some(Literal::Int(0)));
+        for input in [symbolic(1), fixed(1, Literal::Int(1)), fixed(1, Literal::Null)] {
+            assert!(lower(&offset, &[input]).is_err());
+        }
+        assert!(lower(&format!("{sql} OFFSET 1"), &[]).is_err());
+    }
+    assert!(lower(&format!("{base} LIMIT 1 OFFSET 0"), &[]).is_err());
 }
 
 #[test]

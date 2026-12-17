@@ -4,6 +4,8 @@ import { test, type TestContext } from "node:test"
 import { eq, sql } from "drizzle-orm"
 
 import { CheckError, sqlws, ViolationError } from "../src/index.ts"
+import { parseReply } from "../src/report.ts"
+import type { Parameter, Query } from "../src/request.ts"
 import { db, orders } from "./fixtures/drizzle.ts"
 import { schemaFile, stubSqlws, type StubReply } from "./stub.ts"
 
@@ -24,7 +26,7 @@ const violated = {
           rows: [{ cells: [{ Int: "9007199254740993" }, { Int: "1" }] }],
         },
       },
-      witness: { probe: 0, row: { cells: [] } },
+      witness: { probe: 0, row: { cells: [{ Int: "9007199254740993" }, "Null"] } },
     },
   },
   violation: "The output counts 1 for a group with 0 input rows.",
@@ -54,6 +56,25 @@ function check(t: TestContext, reply: StubReply) {
 }
 
 const json = (body: object) => JSON.stringify({ version: 1, ...body })
+
+function checkedParameters(
+  sent: readonly Parameter[],
+  parameters: readonly object[],
+  results: readonly object[] = [proven],
+) {
+  const query: Query = {
+    name: report.name,
+    sql: "SELECT order_id FROM orders",
+    parameters: sent,
+    laws: [{ kind: "unique", columns: ["order_id"] }],
+  }
+  const [checked] = parseReply(
+    { version: 1, reports: [{ ...report, parameters, results }] },
+    { version: 1, queries: [query], schema: { toml: "" }, axioms: [] },
+  )
+  assert.ok(checked)
+  return { ...checked, schemaSource: String(schemaFile), omittedConstraints: [] }
+}
 
 test("a proof carries its bound, assumptions and schema source", async (t) => {
   assert.deepEqual(await check(t, { stdout: json({ reports: [report] }) }), {
@@ -85,6 +106,9 @@ test("a violation throws the counterexample with exact integers", async (t) => {
     )
   assert.ok(failure instanceof ViolationError)
   assert.equal(failure.reports.length, 1)
+  const result = failure.reports[0]?.results[1]
+  assert.ok(result?.status === "violated")
+  assert.deepEqual(result.witness, { probe: 0, row: [{ Int: "9007199254740993" }, "Null"] })
   assert.equal(
     failure.message,
     [
@@ -108,14 +132,14 @@ test("a violation throws the counterexample with exact integers", async (t) => {
   )
 })
 
-test("parameters report their names, links, types and assignments", async (t) => {
+test("parameters report their names, links, types and assignments", () => {
   const parameters = [
     { position: 1, name: "from", shared_position: 1, type: "timestamp", nullable: true },
     { position: 3, name: "from", shared_position: 1, type: "timestamp", nullable: true },
   ]
   const at = { Timestamp: "2026-01-01 00:00:00" }
   const results = [violatedWith({ 1: at, 3: at })]
-  const linked = await check(t, { stdout: json({ reports: [{ ...report, parameters, results }] }) })
+  const linked = checkedParameters([{ position: 1, name: "from" }, { position: 3, name: "from" }], parameters, results)
   const [result] = linked.results
   const from = { name: "from", sharedPosition: 1, type: "timestamp", nullable: true, fixed: undefined }
   assert.deepEqual(linked.parameters, [
@@ -157,6 +181,18 @@ const unusable: readonly (readonly [string, StubReply, RegExp])[] = [
   ["an extra report", { stdout: json({ reports: [report, report] }) }, /2 of 1 queries/],
   ["a report for another query", { stdout: json({ reports: [{ ...report, name: "other" }] }) }, /other.*orders/],
   ["no results", { stdout: json({ reports: [{ ...report, results: [] }] }) }, /0 of 1 laws/],
+  ["an empty proof", { stdout: json({ reports: [report] }).replace('{"bound":3,"uses":[]}', "null") }, /outcome.Proven/],
+  ["a smaller proof bound", { stdout: json({ reports: [{ ...report, bound: 4 }] }) }, /outcome.Proven.bound/],
+  [
+    "an invalid witness number",
+    { stdout: json({ reports: [{ ...report, results: [violated] }] }).replace('"probe":0', '"probe":-1') },
+    /witness.probe/,
+  ],
+  [
+    "an unknown cell tag",
+    { stdout: json({ reports: [{ ...report, results: [violated] }] }).replace('{"Int":"1"}', '{"Other":"1"}') },
+    /cells\[1\]/,
+  ],
   [
     "an unknown outcome",
     { stdout: json({ reports: [{ ...report, results: [{ ...proven, outcome: { Unknown: {} } }] }] }) },
@@ -180,6 +216,7 @@ const withStore = (parameters: unknown, assignments: object = {}) => ({
 const badParameters: readonly (readonly [string, StubReply, RegExp])[] = [
   ["no parameter list", withStore(undefined), /reports\[0\]\.parameters/],
   ["a parameter without a type", withStore([{ ...store, type: undefined }]), /parameters\[0\]\.type/],
+  ["an unknown parameter type", withStore([{ ...store, type: "money" }]), /parameters\[0\]\.type/],
   ["a parameter without nullability", withStore([{ ...store, nullable: undefined }]), /parameters\[0\]\.nullable/],
   ["position zero", withStore([{ ...store, position: 0 }]), /parameters\[0\]\.position/],
   ["a position in text", withStore([{ ...store, position: "2" }]), /parameters\[0\]\.position/],
@@ -188,6 +225,19 @@ const badParameters: readonly (readonly [string, StubReply, RegExp])[] = [
   ["a fixed value in an unknown shape", withStore([{ ...region, fixed: {} }]), /parameters\[0\]\.fixed/],
   ["a counterexample without a value", withStore([store]), /counterexample\.parameters\.2/],
   ["a value for an unlisted position", withStore([], { 1: "Null" }), /counterexample\.parameters/],
+  ["NULL outside the declared domain", withStore([store], { 2: "Null" }), /counterexample\.parameters/],
+  ["a text assignment for an integer", withStore([store], { 2: { Text: "7" } }), /counterexample\.parameters/],
+  ["a changed fixed assignment", withStore([region], { 1: { Text: "south" } }), /counterexample\.parameters/],
+  [
+    "unequal assignments for a shared input",
+    withStore([{ ...store, name: "id" }, { ...store, name: "id", position: 3 }], { 2: { Int: "1" }, 3: { Int: "2" } }),
+    /counterexample\.parameters/,
+  ],
+  [
+    "a single shared position for different names",
+    withStore([{ ...store, name: "id" }, { ...store, name: "store", position: 3 }], { 2: { Int: "1" }, 3: { Int: "1" } }),
+    /reports\[0\]\.parameters/,
+  ],
   ["a rounded value", withStore([store], { 2: { Int: 1 } }), /counterexample\.parameters\.2\.Int/],
   ["a value nobody fixed", withStore([region], { 1: { Text: "north" } }), /other parameters/],
   [
@@ -209,11 +259,47 @@ for (const [subject, reply, message] of [...unusable, ...badParameters]) {
 
 const customer = { position: 1, name: "customer", shared_position: 1, type: "int", nullable: true }
 
+test("a proof cannot change a fixed value or narrow a symbolic parameter", () => {
+  const input = { position: 1 }
+  const param = { position: 1, shared_position: 1, nullable: true, type: "int" }
+  const numeric = { ...param, type: "numeric", fixed: { Numeric: "9007199254740992" } }
+  const cases: readonly [string, Parameter, object][] = [
+    ["rounded integer", { ...input, ...sqlws.fixed(9007199254740993n) }, numeric],
+    ["wrong source text", { ...input, ...sqlws.fixed("7.00") }, { ...numeric, parsed_from: "9007199254740992" }],
+    ["missing source text", { ...input, ...sqlws.fixed("7.00") }, numeric],
+    ["text as integer", { ...input, ...sqlws.fixed("7") }, { ...param, fixed: { Int: "7" }, parsed_from: "7" }],
+    ["cell outside its type", { ...input, ...sqlws.fixed("7") }, { ...param, fixed: { Text: "7" } }],
+    ["changed Boolean", { ...input, ...sqlws.fixed(false) }, { ...param, type: "bool", fixed: { Bool: true } }],
+    ["non-nullable NULL", { ...input, ...sqlws.fixed(null) }, { ...param, nullable: false, fixed: "Null" }],
+    ["declared type", { ...input, type: "bool" }, param],
+    ["undeclared name", input, customer],
+    ["implicit non-null", input, { ...param, nullable: false }],
+  ]
+  for (const [reason, sent, reply] of cases) {
+    assert.throws(() => checkedParameters([sent], [reply]), CheckError, reason)
+  }
+  assert.throws(() => checkedParameters([], [customer]), CheckError)
+})
+
+test("one position can supply the type and another the value of a shared input", () => {
+  const amount = { ...customer, type: "numeric", nullable: false, fixed: { Numeric: "7" }, parsed_from: "007.0" }
+  const positions = [amount, { ...amount, position: 3 }]
+  const sent = [
+    { position: 1, name: "customer", type: "numeric", nullable: false },
+    { position: 3, name: "customer", ...sqlws.fixed("007.0") },
+  ]
+  const checked = checkedParameters(sent, positions)
+  assert.deepEqual(checked.parameters.map(({ fixed }) => fixed), [{ Numeric: "7" }, { Numeric: "7" }])
+  const changed = [{ ...amount, parsed_from: "008.0" }, { ...amount, position: 3 }]
+  assert.throws(() => checkedParameters(sent, changed), CheckError)
+})
+
 for (const [change, parameters] of [
   ["drops", []],
   ["renames", [{ ...customer, name: "store" }]],
   ["unnames", [{ ...customer, name: undefined }]],
   ["frees", [customer]],
+  ["changes", [{ ...customer, fixed: { Int: "8" } }]],
 ] as const) {
   test(`a reply that ${change} a sent parameter raises CheckError`, async (t) => {
     await stubSqlws(t, { stdout: json({ reports: [{ ...report, parameters }] }) })
@@ -230,6 +316,15 @@ for (const [change, parameters] of [
     )
   })
 }
+
+test("requests with a bound require the same bound in the reply", async (t) => {
+  await stubSqlws(t, { stdout: json({ reports: [report] }) })
+  const verifier = await sqlws.fromFile(schemaFile)
+  await assert.rejects(
+    verifier.verifySql("SELECT order_id FROM orders", (law) => [law.unique("order_id")], { name: "orders", bound: 5 }),
+    { name: "CheckError", message: /bound/ },
+  )
+})
 
 test("reports in another order raise CheckError", async (t) => {
   const named = (name: string) => ({ ...report, name })

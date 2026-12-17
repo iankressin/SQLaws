@@ -2,8 +2,20 @@ import { count, sql } from "drizzle-orm"
 import { integer, pgTable } from "drizzle-orm/pg-core"
 import type { DataSource, SelectQueryBuilder } from "typeorm"
 
-import type { DrizzleTable } from "../src/drizzle-types.ts"
-import { type ColumnOf, type OutputKey, type ParameterType, type QueryLaws, sqlws } from "../src/index.ts"
+import type { DrizzleQuery, DrizzleTable } from "../src/drizzle-types.ts"
+import type { drizzleRenderer } from "../src/drizzle.ts"
+import {
+  type ColumnOf,
+  type OutputKey,
+  type ParameterType,
+  type PrismaQuery,
+  type PrismaQueryEvent,
+  type PrismaStatement,
+  type QueryLaws,
+  sqlws,
+} from "../src/index.ts"
+import type { renderPrisma } from "../src/prisma.ts"
+import type { TypeOrmQuery, typeOrmRenderer } from "../src/typeorm.ts"
 import { db, orderReport, orders, payments } from "./fixtures/drizzle.ts"
 import * as generated from "./fixtures/sqlws.generated.ts"
 import { Order, Payment } from "./fixtures/typeorm.ts"
@@ -22,15 +34,25 @@ type Verifier<Open extends (...args: never[]) => Promise<unknown>> = Awaited<Ret
 const openDrizzle = () => sqlws.fromDrizzle({ tables: { orders, payments } })
 const openDrizzleFile = () => sqlws.fromDrizzle({ schemaFile: "schema.toml" })
 const openGenerated = () => sqlws.fromSchema(generated.schema)
+const openPrisma = () => sqlws.fromPrisma({ schema: generated.schema })
+const openPrismaFile = () => sqlws.fromPrisma({ schemaFile: "schema.toml" })
 const openTypeOrm = (dataSource: DataSource) => sqlws.fromTypeORM({ dataSource, entities: [Order, Payment] })
 
 declare const drizzle: Verifier<typeof openDrizzle>
 declare const drizzleFile: Verifier<typeof openDrizzleFile>
 declare const snapshot: Verifier<typeof openGenerated>
+declare const prisma: Verifier<typeof openPrisma>
+declare const prismaFile: Verifier<typeof openPrismaFile>
 declare const typeorm: Verifier<typeof openTypeOrm>
 
 type Report = ReturnType<typeof orderReport>
 type PaymentQuery = SelectQueryBuilder<Payment>
+
+export type RendererChecks = [
+  Expect<Equal<Parameters<typeof renderPrisma>[0], PrismaQuery>>,
+  Expect<Equal<Parameters<ReturnType<typeof drizzleRenderer>>[0], DrizzleQuery>>,
+  Expect<Equal<Parameters<ReturnType<typeof typeOrmRenderer>>[0], TypeOrmQuery>>,
+]
 
 type Law<Assert extends (...args: never[]) => unknown> = Parameters<Parameters<Assert>[1]>[0]
 type Axiom<Extend extends (...args: never[]) => unknown> = Parameters<Parameters<Extend>[0]>[0]
@@ -84,6 +106,43 @@ export type GeneratedChecks = [
   Expect<Rejects<GeneratedCount, { by: "customer_id" }>>,
 ]
 
+type Checked<Assert extends (...args: never[]) => unknown> = Parameters<Assert>[0]
+type Statement = { sql: string; params: unknown[] }
+type Event = { timestamp: Date; query: string; params: string; duration: number; target: string }
+
+declare const statementLaw: Law<typeof prisma.assert<Statement>>
+declare const prismaFileLaw: Law<typeof prismaFile.assert<Event>>
+
+type PrismaCount = Parameters<typeof statementLaw.preservesCount<typeof generated.payments>>[1]
+
+const projectedStatement = (query: PrismaQuery) => sqlws.withProjection(query, { orderId: "order_id" })
+const statementParams = (query: PrismaStatement) => sqlws.withParams(query, [sqlws.fixed(1)])
+
+export type PrismaChecks = [
+  Expect<Accepts<PrismaStatement, Statement>>,
+  Expect<Accepts<PrismaQueryEvent, Event>>,
+  Expect<Accepts<Checked<typeof prisma.assert>, Statement | Event>>,
+  Expect<Rejects<PrismaQuery, string>>,
+  Expect<Rejects<PrismaQuery, { sql: string }>>,
+  Expect<Rejects<PrismaQuery, { sql: string; values: unknown[] }>>,
+  Expect<Rejects<PrismaQuery, { query: string; params: string }>>,
+  Expect<Rejects<PrismaQuery, { timestamp: Date; message: string; target: string }>>,
+  Expect<Rejects<PrismaQuery, Event & { sql: string }>>,
+  Expect<Rejects<PrismaQuery, Promise<Statement>>>,
+  Expect<Rejects<Checked<typeof prisma.assert>, Report>>,
+  Expect<Rejects<Checked<typeof prisma.assert>, PaymentQuery>>,
+  Expect<Rejects<Checked<typeof drizzle.assert>, Statement>>,
+  Expect<Rejects<Checked<typeof typeorm.assert>, Event>>,
+  Expect<Equal<OutputKey<Statement>, string>>,
+  Expect<Equal<OutputKey<Event>, string>>,
+  Expect<Equal<OutputKey<ReturnType<typeof statementParams>>, string>>,
+  Expect<Equal<OutputKey<ReturnType<typeof projectedStatement>>, "orderId">>,
+  Expect<Accepts<PrismaCount, { output: "payment_count"; by: "order_id" }>>,
+  Expect<Rejects<PrismaCount, { by: { input: "orderId"; output: "order_id" } }>>,
+  Expect<Rejects<Parameters<typeof statementLaw.preservesCount>[0], "payments">>,
+  Expect<Accepts<Parameters<typeof prismaFileLaw.preservesCount>[0], "payments">>,
+]
+
 type Opens<Open, Options> = Open extends (options: Options) => unknown ? true : false
 type Schema = typeof generated.schema
 type Tables = { orders: typeof orders }
@@ -99,6 +158,10 @@ export type SourceChecks = [
   Expect<Opens<typeof sqlws.fromTypeORM, { dataSource: DataSource; schema: Schema }>>,
   Expect<Equal<Opens<typeof sqlws.fromTypeORM, { dataSource: DataSource }>, false>>,
   Expect<Equal<Opens<typeof sqlws.fromTypeORM, { entities: [typeof Order] }>, false>>,
+  Expect<Opens<typeof sqlws.fromPrisma, { schemaFile: string }>>,
+  Expect<Opens<typeof sqlws.fromPrisma, { schema: Schema }>>,
+  Expect<Equal<Opens<typeof sqlws.fromPrisma, object>, false>>,
+  Expect<Equal<Opens<typeof sqlws.fromPrisma, { schema: Schema; schemaFile: string }>, false>>,
 ]
 
 const unlabeled = () => db.select({ orderId: orders.orderId, total: sql<number>`count(*)` }).from(orders)
