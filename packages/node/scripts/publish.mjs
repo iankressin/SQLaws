@@ -1,30 +1,35 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { globSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
 const source = JSON.parse(readFileSync("package.json", "utf8"))
-const version = process.env.SQLWS_VERSION ?? source.version
 const prefix = source.napi.package.name + "-"
 const publishing = process.argv.includes("--publish")
-assert.equal(version, source.version)
+const root = archive("linux-x64-gnu", source.name)
+const { version } = root.manifest
 assert.match(version, /^\d+\.\d+\.\d+$/)
+if (publishing) {
+  assert.equal(version, process.env.SQLWS_VERSION)
+  assert.equal(version, source.version)
+}
 
 function archive(platform, name) {
-  const filename = name.replace("@", "").replace("/", "-") + "-" + version + ".tgz"
-  const path = resolve("artifacts", "npm-" + platform, filename)
+  const stem = name.replace("@", "").replace("/", "-")
+  const archives = globSync(`artifacts/npm-${platform}/${stem}-[0-9]*.tgz`)
+  assert.equal(archives.length, 1, `Expected one ${name} archive`)
+  const [archivePath] = archives
+  const path = resolve(archivePath)
   const manifest = JSON.parse(execFileSync("tar", ["-xOf", path, "package/package.json"], { encoding: "utf8" }))
   assert.equal(manifest.name, name)
-  assert.equal(manifest.version, version)
   assert.equal(manifest.repository.url, source.repository.url)
   const integrity = "sha512-" + createHash("sha512").update(readFileSync(path)).digest("base64")
   return { path, manifest, integrity }
 }
 
 function packages() {
-  const root = archive("linux-x64-gnu", source.name)
   const dependencies = Object.entries(root.manifest.optionalDependencies)
   assert.equal(dependencies.length, source.napi.triples.additional.length)
   const platforms = dependencies.map(([name, expected]) => {
@@ -33,6 +38,7 @@ function packages() {
     const platform = name.slice(prefix.length)
     assert.match(platform, /^[a-z0-9-]+$/)
     const pkg = archive(platform, name)
+    assert.equal(pkg.manifest.version, version)
     assert.equal(pkg.manifest.main, `sqlws.${platform}.node`)
     return pkg
   })
