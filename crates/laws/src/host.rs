@@ -1,6 +1,8 @@
 use std::fmt;
 
-use sqlws_ir::{IrError, RelationName, SchemaName, TableName, TableQualifier};
+use sqlws_ir::{
+    IrError, OutputSchema, RelationName, SchemaName, TableName, TableQualifier, ZeroDivisorSite,
+};
 
 use crate::relation::Relation;
 
@@ -35,11 +37,42 @@ impl fmt::Display for TableRef {
 pub enum HostError {
     #[error("unknown table `{0}`")]
     UnknownTable(TableRef),
+    #[error("reference query `{0}` is unavailable")]
+    UnknownReference(String),
+    #[error("the query output descriptor is unavailable")]
+    MissingOutput,
+    #[error("the query was not inspected for divisions")]
+    MissingOperands,
     #[error(transparent)]
     Ir(#[from] IrError),
 }
 
 pub trait Host: fmt::Debug {
+    /// # Errors
+    /// Returns an error when the query was not inspected for division operands.
+    fn zero_divisors(&self) -> Result<&[ZeroDivisorSite], HostError> {
+        Err(HostError::MissingOperands)
+    }
+
+    fn reference_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// # Errors
+    /// Returns an error if the reference is missing or its plan is invalid.
+    fn reference(&self, name: &str) -> Result<Relation<'_>, HostError> {
+        Err(HostError::UnknownReference(name.to_owned()))
+    }
+
+    /// # Errors
+    /// Returns an error when the visible column names and types are unavailable.
+    fn query_output<'a>(
+        &'a self,
+        _subject: &'a Relation<'_>,
+    ) -> Result<&'a OutputSchema, HostError> {
+        Err(HostError::MissingOutput)
+    }
+
     /// # Errors
     /// Returns [`HostError::UnknownTable`] when the host has no table of that name.
     fn relation(&self, name: &TableRef) -> Result<Relation<'_>, HostError>;
@@ -57,6 +90,15 @@ mod tests {
         assert_eq!(bare.to_string(), "orders");
         assert_eq!(qualified.to_string(), "billing.orders");
         assert_eq!(qualified.qualifier(), TableName::qualified("billing", "orders").qualifier());
+    }
+
+    #[test]
+    fn unavailable_query_metadata_is_not_an_empty_result() {
+        let catalog = schema_catalog(&["t: a int"]);
+        let host = PublicHost { catalog: &catalog };
+        let subject = Relation::from_table(&catalog, &TableName::public("t")).unwrap();
+        assert_eq!(host.query_output(&subject), Err(HostError::MissingOutput));
+        assert_eq!(host.zero_divisors(), Err(HostError::MissingOperands));
     }
 
     #[test]

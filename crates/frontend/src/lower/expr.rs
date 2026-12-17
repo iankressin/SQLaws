@@ -5,11 +5,13 @@ use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, UnaryOp};
 
 use super::aggregate::SelectAggregates;
-use super::analyze::{ColumnBinding, Names};
+use super::analyze::{ColumnBinding, Names, sql_type};
+use super::coalesce::is_coalesce;
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
 use super::rewrite::{negated_if, unwrap_nested};
 use super::scope::FromScope;
 use super::{Lowerer, Result};
+use crate::schema::OpaqueNulls;
 
 pub(super) struct ExprCx<'c> {
     pub(super) scope: &'c OutputSchema,
@@ -46,12 +48,8 @@ impl Lowerer<'_> {
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         match expr {
             Expr::Value(value) => Ok(ScalarExpression::Literal(self.lower_literal(value)?)),
-            Expr::IsNull(inner) => {
-                Ok(ScalarExpression::unary(UnaryOp::IsNull, self.lower_expr(inner, cx)?))
-            }
-            Expr::IsNotNull(inner) => {
-                Ok(ScalarExpression::unary(UnaryOp::IsNotNull, self.lower_expr(inner, cx)?))
-            }
+            Expr::IsNull(inner) => self.lower_null_test(UnaryOp::IsNull, inner, cx),
+            Expr::IsNotNull(inner) => self.lower_null_test(UnaryOp::IsNotNull, inner, cx),
             Expr::UnaryOp { op, expr: inner } => self.lower_unary_expr(*op, inner, span, cx),
             Expr::BinaryOp { left, op, right } => {
                 self.lower_binary_expr(op, [left, right], span, cx)
@@ -74,6 +72,39 @@ impl Lowerer<'_> {
         }
     }
 
+    pub(super) fn grouped_scope(
+        &self,
+        cx: &ExprCx<'_>,
+        span: Span,
+    ) -> Result<Option<OutputSchema>> {
+        cx.aggs
+            .as_deref()
+            .filter(|aggs| aggs.is_aggregate())
+            .map(|aggs| aggs.output_schema(cx.scope))
+            .transpose()
+            .map_err(|source| self.ir_error(source, span))
+    }
+
+    fn lower_null_test(
+        &self,
+        op: UnaryOp,
+        inner: &Expr,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<ScalarExpression> {
+        let value = self.lower_expr(inner, cx)?;
+        // A partially NULL PostgreSQL composite satisfies neither IS NULL nor IS NOT NULL.
+        if self.opaque_nulls == OpaqueNulls::Unconfirmed {
+            let grouped = self.grouped_scope(cx, inner.span())?;
+            let scope = grouped.as_ref().unwrap_or(cx.scope);
+            self.reject_opaque(
+                [sql_type(scope, &value)],
+                "NULL test on an opaque value without confirmed [session].opaque_nulls = \"scalar\"",
+                inner.span(),
+            )?;
+        }
+        Ok(ScalarExpression::unary(op, value))
+    }
+
     fn lower_unary_expr(
         &self,
         op: UnaryOperator,
@@ -81,29 +112,20 @@ impl Lowerer<'_> {
         span: Span,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        if is_min_i64_negation(op, inner) {
-            return Ok(ScalarExpression::Literal(Literal::Int(i64::MIN)));
+        if let Some(literal) = signed_boundary(op, inner) {
+            return Ok(ScalarExpression::Literal(literal));
         }
         let Some(op) = unary_operator(op) else {
             return Err(self.unsupported(format!("unary operator `{op}`"), span));
         };
+        if op == UnaryOp::Neg && is_untyped_literal(inner) {
+            return Err(self.unsupported("ambiguous unary `-` on an untyped literal", span));
+        }
         let lowered = self.lower_expr(inner, cx)?;
-        // PostgreSQL folds a minus sign applied to a numeric constant (or -i64::MIN, which
-        // overflows bigint into numeric) into the constant.
-        if op == UnaryOp::Neg {
-            match &lowered {
-                ScalarExpression::Literal(Literal::Numeric(value)) => {
-                    return Ok(ScalarExpression::Literal(Literal::Numeric(value.negate())));
-                }
-                ScalarExpression::Literal(Literal::Int(i64::MIN)) => {
-                    let positive = Numeric::from_i128(-i128::from(i64::MIN));
-                    return Ok(ScalarExpression::Literal(Literal::Numeric(positive)));
-                }
-                ScalarExpression::Literal(_)
-                | ScalarExpression::Column(_)
-                | ScalarExpression::Unary { .. }
-                | ScalarExpression::Binary { .. } => {}
-            }
+        if op == UnaryOp::Neg
+            && let ScalarExpression::Literal(Literal::Numeric(value)) = &lowered
+        {
+            return Ok(ScalarExpression::Literal(Literal::Numeric(value.negate())));
         }
         Ok(ScalarExpression::unary(op, lowered))
     }
@@ -126,8 +148,16 @@ impl Lowerer<'_> {
                 self.lower_containment(right, left, span, cx)
             }
             OperatorKind::Comparison(comparison) => {
+                if is_bare_comparison(left) || is_bare_comparison(right) {
+                    return Err(self.unsupported("unparenthesized chained comparison", span));
+                }
                 let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
                 self.lower_comparison(comparison, operands, span, cx.scope)
+            }
+            OperatorKind::Arithmetic(_)
+                if is_untyped_literal(left) && is_untyped_literal(right) =>
+            {
+                Err(self.unsupported(format!("ambiguous `{op}` on two untyped literals"), span))
             }
             OperatorKind::Arithmetic(op) | OperatorKind::Logical(op) => {
                 let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
@@ -144,6 +174,9 @@ impl Lowerer<'_> {
         span: Span,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
+        if is_coalesce(func) {
+            return self.lower_coalesce(func, cx);
+        }
         self.reject_clock_function(func, span)?;
         if let Some(aggs) = &mut cx.aggs {
             return aggs.aggregate(self, func, None, cx.names.scope());
@@ -154,7 +187,7 @@ impl Lowerer<'_> {
         Err(self.unsupported(format!("function `{}` outside SELECT", func.name), span))
     }
 
-    fn lower_literal(&self, value: &ValueWithSpan) -> Result<Literal> {
+    pub(super) fn lower_literal(&self, value: &ValueWithSpan) -> Result<Literal> {
         let span = value.span;
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         match &value.value {
@@ -182,12 +215,40 @@ impl Lowerer<'_> {
     }
 }
 
-// SQL parses -9223372036854775808 as unary minus on a positive literal exceeding i64::MAX.
-fn is_min_i64_negation(op: UnaryOperator, inner: &Expr) -> bool {
-    let Expr::Value(ValueWithSpan { value: Value::Number(raw, false), .. }) = unwrap_nested(inner)
-    else {
-        return false;
+fn is_bare_comparison(expr: &Expr) -> bool {
+    let Expr::BinaryOp { op, .. } = expr else { return false };
+    matches!(binary_operator(op), Some(OperatorKind::Comparison(_)))
+}
+
+fn is_untyped_literal(expr: &Expr) -> bool {
+    matches!(
+        unwrap_nested(expr),
+        Expr::Value(ValueWithSpan { value: Value::Null | Value::SingleQuotedString(_), .. })
+    )
+}
+
+// PostgreSQL folds consecutive literal signs before typing 2^31 and 2^63.
+// A cast ends the literal, so negating a typed bigint keeps the bigint type.
+fn signed_boundary(op: UnaryOperator, inner: &Expr) -> Option<Literal> {
+    if op != UnaryOperator::Minus {
+        return None;
+    }
+    let mut negative = true;
+    let mut value = unwrap_nested(inner);
+    while let Expr::UnaryOp { op: UnaryOperator::Minus, expr } = value {
+        negative = !negative;
+        value = unwrap_nested(expr);
+    }
+    let Expr::Value(ValueWithSpan { value: Value::Number(raw, false), .. }) = value else {
+        return None;
     };
-    op == UnaryOperator::Minus
-        && raw.replace('_', "").trim_start_matches('0') == "9223372036854775808"
+    let magnitude = raw.replace('_', "").parse::<i128>().ok()?;
+    if magnitude != -i128::from(i32::MIN) && magnitude != -i128::from(i64::MIN) {
+        return None;
+    }
+    let signed = if negative { -magnitude } else { magnitude };
+    Some(
+        i64::try_from(signed)
+            .map_or_else(|_| Literal::Numeric(Numeric::from_i128(signed)), Literal::Int),
+    )
 }

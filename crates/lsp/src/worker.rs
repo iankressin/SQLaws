@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -14,13 +15,33 @@ use crate::schema::read_limited;
 
 const REPORT_LIMIT: usize = 64 * 1024 * 1024;
 
+#[derive(serde::Serialize)]
+struct EditorInputs<'a> {
+    schema: &'a str,
+    query: &'a str,
+    references: BTreeMap<&'a str, &'a str>,
+}
+
+fn editor_inputs(job: &CheckJob) -> Result<Option<Vec<u8>>, CheckError> {
+    if job.references.is_empty() {
+        return Ok(None);
+    }
+    let inputs = EditorInputs {
+        schema: std::str::from_utf8(&job.schema).map_err(|_| CheckError::Unreadable)?,
+        query: &job.query,
+        references: job.references.texts()?,
+    };
+    serde_json::to_vec(&inputs).map(Some).map_err(|_| CheckError::Io)
+}
+
 pub(crate) fn run(job: &CheckJob, cancel: &Receiver<()>) -> Result<FileReport, CheckError> {
     let mut command = command(job, env::var_os("PATH").as_deref())?;
     if cancel.try_recv() != Err(TryRecvError::Empty) {
         return Err(CheckError::Cancelled);
     }
+    let inputs = editor_inputs(job)?;
     let mut child = command.spawn().map_err(|_| CheckError::Launch)?;
-    let output = collect(&mut child, cancel).inspect_err(|_| {
+    let output = collect(&mut child, cancel, inputs).inspect_err(|_| {
         let _ = child.kill();
         let _ = child.wait();
     })?;
@@ -39,7 +60,12 @@ pub(crate) fn command(job: &CheckJob, path: Option<&OsStr>) -> Result<Command, C
     let mut command = Command::new(program);
     command.args(["check", "--schema"]).arg(&job.schema_path);
     command.args(["--format", "json"]).arg(&job.query_path);
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if job.references.is_empty() {
+        command.stdin(Stdio::null());
+    } else {
+        command.arg("--confirm-editor-inputs").stdin(Stdio::piped());
+    }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     Ok(command)
 }
 
@@ -56,7 +82,20 @@ fn executable(path: &Path) -> bool {
     true
 }
 
-fn collect(child: &mut Child, cancel: &Receiver<()>) -> Result<Output, CheckError> {
+fn collect(
+    child: &mut Child,
+    cancel: &Receiver<()>,
+    inputs: Option<Vec<u8>>,
+) -> Result<Output, CheckError> {
+    let writer = if let Some(bytes) = inputs {
+        let mut stdin = child.stdin.take().ok_or(CheckError::Io)?;
+        let write = thread::Builder::new()
+            .spawn(move || stdin.write_all(&bytes))
+            .map_err(|_| CheckError::Io)?;
+        Some(write)
+    } else {
+        None
+    };
     let stdout = child.stdout.take().ok_or(CheckError::Io)?;
     let mut stderr = child.stderr.take().ok_or(CheckError::Io)?;
     let report = thread::Builder::new()
@@ -76,7 +115,11 @@ fn collect(child: &mut Child, cancel: &Receiver<()>) -> Result<Output, CheckErro
     loop {
         if let Some(status) = child.try_wait().map_err(|_| CheckError::Io)?
             && drain.is_finished()
+            && writer.as_ref().is_none_or(thread::JoinHandle::is_finished)
         {
+            if let Some(write) = writer {
+                write.join().ok().and_then(Result::ok).ok_or(CheckError::Io)?;
+            }
             drain.join().ok().and_then(Result::ok).ok_or(CheckError::Io)?;
             return Ok(Output { status, stdout, stderr: Vec::new() });
         }

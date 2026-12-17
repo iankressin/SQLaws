@@ -96,7 +96,10 @@ pub(crate) fn verified_in_domain(
 pub(crate) fn sets(call: &Call, param: &Param) -> bool {
     match param {
         Param::Flag(field) => call.get(field) == Some(&Value::Flag(true)),
-        Param::Column(field) => call.get(field).is_some(),
+        Param::Column(field)
+        | Param::Keyword { field, .. }
+        | Param::Output(field)
+        | Param::Reference(field) => call.get(field).is_some(),
         Param::Columns(field) => {
             matches!(call.get(field), Some(Value::Columns(columns)) if !columns.is_empty())
         }
@@ -116,6 +119,9 @@ pub(crate) fn sets(call: &Call, param: &Param) -> bool {
 pub(crate) const fn option_field(param: &Param) -> Option<&'static str> {
     match *param {
         Param::Column(field)
+        | Param::Keyword { field, .. }
+        | Param::Reference(field)
+        | Param::Output(field)
         | Param::Columns(field)
         | Param::Flag(field)
         | Param::KeyMap(field) => Some(field),

@@ -41,6 +41,12 @@ impl Printer<'_, '_> {
                     columns.iter().map(|column| self.subject_column(column)).collect();
                 Ok(Some(printed.join(", ")))
             }
+            Param::Keyword { field, .. } => Ok(Some(self.args.keyword(field)?.to_owned())),
+            Param::Reference(field) => {
+                let name = self.args.reference(field)?;
+                Ok(Some(format!("\"{}\"", name.replace('"', "\"\""))))
+            }
+            Param::Output(field) => Ok(Some(self.args.output(field)?.to_string())),
             Param::Flag(field) => Ok(self.args.flag(field)?.then(|| format!("{field} = true"))),
             Param::KeyMap(field) => {
                 let pairs = self.args.key_map(field)?;
@@ -78,7 +84,14 @@ impl Printer<'_, '_> {
                     columns.into_iter().map(|column| (column.clone(), column)).collect();
                 Ok(key_list(&unmapped_keys).map(|list| format!("{field} = {list}")))
             }
-            Param::Flag(_)
+            Param::Keyword { field, .. } | Param::Reference(field) => {
+                if self.call.get(field).is_none() {
+                    return Ok(None);
+                }
+                Ok(self.part(param)?.map(|value| format!("{field} = {value}")))
+            }
+            Param::Output(_)
+            | Param::Flag(_)
             | Param::KeyMap(_)
             | Param::Table { .. }
             | Param::TableColumn { .. }

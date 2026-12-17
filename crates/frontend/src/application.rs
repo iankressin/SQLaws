@@ -1,12 +1,13 @@
+use std::io;
+
 use serde::Deserialize;
 use sqlws_ir::{OutputSchema, VerificationBound};
-pub use sqlws_laws::{Call, Value};
+pub use sqlws_laws::{Call, TableRef, Value, calls};
 
 pub use crate::axioms::{AxiomCall, LawCall};
 use crate::directives::{QueryDirectives, parse_sql_directives};
 use crate::error::FrontendError;
-use crate::lower::{LoweredQuery, parse_and_lower_sql};
-use crate::prepare::{DeclaredLaw, PreparedQuery, prepare_laws};
+use crate::prepare::{DeclaredLaw, LawInputs, PreparedQuery, without_references};
 use crate::schema::{RawSchema, SchemaSpec};
 
 #[doc = "A schema in the `schema.toml` format, read from any serde source."]
@@ -22,43 +23,60 @@ impl SchemaInput {
 }
 
 #[derive(Debug)]
-pub struct ApplicationQuery<'a> {
-    schema: &'a SchemaSpec,
-    query: LoweredQuery,
-}
+pub struct ApplicationQuery<'a>(LawInputs<'a>);
 
 impl<'a> ApplicationQuery<'a> {
-    #[doc = "# Errors\nRejects SQL directives, parse errors and unsupported SQL."]
-    pub fn parse(sql: &str, schema: &'a SchemaSpec) -> Result<Self, FrontendError> {
+    #[doc = "Lowers the query for the specified laws before checking field mappings.\n\n# Errors\nRejects directives, unknown or empty laws and unsupported SQL."]
+    pub fn parse(
+        sql: &str,
+        schema: &'a SchemaSpec,
+        laws: &'a [Call],
+    ) -> Result<Self, FrontendError> {
         reject_directives(sql)?;
-        let query = parse_and_lower_sql(sql, schema.catalog(), schema.session())?;
-        Ok(Self { schema, query })
+        let laws = laws.iter().map(|call| DeclaredLaw { call, span: None }).collect();
+        LawInputs::lower(sql, schema, laws).map(Self)
     }
 
+    #[doc = "The selected fields, unless the verifier needs only operand evidence."]
     #[must_use]
-    pub const fn output_schema(&self) -> &OutputSchema {
-        &self.query.output_schema
+    pub fn output_schema(&self) -> Option<&OutputSchema> {
+        self.0.output_schema()
     }
 
-    #[doc = "# Errors\nRejects empty lists and laws that do not bind to the query."]
-    pub fn bind(
+    #[doc = "# Errors\nRejects reference queries and laws that do not bind to the query."]
+    pub fn bind(self, bound: Option<VerificationBound>) -> Result<PreparedQuery, FrontendError> {
+        self.bind_with_loader(bound, without_references)
+    }
+
+    #[doc = "Reads each reference query a law names through `load`.\n\n# Errors\nRejects invalid references and laws that do not bind to the query."]
+    pub fn bind_with_loader(
         self,
-        laws: &[Call],
         bound: Option<VerificationBound>,
+        load: impl FnMut(&str) -> io::Result<String>,
     ) -> Result<PreparedQuery, FrontendError> {
-        let laws: Vec<_> = laws.iter().map(|call| DeclaredLaw { call, span: None }).collect();
-        prepare_laws(self.query, self.schema, &laws, bound)
+        self.0.bind(bound, load)
     }
 }
 
-#[doc = "# Errors\nRejects directives, invalid SQL, empty law lists and binding errors."]
+#[doc = "# Errors\nRejects directives, invalid SQL, empty law lists, reference queries and binding errors."]
 pub fn prepare(
     sql: &str,
     schema: &SchemaSpec,
     laws: &[Call],
     bound: Option<VerificationBound>,
 ) -> Result<PreparedQuery, FrontendError> {
-    ApplicationQuery::parse(sql, schema)?.bind(laws, bound)
+    prepare_with_loader(sql, schema, laws, bound, without_references)
+}
+
+#[doc = "Reads each reference query a law names through `load`.\n\n# Errors\nRejects directives, invalid SQL, empty law lists, invalid references and binding errors."]
+pub fn prepare_with_loader(
+    sql: &str,
+    schema: &SchemaSpec,
+    laws: &[Call],
+    bound: Option<VerificationBound>,
+    load: impl FnMut(&str) -> io::Result<String>,
+) -> Result<PreparedQuery, FrontendError> {
+    ApplicationQuery::parse(sql, schema, laws)?.bind_with_loader(bound, load)
 }
 
 fn reject_directives(sql: &str) -> Result<(), FrontendError> {
