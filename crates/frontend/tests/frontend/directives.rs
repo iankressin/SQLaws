@@ -561,6 +561,9 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law on_empty('null') | expected `zero`, `null`, or `no_rows`
 @law on_empty(zero, null) | too many arguments for `on_empty`
 @law on_empty(expected = zero) | `on_empty` takes no option `expected`
+@law safe_division | expected `(`
+@law safe_division(games) | too many arguments for `safe_division`
+@law safe_division(by = games) | `safe_division` takes no option `by`
 @law unique(id, nulls_distinct = true, amount) | positional argument after an option
 @law unique(id, nulls_distinct = true,) | expected identifier
 @law unique(id, nulls_distinct = true, nulls_distinct = false) | `nulls_distinct` is given twice
@@ -1106,6 +1109,19 @@ fn on_empty_requires_confirmation_for_opaque_null_tests_in_filters() {
 }
 
 #[test]
+fn safe_division_checks_opaque_null_tests_even_in_reduced_counts() {
+    for query in [
+        "SELECT id FROM t WHERE x IS NULL",
+        "SELECT 1 / id AS rate FROM t WHERE x IS NOT NULL",
+        "SELECT 1 / r.id AS rate FROM r JOIN t ON t.id = r.id AND t.x IS NULL",
+        "SELECT COUNT(*) FILTER (WHERE x IS NULL) / COUNT(*) AS rate FROM t",
+        "SELECT COUNT(CASE WHEN x IS NOT NULL THEN id END) / COUNT(*) AS rate FROM t",
+    ] {
+        require_opaque_confirmation("safe_division()", query);
+    }
+}
+
+#[test]
 fn same_as_checks_opaque_null_tests_in_both_statements() {
     let prior = "SELECT id FROM t";
     let compare = |schema: &SchemaSpec, query: &str, reference: &str| {
@@ -1200,6 +1216,18 @@ fn on_empty_binds_one_unquoted_expectation_only_as_a_query_law() {
     );
     let error = sqlws_frontend::parse_schema_toml(&schema).unwrap_err();
     assert!(error.to_string().contains("unknown variant `on_empty`"), "{error}");
+}
+
+#[test]
+fn safe_division_binds_without_arguments_only_as_a_query_law() {
+    let sql = header(["safe_division()"], "SELECT amount / id AS rate FROM orders");
+    assert_header(&sql, None, &[["safe_division()", "safe_division"]]);
+    assert_eq!(labels(&prepare(&catalog(), &sql)), ["safe_division()"]);
+
+    let schema = crate::common::schema_toml(
+        "orders(id int)\n[[axioms]]\nkind = 'safe_division'\ntable = 'orders'",
+    );
+    assert!(sqlws_frontend::parse_schema_toml(&schema).is_err());
 }
 
 #[test]

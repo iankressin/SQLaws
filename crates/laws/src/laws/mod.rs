@@ -9,6 +9,7 @@ mod on_empty;
 mod preserves_count;
 mod preserves_sum;
 mod returns;
+mod safe_division;
 mod same_as;
 mod unique;
 
@@ -78,6 +79,7 @@ pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<same_as::SameAs>(Forms::Law, QueryInput::CheckedRows),
     LawDef::of::<deterministic::Deterministic>(Forms::Law, QueryInput::CheckedRows),
     LawDef::of::<on_empty::OnEmpty>(Forms::Law, QueryInput::CheckedRows),
+    LawDef::of::<safe_division::SafeDivision>(Forms::Law, QueryInput::ZeroDivisors),
 ];
 
 pub(crate) fn bound<T>(

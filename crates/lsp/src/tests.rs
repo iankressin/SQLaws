@@ -702,6 +702,24 @@ fn violation(job: &CheckJob) -> Value {
     report
 }
 
+const DIVISION_SQL: &str =
+    "-- @law safe_division()\nSELECT 1 / NULLIF(order_id, 1) AS q FROM orders";
+
+fn division_violation(job: &CheckJob) -> Value {
+    let mut report = proofs(job);
+    let result = &mut report["files"][0]["results"][0];
+    let row = json!({"cells": [{"Int": 1}, {"Int": 0}, {"Int": 1}]});
+    result["outcome"] = json!({"Violated": {
+        "division": {
+            "inputs": {"public.orders": {"columns": ["order_id"], "rows": [{"cells": [{"Int": 0}]}]}},
+            "operands": {"columns": ["numerator", "denominator", "null_if"], "rows": [row]}
+        },
+        "witness": {"probe": 0, "row": row}
+    }});
+    result["violation"] = json!("division by zero in 1 / NULLIF(order_id, 1)");
+    report
+}
+
 fn proven(job: &CheckJob) -> CheckResult {
     decode(&output(0, &proofs(job)), job)
 }
@@ -816,6 +834,109 @@ fn report_rejects_evidence_for_the_wrong_law_and_mixed_evidence() {
     for report in [rows, mixed, wrong_law] {
         assert!(matches!(decode(&output(1, &report), &job), Err(CheckError::Incompatible)));
     }
+}
+
+#[test]
+fn safe_division_shows_the_offending_operands_and_input_in_the_editor() {
+    let (_project, mut session, uri) = checking_project("division evidence", DIVISION_SQL);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let file = decode(&output(1, &division_violation(&job)), &job).unwrap();
+    let update = session.finish(&job, Ok(file), Instant::now()).unwrap();
+    let reason = "division by zero in 1 / NULLIF(order_id, 1)";
+    assert_eq!(update.diagnostics.len(), 1);
+    assert_eq!(update.diagnostics[0].message, reason);
+    let doc = &session.documents[&uri];
+    let verdict = crate::results::verdict(doc, job.input.sites[0].span.offset).unwrap();
+    assert_eq!(
+        verdict,
+        format!(
+            "Violated\n{reason}\n\npublic.orders\norder_id\n0\n\n\
+                 Division operands\nnumerator\tdenominator\tnull_if\n1\t0\t1"
+        )
+    );
+}
+
+#[test]
+fn safe_division_shows_constant_numeric_operands_with_an_empty_input() {
+    let sql = "-- @law safe_division()\nSELECT 1.5 / 0 AS q FROM orders WHERE FALSE";
+    let (_project, mut session, uri) = checking_project("division constant", sql);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let mut report = proofs(&job);
+    let result = &mut report["files"][0]["results"][0];
+    let row = json!({"cells": [{"Numeric": "1.5"}, {"Int": 0}]});
+    result["outcome"] = json!({"Violated": {
+        "division": {
+            "inputs": {"public.orders": {"columns": ["order_id"], "rows": []}},
+            "operands": {"columns": ["numerator", "denominator"], "rows": [row]}
+        },
+        "witness": {"probe": 0, "row": row}
+    }});
+    result["violation"] = json!("division by zero in 1.5 / 0");
+    let file = decode(&output(1, &report), &job).unwrap();
+    session.finish(&job, Ok(file), Instant::now()).unwrap();
+    let doc = &session.documents[&uri];
+    let verdict = crate::results::verdict(doc, job.input.sites[0].span.offset).unwrap();
+    assert!(verdict.contains("public.orders\norder_id\n(empty)"));
+    assert!(verdict.ends_with("Division operands\nnumerator\tdenominator\n1.5\t0"));
+    assert!(!verdict.contains("Query output"));
+}
+
+#[test]
+fn division_evidence_requires_the_right_law_and_one_matching_witness_row() {
+    let (_project, mut session, uri) = checking_project("division shape", DIVISION_SQL);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let report = division_violation(&job);
+    let path = "/files/0/results/0/outcome/Violated";
+    let evidence = report.pointer(path).unwrap();
+    let row = &evidence["witness"]["row"];
+    let rows = violation(&job);
+    let mut mixed = report.clone();
+    mixed.pointer_mut(path).unwrap()["counterexample"] =
+        rows.pointer(path).unwrap()["counterexample"].clone();
+    let mut missing = report.clone();
+    missing.pointer_mut(path).unwrap().as_object_mut().unwrap().remove("witness");
+    let mut extra = report.clone();
+    extra.pointer_mut(path).unwrap()["division"]["output"] = json!({"columns": [], "rows": []});
+    let mut wrong_key = report.clone();
+    let fields = wrong_key.pointer_mut(path).unwrap().as_object_mut().unwrap();
+    let operands = fields.remove("division").unwrap();
+    fields.insert("other".to_owned(), operands);
+    for invalid in [rows, mixed, missing, extra, wrong_key] {
+        assert!(matches!(decode(&output(1, &invalid), &job), Err(CheckError::Incompatible)));
+    }
+    for (slot, value) in [
+        (0, json!({"Text": "one"})),
+        (0, json!({"Numeric": "NaN"})),
+        (0, json!("Null")),
+        (1, json!("Null")),
+        (1, json!({"Int": 5})),
+        (2, json!({"Int": 0})),
+    ] {
+        let mut invalid = report.clone();
+        let fields = invalid.pointer_mut(path).unwrap();
+        fields["division"]["operands"]["rows"][0]["cells"][slot] = value.clone();
+        fields["witness"]["row"]["cells"][slot] = value;
+        assert!(matches!(decode(&output(1, &invalid), &job), Err(CheckError::Incompatible)));
+    }
+    for (field, value) in [
+        ("division", Value::Null),
+        ("witness/probe", json!(1)),
+        ("witness/row/cells/0", json!({"Int": 2})),
+        ("division/inputs/public.orders/rows/0/cells", json!([])),
+        ("division/operands/columns", json!(["numerator", "denominator"])),
+        ("division/operands/columns/0", json!("quotient")),
+        ("division/operands/rows", json!([])),
+        ("division/operands/rows", json!([row, row])),
+    ] {
+        let invalid = replaced(&report, &format!("{path}/{field}"), value);
+        assert!(matches!(decode(&output(1, &invalid), &job), Err(CheckError::Incompatible)));
+    }
+    let (_other, mut session, uri) = checking_project("division wrong law", VALID);
+    let (other, _cancel) = start_check(&mut session, &uri);
+    assert!(matches!(
+        decode(&output(1, &division_violation(&other)), &other),
+        Err(CheckError::Incompatible)
+    ));
 }
 
 #[test]

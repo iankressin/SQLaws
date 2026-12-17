@@ -159,6 +159,52 @@ sqlws uses mathematical integers. A PASS describes the result in that model. It 
 
 This check leaves other laws in the same file free to use populated tables. To check a filter that removes every row from a populated table, use a separate rule for that scenario.
 
+### `safe_division()`
+
+Can a player have zero games? This check looks for inputs that would raise PostgreSQL’s division-by-zero error.
+
+```sql
+-- @law safe_division()
+SELECT player_id, score::numeric / games AS rate FROM players;
+```
+
+**FAIL** for a player with a score and zero games. The report shows the input and the two operands. If an undefined rate should be NULL, guard the denominator.
+
+```sql
+-- @law safe_division()
+SELECT player_id, score::numeric / NULLIF(games, 0) AS rate FROM players;
+```
+
+**PASS** because the divisor becomes NULL when `games` is zero. Checking only `games IS NOT NULL` would still allow zero.
+
+An empty table can expose the same mistake in an aggregate.
+
+```sql
+-- @law safe_division()
+SELECT COUNT(score)::numeric / COUNT(*) AS share FROM players;
+```
+
+**FAIL** on an empty table because both counts are zero.
+
+```sql
+-- @law safe_division()
+SELECT COUNT(score)::numeric / NULLIF(COUNT(*), 0) AS share FROM players;
+```
+
+**PASS** because the query returns NULL when the total is zero. The law leaves the choice of a default value to you.
+
+The check also handles percentages when a zero total means the counted subset is empty. This example **fails** on an empty table. Use `NULLIF(COUNT(*), 0)` as the divisor to make it pass.
+
+```sql
+-- @law safe_division()
+SELECT 100.0 * COUNT(*) FILTER (WHERE score > 0) / COUNT(*) AS positive_pct
+FROM players;
+```
+
+The numerator may use a numeric literal as a factor, a count filter, or `COUNT(CASE WHEN condition THEN column END)`. Use predicates without arithmetic in this form. The unfiltered denominator must count all rows, a non-NULL column, or the same column. For example, `COUNT(score)` can be zero even when `COUNT(games)` is positive, so the checker declines a scaled ratio of those unrelated nullable columns.
+
+Use this law by itself on a query with division. Each `/` must be the outermost operation of a SELECT item. The checker supports integer and numeric operands, filters, joins and grouping. A statement without division can combine this law with others. See the [division rules](docs/adr/0019-division-safety.md) for evaluation order, NULLs and special numeric values.
+
 ### `unique`
 
 A `PRIMARY KEY` or `UNIQUE` constraint can keep an order ID unique in `orders`. A `JOIN` can still repeat it. This law checks that each key appears at most once in the result.
@@ -493,10 +539,10 @@ The default format is `text`. Use `--format json` for one object with `schema` (
 | --- | --- |
 | `label` | Law name, display text and optional context (`law`, `text`, `part_of`, `on`). |
 | `outcome.Proven` | The proof bound and `uses`. |
-| `outcome.Violated` | For `returns`, `schema` contains the actual output columns. For row checks, a `counterexample` with `inputs` and `output`, plus a `witness` with the failing probe index and row. |
+| `outcome.Violated` | For `returns`, `schema` contains the actual output columns. For `safe_division`, `division` contains the input tables and the failing operands. Row checks include a `counterexample` with `inputs` and `output`, plus a `witness` with the failing probe index and row. |
 | `violation` | The explanation from the text report, or `null` for a proof. |
 
-Each outcome contains either `Proven` or `Violated`. A `returns` failure needs no input rows. For other laws, the counterexample maps input tables in scope to their `columns` and `rows`. Treat omitted tables as empty when replaying it.
+Each outcome contains either `Proven` or `Violated`. A `returns` failure needs no input rows. For other laws, `inputs` maps the tables in scope to their `columns` and `rows`. Division failures report one row in `division.operands`, with `numerator`, `denominator` and, when present, the second argument of `NULLIF` in `null_if`. Treat omitted tables as empty when replaying it.
 
 </details>
 
@@ -522,6 +568,7 @@ Put at least one `-- @law` above the statement. A law can span consecutive `--` 
 | `-- @law same_as("query.sql")` | Compares rows and copy counts with a reference query on the same inputs. Matches NULLs by position and ignores labels and display order. A tie that changes either result is inconclusive. |
 | `-- @law deterministic()` | Checks that every legal choice at a LIMIT cutoff produces the same visible rows and copy counts. Ignores display order. |
 | `-- @law on_empty(zero or null or no_rows)` | Checks the result when every source table is empty. `zero` and `null` require one row and one column. `no_rows` accepts any width. Uses mathematical integers and does not check overflow. |
+| `-- @law safe_division()` | Checks that evaluated integer and numeric divisions cannot raise a division-by-zero error. A NULL operand skips the division. Does not check overflow or the value of a quotient. |
 <!-- laws:end -->
 
 </details>
@@ -726,7 +773,7 @@ A `NULL` or omitted bound is unbounded on that side, an empty range matches no r
 | Join keys, `GROUP BY`, `DISTINCT`, `COUNT(col)` | `<`, `<=`, `>`, `>=`, `+`, `-`, `SUM`, `preserves_sum` |
 | `unique`, `not_null`, and `foreign_key` axioms; a foreign key joins two `opaque` columns; row-count and `opaque`-keyed `by` forms of `preserves_count`, `at_most_once`, and `at_least_once` (and `opaque`-keyed `by` on `preserves_sum`) | Comparing with a column of another type (`text` included); casts such as `id::text`, `NULL::opaque`, or `'…'::uuid` |
 
-`same_as`, `deterministic()` and `on_empty` require `opaque_nulls = "scalar"` under `[session]` for `IS NULL` or `IS NOT NULL` on an opaque value. Regenerate the schema with `introspect.sql` to check the selected columns. The script writes the setting only when every opaque column has scalar NULL tests. An array has scalar NULL tests even if its elements are rows. For a composite such as `ROW(1, NULL)`, both tests are false. Leave the setting out for composites and domains over composites.
+`same_as`, `deterministic()`, `on_empty` and `safe_division()` require `opaque_nulls = "scalar"` under `[session]` for `IS NULL` or `IS NOT NULL` on an opaque value. Regenerate the schema with `introspect.sql` to check the selected columns. The script writes the setting only when every opaque column has scalar NULL tests. An array has scalar NULL tests even if its elements are rows. For a composite such as `ROW(1, NULL)`, both tests are false. Leave the setting out for composites and domains over composites.
 
 String literals are rejected on `opaque` columns because PostgreSQL parses literals through the column's input function, where multiple spellings denote one value (uppercase and lowercase `uuid`, `jsonb` key order, `inet` `'10.0.0.1'` vs `'10.0.0.1/32'`, `citext` case). Treating a `uuid` as `text` would make `id = 'a0eebc99-...' AND id = 'A0EEBC99-...'` look impossible and yield a false proof. Opaque counterexample cells render as distinct labels `v0`, `v1`, ... (JSON: `{"Opaque": "v0"}`).
 
