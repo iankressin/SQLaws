@@ -755,3 +755,92 @@ fn count_distinct_in_lists_and_text_patterns_require_known_equality_of_opaque_op
         SCHEMA.replacen("[session]", "[session]\ntext_collation = \"builtin_c_utf8\"", 1);
     assert_rejected_mentioning(&collated, "SELECT v FROM accounts WHERE id LIKE 'a%'", "OPAQUE");
 }
+
+#[test]
+fn coalesce_resolves_nullable_inputs_literals_and_aggregates() {
+    assert_plan_report(
+        SCHEMA,
+        "
+SELECT COALESCE(label, 'unknown') AS name, COALESCE(amount, 0) AS total FROM ledger
+  Project [COALESCE(label, 'unknown') AS name, COALESCE(amount, NUMERIC '0') AS total]
+    Scan public.ledger
+  columns: name text not null, total numeric not null
+",
+    );
+    assert_outcomes(
+        SCHEMA,
+        "
+SELECT CoAlEsCe(label, 'unknown') FROM events | coalesce text not null
+SELECT COALESCE(NULL, NULL) AS x, COALESCE(NULL, 'a') AS y FROM events | x text, y text not null
+SELECT COALESCE(NULL, flag) AS x, COALESCE(flag, false) AS y FROM events | x bool, y bool not null
+SELECT COALESCE(event_day, '2026-01-01') AS d FROM events | d date not null
+SELECT COALESCE(amount, 0) AS a, COALESCE(-1, fee) AS b FROM ledger | a numeric not null, b numeric not null
+SELECT COALESCE(amount, fee) AS n FROM ledger WHERE COALESCE(flag, false) | n numeric
+SELECT COALESCE(NULL::int, amount) AS n FROM ledger | n numeric
+SELECT COALESCE(amount, '2.5') + '1' AS n FROM ledger | n numeric not null
+SELECT COALESCE(SUM(id), 0) AS s, COALESCE(MAX(id), 0) AS m FROM ledger WHERE false | s int not null, m int not null
+SELECT COALESCE(SUM(amount), 0) AS s, COALESCE(MAX(amount), 0) AS m FROM ledger | s numeric not null, m numeric not null
+SELECT COALESCE(SUM(amount), MAX(amount)) AS n FROM ledger | n numeric
+SELECT COALESCE(NULL, COALESCE(MAX(id), 0)) AS n FROM ledger GROUP BY label | n int not null
+SELECT COALESCE(label, 'unknown') AS name, COUNT(*) AS n FROM events GROUP BY label | name text not null, n int not null
+WITH t AS (SELECT COALESCE(SUM(id), 0) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s numeric
+WITH t AS (SELECT COALESCE(NULL::bigint, 0) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s numeric
+",
+    );
+}
+
+#[test]
+fn coalesce_preserves_only_matching_declared_numeric_modifiers() {
+    let fixed = Some(sqlws_ir::NumericTypmod::new(10, 2).unwrap());
+    for (args, expected) in [
+        ("amount, amount", fixed),
+        ("amount, NULL::numeric(10,2)", fixed),
+        ("amount, 0::numeric(10,2)", fixed),
+        ("COALESCE(amount, amount), amount", fixed),
+        ("amount, NULL::numeric(10,3)", None),
+        ("amount, amount::numeric", None),
+        ("amount, fee", None),
+        ("amount, NULL", None),
+        ("amount, 0", None),
+        ("MAX(amount), NULL::numeric(10,2)", None),
+    ] {
+        let sql = format!("SELECT COALESCE({args}) AS n FROM ledger");
+        let output = lower_ok(SCHEMA, &sql).output_schema;
+        assert_eq!(output.columns[0].ty.typmod, expected, "{sql}");
+    }
+}
+
+#[test]
+fn coalesce_rejects_invalid_calls_and_unmodeled_conversions() {
+    for expr in [
+        "COALESCE()",
+        "COALESCE(id)",
+        "COALESCE(id, 0, 1)",
+        "COALESCE(DISTINCT id, 0)",
+        "COALESCE(id, fallback => 0)",
+        "COALESCE(id, 0 ORDER BY id)",
+        "COALESCE(id, 0) OVER ()",
+        "COALESCE(id, 0) FILTER (WHERE true)",
+        "COALESCE(*, 0)",
+        "COALESCE(other(id), 0)",
+        r#"COALESCE("SUM"(id), 0)"#,
+        "public.coalesce(id, 0)",
+        r#""coalesce"(id, 0)"#,
+        "COALESCE(label, 0)",
+        "COALESCE(id, amount)",
+        "COALESCE(amount, 'not a number')",
+        "COALESCE(id, amount::int)",
+        "COALESCE(amount, 999::numeric(2,0))",
+        "COALESCE(id, 1 / 0)",
+        "COALESCE(SUM(id), id)",
+    ] {
+        let sql = format!("SELECT {expr} AS v FROM ledger");
+        let error = lower_err(SCHEMA, &sql);
+        span_text(&sql, &error);
+    }
+    assert_rejected_mentioning(
+        SCHEMA,
+        "SELECT COALESCE(id, other_id) AS v FROM accounts",
+        "opaque",
+    );
+}

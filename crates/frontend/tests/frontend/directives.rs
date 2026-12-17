@@ -4,7 +4,7 @@ use sqlws_frontend::{
     FrontendError, PreparedQuery, QueryDirectives, SchemaSpec, TextSpan, directive_help,
     directive_laws, parse_sql_directives, prepare_query, scan_directives,
 };
-use sqlws_ir::{ColumnName, ColumnRef, IrError, LawName, VerificationBound};
+use sqlws_ir::{ColumnName, ColumnRef, IrError, VerificationBound};
 use sqlws_laws::{Call, Value};
 
 use crate::common::{
@@ -32,6 +32,9 @@ fn rendered_value(value: &Value) -> String {
         Value::Schema(schema) => format!("Schema({})", quoted(schema.as_str())),
         Value::Column(column) => format!("Column({})", name(column)),
         Value::Columns(columns) => format!("Columns({})", joined(columns.iter().map(name))),
+        Value::Output(output) => output.to_string(),
+        Value::Reference(path) => format!("Reference({path})"),
+        Value::Keyword(word) => (*word).to_owned(),
         Value::Flag(flag) => format!("Flag({flag})"),
         Value::Pairs(pairs) => format!("Pairs({})", joined(pairs.iter().map(pair))),
     }
@@ -168,17 +171,36 @@ finite | finite(amount) | amount
 #[test]
 fn directive_laws_are_the_law_forms_with_readme_help_whose_examples_parse() {
     let help = directive_help().unwrap();
-    let rows = rows::<3>(LAW_HELP);
-    let laws: Vec<LawName> = rows.iter().map(|[law, ..]| LawName::new(*law)).collect();
+    let laws: Vec<_> = sqlws_laws::names()
+        .into_iter()
+        .filter(|law| sqlws_laws::forms(law).unwrap().has(sqlws_laws::Form::Law))
+        .collect();
     assert_eq!(directive_laws(), laws);
-    assert_eq!(help.len(), rows.len());
-    assert_eq!(help[0].signature, "unique(columns[, nulls_distinct = true])");
+    assert_eq!(help.len(), laws.len());
     let readme = sqlws_laws::readme_table();
-    for (item, [law, example, required]) in help.iter().zip(rows) {
-        assert_eq!(item.name.as_str(), law);
+    for (item, law) in help.iter().zip(laws) {
+        assert_eq!(item.name, law);
         let row = format!("| `-- @law {}` | {} |", item.signature, item.meaning);
         assert!(readme.lines().any(|line| line == row), "{law}");
-        assert!(parse_sql_directives(&format!("-- @law {example}")).is_ok(), "{item:?}");
+        let parsed = parsed(&format!("-- @law {}", item.example));
+        assert_eq!(parsed.laws.len(), 1);
+        assert_eq!(parsed.laws[0].call.law(), &law);
+        if sqlws_laws::params(&law).unwrap().positional.is_empty() {
+            assert!(item.arguments.is_empty());
+            if sqlws_laws::params(&law).unwrap().options.is_empty() {
+                assert_eq!(item.signature, item.example);
+            }
+            assert_eq!(item.example, format!("{law}()"));
+        }
+    }
+}
+
+#[test]
+fn directive_help_keeps_example_arguments_and_their_byte_spans() {
+    let help = directive_help().unwrap();
+    assert_eq!(help[0].signature, "unique(columns[, nulls_distinct = true])");
+    for [law, example, required] in rows::<3>(LAW_HELP) {
+        let item = help.iter().find(|item| item.name.as_str() == law).unwrap();
         assert_eq!(item.example, example);
         let identifiers: Vec<_> =
             item.arguments.iter().map(|span| span_slice(example, *span)).collect();
@@ -265,8 +287,8 @@ fn header_and_editor_scan_skip_comments_and_literals_and_keep_utf8_byte_spans() 
 }
 
 const MALFORMED_DIRECTIVES: &str = r#"
-@law uniq(a) | unknown law `uniq`; expected `unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`
-@law (a) | expected law kind (`unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`)
+@law uniq(a) | unknown law `uniq`; expected <directive-laws>
+@law (a) | expected law kind (<directive-laws>)
 @law | expected whitespace and law specification after `@law`
 @law(id) | expected whitespace and law specification after `@law`
 @law; foo | expected whitespace and law specification after `@law`
@@ -313,13 +335,17 @@ fn malformed_directives_are_refused_with_their_message_and_full_span() {
         message: message.to_owned(),
         span,
     };
+    let names: Vec<_> = directive_laws().into_iter().map(|law| format!("`{law}`")).collect();
+    let (last, rest) = names.split_last().unwrap();
+    let choices = format!("{}, or {last}", rest.join(", "));
     for [directive, message] in rows(MALFORMED_DIRECTIVES) {
+        let message = message.replace("<directive-laws>", &choices);
         for sql in [
             format!("-- {directive}"),
             format!("-- {directive}\nSELECT 1\n"),
             format!("-- header\n-- {directive}\nSELECT 1\n"),
         ] {
-            assert_refused(&sql, directive, |span| invalid(message, span));
+            assert_refused(&sql, directive, |span| invalid(&message, span));
         }
     }
 }

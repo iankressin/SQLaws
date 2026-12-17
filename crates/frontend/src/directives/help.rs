@@ -57,6 +57,18 @@ impl DirectiveHelp {
             Param::Column("output_column") => self.identifier("total_amount"),
             Param::Column(_) => self.identifier("amount"),
             Param::Columns(_) | Param::KeyMap(_) => self.identifier("order_id"),
+            Param::Reference(_) => self.identifier("\"prior.sql\""),
+            Param::Keyword { choices, .. } => {
+                if let Some(word) = choices.first() {
+                    self.identifier(word);
+                }
+            }
+            Param::Output(_) => {
+                self.identifier("order_id");
+                self.example.push_str(" integer, ");
+                self.identifier("amount");
+                self.example.push_str(" numeric(12, 2)");
+            }
             Param::Flag(_) => self.example.push_str("true"),
             Param::Arrow(from, to) => {
                 self.push_param(from);

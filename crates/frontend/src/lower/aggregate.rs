@@ -7,11 +7,12 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
     AggArg, AggFunc, AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, OutputColumn,
-    OutputSchema, RelationalExpression, ScalarExpression, SqlType,
+    OutputSchema, RelationalExpression, ScalarExpression, SqlType, aggregate_schema,
 };
 
 use super::analyze::{ColumnBinding, Names};
 use super::functions::{Duplicates, aggregate_named, supported_aggregates};
+use super::integer::IntegerResult;
 use super::parse::normalize_ident;
 use super::rewrite::unwrap_nested;
 use super::scope::{ColumnForm, FromScope};
@@ -27,6 +28,7 @@ pub(super) const GROUPING_CLAUSES: &[Clause<Select>] =
 struct ArgumentForm {
     distinct: bool,
     column: ColumnForm,
+    integer: IntegerResult,
 }
 
 #[derive(Debug)]
@@ -81,6 +83,21 @@ impl SelectAggregates {
 
     pub(super) fn is_aggregate(&self) -> bool {
         !self.group_by.is_empty() || !self.aggregates.is_empty()
+    }
+
+    pub(super) fn output_schema(&self, input: &OutputSchema) -> Result<OutputSchema, IrError> {
+        let aggregates: Vec<_> = self.aggregates.iter().map(|agg| agg.expression.clone()).collect();
+        aggregate_schema(input, &self.group_by, &aggregates)
+    }
+
+    pub(super) fn integer_result(&self, column: &ColumnRef) -> Option<IntegerResult> {
+        if column.table.is_some() {
+            return None;
+        }
+        self.aggregates
+            .iter()
+            .find(|agg| agg.expression.alias == column.column)
+            .map(|agg| agg.form.integer.aggregated(agg.expression.op.func))
     }
 
     pub(super) fn record_column(&mut self, column: ColumnBinding) {
@@ -169,6 +186,21 @@ impl SelectAggregates {
     }
 }
 
+pub(super) fn counted_column<'s>(
+    lowerer: &Lowerer<'_>,
+    func: &Function,
+    from_scope: &FromScope,
+    input: &'s OutputSchema,
+) -> Result<Option<&'s OutputColumn>> {
+    let (op, _) = lower_aggregate_call(lowerer, func, from_scope)?;
+    if op.func != AggFunc::Count {
+        return Err(lowerer.unsupported("ratio requires COUNT", func.span()));
+    }
+    op.column()
+        .map(|key| input.resolve(key).map_err(|e| lowerer.ir_error(e, func.span())))
+        .transpose()
+}
+
 fn lower_aggregate_call(
     lowerer: &Lowerer<'_>,
     func: &Function,
@@ -178,13 +210,16 @@ fn lower_aggregate_call(
     lowerer.reject_clock_function(func, func_span)?;
     lowerer.reject_call_modifiers(func, "aggregate FILTER clause")?;
     let ident = lowerer.single_ident(&func.name, "qualified function name")?;
+    if ident.quote_style.is_some() && ident.value.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return Err(lowerer.unsupported(format!("function `{}`", func.name), func_span));
+    }
     let Some((agg_func, duplicates)) = aggregate_named(&normalize_ident(ident)) else {
         let construct =
             format!("function `{}` (only {} are supported)", func.name, supported_aggregates());
         return Err(lowerer.unsupported(construct, func_span));
     };
     let argument = single_argument(lowerer, &func.args, func_span)?;
-    let (arg, column) = aggregate_argument(lowerer, agg_func, &argument, func_span, from_scope)?;
+    let (arg, form) = aggregate_argument(lowerer, agg_func, &argument, func_span, from_scope)?;
     let duplicates = if arg == AggArg::Star { Duplicates::Rejected } else { duplicates };
     let distinct = match (argument.treatment, duplicates) {
         (None, _)
@@ -195,19 +230,6 @@ fn lower_aggregate_call(
             return Err(lowerer.unsupported("aggregate DISTINCT/ALL modifier", func_span));
         }
     };
-    if agg_func.orders_values()
-        && let AggArg::Column(column) = &arg
-        && from_scope
-            .bound(column)
-            .map_err(|source| lowerer.ir_error(source, argument.span))?
-            .ty
-            .sql
-            == SqlType::Text
-    {
-        lowerer.require_collation("text ordering", argument.span)?;
-    }
-    let form =
-        ArgumentForm { distinct: argument.treatment == Some(DuplicateTreatment::Distinct), column };
     Ok((AggOp { func: agg_func, arg, distinct }, form))
 }
 
@@ -217,8 +239,13 @@ fn aggregate_argument(
     argument: &Argument<'_>,
     func_span: Span,
     from_scope: &FromScope,
-) -> Result<(AggArg, ColumnForm)> {
+) -> Result<(AggArg, ArgumentForm)> {
     let name = func.name();
+    let form = |column, integer| ArgumentForm {
+        distinct: argument.treatment == Some(DuplicateTreatment::Distinct),
+        column,
+        integer,
+    };
     let problem = match argument.expr {
         FunctionArgExpr::Expr(expr) => {
             let expr = unwrap_nested(expr);
@@ -228,10 +255,14 @@ fn aggregate_argument(
                     if nested { "nested aggregate inside" } else { "non-column argument to" };
                 return Err(lowerer.unsupported(format!("{construct} {name}"), expr.span()));
             };
-            return Ok((AggArg::Column(column.target), column.form));
+            let bound = lowerer.bound_column(&column, from_scope)?;
+            if func.orders_values() && bound.ty.sql == SqlType::Text {
+                lowerer.require_collation("text ordering", argument.span)?;
+            }
+            return Ok((AggArg::Column(column.target), form(column.form, bound.integer)));
         }
         FunctionArgExpr::Wildcard if func.accepts_star() => {
-            return Ok((AggArg::Star, ColumnForm::Direct));
+            return Ok((AggArg::Star, form(ColumnForm::Direct, IntegerResult::Integer)));
         }
         FunctionArgExpr::QualifiedWildcard(_) if func.accepts_star() => "qualified wildcard in",
         FunctionArgExpr::WildcardWithOptions(_) if func.accepts_star() => "wildcard modifier in",

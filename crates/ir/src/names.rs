@@ -33,6 +33,13 @@ string_name!(RelationName);
 string_name!(ColumnName);
 string_name!(LawName);
 
+impl ColumnName {
+    #[must_use]
+    pub fn sql_identifier(&self) -> impl fmt::Display + '_ {
+        SqlIdent(self.as_str())
+    }
+}
+
 impl SchemaName {
     pub const PUBLIC: &str = "public";
 

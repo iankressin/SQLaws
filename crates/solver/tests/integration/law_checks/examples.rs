@@ -118,7 +118,7 @@ fn bound_claim(call: &Call, site: &Site<'_>, example: &Example) -> Claim {
     claim.clone()
 }
 
-fn check_solver(claim: &Claim, example: &Example) {
+pub(super) fn check_solver(claim: &Claim, example: &Example) {
     let (catalog, dataset) = (example.catalog(), example.dataset());
     let (axioms, max_bound) = (pin_dataset(&catalog, &dataset), largest_table(&dataset));
     let plan = example.query.clone().unwrap_or_else(|| scan_table(&example.subject));
@@ -170,18 +170,34 @@ fn every_law_has_the_three_kinds_of_example_and_sets_every_option() {
 }
 
 fn reads_a_null_cell(law_params: &Params, example: &Example) -> bool {
+    if law_params.positional.is_empty() && law_params.options.is_empty() {
+        return input_columns(example)
+            .into_iter()
+            .any(|(table, column)| has_a_null(example, &table, &column));
+    }
     let params = law_params.positional.iter().chain(law_params.options);
     let mut read = params.flat_map(|param| read_columns(param, example));
     read.any(|(table, column)| has_a_null(example, &table, &column))
 }
 
+fn input_columns(example: &Example) -> Vec<TableColumn> {
+    example.dataset()[&example.subject]
+        .columns
+        .iter()
+        .map(|column| (example.subject.clone(), column.clone()))
+        .collect()
+}
+
 fn read_columns(param: &Param, example: &Example) -> Vec<TableColumn> {
     let call = &example.call;
     match param {
-        Param::Column(field) | Param::Columns(field) => subject_columns(call.get(field))
-            .into_iter()
-            .map(|column| (example.subject.clone(), column))
-            .collect(),
+        Param::Reference(_) | Param::Keyword { .. } => input_columns(example),
+        Param::Column(field) | Param::Columns(field) | Param::Output(field) => {
+            subject_columns(call.get(field))
+                .into_iter()
+                .map(|column| (example.subject.clone(), column))
+                .collect()
+        }
         Param::TableColumn { table, schema, column } => {
             table_column(call, table, schema, column).into_iter().collect()
         }
@@ -195,10 +211,22 @@ fn read_columns(param: &Param, example: &Example) -> Vec<TableColumn> {
 fn subject_columns(value: Option<&Value>) -> Vec<ColumnName> {
     match value {
         Some(Value::Column(column)) => vec![column.clone()],
-        Some(Value::Columns(columns)) => columns.clone(),
-        None | Some(Value::Table(_) | Value::Schema(_) | Value::Flag(_) | Value::Pairs(_)) => {
-            Vec::new()
+        Some(Value::Columns(columns) | Value::Output(OutputContract::Names(columns))) => {
+            columns.clone()
         }
+        Some(Value::Output(OutputContract::Typed(columns))) => {
+            columns.iter().map(|(name, _)| name.clone()).collect()
+        }
+        None
+        | Some(
+            Value::Output(OutputContract::Width(_))
+            | Value::Keyword(_)
+            | Value::Reference(_)
+            | Value::Table(_)
+            | Value::Schema(_)
+            | Value::Flag(_)
+            | Value::Pairs(_),
+        ) => Vec::new(),
     }
 }
 

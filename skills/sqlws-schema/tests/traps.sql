@@ -85,6 +85,15 @@ INSERT INTO trucks (vehicle_id, plate, payload_kg) VALUES (1, 'AAA', 1000);
 CREATE VIEW paid_orders AS
   SELECT order_id, customer_id, amount_cents FROM orders WHERE status = 'paid';
 
+CREATE SCHEMA shapes;
+CREATE TYPE shapes.pair AS (a integer, b integer);
+CREATE DOMAIN shapes.pair_value AS shapes.pair;
+CREATE DOMAIN shapes.nested_pair AS shapes.pair_value;
+CREATE TABLE shapes.composites (v shapes.pair);
+INSERT INTO shapes.composites VALUES (ROW(1, NULL)), (ROW(1, 2));
+CREATE TABLE shapes.wrapped (v shapes.nested_pair);
+CREATE TABLE shapes.batches (v shapes.pair[]);
+
 CREATE SCHEMA billing;
 CREATE TABLE billing.invoices (
   invoice_id integer PRIMARY KEY,
