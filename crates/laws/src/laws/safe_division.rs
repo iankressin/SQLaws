@@ -251,10 +251,10 @@ mod tests {
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
 
-    use sqlws_ir::{BinaryOp, Parameter, SqlType};
+    use sqlws_ir::{Parameter, SqlType};
 
     use super::*;
-    use crate::testing::{binary, column, schema_catalog, table_instance, table_relation};
+    use crate::testing::{coalesce, column, plus, schema_catalog, table_instance, table_relation};
 
     const POSITION: NonZeroUsize = NonZeroUsize::MIN;
 
@@ -264,7 +264,7 @@ mod tests {
     }
 
     fn input_or(fallback: ScalarExpression) -> ScalarExpression {
-        binary(BinaryOp::Coalesce, input(), fallback)
+        coalesce(input(), fallback)
     }
 
     fn bound(
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(bound(int(100), mixed(), None).err(), refused);
         assert_eq!(bound(mixed(), int(0), None).err(), refused);
         assert_eq!(bound(int(100), input(), Some(mixed())).err(), refused);
-        let nullable_sum = || binary(BinaryOp::Add, column("b"), input());
+        let nullable_sum = || plus(column("b"), input());
         assert_eq!(bound(int(100), input(), Some(nullable_sum())).err(), refused);
         assert!(bound(int(100), nullable_sum(), None).is_ok());
     }

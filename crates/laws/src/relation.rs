@@ -284,7 +284,9 @@ mod tests {
 
     use super::*;
     use crate::shared::logic::{always, int, is_null};
-    use crate::testing::{binary, column, name, names, schema_catalog, table_relation};
+    use crate::testing::{
+        binary, coalesce, column, name, names, plus, schema_catalog, table_relation,
+    };
 
     fn catalog() -> Catalog {
         schema_catalog(&["t: a int, b int", "u: a int"])
@@ -418,14 +420,13 @@ mod tests {
 
     #[test]
     fn a_parameter_is_constant_and_coalesce_keeps_the_fallback_it_can_reach() {
-        let coalesce = |left, right| binary(BinaryOp::Coalesce, left, right);
         let minus_one = |left| binary(BinaryOp::Sub, left, int(1));
         let null = ScalarExpression::Literal(Literal::TypedNull(SqlType::Int));
         let guarded = coalesce(input(true), int(0));
         let cases = [
             (input(true), input(true)),
             (minus_one(input(true)), minus_one(input(true))),
-            (binary(BinaryOp::Add, column("a"), null.clone()), null.clone()),
+            (plus(column("a"), null.clone()), null.clone()),
             (guarded.clone(), guarded.clone()),
             (coalesce(null.clone(), input(true)), input(true)),
             (coalesce(int(1), column("a")), int(1)),
@@ -442,8 +443,6 @@ mod tests {
 
     #[test]
     fn a_column_beside_a_parameter_folds_only_when_coalesce_can_drop_it() {
-        let coalesce = |left, right| binary(BinaryOp::Coalesce, left, right);
-        let plus = |left, right| binary(BinaryOp::Add, left, right);
         let a = || column("a");
         for (expr, expected) in [
             (coalesce(input(true), a()), ProjectedNumber::ParameterDependent),
