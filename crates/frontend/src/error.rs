@@ -1,5 +1,5 @@
 use sqlws_ir::{IrError, SqlType, TableName};
-use sqlws_laws::{HostError, LawError};
+use sqlws_laws::LawError;
 
 use crate::lower::{CastType, JoinUsingError, RangeError};
 use crate::numeric::NumericError;
@@ -37,6 +37,9 @@ pub enum FrontendError {
 
     #[error("query must declare at least one law directive")]
     NoLawsDeclared,
+
+    #[error("cannot use reference query `{path}`: {reason}")]
+    ReferenceQuery { path: String, reason: String, span: TextSpan },
 
     #[error("SQL parse error: {message}")]
     SqlParse { message: String },
@@ -91,7 +94,8 @@ impl FrontendError {
             | Self::InvalidJoinUsing { span, .. }
             | Self::Ir { span, .. }
             | Self::Law { span, .. } => *span,
-            Self::UnknownDirective { span, .. }
+            Self::ReferenceQuery { span, .. }
+            | Self::UnknownDirective { span, .. }
             | Self::InvalidDirectiveSyntax { span, .. }
             | Self::UnsupportedDirectiveStyle { span }
             | Self::DirectiveAfterSql { span }
@@ -106,26 +110,9 @@ impl FrontendError {
 }
 
 pub(crate) fn law_error(error: LawError, span: Option<TextSpan>) -> FrontendError {
-    match error {
-        LawError::Ir(source) | LawError::Host(HostError::Ir(source)) => {
-            FrontendError::Ir { source, span }
-        }
-        LawError::Host(HostError::UnknownTable(table)) => {
-            FrontendError::Ir { source: IrError::UnknownTable(table.qualifier()), span }
-        }
-        source @ (LawError::UnknownLaw { .. }
-        | LawError::FormNotOpen { .. }
-        | LawError::UnknownField { .. }
-        | LawError::MissingField { .. }
-        | LawError::WrongKind { .. }
-        | LawError::UnreadField { .. }
-        | LawError::NotSummable { .. }
-        | LawError::NotNumeric { .. }
-        | LawError::FilteredRefused { .. }
-        | LawError::KeyTypeMismatch { .. }
-        | LawError::NotOrderable { .. }
-        | LawError::BoundTypeMismatch { .. }
-        | LawError::World(_)) => FrontendError::Law { source, span },
+    match error.into_ir_error() {
+        Ok(source) => FrontendError::Ir { source, span },
+        Err(source) => FrontendError::Law { source, span },
     }
 }
 

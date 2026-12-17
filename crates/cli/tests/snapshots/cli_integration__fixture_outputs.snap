@@ -436,7 +436,8 @@ PASS  not_null(seen_at)  [proven up to 3 rows/table]
    ╰────
 ## unknown_law_stderr
   × invalid directive syntax: unknown law `uniq`; expected `unique`, `not_null`, `preserves_sum`,
-  │ `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`
+  │ `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, `finite`, `returns`,
+  │ `same_as`, `deterministic`, `on_empty`, or `safe_division`
    ╭─[tests/fixtures/unknown_law.sql:1:4]
  1 │ -- @law uniq(order_id)
    ·    ───────────────────

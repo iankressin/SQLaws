@@ -13,8 +13,16 @@ pub(crate) fn passes(
     columns: &[ColumnName],
     row: &Row,
 ) -> Result<bool, WorldError> {
-    let value = RowScope { columns, row }.evaluate(condition)?;
+    let value = evaluate(condition, columns, row)?;
     Ok(truth(value)? == Some(true))
+}
+
+pub(crate) fn evaluate(
+    expression: &ScalarExpression,
+    columns: &[ColumnName],
+    row: &Row,
+) -> Result<CellValue, WorldError> {
+    RowScope { columns, row }.evaluate(expression)
 }
 
 #[derive(Clone, Copy)]
@@ -30,7 +38,7 @@ impl RowScope<'_> {
             ScalarExpression::Literal(literal) => Ok(literal_cell(literal)),
             ScalarExpression::Unary { op, expr } => unary(*op, self.evaluate(expr)?),
             ScalarExpression::Binary { op, left, right } => {
-                binary(*op, self.evaluate(left)?, self.evaluate(right)?)
+                binary(*op, self.evaluate(left)?, || self.evaluate(right))
             }
         }
     }
@@ -69,7 +77,15 @@ fn unary(op: UnaryOp, value: CellValue) -> Result<CellValue, WorldError> {
     }
 }
 
-fn binary(op: BinaryOp, left: CellValue, right: CellValue) -> Result<CellValue, WorldError> {
+fn binary(
+    op: BinaryOp,
+    left: CellValue,
+    right: impl FnOnce() -> Result<CellValue, WorldError>,
+) -> Result<CellValue, WorldError> {
+    if op == BinaryOp::Coalesce && !left.is_null() {
+        return Ok(left);
+    }
+    let right = right()?;
     match op {
         BinaryOp::And => Ok(truth_cell(kleene_and(truth(left)?, truth(right)?))),
         BinaryOp::Or => Ok(truth_cell(kleene_or(truth(left)?, truth(right)?))),
@@ -83,6 +99,7 @@ fn binary(op: BinaryOp, left: CellValue, right: CellValue) -> Result<CellValue, 
         BinaryOp::Like | BinaryOp::ILike => like(op, &left, &right),
         BinaryOp::Add => arithmetic(&left, &right, i128::checked_add, numeric_sum),
         BinaryOp::Sub => arithmetic(&left, &right, i128::checked_sub, numeric_difference),
+        BinaryOp::Coalesce => Ok(right),
     }
 }
 
@@ -306,7 +323,7 @@ fn numeric_sum(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::BinaryOp::{Add, And, Gte, Lte, Or, Sub, TextBefore};
+    use sqlws_ir::BinaryOp::{Add, And, Coalesce, Gte, Lte, Or, Sub, TextBefore};
     use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
     use sqlws_ir::{
         CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, Row, ScalarExpression,
@@ -359,6 +376,36 @@ mod tests {
 
     fn not_comparable(left: CellValue, right: CellValue) -> Result<bool, WorldError> {
         Err(WorldError::NotComparable { left, right })
+    }
+
+    #[test]
+    fn coalesce_uses_the_fallback_only_for_null() {
+        let coalesce = |left, right| binary(Coalesce, left, right);
+        let nickname = || coalesce(column("nickname"), text("unknown"));
+        OnRow(&[("nickname", CellValue::Null)]).check([
+            (eq(nickname(), text("unknown")), Ok(true)),
+            (unary(IsNull, coalesce(NULL, NULL)), Ok(true)),
+            (coalesce(FALSE, TRUE), Ok(false)),
+            (eq(coalesce(number("NaN"), number("0")), number("NaN")), Ok(true)),
+        ]);
+        assert!(matches!(
+            sqlws_ir::expression_type(&sqlws_ir::OutputSchema::default(), &coalesce(TRUE, int(0))),
+            Err(sqlws_ir::IrError::TypeMismatch { .. })
+        ));
+        OnRow(&[("nickname", text_cell("Ada"))]).check([(eq(nickname(), text("Ada")), Ok(true))]);
+    }
+
+    #[test]
+    fn coalesce_skips_an_unused_overflowing_fallback() {
+        let row =
+            OnRow(&[("v", CellValue::Numeric(numeric("99999999999999999999999999999999999999")))]);
+        let sum = binary(Add, column("v"), column("v"));
+        let fallback = eq(sum, column("v"));
+        row.check([
+            (binary(Coalesce, TRUE, fallback.clone()), Ok(true)),
+            (binary(Coalesce, FALSE, fallback.clone()), Ok(false)),
+            (binary(Coalesce, NULL, fallback), Err(WorldError::Overflow)),
+        ]);
     }
 
     #[test]

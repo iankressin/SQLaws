@@ -6,6 +6,20 @@ use crate::relational::RelationalExpression;
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct Claim {
     pub label: ClaimLabel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prerequisite: Option<Prerequisite>,
+    pub probes: Vec<Probe>,
+}
+
+impl Claim {
+    pub fn all_probes(&self) -> impl Iterator<Item = &Probe> {
+        self.prerequisite.iter().flat_map(|check| &check.probes).chain(&self.probes)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct Prerequisite {
+    pub reason: String,
     pub probes: Vec<Probe>,
 }
 
