@@ -206,7 +206,7 @@ pub(crate) fn encode_aggregate(
     };
     let rows = &input.rows;
     if keys.is_empty() {
-        // SQL ungrouped aggregation always emits one row even when the input relation is empty.
+        // SQL: ungrouped aggregation always emits one row even when the input relation is empty.
         let members = rows.iter().map(|row| row.present.clone()).collect();
         let group = GroupView::new(&input.schema.columns, rows, members);
         let row = SymRow { present: Bool::from_bool(true), vals: finalize(&group)? };
@@ -218,7 +218,6 @@ pub(crate) fn encode_aggregate(
         .enumerate()
         .map(|(idx, rep)| {
             let present = first_occurrence(rows.get(..idx).unwrap_or_default(), rep, same_group)?;
-            // A group's members never precede its first occurrence, so its later rows suffice.
             let candidates = rows.get(idx..).unwrap_or_default();
             let mut members = vec![rep.present.clone()];
             for later in candidates.iter().skip(1) {

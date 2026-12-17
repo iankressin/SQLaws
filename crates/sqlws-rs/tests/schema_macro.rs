@@ -3,7 +3,7 @@
 use sqlws_rs::axioms::foreign_key;
 use sqlws_rs::laws::{CountOptions, preserves_count, unique};
 use sqlws_rs::sql::column;
-use sqlws_rs::{ColumnName, InputColumn, RelationName, Result, SchemaName, Table, Verifier};
+use sqlws_rs::{ColumnName, InputColumn, RelationName, SchemaName, Table, Verifier};
 
 mod db {
     sqlws_rs::schema!("tests/fixtures/schema.toml");
@@ -17,15 +17,20 @@ const REPORT: &str = "SELECT o.order_id, COUNT(*) AS payment_count
     FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id";
 
 #[test]
-fn typed_keys_and_string_names_give_equal_reports() -> Result<()> {
-    let typed = Verifier::from_schema(db::SCHEMA)?.with_axioms([foreign_key(
-        db::payments::TABLE,
-        db::payments::ORDER_ID,
-        db::orders::TABLE,
-        db::orders::ORDER_ID,
-    )])?;
-    let named = Verifier::from_toml(include_str!("fixtures/schema.toml"))?
-        .with_axioms([foreign_key("payments", "order_id", "orders", "order_id")])?;
+fn typed_keys_and_string_names_give_equal_reports() {
+    let typed = Verifier::from_schema(db::SCHEMA)
+        .unwrap()
+        .with_axioms([foreign_key(
+            db::payments::TABLE,
+            db::payments::ORDER_ID,
+            db::orders::TABLE,
+            db::orders::ORDER_ID,
+        )])
+        .unwrap();
+    let named = Verifier::from_toml(include_str!("fixtures/schema.toml"))
+        .unwrap()
+        .with_axioms([foreign_key("payments", "order_id", "orders", "order_id")])
+        .unwrap();
 
     let fixed = REPORT.replace("COUNT(*)", "COUNT(p.order_id)");
     for (sql, passes) in [(REPORT, false), (fixed.as_str(), true)] {
@@ -33,20 +38,19 @@ fn typed_keys_and_string_names_give_equal_reports() -> Result<()> {
             .output(column("payment_count"))
             .by(db::payments::ORDER_ID, column("order_id"));
         let laws = [unique(column("order_id")), preserves_count(db::payments::TABLE, per_order)];
-        let report = typed.verify(sql, &laws)?;
+        let report = typed.verify(sql, &laws).unwrap();
         assert_eq!(report.passed(), passes, "{report}");
 
         let per_order = CountOptions::default()
             .output(column("payment_count"))
             .by("order_id", column("order_id"));
         let laws = [unique(column("order_id")), preserves_count("payments", per_order)];
-        assert_eq!(report, named.verify(sql, &laws)?);
+        assert_eq!(report, named.verify(sql, &laws).unwrap());
     }
-    Ok(())
 }
 
 #[test]
-fn same_named_tables_resolve_to_their_own_schema_whatever_the_search_path() -> Result<()> {
+fn same_named_tables_resolve_to_their_own_schema_whatever_the_search_path() {
     use two_schemas::{billing, orders};
 
     let name = RelationName::new("orders");
@@ -55,13 +59,13 @@ fn same_named_tables_resolve_to_their_own_schema_whatever_the_search_path() -> R
     assert_eq!(orders::PUBLIC_CODE.name(), ColumnName::new("public_code"));
     assert_eq!(billing::orders::BILLING_CODE.name(), ColumnName::new("billing_code"));
 
-    let verifier = Verifier::from_schema(two_schemas::SCHEMA)?;
+    let verifier = Verifier::from_schema(two_schemas::SCHEMA).unwrap();
     let sql = "SELECT id FROM public.orders";
     let public = preserves_count(orders::TABLE, CountOptions::default());
     let billing = preserves_count(billing::orders::TABLE, CountOptions::default());
-    let verdicts = [verifier.verify(sql, &[public])?, verifier.verify(sql, &[billing])?];
+    let verdicts =
+        [verifier.verify(sql, &[public]).unwrap(), verifier.verify(sql, &[billing]).unwrap()];
     assert_eq!(verdicts.map(|report| report.passed()), [true, false]);
-    Ok(())
 }
 
 trait NotAPaymentsKey<Overlap> {

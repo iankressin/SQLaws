@@ -36,7 +36,7 @@ pub(super) fn zone_rules(spec: &str) -> Option<ZoneRules> {
     if !rest.is_empty() {
         return None;
     }
-    // PostgreSQL applies the US rules (second Sunday of March to first Sunday of November,
+    // PostgreSQL: applies the US rules (second Sunday of March to first Sunday of November,
     // at 02:00 local time) to a POSIX zone that names a daylight-saving abbreviation but no
     // transition rules, in every year.
     let standard = jiff_offset(standard_west)?;

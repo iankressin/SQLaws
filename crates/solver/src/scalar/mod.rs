@@ -33,7 +33,7 @@ pub(crate) fn eval_scalar(
     }
 }
 
-// SQL 3-valued logic: WHERE and JOIN ON treat UNKNOWN (NULL) as FALSE and filter out the row.
+// SQL: 3-valued logic: WHERE and JOIN ON treat UNKNOWN (NULL) as FALSE and filter out the row.
 pub(crate) fn eval_predicate(
     expr: &ScalarExpression,
     schema: &OutputSchema,
@@ -74,7 +74,7 @@ fn int_literal(value: i64) -> SymInt {
 }
 
 fn eval_unary(op: UnaryOp, val: Option<&SymVal>) -> Result<Option<SymVal>> {
-    // SQL IS NULL and IS NOT NULL always evaluate to 2-valued TRUE or FALSE, never NULL.
+    // SQL: IS NULL and IS NOT NULL always evaluate to 2-valued TRUE or FALSE, never NULL.
     let is_null = || val.map_or_else(|| Bool::from_bool(true), |v| v.is_null().clone());
     Ok(Some(match op {
         UnaryOp::IsNull => SymVal::Bool(SymBool::non_null(is_null())),
@@ -193,7 +193,7 @@ impl Comparison {
         }
     }
 
-    // PostgreSQL orders numerics as -Infinity < finite values < Infinity < NaN.
+    // PostgreSQL: orders numerics as -Infinity < finite values < Infinity < NaN.
     fn numerics(self, left: &SymNumericVal, right: &SymNumericVal) -> Bool {
         let (kind_order, finite_order) = match self {
             Self::Lt => (left.kind.lt(&right.kind), left.finite.lt(&right.finite)),
@@ -244,7 +244,7 @@ impl NumericOperands {
         Ok(Some(Self::Pair(left.to_numeric()?, right.to_numeric()?)))
     }
 
-    // SQL comparisons and arithmetic evaluate to NULL when an operand is NULL.
+    // SQL: comparisons and arithmetic evaluate to NULL when an operand is NULL.
     fn combine<T>(
         self,
         null: fn() -> Nullable<T>,
@@ -322,7 +322,7 @@ fn eval_eq(left: Option<&SymVal>, right: Option<&SymVal>) -> Result<SymBool> {
     left.sql_eq(right)
 }
 
-// SQL ordering comparisons and arithmetic evaluate to NULL (UNKNOWN) when an operand is NULL.
+// SQL: ordering comparisons and arithmetic evaluate to NULL (UNKNOWN) when an operand is NULL.
 fn eval_int_binary<T>(
     left: Option<&SymVal>,
     right: Option<&SymVal>,

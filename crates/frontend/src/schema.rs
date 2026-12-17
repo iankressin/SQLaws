@@ -270,7 +270,7 @@ fn parse_numeric_with_typmod(ty: &str) -> Result<ColumnType, EntryError<'_>> {
     Ok(ColumnType::numeric(Some(typmod)))
 }
 
-// PostgreSQL's numeric(p) means numeric(p,0); the scale may be negative.
+// PostgreSQL: numeric(p) means numeric(p,0); the scale may be negative.
 fn parse_typmod_numbers(modifiers: &str) -> Option<(u64, i64)> {
     let (precision, scale) = modifiers.split_once(',').unwrap_or((modifiers, "0"));
     let precision = precision.trim_ascii();
@@ -315,6 +315,7 @@ pub(crate) fn validate_identifier<E: de::Error>(kind: &str, name: String) -> Res
     check_identifier(kind, name).map_err(EntryError::into_serde)
 }
 
+// PostgreSQL: Catalog identifiers cannot be empty or contain NUL.
 fn check_identifier(kind: &str, name: String) -> Result<String, EntryError<'_>> {
     if name.is_empty() {
         return Err(EntryError::EmptyName { kind });
@@ -352,7 +353,7 @@ fn search_path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<SchemaN
     Ok(search_path)
 }
 
-// PostgreSQL rejects an empty TimeZone setting and a zone name its time zone database lacks;
+// PostgreSQL: rejects an empty TimeZone setting and a zone name its time zone database lacks;
 // any other text is a UTC offset or a zone name.
 fn time_zone<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SessionTimeZone, D::Error> {
     let setting = String::deserialize(deserializer)?;
@@ -378,7 +379,7 @@ fn date_order<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DateOrder, D
     })
 }
 
-// SQL column nullability defaults to true unless NOT NULL is declared.
+// SQL: column nullability defaults to true unless NOT NULL is declared.
 fn default_nullable() -> bool {
     true
 }
@@ -397,7 +398,7 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
     raw.build()
 }
 
-// Every text column takes the session's collation, as PostgreSQL columns take the database default.
+// PostgreSQL: Every text column takes the session's collation, as PostgreSQL columns take the database default.
 fn build_catalog(
     raw_tables: Vec<RawTable>,
     collation: Option<Collation>,

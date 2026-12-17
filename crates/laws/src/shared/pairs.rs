@@ -47,7 +47,7 @@ pub(crate) fn two_rows<'c>(
     Ok(PairProbes { equal, distinct, columns })
 }
 
-// SQL tables are bags: two equal rows are two rows, so a row that breaks the rule with an equal
+// SQL: tables are bags: two equal rows are two rows, so a row that breaks the rule with an equal
 // copy of itself shows up only as a group of COUNT(*) > 1.
 fn equal_rows<'c>(
     rows: Relation<'c>,
@@ -63,7 +63,7 @@ fn equal_rows<'c>(
     kept.project(items)
 }
 
-// A SQL self-join pairs every row with itself; `IS DISTINCT FROM` on some column, where NULL
+// SQL: a self-join pairs every row with itself; `IS DISTINCT FROM` on some column, where NULL
 // matches NULL, keeps only pairs of two different rows.
 fn distinct_rows<'c>(
     rows: Relation<'c>,

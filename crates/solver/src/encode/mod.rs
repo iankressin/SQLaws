@@ -151,7 +151,7 @@ impl TemporalDomain {
         }
     }
 
-    // PostgreSQL date and timestamp columns hold a value in the finite range or exactly one of
+    // PostgreSQL: date and timestamp columns hold a value in the finite range or exactly one of
     // the special values '-infinity' and 'infinity', which sort below and above every finite value.
     fn contains(&self, val: &Int) -> Bool {
         let finite =

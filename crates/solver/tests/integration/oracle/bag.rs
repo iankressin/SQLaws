@@ -11,7 +11,7 @@ pub(crate) fn assert_bag_eq(
             actual: actual.columns.clone(),
         });
     }
-    // SQL results use bag (multiset) semantics: row order is ignored and multiplicities must match.
+    // SQL: results use bag (multiset) semantics: row order is ignored and multiplicities must match.
     if sorted(&expected.rows) != sorted(&actual.rows) {
         return Err(OracleError::OutputBagMismatch {
             expected: expected.clone(),

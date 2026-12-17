@@ -42,7 +42,7 @@ fn multiplicities(rows: &[Row]) -> BTreeMap<&Row, usize> {
     })
 }
 
-// SQL COUNT(*) over zero rows returns one row holding 0, so a missing row also breaks the count.
+// SQL: COUNT(*) over zero rows returns one row holding 0, so a missing row also breaks the count.
 fn miscounted(
     table: &TableName,
     matching: ScalarExpression,
@@ -56,7 +56,7 @@ fn matches(columns: &[ColumnName], row: &Row) -> ScalarExpression {
     conjunction(columns.iter().zip(&row.cells).map(|(column, cell)| cell_matches(column, cell)))
 }
 
-// SQL `c = v` is UNKNOWN when `c` is NULL: a NULL cell matches through `c IS NULL`, and a value
+// SQL: `c = v` is UNKNOWN when `c` is NULL: a NULL cell matches through `c IS NULL`, and a value
 // matches through `c IS NOT NULL AND c = v`, so each match is TRUE or FALSE, never UNKNOWN.
 fn cell_matches(column: &ColumnName, cell: &CellValue) -> ScalarExpression {
     let value = ScalarExpression::Column(ColumnRef::unqualified(column.clone()));

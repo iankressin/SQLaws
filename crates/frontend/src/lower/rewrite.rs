@@ -38,7 +38,7 @@ pub(super) fn without_negation(expr: &Expr) -> (&Expr, bool) {
 }
 
 impl Lowerer<'_> {
-    // SQL `x BETWEEN a AND b` means `x >= a AND x <= b`, each comparison typed on its own.
+    // SQL: `x BETWEEN a AND b` means `x >= a AND x <= b`, each comparison typed on its own.
     pub(super) fn lower_between(
         &self,
         operand: &Expr,
@@ -56,7 +56,7 @@ impl Lowerer<'_> {
         Ok(ScalarExpression::binary(BinaryOp::And, at_least_low, at_most_high))
     }
 
-    // SQL `x IN (a, b)` means `x = a OR x = b`.
+    // SQL: `x IN (a, b)` means `x = a OR x = b`.
     pub(super) fn lower_membership(
         &self,
         operand: &Expr,
@@ -105,7 +105,7 @@ impl Lowerer<'_> {
         Err(self.unsupported("IN requires scalar columns or literals", expr.span()))
     }
 
-    // PostgreSQL groups two or more non-column items into an array with one common type.
+    // PostgreSQL: groups two or more non-column items into an array with one common type.
     // Each item that reads a column is instead compared directly with the original operand.
     fn list_type(
         &self,

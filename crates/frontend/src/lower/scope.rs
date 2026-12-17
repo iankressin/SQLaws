@@ -115,7 +115,7 @@ impl FromScope {
         &self.visible
     }
 
-    // In a subquery a matching table name hides the outer table even if the column is missing.
+    // PostgreSQL: In a subquery a matching table name hides the outer table even if the column is missing.
     pub(super) fn lookup(&self, column: &ColumnRef) -> Result<Option<&BoundColumn>, IrError> {
         let columns = if let Some(name) = &column.table {
             let Some(table) = self.table(name)? else { return Ok(None) };
@@ -134,7 +134,7 @@ impl FromScope {
         Ok(first)
     }
 
-    // A single base relation exposes hidden system columns before the search reaches
+    // PostgreSQL: A single base relation exposes hidden system columns before the search reaches
     // outer scopes. A CTE or the result of a join has no implicit system columns.
     fn has_system_column(&self, name: &ColumnName) -> bool {
         self.tables.len() == 1
@@ -149,7 +149,7 @@ impl FromScope {
     fn table(&self, name: &TableQualifier) -> Result<Option<&TableScope>, IrError> {
         let mut matches = self.tables.iter().filter(|table| name.matches_scope(&table.scope_name));
         let first = matches.next();
-        // PostgreSQL resolves the table qualifier before the column name, so `orders.c`
+        // PostgreSQL: resolves the table qualifier before the column name, so `orders.c`
         // is ambiguous whenever two FROM items named `orders` (in different schemas) match.
         if first.is_some() && matches.next().is_some() {
             return Err(IrError::AmbiguousTable(name.name().clone()));
@@ -168,7 +168,7 @@ impl FromScope {
         self
     }
 
-    // SQL JOIN USING emits merged columns in USING order, then remaining left visible columns,
+    // SQL: JOIN USING emits merged columns in USING order, then remaining left visible columns,
     // then remaining right columns, while preserving original table namespaces and any USING alias.
     pub(super) fn extend_using(
         mut self,
