@@ -37,7 +37,7 @@ pub struct OrderKey {
     pub nulls: NullPlacement,
 }
 
-// References to one materialized result must agree on which tied rows survive.
+// SQL: References to one materialized result must agree on which tied rows survive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct LimitId(pub usize);
 
@@ -168,7 +168,7 @@ impl RelationalExpression {
     pub fn max_rows(&self) -> Option<u64> {
         match self {
             Self::Scan { .. } => None,
-            // A global aggregate emits exactly one row, even over empty input.
+            // SQL: A global aggregate emits exactly one row, even over empty input.
             Self::Aggregate { group_by, .. } if group_by.is_empty() => Some(1),
             Self::Filter { input, .. }
             | Self::Project { input, .. }
@@ -178,7 +178,7 @@ impl RelationalExpression {
             Self::Limit { input, limit } => {
                 Some(input.max_rows().map_or(limit.count, |rows| rows.min(limit.count)))
             }
-            // A LEFT JOIN keeps each unmatched left row once, padded with NULLs.
+            // SQL: A LEFT JOIN keeps each unmatched left row once, padded with NULLs.
             Self::Join { kind, left, right, .. } => match kind {
                 JoinKind::Semi | JoinKind::Anti => left.max_rows(),
                 JoinKind::Inner => left.max_rows()?.checked_mul(right.max_rows()?),

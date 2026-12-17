@@ -163,7 +163,7 @@ impl DivisionCheck {
     }
 
     fn fails(&self) -> TwoValued {
-        // PostgreSQL returns NaN for numeric NaN / 0, but infinity / 0 raises division by zero.
+        // PostgreSQL: returns NaN for numeric NaN / 0, but infinity / 0 raises division by zero.
         let nan = ScalarExpression::Literal(Literal::Numeric(Numeric::NaN));
         let evaluated = is_true(neq(self.numerator.clone(), nan));
         let zero = is_true(eq(self.denominator.clone(), int(0)));
@@ -172,7 +172,7 @@ impl DivisionCheck {
     }
 
     fn probe(&self, result: &Relation<'_>) -> Result<Probe, IrError> {
-        // PostgreSQL may fold a constant division during planning, even for an empty result.
+        // PostgreSQL: may fold a constant division during planning, even for an empty result.
         let rows = match self.evaluation {
             Evaluation::Constant => result.clone().count_rows(ColumnName::new("rows"))?,
             Evaluation::PerRow => result.clone(),

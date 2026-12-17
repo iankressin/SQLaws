@@ -88,7 +88,7 @@ fn error_kind(error: &TemporalError, ty: SqlType, input: &str) -> &'static str {
         SqlType::Timestamp => "timestamp",
         SqlType::TimestampTz => "timestamp with time zone",
         SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Numeric | SqlType::Opaque => {
-            unreachable!("not a temporal type")
+            panic!("not a temporal type: {ty}")
         }
     };
     let range_subject = if ty == SqlType::Date { "date" } else { "timestamp" };

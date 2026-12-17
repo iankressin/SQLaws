@@ -92,7 +92,7 @@ fn left_join_counterexamples_replay_only_when_they_break_the_law() {
     replay("distinct order ids satisfy the law", joined(), distinct_ids, order_payment_keys())
         .output("order_id payment_id", "1 10; 2 NULL")
         .check(&order_ids(), LawHolds);
-    // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
+    // SQL: LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
     let unpaid = orders_and_payments("1 100", "");
     replay("an unmatched order has a NULL payment", joined(), unpaid, order_payment_keys())
         .output("order_id payment_id", "1 NULL")
@@ -110,7 +110,7 @@ fn sum_counterexamples_replay_over_fan_outs_empty_and_omitted_tables() {
     replay("a fan-out counts an amount twice", fan_out_total, fan_out(), order_payment_keys())
         .output("order_id total", "1 100; 1 100")
         .check(&sum_law(), Replays);
-    // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
+    // SQL: SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
     replay("SUM over an empty table is NULL", summing(), orders(""), Vec::new())
         .output("total", "NULL")
         .check(&not_null_law("total"), Replays);
@@ -123,11 +123,11 @@ fn sum_counterexamples_replay_over_fan_outs_empty_and_omitted_tables() {
 
 #[test]
 fn nullable_columns_replay_by_nulls_distinct_and_not_null() {
-    // SQL UNIQUE NULLS NOT DISTINCT treats two NULL keys as duplicates; NULLS DISTINCT does not.
+    // SQL: UNIQUE NULLS NOT DISTINCT treats two NULL keys as duplicates; NULLS DISTINCT does not.
     selecting_all("two NULL keys", ("items", "k int", "NULL; NULL"))
         .check(&unique_law(&["k"], false), Replays)
         .check(&unique_law(&["k"], true), LawHolds);
-    // Under SQL NULLS DISTINCT, any NULL in a composite key makes that tuple distinct.
+    // SQL: under NULLS DISTINCT, any NULL in a composite key makes that tuple distinct.
     let null_pairs = ("pairs", "a int, b int not null", "NULL 1; NULL 1");
     selecting_all("two composite keys with a NULL", null_pairs)
         .check(&unique_law(&["a", "b"], false), Replays)
@@ -150,7 +150,7 @@ fn axioms_judge_the_counterexample_inputs() {
     replay("inputs that break a unique axiom", ids, orders("1 10; 1 20"), vec![unique_id()])
         .output("id", "1; 1")
         .check(&unique_law(&["id"], false), violated(unique_id()));
-    // SQL foreign keys are satisfied when the child column is NULL.
+    // SQL: foreign keys are satisfied when the child column is NULL.
     replay("a NULL foreign key child", child_keys(), payments("10 NULL"), vec![fk()])
         .output("order_id", "NULL")
         .check(&not_null_law("order_id"), Replays);
@@ -180,7 +180,7 @@ fn inputs_outside_the_schema_and_outputs_that_duckdb_does_not_return_are_rejecte
         .check(&not_null_law("amount"), BadInputs(text_in_int_column("orders", "amount", "abc")));
     let (expected, actual) = (rows("amount", "50"), rows("amount", "50; 50"));
     let missing_duplicate = OracleError::OutputBagMismatch { expected, actual };
-    // SQL tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
+    // SQL: tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
     replay("an output missing a duplicate row", amounts(), orders("1 50; 2 50"), Vec::new())
         .output("amount", "50")
         .check(&unique_law(&["amount"], false), WrongOutput(missing_duplicate));

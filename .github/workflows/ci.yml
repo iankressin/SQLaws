@@ -37,6 +37,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SQLWS_LAW_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.sha }}
+      SQLWS_POLICY_BASE: >-
+        ${{ github.event_name == 'pull_request' && 'HEAD^1'
+          || (github.event_name == 'push' && 'HEAD~1' || github.sha) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,5 +85,5 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: just,cargo-nextest
+          tool: just,cargo-nextest,cargo-insta
       - run: just test ci

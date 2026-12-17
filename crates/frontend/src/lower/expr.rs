@@ -92,7 +92,7 @@ impl Lowerer<'_> {
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
         let value = self.lower_expr(inner, cx)?;
-        // A partially NULL PostgreSQL composite satisfies neither IS NULL nor IS NOT NULL.
+        // PostgreSQL: a partially NULL composite satisfies neither IS NULL nor IS NOT NULL.
         if self.opaque_nulls == OpaqueNulls::Unconfirmed {
             let grouped = self.grouped_scope(cx, inner.span())?;
             let scope = grouped.as_ref().unwrap_or(cx.scope);
@@ -200,7 +200,7 @@ impl Lowerer<'_> {
         }
     }
 
-    // PostgreSQL types a numeric constant with a decimal point or an exponent, or an integer
+    // PostgreSQL: types a numeric constant with a decimal point or an exponent, or an integer
     // constant outside the bigint range, as numeric.
     fn lower_number_literal(&self, raw: &str, span: Span) -> Result<Literal> {
         if ["0x", "0X", "0b", "0B", "0o", "0O"].iter().any(|prefix| raw.starts_with(prefix)) {
@@ -227,7 +227,7 @@ fn is_untyped_literal(expr: &Expr) -> bool {
     )
 }
 
-// PostgreSQL folds consecutive literal signs before typing 2^31 and 2^63.
+// PostgreSQL: folds consecutive literal signs before typing 2^31 and 2^63.
 // A cast ends the literal, so negating a typed bigint keeps the bigint type.
 fn signed_boundary(op: UnaryOperator, inner: &Expr) -> Option<Literal> {
     if op != UnaryOperator::Minus {

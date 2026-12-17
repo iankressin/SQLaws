@@ -14,7 +14,7 @@ fn readme_sql_table_equals_the_generated_reference() {
         assert!(framed && row.matches(" | ").count() == 1, "every row has two cells: {row}");
     }
     assert_eq!(
-        &readme[start..end],
+        readme.get(start..end).expect("README markers define a valid slice"),
         sql_reference_table(),
         "edit crates/frontend/src/reference.rs, then copy sql_reference_table() into the README"
     );

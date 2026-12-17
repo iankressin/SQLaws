@@ -11,7 +11,7 @@ pub(super) enum Duplicates {
     Rejected,
     AllOnly,
     Counted,
-    // The extremum of a group is the same with or without its duplicates.
+    // SQL: The extremum of a group is the same with or without its duplicates.
     Ignored,
 }
 
@@ -93,5 +93,34 @@ impl Lowerer<'_> {
             (has_parameters.then_some(span), "parametric function"),
         ];
         self.reject_clauses(span, clauses)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlws_ir::AggFunc;
+
+    use super::{AGGREGATES, aggregate_named};
+
+    #[test]
+    fn every_agg_func_variant_is_registered_in_aggregates_table() {
+        let all = [AggFunc::Count, AggFunc::Sum, AggFunc::Avg, AggFunc::Min, AggFunc::Max];
+        let index = |func: AggFunc| match func {
+            AggFunc::Count => 0,
+            AggFunc::Sum => 1,
+            AggFunc::Avg => 2,
+            AggFunc::Min => 3,
+            AggFunc::Max => 4,
+        };
+        for func in all {
+            assert_eq!(all.get(index(func)), Some(&func));
+            let entry = AGGREGATES.iter().find(|(_, registered, _)| *registered == func);
+            let (sql_name, _, _) = entry.unwrap_or_else(|| {
+                panic!("AggFunc::{func:?} is missing from AGGREGATES in lower/functions.rs")
+            });
+            assert_eq!(sql_name.to_ascii_uppercase(), func.name());
+            assert!(aggregate_named(sql_name).is_some());
+        }
+        assert_eq!(AGGREGATES.len(), all.len());
     }
 }

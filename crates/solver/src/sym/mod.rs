@@ -55,12 +55,12 @@ impl SymBool {
         Bool::and(&[&self.is_null.not(), &self.val.not()])
     }
 
-    // SQL 3-valued logic: NOT UNKNOWN evaluates to UNKNOWN.
+    // SQL: 3-valued logic: NOT UNKNOWN evaluates to UNKNOWN.
     pub(crate) fn kleene_not(&self) -> Self {
         self.map(Bool::not)
     }
 
-    // SQL 3-valued logic: FALSE AND UNKNOWN is FALSE; TRUE AND UNKNOWN is UNKNOWN.
+    // SQL: 3-valued logic: FALSE AND UNKNOWN is FALSE; TRUE AND UNKNOWN is UNKNOWN.
     pub(crate) fn kleene_and(&self, other: &Self) -> Self {
         let def_false = Bool::or(&[&self.is_false(), &other.is_false()]);
         let def_true = Bool::and(&[&self.is_true(), &other.is_true()]);
@@ -68,7 +68,7 @@ impl SymBool {
         Self { is_null, val: def_true }
     }
 
-    // SQL 3-valued logic: TRUE OR UNKNOWN is TRUE; FALSE OR UNKNOWN is UNKNOWN.
+    // SQL: 3-valued logic: TRUE OR UNKNOWN is TRUE; FALSE OR UNKNOWN is UNKNOWN.
     pub(crate) fn kleene_or(&self, other: &Self) -> Self {
         let def_true = Bool::or(&[&self.is_true(), &other.is_true()]);
         let def_false = Bool::and(&[&self.is_false(), &other.is_false()]);
@@ -175,7 +175,7 @@ impl SymVal {
         matches!(self, Self::Numeric(_))
     }
 
-    // PostgreSQL implicitly casts an int operand to numeric when the other operand is numeric.
+    // PostgreSQL: implicitly casts an int operand to numeric when the other operand is numeric.
     pub(crate) fn to_numeric(&self) -> Result<SymNumeric> {
         if let Self::Int(sym) = self {
             return Ok(promote_int_to_numeric(sym));
@@ -226,13 +226,13 @@ impl SymVal {
         }
     }
 
-    // SQL 3-valued logic: comparing with NULL using = or != evaluates to UNKNOWN.
+    // SQL: 3-valued logic: comparing with NULL using = or != evaluates to UNKNOWN.
     pub(crate) fn sql_eq(&self, other: &Self) -> Result<SymBool> {
         let is_null = Bool::or(&[self.is_null(), other.is_null()]);
         Ok(SymBool { is_null, val: self.vals_eq(other)? })
     }
 
-    // SQL IS NOT DISTINCT FROM treats NULL as equal to NULL and yields 2-valued TRUE or FALSE.
+    // SQL: IS NOT DISTINCT FROM treats NULL as equal to NULL and yields 2-valued TRUE or FALSE.
     pub(crate) fn is_not_distinct_from(&self, other: &Self) -> Result<Bool> {
         let vals_eq = self.vals_eq(other)?;
         let (l_null, r_null) = (self.is_null(), other.is_null());
@@ -281,7 +281,7 @@ pub(crate) fn lookup_table<'a>(inputs: &'a SymInputs, table: &TableName) -> Resu
     inputs.get(table).ok_or_else(|| SolverError::invariant(format!("unknown table `{table}`")))
 }
 
-// SQL SUM ignores NULLs and returns NULL over zero non-NULL rows; val holds COALESCE(SUM(col), 0).
+// SQL: SUM ignores NULLs and returns NULL over zero non-NULL rows; val holds COALESCE(SUM(col), 0).
 /// Sums the values whose flag holds. A flagged value must not be NULL; the sum is NULL when no
 /// flag holds.
 pub(crate) fn sum_ints<'a>(

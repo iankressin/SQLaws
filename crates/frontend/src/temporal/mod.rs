@@ -145,7 +145,7 @@ pub(crate) fn parse_timestamptz(
     timestamp.ok_or_else(|| target.out_of_range(input))
 }
 
-// A literal's own zone overrides the session time zone. PostgreSQL's date and timestamp
+// PostgreSQL: A literal's own zone overrides the session time zone. PostgreSQL's date and timestamp
 // (without time zone) input checks that zone and then ignores it.
 fn input_offset(
     zone: &InputZone,
@@ -183,7 +183,7 @@ fn date_value(date: YearMonthDay) -> Option<Date> {
 fn local_micros(civil: &CivilInput) -> Option<i64> {
     let days = days_since_2000(civil.date)?;
     let micros = days.checked_mul(MICROS_PER_DAY)?.checked_add(civil.time.total_micros()?)?;
-    // PostgreSQL rejects a timestamp whose date lies before 1999-12-31 but whose time of day
+    // PostgreSQL: rejects a timestamp whose date lies before 1999-12-31 but whose time of day
     // (which may exceed 24 hours in run-together `hhmmss` input) carries it past 2000-01-01.
     if micros > 0 && days < -1 {
         return None;

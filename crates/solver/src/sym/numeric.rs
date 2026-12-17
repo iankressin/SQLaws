@@ -6,7 +6,7 @@ use crate::z3_ops::{real_zero, z3_or, z3_sum_reals};
 
 use super::{Nullable, SymInt, SymVal};
 
-// PostgreSQL numeric values are -Infinity, a finite decimal, Infinity or NaN, ordered in that
+// PostgreSQL: numeric values are -Infinity, a finite decimal, Infinity or NaN, ordered in that
 // sequence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NumericKind {
@@ -76,12 +76,12 @@ impl SymNumericVal {
         self.kind.eq(kind.ast())
     }
 
-    // PostgreSQL numeric equality compares values: NaN = NaN, Infinity = Infinity and 1.0 = 1.00.
+    // PostgreSQL: numeric equality compares values: NaN = NaN, Infinity = Infinity and 1.0 = 1.00.
     pub(crate) fn equals(&self, other: &Self) -> Bool {
         Bool::and(&[&self.kind.eq(&other.kind), &self.finite.eq(&other.finite)])
     }
 
-    // PostgreSQL negation swaps -Infinity and Infinity and leaves NaN unchanged.
+    // PostgreSQL: negation swaps -Infinity and Infinity and leaves NaN unchanged.
     pub(crate) fn negate(&self) -> Self {
         let swapped = Int::from_i64(NumericKind::NegInfinity.code() + NumericKind::Infinity.code())
             - &self.kind;
@@ -89,7 +89,7 @@ impl SymNumericVal {
         Self { kind, finite: self.finite.unary_minus() }
     }
 
-    // PostgreSQL numeric addition is NaN if either side is NaN or the sides are opposite
+    // PostgreSQL: numeric addition is NaN if either side is NaN or the sides are opposite
     // infinities, an infinity if either side is one, and the exact sum otherwise.
     pub(crate) fn add(&self, other: &Self) -> Self {
         let either = |kind| Bool::or(&[&self.is_kind(kind), &other.is_kind(kind)]);
@@ -107,7 +107,7 @@ impl SymNumericVal {
         Self::with_kind(kind, &Real::add(&[&self.finite, &other.finite]))
     }
 
-    // PostgreSQL numeric subtraction adds the negated right operand.
+    // PostgreSQL: numeric subtraction adds the negated right operand.
     pub(crate) fn sub(&self, other: &Self) -> Self {
         self.add(&other.negate())
     }
@@ -120,7 +120,7 @@ fn kind_by_precedence(is_nan: &Bool, has_infinity: &Bool, has_neg_infinity: &Boo
     is_nan.ite(&NumericKind::NaN.ast(), &signed)
 }
 
-// PostgreSQL casts int to numeric exactly.
+// PostgreSQL: casts int to numeric exactly.
 pub(crate) fn promote_int_to_numeric(value: &SymInt) -> SymNumeric {
     value.map(|int| SymNumericVal::finite(Real::from_int(int)))
 }
@@ -159,7 +159,7 @@ impl NumericSumTerms {
         self.actives.push(active);
     }
 
-    // SQL SUM ignores NULLs and returns NULL over zero non-NULL rows; val holds
+    // SQL: SUM ignores NULLs and returns NULL over zero non-NULL rows; val holds
     // COALESCE(SUM(col), 0). PostgreSQL's numeric SUM is NaN if any input is NaN or both
     // infinities appear, an infinity if only that infinity appears, and the exact sum otherwise.
     fn total(&self) -> SymNumeric {
