@@ -62,7 +62,7 @@ fn candidates(
 }
 
 fn precedes(left: &Candidate, right: &Candidate, keys: &[OrderKey]) -> Result<Bool> {
-    // Any subset of tied rows may fill the cutoff. Choose that subset first, then break ties by slot.
+    // SQL: ORDER BY ... LIMIT leaves tied rows at the cutoff unconstrained; any tied subset may win.
     let mut before = if left.slot < right.slot {
         Bool::or(&[&left.preferred, &right.preferred.not()])
     } else {

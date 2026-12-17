@@ -112,7 +112,7 @@ impl BoundFlags {
     pub(super) const DEFAULT: Self = Self { lower_inclusive: true, upper_inclusive: false };
     const DATERANGE_CANONICAL: Self = Self { lower_inclusive: true, upper_inclusive: false };
 
-    // PostgreSQL's range_parse_flags: exactly two bytes, `[` or `(` then `]` or `)`.
+    // PostgreSQL: range_parse_flags: exactly two bytes, `[` or `(` then `]` or `)`.
     pub(super) fn parse(flags: &str) -> Result<Self, RangeError> {
         let invalid = || RangeError::InvalidBoundFlags { flags: flags.to_owned() };
         let [lower, upper] = flags.as_bytes() else { return Err(invalid()) };
@@ -122,12 +122,12 @@ impl BoundFlags {
     }
 }
 
-// PostgreSQL's range brackets: `[` and `]` include the bound beside them, `(` and `)` exclude it.
+// PostgreSQL: range brackets: `[` and `]` include the bound beside them, `(` and `)` exclude it.
 fn is_inclusive(bracket: char, inclusive: char, exclusive: char) -> Option<bool> {
     (bracket == inclusive || bracket == exclusive).then_some(bracket == inclusive)
 }
 
-// PostgreSQL's range_parse: optional leading whitespace, `empty` in any case, or a bracket,
+// PostgreSQL: range_parse: optional leading whitespace, `empty` in any case, or a bracket,
 // two comma-separated bounds (empty means unbounded) and a closing bracket.
 pub(super) fn parse_range_text(input: &str) -> Result<RangeText, MalformedRangeDetail> {
     let rest = input.trim_start_matches(is_c_space);
@@ -154,7 +154,7 @@ pub(super) fn parse_range_text(input: &str) -> Result<RangeText, MalformedRangeD
     Ok(RangeText::Bounds { lower, upper, flags: BoundFlags { lower_inclusive, upper_inclusive } })
 }
 
-// PostgreSQL's range_parse_bound: double quotes group text (a doubled quote inside quotes is a
+// PostgreSQL: range_parse_bound: double quotes group text (a doubled quote inside quotes is a
 // literal quote), a backslash escapes the next character, and nothing is trimmed.
 fn parse_bound(chars: &mut Peekable<Chars<'_>>) -> Result<Option<String>, MalformedRangeDetail> {
     if matches!(chars.peek(), Some(',' | ')' | ']')) {
@@ -180,12 +180,12 @@ fn parse_bound(chars: &mut Peekable<Chars<'_>>) -> Result<Option<String>, Malfor
     }
 }
 
-// PostgreSQL skips C isspace() characters, which include vertical tab and form feed.
+// PostgreSQL: skips C isspace() characters, which include vertical tab and form feed.
 const fn is_c_space(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r')
 }
 
-// PostgreSQL's make_range: range_serialize rejects lower > upper and turns equal bounds that are
+// PostgreSQL: make_range: range_serialize rejects lower > upper and turns equal bounds that are
 // not both inclusive into the empty range; daterange is then canonicalized to `[)` form.
 pub(super) fn make_range(
     range_type: RangeType,
@@ -216,7 +216,7 @@ fn serialize_range(
     }
 }
 
-// PostgreSQL's daterange_canonical: a finite exclusive lower bound becomes the next day inclusive,
+// PostgreSQL: daterange_canonical: a finite exclusive lower bound becomes the next day inclusive,
 // a finite inclusive upper bound the next day exclusive; `infinity` values are left unchanged.
 fn canonical_date_bound(
     bound: RangeBound,
@@ -231,7 +231,7 @@ fn canonical_date_bound(
     Ok(RangeBound { value, inclusive: canonical_inclusive })
 }
 
-// SQL range containment: elem <@ range is NULL for a NULL element, FALSE for the empty range, and
+// SQL: range containment: elem <@ range is NULL for a NULL element, FALSE for the empty range, and
 // otherwise checks each bounded side, inclusive or exclusive.
 pub(super) fn containment(
     element: ScalarExpression,
@@ -279,10 +279,18 @@ mod tests {
         ConstRange::Bounded { lower, upper }
     }
 
-    fn made(range_type: RangeType, text: &str) -> Result<ConstRange, RangeBuildError> {
+    fn bounded_range(
+        range_type: RangeType,
+        text: &str,
+    ) -> (Option<RangeBound>, Option<RangeBound>) {
         let ConstRange::Bounded { lower, upper } = range(range_type, text) else {
             panic!("bounded range text {text}")
         };
+        (lower, upper)
+    }
+
+    fn made(range_type: RangeType, text: &str) -> Result<ConstRange, RangeBuildError> {
+        let (lower, upper) = bounded_range(range_type, text);
         make_range(range_type, lower, upper)
     }
 

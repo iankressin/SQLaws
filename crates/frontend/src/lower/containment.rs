@@ -66,7 +66,7 @@ impl Lowerer<'_> {
         range_type: RangeType,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        // PostgreSQL resolves an unknown-typed literal beside a range as a range (range <@ range),
+        // PostgreSQL: resolves an unknown-typed literal beside a range as a range (range <@ range),
         // never as an element, so it fails unless it is a valid range literal.
         if let Some((text, span)) = single_quoted(unwrap_nested(element)) {
             self.range_from_text(range_type, text, span)?;
@@ -100,7 +100,7 @@ impl Lowerer<'_> {
         self.range_from_text(range_type, text, span)
     }
 
-    // PostgreSQL's range_in: parse the range syntax, then read each bound with the subtype's input
+    // PostgreSQL: range_in: parse the range syntax, then read each bound with the subtype's input
     // function under the session settings.
     fn range_from_text(&self, range_type: RangeType, text: &str, span: Span) -> Result<ConstRange> {
         let parsed = parse_range_text(text).map_err(|detail| {
@@ -137,7 +137,7 @@ impl Lowerer<'_> {
         build_range(range_type, [lower, upper], flags.unwrap_or(BoundFlags::DEFAULT), span)
     }
 
-    // A NULL constructor bound leaves that side unbounded; a bound of a narrower temporal type is
+    // PostgreSQL: A NULL constructor bound leaves that side unbounded; a bound of a narrower temporal type is
     // implicitly cast to the range subtype, as PostgreSQL resolves the constructor call. A typed
     // NULL bound must have such a type too, since PostgreSQL resolves the call before evaluating.
     fn range_bound_arg(
@@ -180,7 +180,7 @@ impl Lowerer<'_> {
         Err(self.unsupported("range bound flags that are not a string literal", arg.span()))
     }
 
-    // PostgreSQL resolves the flags argument as text, so an untyped NULL or a NULL cast to a text
+    // PostgreSQL: resolves the flags argument as text, so an untyped NULL or a NULL cast to a text
     // type is a NULL flags argument.
     fn is_null_text(&self, arg: &Expr, cx: &mut ExprCx<'_>) -> Result<bool> {
         if let Expr::Value(ValueWithSpan { value: Value::Null, .. }) = arg {
