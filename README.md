@@ -565,13 +565,15 @@ Use a fixed value for a parameterized `LIMIT` or `LIKE` pattern. Unknown names, 
 
 ### Check on save
 
-Install the language server alongside the CLI and make sure your editor can find both on `PATH`.
+Install SQLWS for [VS Code](https://marketplace.visualstudio.com/items?itemName=IanGuimaraes.sqlws) or [Cursor](https://open-vsx.org/extension/IanGuimaraes/sqlws). The Apple silicon Mac package includes the language server and checker. For the portable package, install both with `cargo install --locked sqlws-lsp sqlws`. See the [editor setup guide](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md#vs-code-and-cursor) for configuration.
+
+For [Neovim 0.11+](https://github.com/iankressin/sqlws/blob/main/editors/nvim/sqlws.lua) or [another LSP editor](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md), install the language server alongside the CLI and make sure your editor can find both on `PATH`.
 
 ```sh
 cargo install --locked --git https://github.com/iankressin/sqlws sqlws-lsp
 ```
 
-Use the [Neovim 0.11+ configuration](https://github.com/iankressin/sqlws/blob/main/editors/nvim/sqlws.lua) or [set up another LSP editor](https://github.com/iankressin/sqlws/blob/main/docs/lsp.md). The server looks for the nearest `schema.toml` up to your workspace root.
+The server looks for the nearest `schema.toml` up to your workspace root.
 
 Save your SQL file to run the checks. Hover over a law to see its result and any rows that break it.
 

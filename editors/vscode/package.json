@@ -1,0 +1,121 @@
+{
+  "name": "sqlws",
+  "displayName": "SQLWS — SQL Query Verification",
+  "description": "Check SQL queries for duplicate rows, missing records and incorrect totals. See proofs and counterexamples on save using a local schema.",
+  "publisher": "IanGuimaraes",
+  "version": "0.1.1",
+  "private": true,
+  "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#102B3B",
+    "theme": "dark"
+  },
+  "homepage": "https://github.com/iankressin/sqlws",
+  "bugs": {
+    "url": "https://github.com/iankressin/sqlws/issues"
+  },
+  "license": "(MIT OR Apache-2.0)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iankressin/sqlws.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "sql",
+    "postgresql",
+    "verification",
+    "testing",
+    "database",
+    "sqlws"
+  ],
+  "main": "./extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onLanguage:sql"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "SQLWS runs local executables to analyze SQL and check saved queries."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "SQLWS needs file-backed queries and schemas."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "sqlws.checkSavedQuery",
+        "category": "SQLWS",
+        "title": "Check Saved Query",
+        "enablement": "editorLangId == sql && resourceScheme == file && isWorkspaceTrusted"
+      },
+      {
+        "command": "sqlws.restartServer",
+        "category": "SQLWS",
+        "title": "Restart Language Server",
+        "enablement": "isWorkspaceTrusted"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "sqlws.checkSavedQuery",
+          "when": "editorLangId == sql && resourceScheme == file"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "SQLWS",
+      "properties": {
+        "sqlws.serverPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to sqlws-lsp. Leave empty to use the bundled server or find it on PATH or in Cargo's bin directory."
+        },
+        "sqlws.checkerPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to the sqlws checker. Leave empty for automatic discovery. Editing works without the checker."
+        },
+        "sqlws.schemaPath": {
+          "type": "string",
+          "default": "",
+          "scope": "window",
+          "description": "Schema TOML file, absolute or relative to each workspace root. Leave empty to use the nearest schema.toml."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/paths.js",
+    "test:editor": "node test/run.js",
+    "package": "node package.js",
+    "package:native": "node package.js --native"
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.13"
+    }
+  }
+}

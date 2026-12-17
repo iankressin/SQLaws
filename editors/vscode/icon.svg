@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="panel" x2=".7" y2="1">
+      <stop stop-color="#154157"/>
+      <stop offset="1" stop-color="#0A1C2E"/>
+    </linearGradient>
+    <mask id="gap">
+      <path fill="white" d="M0 0H256V256H0Z"/>
+      <path fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round"
+        stroke-width="43" d="M124 176l32 32 64-75"/>
+    </mask>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="56" fill="url(#panel)"/>
+  <g fill="none" stroke="#E9F8FC" stroke-width="14" stroke-linecap="round" mask="url(#gap)">
+    <path d="M48 75v100a70 25 0 0 0 140 0V75M48 121a70 25 0 0 0 140 0"/>
+    <ellipse cx="118" cy="75" rx="70" ry="25" fill="#2A5369"/>
+  </g>
+  <path fill="none" stroke="#5EF1AB" stroke-width="19" stroke-linecap="round"
+    stroke-linejoin="round" d="M124 176l32 32 64-75"/>
+</svg>

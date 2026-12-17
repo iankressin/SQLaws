@@ -1,5 +1,64 @@
 # Check SQLWS laws in your editor
 
+## VS Code and Cursor
+
+Search for `@id:IanGuimaraes.sqlws` in the Extensions view. The [SQLWS extension](../editors/vscode/README.md)
+is available on [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=IanGuimaraes.sqlws)
+for VS Code and [Open VSX](https://open-vsx.org/extension/IanGuimaraes/sqlws)
+for Cursor. If Cursor doesn't list the version you need yet, download the VSIX
+from Open VSX and run **Extensions: Install from VSIX...**.
+
+If you installed `iankressin.sqlws` from the website, uninstall it before
+installing `IanGuimaraes.sqlws` so that only one language client starts.
+
+The Apple silicon Mac package includes both tools. With the portable package,
+install the language server and checker with `cargo install --locked sqlws-lsp sqlws`.
+
+Open a trusted folder and a file in **SQL** language mode. Try the
+[sample query](#try-a-check). Type `-- @` for directives and `-- @law ` for law
+snippets. Hover over a law for examples and results. Run **SQLWS: Check Saved
+Query** to repeat a check. Editing clears the previous results.
+
+Set `sqlws.schemaPath` to override schema discovery. Use **User** settings
+for `sqlws.serverPath` and `sqlws.checkerPath` to override either executable
+with an absolute path. Check **Output → SQLWS** for startup errors.
+
+### Build and install a VSIX
+
+From the repository root, build a VSIX for your machine with Node.js 22+
+and the [Rust toolchain](../CONTRIBUTING.md#toolchain).
+
+```sh
+cd editors/vscode
+npm ci
+npm run package:native
+```
+
+Run **Extensions: Install from VSIX...** and select the generated
+platform-specific file in `editors/vscode`. It includes both tools. For a
+portable VSIX, use `npm run package` and [install the tools separately](#install-the-tools-separately).
+
+### Test the extension from a checkout
+
+From `editors/vscode`, run `npm test` to test tool discovery.
+Run `npm run test:editor` to build the Rust tools and test the extension.
+It downloads stable VS Code by default and uses a temporary profile and
+workspace. Set `SQLWS_TEST_EDITOR` to the full path of a local editor
+executable to test another build. On macOS, test Cursor with the following
+command.
+
+```sh
+SQLWS_TEST_EDITOR=/Applications/Cursor.app/Contents/MacOS/Cursor npm run test:editor
+```
+
+To test an installed copy, set `SQLWS_TEST_EXTENSION` to its absolute
+extension directory. The test verifies that both bundled programs are
+executable. For the portable package, run `npm run test:editor -- --portable`
+with the same variable set to the portable installation. That test puts
+the checkout's release tools on the test editor's `PATH`.
+
+## Install the tools separately
+
 Install the language server from the repository root for directive highlighting,
 completion, hover help and live diagnostics. Editing works without Z3.
 
@@ -27,6 +86,8 @@ hints refresh to reflect checks and schema changes that happened while it
 was hidden. Hints you switched off stay off. The configuration leaves your
 keymaps and SQL highlighting in place. Files without SQLWS directives stay quiet.
 
+## Try a check
+
 Save [the example schema](../crates/cli/tests/fixtures/schemas/schema.toml) as
 `schema.toml` in a new directory. Create `orders.sql` beside it and save this
 query.
@@ -34,7 +95,9 @@ query.
 ```sql
 -- @law unique(order_id)
 -- @law not_null(order_id)
--- @law preserves_sum(orders.amount -> total_amount)
+-- @law preserves_sum(
+--   orders.amount -> total_amount
+-- )
 SELECT o.order_id, o.amount AS total_amount
 FROM orders o
 LEFT JOIN payments p ON o.order_id = p.order_id
@@ -44,6 +107,8 @@ An order can match several payments. Each match repeats the order ID and
 amount, so the first and third laws fail. The ID still comes from the
 non-null column on the left. The second law shows **Proven up to 3 rows/table**.
 That proof covers inputs with at most three rows in each table.
+
+In Neovim, use the following controls.
 
 - Press `K` on `unique` to see the syntax, an example, the violation, both
   input tables and the query output. Hover also shows proofs when hints are off.

@@ -122,7 +122,10 @@ local function worked_example()
   assert(vim.fn.writefile({
     '-- @law unique(order_id)',
     '-- @law not_null(order_id)',
-    '-- @law preserves_sum(orders.amount -> total_amount)',
+    '-- @law preserves_sum(',
+    '--   orders.amount -> total_amount,',
+    '--   filtered = false',
+    '-- )',
     'SELECT o.order_id, o.amount AS total_amount',
     'FROM orders o',
     'LEFT JOIN payments p ON o.order_id = p.order_id',
@@ -135,6 +138,23 @@ local function worked_example()
   local types = client.server_capabilities.semanticTokensProvider.legend.tokenTypes
   assert(types[tokens.data[4] + 1] == 'keyword', 'Expected a directive keyword')
   assert(types[tokens.data[9] + 1] == 'function', 'Expected a law name')
+
+  local function expect_token(row, text, kind)
+    local source = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+    local start = assert(source:find(text, 1, true)) - 1
+    local line, col = 0, 0
+    for i = 1, #tokens.data, 5 do
+      local delta, offset, length, id = unpack(tokens.data, i, i + 3)
+      line = line + delta
+      col = delta == 0 and col + offset or offset
+      if line == row and col == start and length == #text and types[id + 1] == kind then return end
+    end
+    error(('Missing %s token for %s at %d:%d'):format(kind, text, row, start))
+  end
+  expect_token(3, 'total_amount', 'variable')
+  expect_token(3, '->', 'operator')
+  expect_token(4, 'filtered', 'parameter')
+  expect_token(4, 'false', 'keyword')
 
   vim.cmd('silent write')
   local violations, hints = await_results(buf, 2, 1)

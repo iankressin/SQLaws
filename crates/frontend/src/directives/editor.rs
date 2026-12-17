@@ -1,13 +1,15 @@
 use sqlws_ir::LawName;
 use sqlws_laws::{Param, params};
 
-use super::scan::{SPACE_OR_TAB, Segment, closing_quote, next_segment};
+use super::scan::{
+    SPACE_OR_TAB, Segment, closing_quote, continuation_body, next_segment, scan_law_tail,
+};
 use super::{DirectiveHead, DirectiveKind, parse_directive_head, split_bare_word};
 use crate::span::TextSpan;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DirectiveLine {
-    #[doc = "From the `@` through trailing spaces, excluding the line ending."]
+    #[doc = "From the `@` through the directive, including any law continuations."]
     pub span: TextSpan,
     pub placement: DirectivePlacement,
     #[doc = "Absent for a header prefix such as `@` or `@la`."]
@@ -58,7 +60,7 @@ pub fn scan_directives(sql: &str) -> Vec<DirectiveLine> {
             }
             Segment::Blank | Segment::BlockComment(_, _) => continue,
         };
-        lines.extend(scan_line(sql, start, next_pos, site));
+        lines.extend(scan_line(sql, start, &mut pos, site));
     }
     lines
 }
@@ -66,15 +68,16 @@ pub fn scan_directives(sql: &str) -> Vec<DirectiveLine> {
 fn scan_line(
     sql: &str,
     start: usize,
-    end: usize,
+    next_pos: &mut usize,
     placement: DirectivePlacement,
 ) -> Option<DirectiveLine> {
-    let offset = start + sql.get(start..end)?.find('@')?;
-    let mut text = sql.get(offset..end)?;
+    let offset = start + sql.get(start..*next_pos)?.find('@')?;
+    let mut text = sql.get(offset..*next_pos)?;
     if placement == DirectivePlacement::Block {
         text = text.strip_suffix("*/").unwrap_or(text);
     }
     let text = text.lines().next()?.trim_end_matches('\r');
+    let mut span = TextSpan { offset, len: text.len() };
     let header = placement == DirectivePlacement::Header;
     let (kind, len) = match parse_directive_head(text)? {
         DirectiveHead::Known(kind, tail) => (Some(kind), text.len() - tail.len()),
@@ -90,9 +93,13 @@ fn scan_line(
     };
     let mut tokens = vec![token(DirectiveTokenKind::Directive, offset, len)];
     if let Some(directive) = kind {
-        scan_tail(text.get(len..)?, offset + text.len(), directive, &mut tokens);
+        if header && directive == DirectiveKind::Law {
+            (span, *next_pos) = scan_law_tail(sql, text.get(len..)?, span, *next_pos, |_| {});
+        }
+        let end = offset + span.len;
+        scan_tail(sql.get(offset + len..end)?, end, directive, &mut tokens);
     }
-    Some(DirectiveLine { span: TextSpan { offset, len: text.len() }, placement, kind, tokens })
+    Some(DirectiveLine { span, placement, kind, tokens })
 }
 
 const fn token(kind: DirectiveTokenKind, offset: usize, len: usize) -> DirectiveToken {
@@ -121,7 +128,17 @@ fn scan_tail(rest: &str, end: usize, directive: DirectiveKind, tokens: &mut Vec<
             option_key = None;
             first.len_utf8()
         };
-        rest = rest.get(len..).unwrap_or_default().trim_start_matches(SPACE_OR_TAB);
+        rest = skip_argument_space(rest.get(len..).unwrap_or_default());
+    }
+}
+
+fn skip_argument_space(mut rest: &str) -> &str {
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', '\r']);
+        let Some(body) = rest.strip_prefix('\n').and_then(continuation_body) else {
+            return rest;
+        };
+        rest = body;
     }
 }
 
@@ -136,7 +153,7 @@ fn argument_token(
         return Some((DirectiveTokenKind::Identifier, len));
     }
     if let Some((word, tail)) = split_bare_word(text) {
-        let kind = if tail.trim_start_matches(SPACE_OR_TAB).starts_with('=') {
+        let kind = if skip_argument_space(tail).starts_with('=') {
             DirectiveTokenKind::Option
         } else if matches!(word, "true" | "false")
             && options

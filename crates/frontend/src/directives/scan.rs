@@ -53,24 +53,38 @@ pub(super) fn collect_law_tail<'a>(
     sql: &'a str,
     first_tail: &'a str,
     first_span: TextSpan,
-    mut next_pos: usize,
+    next_pos: usize,
 ) -> (Cow<'a, str>, TextSpan, usize) {
-    let mut state = ParenState::BeforeOpen.advance(first_tail);
-    if !first_tail.starts_with(SPACE_OR_TAB) || !state.is_open() {
-        return (Cow::Borrowed(first_tail), first_span, next_pos);
+    let mut combined = Cow::Borrowed(first_tail);
+    let (span, next_pos) = scan_law_tail(sql, first_tail, first_span, next_pos, |body| {
+        let text = combined.to_mut();
+        text.push('\n');
+        text.push_str(body);
+    });
+    (combined, span, next_pos)
+}
+
+pub(super) fn scan_law_tail(
+    sql: &str,
+    first_tail: &str,
+    first_span: TextSpan,
+    mut next_pos: usize,
+    mut on_continuation: impl FnMut(&str),
+) -> (TextSpan, usize) {
+    if !first_tail.starts_with(SPACE_OR_TAB) {
+        return (first_span, next_pos);
     }
-    let mut combined = first_tail.to_owned();
+    let mut state = ParenState::BeforeOpen.advance(first_tail);
     let mut span_end = first_span.offset + first_span.len;
     while state.is_open()
         && let Some(line) = next_continuation_line(sql, next_pos)
     {
-        combined.push('\n');
-        combined.push_str(line.body);
+        on_continuation(line.body);
         span_end = line.content_end.unwrap_or(span_end);
         next_pos = line.next_pos;
         state = state.advance(line.body);
     }
-    (Cow::Owned(combined), from_byte_range(first_span.offset..span_end), next_pos)
+    (from_byte_range(first_span.offset..span_end), next_pos)
 }
 
 struct ContinuationLine<'a> {
@@ -79,10 +93,13 @@ struct ContinuationLine<'a> {
     next_pos: usize,
 }
 
+pub(super) fn continuation_body(rest: &str) -> Option<&str> {
+    rest.trim_start_matches(SPACE_OR_TAB).strip_prefix("--")
+}
+
 fn next_continuation_line(sql: &str, pos: usize) -> Option<ContinuationLine<'_>> {
-    let rest = sql.get(pos..)?;
-    let after_dashes = rest.trim_start_matches(SPACE_OR_TAB).strip_prefix("--")?;
-    let body_start = pos + rest.len() - after_dashes.len();
+    let after_dashes = continuation_body(sql.get(pos..)?)?;
+    let body_start = sql.len() - after_dashes.len();
     let (line, next_pos) = comment_line(sql, body_start);
     if line.trim_start_matches(SPACE_OR_TAB).starts_with('@') {
         return None;
