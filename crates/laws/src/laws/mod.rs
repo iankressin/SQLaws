@@ -5,6 +5,7 @@ mod finite;
 mod foreign_key;
 mod no_overlap;
 mod not_null;
+mod on_empty;
 mod preserves_count;
 mod preserves_sum;
 mod returns;
@@ -76,6 +77,7 @@ pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<returns::Returns>(Forms::Law, QueryInput::Descriptor),
     LawDef::of::<same_as::SameAs>(Forms::Law, QueryInput::CheckedRows),
     LawDef::of::<deterministic::Deterministic>(Forms::Law, QueryInput::CheckedRows),
+    LawDef::of::<on_empty::OnEmpty>(Forms::Law, QueryInput::CheckedRows),
 ];
 
 pub(crate) fn bound<T>(

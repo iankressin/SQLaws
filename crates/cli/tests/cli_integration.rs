@@ -741,6 +741,49 @@ fn deterministic_rejects_volatile_functions_and_unordered_limits() {
 }
 
 #[test]
+fn on_empty_reports_the_row_count_width_and_value() {
+    let root = Path::new(FIXTURES).join("laws/on_empty");
+    for (file, detail) in [
+        ("global_count", "expected no rows on empty input, got 1"),
+        ("no_scalar", "expected one row on empty input, got 0"),
+        ("multiple_columns", "expected one column on empty input, got 2"),
+        ("null_sum", "expected zero on empty input, got NULL"),
+        ("default_max", "expected null on empty input, got 0"),
+    ] {
+        let path = format!("fail/{file}.sql");
+        let run = run_sqlws_in(&root, "schema.toml", &[&path], &[]);
+        assert_eq!(run.code, Some(1), "{path}: {}", run.stderr);
+        assert!(run.stdout.contains(detail), "{path}: {}", run.stdout);
+    }
+}
+
+#[test]
+fn on_empty_uses_mathematical_integers_even_across_postgresql_overflow() {
+    let schema = fixture("laws/on_empty/schema.toml");
+    for (contract, expression) in [
+        ("zero", "COALESCE(MAX(score), 2147483647) + 1 - 2147483648"),
+        ("null", "SUM(score) + (2147483647 + 1)"),
+        ("no_rows", "2147483647 + 1"),
+    ] {
+        let sql = format!("-- @law on_empty({contract})\nSELECT {expression} AS n FROM players");
+        let report = run_sqlws(&schema, &["--query", &sql], &[]);
+        assert_eq!(report.code, Some(0), "{sql}: {} {}", report.stderr, report.stdout);
+        assert!(report.stdout.contains(&format!("PASS  on_empty({contract})")), "{sql}");
+    }
+}
+
+#[test]
+fn on_empty_does_not_restrict_other_laws_to_empty_tables() {
+    let schema = fixture("laws/on_empty/schema.toml");
+    let sql = "-- @law on_empty(no_rows)\n-- @law not_null(score)\nSELECT score FROM players";
+    let report = run_sqlws(&schema, &["--query", sql], &[]);
+    assert_eq!(report.code, Some(1), "{}", report.stderr);
+    assert!(report.stdout.contains("PASS  on_empty(no_rows)"), "{}", report.stdout);
+    assert!(report.stdout.contains("FAIL  not_null(score)"), "{}", report.stdout);
+    assert!(report.stdout.contains("1 input row"), "{}", report.stdout);
+}
+
+#[test]
 fn editor_comparisons_require_the_exact_checked_sources() {
     let root = Path::new(FIXTURES).join("laws/same_as");
     let read = |name| fs::read_to_string(root.join(name)).unwrap();

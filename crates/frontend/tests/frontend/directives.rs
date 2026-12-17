@@ -174,6 +174,7 @@ at_least_once | at_least_once(orders) | orders
 finite | finite(amount) | amount
 returns | returns(order_id integer, amount numeric(12, 2)) | order_id, amount
 same_as | same_as(\"prior.sql\") | \"prior.sql\"
+on_empty | on_empty(zero) | zero
 ";
 
 #[test]
@@ -553,6 +554,13 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law not_null(a, b) | too many arguments for `not_null`
 @law deterministic(id) | too many arguments for `deterministic`
 @law deterministic(by = id) | `deterministic` takes no option `by`
+@law on_empty() | expected `zero`, `null`, or `no_rows`
+@law on_empty(none) | expected `zero`, `null`, or `no_rows`
+@law on_empty(0) | expected `zero`, `null`, or `no_rows`
+@law on_empty("zero") | expected `zero`, `null`, or `no_rows`
+@law on_empty('null') | expected `zero`, `null`, or `no_rows`
+@law on_empty(zero, null) | too many arguments for `on_empty`
+@law on_empty(expected = zero) | `on_empty` takes no option `expected`
 @law unique(id, nulls_distinct = true, amount) | positional argument after an option
 @law unique(id, nulls_distinct = true,) | expected identifier
 @law unique(id, nulls_distinct = true, nulls_distinct = false) | `nulls_distinct` is given twice
@@ -1092,6 +1100,12 @@ fn deterministic_requires_confirmation_for_opaque_null_tests_at_a_cutoff() {
 }
 
 #[test]
+fn on_empty_requires_confirmation_for_opaque_null_tests_in_filters() {
+    let query = "SELECT COUNT(*) AS n FROM t WHERE x IS NOT NULL";
+    require_opaque_confirmation("on_empty(zero)", query);
+}
+
+#[test]
 fn same_as_checks_opaque_null_tests_in_both_statements() {
     let prior = "SELECT id FROM t";
     let compare = |schema: &SchemaSpec, query: &str, reference: &str| {
@@ -1164,6 +1178,28 @@ fn deterministic_binds_without_arguments_only_as_a_query_law() {
     );
     let error = sqlws_frontend::parse_schema_toml(&schema).unwrap_err();
     assert!(error.to_string().contains("unknown variant `deterministic`"), "{error}");
+}
+
+#[test]
+fn on_empty_binds_one_unquoted_expectation_only_as_a_query_law() {
+    let schema = catalog();
+    for (keyword, query) in [
+        ("zero", "SELECT COUNT(*) AS n FROM orders"),
+        ("null", "SELECT SUM(amount) AS total FROM orders"),
+        ("no_rows", "SELECT id, amount FROM orders"),
+    ] {
+        let law = format!("on_empty({keyword})");
+        let sql = header([&law], query);
+        let directives = parsed(&sql);
+        assert_eq!(directives.laws[0].call.get("expected"), Some(&Value::Keyword(keyword)));
+        assert_eq!(labels(&prepare(&schema, &sql)), [law.as_str()]);
+    }
+
+    let schema = crate::common::schema_toml(
+        "orders(id int)\n[[axioms]]\nkind = 'on_empty'\ntable = 'orders'\nexpected = 'zero'",
+    );
+    let error = sqlws_frontend::parse_schema_toml(&schema).unwrap_err();
+    assert!(error.to_string().contains("unknown variant `on_empty`"), "{error}");
 }
 
 #[test]
