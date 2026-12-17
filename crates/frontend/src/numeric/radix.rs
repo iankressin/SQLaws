@@ -22,7 +22,7 @@ impl Radix {
         }
     }
 
-    // PostgreSQL folds non-decimal digits into the result in int64-sized groups and checks the
+    // PostgreSQL: folds non-decimal digits into the result in int64-sized groups and checks the
     // numeric weight limit each time a full group is folded, so an overflow found at a group
     // boundary wins over a later syntax error.
     const fn group_len(self) -> u32 {

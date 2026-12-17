@@ -318,7 +318,7 @@ impl fmt::Display for Decimal {
     }
 }
 
-// PostgreSQL numeric ordering places -Infinity < finite values < Infinity < NaN, with NaN = NaN.
+// PostgreSQL: numeric ordering places -Infinity < finite values < Infinity < NaN, with NaN = NaN.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Numeric {
     NegInfinity,
@@ -362,7 +362,7 @@ impl Numeric {
     /// Returns [`NumericFieldOverflow`] for infinities or finite values that overflow `typmod`.
     pub fn apply_typmod(&self, typmod: NumericTypmod) -> Result<Self, NumericFieldOverflow> {
         match self {
-            // PostgreSQL allows NaN in any numeric(p, s) column, while rejecting infinities.
+            // PostgreSQL: allows NaN in any numeric(p, s) column, while rejecting infinities.
             Self::NaN => Ok(Self::NaN),
             Self::Infinity | Self::NegInfinity => Err(NumericFieldOverflow::Infinite(typmod)),
             Self::Finite(decimal) => decimal.apply_typmod(typmod).map(Self::Finite),

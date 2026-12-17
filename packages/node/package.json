@@ -1,6 +1,6 @@
 {
   "name": "@sqlws/node",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Check the SQL your TypeScript application builds against laws its results must satisfy",
   "license": "MIT OR Apache-2.0",
   "repository": {

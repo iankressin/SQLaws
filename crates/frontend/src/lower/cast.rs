@@ -183,7 +183,7 @@ impl Lowerer<'_> {
         }
     }
 
-    // PostgreSQL converts an integer to numeric exactly and a numeric to smallint, integer or
+    // PostgreSQL: converts an integer to numeric exactly and a numeric to smallint, integer or
     // bigint by rounding half away from zero, failing on NaN, infinities and out-of-range values.
     fn cast_numeric_literal(
         &self,
@@ -221,7 +221,7 @@ impl Lowerer<'_> {
             .map_err(|source| self.numeric_error(source, span))
     }
 
-    // PostgreSQL rounds a value cast to numeric(p, s) half away from zero to s fractional digits,
+    // PostgreSQL: rounds a value cast to numeric(p, s) half away from zero to s fractional digits,
     // then rejects it unless its absolute value is below 10^(p - s).
     fn fit_to_typmod(&self, value: Numeric, target: CastTarget, span: Span) -> Result<Numeric> {
         let Some(typmod) = target.typmod else { return Ok(value) };
@@ -262,7 +262,7 @@ impl Lowerer<'_> {
     }
 }
 
-// PostgreSQL folds unary minus chains applied to an integer constant into the constant, so
+// PostgreSQL: folds unary minus chains applied to an integer constant into the constant, so
 // `(-1)::numeric` and `(-(-1))::numeric` cast the folded integer.
 fn negated_integer(mut expr: &ScalarExpression) -> Option<Literal> {
     let mut negate = true;

@@ -2,6 +2,7 @@ cognitive-complexity-threshold = 15
 too-many-lines-threshold = 60
 too-many-arguments-threshold = 5
 excessive-nesting-threshold = 4
+max-fn-params-bools = 1
 
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
@@ -13,4 +14,15 @@ allow-dbg-in-tests = true
 disallowed-types = [
   { path = "std::collections::HashMap", reason = "Use BTreeMap for deterministic ordering in IR, snapshots, and Z3 constraint generation." },
   { path = "std::collections::HashSet", reason = "Use BTreeSet for deterministic ordering in IR, snapshots, and Z3 constraint generation." },
+  { path = "hashbrown::HashMap", reason = "Use BTreeMap for deterministic ordering in IR, snapshots, and Z3 constraint generation.", allow-invalid = true },
+  { path = "hashbrown::HashSet", reason = "Use BTreeSet for deterministic ordering in IR, snapshots, and Z3 constraint generation.", allow-invalid = true },
+  { path = "ahash::AHashMap", reason = "Use BTreeMap for deterministic ordering in IR, snapshots, and Z3 constraint generation.", allow-invalid = true },
+  { path = "ahash::AHashSet", reason = "Use BTreeSet for deterministic ordering in IR, snapshots, and Z3 constraint generation.", allow-invalid = true },
+  { path = "fxhash::FxHashMap", reason = "Use BTreeMap for deterministic ordering in IR, snapshots, and Z3 constraint generation.", allow-invalid = true },
+  { path = "fxhash::FxHashSet", reason = "Use BTreeSet for deterministic ordering in IR, snapshots, and Z3 constraint generation.", allow-invalid = true },
+]
+
+disallowed-methods = [
+  { path = "std::io::stdout", reason = "Accept `impl std::io::Write` instead of writing to stdout directly so output stays testable." },
+  { path = "std::io::stderr", reason = "Accept `impl std::io::Write` instead of writing to stderr directly so output stays testable." },
 ]

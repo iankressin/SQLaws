@@ -144,7 +144,7 @@ impl Totals {
         input.join(JoinKind::Left, output, on)?.filter(breaks(self.compare, i, o))?.project(items)
     }
 
-    // SQL LEFT JOIN pads `hit` with NULL when no input row shares the output key, so the probe
+    // SQL: LEFT JOIN pads `hit` with NULL when no input row shares the output key, so the probe
     // finds output keys that the input never produced.
     fn extra_totals<'c>(
         &self,
@@ -216,7 +216,7 @@ fn key_items(
     column_slots.map(|(column, slot)| Ok((rows.col(column)?, slot.clone()))).collect()
 }
 
-// An ungrouped aggregate returns one row even over no rows, so the join ON TRUE yields one row.
+// SQL: An ungrouped aggregate returns one row even over no rows, so the join ON TRUE yields one row.
 fn whole_total<'c>(
     rows: Relation<'c>,
     measure: &Measure,
@@ -227,7 +227,7 @@ fn whole_total<'c>(
     rows.group(&[], vec![(op, total.clone())])?.rename(&RelationName::new(alias))
 }
 
-// SQL GROUP BY puts every NULL key in one group and emits no group for a key with no rows.
+// SQL: GROUP BY puts every NULL key in one group and emits no group for a key with no rows.
 fn grouped_side<'c>(
     rows: Relation<'c>,
     keys: &Keys,
@@ -309,7 +309,7 @@ fn measure_text(measure: &Measure, table: Option<&TableName>) -> String {
     }
 }
 
-// SQL SUM over zero non-NULL rows returns NULL, and the law reads a NULL total as 0.
+// SQL: SUM over zero non-NULL rows returns NULL, and the law reads a NULL total as 0.
 fn breaks(compare: Compare, i: ScalarExpression, o: ScalarExpression) -> TwoValued {
     let (null_output, both_present) = match compare {
         Compare::Equal => (neq(i.clone(), int(0)), neq(i.clone(), o.clone())),
@@ -323,7 +323,7 @@ fn breaks(compare: Compare, i: ScalarExpression, o: ScalarExpression) -> TwoValu
     ])
 }
 
-// SQL SUM over zero non-NULL rows returns NULL, so a NULL output total stands for 0 when the input
+// SQL: SUM over zero non-NULL rows returns NULL, so a NULL output total stands for 0 when the input
 // has no rows for the key.
 fn breaks_zero(compare: Compare, o: ScalarExpression) -> TwoValued {
     match compare {
