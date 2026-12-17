@@ -6,7 +6,7 @@ import { onlyQuery, schemaFile, captureRequest } from "./stub.ts"
 
 const sql = "SELECT order_id, payment_count FROM report"
 
-test("each declared law produces a result and merging declarations cannot hide a violation", async () => {
+test("array spread preserves both results and merging the laws into one object fails", async () => {
   const verifier = await sqlws.fromFile(schemaFile)
   const statement = "SELECT order_id, NULL::int AS missing FROM orders"
   const report = await verifier.verifySql(statement, (law) => {
@@ -15,20 +15,19 @@ test("each declared law produces a result and merging declarations cannot hide a
   })
   assert.deepEqual(report.results.map(({ status }) => status), ["proven", "violated"])
   await assert.rejects(
-    verifier.assertSql(statement, (law) => [{ ...law.unique("order_id"), ...law.notNull("missing") } as never]),
+    verifier.assertSql(statement, (law) => [Object.assign({}, law.unique("order_id"), law.notNull("missing"))]),
     { name: "CheckError", message: /separate list entries/ },
   )
 })
 
-test("merging axioms cannot silently drop an assumption", async () => {
+test("withAxioms rejects two assumptions merged into one object", async () => {
   const verifier = await sqlws.fromFile(schemaFile)
-  const merged = verifier.withAxioms((axiom) => [
-    { ...axiom.unique("orders", "order_id"), ...axiom.notNull("orders", "customer_id") } as never,
-  ])
-  await assert.rejects(merged.assertSql("SELECT order_id FROM orders", (law) => [law.unique("order_id")]), {
-    name: "CheckError",
-    message: /separate list entries/,
-  })
+  assert.throws(
+    () => verifier.withAxioms((axiom) => [
+      Object.assign({}, axiom.unique("orders", "order_id"), axiom.notNull("orders", "customer_id")),
+    ]),
+    { name: "CheckError", message: /separate list entries/ },
+  )
 })
 
 test("each law reaches sqlws with its own fields", async (t) => {

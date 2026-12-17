@@ -3,7 +3,6 @@ import type { ColumnOf } from "./keys.ts"
 import {
   type Axiom,
   type ColumnKind,
-  type Constraint,
   type CountKind,
   Declaration,
   type KeyPair,
@@ -107,7 +106,7 @@ export function queryLaws(resolveTable: ResolveTable, output: Rename): QueryLaws
     (kind: CountKind): CountLaw<unknown, string> =>
     (table, options = {}) => {
       const input = resolveTable(table)
-      return new Declaration({
+      return Declaration.law({
         kind,
         count: {
           input: relation(input),
@@ -118,16 +117,16 @@ export function queryLaws(resolveTable: ResolveTable, output: Rename): QueryLaws
       })
     }
   return {
-    unique: (columns, options) => new Declaration(uniqueFields(columns, options, output)),
-    notNull: (column) => new Declaration({ kind: binding.ColumnKind.NotNull, column: output(column) }),
-    finite: (column) => new Declaration({ kind: binding.ColumnKind.Finite, column: output(column) }),
-    noOverlap: (options) => new Declaration(overlapFields(options, output)),
+    unique: (columns, options) => Declaration.law(uniqueFields(columns, options, output)),
+    notNull: (column) => Declaration.law({ kind: binding.ColumnKind.NotNull, column: output(column) }),
+    finite: (column) => Declaration.law({ kind: binding.ColumnKind.Finite, column: output(column) }),
+    noOverlap: (options) => Declaration.law(overlapFields(options, output)),
     preservesCount: count(binding.CountKind.PreservesCount),
     atMostOnce: count(binding.CountKind.AtMostOnce),
     atLeastOnce: count(binding.CountKind.AtLeastOnce),
     preservesSum: (table, options) => {
       const input = resolveTable(table)
-      return new Declaration({
+      return Declaration.law({
         count: { input: relation(input), ...keyPairs(options.by, input.column, output), ...filter(options) },
         inputColumn: input.column(options.input),
         outputColumn: output(options.output),
@@ -143,31 +142,31 @@ export function inputAxioms(resolveTable: ResolveTable): InputAxioms<unknown> {
       const from = resolveTable(input)
       const to = resolveTable(output)
       const tables = pairing(from, to, options.by)
-      return assumption({ kind, tables, ...countOutput(options, to.column) }, options.because)
+      return Declaration.axiom({ kind, tables, ...countOutput(options, to.column) }, options.because)
     }
   const column =
     (kind: ColumnKind): ColumnAxiom<unknown> =>
     (table, name, { because } = {}) => {
       const on = resolveTable(table)
-      return assumption({ table: relation(on), constraint: { kind, column: on.column(name) } }, because)
+      return Declaration.axiom({ table: relation(on), constraint: { kind, column: on.column(name) } }, because)
     }
   return {
     unique: (table, columns, options = {}) => {
       const on = resolveTable(table)
       const constraint = uniqueFields(columns, options, on.column)
-      return assumption({ table: relation(on), constraint }, options.because)
+      return Declaration.axiom({ table: relation(on), constraint }, options.because)
     },
     notNull: column(binding.ColumnKind.NotNull),
     finite: column(binding.ColumnKind.Finite),
     noOverlap: (table, options) => {
       const on = resolveTable(table)
       const constraint = overlapFields(options, on.column)
-      return assumption({ table: relation(on), constraint }, options.because)
+      return Declaration.axiom({ table: relation(on), constraint }, options.because)
     },
     foreignKey: (child, childColumn, parent, parentColumn, { because } = {}) => {
       const from = resolveTable(child)
       const to = resolveTable(parent)
-      return assumption({
+      return Declaration.axiom({
         child: relation(from),
         childColumn: from.column(childColumn),
         parent: relation(to),
@@ -180,17 +179,13 @@ export function inputAxioms(resolveTable: ResolveTable): InputAxioms<unknown> {
     preservesSum: (input, output, options) => {
       const from = resolveTable(input)
       const to = resolveTable(output)
-      return assumption({
+      return Declaration.axiom({
         tables: pairing(from, to, options.by),
         inputColumn: from.column(options.input),
         outputColumn: to.column(options.output),
       }, options.because)
     },
   }
-}
-
-function assumption(axiom: Constraint, because?: string): Axiom {
-  return new Declaration(because === undefined ? { axiom } : { axiom, because })
 }
 
 function pairing(from: InputTable, to: InputTable, by: Keys<string, string> | undefined) {

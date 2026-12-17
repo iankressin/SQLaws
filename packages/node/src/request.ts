@@ -18,8 +18,16 @@ export type FixedValue = `${NullValue}` | Exclusive<FixedCell>
 export class Declaration<out T> {
   readonly #value: T
 
-  constructor(value: T) {
+  private constructor(value: T) {
     this.#value = value
+  }
+
+  static law(value: Query["laws"][number]): Law {
+    return new Declaration(value)
+  }
+
+  static axiom(axiom: Constraint, because?: string): Axiom {
+    return new Declaration<Assumption>(because === undefined ? { axiom } : { axiom, because })
   }
 
   static values<T>(declarations: readonly Declaration<T>[]): T[] {

@@ -51,8 +51,11 @@ try {
   await copyFile("test/fixtures/schema.toml", join(cwd, "schema.toml"))
   await run(join(installed, root.bin.sqlws), "generate", "--schema", "schema.toml", "--lang", "typescript")
   await writeFile(join(cwd, "consumer.ts"), [
-    'import { sqlws } from "sqlws"',
+    'import { sqlws, type Axiom, type Law } from "sqlws"',
     'import { schema } from "./sqlws.generated.js"',
+    'type ExpectFalse<T extends false> = T',
+    'type LawIsNotAxiom = ExpectFalse<Law extends Axiom ? true : false>',
+    'type AxiomIsNotLaw = ExpectFalse<Axiom extends Law ? true : false>',
     'const verifier = await sqlws.fromSchema(schema)',
     'await verifier.assertSql("SELECT order_id FROM orders", (law) => [law.unique("order_id")])',
   ].join("\n"))

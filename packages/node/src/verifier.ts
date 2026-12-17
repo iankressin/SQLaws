@@ -4,7 +4,7 @@ import { inputAxioms, type InputAxioms, queryLaws, type QueryLaws } from "./laws
 import { verify } from "./native.ts"
 import { asScoped, bindParameters, type ParameterOverrides, type ScopedQuery } from "./query.ts"
 import { hasPassed, type Report, ViolationError } from "./report.ts"
-import { type Axiom, Declaration, type Law, type Query } from "./request.ts"
+import { type Axiom, Declaration, type Law, type Query, type Request } from "./request.ts"
 import type { SchemaSource } from "./source.ts"
 import { unknownName } from "./tables.ts"
 
@@ -32,11 +32,11 @@ type Checkable<Builder> = Builder | ScopedQuery<Builder, string>
 
 export class SqlVerifier<Table> {
   protected readonly source: SchemaSource
-  protected readonly axioms: readonly Axiom[]
+  readonly #axioms: Request["axioms"]
 
-  constructor(source: SchemaSource, axioms: readonly Axiom[] = []) {
+  constructor(source: SchemaSource, axioms: Request["axioms"] = []) {
     this.source = source
-    this.axioms = axioms
+    this.#axioms = axioms
   }
 
   withAxioms(declare: DeclareAxioms<Table>): SqlVerifier<Table> {
@@ -57,8 +57,9 @@ export class SqlVerifier<Table> {
     requirePass([await this.verifySql(sql, laws, options)])
   }
 
-  protected extendAxioms(declare: DeclareAxioms<Table>): readonly Axiom[] {
-    return [...this.axioms, ...declare(inputAxioms(this.source.resolveTable))]
+  protected extendAxioms(declare: DeclareAxioms<Table>): Request["axioms"] {
+    const declarations = declare(inputAxioms(this.source.resolveTable))
+    return [...this.#axioms, ...Declaration.values(declarations)]
   }
 
   protected async submitOne(query: Query): Promise<Report> {
@@ -71,7 +72,7 @@ export class SqlVerifier<Table> {
 
   protected async submit(queries: Query[]): Promise<readonly Report[]> {
     const { name, schema, omitted } = this.source
-    const reports = await verify({ schema, axioms: Declaration.values(this.axioms), queries })
+    const reports = await verify({ schema, axioms: this.#axioms, queries })
     return reports.map((report) => ({ ...report, schemaSource: name, omittedConstraints: omitted }))
   }
 }
@@ -79,7 +80,7 @@ export class SqlVerifier<Table> {
 export class QueryVerifier<Table, Builder extends object> extends SqlVerifier<Table> {
   readonly #render: RenderQuery<Builder>
 
-  constructor(render: RenderQuery<Builder>, source: SchemaSource, axioms: readonly Axiom[] = []) {
+  constructor(render: RenderQuery<Builder>, source: SchemaSource, axioms: Request["axioms"] = []) {
     super(source, axioms)
     this.#render = render
   }
