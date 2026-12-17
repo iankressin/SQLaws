@@ -7,6 +7,12 @@ use sqlws_ir::{
 
 use crate::shared::logic::TwoValued;
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum ProjectedNumber {
+    Constant(ScalarExpression),
+    PerRow,
+}
+
 #[derive(Debug, Clone)]
 pub struct Relation<'c> {
     catalog: &'c Catalog,
@@ -117,6 +123,22 @@ impl<'c> Relation<'c> {
     }
 
     /// # Errors
+    /// Returns an error when the named input or its plan is invalid.
+    pub fn when_empty(self, table: &TableName) -> Result<Self, IrError> {
+        use crate::shared::logic::{always, int};
+
+        let input = Self::from_table(self.catalog, table)?
+            .project(vec![(int(1), ColumnName::new("present"))])?;
+        self.join(JoinKind::Anti, input, always())
+    }
+
+    /// # Errors
+    /// Returns an error when the count projection cannot be built.
+    pub fn count_rows(self, name: ColumnName) -> Result<Self, IrError> {
+        self.group(&[], vec![(AggOp::count_star(), name)])
+    }
+
+    /// # Errors
     /// Returns [`IrError`] when the grouped plan fails validation.
     pub fn group(
         mut self,
@@ -156,6 +178,16 @@ impl<'c> Relation<'c> {
         Ok(self.wrap(|input| RelationalExpression::Rename { input, alias: alias.clone() }))
     }
 
+    #[must_use]
+    pub fn projected_number(&self, name: &ColumnName) -> Option<ProjectedNumber> {
+        let RelationalExpression::Project { items, .. } = self.plan() else { return None };
+        if !self.column_type(name).ok()?.is_numeric() {
+            return None;
+        }
+        let item = items.iter().find(|item| item.alias == *name)?;
+        Some(constant_number(&item.expr).map_or(ProjectedNumber::PerRow, ProjectedNumber::Constant))
+    }
+
     fn wrap(self, plan: impl FnOnce(Box<RelationalExpression>) -> RelationalExpression) -> Self {
         Self { plan: plan(Box::new(self.plan)), table: None, ..self }
     }
@@ -170,6 +202,34 @@ impl<'c> Relation<'c> {
             return Err(IrError::AmbiguousColumn(name.clone()));
         }
         Ok(first)
+    }
+}
+
+// PostgreSQL folds strict arithmetic with a constant NULL and can discard
+// unreachable COALESCE arguments before it checks a constant operand.
+fn constant_number(expr: &ScalarExpression) -> Option<ScalarExpression> {
+    use sqlws_ir::BinaryOp;
+    let null =
+        |value: &ScalarExpression| matches!(value, ScalarExpression::Literal(n) if n.is_null());
+    match expr {
+        ScalarExpression::Column(_) => None,
+        ScalarExpression::Literal(_) => Some(expr.clone()),
+        ScalarExpression::Unary { op, expr } => {
+            let inner = constant_number(expr)?;
+            Some(if null(&inner) { inner } else { ScalarExpression::unary(*op, inner) })
+        }
+        ScalarExpression::Binary { op: BinaryOp::Coalesce, left, right } => {
+            let first = constant_number(left)?;
+            if null(&first) { constant_number(right) } else { Some(first) }
+        }
+        ScalarExpression::Binary { op, left, right } => {
+            let left = constant_number(left);
+            let right = constant_number(right);
+            if let Some(value) = left.iter().chain(&right).find(|v| null(v)) {
+                return Some(value.clone());
+            }
+            Some(ScalarExpression::binary(*op, left?, right?))
+        }
     }
 }
 

@@ -64,6 +64,7 @@ pub enum BinaryOp {
     Or,
     Add,
     Sub,
+    Coalesce,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

@@ -110,7 +110,38 @@ fn eval_binary(
         BinaryOp::Like | BinaryOp::ILike => SymVal::Bool(eval_pattern(op, l, r, domain)?),
         BinaryOp::Add => eval_arithmetic(l, r, Arithmetic::Add)?,
         BinaryOp::Sub => eval_arithmetic(l, r, Arithmetic::Sub)?,
+        BinaryOp::Coalesce => eval_coalesce(l, r)?,
     }))
+}
+
+fn eval_coalesce(first: Option<&SymVal>, fallback: Option<&SymVal>) -> Result<SymVal> {
+    let (Some(first), Some(fallback)) = (first, fallback) else {
+        return Ok(first.or(fallback).cloned().unwrap_or_else(|| SymVal::Text(SymInt::null())));
+    };
+    first.require_same_type(fallback)?;
+    let take = first.is_null();
+    let ordered = |old: &SymInt| fallback.as_int_orderable().map(|new| SymInt::ite(take, new, old));
+    Ok(match first {
+        SymVal::Int(old) => SymVal::Int(ordered(old)?),
+        SymVal::Date(old) => SymVal::Date(ordered(old)?),
+        SymVal::Timestamp(old) => SymVal::Timestamp(ordered(old)?),
+        SymVal::TimestampTz(old) => SymVal::TimestampTz(ordered(old)?),
+        SymVal::Text(old) => SymVal::Text(SymInt::ite(take, fallback.as_text()?, old)),
+        SymVal::Numeric(old) => SymVal::Numeric(SymNumeric::ite(take, fallback.as_numeric()?, old)),
+        SymVal::Bool(old) => {
+            let new = fallback.as_bool()?;
+            SymVal::Bool(SymBool {
+                is_null: Bool::and(&[take, &new.is_null]),
+                val: take.ite(&new.val, &old.val),
+            })
+        }
+        SymVal::Opaque(old) => {
+            let SymVal::Opaque(new) = fallback else {
+                return Err(SolverError::invariant("expected an opaque COALESCE fallback"));
+            };
+            SymVal::Opaque(SymInt::ite(take, new, old))
+        }
+    })
 }
 
 fn eval_pattern(
@@ -311,3 +342,46 @@ fn coerce_bool(val: Option<&SymVal>) -> Result<SymBool> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coalesce_tests {
+    use super::{eval_binary, eval_coalesce};
+    use crate::test_support::*;
+
+    #[test]
+    fn symbolic_null_flag_selects_the_fallback_independently_of_the_payload() {
+        let domain = TextDomain::from_plans([]);
+        let first = SymVal::Int(SymInt {
+            is_null: Bool::new_const("x_null"),
+            val: Int::new_const("x_val"),
+        });
+        let zero = int_val(Some(0));
+        let result =
+            eval_binary(BinaryOp::Coalesce, Some(&first), Some(&zero), &domain).unwrap().unwrap();
+        assert_unsat([first.is_null().clone(), result.is_not_distinct_from(&zero).unwrap().not()]);
+        assert_unsat([first.is_null().not(), result.is_not_distinct_from(&first).unwrap().not()]);
+    }
+
+    #[test]
+    fn selects_the_first_non_null_value_without_changing_its_type() {
+        for (first, fallback, expected) in [
+            (None, None, text_val(None)),
+            (None, Some(int_val(Some(3))), int_val(Some(3))),
+            (Some(text_val(Some(7))), None, text_val(Some(7))),
+            (Some(text_val(None)), Some(text_val(Some(4))), text_val(Some(4))),
+            (Some(bool_val(Some(false))), Some(bool_val(Some(true))), bool_val(Some(false))),
+            (Some(bool_val(None)), Some(bool_val(Some(true))), bool_val(Some(true))),
+            (Some(bool_val(None)), Some(bool_val(None)), bool_val(None)),
+            (Some(numeric_val(None)), Some(numeric_val(Some("0"))), numeric_val(Some("0"))),
+            (
+                Some(numeric_val(Some("NaN"))),
+                Some(numeric_val(Some("0"))),
+                numeric_val(Some("NaN")),
+            ),
+        ] {
+            let value = eval_coalesce(first.as_ref(), fallback.as_ref()).unwrap();
+            assert_same_val(&value, &expected);
+        }
+        assert!(eval_coalesce(Some(&numeric_val(None)), Some(&int_val(Some(0)))).is_err());
+    }
+}

@@ -6,6 +6,7 @@ use sqlws_ir::{CellValue, ColumnName, Decimal, Numeric, Row, TableInstance, Tabl
 #[derive(Debug, Clone, Copy)]
 pub struct World<'a> {
     subject: &'a TableInstance,
+    comparison: Option<&'a TableInstance>,
     tables: &'a BTreeMap<TableName, TableInstance>,
 }
 
@@ -15,7 +16,19 @@ impl<'a> World<'a> {
         subject: &'a TableInstance,
         tables: &'a BTreeMap<TableName, TableInstance>,
     ) -> Self {
-        Self { subject, tables }
+        Self { subject, comparison: None, tables }
+    }
+
+    #[must_use]
+    pub const fn with_comparison(mut self, comparison: &'a TableInstance) -> Self {
+        self.comparison = Some(comparison);
+        self
+    }
+
+    /// # Errors
+    /// Returns an error if no second query result was supplied.
+    pub fn comparison(&self) -> Result<&'a TableInstance, WorldError> {
+        self.comparison.ok_or(WorldError::MissingComparison)
     }
 
     #[must_use]
@@ -32,6 +45,8 @@ impl<'a> World<'a> {
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum WorldError {
+    #[error("the world needs the second query result for comparison")]
+    MissingComparison,
     #[error("the world holds no table `{0}`")]
     MissingTable(TableName),
     #[error("the rows hold no column `{0}`")]

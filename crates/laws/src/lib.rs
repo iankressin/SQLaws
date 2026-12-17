@@ -23,6 +23,6 @@ pub use laws::{
     readme_table,
 };
 pub use params::{Form, Forms, Param, Params, SubjectFields};
-pub use relation::Relation;
+pub use relation::{ProjectedNumber, Relation};
 pub use shared::world::{World, WorldError};
 pub use site::Site;

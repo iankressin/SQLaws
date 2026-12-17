@@ -120,7 +120,7 @@ mod tests {
         let message = Message(pieces.collect());
         let label =
             ClaimLabel { law: law("pairs"), text: "pairs".to_owned(), part_of: None, on: None };
-        let claim = Claim { label, probes: pairs.into_probes(message) };
+        let claim = Claim { label, prerequisite: None, probes: pairs.into_probes(message) };
         assert_eq!(validate_claim(catalog, &claim), Ok(()));
         claim
     }
