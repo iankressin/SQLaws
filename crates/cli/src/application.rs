@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 use serde::Serialize;
 use sqlws_frontend::application::{ApplicationQuery, Call};
 use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
-use sqlws_ir::{ClaimLabel, Outcome, OutputSchema, VerificationBound};
+use sqlws_ir::{ClaimLabel, OutputSchema, ReportOutcome, VerificationBound};
 
 use crate::render::ReportedResult;
 use crate::runner::{SolveError, solve};
@@ -35,6 +35,8 @@ pub enum CheckError {
     Query { name: String, source: Box<Self> },
     #[error("cannot render query: {0}")]
     Render(String),
+    #[error("cannot check a projection when the selected laws examine only operands")]
+    NoOutput,
     #[error(
         "result field `{field}` expects SQL column `{column}`, available columns: {available:?}"
     )]
@@ -86,7 +88,7 @@ impl Report {
     #[must_use]
     pub fn passed(&self) -> bool {
         !self.results.is_empty()
-            && self.results.iter().all(|item| matches!(item.outcome, Outcome::Proven { .. }))
+            && self.results.iter().all(|item| matches!(item.outcome, ReportOutcome::Proven { .. }))
     }
 
     #[doc = "# Errors\nReturns the full report if any law was violated."]
@@ -360,9 +362,14 @@ impl<A, I> Verifier<A, I> {
         if case.laws.is_empty() {
             return Err(CheckError::EmptyLaws);
         }
-        let query = ApplicationQuery::parse(&case.statement.sql, &self.schema)?;
-        validate_projection(&case.projection, query.output_schema())?;
-        let prepared = query.bind(&case.laws, case.bound)?;
+        let query = ApplicationQuery::parse(&case.statement.sql, &self.schema, &case.laws)?;
+        if !case.projection.is_empty() {
+            validate_projection(
+                &case.projection,
+                query.output_schema().ok_or(CheckError::NoOutput)?,
+            )?;
+        }
+        let prepared = query.bind(case.bound)?;
         let active: BTreeSet<_> = prepared.spec.axioms.iter().map(|claim| &claim.label).collect();
         let assumptions =
             self.assumptions.iter().filter(|a| active.contains(&a.label)).cloned().collect();

@@ -10,7 +10,7 @@ use ls_types::{
 use lsp_server::{ErrorCode, RequestId, Response};
 use thiserror::Error;
 
-use crate::check::{CheckError, CheckJob, Checks};
+use crate::check::{CheckError, CheckJob, Checks, References};
 use crate::diagnostics::{Analysis, analyze};
 use crate::report::FileReport;
 use crate::results;
@@ -61,6 +61,19 @@ impl Document {
         self.deadline.is_some_and(|deadline| deadline <= now)
     }
 
+    fn refresh_analysis(&mut self, schemas: &Schemas) -> bool {
+        let Some(schema) = self.schema_path.as_deref().and_then(|path| schemas.get(path)) else {
+            return true;
+        };
+        let analysis = analyze(&self.text, schema, &self.analysis.references);
+        if analysis.references.pending() {
+            self.analysis.references = analysis.references;
+            return false;
+        }
+        self.analysis = analysis;
+        true
+    }
+
     fn cancel_pending(&mut self, responses: &mut Vec<Response>) {
         if let Some((_, trigger)) = self.pending.take() {
             trigger.respond(responses, Some(&CheckError::Cancelled));
@@ -98,6 +111,7 @@ impl Document {
             sqlws_path: inputs.sqlws_path.clone(),
             query,
             schema: schemas.contents(schema_path)?.to_vec(),
+            references: self.analysis.references.clone(),
             input: self.analysis.check_input.clone()?,
         })
     }
@@ -141,6 +155,7 @@ pub(crate) struct ReadPlan {
     pending: Vec<(Uri, PathBuf)>,
     peers: BTreeMap<PathBuf, Vec<(Uri, PathBuf)>>,
     queries: BTreeMap<Uri, (PathBuf, usize)>,
+    references: BTreeMap<Uri, (PathBuf, References)>,
     cutoff: Revision,
     poll: bool,
     now: Instant,
@@ -152,6 +167,7 @@ pub(crate) struct Inputs {
     sqlws_path: Option<PathBuf>,
     schemas: SchemaFiles,
     queries: BTreeMap<Uri, Result<String, ErrorKind>>,
+    changed_references: BTreeMap<Uri, References>,
     cutoff: Revision,
     poll: bool,
     now: Instant,
@@ -173,10 +189,19 @@ impl ReadPlan {
             .into_iter()
             .map(|(uri, (path, len))| (uri, read_query(&path, len)))
             .collect();
+        let changed_references = self
+            .references
+            .into_iter()
+            .filter(|(uri, _)| selected.contains_key(uri))
+            .filter_map(|(uri, (directory, saved))| {
+                saved.changes(&directory).map(|current| (uri, current))
+            })
+            .collect();
         Inputs {
             selected,
             schemas,
             queries,
+            changed_references,
             sqlws_path: self.workspace.sqlws_path().map(Path::to_owned),
             cutoff: self.cutoff,
             poll: self.poll,
@@ -297,7 +322,24 @@ impl Session {
         let Some(doc) = self.documents.get(&uri) else { return Ok(()) };
         let mismatch = params.text.is_some_and(|text| !same_text(&text, &doc.text));
         let trigger = if mismatch { Trigger::Mismatch } else { Trigger::Save };
+        if let Some(path) = file_path(&uri) {
+            self.reference_saved(&path, now)?;
+        }
         self.request_check(&uri, trigger, now)
+    }
+
+    fn reference_saved(&mut self, path: &Path, now: Instant) -> Result<(), RevisionExhausted> {
+        for (uri, doc) in &mut self.documents {
+            let Some(directory) = doc.query.as_deref().and_then(Path::parent) else { continue };
+            if doc.analysis.references.contains(directory, path) {
+                self.last_revision.advance()?;
+                doc.revision = self.last_revision;
+                self.checks.cancel(uri);
+                doc.report = None;
+                doc.deadline = Some(now);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn request_check(
@@ -345,6 +387,7 @@ impl Session {
             pending: Vec::new(),
             peers: BTreeMap::new(),
             queries: BTreeMap::new(),
+            references: BTreeMap::new(),
             cutoff: self.last_revision,
             poll,
             now,
@@ -356,6 +399,12 @@ impl Session {
                 plan.pending.push((uri.clone(), query.clone()));
             } else if let Some(path) = &doc.schema_path {
                 plan.peers.entry(path.clone()).or_default().push((uri.clone(), query.clone()));
+            }
+            if !doc.analysis.references.is_empty()
+                && let Some(directory) = query.parent()
+            {
+                let references = (directory.to_owned(), doc.analysis.references.clone());
+                plan.references.insert(uri.clone(), references);
             }
             if checking_doc
                 || (checking.is_none()
@@ -380,11 +429,10 @@ impl Session {
             {
                 continue;
             }
-            doc.deadline = None;
-            if let Some(schema) = doc.schema_path.as_deref().and_then(|path| self.schemas.get(path))
-            {
-                doc.analysis = analyze(&doc.text, schema);
+            if !doc.refresh_analysis(&self.schemas) {
+                continue;
             }
+            doc.deadline = None;
             if let Some(job) = doc.pending_job(uri, &mut inputs, &self.schemas, &mut self.responses)
             {
                 self.checks.enqueue(job);
@@ -411,7 +459,11 @@ impl Session {
         job: &CheckJob,
         mut inputs: Inputs,
     ) -> Result<Option<&mut Document>, RevisionExhausted> {
+        let changed = inputs.changed_references.contains_key(&job.uri);
         self.refresh_schemas(&mut inputs)?;
+        if changed {
+            return Ok(None);
+        }
         let query = inputs.queries.get(&job.uri).and_then(|value| value.as_deref().ok());
         Ok(self.documents.get_mut(&job.uri).filter(|doc| doc.matches(job, &self.schemas, query)))
     }
@@ -447,13 +499,19 @@ impl Session {
             if doc.revision > inputs.cutoff {
                 continue;
             }
-            if doc.schema_path.as_ref() != Some(&path) || changed.contains(&path) {
-                self.checks.cancel(&uri);
-                doc.report = None;
+            let schema_changed = doc.schema_path.as_ref() != Some(&path) || changed.contains(&path);
+            if let Some(references) = inputs.changed_references.remove(&uri) {
+                doc.analysis.references = references;
+            } else if !schema_changed {
+                continue;
+            }
+            self.checks.cancel(&uri);
+            doc.report = None;
+            if schema_changed {
                 doc.schema_path = Some(path);
                 doc.schema_revision.advance()?;
-                doc.deadline.get_or_insert(inputs.now);
             }
+            doc.deadline.get_or_insert(inputs.now);
         }
         Ok(())
     }

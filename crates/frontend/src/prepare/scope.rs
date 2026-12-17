@@ -92,5 +92,5 @@ fn required_row_source(plan: &RelationalExpression) -> Option<&TableName> {
 }
 
 fn claim_tables(claim: &Claim) -> impl Iterator<Item = &TableName> {
-    claim.probes.iter().flat_map(|probe| probe.rows.scanned_tables())
+    claim.all_probes().flat_map(|probe| probe.rows.scanned_tables())
 }

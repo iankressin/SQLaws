@@ -8,7 +8,7 @@ fn claim(text: &str, table: &str, predicate: ScalarExpression) -> Claim {
     let says = Message(vec![Piece::Text(text.to_owned())]);
     let label =
         ClaimLabel { law: LawName::new(text), text: text.to_owned(), part_of: None, on: None };
-    Claim { label, probes: vec![Probe { rows, says }] }
+    Claim { label, prerequisite: None, probes: vec![Probe { rows, says }] }
 }
 
 fn spec(axioms: Vec<Claim>, laws: Vec<Claim>) -> VerificationSpec {
@@ -73,6 +73,7 @@ fn ir_errors_convert_and_chain_and_every_variant_formats_a_readable_message() {
             SolverError::invariant("missing text literal"),
             "internal solver invariant violated: missing text literal",
         ),
+        (SolverError::Inconclusive { reason: "ambiguous".to_owned() }, "inconclusive: ambiguous"),
         (SolverError::ModelMissing, "solver reported SAT without a model"),
         (
             SolverError::ModelEvaluationFailed { symbol: "r0_c0".to_owned() },
@@ -98,4 +99,32 @@ fn ir_errors_convert_and_chain_and_every_variant_formats_a_readable_message() {
     ] {
         assert_eq!(error.to_string(), message);
     }
+}
+
+#[test]
+fn smt_dump_checks_axioms_and_only_the_requested_law() {
+    let selected = claim("selected", "t", is_null(ucol("a")));
+    let unrelated = claim("other", "missing", is_null(ucol("a")));
+    let with_other = spec(vec![], vec![unrelated]);
+    let dump = |spec: &VerificationSpec| dump_smt2(&scan("t"), spec, &selected, bound(2));
+    assert!(dump(&with_other).is_ok());
+    let mut assumption = selected.clone();
+    assumption.prerequisite =
+        Some(Prerequisite { reason: "depends on data".into(), probes: selected.probes.clone() });
+    let conditional = spec(vec![assumption], vec![]);
+    assert!(matches!(dump(&conditional), Err(SolverError::Ir(IrError::ConditionalAxiom { .. }))));
+}
+
+#[test]
+fn validates_prerequisites_and_never_assumes_them_as_axioms() {
+    let mut law = claim("test", "t", is_null(ucol("a")));
+    let invalid = claim("other", "missing", is_null(ucol("a")));
+    law.prerequisite = Some(Prerequisite { reason: "test".into(), probes: invalid.probes });
+    let result = verify(&scan("t"), &spec(vec![], vec![law.clone()]));
+    assert!(matches!(result, Err(SolverError::Ir(IrError::UnknownTable(_)))));
+    let result = verify(&scan("t"), &spec(vec![law.clone()], vec![]));
+    assert!(matches!(result, Err(SolverError::Ir(IrError::ConditionalAxiom { .. }))));
+    law.prerequisite = Some(Prerequisite { reason: "test".into(), probes: Vec::new() });
+    let result = verify(&scan("t"), &spec(vec![], vec![law]));
+    assert!(matches!(result, Err(SolverError::Ir(IrError::ClaimWithoutProbes { .. }))));
 }

@@ -1,9 +1,9 @@
 use std::marker::PhantomData;
 
-use sqlws_frontend::application::{Call, Value};
-use sqlws_ir::{ColumnName, LawName};
+use sqlws_frontend::application::{Call, calls};
+use sqlws_ir::ColumnName;
 
-use super::keys::{Field, InputColumn, Mapping, SqlNames, SqlRow, Table, with_table};
+use super::keys::{Field, InputColumn, Mapping, SqlNames, SqlRow, Table, table_ref};
 
 #[derive(Clone, Debug)]
 pub struct Law<I = SqlNames, R = SqlRow> {
@@ -13,21 +13,16 @@ pub struct Law<I = SqlNames, R = SqlRow> {
 }
 
 impl<I, R> Law<I, R> {
-    fn new(name: &str) -> Self {
-        Self { call: Call::new(LawName::new(name)), projection: Vec::new(), types: PhantomData }
+    fn new(call: Call, projection: Vec<Mapping>) -> Self {
+        Self { call, projection, types: PhantomData }
     }
+}
 
-    fn record(&mut self, field: Field<'_, R>) -> ColumnName {
-        let mapping = field.mapping();
-        let column = ColumnName::new(&mapping.column);
-        self.projection.push(mapping);
+impl Mapping {
+    fn record(self, projection: &mut Vec<Self>) -> ColumnName {
+        let column = ColumnName::new(&self.column);
+        projection.push(self);
         column
-    }
-
-    fn field(mut self, name: &str, field: Field<'_, R>) -> Self {
-        let column = self.record(field);
-        self.call = self.call.with(name, Value::Column(column));
-        self
     }
 }
 
@@ -49,27 +44,36 @@ impl<'a, R, const N: usize> Fields<'a, R> for [Field<'a, R>; N] {
 
 #[must_use]
 pub fn unique<'a, I, R>(columns: impl Fields<'a, R>) -> Law<I, R> {
-    let mut law = Law::new("unique");
-    let columns = columns.into_fields().into_iter().map(|field| law.record(field)).collect();
-    law.call = law.call.with("columns", Value::Columns(columns));
-    law
+    unique_with(columns, false)
 }
 
 #[must_use]
 pub fn unique_nulls_distinct<'a, I, R>(columns: impl Fields<'a, R>) -> Law<I, R> {
-    let mut law = unique(columns);
-    law.call = law.call.with("nulls_distinct", Value::Flag(true));
-    law
+    unique_with(columns, true)
+}
+
+fn unique_with<'a, I, R>(columns: impl Fields<'a, R>, nulls_distinct: bool) -> Law<I, R> {
+    let mut projection = Vec::new();
+    let keys = columns
+        .into_fields()
+        .into_iter()
+        .map(|field| field.mapping().record(&mut projection))
+        .collect();
+    Law::new(calls::unique(None, keys, nulls_distinct), projection)
 }
 
 #[must_use]
 pub fn not_null<I, R>(column: Field<'_, R>) -> Law<I, R> {
-    Law::new("not_null").field("column", column)
+    let mut projection = Vec::new();
+    let name = column.mapping().record(&mut projection);
+    Law::new(calls::not_null(None, name), projection)
 }
 
 #[must_use]
 pub fn finite<I, R>(column: Field<'_, R>) -> Law<I, R> {
-    Law::new("finite").field("column", column)
+    let mut projection = Vec::new();
+    let name = column.mapping().record(&mut projection);
+    Law::new(calls::finite(None, name), projection)
 }
 
 #[must_use]
@@ -78,10 +82,15 @@ pub fn no_overlap<'a, I, R>(
     end: Field<'_, R>,
     by: impl IntoIterator<Item = Field<'a, R>>,
 ) -> Law<I, R> {
-    let mut law = Law::new("no_overlap").field("start", start).field("end", end);
-    let columns = by.into_iter().map(|field| law.record(field)).collect();
-    law.call = law.call.with("by", Value::Columns(columns));
-    law
+    let mut projection = Vec::new();
+    let mut project = |field: Field<'_, R>| field.mapping().record(&mut projection);
+    let call = calls::no_overlap(
+        None,
+        project(start),
+        project(end),
+        by.into_iter().map(project).collect(),
+    );
+    Law::new(call, projection)
 }
 
 #[derive(Debug)]
@@ -115,42 +124,37 @@ impl<I, T: Table<I>, R> CountOptions<I, T, R> {
         self
     }
 
-    fn build(self, name: &str, input: T) -> Law<I, R> {
-        let mut law = Law::new(name);
-        let mut call = with_table(law.call, input, ("input_table", "input_schema"));
-        if let Some(output) = self.output {
-            call = call.with("output_column", Value::column(&output.column));
-            law.projection.push(output);
-        }
-        if !self.keys.is_empty() {
-            let mut pairs = Vec::with_capacity(self.keys.len());
-            for (key, field) in self.keys {
-                pairs.push((key, ColumnName::new(&field.column)));
-                law.projection.push(field);
-            }
-            call = call.with("by", Value::Pairs(pairs));
-        }
-        if self.filtered {
-            call = call.with("filtered", Value::Flag(true));
-        }
-        law.call = call;
-        law
+    fn comparison(self, input: T, projection: &mut Vec<Mapping>) -> calls::Comparison {
+        let by =
+            self.keys.into_iter().map(|(key, field)| (key, field.record(projection))).collect();
+        calls::Comparison { input: table_ref(input), subject: None, by, filtered: self.filtered }
+    }
+
+    fn count(
+        mut self,
+        input: T,
+        bind: fn(calls::Comparison, Option<ColumnName>) -> Call,
+    ) -> Law<I, R> {
+        let mut projection = Vec::new();
+        let output = self.output.take().map(|field| field.record(&mut projection));
+        let call = bind(self.comparison(input, &mut projection), output);
+        Law::new(call, projection)
     }
 }
 
 #[must_use]
 pub fn preserves_count<I, T: Table<I>, R>(input: T, options: CountOptions<I, T, R>) -> Law<I, R> {
-    options.build("preserves_count", input)
+    options.count(input, calls::preserves_count)
 }
 
 #[must_use]
 pub fn at_most_once<I, T: Table<I>, R>(input: T, options: CountOptions<I, T, R>) -> Law<I, R> {
-    options.build("at_most_once", input)
+    options.count(input, calls::at_most_once)
 }
 
 #[must_use]
 pub fn at_least_once<I, T: Table<I>, R>(input: T, options: CountOptions<I, T, R>) -> Law<I, R> {
-    options.build("at_least_once", input)
+    options.count(input, calls::at_least_once)
 }
 
 #[must_use]
@@ -160,7 +164,8 @@ pub fn preserves_sum<I, T: Table<I>, R>(
     output: Field<'_, R>,
     options: CountOptions<I, T, R>,
 ) -> Law<I, R> {
-    let mut law = options.output(output).build("preserves_sum", input);
-    law.call = law.call.with("input_column", Value::Column(column.name()));
-    law
+    let mut projection = Vec::new();
+    let output = output.mapping().record(&mut projection);
+    let comparison = options.comparison(input, &mut projection);
+    Law::new(calls::preserves_sum(comparison, column.name(), output), projection)
 }

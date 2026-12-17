@@ -1,0 +1,14 @@
+[package]
+name = "check-law"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+syn = { workspace = true, features = ["extra-traits", "full", "visit"] }
+
+[lints]
+workspace = true

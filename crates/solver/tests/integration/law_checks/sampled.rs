@@ -125,14 +125,42 @@ fn holds_verdicts(seed: u64, site: &SampledSite) -> BTreeSet<bool> {
     sample_datasets(&site.catalog, seed).into_iter().map(verdict).collect()
 }
 
+fn query_verdict(law: &LawName, case: &QueryCase) -> bool {
+    let example = &case.example;
+    assert_eq!(example.call.law(), law);
+    let (catalog, dataset) = (example.catalog(), example.dataset());
+    let host =
+        QueryHost { tables: CatalogHost { catalog: &catalog }, zero_divisors: &case.zero_divisors };
+    let subject = example.site_subject(&catalog).unwrap();
+    let site = Site { host: &host, subject: &subject, form: Form::Law };
+    let mut world = World::new(&dataset[&example.subject], &dataset);
+    if let Some(peer) = &case.comparison {
+        world = world.with_comparison(peer);
+    }
+    let actual = holds(&example.call, &site, &world).unwrap();
+    assert_eq!(actual, example.holds, "{}: {}", law, example.name);
+    let claims = bind(&example.call, &site).unwrap();
+    let [claim] = claims.as_slice() else { panic!("expected one claim for {law}") };
+    super::examples::check_solver(claim, example);
+    actual
+}
+
 #[test]
-fn every_law_both_holds_and_fails_among_its_table_site_samples() {
+fn every_law_both_holds_and_fails_among_its_applicable_sites() {
     for law in names().into_iter().filter(duckdb_judges) {
         let table_sites = seeded_sites(&law).into_iter().filter(|(_, site)| site.query.is_none());
         let verdicts: BTreeSet<bool> =
             table_sites.flat_map(|(seed, site)| holds_verdicts(seed, &site)).collect();
+        let queries = query_cases(&law).unwrap();
         let both = BTreeSet::from([false, true]);
-        assert_eq!(verdicts, both, "{law} must hold and fail on its table-site samples");
+        if queries.is_empty() {
+            assert_eq!(verdicts, both, "{law} must hold and fail on its table-site samples");
+        } else {
+            assert_eq!(verdicts, BTreeSet::from([true]), "{law} over a plain table");
+            let checked: BTreeSet<_> =
+                queries.iter().map(|case| query_verdict(&law, case)).collect();
+            assert_eq!(checked, both, "{law} must hold and fail on its query samples");
+        }
     }
 }
 

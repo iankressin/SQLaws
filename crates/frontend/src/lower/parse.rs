@@ -21,6 +21,10 @@ pub fn check_sql_syntax(sql: &str) -> Result<(), FrontendError> {
 }
 
 pub(super) fn parse_query(sql: &str) -> Result<Box<Query>> {
+    parse_query_with_divisions(sql).map(|(query, _)| query)
+}
+
+pub(super) fn parse_query_with_divisions(sql: &str) -> Result<(Box<Query>, usize)> {
     if let Some(offset) = sql.find('\0') {
         return Err(unsupported_at("NUL byte in SQL input", Some(TextSpan { offset, len: 1 })));
     }
@@ -28,7 +32,8 @@ pub(super) fn parse_query(sql: &str) -> Result<Box<Query>> {
     let tokens = Tokenizer::new(&dialect, sql)
         .tokenize_with_location()
         .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
-    reject_postfix_not_null(sql, &tokens)?;
+    let tokens = postgres_tokens(sql, tokens)?;
+    let divisions = tokens.iter().filter(|token| token.token == Token::Div).count();
     let mut statements = Parser::new(&dialect)
         .with_tokens_with_locations(tokens)
         .parse_statements()
@@ -42,33 +47,76 @@ pub(super) fn parse_query(sql: &str) -> Result<Box<Query>> {
         let span = from_sqlparser_span(sql, statement.span());
         return Err(unsupported_at("non-SELECT statement", span));
     };
-    Ok(query)
+    Ok((query, divisions))
 }
 
-// PostgreSQL accepts postfix NOTNULL and IS NOT NULL, but NOT NULL by itself
-// must start an expression. The parser otherwise folds all three spellings.
-fn reject_postfix_not_null(sql: &str, tokens: &[TokenWithSpan]) -> Result<()> {
-    let mut significant =
-        tokens.iter().filter(|t| !matches!(t.token, Token::Whitespace(_))).peekable();
+fn postgres_tokens(sql: &str, tokens: Vec<TokenWithSpan>) -> Result<Vec<TokenWithSpan>> {
+    let mut output = Vec::with_capacity(tokens.len());
+    let mut tokens = tokens.into_iter();
     let mut follows_value = false;
-    while let Some(token) = significant.next() {
+    let mut after_dot = false;
+    while let Some(mut token) = tokens.next() {
+        if matches!(token.token, Token::Whitespace(_)) {
+            output.push(token);
+            continue;
+        }
+        if matches!(token.token, Token::Number(..))
+            && let Some(next) = tokens.as_slice().first()
+            && matches!(&next.token, Token::Word(word) if word.quote_style.is_none())
+            && token.span.end == next.span.start
+        {
+            let span = from_sqlparser_span(sql, token.span.union(&next.span));
+            return Err(unsupported_at("trailing junk after numeric literal", span));
+        }
+        if token.token == Token::DoubleEq {
+            let span = from_sqlparser_span(sql, token.span);
+            return Err(unsupported_at("binary operator `==`", span));
+        }
+        if let Token::Word(word) = &token.token
+            && word.quote_style == Some('"')
+            && word.value.is_empty()
+        {
+            let span = from_sqlparser_span(sql, token.span);
+            return Err(unsupported_at("zero-length delimited identifier", span));
+        }
+        // PostgreSQL reads postfix ISNULL as IS NULL, even where an implicit alias could appear.
+        if follows_value
+            && let Token::Word(word) = &token.token
+            && word.quote_style.is_none()
+            && word.value.eq_ignore_ascii_case("isnull")
+        {
+            output.push(TokenWithSpan::new(Token::make_keyword("IS"), token.span));
+            token.token = Token::make_keyword("NULL");
+        }
+        // PostgreSQL accepts postfix NOTNULL and IS NOT NULL, but NOT NULL by itself
+        // must start an expression. The parser otherwise folds all three spellings.
         if follows_value
             && matches!(&token.token, Token::Word(word) if word.keyword == Keyword::NOT)
-            && significant.peek().is_some_and(
-                |next| matches!(&next.token, Token::Word(word) if word.keyword == Keyword::NULL),
-            )
+            && next_is_null(tokens.as_slice())
         {
             let span = from_sqlparser_span(sql, token.span);
             return Err(unsupported_at("postfix NOT NULL (use IS NOT NULL)", span));
         }
-        follows_value =
-            matches!(token.token, Token::RParen | Token::Number(..) | Token::SingleQuotedString(_))
-                || matches!(&token.token, Token::Word(word) if !matches!(word.keyword,
-                Keyword::IS | Keyword::SELECT | Keyword::DISTINCT | Keyword::ALL | Keyword::WHERE
-                | Keyword::ON | Keyword::NOT | Keyword::AND | Keyword::OR | Keyword::BETWEEN
-                | Keyword::BY | Keyword::HAVING | Keyword::WHEN | Keyword::THEN | Keyword::ELSE));
+        follows_value = after_dot || ends_value(&token.token);
+        after_dot = token.token == Token::Period;
+        output.push(token);
     }
-    Ok(())
+    Ok(output)
+}
+
+fn next_is_null(tokens: &[TokenWithSpan]) -> bool {
+    tokens.iter().find(|t| !matches!(t.token, Token::Whitespace(_))).is_some_and(
+        |next| matches!(&next.token, Token::Word(word) if word.keyword == Keyword::NULL),
+    )
+}
+
+fn ends_value(token: &Token) -> bool {
+    matches!(token, Token::RParen | Token::Number(..) | Token::SingleQuotedString(_))
+        || matches!(token, Token::Word(word) if !matches!(word.keyword,
+            Keyword::IS | Keyword::SELECT | Keyword::DISTINCT | Keyword::ALL | Keyword::WHERE
+            | Keyword::ON | Keyword::NOT | Keyword::AND | Keyword::OR | Keyword::BETWEEN
+            | Keyword::BY | Keyword::HAVING | Keyword::WHEN | Keyword::THEN | Keyword::ELSE
+            | Keyword::AS))
 }
 
 // PostgreSQL clips identifiers to NAMEDATALEN - 1 bytes without splitting a multibyte character.

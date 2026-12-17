@@ -5,6 +5,7 @@ use sqlws_ir::{CellValue, ColumnName, LawName, Numeric, Probe, SqlType, TableNam
 
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable, column, int_cell, int_table, select_where, text};
+use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::logic::{eq, int};
@@ -18,6 +19,36 @@ pub(crate) trait CountKind {
     const DOC: LawDoc;
     const COMPARE: Compare;
     fn examples() -> Vec<Example>;
+}
+
+#[derive(Debug)]
+pub struct Comparison {
+    pub input: TableRef,
+    pub subject: Option<TableRef>,
+    pub by: Vec<(ColumnName, ColumnName)>,
+    pub filtered: bool,
+}
+
+impl Comparison {
+    pub(crate) fn call<L: Law>(self) -> Call {
+        let mut call =
+            L::call_on(self.subject).with_table("input_table", "input_schema", self.input);
+        if !self.by.is_empty() {
+            call = call.with("by", Value::Pairs(self.by));
+        }
+        if self.filtered {
+            call = call.with("filtered", Value::Flag(true));
+        }
+        call
+    }
+
+    pub(crate) fn count<K: CountKind>(self, output: Option<ColumnName>) -> Call {
+        let call = self.call::<Count<K>>();
+        match output {
+            Some(column) => call.with("output_column", Value::Column(column)),
+            None => call,
+        }
+    }
 }
 
 /// A law comparing the output's row count, or the sum of one output column, with the row count of

@@ -71,6 +71,32 @@ fn a_violation_reports_rows_and_witness_and_does_not_abort_the_batch() {
 }
 
 #[test]
+fn descriptor_and_operand_evidence_retain_their_shapes_and_exact_values() {
+    let mut input = request();
+    input["queries"] = json!([
+        {"sql":"SELECT id FROM items", "laws":[{"kind":"returns", "output":2}]},
+        {"sql":"SELECT 9007199254740993 / id AS ratio FROM items", "laws":[{"kind":"safe_division"}]}
+    ]);
+    let reply = exchange(&input.to_string(), ExitStatus::Pass);
+    let reports = &reply["reports"];
+    let descriptor = &reports[0]["results"][0]["outcome"]["Violated"];
+    assert_eq!(descriptor["schema"]["columns"][0]["name"], "id");
+    assert!(descriptor.get("witness").is_none());
+    assert!(descriptor.get("counterexample").is_none());
+    let violation = &reports[1]["results"][0]["outcome"]["Violated"];
+    let operands = &violation["division"]["operands"];
+    assert_eq!(operands["columns"], json!(["numerator", "denominator"]));
+    assert_eq!(operands["rows"][0], violation["witness"]["row"]);
+    assert_eq!(operands["rows"][0]["cells"][0]["Int"], "9007199254740993");
+    assert!(violation.get("counterexample").is_none());
+
+    input["queries"][1]["projection"] = json!([{"field":"ratio","column":"ratio"}]);
+    let refused = exchange(&input.to_string(), ExitStatus::Error);
+    assert!(refused["error"]["message"].as_str().unwrap().contains("only operands"));
+    assert!(refused.get("reports").is_none());
+}
+
+#[test]
 fn explicit_toml_accepts_key_pairs_and_preserves_exact_integers() {
     let input = json!({
         "version":1,

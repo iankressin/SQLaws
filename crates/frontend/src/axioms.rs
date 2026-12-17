@@ -3,13 +3,14 @@ use std::fmt;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use sqlws_ir::{Catalog, Claim, ColumnName, LawName, RelationName, SchemaName};
 use sqlws_laws::{
-    Call, Form, Host, LawError, Param, Params, Site, Value, axiom_subject, bind, forms, params,
+    Call, Form, Host, LawError, OutputContract, Param, Params, Site, Value, axiom_subject, bind,
+    forms, params,
 };
 
 use crate::directives::laws_with_form;
 use crate::error::{FrontendError, law_error};
 use crate::host::SessionHost;
-use crate::schema::validate_identifier;
+use crate::schema::{named_column_type, validate_identifier};
 use crate::temporal::SessionSettings;
 
 const KIND: &str = "kind";
@@ -21,6 +22,9 @@ enum FieldKind {
     Column,
     Columns,
     Flag,
+    Keyword(&'static [&'static str]),
+    Output,
+    Reference,
     KeyMap,
 }
 
@@ -35,7 +39,7 @@ const fn field(name: &'static str, kind: FieldKind, required: bool) -> Field {
     Field { name, kind, required }
 }
 
-#[doc = "A query law with the same table lookup rules as a `-- @law` directive."]
+#[doc = "A query law with the same table lookup rules as a `-- @law` directive. An output declaration is a column count, an array of names or an array of `[name, type]` pairs with `schema.toml` types."]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LawCall(pub Call);
 
@@ -91,7 +95,8 @@ pub(crate) fn bind_axioms(
     catalog: &Catalog,
     session: &SessionSettings,
 ) -> Result<Vec<Claim>, FrontendError> {
-    let host = SessionHost { catalog, session };
+    let host =
+        SessionHost { catalog, session, zero_divisors: None, output: None, references: None };
     let mut claims = Vec::with_capacity(calls.len());
     for call in calls {
         claims.extend(bind_axiom(call, &host).map_err(|error| law_error(error, None))?);
@@ -197,6 +202,11 @@ fn push_fields(param: &Param, positional: bool, fields: &mut Vec<Field>) {
         ]),
         Param::Column(name) => fields.push(field(name, FieldKind::Column, positional)),
         Param::Columns(name) => fields.push(field(name, FieldKind::Columns, positional)),
+        Param::Keyword { field: name, choices } => {
+            fields.push(field(name, FieldKind::Keyword(choices), positional));
+        }
+        Param::Output(name) => fields.push(field(name, FieldKind::Output, positional)),
+        Param::Reference(name) => fields.push(field(name, FieldKind::Reference, positional)),
         Param::Flag(name) => fields.push(field(name, FieldKind::Flag, false)),
         Param::KeyMap(name) => fields.push(field(name, FieldKind::KeyMap, false)),
         Param::Arrow(from, to) => {
@@ -219,6 +229,14 @@ fn field_value<E: de::Error>(field: &Field, value: &toml::Value) -> Result<Value
             let names = strings(value).ok_or_else(|| invalid_type(field, "an array of strings"))?;
             names.into_iter().map(column_name).collect::<Result<_, _>>().map(Value::Columns)
         }
+        FieldKind::Output => output_contract(field, value).map(Value::Output),
+        FieldKind::Reference => name(field, value, "reference name").map(Value::Reference),
+        FieldKind::Keyword(choices) => choices
+            .iter()
+            .copied()
+            .find(|&word| Some(word) == value.as_str())
+            .map(Value::Keyword)
+            .ok_or_else(|| invalid_type(field, &choices.join(" or "))),
         FieldKind::Flag => {
             value.as_bool().map(Value::Flag).ok_or_else(|| invalid_type(field, "a boolean"))
         }
@@ -230,6 +248,24 @@ fn field_value<E: de::Error>(field: &Field, value: &toml::Value) -> Result<Value
             columns.collect::<Result<_, _>>().map(Value::Pairs)
         }
     }
+}
+
+fn output_contract<E: de::Error>(field: &Field, value: &toml::Value) -> Result<OutputContract, E> {
+    if let Some(width) = value.as_integer().and_then(|width| usize::try_from(width).ok())
+        && width > 0
+    {
+        return Ok(OutputContract::Width(width));
+    }
+    if let Some(names) = strings(value).filter(|names| !names.is_empty()) {
+        let names = names.into_iter().map(column_name);
+        return names.collect::<Result<_, _>>().map(OutputContract::Names);
+    }
+    let pairs = string_pairs(value).filter(|pairs| !pairs.is_empty()).ok_or_else(|| {
+        invalid_type(field, "a positive integer, an array of names or an array of [name, type]")
+    })?;
+    let columns =
+        pairs.into_iter().map(|[name, ty]| Ok((column_name(name)?, named_column_type(ty)?)));
+    columns.collect::<Result<_, _>>().map(OutputContract::Typed)
 }
 
 fn name<E: de::Error>(field: &Field, value: &toml::Value, kind: &str) -> Result<String, E> {
@@ -258,8 +294,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     use serde::de::value::Error;
-    use sqlws_ir::LawName;
-    use sqlws_laws::{Call, Form, Value, forms, names, params};
+    use sqlws_ir::{ColumnName, ColumnType, LawName, NumericTypmod, SqlType};
+    use sqlws_laws::{
+        Call, Form, OutputContract, Param, Params, SubjectFields, Value, forms, names, params,
+    };
 
     use super::{call_fields, declared_call, read_call};
     use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
@@ -284,6 +322,17 @@ mod tests {
                 let registry: BTreeSet<&str> = law_params.fields(form).into_iter().collect();
                 assert_eq!(read, registry, "{form} {law}");
             }
+        }
+    }
+
+    #[test]
+    fn query_only_laws_are_refused_as_axioms() {
+        for name in names().into_iter().filter(|law| !forms(law).unwrap().has(Form::Axiom)) {
+            let text = format!("kind = '{name}'\ntable = 't'\ncolumns = 2");
+            let entry = toml::from_str(&text).unwrap();
+            let error = declared_call::<Error>(Form::Axiom, entry).unwrap_err();
+            let prefix = format!("unknown variant `{name}`,");
+            assert!(error.to_string().starts_with(&prefix), "{error}");
         }
     }
 
@@ -342,6 +391,55 @@ mod tests {
             ("", Err("missing field `input_table`")),
         ];
         assert_reads(|entry| read_call(Form::Law, law(), &COUNTED, entry), "", &counted);
+    }
+
+    #[test]
+    fn law_calls_read_keywords_references_and_each_output_declaration() {
+        let params = Params {
+            positional: &[
+                Param::Keyword { field: "direction", choices: &["forward", "reverse"] },
+                Param::Output("shape"),
+            ],
+            options: &[Param::Reference("before")],
+            subject: SubjectFields::TABLE,
+        };
+        let shape = |output| {
+            let direction = ("direction", Value::Keyword("reverse"));
+            call(&[&direction]).with("shape", Value::Output(output))
+        };
+        let names = ["id", "Order ID"].map(ColumnName::new).to_vec();
+        let price = ColumnType::numeric(Some(NumericTypmod::from_raw(10, 2).unwrap()));
+        let typed =
+            vec![(ColumnName::new("id"), SqlType::Int.into()), (ColumnName::new("price"), price)];
+        let reference = Value::Reference("x.sql".to_owned());
+        let refused = "invalid type for `shape`: expected a positive integer, an array of names \
+                       or an array of [name, type]";
+        let cases = [
+            ("shape = 2", Ok(shape(OutputContract::Width(2)))),
+            ("shape = ['id', 'Order ID']", Ok(shape(OutputContract::Names(names)))),
+            (
+                "shape = [['id', 'int'], ['price', 'numeric(10,2)']]",
+                Ok(shape(OutputContract::Typed(typed))),
+            ),
+            (
+                "shape = 2\nbefore = 'x.sql'",
+                Ok(shape(OutputContract::Width(2)).with("before", reference)),
+            ),
+            ("shape = 2\nbefore = ''", Err("reference name cannot be empty")),
+            ("shape = 2\nbefore = 1", Err("invalid type for `before`: expected a string")),
+            ("shape = 0", Err(refused)),
+            ("shape = -1", Err(refused)),
+            ("shape = []", Err(refused)),
+            ("shape = ['id', ['price', 'int']]", Err(refused)),
+            ("", Err("missing field `shape`")),
+        ];
+        let read = |entry| read_call(Form::Law, law(), &params, entry);
+        assert_reads(read, "direction = 'reverse'", &cases);
+        let sideways = [(
+            "direction = 'sideways'\nshape = 2",
+            Err("invalid type for `direction`: expected forward or reverse"),
+        )];
+        assert_reads(read, "", &sideways);
     }
 
     #[test]
