@@ -9,7 +9,7 @@ use crate::temporal::{
 
 const MAX_TIMESTAMP_PRECISION: u64 = 6;
 
-// PostgreSQL's implicit casts widen date -> timestamp -> timestamptz, never the other way, so each
+// PostgreSQL: implicit casts widen date -> timestamp -> timestamptz, never the other way, so each
 // type implicitly casts to itself and to the types declared after it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum TemporalType {
@@ -235,7 +235,7 @@ impl Position {
     }
 }
 
-// PostgreSQL caps a timestamp(p) type modifier at 6 fractional digits (with a WARNING), the
+// PostgreSQL: caps a timestamp(p) type modifier at 6 fractional digits (with a WARNING), the
 // microsecond resolution values are stored at, so only p < 6 rounds.
 pub(super) fn rounding_precision(precision: Option<u64>) -> Option<u8> {
     precision.filter(|digits| *digits < MAX_TIMESTAMP_PRECISION).and_then(|p| u8::try_from(p).ok())
@@ -253,7 +253,7 @@ fn timestamp_date(timestamp: Timestamp) -> Result<Date, TemporalError> {
     timestamp.date().ok_or_else(|| out_of_range(SqlType::Date, timestamp))
 }
 
-// PostgreSQL's date2timestamp_opt_overflow: a date past the timestamp range compares greater than
+// PostgreSQL: date2timestamp_opt_overflow: a date past the timestamp range compares greater than
 // every finite timestamp and less than infinity, whatever the session time zone.
 fn date_position(date: Date) -> Position {
     date.to_timestamp().map_or(Position::AboveFinite, Position::At)
@@ -266,7 +266,7 @@ fn local_position(
     shifted_position(instant, session.instant_to_local(instant))
 }
 
-// PostgreSQL's cross-type comparisons treat a time-zone shift that leaves the timestamp range as
+// PostgreSQL: cross-type comparisons treat a time-zone shift that leaves the timestamp range as
 // landing between the finite range and the infinity on that side, instead of raising an error.
 fn shifted_position(
     origin: Timestamp,
@@ -298,7 +298,7 @@ fn timestamp_placement(position: Position, wrap: fn(Timestamp) -> TemporalValue)
     }
 }
 
-// A date compares with a timestamp as its midnight, so a timestamp lies exactly on the date
+// PostgreSQL: A date compares with a timestamp as its midnight, so a timestamp lies exactly on the date
 // containing it when it is that midnight, and strictly between that date and the next otherwise.
 fn date_placement(local: Position) -> Result<Placement, TemporalError> {
     let floor = match local {
@@ -329,7 +329,7 @@ mod tests {
     use super::{Placement, TemporalType, TemporalValue, rounding_precision};
     use crate::temporal::{SessionSettings, SessionTimeZone, TemporalError, UtcOffset};
 
-    // PostgreSQL reads a local time that a named zone skips or repeats as the later instant.
+    // PostgreSQL: reads a local time that a named zone skips or repeats as the later instant.
     const CASTS: &str = "
 +05 | timestamp 2026-11-01 10:00:00 | timestamptz 2026-11-01 05:00:00+00
 +05 | timestamp 2026-11-01 23:00:00.9 | date 2026-11-01
@@ -347,7 +347,7 @@ America/Sao_Paulo | timestamptz 2018-11-04 03:00:00+00 | timestamp 2018-11-04 01
 America/Sao_Paulo | timestamptz -infinity | timestamp -infinity
 ";
 
-    // PostgreSQL 16 returns 4714-11-23 BC for the last cast, a value below the date range that
+    // PostgreSQL: v16 returns 4714-11-23 BC for the last cast, a value below the date range that
     // DATE input rejects with "date out of range".
     const OUT_OF_RANGE_CASTS: &str = "
 +00 | date 294277-01-01 | timestamp 294277-01-01
@@ -423,7 +423,7 @@ America/Sao_Paulo | timestamptz infinity | timestamp infinity
 
     #[test]
     fn casts_between_temporal_types_through_the_session_zone() {
-        // PostgreSQL casts to the value that an exact cross-type placement compares equal to.
+        // PostgreSQL: casts to the value that an exact cross-type placement compares equal to.
         let exact_placements = rows(PLACEMENTS).filter(|(.., placed)| !placed.contains(" .. "));
         for (session, source, expected) in rows(CASTS).chain(exact_placements) {
             let expected = value(expected);

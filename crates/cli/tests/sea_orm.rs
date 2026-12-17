@@ -143,23 +143,24 @@ fn order_report(counted: SimpleExpr) -> Select<order::Entity> {
         .group_by(order::Column::OrderId)
 }
 
-fn violation(result: Result<()>) -> Result<Report> {
+fn violation(result: Result<()>) -> Report {
     match result {
-        Ok(()) => panic!("expected a counterexample"),
-        Err(Error::Violated(report)) => Ok(*report),
-        Err(error) => Err(error),
+        Err(Error::Violated(report)) => *report,
+        other => panic!("expected a counterexample, got {other:?}"),
     }
 }
 
 #[test]
-fn the_order_report_needs_the_fixed_count_and_an_explicit_foreign_key() -> Result<()> {
-    let base = Verifier::from_sea_orm((order::Entity, payment::Entity))?;
-    let keyed = base.with_axioms([foreign_key(
-        payment::Entity,
-        payment::Column::OrderId,
-        order::Entity,
-        order::Column::OrderId,
-    )])?;
+fn the_order_report_needs_the_fixed_count_and_an_explicit_foreign_key() {
+    let base = Verifier::from_sea_orm((order::Entity, payment::Entity)).unwrap();
+    let keyed = base
+        .with_axioms([foreign_key(
+            payment::Entity,
+            payment::Column::OrderId,
+            order::Entity,
+            order::Column::OrderId,
+        )])
+        .unwrap();
     let row = fields!(OrderReport { payment_count, order_id });
     let per_order = CountOptions::default()
         .output(row.payment_count)
@@ -167,41 +168,41 @@ fn the_order_report_needs_the_fixed_count_and_an_explicit_foreign_key() -> Resul
     let laws = [unique(row.order_id), preserves_count(payment::Entity, per_order)];
 
     let counts_payments = || order_report(payment::Column::PaymentId.count());
-    keyed.assert_as(counts_payments(), &row, &laws)?;
-    violation(keyed.assert_as(order_report(Expr::col(Asterisk).count()), &row, &laws))?;
-    let orphaned = violation(base.assert_as(counts_payments(), &row, &laws))?;
+    keyed.assert_as(counts_payments(), &row, &laws).unwrap();
+    violation(keyed.assert_as(order_report(Expr::col(Asterisk).count()), &row, &laws));
+    let orphaned = violation(base.assert_as(counts_payments(), &row, &laws));
     assert_eq!(orphaned.schema_source, Source::Adapter);
-    Ok(())
 }
 
 #[test]
-fn a_model_selector_supplies_its_row_type_and_matches_the_explicit_mapping() -> Result<()> {
-    let verifier = Verifier::from_sea_orm((order::Entity, payment::Entity))?;
+fn a_model_selector_supplies_its_row_type_and_matches_the_explicit_mapping() {
+    let verifier = Verifier::from_sea_orm((order::Entity, payment::Entity)).unwrap();
     let payments = || order_report(payment::Column::PaymentId.count());
     let every_row = || order_report(Expr::col(Asterisk).count());
     let typed = payments().into_model::<OrderReport>();
     let row = fields!(&typed, order_id, payment_count);
     let total = CountOptions::default().output(row.payment_count);
     let laws = [unique(row.order_id), preserves_count(payment::Entity, total)];
-    let keyed = verifier.with_axioms([foreign_key(
-        payment::Entity,
-        payment::Column::OrderId,
-        order::Entity,
-        order::Column::OrderId,
-    )])?;
+    let keyed = verifier
+        .with_axioms([foreign_key(
+            payment::Entity,
+            payment::Column::OrderId,
+            order::Entity,
+            order::Column::OrderId,
+        )])
+        .unwrap();
 
-    keyed.assert(typed, &laws)?;
+    keyed.assert(typed, &laws).unwrap();
     for (query, passes) in [(payments(), true), (every_row(), false)] {
-        let report = keyed.verify(query.clone().into_model::<OrderReport>(), &laws)?;
+        let report = keyed.verify(query.clone().into_model::<OrderReport>(), &laws).unwrap();
         assert_eq!(report.passed(), passes, "{report}");
-        assert_eq!(report, keyed.verify_as(query, &row, &laws)?);
+        assert_eq!(report, keyed.verify_as(query, &row, &laws).unwrap());
     }
-    Ok(())
 }
 
 #[test]
-fn a_model_field_needs_its_exact_sql_label() -> Result<()> {
-    let verifier = Verifier::from_sea_orm((order::Entity,))?;
+fn a_model_field_needs_its_exact_sql_label() {
+    let verifier = Verifier::from_sea_orm((order::Entity,)).unwrap();
     let selected = || {
         let orders = order::Entity::find().select_only().column(order::Column::OrderId);
         orders.into_model::<OrderReport>()
@@ -220,106 +221,100 @@ fn a_model_field_needs_its_exact_sql_label() -> Result<()> {
         assert_eq!((field.as_str(), column.as_str()), expected);
         assert_eq!(available, ["order_id"]);
     }
-    Ok(())
 }
 
 #[test]
-fn a_model_selector_keeps_its_limit_symbolic_until_it_is_fixed() -> Result<()> {
-    let verifier = Verifier::from_sea_orm((payment::Entity,))?;
+fn a_model_selector_keeps_its_limit_symbolic_until_it_is_fixed() {
+    let verifier = Verifier::from_sea_orm((payment::Entity,)).unwrap();
     let latest = || {
         let payments = payment::Entity::find().order_by_desc(payment::Column::PaymentId);
         payments.limit(1).into_model::<payment::Model>()
     };
-    let sql = latest().render()?.sql;
+    let sql = latest().render().unwrap().sql;
     assert!(sql.ends_with(r#"ORDER BY "payments"."payment_id" DESC LIMIT $1"#), "{sql}");
 
     let one = with_params(latest(), [Param::fixed(1)]);
     let row = fields!(&one, order_id);
     let laws = [unique(row.order_id)];
     assert!(matches!(verifier.assert(latest(), &laws), Err(Error::Check(_))));
-    verifier.assert(one, &laws)?;
-    violation(verifier.assert(with_params(latest(), [Param::fixed(2)]), &laws))?;
-    Ok(())
+    verifier.assert(one, &laws).unwrap();
+    violation(verifier.assert(with_params(latest(), [Param::fixed(2)]), &laws));
 }
 
 #[test]
-fn declared_keys_follow_sql_null_and_composite_rules() -> Result<()> {
-    let verifier = Verifier::from_sea_orm((order::Entity, line_item::Entity))?;
+fn declared_keys_follow_sql_null_and_composite_rules() {
+    let verifier = Verifier::from_sea_orm((order::Entity, line_item::Entity)).unwrap();
     let row = fields!(order::Model { coupon => "couponCode" });
     let coupons = || order::Entity::find().select_only().column(order::Column::Coupon);
-    verifier.assert_as(coupons(), &row, &[unique_nulls_distinct(row.coupon)])?;
-    violation(verifier.assert_as(coupons(), &row, &[unique(row.coupon)]))?;
-    violation(verifier.assert_as(coupons(), &row, &[not_null(row.coupon)]))?;
+    verifier.assert_as(coupons(), &row, &[unique_nulls_distinct(row.coupon)]).unwrap();
+    violation(verifier.assert_as(coupons(), &row, &[unique(row.coupon)]));
+    violation(verifier.assert_as(coupons(), &row, &[not_null(row.coupon)]));
 
     let row = fields!(line_item::Model { order_id, product_id });
     let both = [unique([row.order_id, row.product_id]), not_null(row.product_id)];
-    verifier.assert_as(line_item::Entity::find(), &row, &both)?;
-    violation(verifier.assert_as(line_item::Entity::find(), &row, &[unique(row.order_id)]))?;
-    Ok(())
+    verifier.assert_as(line_item::Entity::find(), &row, &both).unwrap();
+    violation(verifier.assert_as(line_item::Entity::find(), &row, &[unique(row.order_id)]));
 }
 
 #[test]
-fn bound_values_stay_symbolic_until_an_override_fixes_them() -> Result<()> {
+fn bound_values_stay_symbolic_until_an_override_fixes_them() {
     let query = || line_item::Entity::find().filter(line_item::Column::ProductId.eq(42));
-    let statement = UnmappedQuery::<SeaOrm>::render_unmapped(query())?;
+    let statement = UnmappedQuery::<SeaOrm>::render_unmapped(query()).unwrap();
     assert_eq!(
         statement.sql,
         r#"SELECT "line_items"."order_id", "line_items"."product_id" FROM "line_items" WHERE "line_items"."product_id" = $1"#
     );
 
-    let verifier = Verifier::from_sea_orm((line_item::Entity,))?;
+    let verifier = Verifier::from_sea_orm((line_item::Entity,)).unwrap();
     let row = fields!(line_item::Model { order_id });
-    verifier.assert_as(query(), &row, &[unique(row.order_id)])?;
+    verifier.assert_as(query(), &row, &[unique(row.order_id)]).unwrap();
 
     let every_row = [preserves_count(line_item::Entity, CountOptions::default())];
-    let symbolic = violation(verifier.assert_as(query(), &row, &every_row))?;
+    let symbolic = violation(verifier.assert_as(query(), &row, &every_row));
     let scoped = with_params(query(), [Param::fixed(42)]);
-    let fixed = violation(verifier.assert_as(scoped, &row, &every_row))?;
+    let fixed = violation(verifier.assert_as(scoped, &row, &every_row));
     for (report, expected) in [(symbolic, None), (fixed, Some(CellValue::Int(42)))] {
         let [parameter] = report.parameters.as_slice() else { panic!("expected one parameter") };
         assert_eq!(parameter.fixed, expected);
     }
-    Ok(())
 }
 
 #[test]
-fn a_qualified_entity_accepts_native_interval_keys() -> Result<()> {
+fn a_qualified_entity_accepts_native_interval_keys() {
     use price::Column as Price;
 
-    let base = Verifier::from_sea_orm((price::Entity,))?;
+    let base = Verifier::from_sea_orm((price::Entity,)).unwrap();
     let period = Interval::new(Price::StartsAt, Price::EndsAt).by(Price::PlanId);
-    let billing = base.with_axioms([no_overlap(price::Entity, period)])?;
+    let billing = base.with_axioms([no_overlap(price::Entity, period)]).unwrap();
     let active = || {
         let query =
             price::Entity::find().filter(Price::StartsAt.lte(10)).filter(Price::EndsAt.gt(10));
         with_params(query, [Param::fixed(10), Param::fixed(10)])
     };
     let row = fields!(price::Model { plan_id });
-    billing.assert_as(active(), &row, &[unique(row.plan_id)])?;
-    violation(base.assert_as(active(), &row, &[unique(row.plan_id)]))?;
-    Ok(())
+    billing.assert_as(active(), &row, &[unique(row.plan_id)]).unwrap();
+    violation(base.assert_as(active(), &row, &[unique(row.plan_id)]));
 }
 
 #[test]
-fn a_schema_file_replaces_every_entity_constraint() -> Result<()> {
+fn a_schema_file_replaces_every_entity_constraint() {
     const FILE: &str = r#"tables = [{ name = "orders", columns = [
         { name = "order_id", type = "int", nullable = false }
     ] }]"#;
     let orders = || order::Entity::find().select_only().column(order::Column::OrderId);
     let row = fields!(order::Model { order_id });
-    let native = Verifier::from_sea_orm((order::Entity,))?;
-    native.assert_as(orders(), &row, &[unique(row.order_id)])?;
+    let native = Verifier::from_sea_orm((order::Entity,)).unwrap();
+    native.assert_as(orders(), &row, &[unique(row.order_id)]).unwrap();
 
-    let named = Verifier::from_sea_orm(Schema::toml(FILE).with_names((order::Entity,)))?;
+    let named = Verifier::from_sea_orm(Schema::toml(FILE).with_names((order::Entity,))).unwrap();
     let per_order = CountOptions::default().by(order::Column::OrderId, row.order_id);
-    named.assert_as(orders(), &row, &[preserves_count(order::Entity, per_order)])?;
-    let report = violation(named.assert_as(orders(), &row, &[unique(row.order_id)]))?;
+    named.assert_as(orders(), &row, &[preserves_count(order::Entity, per_order)]).unwrap();
+    let report = violation(named.assert_as(orders(), &row, &[unique(row.order_id)]));
     assert_eq!(report.schema_source, Source::Schema);
 
-    let plain = Verifier::from_sea_orm(FILE)?;
+    let plain = Verifier::from_sea_orm(FILE).unwrap();
     let per_order = CountOptions::default().by("order_id", row.order_id);
-    plain.assert_as(orders(), &row, &[preserves_count("orders", per_order)])?;
-    Ok(())
+    plain.assert_as(orders(), &row, &[preserves_count("orders", per_order)]).unwrap();
 }
 
 #[test]

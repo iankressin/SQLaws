@@ -130,7 +130,7 @@ impl TableQualifier {
         &self.name
     }
 
-    // PostgreSQL FROM-item reference matching: an unqualified qualifier `t` matches an alias `t`
+    // PostgreSQL: FROM-item reference matching: an unqualified qualifier `t` matches an alias `t`
     // or an unaliased base table `s.t`; a schema-qualified `s.t` matches only unaliased `s.t`.
     #[must_use]
     pub fn matches_scope(&self, scope: &Self) -> bool {
@@ -138,7 +138,7 @@ impl TableQualifier {
             && self.schema.as_ref().is_none_or(|schema| scope.schema.as_ref() == Some(schema))
     }
 
-    // PostgreSQL FROM-clause scope conflict (checkNameSpaceConflicts): two items conflict when
+    // PostgreSQL: FROM-clause scope conflict (checkNameSpaceConflicts): two items conflict when
     // they share a bare name and either lacks a schema (alias or CTE) or both share a schema.
     #[must_use]
     pub fn conflicts_with(&self, other: &Self) -> bool {
@@ -236,7 +236,7 @@ impl fmt::Display for SqlIdent<'_> {
     }
 }
 
-// SQL quotes identifiers in double quotes and string literals in single quotes, and doubles the
+// SQL: quotes identifiers in double quotes and string literals in single quotes, and doubles the
 // quote character to write it inside the quoted text.
 pub(crate) fn write_quoted(text: &str, quote: char, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let doubled = text.replace(quote, &format!("{quote}{quote}"));

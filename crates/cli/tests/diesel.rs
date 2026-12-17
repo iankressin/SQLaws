@@ -109,10 +109,10 @@ struct ExternalId {
     external_id: [u8; 16],
 }
 
-fn render(query: impl UnmappedQuery<Diesel>) -> Result<String> {
-    let Statement { sql, parameters } = query.render_unmapped()?;
+fn render(query: impl UnmappedQuery<Diesel>) -> String {
+    let Statement { sql, parameters } = query.render_unmapped().unwrap();
     assert!(parameters.is_empty(), "{parameters:?}");
-    Ok(sql)
+    sql
 }
 
 fn violation(outcome: Result<()>) -> Report {
@@ -130,14 +130,14 @@ fn refusal(outcome: Result<()>) -> CheckError {
 }
 
 #[test]
-fn a_table_declaration_supplies_its_key_and_column_nullability() -> Result<()> {
-    let verifier = Verifier::from_diesel((orders::table,))?;
+fn a_table_declaration_supplies_its_key_and_column_nullability() {
+    let verifier = Verifier::from_diesel((orders::table,)).unwrap();
     let query = || orders::table.select(OrderRow::as_select());
     let row = fields!(OrderRow { order_id, customer_id });
     let per_order = CountOptions::default().by(orders::order_id, row.order_id);
     let laws =
         [unique(row.order_id), not_null(row.order_id), preserves_count(orders::table, per_order)];
-    verifier.assert_as(query(), &row, &laws)?;
+    verifier.assert_as(query(), &row, &laws).unwrap();
 
     let report = violation(verifier.assert_as(query(), &row, &[unique(row.customer_id)]));
     assert_eq!(report.schema_source, Source::Adapter);
@@ -146,36 +146,34 @@ fn a_table_declaration_supplies_its_key_and_column_nullability() -> Result<()> {
 
     violation(verifier.assert_as(query(), &row, &[not_null(row.customer_id)]));
     let known = query().filter(orders::customer_id.is_not_null());
-    verifier.assert_as(known, &row, &[not_null(row.customer_id)])
+    verifier.assert_as(known, &row, &[not_null(row.customer_id)]).unwrap();
 }
 
 #[test]
-fn a_composite_key_is_unique_only_as_a_whole() -> Result<()> {
-    let verifier = Verifier::from_diesel((order_lines::table, ledger::table))?;
+fn a_composite_key_is_unique_only_as_a_whole() {
+    let verifier = Verifier::from_diesel((order_lines::table, ledger::table)).unwrap();
     let row = fields!(LineKey { order_id, line_no });
-    verifier.assert_as(order_lines::table, &row, &[unique([row.order_id, row.line_no])])?;
+    verifier.assert_as(order_lines::table, &row, &[unique([row.order_id, row.line_no])]).unwrap();
     violation(verifier.assert_as(order_lines::table, &row, &[unique(row.order_id)]));
 
     let row = fields!(LedgerKey { entry, account => "Account, \"No\"" });
-    verifier.assert_as(ledger::table, &row, &[unique([row.account, row.entry])])?;
+    verifier.assert_as(ledger::table, &row, &[unique([row.account, row.entry])]).unwrap();
     violation(verifier.assert_as(ledger::table, &row, &[unique(row.account)]));
-    Ok(())
 }
 
 #[test]
-fn same_named_tables_keep_their_own_schema() -> Result<()> {
-    let verifier = Verifier::from_diesel((orders::table, billing::orders::table))?;
+fn same_named_tables_keep_their_own_schema() {
+    let verifier = Verifier::from_diesel((orders::table, billing::orders::table)).unwrap();
     let query = billing::orders::table.select(billing::orders::order_id);
     let row = fields!(OrderKey { order_id });
     let same = preserves_count(billing::orders::table, CountOptions::default());
-    verifier.assert_as(query, &row, &[same])?;
+    verifier.assert_as(query, &row, &[same]).unwrap();
     let other = preserves_count(orders::table, CountOptions::default());
     violation(verifier.assert_as(query, &row, &[other]));
-    Ok(())
 }
 
 #[test]
-fn bound_values_render_as_positions_in_the_sql_diesel_runs() -> Result<()> {
+fn bound_values_render_as_positions_in_the_sql_diesel_runs() {
     let query = orders::table
         .filter(orders::note.eq("private note"))
         .filter(orders::order_id.eq(4242))
@@ -184,17 +182,16 @@ fn bound_values_render_as_positions_in_the_sql_diesel_runs() -> Result<()> {
         r#"SELECT "orders"."order_id" FROM "orders" "#,
         r#"WHERE (("orders"."note" = $1) AND ("orders"."order_id" = $2))"#
     );
-    assert_eq!(render(query)?, expected);
-    assert_eq!(render(query.into_boxed::<Pg>())?, expected);
+    assert_eq!(render(query), expected);
+    assert_eq!(render(query.into_boxed::<Pg>()), expected);
 
     let quoted = r#"SELECT "billing"."orders"."id" FROM "billing"."orders""#;
-    assert_eq!(render(billing::orders::table.select(billing::orders::id))?, quoted);
-    Ok(())
+    assert_eq!(render(billing::orders::table.select(billing::orders::id)), quoted);
 }
 
 #[test]
-fn column_types_reach_the_parameters_compared_with_them() -> Result<()> {
-    let verifier = Verifier::from_diesel((orders::table,))?;
+fn column_types_reach_the_parameters_compared_with_them() {
+    let verifier = Verifier::from_diesel((orders::table,)).unwrap();
     let one = PgNumeric::Positive { weight: 0, scale: 0, digits: vec![1] };
     let query = orders::table
         .filter(orders::note.ne("void"))
@@ -218,17 +215,16 @@ fn column_types_reach_the_parameters_compared_with_them() -> Result<()> {
         SqlType::Int,
     ];
     assert_eq!(types, expected);
-    Ok(())
 }
 
 #[test]
-fn unmodeled_types_compare_only_with_other_columns() -> Result<()> {
-    let base = Verifier::from_diesel((orders::table,))?;
+fn unmodeled_types_compare_only_with_other_columns() {
+    let base = Verifier::from_diesel((orders::table,)).unwrap();
     let query = orders::table.select(orders::external_id);
     let row = fields!(ExternalId { external_id });
     violation(base.assert_as(query, &row, &[unique(row.external_id)]));
-    let keyed = base.with_axioms([axioms::unique(orders::table, orders::external_id)])?;
-    keyed.assert_as(query, &row, &[unique(row.external_id)])?;
+    let keyed = base.with_axioms([axioms::unique(orders::table, orders::external_id)]).unwrap();
+    keyed.assert_as(query, &row, &[unique(row.external_id)]).unwrap();
 
     let keys = orders::table.select(orders::order_id);
     let row = fields!(OrderKey { order_id });
@@ -239,12 +235,11 @@ fn unmodeled_types_compare_only_with_other_columns() -> Result<()> {
         let error = refusal(outcome).to_string();
         assert!(error.contains("comparing an opaque column with a string literal"), "{error}");
     }
-    Ok(())
 }
 
 #[test]
-fn an_association_is_not_a_foreign_key() -> Result<()> {
-    let base = Verifier::from_diesel((orders::table, order_lines::table))?;
+fn an_association_is_not_a_foreign_key() {
+    let base = Verifier::from_diesel((orders::table, order_lines::table)).unwrap();
     let parent = orders::table.filter(orders::order_id.eq(order_lines::order_id));
     let query = order_lines::table.filter(exists(parent.select(orders::order_id)));
     let row = fields!(LineKey { order_id, line_no });
@@ -253,18 +248,18 @@ fn an_association_is_not_a_foreign_key() -> Result<()> {
 
     let declared =
         foreign_key(order_lines::table, order_lines::order_id, orders::table, orders::order_id);
-    base.with_axioms([declared])?.assert_as(query, &row, &laws)
+    base.with_axioms([declared]).unwrap().assert_as(query, &row, &laws).unwrap();
 }
 
 #[test]
-fn parenthesized_joins_preserve_duplicate_matches_and_unmatched_rows() -> Result<()> {
+fn parenthesized_joins_preserve_duplicate_matches_and_unmatched_rows() {
     #[derive(Queryable)]
     struct JoinedLine {
         order_id: i32,
         line_no: Option<i32>,
     }
 
-    let verifier = Verifier::from_diesel((orders::table, order_lines::table))?;
+    let verifier = Verifier::from_diesel((orders::table, order_lines::table)).unwrap();
     let left = orders::table
         .left_join(order_lines::table)
         .select((orders::order_id, order_lines::line_no.nullable()));
@@ -273,10 +268,12 @@ fn parenthesized_joins_preserve_duplicate_matches_and_unmatched_rows() -> Result
         .select((orders::order_id, order_lines::line_no.nullable()));
     let row = fields!(JoinedLine { order_id, line_no });
     let laws = [unique(row.order_id), not_null(row.line_no)];
-    let reports = verifier.verify_all([
-        verifier.query_as(left, &row, &laws)?.named("left"),
-        verifier.query_as(inner, &row, &laws)?.named("inner"),
-    ])?;
+    let reports = verifier
+        .verify_all([
+            verifier.query_as(left, &row, &laws).unwrap().named("left"),
+            verifier.query_as(inner, &row, &laws).unwrap().named("inner"),
+        ])
+        .unwrap();
     let [left, inner] = reports.as_slice() else { panic!("expected both joins") };
     assert!(left.results[0].violation.is_some());
     assert!(inner.results[0].violation.is_some());
@@ -288,44 +285,44 @@ fn parenthesized_joins_preserve_duplicate_matches_and_unmatched_rows() -> Result
     };
     assert_eq!(counterexample.output.rows[0].cells[1], sqlws::CellValue::Null);
     assert!(counterexample.inputs[&sqlws::sql::TableName::public("order_lines")].rows.is_empty());
-    Ok(())
 }
 
 #[test]
-fn a_limit_needs_a_fixed_value() -> Result<()> {
-    let verifier = Verifier::from_diesel((orders::table,))?;
+fn a_limit_needs_a_fixed_value() {
+    let verifier = Verifier::from_diesel((orders::table,)).unwrap();
     let query = orders::table.select(orders::customer_id).order(orders::order_id).limit(1);
     let row = fields!(Customer { customer_id });
     let laws = [unique(row.customer_id)];
     let error = refusal(verifier.assert_as(query, &row, &laws)).to_string();
     assert!(error.contains("parameter $1 as a LIMIT count"), "{error}");
-    verifier.assert_as(with_params(query, [Param::fixed(1)]), &row, &laws)?;
+    verifier.assert_as(with_params(query, [Param::fixed(1)]), &row, &laws).unwrap();
     violation(verifier.assert_as(with_params(query, [Param::fixed(2)]), &row, &laws));
-    Ok(())
 }
 
 #[test]
-fn a_schema_file_replaces_the_declared_constraints() -> Result<()> {
+fn a_schema_file_replaces_the_declared_constraints() {
     let query = orders::table.select(OrderRow::as_select());
     let row = fields!(OrderRow { order_id, customer_id });
     let laws = [unique(row.order_id)];
-    Verifier::from_diesel((orders::table,))?.assert_as(query, &row, &laws)?;
+    Verifier::from_diesel((orders::table,)).unwrap().assert_as(query, &row, &laws).unwrap();
 
     let file = Schema::toml(FILE_WITHOUT_KEYS).with_names((orders::table,));
-    let typed = Verifier::from_diesel(file)?;
+    let typed = Verifier::from_diesel(file).unwrap();
     let report = violation(typed.assert_as(query, &row, &laws));
     assert_eq!((report.schema_source, report.assumptions.len()), (Source::Schema, 0));
-    let typed = typed.with_axioms([axioms::unique(orders::table, orders::order_id)])?;
-    typed.assert_as(query, &row, &laws)?;
+    let typed = typed.with_axioms([axioms::unique(orders::table, orders::order_id)]).unwrap();
+    typed.assert_as(query, &row, &laws).unwrap();
 
-    let named = Verifier::from_diesel(FILE_WITHOUT_KEYS)?
-        .with_axioms([axioms::unique("orders", "order_id")])?;
-    named.assert_as(query, &row, &[unique(row.order_id)])
+    let named = Verifier::from_diesel(FILE_WITHOUT_KEYS)
+        .unwrap()
+        .with_axioms([axioms::unique("orders", "order_id")])
+        .unwrap();
+    named.assert_as(query, &row, &[unique(row.order_id)]).unwrap();
 }
 
 #[test]
-fn fields_must_list_every_selected_column_in_order() -> Result<()> {
-    let verifier = Verifier::from_diesel((orders::table,))?;
+fn fields_must_list_every_selected_column_in_order() {
+    let verifier = Verifier::from_diesel((orders::table,)).unwrap();
     let query = orders::table.select(OrderRow::as_select());
     let row = fields!(OrderRow { customer_id, order_id });
     let swapped = refusal(verifier.assert_as(query, &row, &[unique(row.order_id)]));
@@ -333,12 +330,11 @@ fn fields_must_list_every_selected_column_in_order() -> Result<()> {
     let row = fields!(OrderRow { order_id });
     let short = refusal(verifier.assert_as(query, &row, &[unique(row.order_id)]));
     assert!(matches!(short, CheckError::Width { expected: 1, actual: 2 }), "{short}");
-    Ok(())
 }
 
 #[test]
-fn statements_outside_the_supported_sql_are_refused() -> Result<()> {
-    let verifier = Verifier::from_diesel((orders::table,))?;
+fn statements_outside_the_supported_sql_are_refused() {
+    let verifier = Verifier::from_diesel((orders::table,)).unwrap();
     let row = fields!(OrderKey { order_id });
     let laws = [unique(row.order_id)];
     let keys = orders::table.select(orders::order_id);
@@ -351,7 +347,6 @@ fn statements_outside_the_supported_sql_are_refused() -> Result<()> {
         let error = refusal(outcome).to_string();
         assert!(error.contains(reason), "{error}");
     }
-    Ok(())
 }
 
 trait NotALineKey<Overlap> {

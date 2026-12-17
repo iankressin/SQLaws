@@ -54,6 +54,8 @@ fn law_names_stay_out_of_dispatch_rendering_and_sampling() -> io::Result<()> {
     for path in files {
         leaks.extend(references(&path, &names)?);
     }
-    assert!(leaks.is_empty(), "use the law registry for {leaks:#?}");
+    if !leaks.is_empty() {
+        return Err(io::Error::other(format!("use the law registry for {leaks:#?}")));
+    }
     Ok(())
 }

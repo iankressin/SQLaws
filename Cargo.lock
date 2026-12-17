@@ -526,6 +526,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "check-policy"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+ "toml",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2856,7 +2865,7 @@ checksum = "858cea190fe7555971c35a5eb336858f1bf962a2bd7ceb8704fb1759b36af2cd"
 
 [[package]]
 name = "sqlws"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "clap",
  "comfy-table",
@@ -2876,7 +2885,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-frontend"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "jiff",
  "serde",
@@ -2889,7 +2898,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-ir"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "serde",
  "thiserror",
@@ -2897,7 +2906,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-laws"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "sqlws-ir",
  "thiserror",
@@ -2905,7 +2914,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-lsp"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "crossbeam-channel",
  "ls-types",
@@ -2919,7 +2928,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-macros"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "quote",
  "sqlws-frontend",
@@ -2928,7 +2937,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-solver"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "duckdb",
  "insta",

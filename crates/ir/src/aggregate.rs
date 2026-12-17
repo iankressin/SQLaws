@@ -77,7 +77,7 @@ impl AggFunc {
         let ty = argument.sql;
         match self {
             Self::Count => (!distinct || ty != SqlType::Opaque).then_some(COUNT),
-            // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
+            // SQL: SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
             Self::Sum => ty.is_numeric().then_some(nullable(ty.into())),
             Self::Avg => {
                 let known_scale = ty == SqlType::Int || argument.typmod.is_some();

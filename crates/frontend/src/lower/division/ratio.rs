@@ -44,7 +44,7 @@ impl Lowerer<'_> {
         }
         let part = counted_column(self, &count, &names, &schema)?;
         let all = counted_column(self, total, &names, &schema)?;
-        // At a zero divisor the counted set must be empty. A FILTER, a CASE
+        // SQL: at a zero divisor the counted set must be empty. A FILTER, a CASE
         // returning NULL and a finite factor then leave the numerator at zero.
         if all.is_some_and(|column| column.nullable) && part != all {
             return Err(self

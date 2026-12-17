@@ -162,7 +162,7 @@ pub(crate) fn execute_in_duckdb(
     DuckDbSession::open()?.execute_one(sql, catalog, inputs)
 }
 
-// DuckDB without ICU reads and casts TIMESTAMPTZ in UTC; a loaded ICU uses the session TimeZone,
+// DuckDB: without ICU reads and casts TIMESTAMPTZ in UTC; a loaded ICU uses the session TimeZone,
 // which defaults to the host zone and would shift every TIMESTAMP-to-TIMESTAMPTZ conversion.
 fn pin_utc_time_zone_if_icu_is_loaded(conn: &Connection) -> Result<(), OracleError> {
     let icu_loaded: bool = conn.query_row(

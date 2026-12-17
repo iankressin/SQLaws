@@ -26,7 +26,7 @@ pub(super) fn numeric_cell_domain(
     match (domain, typmod) {
         (NumericDomain::Postgres, None) => constraints.push(any_kind(cell)),
         (NumericDomain::Postgres, Some(typmod)) => {
-            // PostgreSQL stores NaN in every numeric(p,s) column but rejects both infinities.
+            // PostgreSQL: stores NaN in every numeric(p,s) column but rejects both infinities.
             let finite_or_nan =
                 Bool::or(&[&cell.is_kind(NumericKind::Finite), &cell.is_kind(NumericKind::NaN)]);
             constraints.push(finite_or_nan);
@@ -54,7 +54,7 @@ fn any_kind(cell: &SymNumericVal) -> Bool {
     Bool::and(&[&cell.kind.ge(&lowest), &cell.kind.le(&highest)])
 }
 
-// PostgreSQL numeric(p,s) stores exactly the values u * 10^-s for an integer u with |u| < 10^p;
+// PostgreSQL: numeric(p,s) stores exactly the values u * 10^-s for an integer u with |u| < 10^p;
 // a negative scale s rounds to multiples of 10^-s.
 fn decimal_grid(cell: &SymNumericVal, col_prefix: &str, precision: u16, scale: i16) -> [Bool; 2] {
     let unscaled = Int::new_const(format!("{col_prefix}__unscaled"));
@@ -96,7 +96,7 @@ pub(crate) fn unconstrained_numeric_cells<'a>(
     Ok(cells)
 }
 
-// PostgreSQL's unconstrained numeric holds at most 16383 fractional digits and fewer than 131072
+// PostgreSQL: unconstrained numeric holds at most 16383 fractional digits and fewer than 131072
 // integer digits: every value it stores is u * 10^-16383 for an integer u, below 10^131072 in
 // absolute value.
 pub(crate) fn decimal_refinement_constraints(

@@ -79,7 +79,7 @@ fn postgres_tokens(sql: &str, tokens: Vec<TokenWithSpan>) -> Result<Vec<TokenWit
             let span = from_sqlparser_span(sql, token.span);
             return Err(unsupported_at("zero-length delimited identifier", span));
         }
-        // PostgreSQL reads postfix ISNULL as IS NULL, even where an implicit alias could appear.
+        // PostgreSQL: reads postfix ISNULL as IS NULL, even where an implicit alias could appear.
         if follows_value
             && let Token::Word(word) = &token.token
             && word.quote_style.is_none()
@@ -88,7 +88,7 @@ fn postgres_tokens(sql: &str, tokens: Vec<TokenWithSpan>) -> Result<Vec<TokenWit
             output.push(TokenWithSpan::new(Token::make_keyword("IS"), token.span));
             token.token = Token::make_keyword("NULL");
         }
-        // PostgreSQL accepts postfix NOTNULL and IS NOT NULL, but NOT NULL by itself
+        // PostgreSQL: accepts postfix NOTNULL and IS NOT NULL, but NOT NULL by itself
         // must start an expression. The parser otherwise folds all three spellings.
         if follows_value
             && matches!(&token.token, Token::Word(word) if word.keyword == Keyword::NOT)
@@ -119,7 +119,7 @@ fn ends_value(token: &Token) -> bool {
             | Keyword::AS))
 }
 
-// PostgreSQL clips identifiers to NAMEDATALEN - 1 bytes without splitting a multibyte character.
+// PostgreSQL: clips identifiers to NAMEDATALEN - 1 bytes without splitting a multibyte character.
 pub(super) fn normalize_ident(ident: &Ident) -> String {
     let mut name = match ident.quote_style {
         Some(_) => ident.value.clone(),
@@ -129,7 +129,7 @@ pub(super) fn normalize_ident(ident: &Ident) -> String {
     name
 }
 
-// PostgreSQL 17 excludes both reserved and type/function-only keywords from bare column names.
+// PostgreSQL: v17 excludes both reserved and type/function-only keywords from bare column names.
 pub(super) fn reserved_name(name: &Ident) -> bool {
     const WORDS: &str = "all analyse analyze and any array as asc asymmetric authorization binary both \
         case cast check collate collation column concurrently constraint create cross current_catalog \

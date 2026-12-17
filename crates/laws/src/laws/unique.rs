@@ -51,7 +51,7 @@ impl Law for Unique {
 
     fn probes(&self, site: &Site<'_>) -> Result<Vec<Probe>, LawError> {
         let mut rows = site.subject.clone();
-        // SQL GROUP BY puts all NULL keys in one group, so NULL keys collide unless
+        // SQL: GROUP BY puts all NULL keys in one group, so NULL keys collide unless
         // nulls_distinct drops the rows whose key holds a NULL.
         if self.nulls_distinct {
             rows = rows.filter(all(self.keys.iter().cloned().map(is_not_null)))?;

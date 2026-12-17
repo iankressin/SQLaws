@@ -75,7 +75,7 @@ fn axioms_by_table(axioms: &[Claim]) -> BTreeMap<&TableName, Vec<(usize, &Claim)
 fn required_row_source(plan: &RelationalExpression) -> Option<&TableName> {
     match plan {
         RelationalExpression::Scan { table, .. } => Some(table),
-        // A global aggregate emits a row even on empty input.
+        // SQL: A global aggregate emits a row even on empty input.
         RelationalExpression::Aggregate { group_by, .. } if group_by.is_empty() => None,
         RelationalExpression::Aggregate { input, .. }
         | RelationalExpression::Filter { input, .. }

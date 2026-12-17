@@ -11,7 +11,7 @@ use super::range::{ConstRange, RangeBound, containment};
 use super::rewrite::fold;
 use super::temporal::{TemporalType, TemporalValue};
 
-// PostgreSQL converts a local time to an instant at most the zone's largest UTC offset away
+// PostgreSQL: converts a local time to an instant at most the zone's largest UTC offset away
 // from it, so only local times within that offset of the instant can compare either way; and a
 // transition only changes how it reads local times within that offset of the transition or one
 // day after it.
@@ -255,7 +255,7 @@ fn merge(mut intervals: Vec<Interval>) -> Vec<Interval> {
     merged
 }
 
-// PostgreSQL converts a date to an instant at most the zone's largest UTC offset away from its
+// PostgreSQL: converts a date to an instant at most the zone's largest UTC offset away from its
 // local midnight, so a date whose midnight lies more than that offset below the instant converts
 // to something smaller and one more than that offset above it to something larger; only the few
 // dates in between need converting one by one.
@@ -306,7 +306,7 @@ fn outer_intervals(op: ComparisonOp, ty: TemporalType, first: i64, last: i64) ->
     below.into_iter().chain(above).collect()
 }
 
-// A forward transition skips the local times from `instant + offset before` up to
+// PostgreSQL: A forward transition skips the local times from `instant + offset before` up to
 // `instant + offset after`, a backward one repeats them; PostgreSQL's DetermineTimeZoneOffset
 // switches to the offset after the transition somewhere in that span, and since it only looks
 // at the first transition later than the local time minus one day, also one day after the
