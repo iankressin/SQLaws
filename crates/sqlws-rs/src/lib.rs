@@ -38,10 +38,13 @@ pub use application::{
 };
 pub use report::{Assumption, Report, ReportedResult, Source, format_cell};
 pub use sqlws_frontend::application::{AxiomCall, LawCall, ParameterSpec, SchemaInput};
-pub use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
+pub use sqlws_frontend::{
+    Evidence, FrontendError, SchemaSpec, evidence_for, load_reference, parse_schema_toml,
+};
 pub use sqlws_ir::{
-    Catalog, CellValue, ClaimLabel, ColumnName, Counterexample, Literal, Outcome, RelationName,
-    Row, SchemaName, SqlType, TableInstance, TableName, TableSchema, VerificationBound, Witness,
+    Catalog, CellValue, ClaimLabel, ColumnName, Counterexample, Literal, OperandEvidence,
+    OutputSchema, ParameterValues, RelationName, ReportOutcome, ReportViolation, Row, SchemaName,
+    SqlType, TableInstance, TableName, TableSchema, VerificationBound, Witness,
 };
 pub use sqlws_solver::SolverError;
 pub use verify::{AnnotatedQuery, SolveError};

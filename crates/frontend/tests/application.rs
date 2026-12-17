@@ -1,12 +1,16 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
+use std::io::{self, ErrorKind};
 
 use serde::Deserialize;
 use serde::de::value::{Error as ValueError, MapDeserializer};
-use sqlws_frontend::application::{AxiomCall, Call, LawCall, SchemaInput, Value, prepare};
+use sqlws_frontend::application::{
+    ApplicationQuery, AxiomCall, Call, LawCall, SchemaInput, Value, prepare, prepare_with_loader,
+};
 use sqlws_frontend::{
-    FrontendError, PreparedQuery, SchemaSpec, directive_laws, parse_schema_toml, prepare_query,
+    FrontendError, PreparedQuery, SchemaSpec, TextSpan, directive_laws, parse_schema_toml,
+    prepare_query_with_loader,
 };
 use sqlws_ir::{
     Catalog, Claim, ColumnDef, ColumnName, ColumnRef, IrError, LawName, SqlType, TableName,
@@ -82,6 +86,14 @@ fn call(law: &str, fields: &[(&str, Value)]) -> Call {
     fields.iter().fold(call, |call, (field, value)| call.with(field, value.clone()))
 }
 
+fn saved_query(name: &str) -> io::Result<String> {
+    if name == "before.sql" {
+        Ok(SELECT_ORDERS.to_owned())
+    } else {
+        Err(ErrorKind::NotFound.into())
+    }
+}
+
 fn labels(claims: &[Claim]) -> Vec<&str> {
     claims.iter().map(|claim| claim.label.text.as_str()).collect()
 }
@@ -91,7 +103,7 @@ fn unknown_column(name: &str) -> FrontendError {
     FrontendError::Ir { source, span: None }
 }
 
-const EQUIVALENT_LAWS: [[&str; 3]; 13] = [
+const EQUIVALENT_LAWS: [[&str; 3]; 20] = [
     ["unique(id)", "kind = 'unique'\ncolumns = ['id']", SELECT_ORDERS],
     [
         "unique(id, amount, nulls_distinct = true)",
@@ -148,6 +160,29 @@ const EQUIVALENT_LAWS: [[&str; 3]; 13] = [
         "kind = 'no_overlap'\nstart = 'starts_at'\nend = 'ends_at'\nby = ['plan_id']",
         "SELECT plan_id, starts_at, ends_at FROM prices",
     ],
+    ["returns(columns = 2)", "kind = 'returns'\noutput = 2", SELECT_ORDERS],
+    [
+        "returns(id, \"Total\")",
+        "kind = 'returns'\noutput = ['id', 'Total']",
+        "SELECT id, amount AS \"Total\" FROM orders",
+    ],
+    [
+        "returns(id integer, price numeric(10,2))",
+        "kind = 'returns'\noutput = [['id', 'int'], ['price', 'numeric(10,2)']]",
+        "SELECT id, price FROM orders",
+    ],
+    ["same_as(\"before.sql\")", "kind = 'same_as'\nreference = 'before.sql'", SELECT_ORDERS],
+    [
+        "deterministic()",
+        "kind = 'deterministic'",
+        "SELECT id, amount FROM orders ORDER BY amount LIMIT 1",
+    ],
+    [
+        "on_empty(zero)",
+        "kind = 'on_empty'\nexpected = 'zero'",
+        "SELECT COUNT(*) AS total FROM orders",
+    ],
+    ["safe_division()", "kind = 'safe_division'", "SELECT amount / id AS ratio FROM orders"],
 ];
 
 #[test]
@@ -156,8 +191,11 @@ fn separate_laws_prepare_the_same_query_as_their_directives_for_every_law() {
     let mut covered = BTreeSet::new();
     for [directive, entry, select] in EQUIVALENT_LAWS {
         let call = law_call(entry);
-        let declared = prepare_query(&format!("-- @law {directive}\n{select}"), &schema, None);
-        let separate = prepare(select, &schema, std::slice::from_ref(&call), None);
+        let annotated = format!("-- @law {directive}\n{select}");
+        let plain = format!("-- case {directive}\n{select}");
+        let declared = prepare_query_with_loader(&annotated, &schema, None, saved_query);
+        let laws = std::slice::from_ref(&call);
+        let separate = prepare_with_loader(&plain, &schema, laws, None, saved_query);
         assert!(separate.is_ok(), "`{directive}` gave {separate:?}");
         assert_eq!(separate, declared, "`{directive}`");
         let scoped = |query: Result<PreparedQuery, _>| query.map(PreparedQuery::into_scoped_specs);
@@ -181,6 +219,61 @@ fn unaliased_left_join_groups_keep_the_flat_plan_and_column_scopes() {
     assert!(check(format!("({join}) LEFT JOIN orders o ON o.id = p.order_id")).is_err());
     let right = "orders o LEFT JOIN (payments p JOIN orders t ON p.order_id = t.id) ON o.id = t.id";
     assert!(check(right.to_owned()).is_err());
+}
+
+#[test]
+fn a_parsed_query_describes_its_columns_and_binds_by_what_each_law_reads() {
+    let schema = schema("", &[]);
+    let sql = "SELECT id::text AS label FROM orders";
+    let returns = law_call("kind = 'returns'\noutput = [['label', 'text']]");
+    let described = std::slice::from_ref(&returns);
+    let query = ApplicationQuery::parse(sql, &schema, described).expect("the columns have types");
+    let columns: Vec<_> = query
+        .output_schema()
+        .expect("the query retains its selected fields")
+        .columns
+        .iter()
+        .map(|column| (column.name.as_str(), column.ty.sql))
+        .collect();
+    assert_eq!(columns, [("label", SqlType::Text)]);
+
+    let unique = law_call("kind = 'unique'\ncolumns = ['label']");
+    let prepared = query.bind(None);
+    assert!(prepared.is_ok(), "{prepared:?}");
+    assert_eq!(prepared, prepare(sql, &schema, described, None));
+    for laws in [vec![unique.clone()], vec![returns.clone(), unique.clone()], vec![unique, returns]]
+    {
+        let refused =
+            ApplicationQuery::parse(sql, &schema, &laws).and_then(|query| query.bind(None));
+        assert!(refused.is_err(), "{laws:?}");
+        assert_eq!(refused, prepare(sql, &schema, &laws, None), "{laws:?}");
+    }
+}
+
+#[test]
+fn separate_laws_read_reference_queries_through_the_loader() {
+    let schema = schema("", &[]);
+    let laws = [law_call("kind = 'same_as'\nreference = 'before.sql'")];
+    let parse =
+        || ApplicationQuery::parse(SELECT_ORDERS, &schema, &laws).expect("the query lowers");
+    let loaded = parse().bind_with_loader(None, saved_query);
+    assert!(loaded.is_ok(), "{loaded:?}");
+    assert_eq!(loaded, prepare_with_loader(SELECT_ORDERS, &schema, &laws, None, saved_query));
+
+    let refused = |reason: &str| -> Result<PreparedQuery, FrontendError> {
+        let path = "before.sql".to_owned();
+        let span = TextSpan { offset: 0, len: SELECT_ORDERS.len() };
+        Err(FrontendError::ReferenceQuery { path, reason: reason.to_owned(), span })
+    };
+    let no_loader = refused("no reference loader was supplied");
+    assert_eq!(parse().bind(None), no_loader);
+    assert_eq!(prepare(SELECT_ORDERS, &schema, &laws, None), no_loader);
+    let denied = prepare_with_loader(SELECT_ORDERS, &schema, &laws, None, |_| {
+        Err(io::Error::other("access denied"))
+    });
+    assert_eq!(denied, refused("access denied"));
+    let empty = prepare_with_loader(SELECT_ORDERS, &schema, &laws, None, |_| Ok(String::new()));
+    assert_eq!(empty, refused("query contains no SQL statement"));
 }
 
 #[test]
@@ -387,7 +480,8 @@ fn with_axioms_refuses_calls_that_do_not_bind() {
 }
 
 const LAW_FORMS: &str = "`unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, \
-     `at_most_once`, `at_least_once`, `finite`";
+     `at_most_once`, `at_least_once`, `finite`, `returns`, `same_as`, `deterministic`, `on_empty`, \
+     `safe_division`";
 
 #[test]
 fn flat_laws_with_unknown_names_fields_or_kinds_are_refused() {
@@ -433,7 +527,8 @@ fn flat_declarations_refuse_a_repeated_field() {
 #[test]
 fn schema_input_builds_the_schema_that_the_toml_loader_builds() {
     let settings = "max_bound = 6\n[session]\nsearch_path = ['billing']\ntime_zone = '+05:30'\n\
-                    date_order = 'DMY'\ntext_collation = 'builtin_c_utf8'\n";
+                    date_order = 'DMY'\ntext_collation = 'builtin_c_utf8'\n\
+                    opaque_nulls = 'scalar'\n";
     let invalid = ["max_bound = 0", "max_bound = 2", "tables = []"].map(str::to_owned);
     let valid = [schema_toml("", &[]), schema_toml(settings, &AXIOMS)];
     for text in valid.iter().chain(&invalid) {

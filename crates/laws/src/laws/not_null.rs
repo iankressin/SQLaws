@@ -2,6 +2,7 @@ use sqlws_ir::{CellValue, ColumnName, Message, Piece, Probe, ScalarExpression, S
 
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable};
+use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::logic::is_null;
@@ -12,6 +13,11 @@ use crate::site::Site;
 pub(crate) struct NotNull {
     column: ColumnName,
     cell: ScalarExpression,
+}
+
+#[must_use]
+pub fn not_null(subject: Option<TableRef>, column: ColumnName) -> Call {
+    NotNull::call_on(subject).with("column", Value::Column(column))
 }
 
 impl Law for NotNull {

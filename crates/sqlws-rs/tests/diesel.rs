@@ -281,7 +281,10 @@ fn parenthesized_joins_preserve_duplicate_matches_and_unmatched_rows() -> Result
     assert!(left.results[0].violation.is_some());
     assert!(inner.results[0].violation.is_some());
     assert!(inner.results[1].violation.is_none());
-    let sqlws_rs::Outcome::Violated { counterexample, .. } = &left.results[1].outcome else {
+    let sqlws_rs::ReportOutcome::Violated(sqlws_rs::ReportViolation::Rows {
+        counterexample, ..
+    }) = &left.results[1].outcome
+    else {
         panic!("a left join must preserve an order without lines");
     };
     assert_eq!(counterexample.output.rows[0].cells[1], sqlws_rs::CellValue::Null);

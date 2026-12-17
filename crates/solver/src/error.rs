@@ -31,6 +31,9 @@ pub enum SolverError {
     #[error("model numeric kind `{raw}` is not one of -Infinity, finite, Infinity or NaN")]
     NumericKindOutOfDomain { raw: i128 },
 
+    #[error("inconclusive: {reason}")]
+    Inconclusive { reason: String },
+
     #[error("solver returned unknown: {reason}")]
     SolverUnknown { reason: String },
 }

@@ -142,7 +142,9 @@ fn reads_only(schema: &OutputSchema, conjunct: &ScalarExpression, scope: &TableQ
 #[cfg(test)]
 mod tests {
     use sqlws_ir::UnaryOp;
-    use sqlws_ir::{AggOp, AggregateExpression, BinaryOp, Catalog, ColumnRef, JoinKind, Literal};
+    use sqlws_ir::{
+        AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, ColumnRef, JoinKind, Literal,
+    };
 
     use super::*;
     use crate::shared::logic::{eq, gt, int};
@@ -291,5 +293,31 @@ mod tests {
         assert_eq!(filtered.keep(&rows, None).unwrap(), statuses("h NULL 1, h NULL 1"));
         assert_eq!(filtered.keep(&statuses(""), None).unwrap(), statuses(""));
         assert_eq!(Filtered::default().keep(&rows, None).unwrap(), rows);
+    }
+
+    #[test]
+    fn keep_reads_the_parameters_for_every_row() {
+        let position = std::num::NonZeroUsize::MIN;
+        let wanted = ScalarExpression::Parameter(sqlws_ir::Parameter {
+            position,
+            ty: sqlws_ir::SqlType::Int,
+            nullable: true,
+        });
+        let query = filter(scan("transactions", None), eq(column("status"), wanted));
+        let filtered = bind(select_hash(query, None), Form::Law, true).unwrap();
+        let statuses = |rows| table_instance("hash block_hash status", rows);
+        let rows = statuses("h NULL 1, h NULL 0, h NULL NULL, h NULL 1");
+        let cases = [
+            (CellValue::Int(1), "h NULL 1, h NULL 1"),
+            (CellValue::Int(7), ""),
+            (CellValue::Null, ""),
+        ];
+
+        for (value, kept) in cases {
+            let parameters = ParameterValues::from([(position, value)]);
+            assert_eq!(filtered.keep(&rows, Some(&parameters)), Ok(statuses(kept)));
+        }
+        assert_eq!(filtered.keep(&rows, None), Err(WorldError::MissingParameter(position)));
+        assert_eq!(filtered.keep(&statuses(""), None), Ok(statuses("")));
     }
 }

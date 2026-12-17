@@ -1,11 +1,13 @@
 #![cfg(test)]
 
 use sqlws_rs::axioms::{Interval, foreign_key, no_overlap};
-use sqlws_rs::laws::{CountOptions, not_null, preserves_count, unique};
-use sqlws_rs::sql::column;
+use sqlws_rs::laws::{
+    CountOptions, at_least_once, at_most_once, not_null, preserves_count, preserves_sum, unique,
+};
+use sqlws_rs::sql::{TableName, column};
 use sqlws_rs::{
-    AnnotatedQuery, CheckError, Error, Query, RawSql, Result, Source, Statement, VerificationBound,
-    Verifier, fields, parse_schema_toml,
+    AnnotatedQuery, CheckError, ColumnName, Error, Query, RawSql, ReportOutcome, ReportViolation,
+    Result, Source, Statement, VerificationBound, Verifier, fields, parse_schema_toml,
 };
 
 const SCHEMA: &str = include_str!("fixtures/schema.toml");
@@ -50,6 +52,12 @@ fn a_counterexample_is_a_completed_check_and_a_failed_assertion() -> Result<()> 
     let [id, total] = report.results.as_slice() else { panic!("expected two results") };
     assert_eq!(id.violation, None);
     assert!(total.violation.is_some());
+    let ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) = &total.outcome
+    else {
+        panic!("expected row evidence, got: {:?}", total.outcome)
+    };
+    let columns: Vec<_> = counterexample.output.columns.iter().map(ColumnName::as_str).collect();
+    assert_eq!(columns, ["order_id", "payment_count"]);
     assert!(report.assumptions.iter().any(|assumption| {
         assumption.source == Source::Application
             && assumption.because.as_deref() == Some("Enforced at write time")
@@ -58,6 +66,37 @@ fn a_counterexample_is_a_completed_check_and_a_failed_assertion() -> Result<()> 
     let fixed = REPORT.replace("COUNT(*)", "COUNT(p.order_id)");
     verifier.assert_sql(fixed.as_str(), &laws)?;
     assert!(!base.verify(fixed, &laws)?.passed());
+    Ok(())
+}
+
+#[test]
+fn typed_totals_keep_the_input_schema_filter_and_grouping_keys() -> Result<()> {
+    let verifier = Verifier::from_toml(
+        r#"
+max_bound = 2
+[[tables]]
+name = "orders"
+columns = [{ name = "id", type = "int" }]
+[[tables]]
+schema = "billing"
+name = "orders"
+columns = [{ name = "id", type = "int" }, { name = "amount", type = "int" }]
+"#,
+    )?;
+    let orders = TableName::qualified("billing", "orders");
+    let sql = "SELECT id AS buyer, amount AS total FROM billing.orders WHERE amount > 0";
+    let filtered = || CountOptions::default().by("id", column("buyer")).filtered();
+    verifier.assert_sql(
+        sql,
+        &[
+            at_least_once(orders.clone(), filtered()),
+            at_most_once(orders.clone(), filtered()),
+            preserves_sum(orders.clone(), "amount", column("total"), filtered()),
+        ],
+    )?;
+    let all = CountOptions::default().by("id", column("buyer"));
+    let report = verifier.verify(sql, &[preserves_count(orders, all)])?;
+    assert!(!report.passed());
     Ok(())
 }
 

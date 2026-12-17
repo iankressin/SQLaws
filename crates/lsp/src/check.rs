@@ -1,13 +1,73 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender, bounded};
 use ls_types::Uri;
+use sqlws_frontend::load_reference;
 use thiserror::Error;
 
 use crate::diagnostics::CheckInput;
 use crate::session::Revision;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Reference {
+    Pending,
+    Loaded(Arc<str>),
+    Unavailable(String),
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct References(BTreeMap<String, Reference>);
+
+impl References {
+    pub(crate) fn resolve(&mut self, known: &Self, name: &str) -> io::Result<String> {
+        let saved = known.0.get(name).cloned().unwrap_or(Reference::Pending);
+        let result = match &saved {
+            Reference::Pending => Err(io::ErrorKind::WouldBlock.into()),
+            Reference::Loaded(text) => Ok(text.to_string()),
+            Reference::Unavailable(reason) => Err(io::Error::other(reason.clone())),
+        };
+        self.0.insert(name.to_owned(), saved);
+        result
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn texts(&self) -> Result<BTreeMap<&str, &str>, CheckError> {
+        self.0
+            .iter()
+            .map(|(name, reference)| match reference {
+                Reference::Loaded(text) => Ok((name.as_str(), text.as_ref())),
+                Reference::Pending | Reference::Unavailable(_) => Err(CheckError::Unreadable),
+            })
+            .collect()
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.0.values().any(|entry| *entry == Reference::Pending)
+    }
+
+    pub(crate) fn contains(&self, directory: &Path, path: &Path) -> bool {
+        self.0.keys().any(|name| directory.join(name) == path)
+    }
+
+    pub(crate) fn changes(&self, directory: &Path) -> Option<Self> {
+        let read = |name: &String| {
+            let result = match load_reference(directory, name) {
+                Ok(text) => Reference::Loaded(text.into()),
+                Err(error) => Reference::Unavailable(error.to_string()),
+            };
+            (name.clone(), result)
+        };
+        let current = Self(self.0.keys().map(read).collect());
+        (current != *self).then_some(current)
+    }
+}
 
 #[derive(Debug, Error)]
 pub(crate) enum CheckError {
@@ -59,6 +119,7 @@ pub(crate) struct CheckJob {
     pub(crate) sqlws_path: Option<PathBuf>,
     pub(crate) query: String,
     pub(crate) schema: Vec<u8>,
+    pub(crate) references: References,
     pub(crate) input: CheckInput,
 }
 

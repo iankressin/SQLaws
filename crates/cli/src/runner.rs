@@ -8,7 +8,7 @@ use std::thread;
 
 use sqlws_rs::{
     AnnotatedQuery, FrontendError, SchemaSpec, SolveError, SolverError, VerificationBound,
-    ViolationError, parse_schema_toml,
+    ViolationError, load_reference, parse_schema_toml,
 };
 
 use crate::render::{FileReport, Report};
@@ -50,16 +50,60 @@ struct PreparedFile {
     prepared: AnnotatedQuery,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditorInputs {
+    schema: String,
+    query: String,
+    references: BTreeMap<String, String>,
+}
+
+impl EditorInputs {
+    fn read(args: &CheckArgs) -> Result<Option<Self>, CliError> {
+        if !args.confirm_editor_inputs {
+            return Ok(None);
+        }
+        let invalid = |source| CliError::ReadSource {
+            kind: SourceKind::Query,
+            path: "<editor inputs>".to_owned(),
+            source,
+        };
+        if !matches!(args.queries.as_slice(), [QueryInput::File(_)]) || args.query.is_some() {
+            return Err(invalid(io::Error::other("expected one saved query")));
+        }
+        serde_json::from_reader(io::stdin().lock())
+            .map(Some)
+            .map_err(|error| invalid(io::Error::new(io::ErrorKind::InvalidData, error)))
+    }
+}
+
+impl SourceFile {
+    fn confirm(&self, expected: &str, kind: SourceKind) -> Result<(), CliError> {
+        if self.text == expected {
+            return Ok(());
+        }
+        Err(CliError::ReadSource {
+            kind,
+            path: self.display_path.clone(),
+            source: io::Error::other("file changed since editor validation"),
+        })
+    }
+}
+
 pub(crate) fn check(args: CheckArgs) -> Result<Report, CliError> {
     if args.queries.iter().filter(|input| matches!(input, QueryInput::Stdin)).count() > 1 {
         return Err(CliError::RepeatedStdin);
     }
+    let editor = EditorInputs::read(&args)?;
     let schema = read_source(&args.schema, SourceKind::Schema)?;
+    if let Some(inputs) = &editor {
+        schema.confirm(&inputs.schema, SourceKind::Schema)?;
+    }
     let spec = match parse_schema_toml(&schema.text) {
         Ok(spec) => spec,
         Err(error) => return Err(CliError::Frontend { error: Box::new(error), source: schema }),
     };
-    let prepare = |input| prepare_query(input, &spec, args.bound);
+    let prepare = |input| prepare_query(input, &spec, args.bound, editor.as_ref());
     let inputs = args.queries.into_iter().chain(args.query.map(QueryInput::Inline));
     let prepared: Vec<_> = inputs.map(prepare).collect::<Result<_, _>>()?;
     let workers = prepared.len().min(thread::available_parallelism().map_or(1, NonZeroUsize::get));
@@ -86,7 +130,12 @@ fn prepare_query(
     input: QueryInput,
     spec: &SchemaSpec,
     bound: Option<VerificationBound>,
+    editor: Option<&EditorInputs>,
 ) -> Result<PreparedFile, CliError> {
+    let directory = match &input {
+        QueryInput::File(path) => path.parent().map(Path::to_path_buf),
+        QueryInput::Stdin | QueryInput::Inline(_) => None,
+    };
     let query = match input {
         QueryInput::File(path) => read_source(&path, SourceKind::Query)?,
         QueryInput::Stdin => source_file(
@@ -96,7 +145,18 @@ fn prepare_query(
         )?,
         QueryInput::Inline(text) => SourceFile { display_path: "<query>".to_owned(), text },
     };
-    let prepared = match AnnotatedQuery::prepare(&query.text, spec, bound) {
+    let directory = directory.as_deref().unwrap_or_else(|| Path::new("."));
+    if let Some(inputs) = editor {
+        query.confirm(&inputs.query, SourceKind::Query)?;
+    }
+    let load = |name: &str| {
+        let text = load_reference(directory, name)?;
+        if editor.is_some_and(|inputs| inputs.references.get(name) != Some(&text)) {
+            return Err(io::Error::other("reference changed since editor validation"));
+        }
+        Ok(text)
+    };
+    let prepared = match AnnotatedQuery::prepare_with_loader(&query.text, spec, bound, load) {
         Ok(prepared) => prepared,
         Err(error) => return Err(CliError::Frontend { error: Box::new(error), source: query }),
     };
@@ -146,8 +206,9 @@ fn display_path(path: &Path, is_windows: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_rs::{Outcome, ReportedResult, parse_schema_toml};
     use std::path::Path;
+
+    use sqlws_rs::{ReportOutcome, ReportedResult, parse_schema_toml};
 
     use super::{SourceKind, check, display_path, prepare_query, read_source, verify_with_workers};
     use crate::render::FileReport;
@@ -163,8 +224,8 @@ mod tests {
 
     fn summary(files: &[FileReport]) -> Vec<(&str, usize, Vec<ExitStatus>)> {
         let status = |result: &ReportedResult| match result.outcome {
-            Outcome::Proven { .. } => ExitStatus::Pass,
-            Outcome::Violated { .. } => ExitStatus::Violated,
+            ReportOutcome::Proven { .. } => ExitStatus::Pass,
+            ReportOutcome::Violated(_) => ExitStatus::Violated,
         };
         let statuses = |file: &FileReport| file.results.iter().map(status).collect();
         files.iter().map(|file| (file.query.as_str(), file.bound.get(), statuses(file))).collect()
@@ -199,11 +260,11 @@ mod tests {
         let schema = read_source(Path::new(FIXTURE_SCHEMA), SourceKind::Schema).unwrap();
         let spec = parse_schema_toml(&schema.text).unwrap();
         let prepare =
-            |path: &str| prepare_query(QueryInput::File(path.into()), &spec, None).unwrap();
+            |path: &str| prepare_query(QueryInput::File(path.into()), &spec, None, None).unwrap();
         let files = verify_with_workers(FIXTURE_QUERIES.map(prepare).into(), 1).unwrap();
         assert_eq!(summary(&files), expected);
         for result in files.iter().flat_map(|file| &file.results) {
-            let violated = matches!(result.outcome, Outcome::Violated { .. });
+            let violated = matches!(result.outcome, ReportOutcome::Violated(_));
             assert_eq!(result.violation.is_some(), violated, "{result:?}");
         }
     }

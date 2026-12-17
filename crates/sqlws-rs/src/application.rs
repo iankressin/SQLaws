@@ -43,6 +43,8 @@ pub enum CheckError {
     DuplicateName(String),
     #[error("conflicting overrides for parameter ${0}")]
     ConflictingOverride(std::num::NonZeroUsize),
+    #[error("cannot check a projection when the selected laws examine only operands")]
+    NoOutput,
     #[error(
         "result field `{field}` expects SQL column `{column}`, available columns: {available:?}"
     )]
@@ -375,9 +377,15 @@ impl<A, I> Verifier<A, I> {
         let query = ApplicationQuery::parse_with_params(
             &case.statement.sql,
             &self.schema,
+            &case.laws,
             &case.statement.parameters,
         )?;
-        validate_projection(&case.projection, query.output_schema())?;
+        if !case.projection.is_empty() {
+            validate_projection(
+                &case.projection,
+                query.output_schema().ok_or(CheckError::NoOutput)?,
+            )?;
+        }
         let symbolic: Vec<_> = query
             .parameters()
             .iter()
@@ -385,7 +393,7 @@ impl<A, I> Verifier<A, I> {
             .map(|input| input.parameter)
             .collect();
         let parameters: Vec<_> = query.parameters().iter().map(ParameterInfo::from).collect();
-        let prepared = query.bind(&case.laws, case.bound)?;
+        let prepared = query.bind(case.bound)?;
         let active: BTreeSet<_> = prepared.spec.axioms.iter().map(|claim| &claim.label).collect();
         let assumptions =
             self.assumptions.iter().filter(|a| active.contains(&a.label)).cloned().collect();

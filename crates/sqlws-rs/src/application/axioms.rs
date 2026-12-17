@@ -1,9 +1,9 @@
 use std::marker::PhantomData;
 
-use sqlws_frontend::application::{AxiomCall, Call, Value};
-use sqlws_ir::{ColumnName, LawName};
+use sqlws_frontend::application::{AxiomCall, Call, calls};
+use sqlws_ir::ColumnName;
 
-use super::keys::{InputColumn, SqlNames, Table, with_table};
+use super::keys::{InputColumn, SqlNames, Table, table_ref};
 
 #[derive(Clone, Debug)]
 #[must_use]
@@ -20,26 +20,8 @@ impl From<AxiomCall> for Axiom {
 }
 
 impl<I> Axiom<I> {
-    fn new(name: &str) -> Self {
-        Self::from_call(Call::new(LawName::new(name)))
-    }
-
     const fn from_call(call: Call) -> Self {
         Self { call, reason: None, inputs: PhantomData }
-    }
-
-    fn table(mut self, table: impl Table<I>, names: (&str, &str)) -> Self {
-        self.call = with_table(self.call, table, names);
-        self
-    }
-
-    fn on(self, table: impl Table<I>) -> Self {
-        self.table(table, ("table", "schema"))
-    }
-
-    fn with(mut self, field: &str, value: Value) -> Self {
-        self.call = self.call.with(field, value);
-        self
     }
 
     pub fn because(mut self, reason: impl Into<String>) -> Self {
@@ -57,22 +39,23 @@ pub fn unique_by<I, T: Table<I>, C: InputColumn<I, T>>(
     keys: impl IntoIterator<Item = C>,
 ) -> Axiom<I> {
     let columns = keys.into_iter().map(InputColumn::name).collect();
-    Axiom::new("unique").on(table).with("columns", Value::Columns(columns))
+    Axiom::from_call(calls::unique(Some(table_ref(table)), columns, false))
 }
 
 pub fn unique_nulls_distinct<I, T: Table<I>, C: InputColumn<I, T>>(
     table: T,
     keys: impl IntoIterator<Item = C>,
 ) -> Axiom<I> {
-    unique_by(table, keys).with("nulls_distinct", Value::Flag(true))
+    let columns = keys.into_iter().map(InputColumn::name).collect();
+    Axiom::from_call(calls::unique(Some(table_ref(table)), columns, true))
 }
 
 pub fn not_null<I, T: Table<I>>(table: T, column: impl InputColumn<I, T>) -> Axiom<I> {
-    Axiom::new("not_null").on(table).with("column", Value::Column(column.name()))
+    Axiom::from_call(calls::not_null(Some(table_ref(table)), column.name()))
 }
 
 pub fn finite<I, T: Table<I>>(table: T, column: impl InputColumn<I, T>) -> Axiom<I> {
-    Axiom::new("finite").on(table).with("column", Value::Column(column.name()))
+    Axiom::from_call(calls::finite(Some(table_ref(table)), column.name()))
 }
 
 pub fn foreign_key<I, T: Table<I>, U: Table<I>>(
@@ -81,11 +64,12 @@ pub fn foreign_key<I, T: Table<I>, U: Table<I>>(
     parent: U,
     to: impl InputColumn<I, U>,
 ) -> Axiom<I> {
-    Axiom::new("foreign_key")
-        .table(child, ("child_table", "child_schema"))
-        .with("child_column", Value::Column(from.name()))
-        .table(parent, ("parent_table", "parent_schema"))
-        .with("parent_column", Value::Column(to.name()))
+    Axiom::from_call(calls::foreign_key(
+        table_ref(child),
+        from.name(),
+        table_ref(parent),
+        to.name(),
+    ))
 }
 
 #[derive(Debug)]
@@ -109,11 +93,12 @@ impl<I, T: Table<I>> Interval<I, T> {
 }
 
 pub fn no_overlap<I, T: Table<I>>(table: T, interval: Interval<I, T>) -> Axiom<I> {
-    Axiom::new("no_overlap")
-        .on(table)
-        .with("start", Value::Column(interval.start))
-        .with("end", Value::Column(interval.end))
-        .with("by", Value::Columns(interval.by))
+    Axiom::from_call(calls::no_overlap(
+        Some(table_ref(table)),
+        interval.start,
+        interval.end,
+        interval.by,
+    ))
 }
 
 #[derive(Debug)]
@@ -135,27 +120,29 @@ impl<I, T: Table<I>, U: Table<I>> Totals<I, T, U> {
         self
     }
 
-    fn build(self, name: &str) -> Axiom<I> {
-        Axiom::new(name)
-            .table(self.input, ("input_table", "input_schema"))
-            .table(self.output, ("output_table", "output_schema"))
-            .with("by", Value::Pairs(self.keys))
+    fn comparison(self) -> calls::Comparison {
+        calls::Comparison {
+            input: table_ref(self.input),
+            subject: Some(table_ref(self.output)),
+            by: self.keys,
+            filtered: false,
+        }
     }
 
     pub fn preserves_count(self) -> Axiom<I> {
-        self.build("preserves_count")
+        Axiom::from_call(calls::preserves_count(self.comparison(), None))
     }
 
     pub fn at_most_once(self) -> Axiom<I> {
-        self.build("at_most_once")
+        Axiom::from_call(calls::at_most_once(self.comparison(), None))
     }
 
     pub fn at_least_once(self) -> Axiom<I> {
-        self.build("at_least_once")
+        Axiom::from_call(calls::at_least_once(self.comparison(), None))
     }
 
     pub fn preserves_count_in(self, output: impl InputColumn<I, U>) -> Axiom<I> {
-        self.preserves_count().with("output_column", Value::Column(output.name()))
+        Axiom::from_call(calls::preserves_count(self.comparison(), Some(output.name())))
     }
 
     pub fn preserves_sum(
@@ -163,8 +150,6 @@ impl<I, T: Table<I>, U: Table<I>> Totals<I, T, U> {
         input: impl InputColumn<I, T>,
         output: impl InputColumn<I, U>,
     ) -> Axiom<I> {
-        self.build("preserves_sum")
-            .with("input_column", Value::Column(input.name()))
-            .with("output_column", Value::Column(output.name()))
+        Axiom::from_call(calls::preserves_sum(self.comparison(), input.name(), output.name()))
     }
 }

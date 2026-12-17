@@ -19,7 +19,7 @@ use lsp_server::{Connection, Message, Response};
 use serde_json::{Value, json};
 use sqlws_frontend::{TextSpan, parse_schema_toml, parse_sql_directives, prepare_query};
 
-use crate::check::{CheckError, CheckJob};
+use crate::check::{CheckError, CheckJob, References};
 use crate::diagnostics::{Analysis, analyze};
 use crate::help::code_block;
 use crate::position::{offset, range};
@@ -30,6 +30,7 @@ use crate::server::{Worker, serve, serve_with_worker};
 use crate::session::{Session, Trigger};
 use crate::worker;
 
+mod session;
 mod support;
 
 use support::{
@@ -319,13 +320,14 @@ fn quiet_buffers_and_invalid_placement() {
         ("/* @bound 2 */ SELECT 1", 1),
         ("-- @bound 4\nSELECT 1", 1),
     ] {
-        let analysis = analyze(text, &schema);
+        let analysis = analyze(text, &schema, &References::default());
         assert_eq!(analysis.diagnostics.len(), count, "{text}");
         assert!(analysis.check_input.is_none());
     }
-    let unsupported = analyze("-- @law unique(order_id)\nDELETE FROM orders", &schema);
+    let unsupported =
+        analyze("-- @law unique(order_id)\nDELETE FROM orders", &schema, &References::default());
     assert!(unsupported.diagnostics[0].message.contains("unsupported SQL construct"));
-    let unlocated = analyze("-- @law unique(order_id)", &schema);
+    let unlocated = analyze("-- @law unique(order_id)", &schema, &References::default());
     assert_eq!(unlocated.diagnostics[0].range, Range::default());
 }
 
@@ -335,7 +337,8 @@ fn law_sites_preserve_duplicates() {
     let schema = parse_schema_toml(SCHEMA).unwrap();
     let directives = parse_sql_directives(sql).unwrap();
     let spec = prepare_query(sql, &schema, None).unwrap().spec;
-    let input = analyze(sql, &SchemaState::Ready(schema)).check_input.unwrap();
+    let input =
+        analyze(sql, &SchemaState::Ready(schema), &References::default()).check_input.unwrap();
     assert_eq!(input.bound.get(), 4);
     let labels = input.sites.iter().map(|site| &site.label).collect::<Vec<_>>();
     assert_eq!(labels, [&spec.laws[0].label, &spec.laws[0].label]);
@@ -349,7 +352,7 @@ fn law_sites_preserve_duplicates() {
     mismatch.laws[1].label.law = sqlws_ir::LawName::new("not_null");
     for invalid in [extra, missing, mismatch] {
         let mut analysis = Analysis::scan(sql);
-        analysis.bind(sql, &directives, invalid);
+        analysis.bind(sql, &directives, invalid, input.output.clone());
         assert!(analysis.check_input.is_none());
         assert_unavailable(&analysis.diagnostics, "");
     }
@@ -357,7 +360,11 @@ fn law_sites_preserve_duplicates() {
 
 impl Session {
     fn tick(&mut self, now: Instant) -> Vec<PublishDiagnosticsParams> {
-        self.apply_tick(self.plan(now, None).read()).unwrap()
+        let mut updates = self.apply_tick(self.plan(now, None).read()).unwrap();
+        while self.deadline().is_some_and(|due| due <= now) {
+            updates.extend(self.apply_tick(self.plan(now, None).read()).unwrap());
+        }
+        updates
     }
 
     fn next_check(&mut self, now: Instant) -> Option<(CheckJob, Receiver<()>)> {
@@ -695,6 +702,24 @@ fn violation(job: &CheckJob) -> Value {
     report
 }
 
+const DIVISION_SQL: &str =
+    "-- @law safe_division()\nSELECT 1 / NULLIF(order_id, 1) AS q FROM orders";
+
+fn division_violation(job: &CheckJob) -> Value {
+    let mut report = proofs(job);
+    let result = &mut report["files"][0]["results"][0];
+    let row = json!({"cells": [{"Int": 1}, {"Int": 0}, {"Int": 1}]});
+    result["outcome"] = json!({"Violated": {
+        "division": {
+            "inputs": {"public.orders": {"columns": ["order_id"], "rows": [{"cells": [{"Int": 0}]}]}},
+            "operands": {"columns": ["numerator", "denominator", "null_if"], "rows": [row]}
+        },
+        "witness": {"probe": 0, "row": row}
+    }});
+    result["violation"] = json!("division by zero in 1 / NULLIF(order_id, 1)");
+    report
+}
+
 fn proven(job: &CheckJob) -> CheckResult {
     decode(&output(0, &proofs(job)), job)
 }
@@ -751,6 +776,167 @@ fn check_status_and_shape() {
     ] {
         assert!(matches!(decode(&output(code, &report), &job), Err(CheckError::Incompatible)));
     }
+}
+
+#[test]
+fn returns_shows_schema_evidence_and_static_proofs_for_a_count_over_a_cast() {
+    let sql = "-- @law returns(n text)\n-- @law returns(n integer)\n\
+               WITH c AS (SELECT player_id::text AS a FROM players) SELECT COUNT(*) AS n FROM c;";
+    let schema = "[[tables]]\nname = 'players'\ncolumns = [{ name = 'player_id', type = 'int' }]";
+    let project = Project::new("returns count");
+    project.write("schema.toml", schema);
+    project.write("query.sql", sql);
+    let uri = project.uri("query.sql");
+    let mut session = workspace(json!({"capabilities": {}, "rootUri": project.uri("")}));
+    open_buffer(&mut session, &uri, sql, Instant::now());
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let prepared = prepare_query(sql, &parse_schema_toml(schema).unwrap(), None).unwrap();
+    let reason = "column 1 (n) has type integer, expected text";
+    let mut report = proofs(&job);
+    let result = &mut report["files"][0]["results"][0];
+    result["outcome"] = json!({"Violated": {"schema": prepared.output_schema}});
+    result["violation"] = json!(reason);
+    let changed = replaced(
+        &report,
+        "/files/0/results/0/outcome/Violated/schema/columns/0/name",
+        json!("other"),
+    );
+    assert!(matches!(decode(&output(1, &changed), &job), Err(CheckError::Incompatible)));
+    let file = decode(&output(1, &report), &job).unwrap();
+    let update = session.finish(&job, Ok(file), Instant::now()).unwrap();
+    assert_eq!(update.diagnostics.len(), 1);
+    assert_eq!(update.diagnostics[0].message, reason);
+    assert_eq!(update.diagnostics[0].range.start, Position::new(0, 3));
+    let doc = &session.documents[&uri];
+    let verdict = |index: usize| crate::results::verdict(doc, job.input.sites[index].span.offset);
+    assert_eq!(verdict(0), Some(format!("Violated\n{reason}")));
+    assert_eq!(verdict(1).as_deref(), Some("Proven from the output schema"));
+    let hints = crate::results::hints(doc, range_of((0, 0), (3, 0)));
+    assert_eq!(hints.len(), 1);
+    assert_eq!(json!(hints[0].label), "Proven from the output schema");
+}
+
+#[test]
+fn report_rejects_evidence_for_the_wrong_law_and_mixed_evidence() {
+    let sql =
+        "-- @law returns(order_id text)\n-- @law unique(order_id)\nSELECT order_id FROM orders";
+    let (_project, mut session, uri) = checking_project("returns evidence", sql);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let prepared = prepare_query(sql, &parse_schema_toml(SCHEMA).unwrap(), None).unwrap();
+    let rows = violation(&job);
+    let mut mixed = rows.clone();
+    mixed["files"][0]["results"][0]["outcome"]["Violated"]["schema"] =
+        json!(prepared.output_schema);
+    let mut wrong_law = proofs(&job);
+    let unique = &mut wrong_law["files"][0]["results"][1];
+    unique["outcome"] = json!({"Violated": {"schema": prepared.output_schema}});
+    unique["violation"] = json!("duplicate order_id");
+    for report in [rows, mixed, wrong_law] {
+        assert!(matches!(decode(&output(1, &report), &job), Err(CheckError::Incompatible)));
+    }
+}
+
+#[test]
+fn safe_division_shows_the_offending_operands_and_input_in_the_editor() {
+    let (_project, mut session, uri) = checking_project("division evidence", DIVISION_SQL);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let file = decode(&output(1, &division_violation(&job)), &job).unwrap();
+    let update = session.finish(&job, Ok(file), Instant::now()).unwrap();
+    let reason = "division by zero in 1 / NULLIF(order_id, 1)";
+    assert_eq!(update.diagnostics.len(), 1);
+    assert_eq!(update.diagnostics[0].message, reason);
+    let doc = &session.documents[&uri];
+    let verdict = crate::results::verdict(doc, job.input.sites[0].span.offset).unwrap();
+    assert_eq!(
+        verdict,
+        format!(
+            "Violated\n{reason}\n\npublic.orders\norder_id\n0\n\n\
+                 Division operands\nnumerator\tdenominator\tnull_if\n1\t0\t1"
+        )
+    );
+}
+
+#[test]
+fn safe_division_shows_constant_numeric_operands_with_an_empty_input() {
+    let sql = "-- @law safe_division()\nSELECT 1.5 / 0 AS q FROM orders WHERE FALSE";
+    let (_project, mut session, uri) = checking_project("division constant", sql);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let mut report = proofs(&job);
+    let result = &mut report["files"][0]["results"][0];
+    let row = json!({"cells": [{"Numeric": "1.5"}, {"Int": 0}]});
+    result["outcome"] = json!({"Violated": {
+        "division": {
+            "inputs": {"public.orders": {"columns": ["order_id"], "rows": []}},
+            "operands": {"columns": ["numerator", "denominator"], "rows": [row]}
+        },
+        "witness": {"probe": 0, "row": row}
+    }});
+    result["violation"] = json!("division by zero in 1.5 / 0");
+    let file = decode(&output(1, &report), &job).unwrap();
+    session.finish(&job, Ok(file), Instant::now()).unwrap();
+    let doc = &session.documents[&uri];
+    let verdict = crate::results::verdict(doc, job.input.sites[0].span.offset).unwrap();
+    assert!(verdict.contains("public.orders\norder_id\n(empty)"));
+    assert!(verdict.ends_with("Division operands\nnumerator\tdenominator\n1.5\t0"));
+    assert!(!verdict.contains("Query output"));
+}
+
+#[test]
+fn division_evidence_requires_the_right_law_and_one_matching_witness_row() {
+    let (_project, mut session, uri) = checking_project("division shape", DIVISION_SQL);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let report = division_violation(&job);
+    let path = "/files/0/results/0/outcome/Violated";
+    let evidence = report.pointer(path).unwrap();
+    let row = &evidence["witness"]["row"];
+    let rows = violation(&job);
+    let mut mixed = report.clone();
+    mixed.pointer_mut(path).unwrap()["counterexample"] =
+        rows.pointer(path).unwrap()["counterexample"].clone();
+    let mut missing = report.clone();
+    missing.pointer_mut(path).unwrap().as_object_mut().unwrap().remove("witness");
+    let mut extra = report.clone();
+    extra.pointer_mut(path).unwrap()["division"]["output"] = json!({"columns": [], "rows": []});
+    let mut wrong_key = report.clone();
+    let fields = wrong_key.pointer_mut(path).unwrap().as_object_mut().unwrap();
+    let operands = fields.remove("division").unwrap();
+    fields.insert("other".to_owned(), operands);
+    for invalid in [rows, mixed, missing, extra, wrong_key] {
+        assert!(matches!(decode(&output(1, &invalid), &job), Err(CheckError::Incompatible)));
+    }
+    for (slot, value) in [
+        (0, json!({"Text": "one"})),
+        (0, json!({"Numeric": "NaN"})),
+        (0, json!("Null")),
+        (1, json!("Null")),
+        (1, json!({"Int": 5})),
+        (2, json!({"Int": 0})),
+    ] {
+        let mut invalid = report.clone();
+        let fields = invalid.pointer_mut(path).unwrap();
+        fields["division"]["operands"]["rows"][0]["cells"][slot] = value.clone();
+        fields["witness"]["row"]["cells"][slot] = value;
+        assert!(matches!(decode(&output(1, &invalid), &job), Err(CheckError::Incompatible)));
+    }
+    for (field, value) in [
+        ("division", Value::Null),
+        ("witness/probe", json!(1)),
+        ("witness/row/cells/0", json!({"Int": 2})),
+        ("division/inputs/public.orders/rows/0/cells", json!([])),
+        ("division/operands/columns", json!(["numerator", "denominator"])),
+        ("division/operands/columns/0", json!("quotient")),
+        ("division/operands/rows", json!([])),
+        ("division/operands/rows", json!([row, row])),
+    ] {
+        let invalid = replaced(&report, &format!("{path}/{field}"), value);
+        assert!(matches!(decode(&output(1, &invalid), &job), Err(CheckError::Incompatible)));
+    }
+    let (_other, mut session, uri) = checking_project("division wrong law", VALID);
+    let (other, _cancel) = start_check(&mut session, &uri);
+    assert!(matches!(
+        decode(&output(1, &division_violation(&other)), &other),
+        Err(CheckError::Incompatible)
+    ));
 }
 
 #[test]

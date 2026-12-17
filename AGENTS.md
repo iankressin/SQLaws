@@ -36,6 +36,21 @@ Do **not** edit any of the following without first presenting a written plan and
 * `clippy.toml`, `deny.toml`, `rustfmt.toml`, `rust-toolchain.toml`
 * `AGENTS.md`, `CODEOWNERS`, `.github/workflows/**`
 
+### Adding a law
+
+**One law per PR. Limit production changes to two files** ([ADR 0009](docs/adr/0009-laws-as-violation-queries.md)).
+
+* In `crates/laws/src/laws/<name>.rs`, declare the parameters, define what counts as a violation and supply examples. Reuse shared helpers. Never import another law.
+* In `crates/laws/src/laws/mod.rs`, add only the module declaration and one `REGISTRY` entry.
+
+**Keep consumers generic.** Use registry metadata, claims and probes. Outside the law module and its registration, never special-case a law by name, parameter name or evidence key. This includes shared helpers, the frontend, IR, solver, CLI, language server and test generators.
+
+**Add missing capabilities in a separate prerequisite PR.** Expose reusable facts or operations and leave the violation criteria to the law. Test the capability directly. The prerequisite must pass `just check` without the new law.
+
+**Run `just check-law <name>` while building the law.** For a stack, pass the immediate parent as `just check-law <name> <parent-branch>` and run `SQLWS_LAW_BASE=<parent-branch> just check`. The check includes uncommitted changes. Test files, `#[cfg(test)]` code, documentation, fixtures and snapshots may accompany the law under the existing approval rules.
+
+**Review the diff against the immediate base before opening the PR.** Check the contents of `mod.rs` and look for indirect dependencies the [static check](CONTRIBUTING.md#adding-a-law) cannot resolve. Split out any other production changes.
+
 ### Adding SQL support
 
 Lower new syntax into existing IR unless its Z3 encoding has to differ ([ADR 0016](docs/adr/0016-lower-to-existing-ir.md)). Most constructs touch three to five files:
