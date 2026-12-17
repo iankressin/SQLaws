@@ -14,7 +14,11 @@ fn pin_table(table: &TableName, instance: Option<&TableInstance>) -> Claim {
         || vec![probe(table, scan_table(table))],
         |instance| pinned_rows(table, instance),
     );
-    Claim { label: label("pinned", format!("pinned({table})"), Some(table.clone())), probes }
+    Claim {
+        prerequisite: None,
+        label: label("pinned", format!("pinned({table})"), Some(table.clone())),
+        probes,
+    }
 }
 
 pub(crate) fn label(law: &str, text: String, on: Option<TableName>) -> ClaimLabel {

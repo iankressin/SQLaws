@@ -4,8 +4,8 @@ use sqlws::axioms::{Interval, no_overlap};
 use sqlws::laws::{CountOptions, not_null, preserves_count, unique};
 use sqlws::sql::column;
 use sqlws::{
-    CellValue, CheckError, Outcome, Param, ParameterKey, Query, RawSql, Result, SqlRow, SqlType,
-    Statement, Verifier, with_params,
+    CellValue, CheckError, Param, ParameterKey, Query, RawSql, ReportOutcome, ReportViolation,
+    Result, SqlRow, SqlType, Statement, Verifier, with_params,
 };
 
 const SCHEMA: &str = include_str!("fixtures/schemas/schema.toml");
@@ -48,7 +48,9 @@ fn fixed_named_and_positional_inputs_have_equal_reports_and_replay() -> Result<(
     assert!(payment.nullable);
     assert_eq!(order.name.as_deref(), Some("order"));
     assert_eq!(order.fixed, Some(CellValue::Int(42)));
-    let Outcome::Violated { counterexample, .. } = &report.results[0].outcome else {
+    let ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) =
+        &report.results[0].outcome
+    else {
         panic!("duplicate payment ids are allowed");
     };
     let CellValue::Int(value) = counterexample.parameters[&payment.position] else {
@@ -100,7 +102,9 @@ fn active_prices_use_one_instant_and_half_open_periods() -> Result<()> {
     billing.assert_sql(same_instant(sql), &policies)?;
     let inclusive = sql.replace("$2 <", "$2 <=");
     let report = billing.verify_sql(same_instant(&inclusive), &policies)?;
-    let Outcome::Violated { counterexample, .. } = &report.results[0].outcome else {
+    let ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) =
+        &report.results[0].outcome
+    else {
         panic!("two adjacent periods can include their shared endpoint");
     };
     let [start, end] = report.parameters.as_slice() else { panic!("expected two positions") };
@@ -119,7 +123,9 @@ fn an_unused_cte_still_has_a_replayable_parameter_assignment() -> Result<()> {
     let verifier = Verifier::from_toml(SCHEMA)?;
     let laws = [unique(column("payment_id"))];
     let report = verifier.verify(with_params(sql, [Param::symbolic().not_null()]), &laws)?;
-    let Outcome::Violated { counterexample, .. } = &report.results[0].outcome else {
+    let ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) =
+        &report.results[0].outcome
+    else {
         panic!("payment ids need not be unique");
     };
     let CellValue::Int(value) = counterexample.parameters[&report.parameters[0].position] else {

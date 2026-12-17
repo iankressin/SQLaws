@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use super::integer::IntegerResult;
+
 use sqlws_ir::{
     ColumnName, ColumnRef, ColumnType, IrError, OutputColumn, OutputSchema, RelationName,
     TableQualifier,
@@ -39,6 +41,7 @@ pub(super) struct BoundColumn {
     pub(super) target: ColumnRef,
     pub(super) ty: ColumnType,
     pub(super) merged: bool,
+    pub(super) integer: IntegerResult,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,7 +72,13 @@ impl TableScope {
     ) -> Self {
         let bind = |col: &OutputColumn| {
             let target = ColumnRef::qualified(scope_name.clone(), col.name.clone());
-            BoundColumn { name: col.name.clone(), target, ty: col.ty, merged: false }
+            BoundColumn {
+                name: col.name.clone(),
+                target,
+                ty: col.ty,
+                merged: false,
+                integer: IntegerResult::Integer,
+            }
         };
         let columns = schema.columns.iter().map(bind).collect();
         Self { origin, scope_name, columns }
@@ -182,6 +191,14 @@ impl FromScope {
     }
 
     pub(super) fn resolve_ref(&self, col_ref: ColumnRef) -> Result<ColumnRef, IrError> {
+        if self
+            .tables
+            .iter()
+            .flat_map(|table| &table.columns)
+            .any(|col| col.name != col.target.column)
+        {
+            return Ok(self.bound(&col_ref)?.target.clone());
+        }
         let Some(qualifier) = &col_ref.table else {
             let mut matches = self.visible.iter().filter(|col| col.name == col_ref.column);
             if let Some(first) = matches.next()
@@ -238,6 +255,7 @@ mod tests {
             target: q(t, c),
             ty: SqlType::Int.into(),
             merged: false,
+            integer: super::IntegerResult::Integer,
         };
         let table = |name: &str, columns: Vec<BoundColumn>| TableScope {
             origin: ScopeOrigin::Table,

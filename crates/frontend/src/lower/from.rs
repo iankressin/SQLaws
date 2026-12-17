@@ -10,7 +10,8 @@ use sqlws_ir::{
     ScalarExpression, SqlType, TableQualifier, TypeContext,
 };
 
-use super::parse::{QualifiedNameRole, normalize_ident, relation_name};
+use super::output::ProjectionMode;
+use super::parse::{QualifiedNameRole, normalize_ident, relation_name, reserved_name};
 use super::rewrite::fold;
 use super::scope::{
     BoundColumn, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
@@ -35,7 +36,7 @@ enum JoinCondition<'j> {
 }
 
 impl Lowerer<'_> {
-    pub(super) fn lower_with(&self, with: &With) -> Result<Self> {
+    pub(super) fn lower_with(&self, with: &With, mode: ProjectionMode) -> Result<Self> {
         let With { with_token: _, recursive, cte_tables } = with;
         if *recursive {
             return Err(self.unsupported("WITH RECURSIVE", with.span()));
@@ -54,10 +55,10 @@ impl Lowerer<'_> {
                 return Err(self.unsupported("CTE FROM clause", from.span));
             }
             // A non-recursive CTE sees outer CTEs and earlier siblings, never itself or later ones.
-            let definition = scope.lower_query(query)?;
+            let definition = scope.lower_projection(query, mode)?;
             // Inlining a CTE can duplicate even an earlier CTE's choice of tied rows.
             if matches!(materialized, Some(CteAsMaterialized::NotMaterialized))
-                && contains_limit(&definition.plan)
+                && contains_limit(&definition.query.plan)
             {
                 let construct = "NOT MATERIALIZED CTE depending on LIMIT";
                 return Err(self.unsupported(construct, query.span()));
@@ -127,6 +128,7 @@ impl Lowerer<'_> {
         kind: JoinKind,
     ) -> Result<(ScalarExpression, FromScope)> {
         if let Some(ident) = using.alias {
+            self.check_alias_name(ident)?;
             let qualifier = TableQualifier::unqualified(relation_name(ident));
             let taken = left_scope.has_scope(&qualifier)
                 || right_table.scope_name.conflicts_with(&qualifier);
@@ -185,7 +187,16 @@ impl Lowerer<'_> {
             kind == JoinKind::Inner && left.ty.typmod.is_some() && right.ty.typmod.is_none();
         let source = if prefer_right { right } else { left };
         let ty = ColumnType { typmod, ..left.ty };
-        Ok((BoundColumn { name, target: source.target.clone(), ty, merged: true }, eq))
+        Ok((
+            BoundColumn {
+                name,
+                target: source.target.clone(),
+                ty,
+                merged: true,
+                integer: left.integer.max(right.integer),
+            },
+            eq,
+        ))
     }
 
     fn join_kind_and_constraint<'j>(
@@ -282,11 +293,18 @@ impl Lowerer<'_> {
         {
             let scope_rel = alias_name.unwrap_or_else(|| qualifier.name().clone());
             let plan = RelationalExpression::Rename {
-                input: Box::new(cte.plan.clone()),
+                input: Box::new(cte.query.plan.clone()),
                 alias: scope_rel.clone(),
             };
             let scope_name = TableQualifier::unqualified(scope_rel);
-            let scope = TableScope::from_schema(scope_name, &cte.output_schema, ScopeOrigin::Cte);
+            let mut scope =
+                TableScope::from_schema(scope_name, &cte.query.output_schema, ScopeOrigin::Cte);
+            for (column, label) in scope.columns.iter_mut().zip(&cte.labels) {
+                column.name = label.clone();
+            }
+            for (column, ty) in scope.columns.iter_mut().zip(&cte.types) {
+                column.integer = ty.integer;
+            }
             return Ok((plan, scope));
         }
         let table = self
@@ -303,6 +321,7 @@ impl Lowerer<'_> {
 
     fn lower_table_alias(&self, table_alias: &TableAlias) -> Result<(RelationName, Span)> {
         let TableAlias { explicit: _, name, columns, at } = table_alias;
+        self.check_alias_name(name)?;
         let alias_span = table_alias.span();
         let clauses = [
             ((!columns.is_empty()).then_some(alias_span), "table column aliases"),
@@ -310,6 +329,13 @@ impl Lowerer<'_> {
         ];
         self.reject_clauses(alias_span, clauses)?;
         Ok((relation_name(name), name.span))
+    }
+
+    fn check_alias_name(&self, name: &Ident) -> Result<()> {
+        if reserved_name(name) {
+            return Err(self.unsupported("unquoted reserved word in table alias", name.span));
+        }
+        Ok(())
     }
 }
 

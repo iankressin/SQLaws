@@ -201,7 +201,12 @@ impl Lowerer<'_> {
         self.unsupported(format!("cast of{source} literal to {target}"), span)
     }
 
-    fn require_explicit_cast(&self, source: SqlType, target: CastType, span: Span) -> Result<()> {
+    pub(super) fn require_explicit_cast(
+        &self,
+        source: SqlType,
+        target: CastType,
+        span: Span,
+    ) -> Result<()> {
         match target.explicit_cast_from(source) {
             ExplicitCast::Exists => Ok(()),
             ExplicitCast::Missing => {

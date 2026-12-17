@@ -90,7 +90,7 @@ fn assert_violated(
     let witnessed = counts.first().and_then(|probe_counts| probe_counts.get(witness.probe));
     let found = witnessed.is_some_and(|count| *count >= 1);
     assert!(found, "DuckDB finds no row for the witness probe: {counts:?}\n{}", context());
-    let verdict = spec.law_holds(&case.plan, law, &inputs, &cx.output);
+    let verdict = spec.law_holds_on(&case.plan, law, cx);
     assert_eq!(verdict, Ok(false), "holds must reject the counterexample\n{}", context());
 }
 

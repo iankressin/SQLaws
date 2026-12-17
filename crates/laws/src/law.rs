@@ -1,8 +1,8 @@
-use sqlws_ir::{ColumnName, IrError, LawName, Probe, SqlType, TableName};
+use sqlws_ir::{ColumnName, IrError, LawName, Prerequisite, Probe, Row, SqlType, TableName};
 
 use crate::call::{Args, Call};
-use crate::example::Example;
-use crate::host::HostError;
+use crate::example::{Example, QueryCase};
+use crate::host::{HostError, TableRef};
 use crate::params::{Form, Params};
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
@@ -19,15 +19,42 @@ pub enum DuckDb {
     CannotJudge,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum QueryInput {
+    Rows,
+    CheckedRows,
+    Descriptor,
+    ZeroDivisors,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Evidence {
+    Rows,
+    Schema,
+    Operands { key: &'static str, title: &'static str },
+}
+
 pub(crate) trait Law: Sized {
+    const EVIDENCE: Evidence = Evidence::Rows;
     const DOC: LawDoc;
     const PARAMS: Params;
     const DUCKDB: DuckDb = DuckDb::Judges;
     fn bind(args: &mut Args<'_>, site: &Site<'_>) -> Result<Self, LawError>;
+    fn prerequisite(&self, _site: &Site<'_>) -> Result<Option<Prerequisite>, LawError> {
+        Ok(None)
+    }
     fn probes(&self, site: &Site<'_>) -> Result<Vec<Probe>, LawError>;
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError>;
     fn candidates(site: &Site<'_>) -> Vec<Call>;
     fn examples() -> Vec<Example>;
+
+    fn accepts_operands(_columns: &[ColumnName], _row: &Row) -> bool {
+        false
+    }
+
+    fn query_cases() -> Vec<QueryCase> {
+        Vec::new()
+    }
 
     fn name() -> LawName {
         LawName::new(Self::DOC.name)
@@ -35,6 +62,14 @@ pub(crate) trait Law: Sized {
 
     fn call() -> Call {
         Call::new(Self::name())
+    }
+
+    fn call_on(subject: Option<TableRef>) -> Call {
+        let fields = Self::PARAMS.subject;
+        match subject {
+            None => Self::call(),
+            Some(table) => Self::call().with_table(fields.table, fields.schema, table),
+        }
     }
 }
 
@@ -76,12 +111,36 @@ pub enum LawError {
         end: ColumnName,
         end_type: SqlType,
     },
+    #[error("{operation} in `{expression}` requires integer or numeric operands, found {actual}")]
+    OperandType { operation: &'static str, expression: String, actual: SqlType },
+    #[error(
+        "a symbolic parameter determines whether PostgreSQL can evaluate `{expression}` before reading rows. Fix the parameter value to check this expression"
+    )]
+    ParameterDependentEvaluation { expression: String },
+    #[error("reference has {reference} columns, query has {query}")]
+    ReferenceWidth { reference: usize, query: usize },
+    #[error("cannot compare column {position} of type {query} with reference type {reference}")]
+    ReferenceType { position: usize, query: SqlType, reference: SqlType },
     #[error(transparent)]
     Ir(#[from] IrError),
     #[error(transparent)]
     Host(#[from] HostError),
     #[error(transparent)]
     World(Box<WorldError>),
+}
+
+impl LawError {
+    /// # Errors
+    /// Returns the original law error when it does not describe an IR failure.
+    pub fn into_ir_error(self) -> Result<IrError, Self> {
+        if let Self::Ir(source) | Self::Host(HostError::Ir(source)) = self {
+            return Ok(source);
+        }
+        if let Self::Host(HostError::UnknownTable(table)) = self {
+            return Ok(IrError::UnknownTable(table.qualifier()));
+        }
+        Err(self)
+    }
 }
 
 impl From<WorldError> for LawError {

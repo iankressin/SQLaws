@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::claim::ClaimLabel;
 use crate::expression::Literal;
 use crate::law::VerificationBound;
 use crate::names::{ColumnName, TableName};
 use crate::numeric::Numeric;
-use crate::schema::SqlType;
+use crate::schema::{OutputSchema, SqlType};
 use crate::temporal::{Date, Timestamp};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -95,6 +95,15 @@ pub struct Counterexample {
     pub output: TableInstance,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperandEvidence {
+    pub inputs: BTreeMap<TableName, TableInstance>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: ParameterValues,
+    pub operands: TableInstance,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct ClaimResult {
     pub label: ClaimLabel,
@@ -105,6 +114,94 @@ pub struct ClaimResult {
 pub enum Outcome {
     Proven { bound: VerificationBound, uses: Vec<ClaimLabel> },
     Violated { counterexample: Counterexample, witness: Witness },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum ReportOutcome {
+    Proven { bound: VerificationBound, uses: Vec<ClaimLabel> },
+    Violated(ReportViolation),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReportViolation {
+    Schema { schema: OutputSchema },
+    Operands { key: String, data: OperandEvidence, witness: Witness },
+    Rows { counterexample: Counterexample, witness: Witness },
+}
+
+impl ReportViolation {
+    #[must_use]
+    pub fn valid_operand_key(key: &str) -> bool {
+        !matches!(key, "" | "schema" | "counterexample" | "witness")
+    }
+}
+
+impl Serialize for ReportViolation {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        let mut fields = serializer.serialize_map(None)?;
+        match self {
+            Self::Schema { schema } => fields.serialize_entry("schema", schema)?,
+            Self::Operands { key, data, witness } => {
+                if !Self::valid_operand_key(key) {
+                    return Err(serde::ser::Error::custom("invalid operand evidence key"));
+                }
+                fields.serialize_entry(key, data)?;
+                fields.serialize_entry("witness", witness)?;
+            }
+            Self::Rows { counterexample, witness } => {
+                fields.serialize_entry("counterexample", counterexample)?;
+                fields.serialize_entry("witness", witness)?;
+            }
+        }
+        fields.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ReportViolation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(ViolationVisitor)
+    }
+}
+
+struct ViolationVisitor;
+
+impl<'de> serde::de::Visitor<'de> for ViolationVisitor {
+    type Value = ReportViolation;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a schema or one evidence table with a witness")
+    }
+
+    fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        use serde::de::Error;
+
+        let (mut schema, mut rows, mut operands, mut witness) = (None, None, None, None);
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "schema" if schema.is_none() => schema = Some(map.next_value()?),
+                "counterexample" if rows.is_none() => rows = Some(map.next_value()?),
+                "witness" if witness.is_none() => witness = Some(map.next_value()?),
+                _ if !ReportViolation::valid_operand_key(&key) => {
+                    return Err(M::Error::custom("invalid evidence key"));
+                }
+                _ if operands.is_none() => operands = Some((key, map.next_value()?)),
+                _ => return Err(M::Error::custom("repeated operand evidence")),
+            }
+        }
+        match (schema, rows, operands, witness) {
+            (Some(schema), None, None, None) => Ok(ReportViolation::Schema { schema }),
+            (None, Some(counterexample), None, Some(witness)) => {
+                Ok(ReportViolation::Rows { counterexample, witness })
+            }
+            (None, None, Some((key, data)), Some(witness)) => {
+                Ok(ReportViolation::Operands { key, data, witness })
+            }
+            _ => Err(M::Error::custom("mismatched evidence and witness")),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

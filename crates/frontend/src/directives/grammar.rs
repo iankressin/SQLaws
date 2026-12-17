@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName};
-use sqlws_laws::{Call, Param, Params, TableRef, Value};
+use sqlws_ir::{ColumnName, LawName, NumericTypmodError, RelationName, SchemaName};
+use sqlws_laws::{Call, OutputContract, Param, Params, TableRef, Value};
 
 use super::directive_laws;
 use super::scan::closing_quote;
 use super::split_bare_word;
+
+mod output;
 
 const DIRECTIVE_WHITESPACE: [char; 3] = [' ', '\t', '\n'];
 
@@ -50,6 +52,22 @@ pub(crate) enum GrammarError {
     InvalidFlag { field: &'static str, value: String },
     #[error("expected `true` or `false` for `{field}`")]
     MissingFlag { field: &'static str },
+    #[error("expected a positive integer for `{}`", OutputContract::WIDTH_KEY)]
+    InvalidWidth,
+    #[error("expected a double-quoted query path such as \"prior.sql\"")]
+    ExpectedReference,
+    #[error("expected {}", alternatives(.0))]
+    ExpectedKeyword(&'static [&'static str]),
+    #[error("give a type for every output column or omit all types")]
+    MixedOutputTypes,
+    #[error("unsupported output type `{0}`")]
+    UnsupportedOutputType(String),
+    #[error("expected an unsigned integer precision")]
+    InvalidPrecision,
+    #[error("expected an integer scale")]
+    InvalidScale,
+    #[error(transparent)]
+    InvalidTypmod(#[from] NumericTypmodError),
     #[error("`{law}` needs `{field}`")]
     MissingArgument { law: LawName, field: &'static str },
     #[error("too many arguments for `{law}`")]
@@ -70,14 +88,19 @@ pub(crate) enum GrammarError {
     TrailingToken(String),
 }
 
-fn law_list() -> String {
-    let names: Vec<String> = directive_laws().iter().map(|law| format!("`{law}`")).collect();
-    match names.split_last() {
-        None => String::new(),
+fn alternatives(choices: &[&str]) -> String {
+    let quoted: Vec<_> = choices.iter().map(|word| format!("`{word}`")).collect();
+    match quoted.split_last() {
+        None => "a keyword".to_owned(),
         Some((last, [])) => last.clone(),
         Some((last, [first])) => format!("{first} or {last}"),
-        Some((last, init)) => format!("{}, or {last}", init.join(", ")),
+        Some((last, rest)) => format!("{}, or {last}", rest.join(", ")),
     }
+}
+
+fn law_list() -> String {
+    let names = directive_laws();
+    alternatives(&names.iter().map(LawName::as_str).collect::<Vec<_>>())
 }
 
 pub(crate) fn parse_args(law: &LawName, params: &Params, text: &str) -> Result<Call, GrammarError> {
@@ -118,6 +141,15 @@ impl Reader<'_> {
     }
 
     fn argument(&mut self) -> Result<(), GrammarError> {
+        if matches!(self.params.positional.get(self.filled), Some(Param::Output(_))) {
+            self.positional()?;
+            self.cursor.skip_whitespace();
+            if self.params.options.is_empty() && !self.cursor.rest.starts_with(Token::Close.text())
+            {
+                return Err(GrammarError::Expected(Token::Close));
+            }
+            return Ok(());
+        }
         if let Some(key) = self.cursor.option_key() {
             self.saw_option = true;
             return self.option(key);
@@ -160,6 +192,13 @@ impl Reader<'_> {
         let (field, value) = match *param {
             Param::Column(field) => (field, Value::Column(self.cursor.column()?)),
             Param::Columns(field) => (field, Value::Columns(self.cursor.column_list()?)),
+            Param::Reference(field) => (field, Value::Reference(self.cursor.reference()?)),
+            Param::Keyword { field, choices } => {
+                (field, Value::Keyword(self.cursor.keyword(choices)?))
+            }
+            Param::Output(field) => {
+                (field, Value::Output(self.cursor.output(self.law, self.params.options)?))
+            }
             Param::Flag(field) => (field, Value::Flag(self.cursor.flag(field)?)),
             Param::KeyMap(field) => (field, Value::Pairs(self.cursor.key_map()?)),
             Param::Table { table, schema } => {
@@ -200,6 +239,9 @@ impl Reader<'_> {
         if let Some((field, columns)) = self.remaining_columns.take() {
             self.values.insert(field, Value::Columns(columns));
         }
+        if let Some(Param::Keyword { choices, .. }) = self.params.positional.get(self.filled) {
+            return Err(GrammarError::ExpectedKeyword(choices));
+        }
         if let Some(field) = self.params.positional.get(self.filled).map(first_field) {
             return Err(GrammarError::MissingArgument { law: self.law.clone(), field });
         }
@@ -215,9 +257,13 @@ impl Reader<'_> {
 const fn first_field(param: &Param) -> &'static str {
     match *param {
         Param::Table { table, .. } | Param::TableColumn { table, .. } => table,
-        Param::Column(name) | Param::Columns(name) | Param::Flag(name) | Param::KeyMap(name) => {
-            name
-        }
+        Param::Column(name)
+        | Param::Columns(name)
+        | Param::Output(name)
+        | Param::Reference(name)
+        | Param::Keyword { field: name, .. }
+        | Param::Flag(name)
+        | Param::KeyMap(name) => name,
         Param::Arrow(from, _) | Param::OptionalArrow(from, _) => first_field(from),
     }
 }
@@ -227,6 +273,24 @@ struct Cursor<'a> {
 }
 
 impl<'a> Cursor<'a> {
+    fn keyword(&mut self, choices: &'static [&'static str]) -> Result<&'static str, GrammarError> {
+        self.skip_whitespace();
+        let word = self.bare_word().ok_or(GrammarError::ExpectedKeyword(choices))?;
+        choices
+            .iter()
+            .copied()
+            .find(|&choice| choice == word)
+            .ok_or(GrammarError::ExpectedKeyword(choices))
+    }
+
+    fn reference(&mut self) -> Result<String, GrammarError> {
+        self.skip_whitespace();
+        let Some(quoted) = self.rest.strip_prefix('"') else {
+            return Err(GrammarError::ExpectedReference);
+        };
+        self.quoted_ident(quoted).map_err(|_| GrammarError::ExpectedReference)
+    }
+
     fn column(&mut self) -> Result<ColumnName, GrammarError> {
         self.ident().map(ColumnName::new)
     }
@@ -372,7 +436,7 @@ fn table_ref(schema: Option<&str>, table: &str) -> TableRef {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_laws::{Param, Params, SubjectFields, Value, names, params};
+    use sqlws_laws::{OutputContract, Param, Params, SubjectFields, Value, names, params};
 
     use super::parse_args;
     use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
@@ -426,12 +490,42 @@ mod tests {
     }
 
     #[test]
+    fn keyword_output_and_reference_parameters_compose_under_arbitrary_names() {
+        let params = Params {
+            positional: &[
+                Param::Keyword { field: "direction", choices: &["forward", "reverse"] },
+                Param::Output("shape"),
+            ],
+            options: &[Param::Reference("before"), Param::Reference("after")],
+            subject: SubjectFields::TABLE,
+        };
+        let text = r#"(reverse, a integer, b text, before = "x.sql", after = "y.sql")"#;
+        let parsed = parse_args(&law(), &params, text).unwrap();
+        assert_eq!(parsed.get("direction"), Some(&Value::Keyword("reverse")));
+        let Some(Value::Output(OutputContract::Typed(columns))) = parsed.get("shape") else {
+            panic!("missing typed output");
+        };
+        assert_eq!(columns.len(), 2);
+        assert_eq!(parsed.get("before"), Some(&Value::Reference("x.sql".to_owned())));
+        assert_eq!(parsed.get("after"), Some(&Value::Reference("y.sql".to_owned())));
+        let width = parse_args(&law(), &params, "(forward, columns = 2)").unwrap();
+        assert_eq!(width.get("shape"), Some(&Value::Output(OutputContract::Width(2))));
+        let error = parse_args(&law(), &params, "(other, a)").unwrap_err();
+        assert_eq!(error.to_string(), "expected `forward` or `reverse`");
+    }
+
+    #[test]
     fn every_registry_option_is_a_named_kind() {
         for law in names() {
             for option in params(&law).unwrap().options {
                 let nameable = matches!(
                     option,
-                    Param::Column(_) | Param::Columns(_) | Param::Flag(_) | Param::KeyMap(_)
+                    Param::Column(_)
+                        | Param::Columns(_)
+                        | Param::Flag(_)
+                        | Param::KeyMap(_)
+                        | Param::Reference(_)
+                        | Param::Keyword { .. }
                 );
                 let message = "directive options are matched by their single field name";
                 assert!(nameable, "{message}: `{law}` has {option:?}");

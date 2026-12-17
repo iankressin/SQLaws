@@ -36,9 +36,11 @@ pub(crate) struct Encoded {
     pub(crate) probes: Vec<SymTable>,
 }
 
-struct Domains {
+type ParameterDomain = BTreeMap<NonZeroUsize, Parameter>;
+
+struct Domains<'p> {
     text: TextDomain,
-    parameters: BTreeMap<NonZeroUsize, Parameter>,
+    parameters: &'p ParameterDomain,
 }
 
 impl<'a> Engine<'a> {
@@ -58,9 +60,35 @@ impl<'a> Engine<'a> {
         max_bound: VerificationBound,
         inputs: &[Parameter],
     ) -> Result<Outcome> {
-        let domains = self.domains(law, max_bound, inputs)?;
+        let parameters = self.parameters(law, inputs)?;
+        self.check_prerequisite(law, max_bound, &parameters)?;
+        self.verify_probes(&law.probes, max_bound, &parameters)
+    }
+
+    fn check_prerequisite(
+        &self,
+        law: &Claim,
+        bound: VerificationBound,
+        parameters: &ParameterDomain,
+    ) -> Result<()> {
+        let Some(check) = &law.prerequisite else { return Ok(()) };
+        match self.verify_probes(&check.probes, bound, parameters)? {
+            Outcome::Proven { .. } => Ok(()),
+            Outcome::Violated { .. } => {
+                Err(SolverError::Inconclusive { reason: check.reason.clone() })
+            }
+        }
+    }
+
+    fn verify_probes(
+        &self,
+        probes: &[Probe],
+        max_bound: VerificationBound,
+        parameters: &ParameterDomain,
+    ) -> Result<Outcome> {
+        let domains = self.domains(probes, max_bound, parameters)?;
         for bound in 1..=max_bound.get() {
-            let violation = self.solve(law, bound, &domains, |solver, encoded| {
+            let violation = self.solve(probes, bound, &domains, |solver, encoded| {
                 self.find_violation(solver, encoded, &domains.text)
             })?;
             if let Some(outcome) = violation {
@@ -71,23 +99,19 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn dump_smt2(&self, law: &Claim, bound: VerificationBound) -> Result<String> {
-        let domains = self.domains(law, bound, &[])?;
-        self.solve(law, bound.get(), &domains, |solver, _| Ok(solver.to_string()))
+        let parameters = self.parameters(law, &[])?;
+        self.check_prerequisite(law, bound, &parameters)?;
+        let domains = self.domains(&law.probes, bound, &parameters)?;
+        self.solve(&law.probes, bound.get(), &domains, |solver, _| Ok(solver.to_string()))
     }
 
     fn axiom_probes(&self) -> impl Iterator<Item = &'a Probe> {
         self.axioms.iter().flat_map(|axiom| &axiom.probes)
     }
 
-    fn domains(
-        &self,
-        law: &Claim,
-        bound: VerificationBound,
-        inputs: &[Parameter],
-    ) -> Result<Domains> {
-        let probe_plans = self.axiom_probes().chain(&law.probes).map(|probe| &probe.rows);
-        let plans: Vec<_> = iter::once(self.plan).chain(probe_plans).collect();
-        let mut parameters = collect_parameters(plans.iter().copied())?;
+    fn parameters(&self, law: &Claim, inputs: &[Parameter]) -> Result<ParameterDomain> {
+        let probe_plans = self.axiom_probes().chain(law.all_probes()).map(|probe| &probe.rows);
+        let mut parameters = collect_parameters(iter::once(self.plan).chain(probe_plans))?;
         for &input in inputs {
             if input.ty == SqlType::Opaque {
                 return Err(IrError::OpaqueParameter(input.position).into());
@@ -96,15 +120,26 @@ impl<'a> Engine<'a> {
                 return Err(IrError::ConflictingParameter(input.position).into());
             }
         }
+        Ok(parameters)
+    }
+
+    fn domains<'p>(
+        &self,
+        probes: &[Probe],
+        bound: VerificationBound,
+        parameters: &'p ParameterDomain,
+    ) -> Result<Domains<'p>> {
+        let probe_plans = self.axiom_probes().chain(probes).map(|probe| &probe.rows);
+        let plans = iter::once(self.plan).chain(probe_plans);
         let text = TextDomain::bounded(plans, self.catalog, bound)?;
         Ok(Domains { text, parameters })
     }
 
     fn solve<T: Send + Sync>(
         &self,
-        law: &Claim,
+        probes: &[Probe],
         bound: usize,
-        domains: &Domains,
+        domains: &Domains<'_>,
         inspect: impl FnOnce(&Solver, &Encoded) -> Result<T> + Send + Sync,
     ) -> Result<T> {
         z3::with_z3_config(&Config::new(), || {
@@ -128,7 +163,7 @@ impl<'a> Engine<'a> {
             }
             let output = encode_rel(self.plan, &inputs, text_domain)?;
             let axiom_terms = self.axiom_terms(&inputs, text_domain)?;
-            let probes = encode_probes(&law.probes, &inputs, text_domain)?;
+            let probes = encode_probes(probes, &inputs, text_domain)?;
             let present =
                 probes.iter().flat_map(|table| &table.rows).map(|row| row.present.clone());
             let violation = z3_or(&present.collect::<Vec<_>>());

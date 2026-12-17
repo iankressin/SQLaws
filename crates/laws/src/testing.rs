@@ -218,3 +218,11 @@ pub(crate) fn binary(
 ) -> ScalarExpression {
     ScalarExpression::binary(op, left, right)
 }
+
+pub(crate) fn coalesce(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    binary(BinaryOp::Coalesce, left, right)
+}
+
+pub(crate) fn plus(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    binary(BinaryOp::Add, left, right)
+}

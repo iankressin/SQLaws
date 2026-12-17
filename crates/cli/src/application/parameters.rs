@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 
 use serde::Serialize;
 use sqlws_frontend::application::{ParameterSpec, ResolvedParameter};
-use sqlws_ir::{CellValue, Literal, Outcome, SqlType};
+use sqlws_ir::{CellValue, Literal, ReportOutcome, ReportViolation, SqlType};
 
 use super::{CheckError, Query, Statement, UnmappedQuery};
 
@@ -222,13 +222,20 @@ impl From<&ResolvedParameter> for ParameterInfo {
     }
 }
 
-pub(super) fn record_assignments(outcome: &mut Outcome, inputs: &[ParameterInfo]) {
-    let Outcome::Violated { counterexample, .. } = outcome else { return };
+pub(super) fn record_assignments(outcome: &mut ReportOutcome, inputs: &[ParameterInfo]) {
+    let assignments = match outcome {
+        ReportOutcome::Proven { .. } | ReportOutcome::Violated(ReportViolation::Schema { .. }) => {
+            return;
+        }
+        ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) => {
+            &mut counterexample.parameters
+        }
+        ReportOutcome::Violated(ReportViolation::Operands { data, .. }) => &mut data.parameters,
+    };
     for input in inputs {
-        let value =
-            input.fixed.as_ref().or_else(|| counterexample.parameters.get(&input.shared_position));
+        let value = input.fixed.as_ref().or_else(|| assignments.get(&input.shared_position));
         if let Some(value) = value.cloned() {
-            counterexample.parameters.insert(input.position, value);
+            assignments.insert(input.position, value);
         }
     }
 }

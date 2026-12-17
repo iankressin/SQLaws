@@ -1,47 +1,59 @@
-use ls_types::{Diagnostic, DiagnosticSeverity, InlayHint, Range};
-use sqlws_frontend::TextSpan;
-use sqlws_ir::{CellValue, Counterexample, Outcome, TableInstance, VerificationBound};
+use std::collections::BTreeMap;
 
-use crate::diagnostics::diagnostic;
+use ls_types::{Diagnostic, DiagnosticSeverity, InlayHint, Range};
+use sqlws_frontend::Evidence;
+use sqlws_ir::{
+    CellValue, Counterexample, ReportOutcome, ReportViolation, TableInstance, TableName,
+    VerificationBound,
+};
+
+use crate::diagnostics::{LawSite, diagnostic};
 use crate::position;
 use crate::report::LawResult;
 use crate::session::Document;
 
-fn located(doc: &Document) -> impl Iterator<Item = (TextSpan, &LawResult)> {
+fn located(doc: &Document) -> impl Iterator<Item = (&LawSite, &LawResult)> {
     let sites = doc.analysis.check_input.iter().flat_map(|input| &input.sites);
     let results = doc.report.iter().flat_map(|report| &report.results);
-    sites.zip(results).map(|(site, result)| (site.span, result))
+    sites.zip(results)
 }
 
 pub(crate) fn violations(doc: &Document) -> Vec<Diagnostic> {
     located(doc)
-        .filter_map(|(span, result)| {
+        .filter_map(|(site, result)| {
             let message = escape_controls(result.violation.as_deref()?);
-            Some(diagnostic(position::range(&doc.text, span)?, DiagnosticSeverity::ERROR, message))
+            Some(diagnostic(
+                position::range(&doc.text, site.span)?,
+                DiagnosticSeverity::ERROR,
+                message,
+            ))
         })
         .collect()
 }
 
-fn proof(bound: VerificationBound) -> String {
+fn proof(site: &LawSite, bound: VerificationBound) -> String {
+    if site.format == Evidence::Schema {
+        return "Proven from the output schema".to_owned();
+    }
     let rows = if bound.get() == 1 { "row" } else { "rows" };
     format!("Proven up to {bound} {rows}/table")
 }
 
 pub(crate) fn has_hints(doc: &Document) -> bool {
-    located(doc).any(|(_, result)| matches!(result.outcome, Outcome::Proven { .. }))
+    located(doc).any(|(_, result)| matches!(result.outcome, ReportOutcome::Proven { .. }))
 }
 
 pub(crate) fn hints(doc: &Document, within: Range) -> Vec<InlayHint> {
     located(doc)
-        .filter_map(|(span, result)| {
-            let Outcome::Proven { bound, .. } = result.outcome else { return None };
-            let position = position::range(&doc.text, span)?.end;
+        .filter_map(|(site, result)| {
+            let ReportOutcome::Proven { bound, .. } = result.outcome else { return None };
+            let position = position::range(&doc.text, site.span)?.end;
             if !(within.start..within.end).contains(&position) {
                 return None;
             }
             Some(InlayHint {
                 position,
-                label: proof(bound).into(),
+                label: proof(site, bound).into(),
                 padding_left: Some(true),
                 padding_right: None,
                 kind: None,
@@ -54,22 +66,43 @@ pub(crate) fn hints(doc: &Document, within: Range) -> Vec<InlayHint> {
 }
 
 pub(crate) fn verdict(doc: &Document, offset: usize) -> Option<String> {
-    let (_, result) = located(doc).find(|(span, _)| span.offset == offset)?;
+    let (site, result) = located(doc).find(|(site, _)| site.span.offset == offset)?;
     match &result.outcome {
-        Outcome::Proven { bound, .. } => Some(proof(*bound)),
-        Outcome::Violated { counterexample, .. } => {
+        ReportOutcome::Proven { bound, .. } => Some(proof(site, *bound)),
+        ReportOutcome::Violated(evidence) => {
             let violation = escape_controls(result.violation.as_deref()?);
-            Some(format!("Violated\n{violation}\n\n{}", counterexample_text(counterexample)))
+            match evidence {
+                ReportViolation::Schema { .. } => Some(format!("Violated\n{violation}")),
+                ReportViolation::Operands { data, .. } => {
+                    let Evidence::Operands { title, .. } = site.format else { return None };
+                    Some(format!(
+                        "Violated\n{violation}\n\n{}",
+                        evidence_text(&data.inputs, title, &data.operands)
+                    ))
+                }
+                ReportViolation::Rows { counterexample, .. } => Some(format!(
+                    "Violated\n{violation}\n\n{}",
+                    counterexample_text(counterexample)
+                )),
+            }
         }
     }
 }
 
 pub(crate) fn counterexample_text(example: &Counterexample) -> String {
+    evidence_text(&example.inputs, "Query output", &example.output)
+}
+
+fn evidence_text(
+    inputs: &BTreeMap<TableName, TableInstance>,
+    heading: &str,
+    table: &TableInstance,
+) -> String {
     let mut sections = Vec::new();
-    for (name, input) in &example.inputs {
+    for (name, input) in inputs {
         sections.push(table_text(&escape_controls(&name.to_string()), input));
     }
-    sections.push(table_text("Query output", &example.output));
+    sections.push(table_text(heading, table));
     sections.join("\n\n")
 }
 
