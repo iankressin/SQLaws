@@ -51,10 +51,16 @@ pedantic = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+panic_in_result_fn = "deny"
 todo = "deny"
 unimplemented = "deny"
+unreachable = "deny"
 indexing_slicing = "deny"
+string_slice = "deny"
 exit = "deny"
+
+iter_over_hash_type = "deny"
+fn_params_excessive_bools = "deny"
 
 wildcard_enum_match_arm = "deny"
 cast_possible_truncation = "deny"

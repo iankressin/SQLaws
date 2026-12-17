@@ -18,6 +18,7 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
+#[expect(clippy::disallowed_methods, reason = "LSP entrypoint binds stderr writer")]
 fn main() -> ExitCode {
     run(&mut io::stderr().lock())
 }
