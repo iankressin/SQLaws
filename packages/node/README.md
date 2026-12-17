@@ -1,9 +1,9 @@
-# sqlws
+# @sqlws/node
 
 Check the SQL your TypeScript application builds. Pass a query and the laws its rows must satisfy. [sqlws](https://github.com/iankressin/sqlws) proves each law for every input up to a row limit, or shows the rows that break it. Checks need no database and never run your query.
 
 ```sh
-npm install sqlws
+npm install @sqlws/node
 ```
 
 Use Node.js 20.19 or later. npm installs a matching native verifier with Z3 included.
@@ -24,7 +24,7 @@ For raw SQL, pass a schema file to `sqlws.fromFile`.
 ## Check a Drizzle query
 
 ```ts
-import { sqlws } from "sqlws"
+import { sqlws } from "@sqlws/node"
 import { count, eq } from "drizzle-orm"
 import { test } from "node:test"
 import { db, orders, payments } from "./schema"
@@ -92,7 +92,7 @@ Prisma leaves middleware out of `toSql`. If middleware rewrites your statement, 
 For clients with [query events](https://www.prisma.io/docs/orm/v7/prisma-client/observability-and-logging/logging), enable `log: [{ emit: "event", level: "query" }]` on your test client. Capturing events requires running the operation against a test database.
 
 ```ts
-import type { PrismaQueryEvent } from "sqlws"
+import type { PrismaQueryEvent } from "@sqlws/node"
 
 const events: PrismaQueryEvent[] = []
 prisma.$on("query", (event) => {
@@ -122,7 +122,7 @@ Use SQL names here. Every verifier has `assertSql`.
 To check table and column names as you type, generate them from the schema file.
 
 ```sh
-npx sqlws generate --schema schema.toml --lang typescript
+npx @sqlws/node generate --schema schema.toml --lang typescript
 ```
 
 ```ts

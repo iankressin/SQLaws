@@ -10,6 +10,7 @@ import { promisify } from "node:util"
 
 const manifest = (folder) => JSON.parse(readFileSync(join(folder, "package.json"), "utf8"))
 const root = manifest("artifacts/package")
+assert.equal(root.name, "@sqlws/node")
 const platforms = readdirSync("npm").map((name) => manifest(join("npm", name)))
 const packages = new Map([root, ...platforms].map((pkg) => [pkg.name, pkg]))
 const tarballs = new Set(readdirSync("artifacts").filter((file) => file.endsWith(".tgz")))
@@ -41,17 +42,21 @@ const run = (...args) => promisify(execFile)(process.execPath, args, { cwd })
 
 try {
   await writeFile(join(cwd, "package.json"), JSON.stringify({ private: true, type: "module" }))
-  await run(process.env.npm_execpath, "install", "sqlws", "--registry", url, "--cache", join(cwd, "cache"),
+  await run(process.env.npm_execpath, "install", root.name, "--registry", url, "--cache", join(cwd, "cache"),
     "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=0")
-  const installed = join(cwd, "node_modules", "sqlws")
+  const installed = join(cwd, "node_modules", root.name)
   assert.equal(manifest(installed).version, version)
   assert.deepEqual(readdirSync(join(installed, "native")).sort(), ["index.cjs", "index.d.cts"])
-  assert.equal(readdirSync(join(cwd, "node_modules", "@sqlws")).length, 1)
+  const nativePackages = platforms.map((pkg) => join(cwd, "node_modules", pkg.name)).filter(existsSync)
+  assert.equal(nativePackages.length, 1)
+  const [nativePackage] = nativePackages
+  assert.equal(manifest(nativePackage).version, version)
   assert.ok(!existsSync(join(installed, "dist", "process.js")))
   await copyFile("test/fixtures/schema.toml", join(cwd, "schema.toml"))
-  await run(join(installed, root.bin.sqlws), "generate", "--schema", "schema.toml", "--lang", "typescript")
+  await run(process.env.npm_execpath, "exec", "--offline", "--yes=false", "--", root.name,
+    "generate", "--schema", "schema.toml", "--lang", "typescript")
   await writeFile(join(cwd, "consumer.ts"), [
-    'import { sqlws, type Axiom, type Law } from "sqlws"',
+    'import { sqlws, type Axiom, type Law } from "@sqlws/node"',
     'import { schema } from "./sqlws.generated.js"',
     'type ExpectFalse<T extends false> = T',
     'type LawIsNotAxiom = ExpectFalse<Law extends Axiom ? true : false>',
@@ -62,16 +67,16 @@ try {
   await run(resolve("node_modules/typescript/bin/tsc"), "--strict", "--target", "ES2022", "--module", "NodeNext",
     "--verbatimModuleSyntax", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "consumer.ts")
   await run("consumer.js")
-  await rm(join(cwd, "node_modules", "@sqlws"), { recursive: true })
+  await rm(nativePackage, { recursive: true })
   const cli = join(installed, root.bin.sqlws)
-  const diagnostic = new RegExp(`${process.platform}-${process.arch}.*npm install --include=optional sqlws`)
+  const diagnostic = new RegExp(`${process.platform}-${process.arch}.*npm install --include=optional ${root.name}`)
   await run(cli, "--help")
   await assert.rejects(run(cli, "generate", "--schema", "schema.toml", "--lang", "typescript", "--check"), {
     code: 2,
     stderr: diagnostic,
   })
   await assert.rejects(run("consumer.js"), { stderr: diagnostic })
-  process.stdout.write(`Installed and verified sqlws@${version} on ${process.platform}-${process.arch}\n`)
+  process.stdout.write(`Installed and verified ${root.name}@${version} on ${process.platform}-${process.arch}\n`)
 } finally {
   registry.close()
   await rm(cwd, { recursive: true, force: true })

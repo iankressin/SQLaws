@@ -75,7 +75,7 @@ test("the npm command generates and checks a schema without the Rust CLI", async
   await assert.rejects(generate("--check"), { code: 1 })
   await generate()
   const source = await readFile(generated, "utf8")
-  assert.match(source, /from "sqlws"/)
+  assert.match(source, /from "@sqlws\/node"/)
   await generate("--check")
   await writeFile(generated, source + "\n")
   await assert.rejects(generate("--check"), { code: 1 })

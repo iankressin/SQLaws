@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { publishMissing } from "./registry.mjs"
 
 const version = "1.2.3"
-const packages = ["@sqlws/native-linux-x64-gnu", "@sqlws/native-darwin-arm64", "sqlws"].map((name) => ({
+const packages = ["@sqlws/native-linux-x64-gnu", "@sqlws/native-darwin-arm64", "@sqlws/node"].map((name) => ({
   manifest: { name, version },
   integrity: `sha512-${name}`,
 }))
@@ -26,7 +26,7 @@ function registry() {
   return { contents, uploads, publish, read, wait() {} }
 }
 
-test("a retry publishes only missing archives, with sqlws last", async () => {
+test("a retry publishes only missing archives, with @sqlws/node last", async () => {
   const npm = registry()
   const [first, second, root] = packages
   npm.contents.set(first.manifest.name, first.integrity)
@@ -37,7 +37,7 @@ test("a retry publishes only missing archives, with sqlws last", async () => {
 
 test("a conflicting wrapper stops the release before the first upload", async () => {
   const npm = registry()
-  npm.contents.set("sqlws", "sha512-different")
+  npm.contents.set("@sqlws/node", "sha512-different")
   await assert.rejects(publishMissing(packages, npm.publish, npm), /different contents/)
   assert.deepEqual(npm.uploads, [])
 })
