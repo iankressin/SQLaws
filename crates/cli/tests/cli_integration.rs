@@ -526,6 +526,64 @@ fn verify_fixtures(
 }
 
 #[test]
+fn returns_reports_visible_names_even_when_two_positions_share_a_label() {
+    let schema = fixture("laws/returns/schema.toml");
+    let sql = "-- @law returns(value integer, value integer)\n\
+               SELECT score AS value, score::text AS value FROM players WHERE FALSE";
+    let text = run_sqlws(&schema, &["--query", sql], &[]);
+    assert_eq!(text.code, Some(1), "{}", text.stderr);
+    assert!(text.stdout.contains("[output schema]"));
+    let reason = "column 2 (value) has type text, expected integer";
+    assert!(text.stdout.contains(reason), "{}", text.stdout);
+    assert!(!text.stdout.contains("Query output"));
+    let json = run_sqlws(&schema, &["--query", sql, "--format", "json"], &[]);
+    assert_eq!(json.code, Some(1), "{}", json.stderr);
+    let report: Value = serde_json::from_str(&json.stdout).unwrap();
+    let result = law_results(&report)[0];
+    assert_eq!(result["violation"], reason);
+    let evidence = &result["outcome"]["Violated"];
+    assert!(evidence.get("counterexample").is_none());
+    assert!(evidence.get("witness").is_none());
+    let columns = evidence["schema"]["columns"].as_array().unwrap();
+    assert_eq!(columns.len(), 2);
+    for (column, ty) in columns.iter().zip(["Int", "Text"]) {
+        assert_eq!(column["name"], "value");
+        assert_eq!(column["ty"]["sql"], ty);
+    }
+}
+
+#[test]
+fn returns_reports_the_count_schema_without_fabricating_an_empty_result() {
+    let schema = fixture("laws/returns/schema.toml");
+    let sql = "-- @law returns(n text)\n\
+               WITH c AS (SELECT player_id::text AS a FROM players) SELECT COUNT(*) AS n FROM c;";
+    let run = run_sqlws(&schema, &["--query", sql, "--format", "json"], &[]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let report: Value = serde_json::from_str(&run.stdout).unwrap();
+    let result = law_results(&report)[0];
+    assert_eq!(result["violation"], "column 1 (n) has type integer, expected text");
+    assert_eq!(
+        result["outcome"],
+        serde_json::json!({"Violated": {"schema": {
+            "columns": [{
+                "qualifier": null, "name": "n", "nullable": false,
+                "ty": {"sql": "Int", "typmod": null, "collation": null}
+            }],
+            "scopes": []
+        }}})
+    );
+
+    let passing = sql.replace("returns(n text)", "returns(n integer)");
+    let args = ["--query", &passing, "--format", "json", "--bound", "2"];
+    let run = run_sqlws(&schema, &args, &[]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let report: Value = serde_json::from_str(&run.stdout).unwrap();
+    let result = law_results(&report)[0];
+    assert_eq!(result["outcome"], serde_json::json!({"Proven": {"bound": 2, "uses": []}}));
+    assert_eq!(result.get("violation"), Some(&Value::Null));
+}
+
+#[test]
 fn every_fixture_meets_its_checks() {
     let project = FixtureProject::new();
     let sections = verify_fixtures(&project.root, project.stage());

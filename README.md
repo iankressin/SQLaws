@@ -56,6 +56,34 @@ WHERE email IS NOT NULL;
 
 `sqlws` checks both laws for every input within the bound, without scanning live rows or changing the table.
 
+### `returns`
+
+Choose how much of the result shape your caller relies on. sqlws expands `*`, applies aliases and checks each position even when the query returns no rows.
+
+| Declaration | What must match |
+| --- | --- |
+| `returns(columns = 2)` | Exactly two columns |
+| `returns(player_id, score)` | Both names in that order |
+| `returns(player_id integer, score integer)` | Both names and their types in that order |
+
+With two integer columns, the first check passes. Casting `score` to text makes the second check fail at column 2.
+
+```sql
+-- @law returns(player_id integer, score integer)
+SELECT player_id, score FROM players;
+```
+
+```sql
+-- @law returns(player_id integer, score integer)
+SELECT player_id, score::text AS score FROM players WHERE FALSE;
+```
+
+Use double quotes for case-sensitive names. Specify a type for every column or leave all types off. `integer` (`int`) covers all integer widths and `text` includes `varchar` of any length. Other types are `boolean` (`bool`), `date`, `timestamp`, `timestamptz` and `numeric` (`decimal`). Precision and scale must match exactly. For example, `returns(total numeric(12, 2))` rejects an unconstrained `numeric`. A nullable column can pass. Add `not_null(score)` to check its values.
+
+The schema stores every integer column as `int`. When a result type depends on the source width, sqlws assumes a PostgreSQL `integer` base column. For example, `SUM` of a stored `bigint` returns `numeric` in PostgreSQL. If that distinction matters, the schema alone cannot verify it. For a known `bigint` expression such as `COUNT(*)`, sqlws tracks the wider type through CTEs and reports `SUM` of that count as `numeric`.
+
+When every law is `returns`, sqlws can also check direct column casts and repeated output labels by position. A law that reads values requires the usual supported expressions and unambiguous output names.
+
 ### `unique`
 
 A `PRIMARY KEY` or `UNIQUE` constraint can keep an order ID unique in `orders`. A `JOIN` can still repeat it. This law checks that each key appears at most once in the result.
@@ -349,7 +377,7 @@ Use `--bound N` to set the maximum rows per table for this run. The CLI flag tak
 | Exit | Meaning |
 | --- | --- |
 | `0` | All laws hold within the bound. |
-| `1` | At least one law failed. The report includes a counterexample. |
+| `1` | At least one law failed. The report shows the mismatch or a counterexample. |
 | `2` | The check could not finish. Look for invalid input, unsupported SQL, a file error or a solver error. |
 
 ### Check SQL without a query file
@@ -390,10 +418,10 @@ The default format is `text`. Use `--format json` for one object with `schema` (
 | --- | --- |
 | `label` | Law name, display text and optional context (`law`, `text`, `part_of`, `on`). |
 | `outcome.Proven` | The proof bound and `uses`. |
-| `outcome.Violated` | A `counterexample` with `inputs` and `output`, plus a `witness` with the failing probe index and row. |
+| `outcome.Violated` | For `returns`, `schema` contains the actual output columns. For row checks, a `counterexample` with `inputs` and `output`, plus a `witness` with the failing probe index and row. |
 | `violation` | The explanation from the text report, or `null` for a proof. |
 
-Each outcome contains either `Proven` or `Violated`. The counterexample maps input tables in scope to their `columns` and `rows`. Treat omitted tables as empty when replaying it.
+Each outcome contains either `Proven` or `Violated`. A `returns` failure needs no input rows. For other laws, the counterexample maps input tables in scope to their `columns` and `rows`. Treat omitted tables as empty when replaying it.
 
 </details>
 
@@ -415,6 +443,7 @@ Put at least one `-- @law` above the statement. A law can span consecutive `--` 
 | `-- @law at_most_once([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has at most as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
 | `-- @law at_least_once([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has at least as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
 | `-- @law finite(column)` | `numeric` output column `column` is never `NULL`, `NaN`, `Infinity` or `-Infinity`. |
+| `-- @law returns(columns = N or name [type], ...)` | Checks the output width, ordered names, or ordered names and sqlws types, even on empty input. Numeric precision and scale must match. Use `not_null` separately. |
 <!-- laws:end -->
 
 </details>

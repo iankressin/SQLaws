@@ -760,6 +760,64 @@ fn check_status_and_shape() {
 }
 
 #[test]
+fn returns_shows_schema_evidence_and_static_proofs_for_a_count_over_a_cast() {
+    let sql = "-- @law returns(n text)\n-- @law returns(n integer)\n\
+               WITH c AS (SELECT player_id::text AS a FROM players) SELECT COUNT(*) AS n FROM c;";
+    let schema = "[[tables]]\nname = 'players'\ncolumns = [{ name = 'player_id', type = 'int' }]";
+    let project = Project::new("returns count");
+    project.write("schema.toml", schema);
+    project.write("query.sql", sql);
+    let uri = project.uri("query.sql");
+    let mut session = workspace(json!({"capabilities": {}, "rootUri": project.uri("")}));
+    open_buffer(&mut session, &uri, sql, Instant::now());
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let prepared = prepare_query(sql, &parse_schema_toml(schema).unwrap(), None).unwrap();
+    let reason = "column 1 (n) has type integer, expected text";
+    let mut report = proofs(&job);
+    let result = &mut report["files"][0]["results"][0];
+    result["outcome"] = json!({"Violated": {"schema": prepared.output_schema}});
+    result["violation"] = json!(reason);
+    let changed = replaced(
+        &report,
+        "/files/0/results/0/outcome/Violated/schema/columns/0/name",
+        json!("other"),
+    );
+    assert!(matches!(decode(&output(1, &changed), &job), Err(CheckError::Incompatible)));
+    let file = decode(&output(1, &report), &job).unwrap();
+    let update = session.finish(&job, Ok(file), Instant::now()).unwrap();
+    assert_eq!(update.diagnostics.len(), 1);
+    assert_eq!(update.diagnostics[0].message, reason);
+    assert_eq!(update.diagnostics[0].range.start, Position::new(0, 3));
+    let doc = &session.documents[&uri];
+    let verdict = |index: usize| crate::results::verdict(doc, job.input.sites[index].span.offset);
+    assert_eq!(verdict(0), Some(format!("Violated\n{reason}")));
+    assert_eq!(verdict(1).as_deref(), Some("Proven from the output schema"));
+    let hints = crate::results::hints(doc, range_of((0, 0), (3, 0)));
+    assert_eq!(hints.len(), 1);
+    assert_eq!(json!(hints[0].label), "Proven from the output schema");
+}
+
+#[test]
+fn report_rejects_evidence_for_the_wrong_law_and_mixed_evidence() {
+    let sql =
+        "-- @law returns(order_id text)\n-- @law unique(order_id)\nSELECT order_id FROM orders";
+    let (_project, mut session, uri) = checking_project("returns evidence", sql);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let prepared = prepare_query(sql, &parse_schema_toml(SCHEMA).unwrap(), None).unwrap();
+    let rows = violation(&job);
+    let mut mixed = rows.clone();
+    mixed["files"][0]["results"][0]["outcome"]["Violated"]["schema"] =
+        json!(prepared.output_schema);
+    let mut wrong_law = proofs(&job);
+    let unique = &mut wrong_law["files"][0]["results"][1];
+    unique["outcome"] = json!({"Violated": {"schema": prepared.output_schema}});
+    unique["violation"] = json!("duplicate order_id");
+    for report in [rows, mixed, wrong_law] {
+        assert!(matches!(decode(&output(1, &report), &job), Err(CheckError::Incompatible)));
+    }
+}
+
+#[test]
 fn malformed_counterexample_invalidates_neighboring_proofs() {
     let sql = format!("-- @law unique(order_id)\n{VALID}");
     let (_project, mut session, uri) = checking_project("row width", &sql);
