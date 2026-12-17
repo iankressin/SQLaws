@@ -103,8 +103,11 @@ impl<'a> LawInputs<'a> {
         Ok(Self { schema, laws, query, zero_divisors, statement })
     }
 
-    pub(crate) const fn output_schema(&self) -> &OutputSchema {
-        &self.query.output_schema
+    pub(crate) fn output_schema(&self) -> Option<&OutputSchema> {
+        if self.zero_divisors.as_ref().is_some_and(|sites| !sites.is_empty()) {
+            return None;
+        }
+        Some(&self.query.output_schema)
     }
 
     pub(crate) fn bind(

@@ -35,6 +35,8 @@ pub enum CheckError {
     Query { name: String, source: Box<Self> },
     #[error("cannot render query: {0}")]
     Render(String),
+    #[error("cannot check a projection when the selected laws examine only operands")]
+    NoOutput,
     #[error(
         "result field `{field}` expects SQL column `{column}`, available columns: {available:?}"
     )]
@@ -321,7 +323,12 @@ impl<A, I> Verifier<A, I> {
             return Err(CheckError::EmptyLaws);
         }
         let query = ApplicationQuery::parse(&case.statement.sql, &self.schema, &case.laws)?;
-        validate_projection(&case.projection, query.output_schema())?;
+        if !case.projection.is_empty() {
+            validate_projection(
+                &case.projection,
+                query.output_schema().ok_or(CheckError::NoOutput)?,
+            )?;
+        }
         let prepared = query.bind(case.bound)?;
         let active: BTreeSet<_> = prepared.spec.axioms.iter().map(|claim| &claim.label).collect();
         let assumptions =

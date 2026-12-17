@@ -215,6 +215,7 @@ fn a_parsed_query_describes_its_columns_and_binds_by_what_each_law_reads() {
     let query = ApplicationQuery::parse(sql, &schema, described).expect("the columns have types");
     let columns: Vec<_> = query
         .output_schema()
+        .expect("the query retains its selected fields")
         .columns
         .iter()
         .map(|column| (column.name.as_str(), column.ty.sql))

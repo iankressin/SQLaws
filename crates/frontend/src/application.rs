@@ -37,8 +37,9 @@ impl<'a> ApplicationQuery<'a> {
         LawInputs::lower(sql, schema, laws).map(Self)
     }
 
+    #[doc = "The selected fields, unless the verifier needs only operand evidence."]
     #[must_use]
-    pub const fn output_schema(&self) -> &OutputSchema {
+    pub fn output_schema(&self) -> Option<&OutputSchema> {
         self.0.output_schema()
     }
 

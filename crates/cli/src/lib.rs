@@ -1,6 +1,8 @@
 #![doc = "Check application queries and annotated SQL using the same bounded verifier."]
 
 mod application;
+mod generate;
+mod protocol;
 mod render;
 mod runner;
 mod violation;
@@ -47,6 +49,10 @@ impl From<ExitStatus> for ExitCode {
 #[command(name = "sqlws", version, about = "Static SQL law verifier")]
 pub(crate) enum Cli {
     Check(CheckArgs),
+    #[command(about = "Generate typed schema names for an application")]
+    Generate(generate::GenerateArgs),
+    #[command(about = "Check an application request on stdin and write a JSON reply")]
+    VerifyJson,
 }
 
 #[derive(Debug, Args)]
@@ -100,6 +106,8 @@ where
 {
     let outcome = match Cli::try_parse_from(args) {
         Ok(Cli::Check(check_args)) => run_check(check_args, out),
+        Ok(Cli::Generate(args)) => return generate::run(args, out, err_out),
+        Ok(Cli::VerifyJson) => return protocol::run(std::io::stdin().lock(), out, err_out),
         Err(err) if err.use_stderr() => {
             let _ = write!(err_out, "{err}");
             return ExitStatus::Error;
@@ -172,7 +180,12 @@ mod tests {
     }
 
     pub(crate) fn parse_check(args: &[&str]) -> Result<CheckArgs, clap::Error> {
-        let Cli::Check(check) = Cli::try_parse_from(["sqlws", "check"].iter().chain(args))?;
+        let Cli::Check(check) = Cli::try_parse_from(["sqlws", "check"].iter().chain(args))? else {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::InvalidSubcommand,
+                "expected the check subcommand",
+            ));
+        };
         Ok(check)
     }
 

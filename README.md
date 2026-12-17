@@ -526,6 +526,30 @@ Use `--bound N` to set the maximum rows per table for this run. The CLI flag tak
 | `1` | At least one law failed. The report shows the mismatch or a counterexample. |
 | `2` | The check could not finish. Look for invalid input, unsupported SQL, a file error or a solver error. |
 
+### Application commands
+
+`sqlws verify-json` reads one versioned request from stdin and writes one JSON reply. Pass either `{"toml": "…"}` with the contents of the schema file, or a structured schema using the same table and axiom fields. A query supplies laws separately and must omit `@law` and `@bound` directives.
+
+```sh
+sqlws verify-json <<'JSON'
+{
+  "version": 1,
+  "schema": {
+    "tables": [{"name": "orders", "columns": [{"name": "id", "type": "int", "nullable": false}]}]
+  },
+  "queries": [{
+    "name": "orders",
+    "sql": "SELECT id FROM orders",
+    "laws": [{"kind": "unique", "columns": ["id"]}]
+  }]
+}
+JSON
+```
+
+Exit `0` means verification finished. Inspect `reports[].results[].outcome` for `Proven` or `Violated`. A violation includes input and output rows and a witness. Integer cells use decimal strings so JavaScript can read them exactly. Exit `2` indicates an error. A failed request returns `error.message` and no partial results.
+
+`sqlws generate --lang typescript --schema schema.toml` writes `sqlws.generated.ts` beside the schema. The module embeds the TOML and exposes typed table and column names for `@sqlws/node`. Add `--check` to compare the module without writing. Exit `1` means it is missing or stale. An invalid schema, unrelated target file or I/O error yields exit `2`.
+
 ### Check SQL without a query file
 
 Pass `-` to read annotated SQL from standard input until EOF. A script or
