@@ -19,12 +19,22 @@ const DEFAULT_MAX_BOUND: usize = 3;
 const COLUMN_TYPE_NAMES: &[&str] =
     &["int", "bool", "text", "date", "timestamp", "timestamptz", "numeric", "opaque"];
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OpaqueNulls {
+    #[default]
+    #[serde(skip)]
+    Unconfirmed,
+    Scalar,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SchemaSpec {
     catalog: Catalog,
     axioms: Vec<Claim>,
     default_max_bound: VerificationBound,
     session: SessionSettings,
+    pub(crate) opaque_nulls: OpaqueNulls,
 }
 
 impl SchemaSpec {
@@ -139,11 +149,14 @@ struct RawSession {
     search_path: Vec<SchemaName>,
     #[serde(default)]
     text_collation: TextCollation,
+    #[serde(default)]
+    opaque_nulls: OpaqueNulls,
 }
 
-impl From<RawSession> for SessionSettings {
-    fn from(RawSession { time_zone, date_order, search_path, text_collation }: RawSession) -> Self {
-        Self { time_zone, date_order, search_path, text_collation }
+impl RawSession {
+    fn into_settings(self) -> (SessionSettings, OpaqueNulls) {
+        let Self { time_zone, date_order, search_path, text_collation, opaque_nulls } = self;
+        (SessionSettings { time_zone, date_order, search_path, text_collation }, opaque_nulls)
     }
 }
 
@@ -265,12 +278,12 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
     if raw.tables.is_empty() {
         return Err(FrontendError::EmptyCatalog);
     }
-    let session = raw.session.map_or_else(SessionSettings::default, SessionSettings::from);
+    let (session, opaque_nulls) = raw.session.map(RawSession::into_settings).unwrap_or_default();
     let catalog = build_catalog(raw.tables, session.text_collation.collation())?;
     validate_catalog(&catalog).map_err(|source| FrontendError::Ir { source, span: None })?;
     let calls: Vec<Call> = raw.axioms.into_iter().map(|RawAxiom(call)| call).collect();
     let axioms = bind_axioms(&calls, &catalog, &session)?;
-    Ok(SchemaSpec { catalog, axioms, default_max_bound, session })
+    Ok(SchemaSpec { catalog, axioms, default_max_bound, session, opaque_nulls })
 }
 
 // Every text column takes the session's collation, as PostgreSQL columns take the database default.

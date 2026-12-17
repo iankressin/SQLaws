@@ -22,7 +22,7 @@ pub use aggregate::{AggArg, AggFunc, AggOp, AggResult, AggregateExpression};
 pub use claim::{Claim, ClaimLabel, Message, Piece, Prerequisite, Probe};
 pub use display::{InDialect, Postgres, SqlDialect};
 pub use error::{IrError, TypeContext};
-pub use expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
+pub use expression::{BinaryOp, Literal, ScalarExpression, UnaryOp, ZeroDivisorSite};
 pub use law::{VerificationBound, VerificationSpec};
 pub use names::{
     ColumnName, ColumnRef, LawName, RelationName, SchemaName, TableName, TableQualifier,

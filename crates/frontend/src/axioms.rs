@@ -21,6 +21,8 @@ enum FieldKind {
     Column,
     Columns,
     Flag,
+    Keyword(&'static [&'static str]),
+    QueryParameter,
     KeyMap,
 }
 
@@ -45,7 +47,8 @@ pub(crate) fn bind_axioms(
     catalog: &Catalog,
     session: &SessionSettings,
 ) -> Result<Vec<Claim>, FrontendError> {
-    let host = SessionHost { catalog, session };
+    let host =
+        SessionHost { catalog, session, zero_divisors: None, output: None, references: None };
     let mut claims = Vec::with_capacity(calls.len());
     for call in calls {
         claims.extend(bind_axiom(call, &host).map_err(|error| law_error(error, None))?);
@@ -94,6 +97,8 @@ fn read_call<E: de::Error>(law: LawName, params: &Params, entry: toml::Table) ->
             FieldKind::Table
             | FieldKind::Column
             | FieldKind::Columns
+            | FieldKind::Keyword(_)
+            | FieldKind::QueryParameter
             | FieldKind::Flag
             | FieldKind::KeyMap => {}
         }
@@ -138,6 +143,12 @@ fn push_fields(param: &Param, positional: bool, fields: &mut Vec<Field>) {
         ]),
         Param::Column(name) => fields.push(field(name, FieldKind::Column, positional)),
         Param::Columns(name) => fields.push(field(name, FieldKind::Columns, positional)),
+        Param::Keyword { field: name, choices } => {
+            fields.push(field(name, FieldKind::Keyword(choices), positional));
+        }
+        Param::Reference(name) | Param::Output(name) => {
+            fields.push(field(name, FieldKind::QueryParameter, positional));
+        }
         Param::Flag(name) => fields.push(field(name, FieldKind::Flag, false)),
         Param::KeyMap(name) => fields.push(field(name, FieldKind::KeyMap, false)),
         Param::Arrow(from, to) => {
@@ -160,6 +171,13 @@ fn field_value<E: de::Error>(field: &Field, value: &toml::Value) -> Result<Value
             let names = strings(value).ok_or_else(|| invalid_type(field, "an array of strings"))?;
             names.into_iter().map(column_name).collect::<Result<_, _>>().map(Value::Columns)
         }
+        FieldKind::QueryParameter => Err(E::custom(format!("{} requires a query", field.name))),
+        FieldKind::Keyword(choices) => choices
+            .iter()
+            .copied()
+            .find(|&word| Some(word) == value.as_str())
+            .map(Value::Keyword)
+            .ok_or_else(|| invalid_type(field, &choices.join(" or "))),
         FieldKind::Flag => {
             value.as_bool().map(Value::Flag).ok_or_else(|| invalid_type(field, "a boolean"))
         }
@@ -224,6 +242,17 @@ mod tests {
                 axiom_fields(&law_params).iter().map(|field| field.name).collect();
             let registry: BTreeSet<&str> = law_params.fields(Form::Axiom).into_iter().collect();
             assert_eq!(read, registry, "{law}");
+        }
+    }
+
+    #[test]
+    fn query_only_laws_are_refused_as_axioms() {
+        for name in names().into_iter().filter(|law| !forms(law).unwrap().has(Form::Axiom)) {
+            let text = format!("kind = '{name}'\ntable = 't'\ncolumns = 2");
+            let entry = toml::from_str(&text).unwrap();
+            let error = axiom_call::<Error>(entry).unwrap_err();
+            let prefix = format!("unknown variant `{name}`,");
+            assert!(error.to_string().starts_with(&prefix), "{error}");
         }
     }
 

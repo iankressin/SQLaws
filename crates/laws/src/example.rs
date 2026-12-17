@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use sqlws_ir::{
     Catalog, CellValue, ColumnDef, ColumnName, ColumnRef, IrError, ProjectionItem, RelationName,
     RelationalExpression, Row, ScalarExpression, SqlType, TableInstance, TableName, TableSchema,
+    ZeroDivisorSite,
 };
 
 use crate::call::Call;
@@ -30,7 +31,7 @@ impl ExampleTable {
         TableSchema { columns: self.columns.clone() }
     }
 
-    fn instance(&self) -> TableInstance {
+    pub(crate) fn instance(&self) -> TableInstance {
         TableInstance {
             columns: self.columns.iter().map(|column| column.name.clone()).collect(),
             rows: self.rows.clone(),
@@ -52,6 +53,13 @@ pub struct Example {
     pub holds: bool,
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct QueryCase {
+    pub example: Example,
+    pub comparison: Option<TableInstance>,
+    pub zero_divisors: Vec<ZeroDivisorSite>,
+}
+
 impl Example {
     pub(crate) fn new(
         name: &'static str,
@@ -68,6 +76,22 @@ impl Example {
 
     pub(crate) fn with_query(self, query: RelationalExpression) -> Self {
         Self { query: Some(query), ..self }
+    }
+
+    #[must_use]
+    pub fn first_by(self, table: &str, key: &str, value: &str) -> Self {
+        use sqlws_ir::{LimitId, NullPlacement, OrderKey, OrderedLimit, SortDirection};
+
+        let input = RelationalExpression::Scan { table: TableName::public(table), alias: None };
+        let order = OrderKey {
+            expr: column(key),
+            direction: SortDirection::Desc,
+            nulls: NullPlacement::Last,
+        };
+        let limit = OrderedLimit { id: LimitId(0), count: 1, keys: vec![order] };
+        let top = RelationalExpression::Limit { input: Box::new(input), limit };
+        let item = ProjectionItem { expr: column(value), alias: ColumnName::new(value) };
+        self.with_query(RelationalExpression::Project { input: Box::new(top), items: vec![item] })
     }
 
     #[must_use]

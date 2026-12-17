@@ -4,6 +4,7 @@ use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName};
 
 use crate::host::TableRef;
 use crate::law::LawError;
+use crate::output::OutputContract;
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Value {
@@ -11,6 +12,9 @@ pub enum Value {
     Schema(SchemaName),
     Column(ColumnName),
     Columns(Vec<ColumnName>),
+    Output(OutputContract),
+    Reference(String),
+    Keyword(&'static str),
     Flag(bool),
     Pairs(Vec<(ColumnName, ColumnName)>),
 }
@@ -73,6 +77,12 @@ impl Call {
         self.values.get(field)
     }
 
+    pub fn references(&self) -> impl Iterator<Item = &str> {
+        self.values.values().filter_map(|value| {
+            if let Value::Reference(path) = value { Some(path.as_str()) } else { None }
+        })
+    }
+
     pub fn fields(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.values.iter().map(|(field, value)| (field.as_str(), value))
     }
@@ -95,6 +105,27 @@ impl<'a> Args<'a> {
 
     pub(crate) fn first_unread(&self) -> Option<&'a str> {
         self.call.fields().map(|(field, _)| field).find(|field| !self.read.contains(field))
+    }
+
+    pub(crate) fn keyword(&mut self, field: &'static str) -> Result<&'static str, LawError> {
+        self.read(field, "a keyword", |value| {
+            if let Value::Keyword(word) = value { Some(*word) } else { None }
+        })?
+        .ok_or_else(|| self.missing(field))
+    }
+
+    pub(crate) fn reference(&mut self, field: &'static str) -> Result<String, LawError> {
+        self.read(field, "a reference query", |value| {
+            if let Value::Reference(path) = value { Some(path.clone()) } else { None }
+        })?
+        .ok_or_else(|| self.missing(field))
+    }
+
+    pub(crate) fn output(&mut self, field: &'static str) -> Result<OutputContract, LawError> {
+        self.read(field, "an output declaration", |value| {
+            if let Value::Output(output) = value { Some(output.clone()) } else { None }
+        })?
+        .ok_or_else(|| self.missing(field))
     }
 
     pub(crate) fn column(&mut self, field: &'static str) -> Result<ColumnName, LawError> {
