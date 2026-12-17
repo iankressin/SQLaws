@@ -584,6 +584,70 @@ fn returns_reports_the_count_schema_without_fabricating_an_empty_result() {
 }
 
 #[test]
+fn safe_division_reports_constant_operands_even_when_the_query_returns_no_rows() {
+    let schema = fixture("laws/safe_division/schema.toml");
+    let sql = "-- @law safe_division()\nSELECT 1 / 0 AS q FROM players WHERE FALSE";
+    let text = run_sqlws(&schema, &["--query", sql], &[]);
+    assert_eq!(text.code, Some(1), "{}", text.stderr);
+    for expected in
+        ["FAIL  safe_division()", "division by zero", "1 / 0", "Division operands (1 row)"]
+    {
+        assert!(text.stdout.contains(expected), "{}", text.stdout);
+    }
+    assert!(!text.stdout.contains("Query output"));
+
+    let run = run_sqlws(&schema, &["--query", sql, "--format", "json"], &[]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let report: Value = serde_json::from_str(&run.stdout).unwrap();
+    let result = law_results(&report)[0];
+    let evidence = &result["outcome"]["Violated"];
+    let row = serde_json::json!({"cells": [{"Int": 1}, {"Int": 0}]});
+    assert_eq!(evidence["witness"], serde_json::json!({"probe": 0, "row": row}));
+    assert_eq!(
+        evidence["division"]["operands"],
+        serde_json::json!({"columns": ["numerator", "denominator"], "rows": [row]})
+    );
+    assert_eq!(evidence["division"]["inputs"]["public.players"]["rows"], serde_json::json!([]));
+    assert!(evidence["division"].get("output").is_none());
+    assert!(evidence.get("counterexample").is_none());
+    assert!(evidence.get("schema").is_none());
+}
+
+#[test]
+fn safe_division_reports_only_the_failing_probe_and_its_inputs() {
+    let schema = fixture("laws/safe_division/schema.toml");
+    let sql = "-- @law safe_division()\n\
+               SELECT score / 1 AS safe_rate, score / NULLIF(games, 1) AS rate \
+               FROM players WHERE score = 7 AND games = 0";
+    let text = run_sqlws(&schema, &["--query", sql], &[]);
+    assert_eq!(text.code, Some(1), "{}", text.stderr);
+    for expected in ["Input table: public.players (1 row)", "Division operands (1 row)", "null_if"]
+    {
+        assert!(text.stdout.contains(expected), "{}", text.stdout);
+    }
+    assert!(!text.stdout.contains("Query output"));
+
+    let run = run_sqlws(&schema, &["--query", sql, "--format", "json"], &[]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let report: Value = serde_json::from_str(&run.stdout).unwrap();
+    let result = law_results(&report)[0];
+    let reason = result["violation"].as_str().unwrap();
+    assert!(reason.contains("division by zero"), "{reason}");
+    assert!(reason.contains("score / NULLIF(games, 1)"), "{reason}");
+    let evidence = &result["outcome"]["Violated"];
+    let row = serde_json::json!({"cells": [{"Int": 7}, {"Int": 0}, {"Int": 1}]});
+    assert_eq!(evidence["witness"], serde_json::json!({"probe": 1, "row": row}));
+    assert_eq!(
+        evidence["division"]["operands"],
+        serde_json::json!({"columns": ["numerator", "denominator", "null_if"], "rows": [row]})
+    );
+    let inputs = &evidence["division"]["inputs"]["public.players"];
+    assert_eq!(inputs["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(inputs["rows"][0]["cells"][2], serde_json::json!({"Int": 7}));
+    assert_eq!(inputs["rows"][0]["cells"][3], serde_json::json!({"Int": 0}));
+}
+
+#[test]
 fn every_fixture_meets_its_checks() {
     let project = FixtureProject::new();
     let sections = verify_fixtures(&project.root, project.stage());

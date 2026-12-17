@@ -1,9 +1,10 @@
-use sqlws_frontend::{CastType, FrontendError, TemporalError};
-use sqlws_ir::SqlType;
+use sqlws_frontend::{CastType, FrontendError, TemporalError, prepare_query};
+use sqlws_ir::{SqlType, validate_plan};
 
 use crate::common::{
     assert_error_rows, assert_outcome, assert_outcomes, assert_plan_report, assert_unsupported,
-    assert_unsupported_rows, assert_where_rows, ir_source, lower_err, lower_ok, rows, span_text,
+    assert_unsupported_rows, assert_where_rows, ir_source, lower_err, lower_ok, parse_schema, rows,
+    span_text,
 };
 
 const SCHEMA: &str = r#"
@@ -843,4 +844,180 @@ fn coalesce_rejects_invalid_calls_and_unmodeled_conversions() {
         "SELECT COALESCE(id, other_id) AS v FROM accounts",
         "opaque",
     );
+}
+
+const PLAYERS: &str = "players(player_id int, team_id int, score int, games int, amount numeric)";
+
+#[test]
+fn safe_division_binds_one_probe_per_division_with_its_operands() {
+    let schema = parse_schema(PLAYERS);
+    let cases: &[(&str, &[usize])] = &[
+        ("SELECT player_id, score::numeric / games AS rate FROM players", &[2]),
+        ("SELECT player_id, score::numeric / NULLIF(games, 0) AS rate FROM players", &[3]),
+        ("SELECT COUNT(score)::numeric / COUNT(*) AS share FROM players", &[2]),
+        ("SELECT COUNT(score)::numeric / NULLIF(COUNT(*), 0) AS share FROM players", &[3]),
+        ("SELECT team_id, SUM(score) / COUNT(*) AS rate FROM players GROUP BY team_id", &[2]),
+        ("SELECT score / games AS rate FROM players WHERE games <> 0", &[2]),
+        ("SELECT amount / NULLIF(games, 1) AS rate FROM players", &[3]),
+        ("SELECT (score / NULLIF(games, -1)) AS rate FROM players", &[3]),
+        ("SELECT score / NULLIF(games, NULL::int) AS rate FROM players", &[3]),
+        ("SELECT NULL / games AS rate, score / NULL AS other FROM players", &[2, 2]),
+        ("SELECT NULL::int / 0 AS rate, score / NULL::int AS other FROM players", &[2, 2]),
+        ("SELECT 1 / 0 AS rate FROM players WHERE false", &[2]),
+        (
+            "SELECT 'NaN'::numeric / 0 AS rate, 'Infinity'::numeric / -0 AS other FROM players",
+            &[2, 2],
+        ),
+        (
+            "SELECT p.score / q.games AS rate FROM players p \
+             JOIN players q ON p.team_id = q.team_id WHERE q.games > 0",
+            &[2],
+        ),
+        (
+            "SELECT '/' AS unit, score / games AS rate, amount / NULLIF(games, 0) AS other \
+             FROM players /* / */",
+            &[2, 3],
+        ),
+    ];
+    for &(query, operand_counts) in cases {
+        let sql = format!("-- @law safe_division()\n{query}");
+        let prepared = prepare_query(&sql, &schema, None)
+            .unwrap_or_else(|err| panic!("`{sql}` should prepare, got {err:?}"));
+        let probes = &prepared.spec.laws[0].probes;
+        let actual: Vec<_> = probes
+            .iter()
+            .map(|probe| validate_plan(schema.catalog(), &probe.rows).unwrap().columns.len())
+            .collect();
+        assert_eq!(actual, operand_counts, "{sql}");
+    }
+}
+
+#[test]
+fn safe_division_without_division_preserves_ordinary_lowering_and_value_laws() {
+    let schema = parse_schema(PLAYERS);
+    for query in [
+        "SELECT player_id, 'a/b' AS label FROM players /* score / games */",
+        "SELECT player_id FROM players WHERE games > 0 -- score / games",
+        "WITH p AS (SELECT player_id FROM players) SELECT player_id FROM p ORDER BY player_id LIMIT 1",
+    ] {
+        let sql = format!("-- @law safe_division()\n-- @law not_null(player_id)\n{query}");
+        let ordinary = lower_ok(PLAYERS, &sql);
+        let prepared = prepare_query(&sql, &schema, None).unwrap();
+        assert_eq!(prepared.plan, ordinary.plan, "{sql}");
+        assert_eq!(prepared.output_schema, ordinary.output_schema, "{sql}");
+        assert_eq!(prepared.spec.laws.len(), 2, "{sql}");
+        assert!(prepared.spec.laws[0].probes[0].says.0.is_empty(), "{sql}");
+    }
+    let sql = "-- @law safe_division()\nSELECT mystery(score) AS rate FROM players";
+    assert!(prepare_query(sql, &schema, None).is_err());
+}
+
+#[test]
+fn safe_division_rejects_uninspected_or_unsupported_divisions() {
+    let schema = parse_schema(PLAYERS);
+    for query in [
+        "SELECT 1 / 2foo FROM players",
+        "SELECT 1 / 2AS rate FROM players",
+        "SELECT (score / games) / 2 AS rate FROM players",
+        "SELECT score / (games / 2) AS rate FROM players",
+        "SELECT score / NULLIF(games, score / 2) AS rate FROM players",
+        "SELECT COALESCE(score / games, 0) AS rate FROM players",
+        "SELECT CASE WHEN games > 0 THEN score / games ELSE 0 END AS rate FROM players",
+        "SELECT SUM(score / games) AS rate FROM players",
+        "SELECT score FROM players WHERE score / games > 0",
+        "SELECT score / games AS rate FROM players WHERE amount / games > 0",
+        "SELECT p.score FROM players p JOIN players q ON p.score / q.games > 0",
+        "SELECT score FROM players ORDER BY score / games",
+        "SELECT score / games AS rate FROM players ORDER BY player_id LIMIT 1",
+        "SELECT DISTINCT score / games AS rate FROM players",
+        "SELECT score FROM players WHERE EXISTS (SELECT score / games AS rate FROM players)",
+        "WITH p AS (SELECT score / games AS rate FROM players) SELECT rate FROM p",
+        "WITH unused AS (SELECT score / games AS rate FROM players) SELECT score FROM players",
+        "WITH p AS (SELECT score, games FROM players) SELECT score / games AS rate FROM p",
+        "SELECT (score / games)::numeric AS rate FROM players",
+        "SELECT amount::int / games AS rate FROM players",
+        "SELECT score / amount::numeric(12, 2) AS rate FROM players",
+        "SELECT NULL / NULL AS rate FROM players",
+        "SELECT (score > 0) / games AS rate FROM players",
+        "SELECT score / 'text'::text AS rate FROM players",
+        "SELECT score / NULLIF(games, false) AS rate FROM players",
+        "SELECT score / NULLIF(games) AS rate FROM players",
+    ] {
+        let sql = format!("-- @law safe_division()\n{query}");
+        assert!(prepare_query(&sql, &schema, None).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn division_checks_percentages_only_when_zero_forces_both_counts_to_zero() {
+    let schema = parse_schema(PLAYERS);
+    for query in [
+        "SELECT 100.0 * COUNT(*) FILTER (WHERE score > 0) / COUNT(*) FROM players",
+        "SELECT COUNT(score) FILTER (WHERE games > 0) * 100.0 / NULLIF(COUNT(*), 0) FROM players",
+        "SELECT COUNT(*) FILTER (WHERE games IS NULL)::numeric / COUNT(*) FROM players",
+        "SELECT COUNT(DISTINCT CASE WHEN games > 0 THEN score END) / COUNT(score) FROM players",
+        "SELECT COUNT(CASE WHEN games > 0 THEN games ELSE NULL END) / COUNT(*) FROM players",
+        "SELECT 0.5 * COUNT(score) / COUNT(DISTINCT players.score) FROM players",
+    ] {
+        let sql = format!("-- @law safe_division()\n{query}");
+        let prepared = prepare_query(&sql, &schema, None)
+            .unwrap_or_else(|err| panic!("{sql} failed with {err:?}"));
+        assert_eq!(prepared.spec.laws[0].probes.len(), 1);
+    }
+}
+
+#[test]
+fn division_checks_do_not_drop_invalid_predicates_or_unrelated_counts() {
+    let schema = parse_schema(PLAYERS);
+    for expr in [
+        "100.0 * COUNT(score) / COUNT(games)",
+        "COUNT(*) FILTER (WHERE score > 0) / COUNT(games)",
+        "COUNT(*) FILTER (WHERE score > 0) / COUNT(*) FILTER (WHERE games > 0)",
+        "COUNT(*) FILTER (WHERE score / games > 0) / NULLIF(COUNT(*), 0)",
+        "COUNT(*) FILTER (WHERE score) / NULLIF(COUNT(*), 0)",
+        "COUNT(*) FILTER (WHERE 2147483647 + 1 > games) / COUNT(*)",
+        "COUNT(CASE WHEN games - 1 > 0 THEN score END) / COUNT(*)",
+        "COUNT(*) FILTER (WHERE -games > 0) / COUNT(*)",
+        "COUNT(*) FILTER (WHERE missing > 0) / COUNT(*)",
+        "COUNT(*) FILTER (WHERE COUNT(*) > 0) / COUNT(*)",
+        "COUNT(*) FILTER (WHERE TRUE) OVER () / COUNT(*)",
+        "COUNT(CASE WHEN games > 0 THEN score ELSE 1 END) / COUNT(score)",
+        "COUNT(CASE WHEN games > 0 THEN missing END) / COUNT(*)",
+        "COUNT(CASE WHEN 1 THEN games END) / COUNT(*)",
+        "COUNT(CASE WHEN games > 0 THEN score WHEN score > 0 THEN games END) / COUNT(*)",
+        "COUNT(CASE WHEN games > 0 THEN score END) / COUNT(games)",
+        "100.0 * SUM(score) / COUNT(*)",
+        "amount * COUNT(*) / COUNT(*)",
+        "'NaN'::numeric * COUNT(score) / COUNT(*)",
+    ] {
+        let sql = format!("-- @law safe_division()\nSELECT {expr} FROM players");
+        assert!(prepare_query(&sql, &schema, None).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn division_checks_use_outer_join_nullability_for_the_count_divisor() {
+    let schema = parse_schema("players(id int not null)");
+    let query = |join| {
+        format!(
+            "-- @law safe_division()\nSELECT 100.0 * COUNT(p.id) / COUNT(q.id) \
+         FROM players p {join} players q ON p.id = q.id"
+        )
+    };
+    assert!(prepare_query(&query("JOIN"), &schema, None).is_ok());
+    assert!(prepare_query(&query("LEFT JOIN"), &schema, None).is_err());
+}
+
+#[test]
+fn division_operands_cannot_stand_in_for_the_quotient_in_value_laws() {
+    let schema = parse_schema(PLAYERS);
+    for laws in [
+        "-- @law not_null(rate)",
+        "-- @law safe_division()\n-- @law not_null(rate)",
+        "-- @law unique(rate)\n-- @law safe_division()",
+        "-- @law safe_division()\n-- @law on_empty(null)",
+    ] {
+        let sql = format!("{laws}\nSELECT score / NULLIF(games, 0) AS rate FROM players");
+        assert!(prepare_query(&sql, &schema, None).is_err(), "{sql}");
+    }
 }

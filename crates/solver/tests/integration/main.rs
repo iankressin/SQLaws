@@ -15,6 +15,7 @@ mod on_empty;
 mod opaque;
 mod oracle;
 mod oracle_tests;
+mod safe_division;
 mod same_as;
 mod support;
 mod temporal;
