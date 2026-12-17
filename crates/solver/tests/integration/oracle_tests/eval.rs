@@ -12,7 +12,7 @@ fn input_checks_judge_axioms_over_nullable_columns() {
         (("items", "k int", "7"), &not_null_k, Ok(())),
         (("items", "k int", "NULL"), &not_null_k, violated(not_null_k.clone())),
         (("t", "a int", "1; 1"), &nulls_equal, violated(nulls_equal.clone())),
-        // SQL UNIQUE NULLS DISTINCT lets any number of rows hold NULL in the key.
+        // SQL: UNIQUE NULLS DISTINCT lets any number of rows hold NULL in the key.
         (("t", "a int", "NULL; NULL"), &nulls_distinct, Ok(())),
         (("t", "a int", ""), &nulls_equal, Ok(())),
         (("t", "a int", ""), &nulls_distinct, Ok(())),
@@ -61,7 +61,7 @@ fn bag_equality_ignores_row_order_but_not_multiplicities_or_columns() {
     };
     assert_eq!(assert_bag_eq(&rows("order_id", "1"), &rows("id", "1")), Err(renamed));
 
-    // SQL tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
+    // SQL: tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
     for (expected, actual) in [
         (rows("amount", "50"), rows("amount", "50; 50")),
         (rows("k", "1; 1; 2"), rows("k", "1; 2; 2")),

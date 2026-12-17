@@ -138,7 +138,7 @@ impl Lowerer<'_> {
             .map(|col| Operand::Typed(ScalarExpression::Column(col)));
         let comparison =
             self.lower_comparison(test.op, operands, span, &self.join_scope(&left, &right))?;
-        // An empty scalar result is NULL. Even a negated comparison is then
+        // SQL: An empty scalar result is NULL. Even a negated comparison is then
         // UNKNOWN, so WHERE must discard the row in both cases.
         Ok(join_plan(JoinKind::Semi, left, right, negated_if(test.negated, comparison)))
     }
@@ -287,7 +287,7 @@ fn isolate(
     (RelationalExpression::Rename { input: Box::new(projection), alias }, targets)
 }
 
-// A qualifying row defeats NOT IN even when its equality comparison is UNKNOWN.
+// SQL: A qualifying row defeats NOT IN even when its equality comparison is UNKNOWN.
 fn true_or_unknown(eq: ScalarExpression) -> ScalarExpression {
     let unknown = ScalarExpression::unary(UnaryOp::IsNull, eq.clone());
     ScalarExpression::binary(BinaryOp::Or, eq, unknown)

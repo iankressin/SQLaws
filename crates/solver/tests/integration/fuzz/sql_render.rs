@@ -234,7 +234,7 @@ fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope<'_>) -> S
 
 fn render_group_by_clause(group_by: &[ColumnRef], scope: ColumnScope<'_>) -> String {
     if group_by.is_empty() {
-        // SQL ungrouped global aggregates omit GROUP BY and return 1 row on empty input.
+        // SQL: ungrouped global aggregates omit GROUP BY and return 1 row on empty input.
         return String::new();
     }
     let columns = comma_separated(group_by.iter().map(|col_ref| render_column_ref(col_ref, scope)));
@@ -361,7 +361,7 @@ fn duckdb_timestamp_text(timestamp: Timestamp, utc_offset: &str) -> String {
     format!("{date} {hour:02}:{minute:02}:{second:02}.{microsecond:06}{utc_offset}")
 }
 
-// DuckDB writes and parses astronomical year 0 as `0001-..-.. (BC)` with the era right after the
+// DuckDB: writes and parses astronomical year 0 as `0001-..-.. (BC)` with the era right after the
 // date part, where PostgreSQL appends ` BC` after the time and offset.
 fn duckdb_civil_date_text(date: CivilDate) -> String {
     let (year, era) = if date.year > 0 {

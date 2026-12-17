@@ -198,7 +198,7 @@ pub fn join_schema(
         JoinKind::Semi | JoinKind::Anti => Some(left.clone()),
         JoinKind::Inner | JoinKind::Left => None,
     };
-    // LEFT JOIN emits NULL-padded right columns when no right row satisfies the ON predicate.
+    // SQL: LEFT JOIN emits NULL-padded right columns when no right row satisfies the ON predicate.
     let null_padded = kind == JoinKind::Left;
     let pad = |col: OutputColumn| OutputColumn { nullable: col.nullable || null_padded, ..col };
     let right_columns = right.columns.into_iter().map(pad);
@@ -229,7 +229,7 @@ pub fn project_schema(
             Ok(OutputColumn {
                 qualifier: None,
                 name: item.alias.clone(),
-                // Bare untyped NULL in a projection defaults to nullable TEXT.
+                // PostgreSQL: bare untyped NULL in a projection defaults to nullable TEXT.
                 ty: typed.ty.unwrap_or_else(|| SqlType::Text.into()),
                 nullable: typed.nullable,
             })
@@ -342,7 +342,7 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
         UnaryOp::Neg => {
             (arithmetic_operand_type(&[operand.sql()]), TypeContext::UnaryNegationOperand)
         }
-        // SQL IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
+        // SQL: IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
         UnaryOp::IsNull | UnaryOp::IsNotNull => return Ok(Typed::known(SqlType::Bool, false)),
     };
     require_operand_type(operand, Some(ty), context)?;
@@ -391,7 +391,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
     };
     require_operand_type(left, operand_ty, context)?;
     require_operand_type(right, operand_ty, context)?;
-    // SQL 3-valued logic: a NULL operand can make the result NULL, so nullability propagates.
+    // SQL: 3-valued logic: a NULL operand can make the result NULL, so nullability propagates.
     Ok(Typed::known(result_ty, nullable))
 }
 
@@ -404,7 +404,7 @@ fn typecheck_coalesce(left: Typed, right: Typed) -> Result<Typed, IrError> {
     Ok(Typed::known(ty, left.nullable && right.nullable))
 }
 
-// PostgreSQL implicitly casts an int operand to numeric when the other operand is numeric.
+// PostgreSQL: implicitly casts an int operand to numeric when the other operand is numeric.
 fn promotes_to_numeric(left: Option<SqlType>, right: Option<SqlType>) -> bool {
     let operands = [left, right];
     operands.contains(&Some(SqlType::Numeric))

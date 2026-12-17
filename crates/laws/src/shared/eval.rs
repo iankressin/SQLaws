@@ -7,7 +7,7 @@ use sqlws_ir::{
 
 use crate::shared::world::{Total, WorldError};
 
-// SQL WHERE keeps a row only when its condition is TRUE; FALSE and UNKNOWN (NULL) drop it.
+// SQL: WHERE keeps a row only when its condition is TRUE; FALSE and UNKNOWN (NULL) drop it.
 pub(crate) fn passes(
     condition: &ScalarExpression,
     columns: &[ColumnName],
@@ -69,10 +69,10 @@ impl RowScope<'_> {
 
 fn unary(op: UnaryOp, value: CellValue) -> Result<CellValue, WorldError> {
     match op {
-        // SQL IS NULL and IS NOT NULL are TRUE or FALSE, never NULL.
+        // SQL: IS NULL and IS NOT NULL are TRUE or FALSE, never NULL.
         UnaryOp::IsNull => Ok(CellValue::Bool(value.is_null())),
         UnaryOp::IsNotNull => Ok(CellValue::Bool(!value.is_null())),
-        // SQL three-valued logic: NOT NULL is NULL.
+        // SQL: three-valued logic: NOT NULL is NULL.
         UnaryOp::Not => Ok(truth_cell(truth(value)?.map(|known| !known))),
         UnaryOp::Neg => negate(value),
     }
@@ -120,7 +120,7 @@ fn text_before(left: &CellValue, right: &CellValue) -> Result<CellValue, WorldEr
     Ok(operands.map_or(CellValue::Null, |(a, b)| CellValue::Bool(a < b)))
 }
 
-// SQL text comparisons and pattern matches are NULL when an operand is NULL.
+// SQL: text comparisons and pattern matches are NULL when an operand is NULL.
 fn text_operands<'a>(
     left: &'a CellValue,
     right: &'a CellValue,
@@ -152,7 +152,7 @@ fn truth_cell(truth: Option<bool>) -> CellValue {
     truth.map_or(CellValue::Null, CellValue::Bool)
 }
 
-// SQL three-valued AND: FALSE wins over NULL, so NULL AND FALSE is FALSE and NULL AND TRUE is NULL.
+// SQL: three-valued AND: FALSE wins over NULL, so NULL AND FALSE is FALSE and NULL AND TRUE is NULL.
 fn kleene_and(left: Option<bool>, right: Option<bool>) -> Option<bool> {
     if left == Some(false) || right == Some(false) {
         return Some(false);
@@ -160,7 +160,7 @@ fn kleene_and(left: Option<bool>, right: Option<bool>) -> Option<bool> {
     Some(left? && right?)
 }
 
-// SQL three-valued OR: TRUE wins over NULL, so NULL OR TRUE is TRUE and NULL OR FALSE is NULL.
+// SQL: three-valued OR: TRUE wins over NULL, so NULL OR TRUE is TRUE and NULL OR FALSE is NULL.
 fn kleene_or(left: Option<bool>, right: Option<bool>) -> Option<bool> {
     if left == Some(true) || right == Some(true) {
         return Some(true);
@@ -168,7 +168,7 @@ fn kleene_or(left: Option<bool>, right: Option<bool>) -> Option<bool> {
     Some(left? || right?)
 }
 
-// SQL = and <> are NULL when an operand is NULL; numeric equality holds across int and numeric.
+// SQL: = and <> are NULL when an operand is NULL; numeric equality holds across int and numeric.
 fn equals(left: &CellValue, right: &CellValue) -> Result<Option<bool>, WorldError> {
     if left.is_null() || right.is_null() {
         return Ok(None);
@@ -182,12 +182,12 @@ fn equals(left: &CellValue, right: &CellValue) -> Result<Option<bool>, WorldErro
     Ok(Some(left == right))
 }
 
-// SQL `<` evaluates to UNKNOWN (NULL) when either bound is NULL, so a NULL bound is never `<`.
+// SQL: `<` evaluates to UNKNOWN (NULL) when either bound is NULL, so a NULL bound is never `<`.
 pub(crate) fn strictly_less(left: &CellValue, right: &CellValue) -> Result<bool, WorldError> {
     Ok(order(left, right)? == Some(Ordering::Less))
 }
 
-// SQL <, <=, > and >= are NULL when an operand is NULL.
+// SQL: <, <=, > and >= are NULL when an operand is NULL.
 fn order(left: &CellValue, right: &CellValue) -> Result<Option<Ordering>, WorldError> {
     if left.is_null() || right.is_null() {
         return Ok(None);
@@ -231,7 +231,7 @@ fn numeric_operands(
     Ok(Some((left_number, right_number)))
 }
 
-// PostgreSQL orders numerics as -Infinity < finite values < Infinity < NaN, and NaN equals NaN.
+// PostgreSQL: orders numerics as -Infinity < finite values < Infinity < NaN, and NaN equals NaN.
 fn numeric_order(left: &Numeric, right: &Numeric) -> Result<Ordering, WorldError> {
     let (Numeric::Finite(left_decimal), Numeric::Finite(right_decimal)) = (left, right) else {
         return Ok(left.cmp(right));
@@ -239,7 +239,7 @@ fn numeric_order(left: &Numeric, right: &Numeric) -> Result<Ordering, WorldError
     Total::of_decimal(left_decimal)?.compare(Total::of_decimal(right_decimal)?)
 }
 
-// PostgreSQL casts an int operand to numeric exactly when the other operand is numeric.
+// PostgreSQL: casts an int operand to numeric exactly when the other operand is numeric.
 fn promoted(value: &CellValue) -> Option<Numeric> {
     match value {
         CellValue::Int(units) => Some(Numeric::from_i128(*units)),
@@ -260,7 +260,7 @@ fn not_comparable(left: &CellValue, right: &CellValue) -> WorldError {
 
 fn negate(value: CellValue) -> Result<CellValue, WorldError> {
     match value {
-        // SQL arithmetic on NULL is NULL.
+        // SQL: arithmetic on NULL is NULL.
         CellValue::Null => Ok(CellValue::Null),
         CellValue::Int(units) => {
             units.checked_neg().map(CellValue::Int).ok_or(WorldError::Overflow)
@@ -275,7 +275,7 @@ fn negate(value: CellValue) -> Result<CellValue, WorldError> {
     }
 }
 
-// SQL arithmetic is NULL when an operand is NULL; int with numeric computes in numeric.
+// SQL: arithmetic is NULL when an operand is NULL; int with numeric computes in numeric.
 fn arithmetic(
     left: &CellValue,
     right: &CellValue,
@@ -295,12 +295,12 @@ fn arithmetic(
     numerics(&left_number, &right_number).map(CellValue::Numeric)
 }
 
-// PostgreSQL numeric a - b equals a + (-b), so Infinity - Infinity is NaN.
+// PostgreSQL: numeric a - b equals a + (-b), so Infinity - Infinity is NaN.
 fn numeric_difference(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
     numeric_sum(left, &right.negate())
 }
 
-// PostgreSQL numeric addition is NaN when an operand is NaN or the operands are opposite
+// PostgreSQL: numeric addition is NaN when an operand is NaN or the operands are opposite
 // infinities, an infinity when an operand is one, and the exact sum otherwise.
 fn numeric_sum(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
     match (left, right) {
