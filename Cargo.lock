@@ -2291,6 +2291,7 @@ dependencies = [
  "serde_json",
  "sqlws-frontend",
  "sqlws-ir",
+ "sqlws-macros",
  "sqlws-solver",
  "thiserror",
 ]
@@ -2336,6 +2337,15 @@ dependencies = [
  "sqlws-frontend",
  "sqlws-ir",
  "thiserror",
+]
+
+[[package]]
+name = "sqlws-macros"
+version = "0.9.1"
+dependencies = [
+ "quote",
+ "sqlws-frontend",
+ "syn 2.0.119",
 ]
 
 [[package]]

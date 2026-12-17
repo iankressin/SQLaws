@@ -460,6 +460,27 @@ fn check_report(sql: &str) -> sqlws::Result<()> {
 
 For a query implementing [`sqlws::Query`](crates/cli/src/application.rs), `let row = sqlws::fields!(&query, order_id, total => "payment_count");` checks both Rust fields at compile time. Use `verifier.assert(query, &[unique(row.order_id)])`. The verifier checks the SQL labels referenced by the laws when it reads the query. See the [Rust examples](crates/cli/tests/application.rs) for a complete adapter and scoped assumptions.
 
+Enable the `schema` Cargo feature to check input references at compile time too. The macro reads a file relative to the application's `Cargo.toml` and tracks it as a build input. This example requires the `orders` and `payments` tables from the [sample schema](crates/cli/tests/fixtures/schemas/schema.toml).
+
+```rust
+use sqlws::{Verifier, axioms::foreign_key};
+
+mod db {
+    sqlws::schema!("schema.toml");
+}
+
+fn check_schema() -> sqlws::Result<()> {
+    let verifier = Verifier::from_schema(db::SCHEMA)?;
+    let _scoped = verifier.with_axioms([foreign_key(
+        db::payments::TABLE, db::payments::ORDER_ID,
+        db::orders::TABLE, db::orders::ORDER_ID,
+    )])?;
+    Ok(())
+}
+```
+
+Renaming `payments.order_id` in TOML invalidates `db::payments::ORDER_ID` on the next build. A column from `db::orders` cannot stand in for a payment column. Use `db::billing::payments` for tables in a non-public schema. If names collide or cannot be written as Rust identifiers, `Verifier::from_toml` keeps the string-based path available.
+
 ### Check on save
 
 Install the language server alongside the CLI and make sure your editor can find both on `PATH`.

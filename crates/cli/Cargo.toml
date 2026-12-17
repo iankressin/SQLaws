@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[features]
+schema = ["dep:sqlws-macros"]
+
 [dependencies]
 clap = { workspace = true }
 comfy-table = { workspace = true }
@@ -16,6 +19,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sqlws-frontend = { workspace = true }
 sqlws-ir = { workspace = true }
+sqlws-macros = { workspace = true, optional = true }
 sqlws-solver = { workspace = true }
 thiserror = { workspace = true }
 
