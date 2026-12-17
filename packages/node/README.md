@@ -13,7 +13,7 @@ separate CLI, or database server is required.
 | Platform | Architectures |
 | --- | --- |
 | macOS 13.3 or later | Apple silicon and Intel |
-| Linux with glibc | x64 and arm64 |
+| Linux with glibc 2.28 or later | x64 and arm64 |
 | Linux with musl (Alpine) | x64 |
 | Windows | x64 |
 

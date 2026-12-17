@@ -81,12 +81,14 @@ jobs:
           READ_ONLY_GITHUB_TOKEN: ${{ github.token }}
         run: npm run build:native -- --release --target ${{ matrix.target }}
       - name: Check and test the release build
+        shell: bash
         working-directory: packages/node
         run: |
           npm run build:ts
           npm run check:ts
           npm run test:ts
       - name: Install and verify the packed packages
+        shell: bash
         working-directory: packages/node
         run: |
           npm run pack:platform

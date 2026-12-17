@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
 const source = JSON.parse(readFileSync("package.json", "utf8"))
@@ -14,7 +14,7 @@ assert.match(version, /^\d+\.\d+\.\d+$/)
 
 function archive(platform, name) {
   const filename = name.replace("@", "").replace("/", "-") + "-" + version + ".tgz"
-  const path = join("artifacts", "npm-" + platform, filename)
+  const path = resolve("artifacts", "npm-" + platform, filename)
   const manifest = JSON.parse(execFileSync("tar", ["-xOf", path, "package/package.json"], { encoding: "utf8" }))
   assert.equal(manifest.name, name)
   assert.equal(manifest.version, version)
@@ -48,11 +48,14 @@ async function available({ manifest: { name }, integrity }) {
   return true
 }
 
-async function publish(pkg) {
-  if (await available(pkg)) return
+function npmPublish(pkg, ...options) {
   execFileSync(process.execPath, [
-    process.env.npm_execpath, "publish", pkg.path, "--ignore-scripts", "--access", "public", "--provenance",
+    process.env.npm_execpath, "publish", pkg.path, "--ignore-scripts", "--access", "public", ...options,
   ], { stdio: "inherit" })
+}
+
+async function publish(pkg) {
+  npmPublish(pkg, "--provenance")
   for (let attempt = 0; attempt < 12; attempt++) {
     if (await available(pkg)) return
     await delay(5000)
@@ -60,7 +63,14 @@ async function publish(pkg) {
   throw new Error(`npm has not served ${pkg.manifest.name}@${version} yet`)
 }
 
+const pending = []
 for (const pkg of packages()) {
   process.stdout.write(`Checked ${pkg.manifest.name}@${version}\n`)
-  if (publishing) await publish(pkg)
+  if (!publishing) {
+    npmPublish(pkg, "--dry-run", "--offline")
+  } else if (!(await available(pkg))) {
+    pending.push(pkg)
+  }
 }
+
+for (const pkg of pending) await publish(pkg)

@@ -1,4 +1,5 @@
 name: Release
+run-name: ${{ github.ref_type == 'tag' && format('Publish npm packages for {0}', github.ref_name) || 'Release' }}
 
 on:
   workflow_run:
@@ -21,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'release' || github.run_id }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', github.ref_type) || github.run_id }}
   cancel-in-progress: false
 
 env:
@@ -68,8 +69,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
-      ref: ${{ steps.tag.outputs.ref }}
-      version: ${{ steps.tag.outputs.version }}
+      tag: ${{ steps.tag.outputs.tag }}
     permissions:
       contents: write
       id-token: write
@@ -122,19 +122,30 @@ jobs:
             exit 0
           fi
           gh release create "v${version}" --target "$(git rev-parse HEAD)" --title "v${version}" --generate-notes
-          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  dispatch-npm:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Start npm publication at the released commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
 
   native:
-    needs: release
-    if: needs.release.outputs.ref != ''
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/npm.yml
     with:
-      ref: ${{ needs.release.outputs.ref }}
+      ref: ${{ github.sha }}
 
   npm:
     name: Publish to npm
-    needs: [release, native]
+    needs: native
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -142,8 +153,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.release.outputs.ref }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify the release tag and commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          test "$(git rev-parse "$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA"
+          gh release view "$GITHUB_REF_NAME" --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease) | not'
+          echo "SQLWS_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -154,6 +175,4 @@ jobs:
           path: packages/node/artifacts
       - name: Publish the platform packages, then sqlws
         working-directory: packages/node
-        env:
-          SQLWS_VERSION: ${{ needs.release.outputs.version }}
         run: npm run publish:packages -- --publish
