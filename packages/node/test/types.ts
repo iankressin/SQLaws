@@ -2,7 +2,8 @@ import { count, sql } from "drizzle-orm"
 import { integer, pgTable } from "drizzle-orm/pg-core"
 import type { DataSource, SelectQueryBuilder } from "typeorm"
 
-import type { DrizzleTable } from "../src/drizzle-types.ts"
+import type { DrizzleQuery, DrizzleTable } from "../src/drizzle-types.ts"
+import type { drizzleRenderer } from "../src/drizzle.ts"
 import {
   type ColumnOf,
   type OutputKey,
@@ -13,6 +14,8 @@ import {
   type QueryLaws,
   sqlws,
 } from "../src/index.ts"
+import type { renderPrisma } from "../src/prisma.ts"
+import type { TypeOrmQuery, typeOrmRenderer } from "../src/typeorm.ts"
 import { db, orderReport, orders, payments } from "./fixtures/drizzle.ts"
 import * as generated from "./fixtures/sqlws.generated.ts"
 import { Order, Payment } from "./fixtures/typeorm.ts"
@@ -44,6 +47,12 @@ declare const typeorm: Verifier<typeof openTypeOrm>
 
 type Report = ReturnType<typeof orderReport>
 type PaymentQuery = SelectQueryBuilder<Payment>
+
+export type RendererChecks = [
+  Expect<Equal<Parameters<typeof renderPrisma>[0], PrismaQuery>>,
+  Expect<Equal<Parameters<ReturnType<typeof drizzleRenderer>>[0], DrizzleQuery>>,
+  Expect<Equal<Parameters<ReturnType<typeof typeOrmRenderer>>[0], TypeOrmQuery>>,
+]
 
 type Law<Assert extends (...args: never[]) => unknown> = Parameters<Parameters<Assert>[1]>[0]
 type Axiom<Extend extends (...args: never[]) => unknown> = Parameters<Parameters<Extend>[0]>[0]

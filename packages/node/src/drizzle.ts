@@ -2,6 +2,7 @@ import { Column, getTableColumns, is, Param, Placeholder, SQL } from "drizzle-or
 import { CasingCache } from "drizzle-orm/casing"
 import { getTableConfig, PgSelectQueryBuilderBase, PgTable } from "drizzle-orm/pg-core"
 
+import type { DrizzleQuery } from "./drizzle-types.ts"
 import { CheckError } from "./errors.ts"
 import type { Axiom } from "./request.ts"
 import type { AdapterTables, DescribedTable } from "./source.ts"
@@ -22,7 +23,7 @@ export function columnNames(casing: DrizzleCasing | undefined): ColumnName {
   return (column) => cache.getColumnCasing(column)
 }
 
-export function drizzleRenderer(nameOf: ColumnName): RenderQuery {
+export function drizzleRenderer(nameOf: ColumnName): RenderQuery<DrizzleQuery> {
   return (query) => {
     if (!is(query, PgSelectQueryBuilderBase)) {
       throw new CheckError("fromDrizzle checks PostgreSQL select builders. Pass other statements to assertSql.")
