@@ -6,6 +6,7 @@ mod no_overlap;
 mod not_null;
 mod preserves_count;
 mod preserves_sum;
+mod returns;
 mod unique;
 
 use sqlws_ir::{Claim, ColumnName, LawName, Prerequisite, Probe, Row, TableName};
@@ -70,6 +71,7 @@ pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<Count<at_most_once::AtMostOnce>>(Forms::Both, QueryInput::Rows),
     LawDef::of::<Count<at_least_once::AtLeastOnce>>(Forms::Both, QueryInput::Rows),
     LawDef::of::<finite::Finite>(Forms::Both, QueryInput::Rows),
+    LawDef::of::<returns::Returns>(Forms::Law, QueryInput::Descriptor),
 ];
 
 pub(crate) fn bound<T>(
