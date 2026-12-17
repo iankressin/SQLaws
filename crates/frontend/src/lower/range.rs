@@ -279,10 +279,18 @@ mod tests {
         ConstRange::Bounded { lower, upper }
     }
 
-    fn made(range_type: RangeType, text: &str) -> Result<ConstRange, RangeBuildError> {
+    fn bounded_range(
+        range_type: RangeType,
+        text: &str,
+    ) -> (Option<RangeBound>, Option<RangeBound>) {
         let ConstRange::Bounded { lower, upper } = range(range_type, text) else {
             panic!("bounded range text {text}")
         };
+        (lower, upper)
+    }
+
+    fn made(range_type: RangeType, text: &str) -> Result<ConstRange, RangeBuildError> {
+        let (lower, upper) = bounded_range(range_type, text);
         make_range(range_type, lower, upper)
     }
 

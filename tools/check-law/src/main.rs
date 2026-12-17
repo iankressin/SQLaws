@@ -13,8 +13,9 @@ use source::Sources;
 const LAWS: &str = "crates/laws/src/laws";
 const REGISTRY: &str = "crates/laws/src/laws/mod.rs";
 
+#[expect(clippy::disallowed_methods, reason = "CLI entrypoint binds stdio writers")]
 fn main() -> ExitCode {
-    match check() {
+    match check(&mut io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(io::stderr(), "check-law: {error}");
@@ -23,7 +24,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn check() -> io::Result<()> {
+fn check(out: &mut dyn Write) -> io::Result<()> {
     let mut args = env::args().skip(1);
     let name = args.next().unwrap_or_default();
     let mut base = args.next().unwrap_or_default();
@@ -45,7 +46,7 @@ fn check() -> io::Result<()> {
         return Err(io::Error::other(violations.join("\n")));
     }
     let scope = law.as_deref().unwrap_or("all consumers");
-    writeln!(io::stdout(), "Law isolation passed for {scope} (base {:.10})", diff.base)
+    writeln!(out, "Law isolation passed for {scope} (base {:.10})", diff.base)
 }
 
 fn check_scope(
