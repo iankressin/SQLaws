@@ -54,7 +54,7 @@ fn cross_schema_foreign_key_proves_when_non_null_and_allows_null_child() {
     let fk = axiom_on(&fk_axiom("invoices", "order_id", "orders", "order_id"), &invoices);
     let law = not_null_law("customer");
     invoices_and_orders("int not null").with(vec![fk.clone()]).proves(&plan, &law);
-    // SQL foreign keys are vacuously satisfied when the child column is NULL.
+    // SQL: foreign keys are vacuously satisfied when the child column is NULL.
     let cx =
         invoices_and_orders("int").with(vec![fk.clone()]).violates(&plan, &law, &render_sql(&plan));
     assert_eq!(cell(&cx.inputs[&invoices], 0, "order_id"), &CellValue::Null);

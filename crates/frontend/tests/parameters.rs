@@ -145,7 +145,10 @@ fn assert_refused_for(
         panic!("`{sql}` gave another error: {error:?}");
     };
     assert_eq!(construct, expected, "`{sql}`");
-    let quoted = span.map(|span| &sql[span.offset..span.offset + span.len]);
+    let quoted = span.map(|span| {
+        sql.get(span.offset..span.offset + span.len)
+            .expect("diagnostic span must be valid SQL text")
+    });
     assert_eq!(quoted, at, "`{sql}`");
 }
 

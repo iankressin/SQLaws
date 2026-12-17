@@ -23,47 +23,48 @@ impl FromRow<'_, PgRow> for OrderReport {
 }
 
 #[test]
-fn query_as_keeps_the_row_type_and_distinguishes_unpaid_orders() -> Result<()> {
-    let verifier = Verifier::from_sqlx(SCHEMA)?
-        .with_axioms([foreign_key("payments", "order_id", "orders", "order_id")])?;
+fn query_as_keeps_the_row_type_and_distinguishes_unpaid_orders() {
+    let verifier = Verifier::from_sqlx(SCHEMA)
+        .unwrap()
+        .with_axioms([foreign_key("payments", "order_id", "orders", "order_id")])
+        .unwrap();
     let report = query_as::<Postgres, OrderReport>(REPORT);
     let row = fields!(&report, order_id, total => "payment_count");
     let count = CountOptions::default().output(row.total).by("order_id", row.order_id);
     let laws = [unique(row.order_id), preserves_count("payments", count)];
-    let result = verifier.verify(report, &laws)?;
+    let result = verifier.verify(report, &laws).unwrap();
     assert_eq!(result.schema_source, Source::Schema);
     assert!(result.results[0].violation.is_none());
     assert!(result.results[1].violation.is_some());
     let corrected = REPORT.replace("COUNT(*)", "COUNT(p.order_id)");
-    verifier.assert(query_as::<Postgres, OrderReport>(&corrected), &laws)
+    verifier.assert(query_as::<Postgres, OrderReport>(&corrected), &laws).unwrap();
 }
 
 #[test]
-fn a_map_can_return_a_local_row_with_a_raw_identifier() -> Result<()> {
+fn a_map_can_return_a_local_row_with_a_raw_identifier() {
     struct Entry {
         r#type: i64,
     }
 
-    let verifier = Verifier::from_sqlx(SCHEMA)?;
+    let verifier = Verifier::from_sqlx(SCHEMA).unwrap();
     let mapped = query::<Postgres>("SELECT order_id AS type FROM orders")
-        .try_map(|row| Ok(Entry { r#type: row.try_get("type")? }));
+        .try_map(|row| Ok(Entry { r#type: row.try_get("type").unwrap() }));
     let row = fields!(&mapped, r#type);
-    verifier.assert(mapped, &[unique(row.r#type)])
+    verifier.assert(mapped, &[unique(row.r#type)]).unwrap();
 }
 
 #[test]
-fn mapping_a_rust_field_to_a_missing_label_is_an_error() -> Result<()> {
-    let verifier = Verifier::from_sqlx(SCHEMA)?;
+fn mapping_a_rust_field_to_a_missing_label_is_an_error() {
+    let verifier = Verifier::from_sqlx(SCHEMA).unwrap();
     let report = query_as::<Postgres, OrderReport>(REPORT);
     let row = fields!(&report, total);
     assert!(matches!(verifier.verify(report, &[not_null(row.total)]),
         Err(CheckError::Projection { field, .. }) if field == "total"));
-    Ok(())
 }
 
 #[test]
-fn statement_and_builder_ignore_the_sample_binds_and_accept_fixed_inputs() -> Result<()> {
-    let verifier = Verifier::from_sqlx(SCHEMA)?;
+fn statement_and_builder_ignore_the_sample_binds_and_accept_fixed_inputs() {
+    let verifier = Verifier::from_sqlx(SCHEMA).unwrap();
     let sql = "SELECT payment_id FROM payments WHERE order_id = $1";
     let lookup = || query::<Postgres>(sql).bind(77_i64);
     let mut builder =
@@ -71,38 +72,37 @@ fn statement_and_builder_ignore_the_sample_binds_and_accept_fixed_inputs() -> Re
     builder.push_bind(12_i64);
     let laws = [unique(column("payment_id"))];
     let cases = [
-        verifier.query(lookup(), &laws)?.named("statement"),
-        verifier.query(builder, &laws)?.named("builder"),
-        verifier.query(with_params(lookup(), [Param::null()]), &laws)?.named("no rows"),
-        verifier.query_sql(sql, &laws)?.named("inline"),
+        verifier.query(lookup(), &laws).unwrap().named("statement"),
+        verifier.query(builder, &laws).unwrap().named("builder"),
+        verifier.query(with_params(lookup(), [Param::null()]), &laws).unwrap().named("no rows"),
+        verifier.query_sql(sql, &laws).unwrap().named("inline"),
     ];
-    let reports = verifier.verify_all(cases)?;
+    let reports = verifier.verify_all(cases).unwrap();
     for result in &reports[..2] {
         assert!(!result.passed());
         assert_eq!(result.parameters[0].fixed, None);
     }
     assert!(reports[2].passed());
     assert_eq!(reports[2].parameters[0].fixed, Some(CellValue::Null));
-    assert_eq!(reports[3].parameters, verifier.verify_sql(sql, &laws)?.parameters);
+    assert_eq!(reports[3].parameters, verifier.verify_sql(sql, &laws).unwrap().parameters);
     assert_eq!(reports[3].results, reports[0].results);
-    Ok(())
 }
 
 #[test]
-fn scalar_queries_use_the_sql_label() -> Result<()> {
+fn scalar_queries_use_the_sql_label() {
     let scalar = query_scalar::<Postgres, i64>("SELECT order_id FROM orders");
-    Verifier::from_sqlx(SCHEMA)?.assert(scalar, &[unique(column("order_id"))])
+    Verifier::from_sqlx(SCHEMA).unwrap().assert(scalar, &[unique(column("order_id"))]).unwrap();
 }
 
 #[cfg(feature = "schema")]
 #[test]
-fn generated_input_keys_work_with_sqlx_rows() -> Result<()> {
+fn generated_input_keys_work_with_sqlx_rows() {
     mod db {
         sqlws::schema!("tests/fixtures/schemas/schema.toml");
     }
-    let verifier = Verifier::from_sqlx(db::SCHEMA)?;
+    let verifier = Verifier::from_sqlx(db::SCHEMA).unwrap();
     let report = query_as::<Postgres, OrderReport>(REPORT);
     let row = fields!(&report, order_id);
     let per_order = CountOptions::default().by(db::orders::ORDER_ID, row.order_id);
-    verifier.assert(report, &[preserves_count(db::orders::TABLE, per_order)])
+    verifier.assert(report, &[preserves_count(db::orders::TABLE, per_order)]).unwrap();
 }

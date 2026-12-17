@@ -44,7 +44,14 @@ pub(crate) fn assert_unsat(constraints: impl IntoIterator<Item = Bool>) {
     assert_eq!(check(&[], constraints), SatResult::Unsat);
 }
 
-pub(crate) fn mk_bool(is_null: bool, val: bool) -> SymBool {
+#[derive(Clone, Copy)]
+pub(crate) enum Nullity {
+    Present,
+    Null,
+}
+
+pub(crate) fn mk_bool(nullity: Nullity, val: bool) -> SymBool {
+    let is_null = matches!(nullity, Nullity::Null);
     SymBool { is_null: Bool::from_bool(is_null), val: Bool::from_bool(val) }
 }
 

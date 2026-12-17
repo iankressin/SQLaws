@@ -8,7 +8,7 @@ use super::radix::{self, Radix};
 
 pub(super) type Bytes<'a> = Peekable<Copied<Iter<'a, u8>>>;
 
-// PostgreSQL stops scanning an exponent with "value overflows numeric format" once it exceeds
+// PostgreSQL: stops scanning an exponent with "value overflows numeric format" once it exceeds
 // PG_INT32_MAX / 2, before it looks at any trailing input.
 const MAX_EXPONENT: i64 = 1_073_741_823;
 
@@ -40,7 +40,7 @@ pub(super) fn numeric_in(input: &str) -> Result<Numeric, NumericParseError> {
     }
 }
 
-// PostgreSQL skips the bytes C isspace() accepts around numeric input: space, \t, \n, \v, \f, \r.
+// PostgreSQL: skips the bytes C isspace() accepts around numeric input: space, \t, \n, \v, \f, \r.
 const fn is_postgres_space(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
 }
@@ -53,7 +53,7 @@ fn split_sign(text: &[u8]) -> (bool, &[u8]) {
     }
 }
 
-// PostgreSQL accepts NaN only without a sign, while Infinity and inf take an optional sign.
+// PostgreSQL: accepts NaN only without a sign, while Infinity and inf take an optional sign.
 fn parse_special(
     text: &[u8],
     negative: bool,
@@ -86,7 +86,7 @@ fn parse_decimal(negative: bool, unsigned: &[u8]) -> Result<Decimal, NumericPars
     if bytes.peek().is_some() {
         return Err(NumericParseError::InvalidSyntax);
     }
-    // PostgreSQL's display scale counts every fractional input digit, trailing zeros included,
+    // PostgreSQL: display scale counts every fractional input digit, trailing zeros included,
     // so "1.000…" with 16384 zeros overflows although its value is 1.
     let display_scale = (mantissa.fraction_len - exponent).max(0);
     if display_scale > i64::from(MAX_FRACTIONAL_DIGITS) {
@@ -110,7 +110,7 @@ fn scan_mantissa(bytes: &mut Bytes<'_>) -> Result<Mantissa, NumericParseError> {
             b'.' if !after_point => {
                 after_point = true;
                 bytes.next();
-                // PostgreSQL rejects an underscore directly after the decimal point.
+                // PostgreSQL: rejects an underscore directly after the decimal point.
                 if bytes.peek() == Some(&b'_') {
                     return Err(NumericParseError::InvalidSyntax);
                 }
@@ -149,6 +149,6 @@ pub(super) fn skip_underscore(
     is_digit: impl Fn(&u8) -> bool,
 ) -> Result<(), NumericParseError> {
     bytes.next();
-    // PostgreSQL numeric_in accepts an underscore only when a digit of the same base follows.
+    // PostgreSQL: numeric_in accepts an underscore only when a digit of the same base follows.
     if bytes.peek().is_some_and(is_digit) { Ok(()) } else { Err(NumericParseError::InvalidSyntax) }
 }

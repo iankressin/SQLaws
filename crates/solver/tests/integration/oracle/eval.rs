@@ -85,7 +85,7 @@ pub(crate) fn violated_typmod(cell: &CellValue, ty: ColumnType) -> Option<Numeri
     let (CellValue::Numeric(numeric), Some(typmod)) = (cell, ty.typmod) else {
         return None;
     };
-    // PostgreSQL stores a numeric(p,s) value rounded to scale s and rejects magnitudes of
+    // PostgreSQL: stores a numeric(p,s) value rounded to scale s and rejects magnitudes of
     // 10^(p-s) or more, so a stored cell is a fixed point of that rounding.
     if numeric.apply_typmod(typmod).is_ok_and(|stored| &stored == numeric) {
         return None;

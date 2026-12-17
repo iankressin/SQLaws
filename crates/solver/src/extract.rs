@@ -251,7 +251,7 @@ fn integer_numeral(text: &str) -> Option<&str> {
     is_integer.then_some(digits)
 }
 
-// PostgreSQL numeric stores at most 16383 fractional digits; a reduced fraction has that few
+// PostgreSQL: numeric stores at most 16383 fractional digits; a reduced fraction has that few
 // exactly when its denominator is 2^a * 5^b with max(a, b) <= 16383.
 fn terminating_scale(denominator: &str) -> Option<u32> {
     let without_tens = denominator.trim_end_matches('0');

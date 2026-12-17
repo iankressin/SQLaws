@@ -214,7 +214,7 @@ impl<'c> Relation<'c> {
     }
 }
 
-// PostgreSQL folds strict arithmetic with a constant NULL and can discard
+// PostgreSQL: folds strict arithmetic with a constant NULL and can discard
 // unreachable COALESCE arguments before it checks a constant operand.
 fn constant_number(expr: &ScalarExpression) -> Option<ScalarExpression> {
     let null =

@@ -129,7 +129,7 @@ impl Lowerer<'_> {
         let Some(CastTarget { ty: CastType::Numeric, typmod: None, .. }) = target else {
             return Ok(expr);
         };
-        // Widening a number to unconstrained numeric preserves zero, NULL and NaN.
+        // PostgreSQL: widening a number to unconstrained numeric preserves zero, NULL and NaN.
         let inner = unwrap_nested(inner);
         if matches!(inner, Expr::Value(value) if !matches!(value.value, Value::Number(..))) {
             return Ok(expr);

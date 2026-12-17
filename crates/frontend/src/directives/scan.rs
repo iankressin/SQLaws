@@ -149,7 +149,7 @@ fn block_comment(sql: &str, start: usize) -> (Segment<'_>, usize) {
     (Segment::BlockComment(interior, from_byte_range(start..end)), end)
 }
 
-// SQL block comments nest: every `/*` inside a comment needs its own matching `*/`.
+// SQL: block comments nest: every `/*` inside a comment needs its own matching `*/`.
 fn block_comment_end(sql: &str, interior_start: usize) -> Option<usize> {
     let mut depth = 1_usize;
     let mut cursor = interior_start;
@@ -173,7 +173,7 @@ fn quoted_end(sql: &str, body_start: usize, quote: char) -> usize {
     closing_quote(body, quote).map_or(sql.len(), |close| body_start + close + quote.len_utf8())
 }
 
-// SQL string literals and delimited identifiers escape quotes by doubling ('' and "").
+// SQL: string literals and delimited identifiers escape quotes by doubling ('' and "").
 pub(super) fn closing_quote(quoted: &str, quote: char) -> Option<usize> {
     let mut search_from = 0;
     loop {
@@ -186,7 +186,7 @@ pub(super) fn closing_quote(quoted: &str, quote: char) -> Option<usize> {
     }
 }
 
-// PostgreSQL E'...' strings escape quotes via \' and '', escape backslashes via \\,
+// PostgreSQL: E'...' strings escape quotes via \' and '', escape backslashes via \\,
 // and continue in escape mode across newline-separated '...' fragments.
 fn escape_quoted_end(sql: &str, mut body_start: usize) -> usize {
     loop {
@@ -248,7 +248,7 @@ fn plain_line_comment_end(sql: &str, start: usize) -> Option<usize> {
     }
 }
 
-// PostgreSQL dollar-quoted strings use $tag$...$tag$ where tag is empty or starts with
+// PostgreSQL: dollar-quoted strings use $tag$...$tag$ where tag is empty or starts with
 // ASCII [A-Za-z_]/non-ASCII bytes and continues with ASCII [A-Za-z0-9_]/non-ASCII bytes.
 fn dollar_quoted_end(sql: &str, start: usize) -> Option<usize> {
     let rest = sql.get(start..)?;

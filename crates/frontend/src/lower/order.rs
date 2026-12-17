@@ -265,7 +265,7 @@ impl Lowerer<'_> {
     }
 }
 
-// PostgreSQL matches DISTINCT sort keys before simplifying casts that drop a typmod.
+// PostgreSQL: matches DISTINCT sort keys before simplifying casts that drop a typmod.
 fn projects_column(projection: &[SelectItem], name: &ColumnName) -> bool {
     for item in projection {
         if let SelectItem::ExprWithAlias { expr, alias } = item

@@ -159,7 +159,7 @@ impl ScalarExpression {
     }
 
     /// Splits a predicate into its top-level `AND` operands.
-    // SQL WHERE keeps a row only when `a AND b` is TRUE, which holds exactly when both `a` and `b`
+    // SQL: WHERE keeps a row only when `a AND b` is TRUE, which holds exactly when both `a` and `b`
     // are TRUE; an AND under OR or NOT does not split that way.
     #[must_use]
     pub fn conjuncts(&self) -> Vec<&Self> {
@@ -197,7 +197,7 @@ impl ScalarExpression {
     }
 }
 
-// A filtered count can be reduced when the divisor is zero. These projected
+// SQL: a filtered count can be reduced when the divisor is zero. These projected
 // operands preserve division-by-zero behavior only, never quotient values.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ZeroDivisorSite {
