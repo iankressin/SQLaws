@@ -2,7 +2,7 @@ import { createRequire } from "node:module"
 import { CheckError } from "./errors.ts"
 
 const installAdvice =
-  ' Run "npm install --include=optional sqlws" to install it, or check the README for supported platforms.'
+  ' Run "npm install --include=optional @sqlws/node" to install it, or check the README for supported platforms.'
 
 export const binding = loadBinding()
 

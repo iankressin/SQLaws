@@ -8,7 +8,7 @@ annotated SQL files.
 
 ## Available in this checkout
 
-Install the [Node package](../packages/node/README.md) with `npm install sqlws`.
+Install the [Node package](../packages/node/README.md) with `npm install @sqlws/node`.
 For Rust, add [`sqlws-rs`](../README.md#check-a-query-from-rust) as a path
 dependency and enable the [Cargo features](../README.md#use-an-existing-rust-query-builder)
 for the libraries you use. Each link in the first column opens a working test.
@@ -66,7 +66,7 @@ the editor can offer the selected keys `orderId` and
 `paymentCount` as soon as the developer starts writing a law.
 
 ```ts
-import { sqlws } from "sqlws"
+import { sqlws } from "@sqlws/node"
 import { orderReport } from "./reports"
 import { orders, payments } from "./schema"
 
@@ -199,11 +199,11 @@ existing [schema parser](../crates/frontend/src/schema.rs) and writes
 `sqlws.generated.ts` beside the file.
 
 ```sh
-npx sqlws generate --schema schema.toml --lang typescript
+npx @sqlws/node generate --schema schema.toml --lang typescript
 ```
 
 ```ts
-import { sqlws } from "sqlws"
+import { sqlws } from "@sqlws/node"
 import { schema, payments } from "./sqlws.generated"
 
 const verifier = await sqlws.fromSchema(schema)
@@ -250,7 +250,7 @@ Regenerate after editing the TOML so TypeScript can flag stale references.
 Projects that commit the module can check it without writing files.
 
 ```sh
-npx sqlws generate --schema schema.toml --lang typescript --check
+npx @sqlws/node generate --schema schema.toml --lang typescript --check
 ```
 
 This compares the module with deterministic output from the current TOML.
@@ -713,7 +713,7 @@ as `result.witness`, alongside `result.counterexample`.
 The [native binding](../crates/node/src/lib.rs) runs `sqlws-rs` in a Node-API
 worker. The TypeScript adapters render SQL and translate application keys.
 Rust checks the query and returns a structured report. Exact integers and
-decimals cross the boundary as strings. Both `npx sqlws generate` and the Rust
+decimals cross the boundary as strings. Both `npx @sqlws/node generate` and the Rust
 CLI call the [same schema generator](../crates/sqlws-rs/src/typescript.rs).
 
 The build generates native TypeScript declarations from Rust before running
@@ -735,7 +735,7 @@ npm run test:install
 
 The [package workflow](../.github/workflows/npm.yml) tests the native
 add-on on each supported platform. Each `@sqlws/native-*` package contains
-one binary. The `sqlws` wrapper pins all platforms to its exact version through
+one binary. The `@sqlws/node` wrapper pins all platforms to its exact version through
 optional dependencies. The install test uses a temporary registry and a clean
 application to compile generated keys and run a proof with install scripts
 disabled.

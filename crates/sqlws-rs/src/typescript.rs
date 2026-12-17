@@ -196,7 +196,7 @@ fn typescript_module(marker: &str, toml: &str, catalog: &Catalog) -> String {
     let exports: String = named_exports(catalog).into_iter().map(table_export).collect();
     format!(
         "{marker}\n\
-         import {{ defineSchema }} from \"sqlws\"\n\n\
+         import {{ defineSchema }} from \"@sqlws/node\"\n\n\
          export const schema = defineSchema(\n  {toml},\n  [\n{tables}  ] as const,\n)\n\
          {exports}"
     )

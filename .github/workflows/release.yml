@@ -125,9 +125,10 @@ jobs:
               echo "No new release."
               exit 0
             fi
-            status="$(curl --retry 3 --silent --show-error -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/sqlws/$version")"
+            package="$(node -p 'require("./packages/node/package.json").name')"
+            status="$(curl --retry 3 --silent --show-error -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${package/\//%2F}/$version")"
             case "$status" in
-              200) echo "sqlws@$version is already published."; exit 0 ;;
+              200) echo "$package@$version is already published."; exit 0 ;;
               404) echo "Resuming npm release for v$version." ;;
               *) echo "Cannot check npm publication status (HTTP $status)." >&2; exit 1 ;;
             esac
@@ -185,6 +186,6 @@ jobs:
         with:
           pattern: npm-*
           path: packages/node/artifacts
-      - name: Publish the platform packages, then sqlws
+      - name: Publish the platform packages, then @sqlws/node
         working-directory: packages/node
         run: npm run publish:packages -- --publish
