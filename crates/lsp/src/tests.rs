@@ -19,7 +19,7 @@ use lsp_server::{Connection, Message, Response};
 use serde_json::{Value, json};
 use sqlws_frontend::{TextSpan, parse_schema_toml, parse_sql_directives, prepare_query};
 
-use crate::check::{CheckError, CheckJob};
+use crate::check::{CheckError, CheckJob, References};
 use crate::diagnostics::{Analysis, analyze};
 use crate::help::code_block;
 use crate::position::{offset, range};
@@ -319,13 +319,14 @@ fn quiet_buffers_and_invalid_placement() {
         ("/* @bound 2 */ SELECT 1", 1),
         ("-- @bound 4\nSELECT 1", 1),
     ] {
-        let analysis = analyze(text, &schema);
+        let analysis = analyze(text, &schema, &References::default());
         assert_eq!(analysis.diagnostics.len(), count, "{text}");
         assert!(analysis.check_input.is_none());
     }
-    let unsupported = analyze("-- @law unique(order_id)\nDELETE FROM orders", &schema);
+    let unsupported =
+        analyze("-- @law unique(order_id)\nDELETE FROM orders", &schema, &References::default());
     assert!(unsupported.diagnostics[0].message.contains("unsupported SQL construct"));
-    let unlocated = analyze("-- @law unique(order_id)", &schema);
+    let unlocated = analyze("-- @law unique(order_id)", &schema, &References::default());
     assert_eq!(unlocated.diagnostics[0].range, Range::default());
 }
 
@@ -335,7 +336,8 @@ fn law_sites_preserve_duplicates() {
     let schema = parse_schema_toml(SCHEMA).unwrap();
     let directives = parse_sql_directives(sql).unwrap();
     let spec = prepare_query(sql, &schema, None).unwrap().spec;
-    let input = analyze(sql, &SchemaState::Ready(schema)).check_input.unwrap();
+    let input =
+        analyze(sql, &SchemaState::Ready(schema), &References::default()).check_input.unwrap();
     assert_eq!(input.bound.get(), 4);
     let labels = input.sites.iter().map(|site| &site.label).collect::<Vec<_>>();
     assert_eq!(labels, [&spec.laws[0].label, &spec.laws[0].label]);
@@ -349,7 +351,7 @@ fn law_sites_preserve_duplicates() {
     mismatch.laws[1].label.law = sqlws_ir::LawName::new("not_null");
     for invalid in [extra, missing, mismatch] {
         let mut analysis = Analysis::scan(sql);
-        analysis.bind(sql, &directives, invalid);
+        analysis.bind(sql, &directives, invalid, input.output.clone());
         assert!(analysis.check_input.is_none());
         assert_unavailable(&analysis.diagnostics, "");
     }
@@ -357,7 +359,11 @@ fn law_sites_preserve_duplicates() {
 
 impl Session {
     fn tick(&mut self, now: Instant) -> Vec<PublishDiagnosticsParams> {
-        self.apply_tick(self.plan(now, None).read()).unwrap()
+        let mut updates = self.apply_tick(self.plan(now, None).read()).unwrap();
+        while self.deadline().is_some_and(|due| due <= now) {
+            updates.extend(self.apply_tick(self.plan(now, None).read()).unwrap());
+        }
+        updates
     }
 
     fn next_check(&mut self, now: Instant) -> Option<(CheckJob, Receiver<()>)> {

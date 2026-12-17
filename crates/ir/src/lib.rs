@@ -35,7 +35,10 @@ pub use relational::{
     JoinKind, LimitId, NullPlacement, OrderKey, OrderedLimit, ProjectionItem, RelationalExpression,
     SortDirection,
 };
-pub use result::{CellValue, ClaimResult, Counterexample, Outcome, Row, TableInstance, Witness};
+pub use result::{
+    CellValue, ClaimResult, Counterexample, OperandEvidence, Outcome, ReportOutcome,
+    ReportViolation, Row, TableInstance, Witness,
+};
 pub use schema::{
     Catalog, Collation, ColumnDef, ColumnType, OutputColumn, OutputSchema, SqlType, TableSchema,
 };
