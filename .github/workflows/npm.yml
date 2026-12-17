@@ -53,7 +53,7 @@ jobs:
     steps:
       - name: Install Alpine build tools and Node
         if: endsWith(matrix.platform, '-musl')
-        run: apk add --no-cache bash build-base cmake git linux-headers nodejs npm python3
+        run: apk add --no-cache bash build-base cmake git linux-headers nodejs npm python3 tar zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.ref }}
