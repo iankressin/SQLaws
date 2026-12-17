@@ -150,8 +150,16 @@ impl<I, T: Table<I>, U: Table<I>> Totals<I, T, U> {
         self.build("at_most_once")
     }
 
+    pub fn at_most_once_in(self, output: impl InputColumn<I, U>) -> Axiom<I> {
+        self.at_most_once().with("output_column", Value::Column(output.name()))
+    }
+
     pub fn at_least_once(self) -> Axiom<I> {
         self.build("at_least_once")
+    }
+
+    pub fn at_least_once_in(self, output: impl InputColumn<I, U>) -> Axiom<I> {
+        self.at_least_once().with("output_column", Value::Column(output.name()))
     }
 
     pub fn preserves_count_in(self, output: impl InputColumn<I, U>) -> Axiom<I> {

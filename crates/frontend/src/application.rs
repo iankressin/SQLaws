@@ -8,14 +8,23 @@ use crate::error::FrontendError;
 use crate::lower::{LoweredQuery, parse_and_lower_application_sql};
 pub use crate::lower::{ParameterSpec, ResolvedParameter};
 use crate::prepare::{DeclaredLaw, PreparedQuery, prepare_laws};
+pub use crate::schema::{AdapterColumn, AdapterTable};
 use crate::schema::{RawSchema, SchemaSpec};
 
-#[doc = "A schema in the `schema.toml` format, read from any serde source."]
+#[doc = "A schema in the `schema.toml` format, read from any serde source or built from adapter tables."]
 #[derive(Debug, Deserialize)]
 #[serde(transparent)]
 pub struct SchemaInput(RawSchema);
 
 impl SchemaInput {
+    #[doc = "Uses the default session and bound. Omitted axiom schemas default to `public`.\n\n# Errors\nRejects invalid names and column types. `build` checks the catalog and the axioms."]
+    pub fn from_tables(
+        tables: impl IntoIterator<Item = AdapterTable>,
+        axioms: Vec<AxiomCall>,
+    ) -> Result<Self, FrontendError> {
+        RawSchema::from_tables(tables, axioms).map(Self)
+    }
+
     #[doc = "# Errors\nRejects invalid tables, bounds or axioms."]
     pub fn build(self) -> Result<SchemaSpec, FrontendError> {
         self.0.build()

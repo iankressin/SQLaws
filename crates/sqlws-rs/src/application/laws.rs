@@ -47,6 +47,12 @@ impl<'a, R, const N: usize> Fields<'a, R> for [Field<'a, R>; N] {
     }
 }
 
+impl<'a, R> Fields<'a, R> for Vec<Field<'a, R>> {
+    fn into_fields(self) -> Self {
+        self
+    }
+}
+
 #[must_use]
 pub fn unique<'a, I, R>(columns: impl Fields<'a, R>) -> Law<I, R> {
     let mut law = Law::new("unique");

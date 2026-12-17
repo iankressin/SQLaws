@@ -14,7 +14,7 @@ comfy-table = { workspace = true }
 miette = { workspace = true, features = ["fancy-no-syscall"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sqlws-rs = { workspace = true }
+sqlws-rs = { workspace = true, features = ["typescript"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]

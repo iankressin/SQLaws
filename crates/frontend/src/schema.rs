@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
 use sqlws_ir::{
-    Catalog, Claim, Collation, ColumnDef, ColumnName, ColumnType, NumericTypmod, RelationName,
-    SchemaName, SqlType, TableName, TableSchema, VerificationBound, validate_catalog,
+    Catalog, Claim, Collation, ColumnDef, ColumnName, ColumnType, NumericTypmod,
+    NumericTypmodError, RelationName, SchemaName, SqlType, TableName, TableSchema,
+    VerificationBound, validate_catalog,
 };
 use sqlws_laws::Call;
 
@@ -80,6 +81,22 @@ impl SchemaSpec {
     }
 }
 
+#[doc = "A table described by an ORM adapter. An omitted schema defaults to `public`."]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdapterTable {
+    pub schema: Option<String>,
+    pub name: String,
+    pub columns: Vec<AdapterColumn>,
+}
+
+#[doc = "A column whose `ty` is a `schema.toml` type name, such as `int` or `numeric(10,2)`."]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdapterColumn {
+    pub name: String,
+    pub ty: String,
+    pub nullable: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawSchema {
@@ -92,6 +109,14 @@ pub(crate) struct RawSchema {
 }
 
 impl RawSchema {
+    pub(crate) fn from_tables(
+        tables: impl IntoIterator<Item = AdapterTable>,
+        axioms: Vec<AxiomCall>,
+    ) -> Result<Self, FrontendError> {
+        let tables = tables.into_iter().map(RawTable::try_from).collect::<Result<_, _>>()?;
+        Ok(Self { max_bound: None, session: None, tables, axioms })
+    }
+
     pub(crate) fn build(self) -> Result<SchemaSpec, FrontendError> {
         let default_max_bound = verification_bound(self.max_bound)?;
         let session = self.session.map_or_else(SessionSettings::default, SessionSettings::from);
@@ -129,9 +154,81 @@ struct RawColumn {
     nullable: bool,
 }
 
+impl TryFrom<AdapterTable> for RawTable {
+    type Error = FrontendError;
+
+    fn try_from(table: AdapterTable) -> Result<Self, Self::Error> {
+        let schema = match table.schema {
+            Some(schema) => SchemaName::new(check_identifier("schema name", schema)?),
+            None => SchemaName::public(),
+        };
+        let name = RelationName::new(check_identifier("table name", table.name)?);
+        let columns = table.columns.into_iter().map(RawColumn::try_from);
+        Ok(Self { schema, name, columns: columns.collect::<Result<_, _>>()? })
+    }
+}
+
+impl TryFrom<AdapterColumn> for RawColumn {
+    type Error = FrontendError;
+
+    fn try_from(AdapterColumn { name, ty, nullable }: AdapterColumn) -> Result<Self, Self::Error> {
+        let name = ColumnName::new(check_identifier("column name", name)?);
+        Ok(Self { name, ty: parse_column_type(&ty)?, nullable })
+    }
+}
+
+#[derive(Debug)]
+enum EntryError<'a> {
+    EmptyName { kind: &'a str },
+    NulInName { kind: &'a str },
+    UnknownType { ty: &'a str },
+    MalformedTypmod { ty: &'a str },
+    InvalidTypmod { ty: &'a str, source: NumericTypmodError },
+}
+
+impl EntryError<'_> {
+    fn into_serde<E: de::Error>(self) -> E {
+        match self {
+            Self::EmptyName { kind } => E::custom(format!("{kind} cannot be empty")),
+            Self::NulInName { kind } => E::custom(format!("{kind} cannot contain a NUL byte")),
+            Self::UnknownType { ty } => E::unknown_variant(ty, COLUMN_TYPE_NAMES),
+            Self::MalformedTypmod { ty } => E::custom(format!(
+                "invalid type \"{ty}\": expected \"numeric(p)\" or \"numeric(p,s)\" with an \
+                 unsigned integer precision p and an integer scale s"
+            )),
+            Self::InvalidTypmod { ty, source } => {
+                E::custom(format!("invalid type \"{ty}\": {source}"))
+            }
+        }
+    }
+}
+
+impl From<EntryError<'_>> for FrontendError {
+    fn from(error: EntryError<'_>) -> Self {
+        let construct = match error {
+            EntryError::EmptyName { kind } => format!("empty {kind}"),
+            EntryError::NulInName { kind } => format!("{kind} with a NUL byte"),
+            EntryError::UnknownType { ty } => {
+                format!("column type `{ty}`, expected one of `{}`", COLUMN_TYPE_NAMES.join("`, `"))
+            }
+            EntryError::MalformedTypmod { ty } => format!(
+                "column type `{ty}`, expected `numeric(p)` or `numeric(p,s)` with an unsigned \
+                 integer precision p and an integer scale s"
+            ),
+            EntryError::InvalidTypmod { source, .. } => {
+                return Self::InvalidNumeric { source: source.into(), span: None };
+            }
+        };
+        Self::UnsupportedConstruct { construct, span: None }
+    }
+}
+
 fn column_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ColumnType, D::Error> {
-    let raw = String::deserialize(deserializer)?;
-    match raw.as_str() {
+    parse_column_type(&String::deserialize(deserializer)?).map_err(EntryError::into_serde)
+}
+
+fn parse_column_type(ty: &str) -> Result<ColumnType, EntryError<'_>> {
+    match ty {
         "int" => Ok(SqlType::Int.into()),
         "bool" => Ok(SqlType::Bool.into()),
         "text" => Ok(SqlType::Text.into()),
@@ -140,23 +237,19 @@ fn column_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ColumnType,
         "timestamptz" => Ok(SqlType::TimestampTz.into()),
         "numeric" => Ok(SqlType::Numeric.into()),
         "opaque" => Ok(SqlType::Opaque.into()),
-        _ => parse_numeric_with_typmod(&raw),
+        _ => parse_numeric_with_typmod(ty),
     }
 }
 
-fn parse_numeric_with_typmod<E: de::Error>(raw: &str) -> Result<ColumnType, E> {
-    let Some(modifiers) = raw.strip_prefix("numeric(").and_then(|rest| rest.strip_suffix(')'))
+fn parse_numeric_with_typmod(ty: &str) -> Result<ColumnType, EntryError<'_>> {
+    let Some(modifiers) = ty.strip_prefix("numeric(").and_then(|rest| rest.strip_suffix(')'))
     else {
-        return Err(E::unknown_variant(raw, COLUMN_TYPE_NAMES));
+        return Err(EntryError::UnknownType { ty });
     };
-    let Some((precision, scale)) = parse_typmod_numbers(modifiers) else {
-        return Err(E::custom(format!(
-            "invalid type \"{raw}\": expected \"numeric(p)\" or \"numeric(p,s)\" with an \
-             unsigned integer precision p and an integer scale s"
-        )));
-    };
+    let (precision, scale) =
+        parse_typmod_numbers(modifiers).ok_or(EntryError::MalformedTypmod { ty })?;
     let typmod = NumericTypmod::from_raw(precision, scale)
-        .map_err(|err| E::custom(format!("invalid type \"{raw}\": {err}")))?;
+        .map_err(|source| EntryError::InvalidTypmod { ty, source })?;
     Ok(ColumnType::numeric(Some(typmod)))
 }
 
@@ -198,13 +291,17 @@ fn default_search_path() -> Vec<SchemaName> {
     vec![SchemaName::public()]
 }
 
-// PostgreSQL rejects zero-length and NUL-containing catalog identifiers.
 pub(crate) fn validate_identifier<E: de::Error>(kind: &str, name: String) -> Result<String, E> {
+    check_identifier(kind, name).map_err(EntryError::into_serde)
+}
+
+// PostgreSQL rejects zero-length and NUL-containing catalog identifiers.
+fn check_identifier(kind: &str, name: String) -> Result<String, EntryError<'_>> {
     if name.is_empty() {
-        return Err(E::custom(format!("{kind} cannot be empty")));
+        return Err(EntryError::EmptyName { kind });
     }
     if name.contains('\0') {
-        return Err(E::custom(format!("{kind} cannot contain a NUL byte")));
+        return Err(EntryError::NulInName { kind });
     }
     Ok(name)
 }
