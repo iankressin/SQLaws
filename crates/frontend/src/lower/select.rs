@@ -148,7 +148,8 @@ impl Lowerer<'_> {
         let limit = limit_clause
             .as_ref()
             .map(|clause| self.lower_limit(clause, order_by.is_some()))
-            .transpose()?;
+            .transpose()?
+            .flatten();
         let with_scope = with.as_ref().map(|with| self.lower_with(with)).transpose()?;
         let lowerer = with_scope.as_ref().unwrap_or(self);
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]

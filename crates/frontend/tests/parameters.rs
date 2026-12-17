@@ -283,6 +283,26 @@ fn explicit_casts_type_a_parameter() {
 }
 
 #[test]
+fn a_fixed_zero_offset_retains_every_row_and_parameter() {
+    let base = "SELECT id FROM orders";
+    for sql in [base.to_owned(), format!("{base} ORDER BY id LIMIT 2")] {
+        let plain = lower(&sql, &[]).unwrap();
+        let literal = lower(&format!("{sql} OFFSET 0"), &[]).unwrap();
+        let offset = format!("{sql} OFFSET $1");
+        let fixed_zero = lower(&offset, &[fixed(1, Literal::Int(0))]).unwrap();
+        assert_eq!(plain.plan, literal.plan);
+        assert_eq!(plain.plan, fixed_zero.plan);
+        assert_eq!(types(&fixed_zero.parameters), [(1, INT)]);
+        assert_eq!(fixed_zero.parameters[0].fixed, Some(Literal::Int(0)));
+        for input in [symbolic(1), fixed(1, Literal::Int(1)), fixed(1, Literal::Null)] {
+            assert!(lower(&offset, &[input]).is_err());
+        }
+        assert!(lower(&format!("{sql} OFFSET 1"), &[]).is_err());
+    }
+    assert!(lower(&format!("{base} LIMIT 1 OFFSET 0"), &[]).is_err());
+}
+
+#[test]
 fn a_fixed_limit_lowers_like_a_number() {
     let sql = |limit| format!("SELECT id FROM orders ORDER BY id LIMIT {limit}");
     let literal = lower(&sql("5 "), &[]).expect("a number is a LIMIT");

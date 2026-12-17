@@ -47,12 +47,26 @@ pub(super) struct LimitCount {
 }
 
 impl Lowerer<'_> {
-    pub(super) fn lower_limit(&self, clause: &LimitClause, ordered: bool) -> Result<LimitCount> {
+    pub(super) fn lower_limit(
+        &self,
+        clause: &LimitClause,
+        ordered: bool,
+    ) -> Result<Option<LimitCount>> {
         let unsupported = || self.unsupported("LIMIT/OFFSET", clause.span());
-        let LimitClause::LimitOffset { limit: Some(expr), offset: None, limit_by } = clause else {
+        let LimitClause::LimitOffset { limit, offset, limit_by } = clause else {
             return Err(unsupported());
         };
-        if !ordered || !limit_by.is_empty() {
+        if !limit_by.is_empty() {
+            return Err(unsupported());
+        }
+        if let Some(offset) = offset {
+            self.require_zero_offset(&offset.value, clause.span())?;
+            if limit.is_none() {
+                return Ok(None);
+            }
+        }
+        let expr = limit.as_ref().ok_or_else(unsupported)?;
+        if !ordered {
             return Err(unsupported());
         }
         let count = if let Some(parameter) = self.parameter_use(expr)? {
@@ -65,7 +79,25 @@ impl Lowerer<'_> {
             parsed.ok_or_else(unsupported)?
         };
         let span = self.span(expr.span()).ok_or_else(unsupported)?;
-        Ok(LimitCount { id: LimitId(span.offset), count })
+        Ok(Some(LimitCount { id: LimitId(span.offset), count }))
+    }
+
+    fn require_zero_offset(&self, expr: &Expr, span: Span) -> Result<()> {
+        if let Some(parameter) = self.parameter_use(expr)? {
+            let value = self.parameter_value(parameter, Some(SqlType::Int))?;
+            if matches!(value, ScalarExpression::Literal(Literal::Int(0))) {
+                return Ok(());
+            }
+            return Err(
+                self.unsupported_parameter(parameter, "in LIMIT/OFFSET (fix OFFSET at zero)")
+            );
+        }
+        if let Expr::Value(ValueWithSpan { value: Value::Number(count, false), .. }) = expr
+            && count.parse::<i64>() == Ok(0)
+        {
+            return Ok(());
+        }
+        Err(self.unsupported("LIMIT/OFFSET", span))
     }
 
     fn limit_parameter(&self, parameter: ParameterUse) -> Result<u64> {

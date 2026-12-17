@@ -72,7 +72,7 @@ await verifier.assert(report, (law) => [
 
 ## Check a Prisma query
 
-Pass the result of `db.toSql(plan)`. It needs no database.
+Pass the result of [`db.toSql(plan)`](https://www.prisma.io/docs/orm/reference/transactions-and-runtime#dbtosqlplan). It needs no database.
 
 ```ts
 const verifier = await sqlws.fromPrisma({ schemaFile: "schema.toml" })
@@ -81,21 +81,22 @@ const plan = db.sql.public.orders.select("order_id", "customer_id").build()
 await verifier.assert(db.toSql(plan), (law) => [law.unique("order_id")])
 ```
 
-Prisma leaves middleware out of `toSql`, so the check misses any change your `beforeCompile` hooks make.
+Prisma leaves middleware out of `toSql`. If middleware rewrites your statement, check the final SQL.
 
-If your client has no `toSql`, collect its query events. Prisma sends an event only when it runs a query, so this step needs a database.
+For clients with [query events](https://www.prisma.io/docs/orm/v7/prisma-client/observability-and-logging/logging), enable `log: [{ emit: "event", level: "query" }]` on your test client. Capturing events requires running the operation against a test database.
 
 ```ts
-const prisma = new PrismaClient({ log: [{ emit: "event", level: "query" }] })
+import type { PrismaQueryEvent } from "@sqlws/node"
+
 const events: PrismaQueryEvent[] = []
 prisma.$on("query", (event) => {
   events.push(event)
 })
 ```
 
-Import the `PrismaQueryEvent` type from `@sqlws/node`. One call can send several statements. Pass each event to `assert` with its own laws.
+One call can send several statements. Check that the expected event was captured and pass each statement to `assert` with its own laws.
 
-sqlws does not support `OFFSET`, which Prisma may add even when you do not ask to skip rows. Such a statement raises `CheckError`.
+If the statement has `OFFSET $2` and the application guarantees a zero offset, use `sqlws.withParams(event, [sqlws.symbolic(), sqlws.fixed(0)])`. Other offsets raise `CheckError`. The adapter never infers a zero offset from an observed value.
 
 `fromPrisma` does not read your Prisma schema. Pass a `schemaFile` or a generated `schema`. It reads only the SQL text, never the values in `params`. Laws use the SQL labels of the result, such as `order_id`. Use `withProjection` to give them other names.
 
@@ -213,6 +214,8 @@ sqlws cannot check a parameter compared with a column type it does not model, su
 ## Read the result
 
 `assert`, `assertEach` and `assertSql` throw a `ViolationError` if a law fails. Its message shows the parameter values, the input rows and the output rows that break the law. `reports` holds them as data. `verify`, `verifyEach` and `verifySql` return the same reports without throwing.
+
+For a result with `status === "violated"`, `result.witness` identifies the failed probe and its row. `result.counterexample` contains the input tables, output rows and parameter assignments. Integer cells such as `{ Int: "9007199254740993" }` store decimal strings so the result stays exact.
 
 All of them throw a `CheckError` if sqlws cannot check the query, for example because it uses SQL that sqlws does not support. A query never passes unchecked.
 

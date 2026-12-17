@@ -200,6 +200,19 @@ test("a Prisma parameter covers every value until a position fixes it", realVeri
   await assert.rejects(check(sqlws.withParams(query, [sqlws.symbolic(), sqlws.symbolic()])), /parameter \$2/)
 })
 
+test("a fixed zero offset preserves duplicate matches and the replay value", realVerifier, async () => {
+  const verifier = await open()
+  const event = queryEvent(`${listSql} OFFSET $2`, "[7,0]")
+  const atOffset = (offset: number) => sqlws.withParams(event, [sqlws.symbolic(), sqlws.fixed(offset)])
+  const report = await verifier.verify(atOffset(0), (law) => [law.unique("customer_id")])
+  const [result] = report.results
+  assert.ok(result?.status === "violated")
+  assert.equal(result.counterexample.output.rows.length, 2)
+  assert.deepEqual(result.counterexample.parameters.get(2), { Int: "0" })
+  await verifier.assert(atOffset(0), (law) => [law.notNull("customer_id")])
+  await assert.rejects(verifier.verify(atOffset(1), (law) => [law.unique("customer_id")]), /OFFSET/)
+})
+
 test("statements sqlws cannot check raise CheckError", realVerifier, async () => {
   const verifier = await open()
   const cases = [
