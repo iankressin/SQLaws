@@ -1,4 +1,4 @@
-# sqlws
+# SQLaws
 
 **Find the rows that break your SQL.**
 
