@@ -6,6 +6,7 @@ use sqlws_ir::{
     RelationalExpression, ScalarExpression, SqlType, TableQualifier, UnaryOp,
 };
 
+use super::aggregate::Aggregates;
 use super::analyze::{Names, sql_type};
 use super::compare::Operand;
 use super::expr::ExprCx;
@@ -181,7 +182,7 @@ impl Lowerer<'_> {
         let (right, targets) = isolate(input, columns, outer);
         let schema = self.join_scope(&left, &right);
         let names = Names::Correlated { inner: &inner, outer, targets: &targets };
-        let mut cx = ExprCx { scope: &schema, names, aggs: None };
+        let mut cx = ExprCx { scope: &schema, names, aggs: Aggregates::Unavailable };
         let matched = if let Some(operand) = test.operand {
             let eq = self.in_comparison(operand, outer, select, &mut cx)?;
             Some(if test.kind == JoinKind::Anti { true_or_unknown(eq) } else { eq })

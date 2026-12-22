@@ -4,7 +4,7 @@ use std::fmt::{self, Debug, Display};
 use serde::de::DeserializeOwned;
 use serde::de::value::{Error, StrDeserializer};
 use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
-use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
+use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore, When};
 use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{
@@ -349,6 +349,7 @@ fn null_tests_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
         (bin(Add, col("amount"), null()), "add_null", Int, true),
         (bin(Sub, col("amount"), col("discount")), "sub_nullable", Int, true),
         (bin(Add, col("amount"), int(1)), "add_non_null", Int, false),
+        (bin(When, eq(col("amount"), int(1)), col("amount")), "when_non_null", Int, true),
         (Expr::unary(Neg, col("discount")), "neg_nullable", Int, true),
         (Expr::unary(Not, col("active")), "not_nullable", Bool, true),
     ];
@@ -965,6 +966,7 @@ mod display {
         for (expr, text) in [
             (conjunction, "([o.note] LIKE <'a%'> ESCAPE '!') AND ([a] = (-(<-5>)))"),
             (neg(5), "-<5>"),
+            (Expr::binary(When, col("a"), int(1)), "CASE WHEN [a] THEN <1> END"),
         ] {
             assert_eq!(InDialect(&expr, &Bracketed).to_string(), text);
         }
@@ -1071,6 +1073,14 @@ mod display {
             (un(Neg, bin(Add, col("a"), col("b"))), "-(a + b)"),
             (un(Neg, un(Neg, col("x"))), "-(-x)"),
             (un(IsNull, eq(col("a"), col("b"))), "(a = b) IS NULL"),
+            (
+                bin(
+                    Add,
+                    bin(When, bin(Or, col("a"), col("b")), bin(Sub, col("c"), col("d"))),
+                    int(1),
+                ),
+                "(CASE WHEN a OR b THEN c - d END) + 1",
+            ),
         ] {
             assert_eq!(expr.to_string(), expected);
         }

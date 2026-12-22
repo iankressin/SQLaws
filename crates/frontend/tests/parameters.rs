@@ -471,6 +471,22 @@ fn explicit_casts_type_a_parameter() {
 }
 
 #[test]
+fn a_grouping_expression_matches_only_the_same_parameter_positions() {
+    let query = |selected: &str| {
+        format!("SELECT id + {selected} AS id, COUNT(*) AS n FROM orders GROUP BY id + $1")
+    };
+    let value = |index| fixed(index, Literal::Int(2));
+    let both = [value(1), value(2)];
+    lower("SELECT id + $1 AS id, COUNT($2 + id) AS n FROM orders GROUP BY id + $1", &both).unwrap();
+    lower(&query("$1"), &[typed(1, INT)]).unwrap();
+    for (selected, specs) in [("$2", both.to_vec()), ("2", vec![value(1)])] {
+        let error = lower(&query(selected), &specs).err().map(|error| error.to_string());
+        let expected = "unsupported SQL construct: ungrouped column `id` in aggregate query";
+        assert_eq!(error.as_deref(), Some(expected), "{selected}");
+    }
+}
+
+#[test]
 fn a_fixed_zero_offset_retains_every_row_and_parameter() {
     let base = "SELECT id FROM orders";
     for sql in [base.to_owned(), format!("{base} ORDER BY id LIMIT 2")] {

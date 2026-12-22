@@ -196,7 +196,7 @@ impl Lowerer<'_> {
 
     fn range_constructor_args<'f>(&self, func: &'f Function) -> Result<Vec<&'f Expr>> {
         let span = func.span();
-        self.reject_call_modifiers(func, "FILTER clause")?;
+        self.reject_call_modifiers(func, Some("FILTER clause"))?;
         let FunctionArguments::List(FunctionArgumentList { duplicate_treatment, args, clauses }) =
             &func.args
         else {

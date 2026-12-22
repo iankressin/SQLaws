@@ -67,6 +67,12 @@ pub(super) struct SortKey {
     span: Span,
 }
 
+impl SortKey {
+    pub(super) const fn expr_mut(&mut self) -> &mut ScalarExpression {
+        &mut self.key.expr
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct LimitCount {
     id: LimitId,
@@ -226,7 +232,7 @@ impl Lowerer<'_> {
             }
         }
         if let Expr::Function(func) = expr {
-            let key = aggs.order_aggregate(self, func, scope.from, scope.input)?;
+            let key = aggs.order_aggregate(self, func, scope.from)?;
             if scope.distinct && !scope.items.iter().any(|item| item.expr == key) {
                 return Err(self.unsupported("ORDER BY key missing from SELECT DISTINCT", span));
             }

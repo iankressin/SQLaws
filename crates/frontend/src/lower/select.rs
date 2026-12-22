@@ -15,7 +15,7 @@ use crate::temporal::SessionSettings;
 use super::aggregate::{self, SelectAggregates};
 use super::coalesce::is_coalesce;
 use super::integer::{Projection, ProjectionType};
-use super::order::{self, LimitCount, OrderScope};
+use super::order::{self, LimitCount, OrderScope, SortKey};
 use super::output::{ProjectionMode, disambiguate_repeated_labels};
 use super::parameters::Parameters;
 use super::parse::{QualifiedNameRole, parse_query};
@@ -201,6 +201,7 @@ impl Lowerer<'_> {
             input = self.lower_where(input, predicate, &scope, &from_scope)?;
         }
         let mut aggs = SelectAggregates::new(self, &input, group_by, &from_scope, select_span)?;
+        let scope = aggs.grouping_scope(scope);
         let lower_item = |item| {
             if mode == ProjectionMode::Descriptor
                 && let Some(item) = self.describe_item(item, &from_scope, &mut aggs)?
@@ -220,9 +221,11 @@ impl Lowerer<'_> {
             from: &from_scope,
             distinct: select_distinct,
         };
-        let keys = self.lower_order_by(order, &order_scope, &mut aggs)?;
+        let mut keys = self.lower_order_by(order, &order_scope, &mut aggs)?;
         if aggs.is_aggregate() {
-            input = aggs.finish(self, input, select_span)?;
+            let items = items.iter_mut().map(|item| &mut item.expr);
+            let outputs = items.chain(keys.iter_mut().map(SortKey::expr_mut));
+            input = aggs.finish(self, input, select_span, outputs)?;
         }
         if !keys.is_empty() {
             let rows = self.plan_schema(&input, select_span)?;
@@ -344,7 +347,7 @@ impl Lowerer<'_> {
                 expr.span(),
             )?;
         }
-        let modifier = self.projected_type(expr, &lowered, from_scope, aggs)?;
+        let modifier = self.projected_type(expr, &lowered, from_scope, Some(aggs))?;
         Ok(PendingItem::Projection((ProjectionItem { expr: lowered, alias }, modifier)))
     }
 

@@ -68,7 +68,7 @@ impl Lowerer<'_> {
             let name = self.single_ident(&function.name, "qualified function name")?;
             let alias = ColumnName::new(self.dialect.normalize(name));
             let lowered = aggs.aggregate(self, function, Some(&alias), scope)?;
-            let ty = self.projected_type(expr, &lowered, scope, aggs)?;
+            let ty = self.projected_type(expr, &lowered, scope, Some(aggs))?;
             return Ok(Some((ProjectionItem { expr: lowered, alias }, ty)));
         }
         let Some(cast) = self.typed_constant(unwrap_nested(expr))? else { return Ok(None) };

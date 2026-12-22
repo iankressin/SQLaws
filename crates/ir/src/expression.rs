@@ -97,6 +97,8 @@ pub enum BinaryOp {
     Add,
     Sub,
     Coalesce,
+    /// The right operand where the left one is `TRUE`, otherwise `NULL`.
+    When,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

@@ -4,7 +4,7 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlType, UnaryOp};
 
-use super::aggregate::SelectAggregates;
+use super::aggregate::{Aggregates, SelectAggregates};
 use super::analyze::{ColumnBinding, Names, sql_type};
 use super::coalesce::is_coalesce;
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
@@ -17,13 +17,15 @@ use crate::schema::OpaqueNulls;
 pub(super) struct ExprCx<'c> {
     pub(super) scope: &'c OutputSchema,
     pub(super) names: Names<'c>,
-    pub(super) aggs: Option<&'c mut SelectAggregates>,
+    pub(super) aggs: Aggregates<'c>,
 }
 
 impl ExprCx<'_> {
     pub(super) fn read_column(&mut self, column: ColumnBinding) -> ScalarExpression {
-        if let Some(aggs) = &mut self.aggs {
-            aggs.record_column(column.clone());
+        match &mut self.aggs {
+            Aggregates::Unavailable => {}
+            Aggregates::Select(aggs) => aggs.record_column(column.clone()),
+            Aggregates::Above { forms, .. } => forms.push(column.form),
         }
         ScalarExpression::Column(column.target)
     }
@@ -37,6 +39,7 @@ impl Lowerer<'_> {
         from_scope: &FromScope,
         aggs: Option<&mut SelectAggregates>,
     ) -> Result<ScalarExpression> {
+        let aggs = aggs.map_or(Aggregates::Unavailable, Aggregates::Select);
         self.lower_expr(expr, &mut ExprCx { scope, names: Names::Local(from_scope), aggs })
     }
 
@@ -44,6 +47,13 @@ impl Lowerer<'_> {
         let expr = unwrap_nested(expr);
         if let Some(column) = self.bind_column(expr, cx.names)? {
             return Ok(cx.read_column(column));
+        }
+        // PostgreSQL: matches an expression with the grouping keys before its operands.
+        if let Aggregates::Select(aggs) = &cx.aggs
+            && aggs.groups_expressions()
+            && let Some(key) = aggs.grouping_key(self, expr, cx.names.scope())
+        {
+            return Ok(key);
         }
         if let Some(parameter) = self.parameter_use(expr)? {
             return self.parameter_value(parameter, None);
@@ -81,12 +91,12 @@ impl Lowerer<'_> {
         cx: &ExprCx<'_>,
         span: Span,
     ) -> Result<Option<OutputSchema>> {
-        cx.aggs
-            .as_deref()
-            .filter(|aggs| aggs.is_aggregate())
-            .map(|aggs| aggs.output_schema(cx.scope))
-            .transpose()
-            .map_err(|source| self.ir_error(source, span))
+        match &cx.aggs {
+            Aggregates::Select(aggs) if aggs.is_aggregate() => {
+                aggs.output_schema(self, span).map(Some)
+            }
+            Aggregates::Unavailable | Aggregates::Select(_) | Aggregates::Above { .. } => Ok(None),
+        }
     }
 
     pub(super) fn comparison_scope(
@@ -228,13 +238,16 @@ impl Lowerer<'_> {
             return self.lower_coalesce(func, cx);
         }
         self.reject_clock_function(func, span)?;
-        if let Some(aggs) = &mut cx.aggs {
-            return aggs.aggregate(self, func, None, cx.names.scope());
+        match &mut cx.aggs {
+            Aggregates::Select(aggs) => aggs.aggregate(self, func, None, cx.names.scope()),
+            Aggregates::Above { clause, .. } => Err(self.unsupported_row_function(func, *clause)),
+            Aggregates::Unavailable if func.over.is_some() => {
+                Err(self.unsupported("window function (OVER)", span))
+            }
+            Aggregates::Unavailable => {
+                Err(self.unsupported(format!("function `{}` outside SELECT", func.name), span))
+            }
         }
-        if func.over.is_some() {
-            return Err(self.unsupported("window function (OVER)", span));
-        }
-        Err(self.unsupported(format!("function `{}` outside SELECT", func.name), span))
     }
 
     pub(super) fn lower_literal(&self, value: &ValueWithSpan) -> Result<Literal> {

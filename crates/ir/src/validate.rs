@@ -354,6 +354,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
     let promoted = promotes_to_numeric(left.sql(), right.sql());
     let (operand_ty, result_ty, context) = match op {
         BinaryOp::Coalesce => return typecheck_coalesce(left, right),
+        BinaryOp::When => return typecheck_when(left, right),
         BinaryOp::Eq
         | BinaryOp::Neq
         | BinaryOp::Lt
@@ -420,6 +421,12 @@ fn ordering_operand_type(left: Typed, right: Typed) -> SqlType {
     orderable.unwrap_or(SqlType::Int)
 }
 
+// SQL: CASE without ELSE is NULL where its condition is FALSE or UNKNOWN.
+fn typecheck_when(condition: Typed, value: Typed) -> Result<Typed, IrError> {
+    require_operand_type(condition, Some(SqlType::Bool), TypeContext::LogicalOperand)?;
+    Ok(Typed::known(value.ty.unwrap_or_else(|| SqlType::Text.into()), true))
+}
+
 fn require_operand_type(
     operand: Typed,
     expected: Option<SqlType>,
@@ -436,7 +443,7 @@ fn require_operand_type(
 #[cfg(test)]
 mod tests {
     use super::{Typed, typecheck_binary};
-    use crate::{BinaryOp, ColumnType, IrError, NumericTypmod, SqlType};
+    use crate::{BinaryOp, ColumnType, IrError, NumericTypmod, SqlType, TypeContext};
 
     #[test]
     fn coalesce_needs_a_common_type_and_is_nullable_only_if_both_inputs_are() {
@@ -459,6 +466,25 @@ mod tests {
                 Err(IrError::TypeMismatch { .. })
             ));
         }
+    }
+
+    #[test]
+    fn a_conditional_value_is_nullable_and_keeps_its_type() {
+        let typmod = NumericTypmod::new(12, 2).unwrap();
+        let condition = Typed::known(SqlType::Bool, false);
+        for ty in [SqlType::Int.into(), SqlType::Opaque.into(), ColumnType::numeric(Some(typmod))] {
+            for condition in [condition, Typed::UNTYPED_NULL] {
+                let result = typecheck_binary(BinaryOp::When, condition, Typed::known(ty, false));
+                assert_eq!(result, Ok(Typed::known(ty, true)));
+            }
+        }
+        let untyped = typecheck_binary(BinaryOp::When, condition, Typed::UNTYPED_NULL);
+        assert_eq!(untyped, Ok(Typed::known(SqlType::Text, true)));
+        let int = Typed::known(SqlType::Int, false);
+        assert!(matches!(
+            typecheck_binary(BinaryOp::When, int, int),
+            Err(IrError::TypeMismatch { context: TypeContext::LogicalOperand, .. })
+        ));
     }
 
     #[test]

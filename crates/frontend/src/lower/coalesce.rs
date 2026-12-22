@@ -49,7 +49,7 @@ impl Lowerer<'_> {
         func: &Function,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        self.reject_call_modifiers(func, "COALESCE FILTER clause")?;
+        self.reject_call_modifiers(func, Some("COALESCE FILTER clause"))?;
         let [first, second] = self.coalesce_arguments(func)?;
         let left = self.lower_operand(first, cx)?;
         let right = self.lower_operand(second, cx)?;

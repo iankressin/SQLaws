@@ -87,7 +87,7 @@ impl Lowerer<'_> {
         expr: &Expr,
         lowered: &ScalarExpression,
         scope: &FromScope,
-        aggs: &SelectAggregates,
+        aggs: Option<&SelectAggregates>,
     ) -> Result<ProjectionType> {
         let expr = unwrap_nested(expr);
         if let Some(typmod) = self.literal_modifier(expr, lowered)? {
@@ -115,7 +115,7 @@ impl Lowerer<'_> {
         }
         let integer = match lowered {
             ScalarExpression::Column(column) => {
-                return aggs.result_type(column).ok_or_else(|| {
+                return aggs.and_then(|aggs| aggs.result_type(column)).ok_or_else(|| {
                     self.ir_error(IrError::UnknownColumn(column.clone()), expr.span())
                 });
             }

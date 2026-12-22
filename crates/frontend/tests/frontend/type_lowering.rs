@@ -826,6 +826,33 @@ fn coalesce_preserves_only_matching_declared_numeric_modifiers() {
 }
 
 #[test]
+fn computed_aggregate_arguments_keep_integer_width_and_numeric_scale() {
+    assert_outcomes(
+        SCHEMA,
+        "
+WITH t AS (SELECT SUM(id + 1) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s numeric
+WITH t AS (SELECT MAX(id + 1) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s int
+WITH t AS (SELECT MAX(id + 3000000000) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s numeric
+WITH t AS (SELECT id + 3000000000 AS k FROM ledger GROUP BY id + 3000000000) SELECT SUM(k) AS s FROM t | s numeric
+WITH t AS (SELECT id + 1 AS k FROM ledger GROUP BY id + 1) SELECT SUM(k) AS s FROM t | s int
+WITH t AS (SELECT id + NULL::bigint AS k FROM ledger GROUP BY id + NULL::int, id + NULL::bigint) SELECT SUM(k) AS s FROM t | s numeric
+WITH t AS (SELECT id + NULL::int AS k FROM ledger GROUP BY id + NULL::bigint, id + NULL::int) SELECT SUM(k) AS s FROM t | s int
+SELECT AVG(COALESCE(amount, amount)) AS m, SUM(amount + fee) AS s FROM ledger | m numeric, s numeric
+WITH t AS (SELECT MAX(id) FILTER (WHERE id > 1) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s int
+WITH t AS (SELECT SUM(id) FILTER (WHERE id > 1) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s numeric
+SELECT AVG(amount) FILTER (WHERE id > 1) AS m, SUM(amount) FILTER (WHERE id > 1) AS s FROM ledger | m numeric, s numeric
+SELECT AVG(COALESCE(amount, 0)) AS m FROM ledger | unsupported
+SELECT AVG(COALESCE(amount, fee)) AS m FROM ledger | unsupported
+SELECT event_day <= '2026-01-01' AS early, COUNT(*) AS n FROM events GROUP BY event_day <= DATE '2026-01-01' | early bool, n int not null
+",
+    );
+    let query =
+        "SELECT COALESCE(amount, amount) AS k FROM ledger GROUP BY COALESCE(amount, amount)";
+    let scale = Some(sqlws_ir::NumericTypmod::new(10, 2).unwrap());
+    assert_eq!(lower_ok(SCHEMA, query).output_schema.columns[0].ty.typmod, scale);
+}
+
+#[test]
 fn coalesce_rejects_invalid_calls_and_unmodeled_conversions() {
     for expr in [
         "COALESCE()",

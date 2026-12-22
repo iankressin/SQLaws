@@ -86,6 +86,10 @@ fn binary(
     if op == BinaryOp::Coalesce && !left.is_null() {
         return Ok(left);
     }
+    // SQL: CASE evaluates a result only when its condition is TRUE.
+    if op == BinaryOp::When {
+        return if truth(left)? == Some(true) { right() } else { Ok(CellValue::Null) };
+    }
     let right = right()?;
     match op {
         BinaryOp::And => Ok(truth_cell(kleene_and(truth(left)?, truth(right)?))),
@@ -100,7 +104,7 @@ fn binary(
         BinaryOp::Like | BinaryOp::ILike => like(op, &left, &right),
         BinaryOp::Add => arithmetic(&left, &right, i128::checked_add, numeric_sum),
         BinaryOp::Sub => arithmetic(&left, &right, i128::checked_sub, numeric_difference),
-        BinaryOp::Coalesce => Ok(right),
+        BinaryOp::Coalesce | BinaryOp::When => Ok(right),
     }
 }
 
@@ -324,7 +328,7 @@ fn numeric_sum(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::BinaryOp::{Add, And, Coalesce, Gte, Lte, Or, Sub, TextBefore};
+    use sqlws_ir::BinaryOp::{Add, And, Coalesce, Gte, Lte, Or, Sub, TextBefore, When};
     use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
     use sqlws_ir::{
         CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, Row, ScalarExpression,
@@ -457,6 +461,24 @@ mod tests {
             (binary(Coalesce, TRUE, fallback.clone()), Ok(true)),
             (binary(Coalesce, FALSE, fallback.clone()), Ok(false)),
             (binary(Coalesce, NULL, fallback), Err(WorldError::Overflow)),
+        ]);
+    }
+
+    #[test]
+    fn a_conditional_value_is_read_only_when_its_condition_is_true() {
+        let row =
+            OnRow(&[("v", CellValue::Numeric(numeric("99999999999999999999999999999999999999")))]);
+        let sum = || binary(Add, column("v"), column("v"));
+        let when = |condition, value| binary(When, condition, value);
+        row.check([
+            (when(TRUE, TRUE), Ok(true)),
+            (when(TRUE, FALSE), Ok(false)),
+            (unary(IsNull, when(TRUE, NULL)), Ok(true)),
+            (unary(IsNull, when(FALSE, sum())), Ok(true)),
+            (unary(IsNull, when(NULL, sum())), Ok(true)),
+            (unary(IsNull, when(TRUE, sum())), Err(WorldError::Overflow)),
+            (eq(when(TRUE, column("v")), column("v")), Ok(true)),
+            (when(int(1), TRUE), Err(WorldError::NotBoolean { value: CellValue::Int(1) })),
         ]);
     }
 
