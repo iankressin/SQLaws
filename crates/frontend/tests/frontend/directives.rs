@@ -770,7 +770,7 @@ Ir | preserves_sum(o.amount -> total) | SELECT o.id, o.amount AS total FROM orde
 Ir | preserves_sum(staging.amount -> total) | WITH staging AS (SELECT id, amount FROM orders)\nSELECT id, amount AS total FROM staging | unknown table `staging`
 Ir | preserves_sum(orders.amount -> label) | SELECT id, 'tag' AS label FROM orders | type mismatch in PreservesSum output column: expected INT, found TEXT
 Ir | no_overlap(open_time, close_time, by = (token, token)) | SELECT * FROM candles | duplicate column name `token`
-Law | finite(status) | SELECT hash, status FROM transactions | `finite`: `status` is INT, but the law needs NUMERIC
+Law | finite(hash) | SELECT hash, status FROM transactions | `finite`: `hash` is TEXT, but the law needs INT or NUMERIC
 Law | foreign_key(a -> t.b) | SELECT id FROM orders | `foreign_key` has no law form
 Law | no_overlap(token, close_time) | SELECT * FROM candles | `no_overlap`: `token` is TEXT, which has no ordering
 Law | no_overlap(open_date, close_at) | SELECT * FROM candles | `no_overlap`: range bound `open_date` is DATE, but `close_at` is TIMESTAMP
@@ -812,6 +812,12 @@ fn unresolvable_refused_and_self_join_filtered_laws_are_errors_at_the_directive_
     assert_eq!(span_text(sql, &err), "@law not_null(missing_col)");
     let missing = ColumnRef::unqualified(ColumnName::new("missing_col"));
     assert_eq!(ir_source(&err), &IrError::UnknownColumn(missing));
+}
+
+#[test]
+fn finite_binds_an_integer_output() {
+    let sql = header(["finite(status)"], "SELECT status FROM transactions");
+    assert_eq!(labels(&prepare(&catalog(), &sql)), ["finite(status)"]);
 }
 
 #[test]

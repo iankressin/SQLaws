@@ -314,8 +314,9 @@ GROUP BY order_id;
 
 ### `finite`
 
-A table can use `NOT NULL` and `CHECK` to restrict stored amounts. This law also checks calculated `numeric` results. It rejects `NULL` and PostgreSQL's [special numeric values](https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-NUMERIC-DECIMAL) `NaN`, `Infinity` and `-Infinity`.
+Every integer is finite, so `finite(column)` checks only for `NULL` on an `int` output. This is equivalent to `not_null(column)`. For a `numeric` output, the law also rejects PostgreSQL's [special numeric values](https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-NUMERIC-DECIMAL) `NaN`, `Infinity` and `-Infinity`.
 
+- `-- @law finite(total)` fails for `SUM(score) AS total` when every score on a team is `NULL`. Use `COALESCE(SUM(score), 0) AS total` if the team should get zero points.
 - `-- @law finite(amount)` accepts a payment of `12.50` and rejects `NaN`, which would pass `not_null(amount)`.
 - `-- @law finite(net)` checks `amount - refund AS net`. If both values are `Infinity`, the result is `NaN`.
 
@@ -717,7 +718,7 @@ Put at least one `-- @law` above the statement. A law can span consecutive `--` 
 | `-- @law no_overlap(start, end[, by = (a, b)])` | No two output rows share overlapping half-open `[start, end)` ranges. With `by = (k1, k2)` (or `by = key`), ranges are checked within each key group, and `NULL` keys form one group (`IS NOT DISTINCT FROM`). An empty range `[x, x)`, an inverted range (`start > end`), and a range with a `NULL` bound overlap nothing. `start` and `end` must have compatible orderable types (`int`/`numeric`, `date`, `timestamp`, or `timestamptz`). |
 | `-- @law at_most_once([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has at most as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
 | `-- @law at_least_once([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has at least as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
-| `-- @law finite(column)` | `numeric` output column `column` is never `NULL`, `NaN`, `Infinity` or `-Infinity`. |
+| `-- @law finite(column)` | For `int` output, this is equivalent to `not_null(column)`. For `numeric` output, it rejects `NULL`, `NaN`, `Infinity` and `-Infinity`. |
 | `-- @law returns(columns = N or name [type], ...)` | Checks the output width, ordered names, or ordered names and sqlws types, even on empty input. Numeric precision and scale must match. Use `not_null` separately. |
 | `-- @law same_as("query.sql")` | Compares rows and copy counts with a reference query on the same inputs. Matches NULLs by position and ignores labels and display order. A tie that changes either result is inconclusive. |
 | `-- @law deterministic()` | Checks that every legal choice at a LIMIT cutoff produces the same visible rows and copy counts. Ignores display order. |
@@ -750,7 +751,7 @@ Supported column types are `int`, `bool`, `text`, [`numeric`, `numeric(p)`, `num
 | `no_overlap` | `table`, `start`, `end` | `schema` (default `"public"`), `by` (array of column names, e.g. `by = ["token", "interval"]`). No two rows in the same `by` key group (`NULL` keys form one group) have overlapping half-open `[start, end)` ranges. Empty `[x, x)`, inverted (`start > end`), and `NULL`-bounded ranges overlap nothing. |
 | `at_most_once` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["symbol", "token"]]`). `output_table` has at most as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count, whole-table or per `by` key group. `filtered = true` is rejected. |
 | `at_least_once` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["symbol", "token"]]`). `output_table` has at least as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count, whole-table or per `by` key group. `filtered = true` is rejected. |
-| `finite` | `table`, `column` | `schema` (default `"public"`). The `numeric` column never holds `NULL`, `NaN`, `Infinity` or `-Infinity`. |
+| `finite` | `table`, `column` | `schema` (default `"public"`). For `int`, this is equivalent to the `not_null` axiom. For `numeric`, it forbids `NULL`, `NaN`, `Infinity` and `-Infinity`. |
 
 </details>
 
@@ -1053,7 +1054,7 @@ Aggregates over member mask `m_i`: `COUNT(*)` is `Σ ite(m_i, 1, 0)`; `COUNT(c)`
 
 `MIN` and `MAX` skip NULLs and return a value of the input type. They return NULL if no non-NULL member remains. `ALL` and `DISTINCT` give the same result. For numeric columns, `MAX` selects NaN if present, and `MIN` selects NaN only if every non-NULL input is NaN.
 
-**Axioms and laws as probes.** Every axiom and law compiles to relational probe plans whose rows represent violations (`not_null` filters `col IS NULL`, `finite` filters `NULL`/`NaN`/`±Infinity`, `unique` groups and keeps `COUNT(*) > 1`, `foreign_key` keeps unmatched child keys, totals laws compare totals overall or via paired grouped `LEFT JOIN` probes for `by`, and `no_overlap` uses one grouped probe for duplicate ranges plus one self-join probe for distinct overlapping ranges). The solver asserts that no axiom probe row is present and at least one law probe row is present; the first present probe row is the counterexample witness.
+**Axioms and laws as probes.** Every axiom and law compiles to relational probe plans whose rows represent violations. Both `not_null` and `finite` select rows where `col IS NULL`. For `numeric` columns, `finite` also selects rows containing `NaN`, `Infinity` or `-Infinity`. `unique` groups and keeps `COUNT(*) > 1`, `foreign_key` keeps unmatched child keys, totals laws compare totals overall or via paired grouped `LEFT JOIN` probes for `by`, and `no_overlap` uses one grouped probe for duplicate ranges plus one self-join probe for distinct overlapping ranges. The solver asserts that no axiom probe row is present and at least one law probe row is present. The first present probe row is the counterexample witness.
 
 #### DuckDB oracle testing
 
