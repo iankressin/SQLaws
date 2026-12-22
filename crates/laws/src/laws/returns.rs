@@ -22,7 +22,7 @@ impl Law for Returns {
 
     const DOC: LawDoc = LawDoc {
         name: "returns",
-        meaning: "Checks the output width, ordered names, or ordered names and sqlws types, even on empty input. Numeric precision and scale must match. Use `not_null` separately.",
+        meaning: "Checks the column count, ordered names, or ordered names and types, even on empty input. Type names are case-insensitive. `int`, `bigint`, `int8`, `smallint`, `int2` and `int4` all match and display as `integer` regardless of width. `varchar` matches and displays as `text`. `varchar(n)` is unsupported. Numeric precision and scale must match exactly. Use `not_null` separately.",
     };
 
     const PARAMS: Params = Params {

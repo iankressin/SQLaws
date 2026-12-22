@@ -78,7 +78,21 @@ SELECT player_id, score FROM players;
 SELECT player_id, score::text AS score FROM players WHERE FALSE;
 ```
 
-Use double quotes for case-sensitive names. Specify a type for every column or leave all types off. `integer` (`int`) covers all integer widths and `text` includes `varchar` of any length. Other types are `boolean` (`bool`), `date`, `timestamp`, `timestamptz` and `numeric` (`decimal`). Precision and scale must match exactly. For example, `returns(total numeric(12, 2))` rejects an unconstrained `numeric`. A nullable column can pass. Add `not_null(score)` to check its values.
+Use double quotes for case-sensitive column names. Specify a type for every column or leave all types off. A nullable column can pass. Add `not_null(score)` to check its values.
+
+| Type names in `returns` (case-insensitive) | Name in labels and mismatch messages |
+| --- | --- |
+| `integer`, `int`, `bigint`, `int8`, `smallint`, `int2`, `int4` | `integer` |
+| `text`, `varchar` | `text` |
+| `boolean`, `bool` | `boolean` |
+| `numeric`, `decimal` | `numeric` |
+| `date`, `timestamp`, `timestamptz` | Each keeps its own name |
+
+`returns(n bigint)` matches `COUNT(*) AS n` and displays as `returns(n integer)`. It also matches an ordinary `integer` column named `n` because `returns` does not check integer width.
+
+Use `varchar` or `text` for text of any length. `returns` rejects `varchar(n)` because the output schema does not track length limits.
+
+Numeric precision and scale must match exactly. For example, `returns(total numeric(12, 2))` rejects an unconstrained `numeric`.
 
 The schema stores every integer column as `int`. When a result type depends on the source width, sqlws assumes a PostgreSQL `integer` base column. For example, `SUM` of a stored `bigint` returns `numeric` in PostgreSQL. If that distinction matters, the schema alone cannot verify it. For a known `bigint` expression such as `COUNT(*)`, sqlws tracks the wider type through CTEs and reports `SUM` of that count as `numeric`.
 
@@ -776,7 +790,7 @@ Put at least one `-- @law` above the statement. A law can span consecutive `--` 
 | `-- @law at_most_once([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has at most as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
 | `-- @law at_least_once([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has at least as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
 | `-- @law finite(column)` | For `int` output, this is equivalent to `not_null(column)`. For `numeric` output, it rejects `NULL`, `NaN`, `Infinity` and `-Infinity`. |
-| `-- @law returns(columns = N or name [type], ...)` | Checks the output width, ordered names, or ordered names and sqlws types, even on empty input. Numeric precision and scale must match. Use `not_null` separately. |
+| `-- @law returns(columns = N or name [type], ...)` | Checks the column count, ordered names, or ordered names and types, even on empty input. Type names are case-insensitive. `int`, `bigint`, `int8`, `smallint`, `int2` and `int4` all match and display as `integer` regardless of width. `varchar` matches and displays as `text`. `varchar(n)` is unsupported. Numeric precision and scale must match exactly. Use `not_null` separately. |
 | `-- @law same_as("query.sql")` | Compares rows and copy counts with a reference query on the same inputs. Matches NULLs by position and ignores labels and display order. A tie that changes either result is inconclusive. |
 | `-- @law deterministic()` | Checks that every legal choice at a LIMIT cutoff produces the same visible rows and copy counts. Ignores display order. |
 | `-- @law on_empty(zero or null or no_rows)` | Checks the result when every source table is empty. `zero` and `null` require one row and one column. `no_rows` accepts any width. Uses mathematical integers and does not check overflow. |
