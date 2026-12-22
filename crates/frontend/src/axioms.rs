@@ -1,17 +1,17 @@
 use std::fmt;
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
-use sqlws_ir::{Catalog, Claim, ColumnName, LawName, RelationName, SchemaName};
+use sqlws_ir::{Claim, ColumnName, LawName, RelationName, SchemaName};
 use sqlws_laws::{
     Call, Form, Host, LawError, OutputContract, Param, Params, Site, Value, axiom_subject, bind,
     forms, params,
 };
 
+use crate::Dialect;
 use crate::directives::laws_with_form;
 use crate::error::{FrontendError, law_error};
 use crate::host::SessionHost;
-use crate::schema::{named_column_type, validate_identifier};
-use crate::temporal::SessionSettings;
+use crate::schema::{SchemaSpec, named_column_type, validate_identifier};
 
 const KIND: &str = "kind";
 
@@ -47,17 +47,40 @@ pub struct LawCall(pub Call);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AxiomCall(pub Call);
 
+#[derive(Debug)]
+pub(crate) struct SchemaAxiom(pub(crate) Call);
+
 impl<'de> Deserialize<'de> for LawCall {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let entry = deserializer.deserialize_map(DeclarationVisitor(Form::Law))?;
-        declared_call(Form::Law, entry).map(Self)
+        declared_call(Form::Law, entry).map(|(call, _)| Self(call))
     }
 }
 
 impl<'de> Deserialize<'de> for AxiomCall {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let entry = deserializer.deserialize_map(DeclarationVisitor(Form::Axiom))?;
-        declared_call(Form::Axiom, entry).map(Self)
+        let (call, params) = declared_call(Form::Axiom, entry)?;
+        Ok(Self(with_default_schemas(call, &params, &SchemaName::public())))
+    }
+}
+
+impl AxiomCall {
+    /// Defers omitted schema names until binding against the selected session.
+    ///
+    /// # Errors
+    /// Rejects malformed axiom declarations.
+    pub fn deserialize_for_schema<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        SchemaAxiom::deserialize(deserializer).map(|SchemaAxiom(call)| Self(call))
+    }
+}
+
+impl<'de> Deserialize<'de> for SchemaAxiom {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entry = deserializer.deserialize_map(DeclarationVisitor(Form::Axiom))?;
+        declared_call(Form::Axiom, entry).map(|(call, _)| Self(call))
     }
 }
 
@@ -85,27 +108,71 @@ impl<'de> Visitor<'de> for DeclarationVisitor {
     }
 }
 
-fn declared_call<E: de::Error>(form: Form, entry: toml::Table) -> Result<Call, E> {
+fn declared_call<E: de::Error>(form: Form, entry: toml::Table) -> Result<(Call, Params), E> {
     let (law, params) = declared_law(form, entry.get(KIND))?;
-    read_call(form, law, &params, entry)
+    let call = read_call(form, law, &params, entry)?;
+    Ok((call, params))
+}
+
+pub(crate) fn normalize_call(call: &Call, dialect: Dialect) -> Call {
+    let column = |name: &ColumnName| ColumnName::new(dialect.catalog_ident(name.as_str()));
+    let mut normalized = Call::new(call.law().clone());
+    for (field, value) in call.fields() {
+        let value = match value {
+            Value::Table(name) => {
+                Value::Table(RelationName::new(dialect.catalog_ident(name.as_str())))
+            }
+            Value::Schema(name) => {
+                Value::Schema(SchemaName::new(dialect.catalog_ident(name.as_str())))
+            }
+            Value::Column(name) => Value::Column(column(name)),
+            Value::Columns(names) => Value::Columns(names.iter().map(column).collect()),
+            Value::Pairs(pairs) => {
+                Value::Pairs(pairs.iter().map(|(from, to)| (column(from), column(to))).collect())
+            }
+            Value::Output(OutputContract::Names(names)) => {
+                Value::Output(OutputContract::Names(names.iter().map(column).collect()))
+            }
+            Value::Output(OutputContract::Typed(columns)) => Value::Output(OutputContract::Typed(
+                columns.iter().map(|(name, ty)| (column(name), *ty)).collect(),
+            )),
+            Value::Output(OutputContract::Width(_))
+            | Value::Keyword(_)
+            | Value::Reference(_)
+            | Value::Flag(_) => value.clone(),
+        };
+        normalized = normalized.with(field, value);
+    }
+    normalized
 }
 
 pub(crate) fn bind_axioms(
     calls: &[Call],
-    catalog: &Catalog,
-    session: &SessionSettings,
+    schema: &SchemaSpec,
 ) -> Result<Vec<Claim>, FrontendError> {
-    let host =
-        SessionHost { catalog, session, zero_divisors: None, output: None, references: None };
+    let host = SessionHost {
+        catalog: schema.catalog(),
+        session: schema.session(),
+        zero_divisors: None,
+        output: None,
+        references: None,
+    };
     let mut claims = Vec::with_capacity(calls.len());
     for call in calls {
-        claims.extend(bind_axiom(call, &host).map_err(|error| law_error(error, None))?);
+        let call = normalize_call(call, schema.dialect());
+        let bound = bind_axiom(call, &host, &schema.default_schema);
+        claims.extend(bound.map_err(|error| law_error(error, None))?);
     }
     Ok(claims)
 }
 
-fn bind_axiom(call: &Call, host: &SessionHost<'_>) -> Result<Vec<Claim>, LawError> {
-    let call = with_public_schemas(call.clone(), &params(call.law())?);
+fn bind_axiom(
+    call: Call,
+    host: &SessionHost<'_>,
+    schema: &SchemaName,
+) -> Result<Vec<Claim>, LawError> {
+    let law_params = params(call.law())?;
+    let call = with_default_schemas(call, &law_params, schema);
     let subject = host.relation(&axiom_subject(&call)?)?;
     bind(&call, &Site { subject: &subject, host, form: Form::Axiom })
 }
@@ -146,19 +213,16 @@ fn read_call<E: de::Error>(
     if let Some(field) = fields.iter().find(is_missing) {
         return Err(E::missing_field(field.name));
     }
-    match form {
-        Form::Law => Ok(call),
-        Form::Axiom => Ok(with_public_schemas(call, params)),
-    }
+    Ok(call)
 }
 
-fn with_public_schemas(call: Call, params: &Params) -> Call {
+fn with_default_schemas(call: Call, params: &Params, schema: &SchemaName) -> Call {
     let fields = call_fields(Form::Axiom, params).into_iter();
     fields.filter(|field| field.kind == FieldKind::Schema).fold(call, |call, field| {
         if call.get(field.name).is_some() {
             return call;
         }
-        call.with(field.name, Value::Schema(SchemaName::public()))
+        call.with(field.name, Value::Schema(schema.clone()))
     })
 }
 
@@ -293,13 +357,17 @@ fn invalid_type<E: de::Error>(field: &Field, expected: &str) -> E {
 mod tests {
     use std::collections::BTreeSet;
 
+    use serde::Deserialize;
     use serde::de::value::Error;
-    use sqlws_ir::{ColumnName, ColumnType, LawName, NumericTypmod, SqlType};
+    use sqlws_ir::{ColumnName, ColumnType, LawName, NumericTypmod, SchemaName, SqlType};
     use sqlws_laws::{
         Call, Form, OutputContract, Param, Params, SubjectFields, Value, forms, names, params,
     };
 
-    use super::{call_fields, declared_call, read_call};
+    use super::{
+        AxiomCall, call_fields, declared_call, normalize_call, read_call, with_default_schemas,
+    };
+    use crate::Dialect;
     use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
 
     type Case = (&'static str, Result<Call, &'static str>);
@@ -309,6 +377,32 @@ mod tests {
             let text = format!("{base}\n{extra}");
             let call = read(toml::from_str(&text).unwrap()).map_err(|error| error.to_string());
             assert_eq!(call, expected.clone().map_err(str::to_owned), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn normalization_reaches_maps_and_outputs_and_preserves_non_identifier_values() {
+        let sample = |from: &str, to: &str| {
+            let names = OutputContract::Names(vec![ColumnName::new(from)]);
+            let typed = OutputContract::Typed(vec![(ColumnName::new(to), SqlType::Int.into())]);
+            Call::new(LawName::new("Sample"))
+                .with("Table", Value::table(from))
+                .with("schema", Value::schema(to))
+                .with("column", Value::column(from))
+                .with("columns", Value::columns(&[from, to]))
+                .with("by", Value::pairs(&[(from, to)]))
+                .with("names", Value::Output(names))
+                .with("typed", Value::Output(typed))
+                .with("width", Value::Output(OutputContract::Width(2)))
+                .with("reference", Value::Reference("Before/Query.sql".to_owned()))
+                .with("word", Value::Keyword("Keep"))
+                .with("flag", Value::Flag(true))
+        };
+        let (from, to) = ("Order.ID", "User ID");
+        let call = sample(from, to);
+        for &dialect in Dialect::registered() {
+            let expected = sample(&dialect.catalog_ident(from), &dialect.catalog_ident(to));
+            assert_eq!(normalize_call(&call, dialect), expected, "{dialect:?}");
         }
     }
 
@@ -370,7 +464,12 @@ mod tests {
         ];
         let interval_base = "table = 't'\nstart = 'a'\nend = 'b'";
         let counted_base = "output_table = 'blocks'";
-        let read = |params| move |entry| read_call(Form::Axiom, law(), params, entry);
+        let read = |params| {
+            move |entry| {
+                let call = read_call(Form::Axiom, law(), params, entry)?;
+                Ok(with_default_schemas(call, params, &SchemaName::public()))
+            }
+        };
         assert_reads(read(&KEYED), "table = 't'", &keyed);
         assert_reads(read(&INTERVAL), interval_base, &interval);
         assert_reads(read(&COUNTED), counted_base, &counted);
@@ -465,6 +564,11 @@ mod tests {
             ("kind = 'unique'\ntable = 't'\ncolumns = ['a']", Ok(unique)),
             ("kind = 'unique'\ntable = 't'\ncolumns = ['a']\nnulls_distinct = 'yes'", Err(flag)),
         ];
-        assert_reads(|entry| declared_call(Form::Axiom, entry), "", &cases);
+        let read = |entry| {
+            AxiomCall::deserialize(toml::Value::Table(entry))
+                .map(|AxiomCall(call)| call)
+                .map_err(|error| serde::de::Error::custom(error.message()))
+        };
+        assert_reads(read, "", &cases);
     }
 }

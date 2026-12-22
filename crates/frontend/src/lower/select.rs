@@ -18,7 +18,7 @@ use super::integer::{Projection, ProjectionType};
 use super::order::{self, LimitCount, OrderScope};
 use super::output::{ProjectionMode, disambiguate_repeated_labels};
 use super::parameters::Parameters;
-use super::parse::{QualifiedNameRole, normalize_ident, parse_query};
+use super::parse::{QualifiedNameRole, parse_query};
 use super::rewrite::unwrap_nested;
 use super::scope::{BoundColumn, FromScope};
 use super::{Lowerer, Result, from, subquery};
@@ -83,17 +83,27 @@ pub fn parse_and_lower_sql(
     catalog: &Catalog,
     session: &SessionSettings,
 ) -> Result<LoweredQuery, FrontendError> {
-    lower_sql(sql, catalog, session, &Parameters::default())
+    let query = parse_query(sql, crate::Dialect::default())?;
+    Lowerer::new(sql, catalog, session, &Parameters::default()).lower_query(&query)
+}
+
+impl SchemaSpec {
+    /// Resolves a single SQL query against this schema and its session.
+    ///
+    /// # Errors
+    /// Returns a frontend error for unsupported SQL or invalid bindings.
+    pub fn lower_sql(&self, sql: &str) -> Result<LoweredQuery> {
+        lower_checked_sql(sql, self, &Parameters::default())
+    }
 }
 
 pub(crate) fn lower_sql(
     sql: &str,
-    catalog: &Catalog,
-    session: &SessionSettings,
+    schema: &SchemaSpec,
     parameters: &Parameters,
 ) -> Result<LoweredQuery> {
-    let query = parse_query(sql)?;
-    Lowerer::new(sql, catalog, session, parameters).lower_query(&query)
+    let query = parse_query(sql, schema.dialect())?;
+    Lowerer::for_rows(sql, schema, parameters).lower_query(&query)
 }
 
 pub(crate) fn lower_checked_sql(
@@ -101,7 +111,7 @@ pub(crate) fn lower_checked_sql(
     schema: &SchemaSpec,
     parameters: &Parameters,
 ) -> Result<LoweredQuery> {
-    let query = parse_query(sql)?;
+    let query = parse_query(sql, schema.dialect())?;
     Lowerer::from_schema(sql, schema, parameters).lower_query(&query)
 }
 
@@ -229,6 +239,9 @@ impl Lowerer<'_> {
         let mut output_schema = self.validate_projection(&plan, select_span, order)?;
         for (column, modifier) in output_schema.columns.iter_mut().zip(&modifiers) {
             column.ty.typmod = modifier.typmod;
+            self.dialect.validate_column(column.ty).map_err(|error| {
+                self.unsupported(format!("unsupported output type ({error})"), select_span)
+            })?;
         }
         Ok(Projection { query: LoweredQuery { plan, output_schema }, types: modifiers, labels })
     }
@@ -284,6 +297,11 @@ impl Lowerer<'_> {
                 let alias = if let Some(column) = self.column_ref(expr)? {
                     column.column
                 } else if matches!(unwrap_nested(expr), Expr::Function(func) if is_coalesce(func)) {
+                    self.require(
+                        crate::dialects::Extension::ImplicitLabels,
+                        "COALESCE without an alias",
+                        expr.span(),
+                    )?;
                     ColumnName::new("coalesce")
                 } else {
                     let span = self.span(expr.span());
@@ -292,7 +310,7 @@ impl Lowerer<'_> {
                 (expr, alias, lowered)
             }
             SelectItem::ExprWithAlias { expr, alias } => {
-                let alias = ColumnName::new(normalize_ident(alias));
+                let alias = ColumnName::new(self.dialect.normalize(alias));
                 let lowered = if let Expr::Function(func) = unwrap_nested(expr)
                     && !is_coalesce(func)
                 {
@@ -312,6 +330,13 @@ impl Lowerer<'_> {
                 return Ok(PendingItem::Wildcard { item, options, qualifier: Some(kind) });
             }
         };
+        if matches!(lowered, ScalarExpression::Literal(sqlws_ir::Literal::Null)) {
+            self.require(
+                crate::dialects::Extension::UnknownAsText,
+                "projection with unknown type",
+                expr.span(),
+            )?;
+        }
         let modifier = self.projected_type(expr, &lowered, from_scope, aggs)?;
         Ok(PendingItem::Projection((ProjectionItem { expr: lowered, alias }, modifier)))
     }
@@ -386,7 +411,7 @@ mod tests {
             settings: _,
             format_clause: _,
             pipe_operators: _,
-        } = *parse_query("SELECT a FROM t").expect("query parses");
+        } = *parse_query("SELECT a FROM t", crate::Dialect::default()).expect("query parses");
         let SetExpr::Select(select) = *body else { panic!("expected a SELECT body") };
         let Select {
             select_token: _,

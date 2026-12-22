@@ -57,12 +57,24 @@ impl Lowerer<'_> {
         let scope = grouped.as_ref().unwrap_or(cx.scope);
         let types = [&left, &right].map(|operand| self.operand_type(operand, scope, sql_type));
         self.reject_opaque(types, "COALESCE on an opaque column", func.span())?;
+        if !self.dialect.supports(crate::dialects::Extension::NumericWidening)
+            && types.contains(&Some(SqlType::Numeric))
+        {
+            return Err(self.unsupported("COALESCE with decimal result", func.span()));
+        }
         let target = match types {
-            [Some(a), Some(b)] => wider_type(a, b).ok_or_else(|| {
+            [Some(a), Some(b)] => wider_type(self.dialect, a, b).ok_or_else(|| {
                 self.unsupported(format!("incompatible COALESCE types {a} and {b}"), func.span())
             })?,
             [Some(ty), None] | [None, Some(ty)] => ty,
-            [None, None] => SqlType::Text,
+            [None, None] => {
+                self.require(
+                    crate::dialects::Extension::UnknownAsText,
+                    "COALESCE without a known type",
+                    func.span(),
+                )?;
+                SqlType::Text
+            }
         };
         let left = self.coalesce_operand(left, target, scope, first.span())?;
         let right = self.coalesce_operand(right, target, scope, second.span())?;

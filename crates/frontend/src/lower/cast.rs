@@ -12,6 +12,7 @@ use super::range::RangeType;
 use super::rewrite::unwrap_nested;
 use super::temporal::{TemporalType, TemporalValue};
 use super::{Lowerer, Result};
+use crate::dialects::Extension;
 use crate::error::FrontendError;
 use crate::numeric::{IntegerTarget, cast_numeric_to_integer};
 
@@ -34,6 +35,9 @@ impl Lowerer<'_> {
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         let constant = match expr {
             Expr::Cast { kind, expr: operand, data_type, format } => {
+                if *kind == CastKind::DoubleColon {
+                    self.require(Extension::ExtendedCasts, "double-colon cast", span)?;
+                }
                 let clauses = [
                     (format.is_some().then_some(span), "CAST ... FORMAT"),
                     (is_fallible_cast(kind).then_some(span), "TRY_CAST/SAFE_CAST"),
@@ -49,6 +53,11 @@ impl Lowerer<'_> {
             }
             _ => return Ok(None),
         };
+        if !self.dialect.accepts_cast_type(constant.data_type) {
+            return Err(
+                self.unsupported(format!("cast or literal of type {}", constant.data_type), span)
+            );
+        }
         Ok(Some(constant))
     }
 
@@ -60,7 +69,9 @@ impl Lowerer<'_> {
         let Some(constant) = self.typed_constant(expr)? else {
             return Err(self.unsupported("unsupported expression", expr.span()));
         };
-        if range_type_of(constant.data_type).is_some() {
+        if self.dialect.supports(Extension::Ranges)
+            && range_type_of(self.dialect, constant.data_type).is_some()
+        {
             return Err(self.unsupported("range value outside `<@`/`@>`", constant.span));
         }
         let target = CastTarget::from_data_type(constant.data_type)
@@ -68,6 +79,9 @@ impl Lowerer<'_> {
         let Some(target) = target else {
             return Err(self.unsupported(format!("cast to {}", constant.data_type), constant.span));
         };
+        if !self.dialect.supports(Extension::ExtendedCasts) {
+            return self.exact_cast(&constant, target, cx);
+        }
         match constant.operand {
             ConstantOperand::Text(value) => {
                 let Some(text) = single_quoted_value(value) else {
@@ -82,6 +96,83 @@ impl Lowerer<'_> {
                 self.lower_cast(operand, target, constant.span, cx)
             }
         }
+    }
+
+    fn exact_cast(
+        &self,
+        constant: &TypedConstant<'_>,
+        target: CastTarget,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<ScalarExpression> {
+        let span = constant.span;
+        let ty = target.ty.sql_type();
+        if let ConstantOperand::Text(value) = constant.operand
+            && ty == SqlType::Numeric
+            && target.typmod.is_none()
+            && let Some(raw) = single_quoted_value(value)
+        {
+            let parsed = self.parse_numeric_text(raw, value.span)?;
+            return Ok(ScalarExpression::Literal(Literal::Numeric(parsed)));
+        }
+        if matches!(target.ty, CastType::SmallInt | CastType::Int)
+            || limits_length(constant.data_type)
+        {
+            return Err(self.unsupported("cast requiring a narrower value domain", span));
+        }
+        let column_type = sqlws_ir::ColumnType { sql: ty, typmod: target.typmod, collation: None };
+        self.dialect.validate_column(column_type).map_err(|error| {
+            self.unsupported(format!("cast to {} ({error})", constant.data_type), span)
+        })?;
+        let unsupported = || {
+            self.unsupported(format!("inexact or unsupported cast to {}", constant.data_type), span)
+        };
+        let value = match constant.operand {
+            ConstantOperand::Text(_) => return Err(unsupported()),
+            ConstantOperand::Expr(expr) => {
+                if let Some(parameter) = self.parameter_use(expr)? {
+                    self.parameter_value(parameter, Some(ty))?
+                } else {
+                    self.lower_expr(expr, cx)?
+                }
+            }
+        };
+        if let ScalarExpression::Literal(literal) = &value
+            && literal.is_null()
+            && literal.sql_type().is_none_or(|source| source == ty)
+        {
+            return Ok(ScalarExpression::Literal(Literal::TypedNull(ty)));
+        }
+        if let ScalarExpression::Literal(literal) = &value
+            && let Some(modifier) = target.typmod
+        {
+            let number = self.exact_number(literal, span)?.ok_or_else(unsupported)?;
+            if number.apply_typmod(modifier).as_ref() == Ok(&number) {
+                return Ok(ScalarExpression::Literal(Literal::Numeric(number)));
+            }
+            return Err(unsupported());
+        }
+        let grouped = self.grouped_scope(cx, span)?;
+        if sqlws_ir::expression_type(grouped.as_ref().unwrap_or(cx.scope), &value).ok().flatten()
+            == Some(column_type)
+        {
+            return Ok(value);
+        }
+        Err(unsupported())
+    }
+
+    fn exact_number(&self, value: &Literal, span: Span) -> Result<Option<Numeric>> {
+        let number = match value {
+            Literal::Int(integer) => Numeric::from_i64(*integer),
+            Literal::Numeric(number) => number.clone(),
+            Literal::Text(text) => self.parse_numeric_text(text, span)?,
+            Literal::Null
+            | Literal::TypedNull(_)
+            | Literal::Bool(_)
+            | Literal::Date(_)
+            | Literal::Timestamp(_)
+            | Literal::TimestampTz(_) => return Ok(None),
+        };
+        Ok(Some(number))
     }
 
     fn lower_cast(
@@ -318,9 +409,9 @@ const fn limits_length(data_type: &DataType) -> bool {
     matches!(data_type, DataType::Varchar(Some(_)) | DataType::CharacterVarying(Some(_)))
 }
 
-pub(super) fn range_type_of(data_type: &DataType) -> Option<RangeType> {
+pub(super) fn range_type_of(dialect: crate::Dialect, data_type: &DataType) -> Option<RangeType> {
     let DataType::Custom(name, modifiers) = data_type else { return None };
-    range_type_named(name).filter(|_| modifiers.is_empty())
+    range_type_named(dialect, name).filter(|_| modifiers.is_empty())
 }
 
 const fn is_fallible_cast(kind: &CastKind) -> bool {

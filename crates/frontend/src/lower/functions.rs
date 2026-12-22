@@ -2,9 +2,9 @@ use sqlparser::ast::{Function, FunctionArguments, ObjectName, ObjectNamePart, Sp
 use sqlparser::tokenizer::Span;
 use sqlws_ir::AggFunc;
 
-use super::parse::normalize_ident;
 use super::range::RangeType;
 use super::{Lowerer, Result};
+use crate::Dialect;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Duplicates {
@@ -38,8 +38,12 @@ pub(super) fn aggregate_named(name: &str) -> Option<(AggFunc, Duplicates)> {
     Some((*func, *duplicates))
 }
 
-pub(super) fn supported_aggregates() -> String {
-    let names: Vec<_> = AGGREGATES.iter().map(|(_, func, _)| func.name()).collect();
+pub(super) fn supported_aggregates(dialect: Dialect) -> String {
+    let names: Vec<_> = AGGREGATES
+        .iter()
+        .filter(|(_, func, _)| dialect.accepts_aggregate(*func))
+        .map(|(_, func, _)| func.name())
+        .collect();
     match names.split_last() {
         Some((last, [])) => (*last).to_owned(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
@@ -47,9 +51,9 @@ pub(super) fn supported_aggregates() -> String {
     }
 }
 
-pub(super) fn range_type_named(name: &ObjectName) -> Option<RangeType> {
+pub(super) fn range_type_named(dialect: Dialect, name: &ObjectName) -> Option<RangeType> {
     let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else { return None };
-    let name = normalize_ident(ident);
+    let name = dialect.normalize(ident);
     RANGE_CONSTRUCTORS.iter().find(|(known, _)| *known == name).map(|(_, range_type)| *range_type)
 }
 

@@ -11,7 +11,7 @@ use sqlws_ir::{
 };
 
 use super::output::ProjectionMode;
-use super::parse::{QualifiedNameRole, normalize_ident, relation_name, reserved_name};
+use super::parse::QualifiedNameRole;
 use super::rewrite::fold;
 use super::scope::{
     BoundColumn, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
@@ -19,6 +19,7 @@ use super::scope::{
 };
 use super::select::Clause;
 use super::{Lowerer, Result};
+use crate::dialects::Extension;
 
 pub(super) const FROM_CLAUSES: &[Clause<Select>] =
     &[("LATERAL VIEW", |select, _| select.lateral_views.first().map(Spanned::span))];
@@ -45,6 +46,13 @@ impl Lowerer<'_> {
         let mut declared = BTreeSet::new();
         for cte in cte_tables {
             let Cte { alias, query, from, materialized, closing_paren_token: _ } = cte;
+            if materialized.is_some() {
+                self.require(
+                    Extension::MaterializedCte,
+                    "CTE materialization modifier",
+                    query.span(),
+                )?;
+            }
             let (name, name_span) = self.lower_table_alias(alias)?;
             // PostgreSQL: rejects a WITH clause that declares the same query name twice.
             if !declared.insert(name.clone()) {
@@ -57,10 +65,14 @@ impl Lowerer<'_> {
             // SQL: a non-recursive CTE sees outer CTEs and earlier siblings, never itself or later ones.
             let definition = scope.lower_projection(query, mode)?;
             // PostgreSQL: inlining a CTE can duplicate even an earlier CTE's choice of tied rows.
-            if matches!(materialized, Some(CteAsMaterialized::NotMaterialized))
-                && contains_limit(&definition.query.plan)
+            if contains_limit(&definition.query.plan)
+                && (matches!(materialized, Some(CteAsMaterialized::NotMaterialized))
+                    || !self.dialect.supports(Extension::MaterializedCte))
             {
-                let construct = "NOT MATERIALIZED CTE depending on LIMIT";
+                let construct = materialized.as_ref().map_or(
+                    "inlined CTE depending on LIMIT",
+                    |_| "NOT MATERIALIZED CTE depending on LIMIT",
+                );
                 return Err(self.unsupported(construct, query.span()));
             }
             scope.ctes.insert(name, definition);
@@ -111,6 +123,7 @@ impl Lowerer<'_> {
                     (self.lower_local_expr(on_expr, &scope, &combined, None)?, combined)
                 }
                 JoinCondition::Using(using) => {
+                    self.require(Extension::JoinUsing, "JOIN USING", using.span)?;
                     self.lower_join_using(from_scope, right_table, using, kind)?
                 }
             };
@@ -129,7 +142,7 @@ impl Lowerer<'_> {
     ) -> Result<(ScalarExpression, FromScope)> {
         if let Some(ident) = using.alias {
             self.check_alias_name(ident)?;
-            let qualifier = TableQualifier::unqualified(relation_name(ident));
+            let qualifier = TableQualifier::unqualified(self.relation_name(ident));
             let taken = left_scope.has_scope(&qualifier)
                 || right_table.scope_name.conflicts_with(&qualifier);
             if taken {
@@ -141,7 +154,7 @@ impl Lowerer<'_> {
         let mut equalities = Vec::with_capacity(using.cols.len());
         for col in using.cols {
             let ident = self.single_ident(col, "qualified column name in JOIN USING")?;
-            let name = ColumnName::new(normalize_ident(ident));
+            let name = ColumnName::new(self.dialect.normalize(ident));
             if !seen.insert(name.clone()) {
                 let source = JoinUsingError::DuplicateColumn(name);
                 return Err(self.join_using_error(source, ident.span));
@@ -153,8 +166,11 @@ impl Lowerer<'_> {
         }
         let on = fold(BinaryOp::And, equalities)
             .ok_or_else(|| self.unsupported("empty JOIN USING column list", using.span))?;
-        let next_scope =
-            left_scope.extend_using(right_table, merged, using.alias.map(relation_name));
+        let next_scope = left_scope.extend_using(
+            right_table,
+            merged,
+            using.alias.map(|alias| self.relation_name(alias)),
+        );
         Ok((on, next_scope))
     }
 
@@ -316,7 +332,14 @@ impl Lowerer<'_> {
             .map_or_else(|| table.qualifier(), |alias| TableQualifier::unqualified(alias.clone()));
         let plan = RelationalExpression::Scan { table, alias: alias_name };
         let schema = self.plan_schema(&plan, table_span)?;
-        Ok((plan, TableScope::from_schema(scope_name, &schema, ScopeOrigin::Table)))
+        Ok((
+            plan,
+            TableScope::from_schema(
+                scope_name,
+                &schema,
+                ScopeOrigin::Table(self.dialect.hidden_columns()),
+            ),
+        ))
     }
 
     fn lower_table_alias(&self, table_alias: &TableAlias) -> Result<(RelationName, Span)> {
@@ -328,11 +351,11 @@ impl Lowerer<'_> {
             (at.is_some().then_some(alias_span), "table AT alias"),
         ];
         self.reject_clauses(alias_span, clauses)?;
-        Ok((relation_name(name), name.span))
+        Ok((self.relation_name(name), name.span))
     }
 
     fn check_alias_name(&self, name: &Ident) -> Result<()> {
-        if reserved_name(name) {
+        if self.dialect.reserved(name) {
             return Err(self.unsupported("unquoted reserved word in table alias", name.span));
         }
         Ok(())

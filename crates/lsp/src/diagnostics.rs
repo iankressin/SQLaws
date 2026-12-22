@@ -1,8 +1,7 @@
 use ls_types::{Diagnostic, DiagnosticSeverity, Range};
 use sqlws_frontend::{
-    DirectiveLine, Evidence, FrontendError, QueryDirectives, TextSpan, check_sql_syntax,
-    diagnostic_span, evidence_for, parse_sql_directives, prepare_query_with_loader,
-    scan_directives,
+    Dialect, DirectiveLine, Evidence, FrontendError, QueryDirectives, TextSpan, check_sql_syntax,
+    diagnostic_span, evidence_for, prepare_query_with_loader,
 };
 use sqlws_ir::{
     Catalog, Claim, ClaimLabel, OutputSchema, VerificationBound, VerificationSpec, validate_plan,
@@ -52,7 +51,7 @@ pub(crate) struct Analysis {
 }
 
 pub(crate) fn analyze(text: &str, schema: &SchemaState, known: &References) -> Analysis {
-    let mut analysis = Analysis::scan(text);
+    let mut analysis = Analysis::scan_with_dialect(text, schema.dialect());
     if let Err(error) = analysis.validate(text, schema, known) {
         let span = diagnostic_span(text, &error);
         analysis.issue(text, span, DiagnosticSeverity::ERROR, error.to_string());
@@ -62,7 +61,19 @@ pub(crate) fn analyze(text: &str, schema: &SchemaState, known: &References) -> A
 
 impl Analysis {
     pub(crate) fn scan(text: &str) -> Self {
-        Self { lines: scan_directives(text), ..Self::default() }
+        Self::scan_with_dialect(text, Dialect::default())
+    }
+
+    pub(crate) fn scan_with_dialect(text: &str, dialect: Dialect) -> Self {
+        Self { lines: dialect.scan_directives(text), ..Self::default() }
+    }
+
+    pub(crate) fn has_candidate(&self, text: &str) -> bool {
+        self.first_marker().is_some()
+            || (text.contains('@')
+                && Dialect::registered().iter().any(|dialect| {
+                    Self::scan_with_dialect(text, *dialect).first_marker().is_some()
+                }))
     }
 
     pub(crate) fn first_marker(&self) -> Option<TextSpan> {
@@ -76,9 +87,9 @@ impl Analysis {
         known: &References,
     ) -> Result<(), FrontendError> {
         let Some(first) = self.first_marker() else { return Ok(()) };
-        let directives = parse_sql_directives(text)?;
         let message = match schema {
             SchemaState::Ready(spec) => {
+                let directives = spec.parse_sql_directives(text)?;
                 let prepared = prepare_query_with_loader(text, spec, None, |name| {
                     self.references.resolve(known, name)
                 })?;
@@ -93,6 +104,7 @@ impl Analysis {
                 format!("Invalid schema {}: {reason}", path.display())
             }
         };
+        schema.dialect().parse_sql_directives(text)?;
         check_sql_syntax(text)?;
         self.issue(text, Some(first), DiagnosticSeverity::ERROR, message);
         Ok(())

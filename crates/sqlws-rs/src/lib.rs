@@ -43,14 +43,15 @@ pub use sqlws_frontend::application::{
     AdapterColumn, AdapterTable, AxiomCall, LawCall, ParameterSpec, SchemaInput,
 };
 pub use sqlws_frontend::{
-    Evidence, FrontendError, SchemaSpec, evidence_for, load_reference, parse_schema_toml,
+    Dialect, Evidence, FrontendError, IntegerInputs, NumericInputs, SchemaSpec, ValueRequirements,
+    evidence_for, load_reference, parse_schema_toml,
 };
 pub use sqlws_ir::{
     Catalog, CellValue, ClaimLabel, ColumnName, Counterexample, Literal, OperandEvidence,
     OutputSchema, ParameterValues, RelationName, ReportOutcome, ReportViolation, Row, SchemaName,
     SqlType, TableInstance, TableName, TableSchema, VerificationBound, Witness,
 };
-pub use sqlws_solver::SolverError;
+pub use sqlws_solver::{InputDomainError, SolverError};
 pub use verify::{AnnotatedQuery, SolveError};
 pub use violation::ViolationError;
 

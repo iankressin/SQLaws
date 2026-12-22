@@ -28,7 +28,7 @@ impl TextCollation {
     }
 }
 
-/// `PostgreSQL` session settings that affect literal parsing and unqualified table resolution.
+/// Session settings that affect literal parsing and unqualified table resolution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSettings {
     pub time_zone: SessionTimeZone,
@@ -94,8 +94,7 @@ impl UtcOffset {
 }
 
 impl SessionSettings {
-    // PostgreSQL: looks up schema-qualified names directly and searches `search_path` in order
-    // for unqualified names, skipping schemas that do not hold the table.
+    // SQL: A qualified name bypasses the session’s ordered list of visible schemas.
     pub(crate) fn resolve_table(
         &self,
         catalog: &Catalog,

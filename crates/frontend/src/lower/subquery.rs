@@ -78,9 +78,19 @@ impl Lowerer<'_> {
             return Ok((input, fold(BinaryOp::And, lhs.into_iter().chain(rhs))));
         }
         if let Some(test) = Subquery::predicate(predicate) {
+            self.require(
+                crate::dialects::Extension::Subqueries,
+                "predicate subquery",
+                predicate.span(),
+            )?;
             return Ok((self.lower_subquery(input, from, &test)?, None));
         }
         if let Some(test) = self.scalar_comparison(predicate)? {
+            self.require(
+                crate::dialects::Extension::Subqueries,
+                "scalar subquery",
+                predicate.span(),
+            )?;
             return Ok((self.lower_scalar_comparison(input, from, &test)?, None));
         }
         self.expect_type(predicate, SqlType::Bool)?;

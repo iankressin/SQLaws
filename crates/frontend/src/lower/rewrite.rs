@@ -49,10 +49,12 @@ impl Lowerer<'_> {
         let operand = self.lower_operand(operand, cx)?;
         let low = self.lower_operand(low, cx)?;
         let high = self.lower_operand(high, cx)?;
+        let grouped = self.comparison_scope(cx, span)?;
+        let scope = grouped.as_ref().unwrap_or(cx.scope);
         let at_least_low =
-            self.lower_comparison(ComparisonOp::Gte, [operand.clone(), low], span, cx.scope)?;
+            self.lower_comparison(ComparisonOp::Gte, [operand.clone(), low], span, scope)?;
         let at_most_high =
-            self.lower_comparison(ComparisonOp::Lte, [operand, high], span, cx.scope)?;
+            self.lower_comparison(ComparisonOp::Lte, [operand, high], span, scope)?;
         Ok(ScalarExpression::binary(BinaryOp::And, at_least_low, at_most_high))
     }
 
@@ -97,6 +99,7 @@ impl Lowerer<'_> {
             operand,
             Operand::Untyped { .. }
                 | Operand::Parameter(_)
+                | Operand::DecimalLiteral(..)
                 | Operand::Typed(ScalarExpression::Literal(_))
         ) || self.column_ref(expr)?.is_some()
         {
@@ -114,21 +117,30 @@ impl Lowerer<'_> {
         scope: &OutputSchema,
         span: Span,
     ) -> Result<Option<SqlType>> {
-        let constants = items.iter().filter(|item| !is_column(item));
-        if constants.clone().take(2).count() < 2 {
+        let independent =
+            self.dialect.supports(crate::dialects::Extension::IndependentListComparisons);
+        let constants = items.iter().filter(|item| !independent || !is_column(item));
+        if independent && constants.clone().take(2).count() < 2 {
             return Ok(None);
         }
         let operands = std::iter::once(left).chain(constants);
         let has_parameter = operands.clone().any(|v| matches!(v, Operand::Parameter(_)));
         let mut types = operands.filter_map(|v| self.operand_type(v, scope, sql_type));
         let Some(first) = types.next() else {
-            return Ok((!has_parameter).then_some(SqlType::Text));
+            return Ok((!has_parameter
+                && self.dialect.supports(crate::dialects::Extension::UnknownAsText))
+            .then_some(SqlType::Text));
         };
         let incompatible = || self.unsupported("incompatible types in IN list", span);
-        types.try_fold(first, |a, b| wider_type(a, b).ok_or_else(incompatible)).map(Some)
+        types
+            .try_fold(first, |a, b| wider_type(self.dialect, a, b).ok_or_else(incompatible))
+            .map(Some)
     }
 
     fn coerce_item(&self, item: Operand, ty: SqlType, span: Span) -> Result<Operand> {
+        if matches!(item, Operand::DecimalLiteral(..)) && ty == SqlType::Numeric {
+            return Ok(item);
+        }
         let value = self.resolve_operand(item, Some(ty))?;
         let ScalarExpression::Literal(literal) = &value else { return Ok(Operand::Typed(value)) };
         if literal.sql_type() == Some(ty) {

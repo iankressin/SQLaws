@@ -5,6 +5,7 @@
 
 pub mod application;
 mod axioms;
+mod dialects;
 mod directives;
 mod error;
 mod host;
@@ -19,6 +20,7 @@ mod temporal;
 #[cfg(test)]
 mod tsv;
 
+pub use dialects::{Dialect, IntegerInputs, NumericInputs, ValueRequirements};
 pub use directives::{
     DirectiveHelp, DirectiveKind, DirectiveLine, DirectivePlacement, DirectiveToken,
     DirectiveTokenKind, QueryDirectives, SpannedLaw, directive_help, directive_laws,

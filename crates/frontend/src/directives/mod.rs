@@ -8,6 +8,7 @@ pub(crate) mod test_support;
 use sqlws_ir::{LawName, VerificationBound};
 use sqlws_laws::{Call, Form, forms, names, params};
 
+use crate::Dialect;
 use crate::error::FrontendError;
 use crate::span::TextSpan;
 
@@ -38,15 +39,51 @@ pub struct QueryDirectives {
 /// zero bound, uses block-comment syntax (`/* @... */`), or if a `@law` or `@bound` directive
 /// appears after SQL tokens begin.
 pub fn parse_sql_directives(sql: &str) -> Result<QueryDirectives, FrontendError> {
+    Dialect::default().parse_sql_directives(sql)
+}
+
+impl Dialect {
+    /// Parses directives using this dialect's string literals and identifier rules.
+    ///
+    /// # Errors
+    /// Returns [`FrontendError`] for invalid or misplaced directives.
+    pub fn parse_sql_directives(self, sql: &str) -> Result<QueryDirectives, FrontendError> {
+        parse_directives(DirectiveContext { dialect: self, catalog: None }, sql)
+    }
+}
+
+impl crate::SchemaSpec {
+    /// Parses directives under the selected dialect and checks explicit catalog names.
+    ///
+    /// # Errors
+    /// Rejects malformed or misplaced directives and cross-catalog references.
+    pub fn parse_sql_directives(&self, sql: &str) -> Result<QueryDirectives, FrontendError> {
+        parse_directives(
+            DirectiveContext { dialect: self.dialect(), catalog: self.catalog_name() },
+            sql,
+        )
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct DirectiveContext<'a> {
+    dialect: Dialect,
+    catalog: Option<&'a str>,
+}
+
+fn parse_directives(
+    context: DirectiveContext<'_>,
+    sql: &str,
+) -> Result<QueryDirectives, FrontendError> {
     let mut directives = QueryDirectives { bound_override: None, laws: Vec::new() };
     let mut region = Region::Header;
     let mut pos = 0;
-    while let Some((segment, mut next_pos)) = next_segment(sql, pos) {
+    while let Some((segment, mut next_pos)) = next_segment(context.dialect, sql, pos) {
         match (segment, region) {
             (Segment::Blank, _) => {}
             (Segment::Code, _) => region = Region::Body,
             (Segment::LineDirective(text, span), Region::Header) => {
-                next_pos = directives.add_header(sql, text, span, next_pos)?;
+                next_pos = directives.add_header(context, sql, (text, span), next_pos)?;
             }
             (Segment::LineDirective(text, span), Region::Body) => {
                 if let Some(span) = body_directive_span(sql, text, span, next_pos) {
@@ -126,15 +163,15 @@ fn parse_directive_head(text: &str) -> Option<DirectiveHead<'_>> {
 impl QueryDirectives {
     fn add_header(
         &mut self,
+        context: DirectiveContext<'_>,
         sql: &str,
-        text: &str,
-        span: TextSpan,
+        (text, span): (&str, TextSpan),
         next_pos: usize,
     ) -> Result<usize, FrontendError> {
         match parse_directive_head(text) {
             Some(DirectiveHead::Known(DirectiveKind::Law, tail)) => {
                 let (tail, span, end_pos) = collect_law_tail(sql, tail, span, next_pos);
-                let call = parse_law(&tail, span)?;
+                let call = parse_law(context, &tail, span)?;
                 self.laws.push(SpannedLaw { call, span });
                 return Ok(end_pos);
             }
@@ -177,18 +214,22 @@ fn parse_bound(tail: &str, span: TextSpan) -> Result<usize, FrontendError> {
     })
 }
 
-fn parse_law(tail: &str, span: TextSpan) -> Result<Call, FrontendError> {
+fn parse_law(
+    context: DirectiveContext<'_>,
+    tail: &str,
+    span: TextSpan,
+) -> Result<Call, FrontendError> {
     let text = strip_required_whitespace(tail).ok_or_else(|| {
         syntax_error(span, "expected whitespace and law specification after `@law`")
     })?;
-    law_call(text).map_err(|error| syntax_error(span, error.to_string()))
+    law_call(context, text).map_err(|error| syntax_error(span, error.to_string()))
 }
 
-fn law_call(text: &str) -> Result<Call, GrammarError> {
+fn law_call(context: DirectiveContext<'_>, text: &str) -> Result<Call, GrammarError> {
     let (name, args) = split_bare_word(text).ok_or(GrammarError::MissingLaw)?;
     let law = LawName::new(name);
     let Ok(params) = params(&law) else { return Err(GrammarError::UnknownLaw { law }) };
-    parse_args(&law, &params, args)
+    parse_args(context, &law, &params, args)
 }
 
 fn strip_required_whitespace(text: &str) -> Option<&str> {

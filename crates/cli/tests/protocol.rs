@@ -38,6 +38,18 @@ fn request() -> Value {
 }
 
 #[test]
+fn omitted_and_null_sessions_keep_the_default_dialect() {
+    let mut input = request();
+    input["queries"][0]["sql"] = json!("SELECT id AS item FROM items WHERE FALSE");
+    let expected = exchange(&input.to_string(), ExitStatus::Pass);
+    for session in [Value::Null, json!({}), json!({"dialect": "postgres"})] {
+        input["schema"]["session"] = session;
+        let actual = exchange(&input.to_string(), ExitStatus::Pass);
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn adapter_assumptions_and_application_reasons_reach_the_report() {
     let mut input = request();
     input["schema"]["axioms"] = json!([{"kind":"not_null","table":"items","column":"id"}]);

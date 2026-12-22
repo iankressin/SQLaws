@@ -54,7 +54,7 @@ pub(crate) struct Document {
 
 impl Document {
     pub(crate) fn annotated(&self) -> bool {
-        self.query.is_some()
+        self.query.is_some() && self.analysis.first_marker().is_some()
     }
 
     fn due(&self, now: Instant) -> bool {
@@ -279,9 +279,16 @@ impl Session {
 
     fn replace(&mut self, uri: Uri, version: i32, text: String, now: Instant) -> Update {
         self.last_revision.advance()?;
-        let analysis = Analysis::scan(&text);
-        let query = analysis.first_marker().and_then(|_| file_path(&uri));
         let previous = self.close(&uri);
+        let cached = previous
+            .as_ref()
+            .and_then(|old| old.schema_path.as_deref())
+            .and_then(|path| self.schemas.get(path));
+        let analysis = cached.map_or_else(
+            || Analysis::scan(&text),
+            |schema| Analysis::scan_with_dialect(&text, schema.dialect()),
+        );
+        let query = analysis.has_candidate(&text).then(|| file_path(&uri)).flatten();
         let is_warning = |issue: &Diagnostic| issue.severity == Some(DiagnosticSeverity::WARNING);
         let had_results = previous.as_ref().is_some_and(|old| {
             old.report.is_some() || old.analysis.diagnostics.iter().any(is_warning)
@@ -490,8 +497,11 @@ impl Session {
 
     fn refresh_schemas(&mut self, inputs: &mut Inputs) -> Result<(), RevisionExhausted> {
         if inputs.poll {
-            self.next_poll =
-                self.documents.values().any(Document::annotated).then(|| inputs.now + SCHEMA_POLL);
+            self.next_poll = self
+                .documents
+                .values()
+                .any(|doc| doc.query.is_some())
+                .then(|| inputs.now + SCHEMA_POLL);
         }
         let changed = self.schemas.refresh(std::mem::take(&mut inputs.schemas), inputs.poll);
         for (uri, path) in std::mem::take(&mut inputs.selected) {

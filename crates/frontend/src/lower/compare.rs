@@ -2,7 +2,7 @@ use sqlparser::ast::Expr;
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{Literal, Numeric, OutputSchema, ScalarExpression, SqlType};
 
-use crate::numeric::parse_numeric;
+use crate::dialects::Extension;
 use crate::temporal::TemporalError;
 
 use super::analyze::{operator_type, sql_type};
@@ -25,6 +25,7 @@ pub(super) enum Operand {
     Untyped { text: String, span: Span },
     Parameter(ParameterUse),
     Typed(ScalarExpression),
+    DecimalLiteral(ScalarExpression, sqlws_ir::NumericTypmod),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,18 +53,28 @@ impl Lowerer<'_> {
         match operand {
             Operand::Untyped { .. } => None,
             Operand::Parameter(parameter) => self.known_parameter_type(*parameter),
-            Operand::Typed(expr) => typed(scope, expr),
+            Operand::Typed(expr) | Operand::DecimalLiteral(expr, _) => typed(scope, expr),
         }
     }
 
     pub(super) fn lower_operand(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<Operand> {
-        if let Some((text, span)) = single_quoted(unwrap_nested(expr)) {
+        if self.dialect.supports(Extension::UntypedStrings)
+            && let Some((text, span)) = single_quoted(unwrap_nested(expr))
+        {
             return Ok(Operand::Untyped { text: text.to_owned(), span });
         }
         if let Some(parameter) = self.parameter_use(expr)? {
             return Ok(Operand::Parameter(parameter));
         }
-        self.lower_expr(expr, cx).map(Operand::Typed)
+        let lowered = self.lower_expr(expr, cx)?;
+        if matches!(
+            lowered,
+            ScalarExpression::Literal(Literal::Numeric(_) | Literal::TypedNull(SqlType::Numeric))
+        ) && let Some(modifier) = self.literal_modifier(expr)?
+        {
+            return Ok(Operand::DecimalLiteral(lowered, modifier));
+        }
+        Ok(Operand::Typed(lowered))
     }
 
     pub(super) fn lower_comparison(
@@ -73,8 +84,17 @@ impl Lowerer<'_> {
         span: Span,
         scope: &OutputSchema,
     ) -> Result<ScalarExpression> {
+        let modifiers = [&left, &right].map(|operand| match operand {
+            Operand::DecimalLiteral(_, modifier) => Some(*modifier),
+            Operand::Untyped { .. } | Operand::Parameter(_) | Operand::Typed(_) => None,
+        });
         let [left, right] = self.resolve_operands([left, right], scope, Self::resolve_operand)?;
         let types = [operator_type(scope, &left), operator_type(scope, &right)];
+        if !self.dialect.supports(Extension::NumericWidening)
+            && types.contains(&Some(SqlType::Numeric))
+        {
+            self.require_exact_decimals(scope, [&left, &right], modifiers, span)?;
+        }
         if !matches!(op, ComparisonOp::Eq | ComparisonOp::Neq)
             && types.contains(&Some(SqlType::Text))
             && types.into_iter().flatten().all(|ty| ty == SqlType::Text)
@@ -82,8 +102,64 @@ impl Lowerer<'_> {
             self.require_collation("text ordering", span)?;
             return Ok(op.text_comparison(left, right));
         }
+        if !self.dialect.supports(Extension::Temporal) {
+            return Ok(op.apply(left, right));
+        }
         self.align_temporal_types(op, left, right, scope)
             .map_err(|source| self.temporal_error(source, span))
+    }
+
+    fn require_exact_decimals(
+        &self,
+        scope: &OutputSchema,
+        operands: [&ScalarExpression; 2],
+        literals: [Option<sqlws_ir::NumericTypmod>; 2],
+        span: Span,
+    ) -> Result<()> {
+        let incompatible =
+            || self.unsupported("decimal comparison requiring an unmodeled coercion", span);
+        let mut modifier = None;
+        for operand in operands {
+            if matches!(operand, ScalarExpression::Literal(_)) {
+                continue;
+            }
+            let ty = sqlws_ir::expression_type(scope, operand)
+                .ok()
+                .flatten()
+                .ok_or_else(incompatible)?;
+            let current = ty.typmod.ok_or_else(incompatible)?;
+            if modifier.replace(current).is_some_and(|previous| previous != current) {
+                return Err(incompatible());
+            }
+        }
+        if let Some(column) = modifier {
+            if literals.into_iter().flatten().any(|literal| literal.scale() > column.scale()) {
+                return Err(incompatible());
+            }
+        } else {
+            modifier = literals.into_iter().flatten().max_by_key(|m| m.scale());
+        }
+        for operand in operands {
+            let ScalarExpression::Literal(value) = operand else { continue };
+            if value.is_null() {
+                continue;
+            }
+            let number = match value {
+                Literal::Numeric(number) => number.clone(),
+                Literal::Int(integer) => Numeric::from_i64(*integer),
+                Literal::Bool(_)
+                | Literal::Text(_)
+                | Literal::Date(_)
+                | Literal::Timestamp(_)
+                | Literal::TimestampTz(_)
+                | Literal::Null
+                | Literal::TypedNull(_) => return Err(incompatible()),
+            };
+            if !modifier.is_some_and(|m| number.apply_typmod(m).as_ref() == Ok(&number)) {
+                return Err(incompatible());
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn parse_temporal(
@@ -92,12 +168,13 @@ impl Lowerer<'_> {
         text: &str,
         span: Span,
     ) -> Result<TemporalValue> {
+        self.require(Extension::Temporal, "temporal literal", span)?;
         TemporalValue::parse(ty, text, self.session)
             .map_err(|source| self.temporal_error(source, span))
     }
 
     pub(super) fn parse_numeric_text(&self, text: &str, span: Span) -> Result<Numeric> {
-        parse_numeric(text).map_err(|source| self.numeric_error(source, span))
+        self.dialect.parse_numeric(text).map_err(|source| self.numeric_error(source, span))
     }
 
     pub(super) fn resolve_operands(
@@ -125,7 +202,7 @@ impl Lowerer<'_> {
             // PostgreSQL: resolves a string literal with no typed counterpart as `text`.
             Operand::Untyped { text, .. } => Ok(ScalarExpression::Literal(Literal::Text(text))),
             Operand::Parameter(parameter) => self.parameter_value(parameter, counterpart),
-            Operand::Typed(expr) => Ok(expr),
+            Operand::Typed(expr) | Operand::DecimalLiteral(expr, _) => Ok(expr),
         }
     }
 
@@ -139,7 +216,7 @@ impl Lowerer<'_> {
         let (text, span) = match operand {
             Operand::Untyped { text, span } => (text, span),
             Operand::Parameter(parameter) => return self.parameter_value(parameter, counterpart),
-            Operand::Typed(expr) => return Ok(expr),
+            Operand::Typed(expr) | Operand::DecimalLiteral(expr, _) => return Ok(expr),
         };
         // PostgreSQL: reads a string literal compared with an opaque operand through the input
         // function of the unmodelled type, which can give distinct spellings one value (`uuid`

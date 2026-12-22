@@ -52,7 +52,7 @@ pub(super) enum ColumnForm {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) enum ScopeOrigin {
-    Table,
+    Table(&'static [&'static str]),
     Cte,
     UsingAlias,
 }
@@ -137,9 +137,8 @@ impl FromScope {
     // PostgreSQL: A single base relation exposes hidden system columns before the search reaches
     // outer scopes. A CTE or the result of a join has no implicit system columns.
     fn has_system_column(&self, name: &ColumnName) -> bool {
-        self.tables.len() == 1
-            && self.tables.iter().any(|table| table.origin == ScopeOrigin::Table)
-            && matches!(name.as_str(), "ctid" | "tableoid" | "xmin" | "xmax" | "cmin" | "cmax")
+        matches!(self.tables.as_slice(),
+            [TableScope { origin: ScopeOrigin::Table(hidden), .. }] if hidden.contains(&name.as_str()))
     }
 
     pub(super) fn bound(&self, column: &ColumnRef) -> Result<&BoundColumn, IrError> {
@@ -258,7 +257,7 @@ mod tests {
             integer: super::IntegerResult::Integer,
         };
         let table = |name: &str, columns: Vec<BoundColumn>| TableScope {
-            origin: ScopeOrigin::Table,
+            origin: ScopeOrigin::Table(&[]),
             scope_name: TableName::public(name).qualifier(),
             columns,
         };

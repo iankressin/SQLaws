@@ -1,4 +1,4 @@
-use sqlparser::ast::{Expr, Spanned};
+use sqlparser::ast::{Expr, Spanned, UnaryOperator, Value};
 use sqlws_ir::{
     AggFunc, BinaryOp, ColumnName, ColumnType, IrError, Literal, NumericTypmod, ScalarExpression,
     SqlType, UnaryOp,
@@ -6,6 +6,7 @@ use sqlws_ir::{
 
 use super::aggregate::SelectAggregates;
 use super::analyze::Names;
+use super::cast::ConstantOperand;
 use super::cast_type::{CastTarget, CastType};
 use super::rewrite::unwrap_nested;
 use super::scope::{BoundColumn, FromScope};
@@ -64,6 +65,13 @@ impl ProjectionType {
         Self { typmod: column.ty.typmod, integer: column.integer }
     }
 
+    fn coalesced(self, other: Self) -> Self {
+        Self {
+            typmod: self.typmod.filter(|ty| Some(*ty) == other.typmod),
+            integer: self.integer.max(other.integer),
+        }
+    }
+
     pub(super) fn cast(target: CastTarget) -> Self {
         let integer = if target.ty == CastType::BigInt {
             IntegerResult::Bigint
@@ -75,6 +83,40 @@ impl ProjectionType {
 }
 
 impl Lowerer<'_> {
+    pub(super) fn literal_modifier(&self, expr: &Expr) -> Result<Option<NumericTypmod>> {
+        if let crate::NumericInputs::Unrestricted = self.dialect.value_requirements().numeric {
+            return Ok(None);
+        }
+        let expr = unwrap_nested(expr);
+        if let Some(constant) = self.typed_constant(expr)? {
+            if let ConstantOperand::Text(value) = constant.operand
+                && let Some(raw) = super::parse::single_quoted_value(value)
+            {
+                return self
+                    .dialect
+                    .decimal_modifier(raw)
+                    .map_err(|source| self.numeric_error(source, constant.span));
+            }
+            let target = CastTarget::from_data_type(constant.data_type)
+                .map_err(|source| self.numeric_error(source, constant.span))?;
+            return Ok(target.and_then(|target| target.typmod));
+        }
+        let value = if let Expr::UnaryOp { op: UnaryOperator::Minus, expr } = expr {
+            unwrap_nested(expr)
+        } else {
+            expr
+        };
+        if let Expr::Value(value) = value
+            && let Value::Number(raw, false) = &value.value
+        {
+            return self
+                .dialect
+                .decimal_modifier(raw)
+                .map_err(|source| self.numeric_error(source, value.span));
+        }
+        Ok(None)
+    }
+
     pub(super) fn projected_type(
         &self,
         expr: &Expr,
@@ -86,16 +128,18 @@ impl Lowerer<'_> {
         if self.parameter_use(expr)?.is_some() {
             return Ok(ProjectionType::default());
         }
+        if matches!(lowered, ScalarExpression::Literal(Literal::Numeric(_)))
+            && let Some(typmod) = self.literal_modifier(expr)?
+        {
+            return Ok(ProjectionType { typmod: Some(typmod), ..ProjectionType::default() });
+        }
         if let Expr::Function(func) = expr
             && let ScalarExpression::Binary { op: BinaryOp::Coalesce, left, right } = lowered
         {
             let [first, second] = self.coalesce_arguments(func)?;
             let first = self.projected_type(first, left, scope, aggs)?;
             let second = self.projected_type(second, right, scope, aggs)?;
-            return Ok(ProjectionType {
-                typmod: first.typmod.filter(|ty| Some(*ty) == second.typmod),
-                integer: first.integer.max(second.integer),
-            });
+            return Ok(first.coalesced(second));
         }
         if let Some(column) = self.bind_column(expr, Names::Local(scope))? {
             return Ok(ProjectionType::column(self.bound_column(&column, scope)?));
@@ -107,9 +151,11 @@ impl Lowerer<'_> {
             return Ok(ProjectionType::cast(target));
         }
         let integer = match lowered {
-            ScalarExpression::Column(column) => aggs.integer_result(column).ok_or_else(|| {
-                self.ir_error(IrError::UnknownColumn(column.clone()), expr.span())
-            })?,
+            ScalarExpression::Column(column) => {
+                return aggs.result_type(column).ok_or_else(|| {
+                    self.ir_error(IrError::UnknownColumn(column.clone()), expr.span())
+                });
+            }
             ScalarExpression::Literal(Literal::Int(n)) if i32::try_from(*n).is_err() => {
                 IntegerResult::Bigint
             }

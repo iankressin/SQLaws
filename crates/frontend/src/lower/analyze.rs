@@ -186,12 +186,17 @@ fn arithmetic_type(operands: &[Option<SqlType>]) -> SqlType {
 }
 
 // PostgreSQL: implicitly widens integer to numeric and date -> timestamp -> timestamptz.
-pub(super) fn wider_type(a: SqlType, b: SqlType) -> Option<SqlType> {
+pub(super) fn wider_type(dialect: crate::Dialect, a: SqlType, b: SqlType) -> Option<SqlType> {
     if a == b {
         return Some(a);
     }
-    if matches!((a, b), (SqlType::Int, SqlType::Numeric) | (SqlType::Numeric, SqlType::Int)) {
+    if dialect.supports(crate::dialects::Extension::NumericWidening)
+        && matches!((a, b), (SqlType::Int, SqlType::Numeric) | (SqlType::Numeric, SqlType::Int))
+    {
         return Some(SqlType::Numeric);
+    }
+    if !dialect.supports(crate::dialects::Extension::Temporal) {
+        return None;
     }
     let lhs = TemporalType::from_sql_type(a)?;
     let rhs = TemporalType::from_sql_type(b)?;

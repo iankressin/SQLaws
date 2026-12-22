@@ -118,7 +118,11 @@ fn value_domain(val: &SymVal, ty: ColumnType, col_prefix: &str, domain: InputDom
             let numeric_domain = domain.numeric_domain();
             return numeric_cell_domain(&sym.val, col_prefix, ty.typmod, numeric_domain);
         }
-        SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) | SymVal::Opaque(_) => {
+        SymVal::Int(sym) => {
+            let Some((min, max)) = domain.integer_range() else { return Vec::new() };
+            return vec![sym.val.ge(Int::from_i64(min)), sym.val.le(Int::from_i64(max))];
+        }
+        SymVal::Bool(_) | SymVal::Text(_) | SymVal::Opaque(_) => {
             return Vec::new();
         }
     };

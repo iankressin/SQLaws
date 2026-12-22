@@ -52,12 +52,13 @@ impl Lowerer<'_> {
     fn range_source<'e>(&self, expr: &'e Expr) -> Result<Option<(RangeType, RangeSource<'e>)>> {
         let expr = unwrap_nested(expr);
         if let Expr::Function(func) = expr
-            && let Some(range_type) = range_type_named(&func.name)
+            && let Some(range_type) = range_type_named(self.dialect, &func.name)
         {
             return Ok(Some((range_type, RangeSource::Constructor(func))));
         }
         let Some(constant) = self.typed_constant(expr)? else { return Ok(None) };
-        Ok(range_type_of(constant.data_type).map(|ty| (ty, RangeSource::Literal(constant))))
+        Ok(range_type_of(self.dialect, constant.data_type)
+            .map(|ty| (ty, RangeSource::Literal(constant))))
     }
 
     fn lower_range_element(

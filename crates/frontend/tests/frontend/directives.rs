@@ -226,6 +226,27 @@ fn laws_parse_with_and_without_a_bound() {
 }
 
 #[test]
+fn default_dialect_folds_names_but_preserves_reference_paths_and_literal_boundaries() {
+    let laws = [
+        [r#"unique(ORDER_ID, "Order""Id")"#, r#"unique columns=Columns(order_id, "Order""Id")"#],
+        [
+            r#"same_as("History/Last ""Run"".SQL")"#,
+            r#"same_as reference=Reference(History/Last "Run".SQL)"#,
+        ],
+    ];
+    let body = r"SELECT $tag$ -- @bound 9 $tag$, E'it\'s -- @law unique(id)'";
+    let sql = header(laws.iter().map(|[law, _]| law), body);
+    assert_header(&sql, None, &laws);
+    let dialect = catalog().dialect();
+    for (query, count) in [(&sql, 2), (&format!("{sql}-- @bound 3"), 3)] {
+        assert_eq!(dialect.parse_sql_directives(query), parse_sql_directives(query), "{query}");
+        let lines = dialect.scan_directives(query);
+        assert_eq!(lines.len(), count, "{query}");
+        assert_eq!(lines, scan_directives(query), "{query}");
+    }
+}
+
+#[test]
 fn returns_keeps_width_or_ordered_names_with_optional_types() {
     let name = ColumnName::new;
     let numeric = |p, s| ColumnType::numeric(Some(NumericTypmod::new(p, s).unwrap()));
