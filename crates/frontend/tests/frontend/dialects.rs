@@ -270,6 +270,23 @@ fn presto_refuses_unmodeled_results_rounding_and_coercions() {
 }
 
 #[test]
+fn presto_names_the_conditional_values_it_refuses() {
+    let schema = presto();
+    schema.lower_sql("SELECT COALESCE(price, 0) AS x FROM offers").unwrap();
+    for (expression, construct) in [
+        ("COALESCE(price, id, 0)", "COALESCE with more than two arguments in presto"),
+        ("CASE WHEN id > 1 THEN id END", "CASE expression in presto"),
+        ("CASE id WHEN 1 THEN price ELSE id END", "CASE expression in presto"),
+        ("NULLIF(price, 0)", "NULLIF as a value in presto"),
+    ] {
+        let sql = format!("SELECT {expression} AS x FROM offers");
+        let error = schema.lower_sql(&sql).expect_err(&sql);
+        assert!(error.to_string().contains(construct), "{sql}: {error}");
+        span_text(&sql, &error);
+    }
+}
+
+#[test]
 fn presto_rejects_foreign_syntax_and_requires_aliases_for_computed_outputs() {
     let schema = presto();
     for sql in [

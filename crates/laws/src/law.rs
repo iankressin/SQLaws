@@ -119,6 +119,10 @@ pub enum LawError {
         "a symbolic parameter determines whether PostgreSQL can evaluate `{expression}` before reading rows. Fix the parameter value to check this expression"
     )]
     ParameterDependentEvaluation { expression: String },
+    #[error(
+        "cannot tell whether PostgreSQL computes `{expression}` before it reads rows, because a CASE condition depends on a parameter, a constant date or time, or a constant that sqlws does not fold"
+    )]
+    UnclearEvaluation { expression: String },
     #[error("reference has {reference} columns, query has {query}")]
     ReferenceWidth { reference: usize, query: usize },
     #[error("cannot compare column {position} of type {query} with reference type {reference}")]

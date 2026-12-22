@@ -181,6 +181,11 @@ pub(super) fn operator_type(scope: &OutputSchema, expr: &ScalarExpression) -> Op
                 return operator_type(scope, left).or_else(|| operator_type(scope, right));
             }
         }),
+        ScalarExpression::Case { branches, otherwise } => {
+            let mut values =
+                branches.iter().map(|branch| &branch.value).chain([otherwise.as_ref()]);
+            values.find_map(|value| operator_type(scope, value))
+        }
     }
 }
 

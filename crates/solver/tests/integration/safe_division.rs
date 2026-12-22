@@ -11,6 +11,7 @@ fn division(guard: Option<&str>) -> ZeroDivisorSite {
         numerator: ColumnName::new("n"),
         denominator: ColumnName::new("d"),
         null_if: guard.map(ColumnName::new),
+        reached: None,
     }
 }
 
@@ -97,6 +98,25 @@ fn a_guarded_division_does_not_protect_another_site() {
     let plan = project_columns(scan("t", None), &["n", "d", "g"]);
     let failure = Witness { probe: 1, row: row([CellValue::Int(7), CellValue::Int(0)]) };
     check(&data, &plan, &[division(Some("g")), division(None)], output, Some(failure));
+}
+
+#[test]
+fn a_case_division_fails_only_on_the_rows_that_reach_it() {
+    for (least, input, output, offending) in [
+        (1, "7 0; 7 0; 7 1; 7 NULL", "7 0 NULL; 7 0 NULL; 7 1 true; 7 NULL NULL", None),
+        (0, "7 -1; 7 0; 7 0", "7 -1 NULL; 7 0 true; 7 0 true", Some("7 0")),
+        (0, "NULL 0; 7 NULL", "NULL 0 true; 7 NULL NULL", None),
+        (0, "", "", None),
+    ] {
+        let data = db(&[("t", "n int, d int", input)]);
+        let guard = gte(ucol("d"), int_lit(least));
+        let reached = case_when([(guard, bool_lit(true))], null_lit());
+        let items = vec![(ucol("n"), "n"), (ucol("d"), "d"), (reached, "r")];
+        let plan = project(scan("t", None), items);
+        let witness = |cells| Witness { probe: 0, row: rows("n d", cells).rows[0].clone() };
+        let site = ZeroDivisorSite { reached: Some(ColumnName::new("r")), ..division(None) };
+        check(&data, &plan, &[site], &rows("n d r", output), offending.map(witness));
+    }
 }
 
 #[test]

@@ -144,6 +144,10 @@ impl Parameters {
         input.cloned().unwrap_or_else(|| ParameterSpec::symbolic(position))
     }
 
+    pub(super) fn any_fixed(&self) -> bool {
+        self.inputs.values().any(|input| input.fixed.is_some())
+    }
+
     fn into_resolved(self) -> Result<Vec<ResolvedParameter>> {
         let resolved = self.resolved.into_inner();
         for (position, first) in &self.first_positions {

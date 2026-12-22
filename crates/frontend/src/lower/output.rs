@@ -5,6 +5,7 @@ use sqlws_ir::{ColumnName, Literal, ProjectionItem, RelationalExpression, Scalar
 
 use super::aggregate::SelectAggregates;
 use super::analyze::Names;
+use super::case::is_nullif;
 use super::cast::ConstantOperand;
 use super::cast_type::CastTarget;
 use super::coalesce::is_coalesce;
@@ -64,6 +65,7 @@ impl Lowerer<'_> {
         if alias.is_none()
             && let Expr::Function(function) = unwrap_nested(expr)
             && !is_coalesce(function)
+            && !is_nullif(function)
         {
             let name = self.single_ident(&function.name, "qualified function name")?;
             let alias = ColumnName::new(self.dialect.normalize(name));

@@ -292,8 +292,18 @@ fn parameters_keep_the_opaque_null_checks() {
 
 #[test]
 fn coalesce_types_a_parameter_from_its_other_argument() {
-    let cases: [(&str, &str, &[SqlType]); 7] = [
+    let cases: [(&str, &str, &[SqlType]); 9] = [
         ("COALESCE(store_id, $1) = 1", "(COALESCE(store_id, $1)) = 1", &[INT]),
+        (
+            "COALESCE($1, $2, price) > 1",
+            "(COALESCE($1, COALESCE($2, price))) > 1",
+            &[NUMERIC, NUMERIC],
+        ),
+        (
+            "COALESCE($1, $2, $3) = 'a'",
+            "(COALESCE($1, COALESCE($2, $3))) = 'a'",
+            &[TEXT, TEXT, TEXT],
+        ),
         ("COALESCE($1, price) > 1", "(COALESCE($1, price)) > 1", &[NUMERIC]),
         ("COALESCE($1, paid)", "COALESCE($1, paid)", &[BOOL]),
         ("COALESCE(day, $1) IS NULL", "(COALESCE(day, $1)) IS NULL", &[SqlType::Date]),
@@ -328,6 +338,80 @@ fn coalesce_types_a_parameter_from_its_other_argument() {
     let opaque = lower("SELECT id FROM orders WHERE COALESCE(token, $1) IS NULL", &[]).err();
     let opaque = opaque.expect("an opaque argument is refused").to_string();
     assert!(opaque.contains("COALESCE on an opaque column"), "{opaque}");
+}
+
+#[test]
+fn case_and_nullif_type_a_parameter_like_postgres_16() {
+    let cases: [(&str, &str, &[SqlType]); 9] = [
+        (
+            "CASE WHEN paid THEN $1 ELSE price END > 1",
+            "(CASE WHEN paid THEN $1 ELSE price END) > 1",
+            &[NUMERIC],
+        ),
+        (
+            "CASE $1 WHEN 'a' THEN paid END",
+            "CASE WHEN $1 = 'a' THEN paid ELSE NULL::BOOL END",
+            &[TEXT],
+        ),
+        (
+            "CASE store_id WHEN $1 THEN paid END",
+            "CASE WHEN store_id = $1 THEN paid ELSE NULL::BOOL END",
+            &[INT],
+        ),
+        ("CASE WHEN $1 THEN paid END", "CASE WHEN $1 THEN paid ELSE NULL::BOOL END", &[BOOL]),
+        (
+            "CASE WHEN paid THEN $1 ELSE $2 END = 'a'",
+            "(CASE WHEN paid THEN $1 ELSE $2 END) = 'a'",
+            &[TEXT, TEXT],
+        ),
+        ("NULLIF($1, store_id) = 3", "(CASE WHEN $1 = store_id THEN NULL ELSE $1 END) = 3", &[INT]),
+        (
+            "NULLIF(email, $1) = 'a'",
+            "(CASE WHEN email = $1 THEN NULL ELSE email END) = 'a'",
+            &[TEXT],
+        ),
+        (
+            "NULLIF(price, $1) > 1",
+            "(CASE WHEN price = $1 THEN NULL ELSE price END) > 1",
+            &[NUMERIC],
+        ),
+        ("NULLIF($1, $2) = 'a'", "(CASE WHEN $1 = $2 THEN NULL ELSE $1 END) = 'a'", &[TEXT, TEXT]),
+    ];
+    for (condition, expected, expected_types) in cases {
+        let Lowered { plan, parameters } = lower_where(condition, &[]);
+        assert_eq!(predicate(&plan).to_string(), expected, "`{condition}`");
+        let actual: Vec<_> = parameters.iter().map(|p| p.parameter.ty).collect();
+        assert_eq!(actual, expected_types, "`{condition}`");
+    }
+    assert!(lower("SELECT id FROM orders WHERE CASE $1 WHEN 1 THEN paid END", &[]).is_err());
+}
+
+#[test]
+fn a_fixed_parameter_cannot_show_that_planning_removes_a_constant_division() {
+    let lower = |item: &str, specs: &[ParameterSpec]| {
+        lower_for(&law("safe_division"), &format!("SELECT {item} AS x FROM orders"), specs)
+    };
+    let one = [fixed(1, Literal::Int(1))];
+    for item in [
+        "CASE WHEN $1 = 2 THEN 1 / 0 END",
+        "CASE WHEN store_id = $1 THEN 1 / COALESCE(0, store_id) END",
+        "CASE WHEN store_id = $1 THEN 1 / NULLIF(0, store_id + NULL::int) END",
+    ] {
+        let sql = format!("SELECT {item} AS x FROM orders");
+        let expected = "constant division in CASE with a fixed parameter";
+        assert_refused_for(&law("safe_division"), &sql, &one, expected, Some(&sql));
+    }
+    lower("CASE WHEN store_id = $1 THEN price / store_id END", &one)
+        .expect("a division that reads every row does not depend on planning");
+}
+
+#[test]
+fn a_parameter_beside_a_division_in_case_needs_a_type() {
+    let law = law("safe_division");
+    let sql = "SELECT CASE WHEN store_id <> 0 THEN price / store_id ELSE $1 END AS x FROM orders";
+    let expected = "CASE with a division and a string or parameter without a type";
+    assert_refused_for(&law, sql, &[], expected, Some("$1"));
+    lower_for(&law, sql, &[typed(1, NUMERIC)]).expect("a declared parameter has a type");
 }
 
 #[test]

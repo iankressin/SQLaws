@@ -113,6 +113,15 @@ pub enum ScalarExpression {
     Parameter(Parameter),
     Unary { op: UnaryOp, expr: Box<ScalarExpression> },
     Binary { op: BinaryOp, left: Box<ScalarExpression>, right: Box<ScalarExpression> },
+    // SQL: the first branch whose condition is TRUE gives the value; FALSE and NULL fall through.
+    Case { branches: Vec<CaseBranch>, otherwise: Box<ScalarExpression> },
+}
+
+/// One `WHEN condition THEN value` branch of a [`ScalarExpression::Case`].
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct CaseBranch {
+    pub condition: ScalarExpression,
+    pub value: ScalarExpression,
 }
 
 impl ScalarExpression {
@@ -133,6 +142,11 @@ impl ScalarExpression {
             Self::Column(_) | Self::Literal(_) | Self::Parameter(_) => Vec::new(),
             Self::Unary { expr, .. } => vec![expr],
             Self::Binary { left, right, .. } => vec![left, right],
+            Self::Case { branches, otherwise } => branches
+                .iter()
+                .flat_map(|branch| [&branch.condition, &branch.value])
+                .chain([otherwise.as_ref()])
+                .collect(),
         }
     }
 
@@ -153,7 +167,8 @@ impl ScalarExpression {
                 Self::Literal(_)
                 | Self::Parameter(_)
                 | Self::Unary { .. }
-                | Self::Binary { .. } => None,
+                | Self::Binary { .. }
+                | Self::Case { .. } => None,
             })
             .collect()
     }
@@ -171,7 +186,8 @@ impl ScalarExpression {
             | Self::Column(_)
             | Self::Literal(_)
             | Self::Parameter(_)
-            | Self::Unary { .. } => {
+            | Self::Unary { .. }
+            | Self::Case { .. } => {
                 vec![self]
             }
         }
@@ -193,6 +209,14 @@ impl ScalarExpression {
             Self::Binary { op, left, right } => {
                 Self::binary(*op, left.try_map_columns(f)?, right.try_map_columns(f)?)
             }
+            Self::Case { branches, otherwise } => {
+                let mut mapped = Vec::with_capacity(branches.len());
+                for CaseBranch { condition, value } in branches {
+                    let condition = condition.try_map_columns(f)?;
+                    mapped.push(CaseBranch { condition, value: value.try_map_columns(f)? });
+                }
+                Self::Case { branches: mapped, otherwise: Box::new(otherwise.try_map_columns(f)?) }
+            }
         })
     }
 }
@@ -205,4 +229,7 @@ pub struct ZeroDivisorSite {
     pub numerator: ColumnName,
     pub denominator: ColumnName,
     pub null_if: Option<ColumnName>,
+    /// A BOOL column that is TRUE on the rows where `CASE` runs this division, or `None` when the
+    /// division is not inside a `CASE`.
+    pub reached: Option<ColumnName>,
 }

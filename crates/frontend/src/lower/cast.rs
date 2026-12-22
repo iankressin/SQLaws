@@ -176,6 +176,7 @@ impl Lowerer<'_> {
             }
             ScalarExpression::Unary { .. }
             | ScalarExpression::Binary { .. }
+            | ScalarExpression::Case { .. }
             | ScalarExpression::Parameter(_)
             | ScalarExpression::Column(_) => None,
         };

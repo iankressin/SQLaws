@@ -1,15 +1,16 @@
 mod ratio;
 
 use sqlparser::ast::{
-    BinaryOperator, CastKind, DataType, Expr, Ident, ObjectNamePart, Query, SelectItem, SetExpr,
+    BinaryOperator, CastKind, DataType, ExactNumberInfo, Expr, Ident, Query, SelectItem, SetExpr,
     Spanned, TableWithJoins, Value, ValueWithSpan,
 };
-use sqlws_ir::{ColumnName, ZeroDivisorSite};
+use sqlws_ir::{BinaryOp, ColumnName, RelationalExpression, ScalarExpression, ZeroDivisorSite};
 
+use super::case::is_nullif;
 use super::cast::ConstantOperand;
 use super::cast_type::{CastTarget, CastType};
 use super::parameters::Parameters;
-use super::parse::parse_query_with_divisions;
+use super::parse::{parse_query_with_divisions, single_quoted};
 use super::rewrite::unwrap_nested;
 use super::{LoweredQuery, Lowerer, Result};
 use crate::schema::SchemaSpec;
@@ -37,10 +38,40 @@ pub(crate) fn lower_zero_divisors(
     }
     let divisions = lowerer.project_operands(&mut query)?;
     if divisions.len() != total {
-        let reason = "division outside a top-level SELECT item";
+        let reason = "division outside a top-level SELECT item or a CASE result in one";
         return Err(lowerer.unsupported(reason, query.span()));
     }
-    Ok((lowerer.lower_query(&query)?, divisions))
+    let operands = lowerer.lower_query(&query)?;
+    // PostgreSQL: a generic plan keeps every parameter, so the fixed value of one cannot show that
+    // planning removes a constant division.
+    if parameters.any_fixed()
+        && divisions.iter().any(|site| site.reached.is_some() && is_constant(site, &operands.plan))
+    {
+        let reason = "constant division in CASE with a fixed parameter";
+        return Err(lowerer.unsupported(reason, query.span()));
+    }
+    Ok((operands, divisions))
+}
+
+fn is_constant(site: &ZeroDivisorSite, plan: &RelationalExpression) -> bool {
+    let RelationalExpression::Project { items, .. } = plan else { return true };
+    let operands = [Some(&site.numerator), Some(&site.denominator), site.null_if.as_ref()];
+    items
+        .iter()
+        .filter(|item| operands.contains(&Some(&item.alias)))
+        .all(|item| !reads_every_row(&item.expr))
+}
+
+// PostgreSQL: can fold an expression that names a column to a constant if it also has a NULL
+// constant, a COALESCE or a CASE.
+fn reads_every_row(expr: &ScalarExpression) -> bool {
+    let foldable = |node: &ScalarExpression| {
+        matches!(
+            node,
+            ScalarExpression::Case { .. } | ScalarExpression::Binary { op: BinaryOp::Coalesce, .. }
+        ) || matches!(node, ScalarExpression::Literal(value) if value.is_null())
+    };
+    !expr.columns().is_empty() && !expr.nodes().into_iter().any(foldable)
 }
 
 impl Lowerer<'_> {
@@ -59,27 +90,62 @@ impl Lowerer<'_> {
         }
         let mut divisions = Vec::new();
         let output = &mut select.projection;
-        for item in std::mem::take(output) {
-            let expr = match &item {
-                SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
-                    Some(unwrap_nested(expr))
-                }
-                SelectItem::ExprWithAliases { .. }
-                | SelectItem::Wildcard(_)
-                | SelectItem::QualifiedWildcard(..) => None,
-            };
-            let Some(Expr::BinaryOp { op: BinaryOperator::Divide, left, right }) = expr else {
+        for mut item in std::mem::take(output) {
+            let (SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. }) =
+                &mut item
+            else {
                 output.push(item);
                 continue;
             };
-            divisions.push(self.project_division(
-                [left, right],
-                &select.from,
-                output,
-                divisions.len(),
-            )?);
+            let found = self.project_divisions(expr, &select.from, output, divisions.len())?;
+            if found.is_empty() {
+                output.push(item);
+            }
+            divisions.extend(found);
         }
         Ok(divisions)
+    }
+
+    fn project_divisions(
+        &self,
+        expr: &mut Expr,
+        from: &[TableWithJoins],
+        output: &mut Vec<SelectItem>,
+        first: usize,
+    ) -> Result<Vec<ZeroDivisorSite>> {
+        let removed = take_divisions(expr);
+        let in_case = !removed.is_empty() && matches!(unwrap_nested(expr), Expr::Case { .. });
+        if in_case {
+            for result in results(expr) {
+                self.require_known_type(result)?;
+            }
+            output.push(named(expr.clone(), &format!("__sqlws_case_{first}")));
+        }
+        let mut divisions = Vec::with_capacity(removed.len());
+        for (index, (position, [left, right])) in (first..).zip(removed) {
+            let mut site = self.project_division([&left, &right], from, output, index)?;
+            if in_case {
+                let name = format!("__sqlws_division_{index}_reached");
+                output.push(named(reached(expr, position), &name));
+                site.reached = Some(ColumnName::new(name));
+            }
+            divisions.push(site);
+        }
+        Ok(divisions)
+    }
+
+    // PostgreSQL: gives a string or parameter in a CASE the type of the other results, and the type
+    // of a division follows from operands that are not lowered yet.
+    fn require_known_type(&self, result: &Expr) -> Result<()> {
+        let untyped = match self.parameter_use(result)? {
+            Some(parameter) => self.known_parameter_type(parameter).is_none(),
+            None => single_quoted(unwrap_nested(result)).is_some(),
+        };
+        if untyped {
+            let reason = "CASE with a division and a string or parameter without a type";
+            return Err(self.unsupported(reason, result.span()));
+        }
+        Ok(())
     }
 
     fn project_division(
@@ -97,8 +163,7 @@ impl Lowerer<'_> {
         let ratio = self.ratio_count(left, denominator, from)?;
         let mut project = |expr: &Expr, role: &str| -> Result<ColumnName> {
             let name = format!("__sqlws_division_{index}_{role}");
-            let expr = operand(self.widened_operand(expr)?);
-            output.push(SelectItem::ExprWithAlias { expr, alias: Ident::new(name.clone()) });
+            output.push(named(operand(self.widened_operand(expr)?), &name));
             Ok(ColumnName::new(name))
         };
         Ok(ZeroDivisorSite {
@@ -106,14 +171,13 @@ impl Lowerer<'_> {
             numerator: project(ratio.as_ref().unwrap_or(left), "numerator")?,
             denominator: project(denominator, "denominator")?,
             null_if: guard.map(|value| project(value, "null_if")).transpose()?,
+            reached: None,
         })
     }
 
     fn divisor<'e>(&self, expr: &'e Expr) -> Result<(&'e Expr, Option<&'e Expr>)> {
         let Expr::Function(func) = expr else { return Ok((expr, None)) };
-        if !matches!(func.name.0.as_slice(), [ObjectNamePart::Identifier(name)]
-            if name.quote_style.is_none() && name.value.eq_ignore_ascii_case("nullif"))
-        {
+        if !is_nullif(func) {
             return Ok((expr, None));
         }
         self.reject_call_modifiers(func, "NULLIF FILTER clause")?;
@@ -144,13 +208,53 @@ fn bare_null(expr: &Expr) -> bool {
 }
 
 fn operand(expr: &Expr) -> Expr {
-    if !bare_null(expr) {
-        return expr.clone();
-    }
+    if bare_null(expr) { null(DataType::Int(None)) } else { expr.clone() }
+}
+
+fn null(data_type: DataType) -> Expr {
     Expr::Cast {
         kind: CastKind::DoubleColon,
-        expr: Box::new(expr.clone()),
-        data_type: DataType::Int(None),
+        expr: Box::new(Expr::value(Value::Null)),
+        data_type,
         format: None,
     }
+}
+
+fn named(expr: Expr, alias: &str) -> SelectItem {
+    SelectItem::ExprWithAlias { expr, alias: Ident::new(alias) }
+}
+
+/// The values a CASE can return, including those of a CASE it returns. Any other expression
+/// returns itself.
+fn results(expr: &mut Expr) -> Vec<&mut Expr> {
+    if let Expr::Case { conditions, else_result, .. } = expr {
+        let values = conditions.iter_mut().map(|when| &mut when.result);
+        return values.chain(else_result.as_deref_mut()).flat_map(results).collect();
+    }
+    if let Expr::Nested(inner) = expr {
+        return results(inner);
+    }
+    vec![expr]
+}
+
+/// Replaces each result of `expr` that is a division with NULL. Returns the operands and the
+/// position of each one among the results.
+fn take_divisions(expr: &mut Expr) -> Vec<(usize, [Expr; 2])> {
+    let mut divisions = Vec::new();
+    for (position, result) in results(expr).into_iter().enumerate() {
+        if let Expr::BinaryOp { op: BinaryOperator::Divide, left, right } = result {
+            divisions.push((position, [(**left).clone(), (**right).clone()]));
+            *result = null(DataType::Numeric(ExactNumberInfo::None));
+        }
+    }
+    divisions
+}
+
+/// `expr` with TRUE as the result at `position` and FALSE as every other result.
+fn reached(expr: &Expr, position: usize) -> Expr {
+    let mut reached = expr.clone();
+    for (index, result) in results(&mut reached).into_iter().enumerate() {
+        *result = Expr::value(Value::Boolean(index == position));
+    }
+    reached
 }

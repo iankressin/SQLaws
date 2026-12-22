@@ -201,6 +201,15 @@ SELECT player_id, score::numeric / NULLIF(games, 0) AS rate FROM players;
 
 **PASS** because the divisor becomes NULL when `games` is zero. Checking only `games IS NOT NULL` would still allow zero.
 
+A `CASE` can guard the division too.
+
+```sql
+-- @law safe_division()
+SELECT player_id, CASE WHEN games > 0 THEN score::numeric / games END AS rate FROM players;
+```
+
+**PASS** because PostgreSQL divides only on rows where `games > 0` is TRUE. With `games >= 0` the check fails. A guard that reads a row does not protect a constant division, because PostgreSQL can compute it before it reads any rows. `CASE WHEN games > 0 THEN 1 ELSE 1 / 0 END` fails even on an empty table.
+
 An empty table can expose the same mistake in an aggregate.
 
 ```sql
@@ -227,7 +236,7 @@ FROM players;
 
 The numerator may use a numeric literal as a factor, a count filter, or `COUNT(CASE WHEN condition THEN column END)`. Use predicates without arithmetic in this form. The unfiltered denominator must count all rows, a non-NULL column, or the same column. For example, `COUNT(score)` can be zero even when `COUNT(games)` is positive, so the checker declines a scaled ratio of those unrelated nullable columns.
 
-Use this law by itself on a query with division. Each `/` must be the outermost operation of a SELECT item. The checker supports integer and numeric operands, filters, joins and grouping. A statement without division can combine this law with others. See the [division rules](docs/adr/0019-division-safety.md) for evaluation order, NULLs and special numeric values.
+Use this law by itself on a query with division. Each `/` must be the outermost operation of a SELECT item, or of a `CASE` result in one. The checker supports integer and numeric operands, filters, joins and grouping. A statement without division can combine this law with others. See the [division rules](docs/adr/0019-division-safety.md) for evaluation order, NULLs and special numeric values.
 
 ### `unique`
 
@@ -828,7 +837,7 @@ PostgreSQL column types are `int`, `bool`, `text`, [`numeric`, `numeric(p)`, `nu
 
 ### Supported SQL subset
 
-Each query needs a `FROM` clause. If you use an unsupported expression such as `CASE`, the CLI reports an error before verification.
+Each query needs a `FROM` clause. If you use an unsupported expression such as `EXTRACT`, the CLI reports an error before verification.
 
 <details>
 <summary>Supported statements, joins, operators, aggregates and casts</summary>
@@ -844,8 +853,8 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | `ORDER BY` on columns, aliases, output positions and supported aggregates, with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Laws check the rows and their multiplicities, independent of display order. | Opaque sort keys, custom ordering operators, hidden sort keys with `SELECT DISTINCT` |
 | `ORDER BY ... LIMIT n` with an integer literal from 0 through 9223372036854775807 and integer, numeric, boolean, date, timestamp (including `timestamptz`) or [collated text](#text-ordering) keys | Unordered limits, text keys without a known collation, opaque keys with limits, `NOT MATERIALIZED` CTEs that depend on `LIMIT` |
 | `GROUP BY` on plain column references, `COUNT(*)`, `COUNT(col)`, `COUNT(ALL col)`, `COUNT(DISTINCT col)` on non-opaque columns, `SUM(col)` on `int` or `numeric`, `AVG([ALL] col)` on `int` or `numeric(p,s)`, `MIN(col)` and `MAX(col)` on ordered numeric, temporal or [text](#text-ordering) columns | `GROUP BY` expressions, `FILTER`, distinct counts on opaque columns, `SUM(DISTINCT col)`, `AVG(DISTINCT col)`, nested aggregates, `MIN` and `MAX` on booleans, opaque types or text without a known collation, other non-aggregate functions, qualified function names (`pg_catalog.sum`) |
-| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering). Binary `COALESCE` with compatible arguments, including aggregate defaults | `*`, division in value expressions, `%`, `CASE`, `COALESCE` with more than two arguments, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
-| Zero-divisor checks on top-level SELECT divisions, with optional `NULLIF` guards | Quotient values, divisions in predicates or nested expressions, and division with `WITH`, `DISTINCT`, `ORDER BY` or `LIMIT` |
+| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering). Searched and simple `CASE`, `NULLIF`, and `COALESCE` with two or more arguments, when the values have compatible types. The values can be aggregates | `*`, division in value expressions, `%`, `CASE`, `NULLIF` and `COALESCE` that return `opaque` values or sit inside an aggregate, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
+| Zero-divisor checks on divisions that are a SELECT item or a `CASE` result in one, with optional `NULLIF` guards | Quotient values, divisions in conditions or other nested expressions, and division with `WITH`, `DISTINCT`, `ORDER BY` or `LIMIT` |
 | `[NOT] LIKE` and `[NOT] ILIKE` with [literal patterns](#text-patterns) and the builtin C.UTF-8 setting | Non-ASCII ILIKE patterns, pattern expressions, explicit `ESCAPE`, `ANY` |
 | `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists and opaque operands in `IN` |
 | `[NOT] EXISTS (SELECT ...)` and `col [NOT] IN (SELECT [DISTINCT] col ...)` as top-level `WHERE` conditions joined by `AND`. Inner filters and selected columns may refer to the outer query. | Subqueries under `OR`, correlations in an inner `ON`, nested predicates, aggregates, grouping, ordering and limits inside these subqueries |
@@ -854,7 +863,7 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators, `numrange` |
 | **[PrestoDB 0.300](#prestodb)** · `[session]` `dialect = "presto"` with `catalog` and `schema` | Other catalogs, PostgreSQL session settings, unmodeled casts and coercions |
-| Single `SELECT`, ordinary CTEs, projections, `DISTINCT`, `WHERE`, inner and left joins with `ON`, `GROUP BY`, `COUNT`, `MIN`, `MAX`, `ORDER BY` with optional integer `LIMIT`. NULLs sort last by default in both directions. | Unordered limits, parameterized limits, `OFFSET`, `USING`, materialized CTEs, subqueries in predicates, `SUM`, `AVG`, arithmetic and division checks |
+| Single `SELECT`, ordinary CTEs, projections, `DISTINCT`, `WHERE`, inner and left joins with `ON`, `GROUP BY`, `COUNT`, `MIN`, `MAX`, `ORDER BY` with optional integer `LIMIT`. NULLs sort last by default in both directions. | Unordered limits, parameterized limits, `OFFSET`, `USING`, materialized CTEs, subqueries in predicates, `SUM`, `AVG`, `CASE`, `NULLIF`, `COALESCE` with more than two arguments, arithmetic and division checks |
 | Case-insensitive names, double quotes, one to three table name parts, `?` application parameters, booleans, BIGINT, text equality, finite DECIMAL up to precision 38, exact casts and three-valued predicates | `$1`, `::`, temporal and range types, patterns, exponent notation, decimal rounding, nonfinite values and symbolic decimals without a fixed precision and scale |
 <!-- sql:end -->
 

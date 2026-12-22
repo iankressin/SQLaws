@@ -1,5 +1,6 @@
 mod aggregate;
 mod analyze;
+mod case;
 mod cast;
 mod cast_type;
 mod coalesce;

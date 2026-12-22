@@ -1,4 +1,6 @@
-use sqlws_ir::{BinaryOp, Literal, OutputSchema, ScalarExpression, SortDirection, UnaryOp};
+use sqlws_ir::{
+    BinaryOp, CaseBranch, Literal, OutputSchema, ScalarExpression, SortDirection, UnaryOp,
+};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
@@ -30,7 +32,32 @@ pub(crate) fn eval_scalar(
             let right_val = eval_scalar(right, schema, vals, text_domain)?;
             eval_binary(*op, left_val.as_ref(), right_val.as_ref(), text_domain)
         }
+        ScalarExpression::Case { branches, otherwise } => {
+            eval_case(branches, otherwise, |expr| eval_scalar(expr, schema, vals, text_domain))
+        }
     }
+}
+
+// SQL: the first branch whose condition is TRUE gives the value; FALSE and NULL fall through.
+fn eval_case(
+    branches: &[CaseBranch],
+    otherwise: &ScalarExpression,
+    eval: impl Fn(&ScalarExpression) -> Result<Option<SymVal>>,
+) -> Result<Option<SymVal>> {
+    let mut result = eval(otherwise)?;
+    for CaseBranch { condition, value } in branches.iter().rev() {
+        let take = coerce_bool(eval(condition)?.as_ref())?.is_true();
+        result = choose(&take, eval(value)?, result)?;
+    }
+    Ok(Some(result.unwrap_or_else(|| SymVal::Text(SymInt::null()))))
+}
+
+fn choose(take: &Bool, new: Option<SymVal>, old: Option<SymVal>) -> Result<Option<SymVal>> {
+    let Some(ty) = new.as_ref().or(old.as_ref()).map(SymVal::sql_type) else {
+        return Ok(None);
+    };
+    let typed = |value: Option<SymVal>| value.unwrap_or_else(|| SymVal::null_of_type(ty));
+    SymVal::ite(take, &typed(new), &typed(old)).map(Some)
 }
 
 // SQL: 3-valued logic: WHERE and JOIN ON treat UNKNOWN (NULL) as FALSE and filter out the row.

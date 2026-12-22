@@ -1,12 +1,13 @@
 use sqlparser::ast::{Expr, Spanned};
 use sqlws_ir::{
-    AggFunc, BinaryOp, ColumnName, ColumnType, IrError, Literal, NumericTypmod, ScalarExpression,
-    SqlType, UnaryOp,
+    AggFunc, BinaryOp, CaseBranch, ColumnName, ColumnType, IrError, Literal, NumericTypmod,
+    ScalarExpression, SqlType, UnaryOp,
 };
 
 use super::aggregate::SelectAggregates;
 use super::analyze::Names;
 use super::cast_type::{CastTarget, CastType};
+use super::coalesce::is_widened;
 use super::rewrite::unwrap_nested;
 use super::scope::{BoundColumn, FromScope};
 use super::{LoweredQuery, Lowerer, Result};
@@ -97,12 +98,12 @@ impl Lowerer<'_> {
             return Ok(ProjectionType::default());
         }
         if let Expr::Function(func) = expr
-            && let ScalarExpression::Binary { op: BinaryOp::Coalesce, left, right } = lowered
+            && let ScalarExpression::Binary { op: BinaryOp::Coalesce, .. } = lowered
         {
-            let [first, second] = self.coalesce_arguments(func)?;
-            let first = self.projected_type(first, left, scope, aggs)?;
-            let second = self.projected_type(second, right, scope, aggs)?;
-            return Ok(first.coalesced(second));
+            return self.coalesced_type(&self.coalesce_arguments(func)?, lowered, scope, aggs);
+        }
+        if let ScalarExpression::Case { branches, otherwise } = lowered {
+            return self.conditional_type(expr, (branches, otherwise), scope, aggs);
         }
         if let Some(column) = self.bind_column(expr, Names::Local(scope))? {
             return Ok(ProjectionType::column(self.bound_column(&column, scope)?));
@@ -143,8 +144,67 @@ impl Lowerer<'_> {
             ScalarExpression::Literal(_)
             | ScalarExpression::Parameter(_)
             | ScalarExpression::Unary { .. }
-            | ScalarExpression::Binary { .. } => IntegerResult::Integer,
+            | ScalarExpression::Binary { .. }
+            | ScalarExpression::Case { .. } => IntegerResult::Integer,
         };
         Ok(ProjectionType { typmod: None, integer })
+    }
+
+    fn coalesced_type(
+        &self,
+        arguments: &[&Expr],
+        lowered: &ScalarExpression,
+        scope: &FromScope,
+        aggs: &SelectAggregates,
+    ) -> Result<ProjectionType> {
+        let Some((first, rest)) = arguments.split_first() else {
+            return Ok(ProjectionType::default());
+        };
+        if let ScalarExpression::Binary { op: BinaryOp::Coalesce, left, right } = lowered
+            && !rest.is_empty()
+        {
+            let first = self.projected_type(first, left, scope, aggs)?;
+            return Ok(first.coalesced(self.coalesced_type(rest, right, scope, aggs)?));
+        }
+        self.projected_type(first, lowered, scope, aggs)
+    }
+
+    fn conditional_type(
+        &self,
+        expr: &Expr,
+        (branches, otherwise): (&[CaseBranch], &ScalarExpression),
+        scope: &FromScope,
+        aggs: &SelectAggregates,
+    ) -> Result<ProjectionType> {
+        let value_type = |expr, value| {
+            if is_widened(value) {
+                return Ok(ProjectionType::default());
+            }
+            self.projected_type(expr, value, scope, aggs)
+        };
+        if let Expr::Function(func) = expr {
+            let [first, second] = self.binary_arguments(func, "NULLIF")?;
+            let mut ty = value_type(first, otherwise)?;
+            // PostgreSQL: `a = b` converts an integer to numeric when the other operand is numeric.
+            if let [CaseBranch { condition, .. }] = branches
+                && let ScalarExpression::Binary { op: BinaryOp::Eq, right, .. } = condition
+                && value_type(second, right)?.integer == IntegerResult::Numeric
+            {
+                ty.integer = IntegerResult::Numeric;
+            }
+            return Ok(ty);
+        }
+        let Expr::Case { conditions, else_result, .. } = expr else {
+            return Err(self.unsupported("integer width of rewritten CASE", expr.span()));
+        };
+        // PostgreSQL: a missing ELSE is a NULL without a modifier.
+        let mut ty = match else_result {
+            Some(result) => value_type(result, otherwise)?,
+            None => ProjectionType::default(),
+        };
+        for (when, branch) in conditions.iter().zip(branches) {
+            ty = ty.coalesced(value_type(&when.result, &branch.value)?);
+        }
+        Ok(ty)
     }
 }

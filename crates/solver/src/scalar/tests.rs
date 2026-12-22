@@ -228,6 +228,59 @@ fn qualified_columns_read_their_value_and_symbolic_equality_excludes_nulls() {
     assert_unsat([x_eq_y, Bool::or(&[&x.is_null, &y.is_null])]);
 }
 
+#[test]
+fn case_returns_the_first_true_branch_and_falls_through_false_and_null_for_every_type() {
+    let env = sample_row();
+    for ty in ALL_SQL_TYPES.into_iter().filter(|ty| *ty != SqlType::Opaque) {
+        let (values, _) = comparable_operands(ty);
+        let [first, second] = [0, 1].map(|class| values[class][0].clone());
+        let [is_first, is_second, is_null] = [&first, &second, &typed_null_lit(ty)]
+            .map(|value| env.eval(value).unwrap().expect("a typed value"));
+        for (branches, otherwise, expected) in [
+            ([(ucol("yes"), &first), (ucol("yes"), &second)], null_lit(), &is_first),
+            ([(ucol("no"), &first), (ucol("yes"), &second)], null_lit(), &is_second),
+            ([(ucol("null_true"), &first), (null_lit(), &first)], second.clone(), &is_second),
+            ([(ucol("yes"), &null_lit()), (ucol("yes"), &first)], second.clone(), &is_null),
+            ([(ucol("no"), &first), (ucol("null_false"), &second)], null_lit(), &is_null),
+        ] {
+            let branches = branches.map(|(condition, value)| (condition, value.clone()));
+            env.assert_value(&case_when(branches, otherwise), expected);
+        }
+    }
+    for (name, expected) in [("yes", opaque_val(Some(7))), ("null_true", opaque_val(Some(8)))] {
+        let expr = case_when([(ucol(name), ucol("token"))], ucol("other_token"));
+        env.assert_value(&expr, &expected);
+    }
+    let untyped = case_when([(ucol("yes"), null_lit())], null_lit());
+    env.assert_value(&untyped, &text_val(None));
+    for ill_typed in [
+        case_when([(ucol("yes"), int_lit(1))], text_lit("alpha")),
+        case_when([(ucol("yes"), int_lit(1))], numeric_lit("1")),
+        case_when([(ucol("five"), int_lit(1))], int_lit(2)),
+    ] {
+        assert_invariant_err(&env.eval(&ill_typed));
+    }
+}
+
+#[test]
+fn a_symbolic_condition_picks_each_case_value_with_its_null_flag() {
+    let int = |name: &str| SymInt {
+        is_null: Bool::new_const(format!("{name}_null")),
+        val: Int::new_const(format!("{name}_val")),
+    };
+    let flag = SymBool { is_null: Bool::new_const("c_null"), val: Bool::new_const("c_val") };
+    let (x, y) = (SymVal::Int(int("x")), SymVal::Int(int("y")));
+    let columns = vec![
+        (col_meta(None, "c", SqlType::Bool), SymVal::Bool(flag.clone())),
+        (col_meta(None, "x", SqlType::Int), x.clone()),
+        (col_meta(None, "y", SqlType::Int), y.clone()),
+    ];
+    let env = Env::new(TextDomain::from_plans([]), columns);
+    let picked = env.value_of(&case_when([(ucol("c"), ucol("x"))], ucol("y")), SqlType::Int);
+    assert_unsat([flag.is_true(), picked.is_not_distinct_from(&x).unwrap().not()]);
+    assert_unsat([flag.is_true().not(), picked.is_not_distinct_from(&y).unwrap().not()]);
+}
+
 fn literal_of_another_type(ty: SqlType) -> Expr {
     match ty {
         SqlType::Int | SqlType::Numeric | SqlType::Opaque => text_lit("alpha"),

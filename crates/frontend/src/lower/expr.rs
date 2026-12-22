@@ -6,6 +6,7 @@ use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlTy
 
 use super::aggregate::SelectAggregates;
 use super::analyze::{ColumnBinding, Names, sql_type};
+use super::case::is_nullif;
 use super::coalesce::is_coalesce;
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
 use super::rewrite::{negated_if, unwrap_nested};
@@ -72,6 +73,7 @@ impl Lowerer<'_> {
             }
             Expr::Cast { .. } | Expr::TypedString(_) => self.lower_typed_constant(expr, cx),
             Expr::Function(func) => self.lower_function_expr(func, span, cx),
+            Expr::Case { .. } => self.lower_case(expr, cx),
             _ => Err(self.unsupported("unsupported expression", span)),
         }
     }
@@ -226,6 +228,9 @@ impl Lowerer<'_> {
     ) -> Result<ScalarExpression> {
         if is_coalesce(func) {
             return self.lower_coalesce(func, cx);
+        }
+        if is_nullif(func) {
+            return self.lower_nullif(func, cx);
         }
         self.reject_clock_function(func, span)?;
         if let Some(aggs) = &mut cx.aggs {

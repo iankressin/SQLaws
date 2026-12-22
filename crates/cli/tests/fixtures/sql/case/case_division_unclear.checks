@@ -1,0 +1,2 @@
+-- check: schema_case.toml => error: cannot tell whether PostgreSQL computes `1 / 0` before it reads rows
+--   text: case_division_unclear.sql

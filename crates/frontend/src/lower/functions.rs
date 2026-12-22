@@ -57,6 +57,12 @@ pub(super) fn range_type_named(dialect: Dialect, name: &ObjectName) -> Option<Ra
     RANGE_CONSTRUCTORS.iter().find(|(known, _)| *known == name).map(|(_, range_type)| *range_type)
 }
 
+// PostgreSQL: COALESCE and NULLIF are keywords, so a quoted name calls an ordinary function.
+pub(super) fn is_keyword_call(func: &Function, keyword: &str) -> bool {
+    matches!(func.name.0.as_slice(), [ObjectNamePart::Identifier(name)]
+        if name.quote_style.is_none() && name.value.eq_ignore_ascii_case(keyword))
+}
+
 fn clock_function_name(func: &Function) -> Option<String> {
     let name = func.name.0.last()?.as_ident()?.value.to_ascii_lowercase();
     CLOCK_FUNCTIONS.split_ascii_whitespace().any(|clock| clock == name).then_some(name)

@@ -8,14 +8,14 @@ use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, 
 use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{
-    ArithmeticOperand, EqualityComparison, LogicalOperand, OrderingComparison,
-    PreservesSumInputColumn,
+    ArithmeticOperand, CaseCondition, CaseResult, EqualityComparison, LogicalOperand,
+    OrderingComparison, PreservesSumInputColumn,
 };
 use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
-    AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
-    ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal,
-    InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message, NullPlacement,
+    AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, CaseBranch, Catalog, CivilDate,
+    CivilTime, Claim, ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue,
+    Decimal, InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message, NullPlacement,
     Numeric as NumericValue, NumericTypmod, OrderKey, OrderedLimit, OutputColumn, OutputSchema,
     Piece, Probe, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SchemaName,
     SortDirection, SqlDialect, SqlType, TableName, TableQualifier, TableSchema,
@@ -78,6 +78,11 @@ fn bin(op: BinaryOp, left: Expr, right: Expr) -> Expr {
 
 fn eq(left: Expr, right: Expr) -> Expr {
     bin(BinaryOp::Eq, left, right)
+}
+
+fn case<const N: usize>(branches: [(Expr, Expr); N], otherwise: Expr) -> Expr {
+    let branches = branches.map(|(condition, value)| CaseBranch { condition, value }).into();
+    Expr::Case { branches, otherwise: Box::new(otherwise) }
 }
 
 fn scan(from: &str) -> Plan {
@@ -353,6 +358,55 @@ fn null_tests_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
         (Expr::unary(Not, col("active")), "not_nullable", Bool, true),
     ];
     assert_projection(&sample_catalog(), scan("orders"), rows);
+}
+
+#[test]
+fn case_has_one_type_and_is_nullable_when_any_result_is() {
+    let active = || col("active");
+    let rows = [
+        (case([(active(), int(1))], int(0)), "all_required", Int, false),
+        (case([(active(), int(1))], null()), "no_else", Int, true),
+        (case([(active(), null())], int(0)), "null_first", Int, true),
+        (case([(active(), col("discount"))], int(0)), "nullable_result", Int, true),
+        (case([(null(), int(1)), (active(), int(2))], int(3)), "null_condition", Int, false),
+        (case([(active(), null())], null()), "only_nulls", Text, true),
+        (case([(active(), typed_null(Bool))], null()), "typed_null", Bool, true),
+    ];
+    assert_projection(&sample_catalog(), scan("orders"), rows);
+}
+
+#[test]
+fn case_rejects_other_condition_types_mixed_results_and_no_branches() {
+    let flag = || col("active");
+    let condition = |actual| mismatch(CaseCondition, Bool, actual);
+    let result = |expected, actual| mismatch(CaseResult, expected, actual);
+    let missing = || Err(IrError::UnknownColumn(cref("missing")));
+    let cases = [
+        (case([(col("amount"), int(1))], null()), condition(Int)),
+        (case([(flag(), int(1)), (col("note"), int(2))], null()), condition(Text)),
+        (case([(flag(), int(1))], col("note")), result(Int, Text)),
+        (case([(flag(), null()), (flag(), text("a"))], flag()), result(Text, Bool)),
+        (case([(flag(), int(1))], typed_null(Numeric)), result(Int, Numeric)),
+        (case([(flag(), int(1))], col("missing")), missing()),
+        (case([(col("missing"), int(1))], null()), missing()),
+        (case([], int(1)), Err(IrError::EmptyCase)),
+    ];
+    let plans = cases.map(|(value, outcome)| (project(scan("orders"), [(value, "v")]), outcome));
+    assert_outcomes(&sample_catalog(), plans.into());
+}
+
+#[test]
+fn case_keeps_a_numeric_modifier_only_when_every_typed_result_has_it() {
+    let amount_or = |other| case([(eq(col("id"), int(1)), col("amount"))], other);
+    for (value, ty, nullable) in [
+        (amount_or(col("amount")), fixed(10, 2), false),
+        (amount_or(null()), fixed(10, 2), true),
+        (amount_or(typed_null(Numeric)), Numeric.into(), true),
+        (amount_or(col("fee")), Numeric.into(), true),
+    ] {
+        let plan = project(scan("ledger"), [(value, "v")]);
+        assert_eq!(columns(&numeric_catalog(), &plan), Ok(vec![out("v", ty, nullable)]), "{plan}");
+    }
 }
 
 fn claim(text: &str, probes: Vec<Probe>) -> Claim {
@@ -932,6 +986,20 @@ mod traversal {
         assert_eq!(predicate.try_map_columns(&mut |_| Err("stop")), Err("stop"));
         assert_eq!(int(1).children(), Vec::<&ScalarExpression>::new());
     }
+
+    #[test]
+    fn case_visits_and_maps_conditions_and_values_in_order() {
+        let value = case([(col("a"), col("b")), (eq(col("c"), int(1)), col("d"))], col("a"));
+        let children: Vec<_> = value.children().into_iter().map(ToString::to_string).collect();
+        assert_eq!(children, ["a", "b", "c = 1", "d", "a"]);
+        let columns: Vec<_> = value.columns().into_iter().map(|c| c.column.as_str()).collect();
+        assert_eq!(columns, ["a", "b", "c", "d", "a"]);
+        assert_eq!(value.conjuncts(), [&value]);
+        let renamed = value.try_map_columns::<()>(&mut |c| Ok(col(&format!("t_{}", c.column))));
+        let expected = "CASE WHEN t_a THEN t_b WHEN t_c = 1 THEN t_d ELSE t_a END";
+        assert_eq!(renamed.map(|e| e.to_string()), Ok(expected.to_owned()));
+        assert_eq!(value.try_map_columns(&mut |_| Err("stop")), Err("stop"));
+    }
 }
 
 mod display {
@@ -971,6 +1039,18 @@ mod display {
         let count = AggOp::distinct(Count, cref("o.id"));
         assert_eq!(InDialect(&count, &Bracketed).to_string(), "COUNT(DISTINCT [o.id])");
         assert_eq!(neg(-5).to_string(), "-(-5)");
+    }
+
+    #[test]
+    fn formats_case_in_each_dialect_and_parenthesizes_it_as_an_operand() {
+        let value = case([(bin(Gt, col("x"), int(0)), col("y"))], null());
+        assert_eq!(value.to_string(), "CASE WHEN x > 0 THEN y ELSE NULL END");
+        let bracketed = "CASE WHEN [x] > <0> THEN [y] ELSE <NULL> END";
+        assert_eq!(InDialect(&value, &Bracketed).to_string(), bracketed);
+        let sum = bin(Add, value.clone(), int(1));
+        assert_eq!(sum.to_string(), "(CASE WHEN x > 0 THEN y ELSE NULL END) + 1");
+        let negated = Expr::unary(Neg, value);
+        assert_eq!(negated.to_string(), "-(CASE WHEN x > 0 THEN y ELSE NULL END)");
     }
 
     #[test]
@@ -1029,6 +1109,7 @@ mod display {
     #[test]
     fn type_context_display_matches_expected_labels() {
         assert_eq!(LogicalOperand.to_string(), "logical operand");
+        assert_eq!(joined(&[CaseCondition, CaseResult]), "CASE condition | CASE result");
         assert_eq!(PreservesSumInputColumn.to_string(), "PreservesSum input column");
     }
 
