@@ -415,7 +415,7 @@ fn using_columns_must_have_equal_types_on_both_sides() {
 const UNSUPPORTED: &str = "
 SELECT b.x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY x | ungrouped column `x` in aggregate query | b.x
 SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY b.x | ungrouped column `x` in aggregate query | x
-SELECT event_day::timestamp AS ts FROM ta JOIN tb USING (event_day) | cast of column `event_day` to TIMESTAMP | event_day
+SELECT event_day::timestamp AS ts FROM ta JOIN tb USING (event_day) | cast of column `event_day` to TIMESTAMP outside a comparison with a constant | event_day
 SELECT x::date AS d FROM a JOIN b USING (x) | cast of column `x` to DATE | x
 SELECT a.x FROM a JOIN b USING (a.x) | qualified column name in JOIN USING | a.x
 SELECT a.x FROM a RIGHT JOIN b USING (x) | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | x

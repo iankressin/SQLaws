@@ -40,6 +40,7 @@ pub(crate) enum Extension {
     Arithmetic,
     DivisionChecks,
     Temporal,
+    Intervals,
     Ranges,
     Patterns,
     Opaque,

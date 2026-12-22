@@ -1,4 +1,3 @@
-use super::Target;
 use super::decode::DecodeError;
 use super::keywords;
 
@@ -26,10 +25,9 @@ struct Scanner<'a> {
 }
 
 /// Splits a date/time literal into lower-cased fields, classified by their leading character
-/// and the punctuation they embed. `PostgreSQL` copies the fields into a fixed buffer whose size
-/// depends on `target`: the field texts plus one terminator each must fit, which caps the input
-/// length.
-pub(super) fn split_fields(input: &str, target: Target) -> Result<Vec<Field>, DecodeError> {
+/// and the punctuation they embed. `PostgreSQL` copies the fields into a buffer of `buffer_bytes`:
+/// the field texts plus one terminator each must fit, which caps the input length.
+pub(super) fn split_fields(input: &str, buffer_bytes: usize) -> Result<Vec<Field>, DecodeError> {
     let mut scanner = Scanner { bytes: input.as_bytes(), position: 0 };
     let mut fields = Vec::new();
     while let Some(byte) = scanner.peek() {
@@ -46,10 +44,6 @@ pub(super) fn split_fields(input: &str, target: Target) -> Result<Vec<Field>, De
         }
         fields.push(scanner.field(byte)?);
     }
-    let buffer_bytes = match target {
-        Target::Date => 129,
-        Target::Timestamp | Target::TimestampTz => 153,
-    };
     let used: usize = fields.iter().map(|field| field.text.len() + 1).sum();
     if used > buffer_bytes {
         return Err(DecodeError::Malformed);
@@ -173,6 +167,8 @@ impl Scanner<'_> {
 mod tests {
     use super::*;
 
+    const BUFFER_BYTES: usize = 153;
+
     #[test]
     fn splits_iso_timestamps_month_and_zone_names_and_dotted_numbers() {
         use FieldKind::{Date, Number, SignedNumber, SignedWord, Time, Word};
@@ -187,7 +183,7 @@ mod tests {
             (".5", &[(Number, ".5")]),
         ];
         for (input, expected) in cases {
-            let fields = split_fields(input, Target::Timestamp).unwrap();
+            let fields = split_fields(input, BUFFER_BYTES).unwrap();
             let found: Vec<_> =
                 fields.iter().map(|field| (field.kind, field.text.as_str())).collect();
             assert_eq!(found, expected, "{input}");
@@ -199,7 +195,7 @@ mod tests {
         let inputs =
             ["2026-11-01 \u{e9}".to_owned(), "+".to_owned(), "1 ".repeat(26), "1".repeat(153)];
         for input in inputs {
-            let fields = split_fields(&input, Target::Timestamp);
+            let fields = split_fields(&input, BUFFER_BYTES);
             assert_eq!(fields, Err(DecodeError::Malformed), "{input}");
         }
     }

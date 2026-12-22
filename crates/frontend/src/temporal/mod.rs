@@ -1,11 +1,14 @@
 mod calendar;
 mod decode;
 mod fields;
+mod interval;
 mod keywords;
 mod numbers;
 mod posix;
 mod rules;
 mod session;
+mod steps;
+mod units;
 mod zones;
 
 #[cfg(test)]
@@ -17,8 +20,12 @@ use thiserror::Error;
 
 use calendar::{JULIAN_DAY_OF_2000_01_01, YearMonthDay};
 use decode::{CivilInput, DecodeError, Decoded, InputZone, SpecialValue};
+pub use interval::IntervalError;
+pub(crate) use interval::{Interval, IntervalParts};
 pub(crate) use rules::{TZDB_RELEASE, ZoneRules};
 pub use session::{DateOrder, SessionSettings, SessionTimeZone, TextCollation, UtcOffset};
+pub(crate) use steps::{Flips, Step};
+pub(crate) use units::{Grid, TimeUnit};
 
 const UNIX_EPOCH_MICROS: i64 = -946_684_800_000_000;
 
@@ -39,6 +46,8 @@ pub enum TemporalError {
     ClockDependent { ty: SqlType, input: String },
     #[error("time zone \"{zone}\" not recognized")]
     NamedTimeZone { zone: String },
+    #[error(transparent)]
+    Interval(#[from] IntervalError),
 }
 
 const fn postgres_type_name(ty: SqlType) -> &'static str {
@@ -80,6 +89,13 @@ impl Target {
         }
     }
 
+    const fn buffer_bytes(self) -> usize {
+        match self {
+            Self::Date => 129,
+            Self::Timestamp | Self::TimestampTz => 153,
+        }
+    }
+
     fn error(self, kind: DecodeError, input: &str) -> TemporalError {
         let (ty, input) = (self.sql_type(), input.to_owned());
         match kind {
@@ -98,7 +114,7 @@ impl Target {
     }
 
     fn decode(self, input: &str, session: &SessionSettings) -> Result<Decoded, TemporalError> {
-        fields::split_fields(input, self)
+        fields::split_fields(input, self.buffer_bytes())
             .and_then(|fields| decode::decode(&fields, session.date_order))
             .map_err(|kind| self.error(kind, input))
     }

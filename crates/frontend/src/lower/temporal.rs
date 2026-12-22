@@ -1,10 +1,9 @@
-use std::cmp::Ordering;
 use std::fmt;
 
 use sqlws_ir::{Date, Literal, ScalarExpression, SqlType, Timestamp};
 
 use crate::temporal::{
-    SessionSettings, TemporalError, parse_date, parse_timestamp, parse_timestamptz,
+    SessionSettings, Step, TemporalError, parse_date, parse_timestamp, parse_timestamptz,
 };
 
 const MAX_TIMESTAMP_PRECISION: u64 = 6;
@@ -73,6 +72,55 @@ impl TemporalType {
             Self::TimestampTz => TemporalValue::TimestampTz(Timestamp::NEG_INFINITY),
         }
     }
+
+    pub(super) const fn infinity(self) -> TemporalValue {
+        match self {
+            Self::Date => TemporalValue::Date(Date::INFINITY),
+            Self::Timestamp => TemporalValue::Timestamp(Timestamp::INFINITY),
+            Self::TimestampTz => TemporalValue::TimestampTz(Timestamp::INFINITY),
+        }
+    }
+
+    /// The finite value that lies `count` days or microseconds after 2000-01-01.
+    pub(super) fn finite_value(self, count: i64) -> Option<TemporalValue> {
+        let timestamp = || Timestamp::from_micros(count).filter(|value| value.is_finite());
+        match self {
+            Self::Date => {
+                let date = i32::try_from(count).ok().and_then(Date::from_days);
+                date.filter(|date| date.is_finite()).map(TemporalValue::Date)
+            }
+            Self::Timestamp => timestamp().map(TemporalValue::Timestamp),
+            Self::TimestampTz => timestamp().map(TemporalValue::TimestampTz),
+        }
+    }
+}
+
+/// The steps an explicit cast takes on finite values, in the session time zone.
+pub(super) fn conversion_steps(
+    source: TemporalType,
+    target: TemporalType,
+    session: &SessionSettings,
+) -> Result<Vec<Step>, TemporalError> {
+    use TemporalType::{Date, Timestamp, TimestampTz};
+    Ok(match (source, target) {
+        (Date, Date) | (Timestamp, Timestamp) | (TimestampTz, TimestampTz) => Vec::new(),
+        (Date, Timestamp) => vec![Step::Midnight, Step::CheckRange],
+        (Timestamp, Date) => vec![Step::Day],
+        (Timestamp, TimestampTz) => {
+            vec![Step::LocalToInstant(session.zone_rules()?), Step::CheckRange]
+        }
+        (TimestampTz, Timestamp) => {
+            vec![Step::InstantToLocal(session.zone_rules()?), Step::CheckRange]
+        }
+        // PostgreSQL: the local date of an instant may lie past the end of the timestamp range.
+        (TimestampTz, Date) => vec![Step::InstantToLocal(session.zone_rules()?), Step::Day],
+        (Date, TimestampTz) => vec![
+            Step::Midnight,
+            Step::CheckRange,
+            Step::LocalToInstant(session.zone_rules()?),
+            Step::CheckRange,
+        ],
+    })
 }
 
 impl TemporalValue {
@@ -110,6 +158,16 @@ impl TemporalValue {
         }
     }
 
+    /// The days or microseconds since 2000-01-01 of a finite value.
+    pub(super) fn finite_count(self) -> Option<i64> {
+        match self {
+            Self::Date(date) => date.is_finite().then(|| i64::from(date.days())),
+            Self::Timestamp(timestamp) | Self::TimestampTz(timestamp) => {
+                timestamp.is_finite().then(|| timestamp.micros())
+            }
+        }
+    }
+
     pub(super) const fn literal(self) -> Literal {
         match self {
             Self::Date(date) => Literal::Date(date),
@@ -120,6 +178,24 @@ impl TemporalValue {
 
     pub(super) const fn expr(self) -> ScalarExpression {
         ScalarExpression::Literal(self.literal())
+    }
+
+    /// Runs `steps`, which give a value of `ty`.
+    // PostgreSQL: every step maps `infinity` and `-infinity` to themselves.
+    pub(super) fn through(self, steps: &[Step], ty: TemporalType) -> Result<Self, TemporalError> {
+        let Some(count) = self.finite_count() else {
+            let is_negative = self == self.ty().neg_infinity();
+            return Ok(if is_negative { ty.neg_infinity() } else { ty.infinity() });
+        };
+        let result = steps.iter().try_fold(count, |count, step| step.apply(count));
+        result.and_then(|count| ty.finite_value(count)).ok_or_else(|| {
+            let ty = ty.sql_type();
+            match self {
+                Self::Date(date) => out_of_range(ty, date),
+                Self::Timestamp(timestamp) => out_of_range(ty, timestamp),
+                Self::TimestampTz(instant) => out_of_range(ty, instant.display_utc()),
+            }
+        })
     }
 
     /// Converts like an explicit `PostgreSQL` cast (`date_timestamp`, `timestamptz_date`, ...),
@@ -197,16 +273,6 @@ impl TemporalValue {
         }
     }
 
-    /// Orders this value against `instant` as `PostgreSQL`'s cross-type comparison operators do,
-    /// converting it to `timestamptz` in the session time zone.
-    pub(super) fn cmp_as_instant(
-        self,
-        instant: Timestamp,
-        session: &SessionSettings,
-    ) -> Result<Ordering, TemporalError> {
-        Ok(self.instant_position(session)?.cmp_instant(instant))
-    }
-
     /// Where this value lands among instants once converted to `timestamptz` in the session zone.
     fn instant_position(self, session: &SessionSettings) -> Result<Position, TemporalError> {
         let local = match self {
@@ -219,18 +285,6 @@ impl TemporalValue {
                 shifted_position(timestamp, session.local_to_instant(timestamp))
             }
             Position::BelowFinite | Position::AboveFinite => Ok(local),
-        }
-    }
-}
-
-impl Position {
-    fn cmp_instant(self, instant: Timestamp) -> Ordering {
-        match self {
-            Self::BelowFinite if instant == Timestamp::NEG_INFINITY => Ordering::Greater,
-            Self::BelowFinite => Ordering::Less,
-            Self::At(timestamp) => timestamp.cmp(&instant),
-            Self::AboveFinite if instant == Timestamp::INFINITY => Ordering::Less,
-            Self::AboveFinite => Ordering::Greater,
         }
     }
 }
@@ -281,7 +335,8 @@ fn shifted_position(
             | TemporalError::FieldOutOfRange { .. }
             | TemporalError::TimeZoneDisplacementOutOfRange { .. }
             | TemporalError::ClockDependent { .. }
-            | TemporalError::NamedTimeZone { .. }),
+            | TemporalError::NamedTimeZone { .. }
+            | TemporalError::Interval(_)),
         ) => Err(err),
     }
 }

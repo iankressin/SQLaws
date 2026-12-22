@@ -7,6 +7,7 @@ use sqlws_ir::{SqlType, Timestamp};
 use super::TemporalError;
 use super::posix;
 use super::session::UtcOffset;
+use super::zones::{self, ZoneAbbreviation};
 
 /// IANA time zone database release bundled into sqlws through `jiff-tzdb`.
 pub(crate) const TZDB_RELEASE: &str = "2026f";
@@ -37,6 +38,14 @@ impl ZoneRules {
     pub(crate) const MAX_NAMED_OFFSET_MICROS: i64 =
         jiff::tz::Offset::MAX.seconds() as i64 * MICROS_PER_SECOND;
 
+    /// The largest UTC offset, east or west, in microseconds, that these rules take.
+    pub(super) fn widest_offset(&self) -> i64 {
+        match self {
+            Self::Fixed(offset) => offset.micros_east().abs(),
+            Self::Named(_) => Self::MAX_NAMED_OFFSET_MICROS,
+        }
+    }
+
     /// Resolves a zone name as `PostgreSQL`'s `pg_tzset` does: a name from the bundled database
     /// (case-insensitively), else a POSIX `TZ` specification such as `UTC+05` (five hours WEST
     /// of UTC) or `EST5EDT`.
@@ -48,6 +57,17 @@ impl ZoneRules {
             return Some(Self::Named(zone));
         }
         posix::zone_rules(name)
+    }
+
+    /// Resolves the time zone argument of a function: an abbreviation, else a zone name.
+    pub(crate) fn from_argument(name: &str) -> Option<Self> {
+        match zones::abbreviation(&name.to_ascii_lowercase()) {
+            Some(ZoneAbbreviation::Standard(seconds) | ZoneAbbreviation::Daylight(seconds)) => {
+                Some(Self::Fixed(UtcOffset::from_seconds_east(seconds)))
+            }
+            Some(ZoneAbbreviation::Dynamic(zone)) => Self::named(zone),
+            None => Self::named(name),
+        }
     }
 
     /// The instant a local wall-clock time denotes, as `PostgreSQL` reads it: a time skipped by

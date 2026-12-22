@@ -1,10 +1,15 @@
-use sqlparser::ast::{Function, FunctionArguments, ObjectName, ObjectNamePart, Spanned};
+use sqlparser::ast::{
+    Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList, FunctionArguments,
+    ObjectName, ObjectNamePart, Spanned,
+};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::AggFunc;
 
+use super::coalesce::is_coalesce;
 use super::range::RangeType;
 use super::{Lowerer, Result};
 use crate::Dialect;
+use crate::dialects::Extension;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Duplicates {
@@ -30,6 +35,20 @@ const RANGE_CONSTRUCTORS: [(&str, RangeType); 3] = [
     ("daterange", RangeType::DateRange),
     ("tsrange", RangeType::TsRange),
     ("tstzrange", RangeType::TstzRange),
+];
+
+/// A date/time function whose arguments other than the source must be constants.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TimeFunction {
+    DateTrunc,
+    DateBin,
+    MakeInterval,
+}
+
+const TIME_FUNCTIONS: [(&str, TimeFunction); 3] = [
+    ("date_trunc", TimeFunction::DateTrunc),
+    ("date_bin", TimeFunction::DateBin),
+    ("make_interval", TimeFunction::MakeInterval),
 ];
 
 pub(super) fn aggregate_named(name: &str) -> Option<(AggFunc, Duplicates)> {
@@ -63,6 +82,60 @@ fn clock_function_name(func: &Function) -> Option<String> {
 }
 
 impl Lowerer<'_> {
+    pub(super) fn time_function(&self, func: &Function) -> Option<TimeFunction> {
+        let [ObjectNamePart::Identifier(ident)] = func.name.0.as_slice() else { return None };
+        let name = self.dialect.normalize(ident);
+        let known = TIME_FUNCTIONS.iter().find(|(known, _)| *known == name);
+        known.filter(|_| self.dialect.supports(Extension::Intervals)).map(|(_, function)| *function)
+    }
+
+    /// Whether `func` maps the values of one row to a value, instead of aggregating rows.
+    pub(super) fn is_scalar_function(&self, func: &Function) -> bool {
+        is_coalesce(func) || self.time_function(func).is_some()
+    }
+
+    pub(super) fn call_arguments<'f>(
+        &self,
+        func: &'f Function,
+        construct: &str,
+    ) -> Result<&'f [FunctionArg]> {
+        let span = func.span();
+        self.reject_call_modifiers(func, "FILTER clause")?;
+        let FunctionArguments::List(FunctionArgumentList { duplicate_treatment, args, clauses }) =
+            &func.args
+        else {
+            return Err(self.unsupported(format!("{construct} without an argument list"), span));
+        };
+        if duplicate_treatment.is_some() {
+            return Err(self.unsupported(format!("DISTINCT/ALL in a {construct}"), span));
+        }
+        if !clauses.is_empty() {
+            return Err(self.unsupported(format!("clause inside a {construct}"), span));
+        }
+        Ok(args)
+    }
+
+    pub(super) fn positional_arguments<'f>(
+        &self,
+        func: &'f Function,
+        construct: &str,
+    ) -> Result<Vec<&'f Expr>> {
+        let positional = |arg: &'f FunctionArg| match arg {
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => Ok(expr),
+            FunctionArg::Unnamed(
+                FunctionArgExpr::QualifiedWildcard(_)
+                | FunctionArgExpr::Wildcard
+                | FunctionArgExpr::WildcardWithOptions(_),
+            )
+            | FunctionArg::Named { .. }
+            | FunctionArg::ExprNamed { .. } => {
+                let construct = format!("named or wildcard {construct} argument");
+                Err(self.unsupported(construct, arg.span()))
+            }
+        };
+        self.call_arguments(func, construct)?.iter().map(positional).collect()
+    }
+
     pub(super) fn reject_clock_function(&self, func: &Function, span: Span) -> Result<()> {
         let Some(name) = clock_function_name(func) else { return Ok(()) };
         Err(self.unsupported(format!("`{name}`, which depends on the current time"), span))

@@ -1,7 +1,4 @@
-use sqlparser::ast::{
-    Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList, FunctionArguments, Spanned,
-    Value, ValueWithSpan,
-};
+use sqlparser::ast::{Expr, Function, Spanned, Value, ValueWithSpan};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{Literal, ScalarExpression, SqlType};
 
@@ -124,14 +121,16 @@ impl Lowerer<'_> {
         cx: &mut ExprCx<'_>,
     ) -> Result<ConstRange> {
         let span = self.call_span(func);
-        let (lower, upper, flags) = match self.range_constructor_args(func)?.as_slice() {
-            [lower, upper] => (*lower, *upper, None),
-            [lower, upper, flags] => (*lower, *upper, Some(*flags)),
-            args => {
-                let construct = format!("{range_type} constructor with {} arguments", args.len());
-                return Err(FrontendError::UnsupportedConstruct { construct, span });
-            }
-        };
+        let (lower, upper, flags) =
+            match self.positional_arguments(func, "range constructor")?.as_slice() {
+                [lower, upper] => (*lower, *upper, None),
+                [lower, upper, flags] => (*lower, *upper, Some(*flags)),
+                args => {
+                    let construct =
+                        format!("{range_type} constructor with {} arguments", args.len());
+                    return Err(FrontendError::UnsupportedConstruct { construct, span });
+                }
+            };
         let lower = self.range_bound_arg(lower, range_type, cx)?;
         let upper = self.range_bound_arg(upper, range_type, cx)?;
         let flags = flags.map(|flags| self.range_flags(flags, cx)).transpose()?;
@@ -192,34 +191,6 @@ impl Lowerer<'_> {
         }
         let null_text = ScalarExpression::Literal(Literal::TypedNull(SqlType::Text));
         Ok(self.lower_expr(arg, cx)? == null_text)
-    }
-
-    fn range_constructor_args<'f>(&self, func: &'f Function) -> Result<Vec<&'f Expr>> {
-        let span = func.span();
-        self.reject_call_modifiers(func, "FILTER clause")?;
-        let FunctionArguments::List(FunctionArgumentList { duplicate_treatment, args, clauses }) =
-            &func.args
-        else {
-            return Err(self.unsupported("range constructor without an argument list", span));
-        };
-        let modifiers = [
-            (duplicate_treatment.is_some().then_some(span), "DISTINCT/ALL in a range constructor"),
-            ((!clauses.is_empty()).then_some(span), "clause inside a range constructor"),
-        ];
-        self.reject_clauses(span, modifiers)?;
-        let positional = |arg: &'f FunctionArg| match arg {
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => Ok(expr),
-            FunctionArg::Unnamed(
-                FunctionArgExpr::QualifiedWildcard(_)
-                | FunctionArgExpr::Wildcard
-                | FunctionArgExpr::WildcardWithOptions(_),
-            )
-            | FunctionArg::Named { .. }
-            | FunctionArg::ExprNamed { .. } => {
-                Err(self.unsupported("named or wildcard range constructor argument", arg.span()))
-            }
-        };
-        args.iter().map(positional).collect()
     }
 }
 

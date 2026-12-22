@@ -270,7 +270,8 @@ fn aggregate_argument(
         FunctionArgExpr::Expr(expr) => {
             let expr = unwrap_nested(expr);
             let Some(column) = lowerer.bind_column(expr, Names::Local(from_scope))? else {
-                let nested = matches!(expr, Expr::Function(_));
+                let nested =
+                    matches!(expr, Expr::Function(func) if !lowerer.is_scalar_function(func));
                 let construct =
                     if nested { "nested aggregate inside" } else { "non-column argument to" };
                 return Err(lowerer.unsupported(format!("{construct} {name}"), expr.span()));

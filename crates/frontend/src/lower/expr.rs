@@ -48,6 +48,9 @@ impl Lowerer<'_> {
         if let Some(parameter) = self.parameter_use(expr)? {
             return self.parameter_value(parameter, None);
         }
+        if let Some(computed) = self.lower_computed_time(expr, cx)? {
+            return self.resolve_operand(computed, None);
+        }
         let span = expr.span();
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         match expr {
@@ -72,6 +75,12 @@ impl Lowerer<'_> {
             }
             Expr::Cast { .. } | Expr::TypedString(_) => self.lower_typed_constant(expr, cx),
             Expr::Function(func) => self.lower_function_expr(func, span, cx),
+            Expr::Interval(_) => {
+                Err(self.unsupported("INTERVAL outside date/time arithmetic", span))
+            }
+            Expr::Extract { field, .. } => {
+                Err(self.unsupported(format!("EXTRACT({field} FROM ...)"), span))
+            }
             _ => Err(self.unsupported("unsupported expression", span)),
         }
     }
@@ -228,6 +237,10 @@ impl Lowerer<'_> {
             return self.lower_coalesce(func, cx);
         }
         self.reject_clock_function(func, span)?;
+        if self.is_scalar_function(func) {
+            let construct = format!("{} outside date/time arithmetic", func.name);
+            return Err(self.unsupported(construct, span));
+        }
         if let Some(aggs) = &mut cx.aggs {
             return aggs.aggregate(self, func, None, cx.names.scope());
         }

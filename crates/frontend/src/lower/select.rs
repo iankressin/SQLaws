@@ -13,7 +13,6 @@ use crate::schema::SchemaSpec;
 use crate::temporal::SessionSettings;
 
 use super::aggregate::{self, SelectAggregates};
-use super::coalesce::is_coalesce;
 use super::integer::{Projection, ProjectionType};
 use super::order::{self, LimitCount, OrderScope};
 use super::output::{ProjectionMode, disambiguate_repeated_labels};
@@ -296,13 +295,16 @@ impl Lowerer<'_> {
                 let lowered = self.lower_local_expr(expr, scope, from_scope, Some(aggs))?;
                 let alias = if let Some(column) = self.column_ref(expr)? {
                     column.column
-                } else if matches!(unwrap_nested(expr), Expr::Function(func) if is_coalesce(func)) {
+                } else if let Expr::Function(func) = unwrap_nested(expr)
+                    && self.is_scalar_function(func)
+                {
                     self.require(
                         crate::dialects::Extension::ImplicitLabels,
                         "COALESCE without an alias",
                         expr.span(),
                     )?;
-                    ColumnName::new("coalesce")
+                    let name = self.single_ident(&func.name, "qualified function name")?;
+                    ColumnName::new(self.dialect.normalize(name))
                 } else {
                     let span = self.span(expr.span());
                     return Err(FrontendError::MissingAlias { expr: expr.to_string(), span });
@@ -319,7 +321,7 @@ impl Lowerer<'_> {
                 }
                 let alias = ColumnName::new(self.dialect.normalize(alias));
                 let lowered = if let Expr::Function(func) = unwrap_nested(expr)
-                    && !is_coalesce(func)
+                    && !self.is_scalar_function(func)
                 {
                     aggs.aggregate(self, func, Some(&alias), from_scope)?
                 } else {

@@ -225,7 +225,9 @@ impl Lowerer<'_> {
                 return Ok(item.expr.clone());
             }
         }
-        if let Expr::Function(func) = expr {
+        if let Expr::Function(func) = expr
+            && !self.is_scalar_function(func)
+        {
             let key = aggs.order_aggregate(self, func, scope.from, scope.input)?;
             if scope.distinct && !scope.items.iter().any(|item| item.expr == key) {
                 return Err(self.unsupported("ORDER BY key missing from SELECT DISTINCT", span));

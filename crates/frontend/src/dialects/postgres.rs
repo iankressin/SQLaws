@@ -25,6 +25,7 @@ pub(super) static DEFINITION: Definition = Definition {
         Extension::Arithmetic,
         Extension::DivisionChecks,
         Extension::Temporal,
+        Extension::Intervals,
         Extension::Ranges,
         Extension::Patterns,
         Extension::Opaque,
@@ -94,14 +95,19 @@ fn repair_tokens(
             return Err(unsupported_at("zero-length delimited identifier", span));
         }
         // PostgreSQL: INTERVAL can name a column unless it introduces a string literal
-        // (with optional precision) or names a cast target.
+        // (with optional precision) or names a cast target. The parser loses the precision,
+        // which rounds the literal.
         if let Token::Word(word) = &mut token.token
             && word.keyword == Keyword::INTERVAL
             && word.quote_style.is_none()
             && !after_dot
-            && !interval_literal_or_type(&output, tokens.as_slice())
         {
-            word.keyword = Keyword::NoKeyword;
+            if !interval_literal_or_type(&output, tokens.as_slice()) {
+                word.keyword = Keyword::NoKeyword;
+            } else if !names_cast_target(&output) && precision_follows(tokens.as_slice()) {
+                let span = from_sqlparser_span(sql, token.span);
+                return Err(unsupported_at("INTERVAL with a precision", span));
+            }
         }
         // PostgreSQL: reads postfix ISNULL as IS NULL, even where an implicit alias could appear.
         if follows_value
@@ -133,9 +139,7 @@ fn significant_tokens(tokens: &[TokenWithSpan]) -> impl DoubleEndedIterator<Item
 }
 
 fn interval_literal_or_type(before: &[TokenWithSpan], after: &[TokenWithSpan]) -> bool {
-    let previous = significant_tokens(before).next_back();
-    matches!(previous, Some(Token::DoubleColon))
-        || matches!(previous, Some(Token::Word(word)) if word.keyword == Keyword::AS)
+    names_cast_target(before)
         || matches!(
             significant_tokens(after).next(),
             Some(
@@ -147,6 +151,17 @@ fn interval_literal_or_type(before: &[TokenWithSpan], after: &[TokenWithSpan]) -
                     | Token::NationalStringLiteral(_)
             )
         )
+}
+
+fn names_cast_target(before: &[TokenWithSpan]) -> bool {
+    let previous = significant_tokens(before).next_back();
+    matches!(previous, Some(Token::DoubleColon))
+        || matches!(previous, Some(Token::Word(word)) if word.keyword == Keyword::AS)
+}
+
+fn precision_follows(after: &[TokenWithSpan]) -> bool {
+    let mut after = significant_tokens(after);
+    after.next() == Some(&Token::LParen) && matches!(after.next(), Some(Token::Number(..)))
 }
 
 fn next_is_null(tokens: &[TokenWithSpan]) -> bool {
@@ -180,7 +195,8 @@ const SUPPORT: &str = "\
 | `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists and opaque operands in `IN` |
 | `[NOT] EXISTS (SELECT ...)` and `col [NOT] IN (SELECT [DISTINCT] col ...)` as top-level `WHERE` conditions joined by `AND`. Inner filters and selected columns may refer to the outer query. | Subqueries under `OR`, correlations in an inner `ON`, nested predicates, aggregates, grouping, ordering and limits inside these subqueries |
 | A column compared to a scalar subquery on either side of a top-level `WHERE` comparison, including `NOT` and conjunctions | Correlated scalar subqueries, multiple columns, possibly multiple rows, mixed temporal types and `opaque` operands |
-| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
+| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), other casts of a column to another type, qualified type names (`pg_catalog.date`), `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `time`/`timetz` |
+| A date/time value `+` or `-` a constant interval (`INTERVAL '7 days'`, `'7 days'::interval`, `make_interval(...)`), `date_trunc(unit, source[, zone])`, `date_bin(stride, source, origin)` and casts from one date/time type to another, over constants, or over a column when [compared with a constant](#dates--times) | The same over a column as output or beside another column, `INTERVAL` columns and results, `timestamp - timestamp`, `date + 1`, `EXTRACT`, ISO 8601 intervals |
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators, `numrange` |
 ";
