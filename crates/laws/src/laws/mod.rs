@@ -98,8 +98,8 @@ pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<Count<at_least_once::AtLeastOnce>>(Forms::Both, QueryInput::Rows),
     LawDef::of::<finite::Finite>(Forms::Both, QueryInput::Rows),
     LawDef::of::<returns::Returns>(Forms::Law, QueryInput::Descriptor),
-    LawDef::of::<same_as::SameAs>(Forms::Law, QueryInput::CheckedRows),
-    LawDef::of::<deterministic::Deterministic>(Forms::Law, QueryInput::CheckedRows),
+    LawDef::of::<same_as::SameAs>(Forms::Law, QueryInput::CutoffRows),
+    LawDef::of::<deterministic::Deterministic>(Forms::Law, QueryInput::CutoffRows),
     LawDef::of::<on_empty::OnEmpty>(Forms::Law, QueryInput::CheckedRows),
     LawDef::of::<safe_division::SafeDivision>(Forms::Law, QueryInput::ZeroDivisors),
 ];

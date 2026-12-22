@@ -23,6 +23,8 @@ pub enum DuckDb {
 pub enum QueryInput {
     Rows,
     CheckedRows,
+    /// Checked rows whose ordered limits must be able to exclude a row at the chosen bound.
+    CutoffRows,
     Descriptor,
     ZeroDivisors,
 }

@@ -1,0 +1,11 @@
+-- check: cutoff_players.toml => error: --bound 4
+--   text: deterministic
+--   text: LIMIT 3
+--   text: bound 3
+-- check: cutoff_players.toml --bound 3 => error: --bound 4
+--   text: LIMIT 3
+-- check: cutoff_players.toml --bound 4 => Violated
+--   json: /files/0/bound = 4
+--   counterexample 0: len(/inputs/public.players/rows) = 4
+-- check: cutoff_players.toml with max_bound = 4 => Violated
+--   json: /files/0/bound = 4

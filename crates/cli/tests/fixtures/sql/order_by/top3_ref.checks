@@ -1,0 +1,1 @@
+-- check: cutoff_players.toml => error: query must declare at least one law directive

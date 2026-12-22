@@ -1,4 +1,4 @@
-use sqlws_ir::{IrError, SqlType, TableName};
+use sqlws_ir::{IrError, LawName, SqlType, TableName, VerificationBound};
 use sqlws_laws::LawError;
 
 use crate::lower::{CastType, JoinUsingError, RangeError};
@@ -19,6 +19,27 @@ pub enum FrontendError {
 
     #[error("invalid verification bound {max_bound}: bound must be at least 1")]
     InvalidBound { max_bound: usize, span: Option<TextSpan> },
+
+    #[error(
+        "`{law}` cannot exercise LIMIT {limit} in {target} at bound {bound}.\n{guidance}",
+        target = reference.as_ref().map_or_else(
+            || "the query".to_owned(),
+            |path| format!("reference `{path}`"),
+        ),
+        guidance = required.map_or_else(
+            || format!("The required bound exceeds the platform maximum of {}.", usize::MAX),
+            |n| format!("Set the bound to at least {n} (`--bound {n}`)."),
+        ),
+    )]
+    InsufficientCutoffBound {
+        law: LawName,
+        reference: Option<String>,
+        limit: u64,
+        bound: VerificationBound,
+        /// `None` if the required bound exceeds the platform maximum.
+        required: Option<VerificationBound>,
+        span: TextSpan,
+    },
 
     #[error("unknown directive `@{name}`")]
     UnknownDirective { name: String, span: TextSpan },
@@ -94,7 +115,8 @@ impl FrontendError {
             | Self::InvalidJoinUsing { span, .. }
             | Self::Ir { span, .. }
             | Self::Law { span, .. } => *span,
-            Self::ReferenceQuery { span, .. }
+            Self::InsufficientCutoffBound { span, .. }
+            | Self::ReferenceQuery { span, .. }
             | Self::UnknownDirective { span, .. }
             | Self::InvalidDirectiveSyntax { span, .. }
             | Self::UnsupportedDirectiveStyle { span }
@@ -120,7 +142,9 @@ pub(crate) fn law_error(error: LawError, span: Option<TextSpan>) -> FrontendErro
 mod tests {
     use std::error::Error as _;
 
-    use sqlws_ir::{ColumnName, IrError, LawName, RelationName, SqlType, TableName};
+    use sqlws_ir::{
+        ColumnName, IrError, LawName, RelationName, SqlType, TableName, VerificationBound,
+    };
     use sqlws_laws::{FilterRefusal, Form, HostError, LawError, TableRef};
 
     use super::{FrontendError, law_error};
@@ -128,6 +152,24 @@ mod tests {
     use crate::span::TextSpan;
 
     const SPAN: TextSpan = TextSpan { offset: 3, len: 9 };
+
+    #[test]
+    fn an_unrepresentable_bound_still_identifies_the_reference() {
+        let error = FrontendError::InsufficientCutoffBound {
+            law: LawName::new("same_as"),
+            reference: Some("prior.sql".to_owned()),
+            limit: u64::MAX,
+            bound: VerificationBound::MIN,
+            required: None,
+            span: SPAN,
+        };
+        assert_eq!(error.span(), Some(SPAN));
+        let message = error.to_string();
+        for detail in ["same_as", "LIMIT", "reference `prior.sql`", "bound 1", "platform maximum"] {
+            assert!(message.contains(detail), "{message}");
+        }
+        assert!(!message.contains("--bound"), "{message}");
+    }
 
     #[test]
     fn span_std_error_source_and_message_follow_the_variant() {

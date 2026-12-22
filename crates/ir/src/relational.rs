@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::aggregate::AggregateExpression;
 use crate::expression::ScalarExpression;
+use crate::law::VerificationBound;
 use crate::names::{ColumnName, ColumnRef, RelationName, TableName};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -163,27 +164,39 @@ impl RelationalExpression {
             .collect()
     }
 
-    /// An upper bound on the rows this plan can emit, or `None` when it depends on input size.
+    /// An upper bound on the rows this plan can emit, or `None` if no bound fits in `u64`.
     #[must_use]
     pub fn max_rows(&self) -> Option<u64> {
+        u64::try_from(self.row_ceiling(u128::MAX)).ok()
+    }
+
+    /// Structural row capacity with at most `bound` rows per scan, saturated at `u128::MAX`.
+    #[must_use]
+    pub fn max_rows_at(&self, bound: VerificationBound) -> u128 {
+        self.row_ceiling(bound.get() as u128)
+    }
+
+    fn row_ceiling(&self, scan: u128) -> u128 {
         match self {
-            Self::Scan { .. } => None,
+            Self::Scan { .. } => scan,
             // SQL: A global aggregate emits exactly one row, even over empty input.
-            Self::Aggregate { group_by, .. } if group_by.is_empty() => Some(1),
+            Self::Aggregate { group_by, .. } if group_by.is_empty() => 1,
             Self::Filter { input, .. }
             | Self::Project { input, .. }
             | Self::Aggregate { input, .. }
             | Self::Distinct { input }
-            | Self::Rename { input, .. } => input.max_rows(),
-            Self::Limit { input, limit } => {
-                Some(input.max_rows().map_or(limit.count, |rows| rows.min(limit.count)))
+            | Self::Rename { input, .. } => input.row_ceiling(scan),
+            Self::Limit { input, limit } => input.row_ceiling(scan).min(u128::from(limit.count)),
+            Self::Join { kind, left, right, .. } => {
+                let rows = left.row_ceiling(scan);
+                match kind {
+                    JoinKind::Semi if right.row_ceiling(scan) == 0 => 0,
+                    JoinKind::Semi | JoinKind::Anti => rows,
+                    JoinKind::Inner => rows.saturating_mul(right.row_ceiling(scan)),
+                    // SQL: A LEFT JOIN keeps each unmatched left row once, padded with NULLs.
+                    JoinKind::Left => rows.saturating_mul(right.row_ceiling(scan).max(1)),
+                }
             }
-            // SQL: A LEFT JOIN keeps each unmatched left row once, padded with NULLs.
-            Self::Join { kind, left, right, .. } => match kind {
-                JoinKind::Semi | JoinKind::Anti => left.max_rows(),
-                JoinKind::Inner => left.max_rows()?.checked_mul(right.max_rows()?),
-                JoinKind::Left => left.max_rows()?.checked_mul(right.max_rows()?.max(1)),
-            },
         }
     }
 }

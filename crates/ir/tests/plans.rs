@@ -872,6 +872,53 @@ mod traversal {
     }
 
     #[test]
+    fn row_ceilings_account_for_the_scan_bound_and_nested_caps() {
+        let bound = VerificationBound::new(3).unwrap();
+        let empty = || limit(scan("b"), 0);
+        let joined = |kind| join_on_a_eq_b(kind, scan("a"), scan("b"));
+        let projected = project(filter(scan("a"), int(1)), [(col("x"), "k")]);
+        let distinct = Plan::Distinct { input: Box::new(rename(projected, "r")) };
+        for (plan, bounded, independent) in [
+            (scan("a"), 3, None),
+            (distinct, 3, None),
+            (count_rows(empty(), &[]), 1, Some(1)),
+            (count_rows(scan("a"), &["g"]), 3, None),
+            (count_rows(empty(), &["g"]), 0, Some(0)),
+            (limit(limit(scan("a"), 2), 5), 2, Some(2)),
+            (limit(scan("a"), 5), 3, Some(5)),
+            (joined(Inner), 9, None),
+            (joined(Left), 9, None),
+            (joined(Semi), 3, None),
+            (joined(Anti), 3, None),
+            (join_on_a_eq_b(Semi, scan("a"), empty()), 0, Some(0)),
+            (join_on_a_eq_b(Anti, scan("a"), empty()), 3, None),
+            (join_on_a_eq_b(Inner, scan("a"), empty()), 0, Some(0)),
+            (join_on_a_eq_b(Inner, empty(), scan("a")), 0, Some(0)),
+            (join_on_a_eq_b(Left, empty(), scan("a")), 0, Some(0)),
+            (join_on_a_eq_b(Left, scan("a"), empty()), 3, None),
+            (join_on_a_eq_b(Inner, limit(scan("a"), 2), scan("b")), 6, None),
+        ] {
+            assert_eq!(plan.max_rows_at(bound), bounded, "{plan}");
+            assert_eq!(plan.max_rows(), independent, "{plan}");
+        }
+    }
+
+    #[test]
+    fn row_ceilings_saturate_above_every_limit_count() {
+        let bound = VerificationBound::new(usize::MAX).unwrap();
+        let mut plan = limit(scan("a"), u64::MAX);
+        assert_eq!(plan.max_rows(), Some(u64::MAX));
+        for _ in 0..3 {
+            plan = join_on_a_eq_b(Inner, plan.clone(), plan);
+        }
+        assert_eq!(plan.max_rows_at(bound), u128::MAX);
+        assert_eq!(plan.max_rows(), None);
+        let capped = limit(plan, u64::MAX);
+        assert_eq!(capped.max_rows_at(bound), u128::from(u64::MAX));
+        assert_eq!(capped.max_rows(), Some(u64::MAX));
+    }
+
+    #[test]
     fn scalar_helpers_split_conjuncts_and_map_columns() {
         let rest = bin(And, Expr::unary(Not, col("b")), bin(Or, col("c"), col("a")));
         let predicate = bin(And, eq(col("a"), int(1)), rest);
