@@ -1,7 +1,7 @@
 use sqlws_ir::{IrError, LawName, SqlType, TableName, VerificationBound};
 use sqlws_laws::LawError;
 
-use crate::lower::{CastType, JoinUsingError, RangeError};
+use crate::lower::{CastType, JoinUsingError, RangeError, SetOperationError};
 use crate::numeric::NumericError;
 use crate::span::TextSpan;
 use crate::temporal::TemporalError;
@@ -93,6 +93,9 @@ pub enum FrontendError {
     InvalidJoinUsing { source: JoinUsingError, span: Option<TextSpan> },
 
     #[error("{source}")]
+    InvalidSetOperation { source: SetOperationError, span: Option<TextSpan> },
+
+    #[error("{source}")]
     Ir { source: IrError, span: Option<TextSpan> },
 
     #[error("{source}")]
@@ -113,6 +116,7 @@ impl FrontendError {
             | Self::InvalidCast { span, .. }
             | Self::InvalidRange { span, .. }
             | Self::InvalidJoinUsing { span, .. }
+            | Self::InvalidSetOperation { span, .. }
             | Self::Ir { span, .. }
             | Self::Law { span, .. } => *span,
             Self::InsufficientCutoffBound { span, .. }

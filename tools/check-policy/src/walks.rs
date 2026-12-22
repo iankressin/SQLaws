@@ -11,7 +11,7 @@ use crate::errors::has_cfg_test;
 use crate::git::Diff;
 
 const REL_VARIANTS: &[&str] =
-    &["Scan", "Filter", "Project", "Join", "Aggregate", "Distinct", "Limit", "Rename"];
+    &["Scan", "Filter", "Project", "Join", "UnionAll", "Aggregate", "Distinct", "Limit", "Rename"];
 const EXPR_VARIANTS: &[&str] = &["Column", "Literal", "Unary", "Binary"];
 
 const ALLOWED_REL_MATCHES: &[&str] = &[

@@ -1,3 +1,4 @@
+use proptest::bool::weighted;
 use proptest::collection::vec;
 use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
@@ -45,6 +46,7 @@ pub(super) fn single_table_plan_strategy(catalog: &Catalog) -> BoxedStrategy<Pla
         .prop_flat_map(|input| optionally(input, aggregate_strategy))
         .prop_flat_map(|input| optionally(input, renamed_strategy))
         .prop_flat_map(project_strategy)
+        .prop_flat_map(optional_union_strategy)
         .prop_flat_map(optional_distinct_strategy)
         .boxed()
 }
@@ -52,6 +54,7 @@ pub(super) fn single_table_plan_strategy(catalog: &Catalog) -> BoxedStrategy<Pla
 pub(super) fn join_plan_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
     filtered_join_strategy(setup)
         .prop_flat_map(project_strategy)
+        .prop_flat_map(optional_union_strategy)
         .prop_flat_map(optional_distinct_strategy)
         .boxed()
 }
@@ -85,6 +88,14 @@ fn filtered_join_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
 fn optional_filter_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
     (any::<bool>(), predicate_strategy(&input.schema, 1))
         .prop_map(move |(apply, predicate)| input.wrapped_if(apply, |plan| filter(plan, predicate)))
+        .boxed()
+}
+
+fn optional_union_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
+    (weighted(0.25), predicate_strategy(&input.schema, 1))
+        .prop_map(move |(apply, predicate)| {
+            input.wrapped_if(apply, |plan| union_all(plan.clone(), filter(plan, predicate)))
+        })
         .boxed()
 }
 

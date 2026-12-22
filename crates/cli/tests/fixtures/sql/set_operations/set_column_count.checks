@@ -1,0 +1,4 @@
+-- check: schema_set_operations.toml => error: set operation branches need equal column counts
+--   text: the left has 1, the right has 2 and column
+--   text: `amount` has no match
+--   text: tests/fixtures/set_column_count.sql:4:

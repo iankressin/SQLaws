@@ -424,6 +424,40 @@ fn renders_count_distinct_without_changing_other_aggregates() {
 }
 
 #[test]
+fn renders_unions_as_whole_queries_and_as_named_subqueries() {
+    let db = db(&[("a", "x int, k int", "1 5; 1 5; NULL 6"), ("b", "y int", "1; NULL; 3")]);
+    let branches = || {
+        union_all(
+            project_columns(scan("a", None), &["x"]),
+            project_columns(scan("b", None), &["y"]),
+        )
+    };
+    let sql =
+        r#"(SELECT "x" AS "x" FROM "public"."a") UNION ALL (SELECT "y" AS "y" FROM "public"."b")"#;
+    db.assert_renders(&branches(), sql);
+    db.assert_replays(&branches(), "x", "1; 1; NULL; 1; NULL; 3");
+    db.emptied().assert_replays(&branches(), "x", "");
+    db.assert_renders(
+        &distinct(branches()),
+        &format!(r#"SELECT DISTINCT * FROM ({sql}) AS "__sub0""#),
+    );
+    db.assert_replays(&distinct(branches()), "x", "1; NULL; 3");
+
+    let counted = aggregate(branches(), vec![uref("x")], vec![agg_count_star("n")]);
+    db.assert_replays(&counted, "x n", "1 3; NULL 2; 3 1");
+    let key =
+        OrderKey { expr: ucol("x"), direction: SortDirection::Desc, nulls: NullPlacement::Last };
+    let limit = OrderedLimit { id: LimitId(0), count: 2, keys: vec![key] };
+    let top = RelationalExpression::Limit { input: Box::new(branches()), limit };
+    db.assert_replays(&top, "x", "3; 1");
+    db.assert_replays(&union_all(top, branches()), "x", "3; 1; 1; 1; NULL; 1; NULL; 3");
+    let on = eq(qcol("u", "x"), qcol("b", "y"));
+    let filtered = filter(rename(branches(), "u"), is_not_null(qcol("u", "x")));
+    let joined = join(JoinKind::Inner, filtered, scan("b", None), on);
+    db.assert_replays(&project(joined, vec![(qcol("u", "x"), "x")]), "x", "1; 1; 1; 3");
+}
+
+#[test]
 fn semijoin_and_anti_join_preserve_left_duplicates_in_duckdb() {
     let paid = db(&[("orders", "id int", "1; 1; NULL"), ("payments", "id int", "1; 1; NULL")]);
     let unpaid = db(&[("orders", "id int", "1; 1; NULL"), ("payments", "id int", "")]);

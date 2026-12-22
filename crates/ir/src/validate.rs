@@ -119,7 +119,9 @@ pub fn validate_plan(
     catalog: &Catalog,
     plan: &RelationalExpression,
 ) -> Result<OutputSchema, IrError> {
-    use RelationalExpression::{Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan};
+    use RelationalExpression::{
+        Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan, UnionAll,
+    };
     match plan {
         Scan { table, alias } => {
             let table_schema =
@@ -138,6 +140,9 @@ pub fn validate_plan(
             let left_schema = validate_plan(catalog, left)?;
             let right_schema = validate_plan(catalog, right)?;
             join_schema(*kind, left_schema, right_schema, on)
+        }
+        UnionAll { left, right } => {
+            union_all_schema(&validate_plan(catalog, left)?, &validate_plan(catalog, right)?)
         }
         Aggregate { input, group_by, aggregates } => {
             aggregate_schema(&validate_plan(catalog, input)?, group_by, aggregates)
@@ -207,6 +212,45 @@ pub fn join_schema(
         OutputSchema::with_scopes(left.columns.into_iter().chain(right_columns).collect(), scopes);
     validate_predicate(&combined, on)?;
     Ok(left_output.unwrap_or(combined))
+}
+
+/// The columns `UNION ALL` returns: the left names, each column nullable if either side is.
+///
+/// # Errors
+/// Returns [`IrError::UnionWidthMismatch`] if the inputs have different column counts,
+/// [`IrError::DuplicateColumnName`] if two left columns share a name, or
+/// [`IrError::TypeMismatch`] for the first pair of columns whose SQL types differ.
+pub fn union_all_schema(
+    left: &OutputSchema,
+    right: &OutputSchema,
+) -> Result<OutputSchema, IrError> {
+    let (left_width, right_width) = (left.columns.len(), right.columns.len());
+    if left_width != right_width {
+        return Err(IrError::UnionWidthMismatch { left: left_width, right: right_width });
+    }
+    let mut seen_names = BTreeSet::new();
+    let columns = left
+        .columns
+        .iter()
+        .zip(&right.columns)
+        .map(|(first, second)| {
+            claim_unique_name(&mut seen_names, &first.name)?;
+            let (expected, actual) = (first.ty.sql, second.ty.sql);
+            if expected != actual {
+                let context = TypeContext::UnionColumn;
+                return Err(IrError::TypeMismatch { expected, actual, context });
+            }
+            // PostgreSQL: a result column keeps a precision and scale only if both inputs share it.
+            let ty = ColumnType {
+                sql: expected,
+                typmod: first.ty.typmod.filter(|typmod| Some(*typmod) == second.ty.typmod),
+                collation: first.ty.collation.filter(|name| Some(*name) == second.ty.collation),
+            };
+            let nullable = first.nullable || second.nullable;
+            Ok(OutputColumn { qualifier: None, name: first.name.clone(), ty, nullable })
+        })
+        .collect::<Result<_, IrError>>()?;
+    Ok(OutputSchema::with_scopes(columns, BTreeSet::new()))
 }
 
 /// The schema of a projection of `items` over `input`.

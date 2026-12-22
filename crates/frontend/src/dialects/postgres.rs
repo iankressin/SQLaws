@@ -22,6 +22,7 @@ pub(super) static DEFINITION: Definition = Definition {
         Extension::JoinUsing,
         Extension::MaterializedCte,
         Extension::Subqueries,
+        Extension::SetOperations,
         Extension::Arithmetic,
         Extension::DivisionChecks,
         Extension::Temporal,
@@ -167,8 +168,9 @@ fn ends_value(token: &Token) -> bool {
 
 const SUPPORT: &str = "\
 | **PostgreSQL** (default) · `[session]` `dialect = \"postgres\"` | Other dialects require explicit selection. |\n\
-| Single `SELECT` statement with `FROM`, including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
+| Single `SELECT` statement with `FROM`, including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
 | `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted except when a `NOT MATERIALIZED` CTE depends on a limit | `WITH RECURSIVE`, CTE column lists `name(a, b)`, a CTE name declared twice in one `WITH` |
+| `UNION ALL`, `UNION`, `INTERSECT` and `EXCEPT` at the top level and in CTEs. The first branch names the columns, `int` widens to `numeric`, and a trailing `ORDER BY` or `LIMIT` applies to the whole result and sorts by output names or positions. Paired opaque columns must share one PostgreSQL type. | `INTERSECT ALL`, `EXCEPT ALL`, parenthesized operands, other type mixes (write `NULL::type` for a bare `NULL`), `ORDER BY` expressions, set operations inside `EXISTS` or `IN` |\n\
 | `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `NATURAL JOIN`, subqueries in `FROM` |
 | `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias`, `OFFSET 0` or an offset parameter fixed at zero | Other offsets, `FETCH`, `HAVING`, `WINDOW`/`OVER`, `QUALIFY`, `DISTINCT ON` |
 | `ORDER BY` on columns, aliases, output positions and supported aggregates, with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Laws check the rows and their multiplicities, independent of display order. | Opaque sort keys, custom ordering operators, hidden sort keys with `SELECT DISTINCT` |

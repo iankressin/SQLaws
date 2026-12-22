@@ -104,7 +104,9 @@ fn query_where(plan: &RelationalExpression) -> Option<(&RelationalExpression, &S
         | RelationalExpression::Project { input, .. }
         | RelationalExpression::Aggregate { input, .. } => query_where(input),
         RelationalExpression::Filter { input, predicate } => Some((input, predicate)),
-        RelationalExpression::Scan { .. }
+        // SQL: each input of UNION ALL has its own WHERE, so no condition holds for every row.
+        RelationalExpression::UnionAll { .. }
+        | RelationalExpression::Scan { .. }
         | RelationalExpression::Join { .. }
         | RelationalExpression::Rename { .. } => None,
     }
@@ -121,6 +123,7 @@ fn input_scope(rows: &RelationalExpression, table: &TableName) -> Option<TableQu
         RelationalExpression::Scan { .. }
         | RelationalExpression::Filter { .. }
         | RelationalExpression::Project { .. }
+        | RelationalExpression::UnionAll { .. }
         | RelationalExpression::Aggregate { .. }
         | RelationalExpression::Limit { .. }
         | RelationalExpression::Distinct { .. }
@@ -259,6 +262,16 @@ mod tests {
             input: Box::new(status_counts(scan("transactions", Some("t")), Some("t"))),
             alias: RelationName::new("t"),
         };
+        let blocks = select_hash(scan("blocks", None), None);
+        let union = RelationalExpression::UnionAll {
+            left: Box::new(where_status_is_one()),
+            right: Box::new(blocks),
+        };
+        let united = RelationalExpression::Rename {
+            input: Box::new(union.clone()),
+            alias: RelationName::new("u"),
+        };
+        let filtered_union = filter(united, is_not_null(qualified("u", "hash")));
         let input_is_one = || eq(input_column("status"), int(1));
         let present = is_not_null(input_column("block_hash"));
         let catalog = catalog();
@@ -270,6 +283,8 @@ mod tests {
             (project(filter(derived, eq(t("status"), int(1))), &[(t("n"), "n")]), vec![]),
             (select_hash(filter(scan("transactions", None), never.clone()), None), vec![never]),
             (select_hash(scan("transactions", None), None), vec![]),
+            (union, vec![]),
+            (select_hash(filtered_union, Some("u")), vec![]),
             (select_hash(filter(scan("blocks", None), gt(column("number"), int(0))), None), vec![]),
         ];
 

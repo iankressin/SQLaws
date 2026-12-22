@@ -127,6 +127,13 @@ pub(crate) fn join(
     RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on }
 }
 
+pub(crate) fn union_all(
+    left: RelationalExpression,
+    right: RelationalExpression,
+) -> RelationalExpression {
+    RelationalExpression::UnionAll { left: Box::new(left), right: Box::new(right) }
+}
+
 pub(crate) fn aggregate(
     input: RelationalExpression,
     group_by: Vec<ColumnRef>,

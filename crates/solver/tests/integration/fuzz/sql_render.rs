@@ -63,6 +63,7 @@ fn exposed_alias(node: &Rel) -> Option<&str> {
         | Rel::Aggregate { .. }
         | Rel::Limit { .. }
         | Rel::Distinct { .. }
+        | Rel::UnionAll { .. }
         | Rel::Join { .. } => None,
     }
 }
@@ -100,9 +101,16 @@ impl SqlRenderer<'_> {
                 let select = SelectList::Aggregate { group_by, aggregates };
                 self.render_select(input, select, distinct, None)
             }
-            Rel::Filter { .. } | Rel::Scan { .. } | Rel::Join { .. } | Rel::Rename { .. } => {
-                self.render_select(plan, SelectList::Star, distinct, None)
+            Rel::UnionAll { left, right } if distinct == SelectDistinct::All => {
+                let [left, right] =
+                    [left, right].map(|branch| self.render_query(branch, SelectDistinct::All));
+                format!("({left}) UNION ALL ({right})")
             }
+            Rel::UnionAll { .. }
+            | Rel::Filter { .. }
+            | Rel::Scan { .. }
+            | Rel::Join { .. }
+            | Rel::Rename { .. } => self.render_select(plan, SelectList::Star, distinct, None),
         }
     }
 
@@ -172,6 +180,7 @@ impl SqlRenderer<'_> {
             }
             Rel::Filter { .. }
             | Rel::Project { .. }
+            | Rel::UnionAll { .. }
             | Rel::Aggregate { .. }
             | Rel::Limit { .. }
             | Rel::Distinct { .. } => RenderedFrom::plain(self.render_auto_subquery(source)),
@@ -193,6 +202,7 @@ impl SqlRenderer<'_> {
             Rel::Filter { .. }
             | Rel::Project { .. }
             | Rel::Join { .. }
+            | Rel::UnionAll { .. }
             | Rel::Aggregate { .. }
             | Rel::Limit { .. }
             | Rel::Distinct { .. } => RenderedFrom::plain(self.render_auto_subquery(operand)),
@@ -258,6 +268,7 @@ fn column_scope_for_source<'a>(source: &Rel, rewrites: &'a Rewrites) -> ColumnSc
         }
         Rel::Filter { .. }
         | Rel::Project { .. }
+        | Rel::UnionAll { .. }
         | Rel::Aggregate { .. }
         | Rel::Limit { .. }
         | Rel::Distinct { .. } => ColumnScope::Unqualified,

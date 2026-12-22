@@ -4,13 +4,14 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    ColumnName, ColumnRef, LimitId, Literal, NullPlacement, OrderKey, OrderedLimit, OutputSchema,
-    ProjectionItem, RelationalExpression, ScalarExpression, SortDirection, SqlType,
+    ColumnName, ColumnRef, IrError, LimitId, Literal, NullPlacement, OrderKey, OrderedLimit,
+    OutputColumn, OutputSchema, ProjectionItem, RelationalExpression, ScalarExpression,
+    SortDirection, SqlType,
 };
 
 use super::aggregate::SelectAggregates;
 use super::analyze::sql_type;
-use super::integer::ProjectionType;
+use super::integer::{Projection, ProjectionType};
 use super::parameters::ParameterUse;
 use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
@@ -168,6 +169,32 @@ impl Lowerer<'_> {
         scope: &OrderScope<'_>,
         aggs: &mut SelectAggregates,
     ) -> Result<Vec<SortKey>> {
+        self.sort_keys(order, |expr| self.sort_expr(expr, scope, aggs))
+    }
+
+    /// Orders and limits the whole result of a set operation.
+    pub(super) fn order_rows(
+        &self,
+        mut rows: Projection,
+        order: Option<&OrderBy>,
+        limit: Option<LimitCount>,
+    ) -> Result<Projection> {
+        let keys = self.sort_keys(order, |expr| self.output_expr(expr, &rows))?;
+        self.validate_sort_keys(&keys, &rows.query.output_schema, limit)?;
+        if let Some(LimitCount { id, count }) = limit {
+            let keys = keys.into_iter().map(|sort| sort.key).collect();
+            let limit = OrderedLimit { id, count, keys };
+            rows.query.plan =
+                RelationalExpression::Limit { input: Box::new(rows.query.plan), limit };
+        }
+        Ok(rows)
+    }
+
+    fn sort_keys(
+        &self,
+        order: Option<&OrderBy>,
+        mut resolve: impl FnMut(&Expr) -> Result<ScalarExpression>,
+    ) -> Result<Vec<SortKey>> {
         let Some(order) = order else { return Ok(Vec::new()) };
         let OrderByKind::Expressions(keys) = &order.kind else {
             return Err(self.unsupported("ORDER BY ALL", order.span()));
@@ -182,7 +209,14 @@ impl Lowerer<'_> {
                 {
                     return Err(self.unsupported("ORDER BY modifier", key.span()));
                 }
-                let expr = self.sort_expr(unwrap_nested(&key.expr), scope, aggs)?;
+                let expr = unwrap_nested(&key.expr);
+                if let Expr::Identifier(name) = expr
+                    && self.dialect.reserved(name)
+                {
+                    let construct = "unquoted reserved word in ORDER BY";
+                    return Err(self.unsupported(construct, name.span));
+                }
+                let expr = resolve(expr)?;
                 let descending = matches!(key.options.sort, Some(OrderBySort::Desc));
                 let direction = if descending { SortDirection::Desc } else { SortDirection::Asc };
                 let nulls = match key.options.nulls_first {
@@ -195,6 +229,42 @@ impl Lowerer<'_> {
             .collect()
     }
 
+    fn at_position<'i, T>(&self, expr: &Expr, outputs: &'i [T]) -> Result<Option<&'i T>> {
+        let Expr::Value(ValueWithSpan { value: Value::Number(position, false), .. }) = expr else {
+            return Ok(None);
+        };
+        let index = position.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+        let output = index.and_then(|index| outputs.get(index));
+        output.map(Some).ok_or_else(|| self.unsupported("invalid ORDER BY position", expr.span()))
+    }
+
+    // PostgreSQL: ORDER BY after a set operation sees only the output columns, which take their
+    // names from the first branch.
+    fn output_expr(&self, expr: &Expr, rows: &Projection) -> Result<ScalarExpression> {
+        let span = expr.span();
+        let columns = &rows.query.output_schema.columns;
+        let output = |column: &OutputColumn| {
+            ScalarExpression::Column(ColumnRef::unqualified(column.name.clone()))
+        };
+        if let Some(column) = self.at_position(expr, columns)? {
+            return Ok(output(column));
+        }
+        let Expr::Identifier(name) = expr else {
+            return Err(self.unsupported("ORDER BY expression over a set operation", span));
+        };
+        let name = ColumnName::new(self.dialect.normalize(name));
+        let mut matches = columns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, column)| (rows.label(index) == Some(&name)).then_some(column));
+        let (first, second) = (matches.next(), matches.next());
+        if second.is_some() {
+            return Err(self.unsupported("ambiguous ORDER BY alias", span));
+        }
+        let unknown = || self.ir_error(IrError::UnknownColumn(ColumnRef::unqualified(name)), span);
+        first.map(output).ok_or_else(unknown)
+    }
+
     fn sort_expr(
         &self,
         expr: &Expr,
@@ -202,16 +272,10 @@ impl Lowerer<'_> {
         aggs: &mut SelectAggregates,
     ) -> Result<ScalarExpression> {
         let span = expr.span();
-        if let Expr::Value(ValueWithSpan { value: Value::Number(position, false), .. }) = expr {
-            let invalid = || self.unsupported("invalid ORDER BY position", span);
-            let index = position.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-            let item = index.and_then(|index| scope.items.get(index)).ok_or_else(invalid)?;
+        if let Some(item) = self.at_position(expr, scope.items)? {
             return Ok(item.expr.clone());
         }
         if let Expr::Identifier(name) = expr {
-            if self.dialect.reserved(name) {
-                return Err(self.unsupported("unquoted reserved word in ORDER BY", span));
-            }
             let alias = self.dialect.normalize(name);
             let mut matches =
                 scope.items.iter().enumerate().filter(|(_, item)| item.alias.as_str() == alias);

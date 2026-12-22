@@ -46,6 +46,12 @@ pub(super) struct Projection {
 }
 
 impl Projection {
+    /// The name a query gives its output column, before repeated names are made unique.
+    pub(super) fn label(&self, index: usize) -> Option<&ColumnName> {
+        let column = || self.query.output_schema.columns.get(index).map(|column| &column.name);
+        self.labels.get(index).or_else(column)
+    }
+
     pub(super) fn exposed(mut self) -> LoweredQuery {
         for (column, ty) in self.query.output_schema.columns.iter_mut().zip(self.types) {
             if column.ty.sql == SqlType::Int && ty.integer == IntegerResult::Numeric {
@@ -64,7 +70,7 @@ impl ProjectionType {
         Self { typmod: column.ty.typmod, integer: column.integer }
     }
 
-    fn coalesced(self, other: Self) -> Self {
+    pub(super) fn coalesced(self, other: Self) -> Self {
         Self {
             typmod: self.typmod.filter(|ty| Some(*ty) == other.typmod),
             integer: self.integer.max(other.integer),

@@ -169,13 +169,25 @@ impl Lowerer<'_> {
             .flatten();
         let with_scope = with.as_ref().map(|with| self.lower_with(with, mode)).transpose()?;
         let lowerer = with_scope.as_ref().unwrap_or(self);
+        lowerer.lower_body(body, order_by.as_ref(), limit, mode)
+    }
+
+    pub(super) fn lower_body(
+        &self,
+        body: &SetExpr,
+        order: Option<&OrderBy>,
+        limit: Option<LimitCount>,
+        mode: ProjectionMode,
+    ) -> Result<Projection> {
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
-        let construct = match body.as_ref() {
-            SetExpr::Select(select) => {
-                return lowerer.lower_select(select, order_by.as_ref(), limit, mode);
+        let construct = match body {
+            SetExpr::Select(select) => return self.lower_select(select, order, limit, mode),
+            SetExpr::SetOperation { left, op, set_quantifier, right } => {
+                let operation = self.set_operation(*op, *set_quantifier, body.span())?;
+                let rows = self.combine(operation, [left, right], mode)?;
+                return self.order_rows(rows, order, limit);
             }
             SetExpr::Query(_) => "parenthesized query",
-            SetExpr::SetOperation { .. } => "set operation (UNION/INTERSECT/EXCEPT)",
             SetExpr::Values(_) => "VALUES query",
             _ => "unsupported query body",
         };
@@ -237,13 +249,23 @@ impl Lowerer<'_> {
             limit.map(|count| self.bind_limit(count, keys, &items, select_distinct)).transpose()?;
         let plan = order::project(input, items, select_distinct, limit);
         let mut output_schema = self.validate_projection(&plan, select_span, order)?;
-        for (column, modifier) in output_schema.columns.iter_mut().zip(&modifiers) {
-            column.ty.typmod = modifier.typmod;
+        self.declare_types(&mut output_schema, &modifiers, select_span)?;
+        Ok(Projection { query: LoweredQuery { plan, output_schema }, types: modifiers, labels })
+    }
+
+    pub(super) fn declare_types(
+        &self,
+        output: &mut OutputSchema,
+        types: &[ProjectionType],
+        span: Span,
+    ) -> Result<()> {
+        for (column, declared) in output.columns.iter_mut().zip(types) {
+            column.ty.typmod = declared.typmod;
             self.dialect.validate_column(column.ty).map_err(|error| {
-                self.unsupported(format!("unsupported output type ({error})"), select_span)
+                self.unsupported(format!("unsupported output type ({error})"), span)
             })?;
         }
-        Ok(Projection { query: LoweredQuery { plan, output_schema }, types: modifiers, labels })
+        Ok(())
     }
 
     fn validate_projection(
