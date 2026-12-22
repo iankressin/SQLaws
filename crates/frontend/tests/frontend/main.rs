@@ -7,6 +7,7 @@ mod editor;
 mod join_using;
 mod lower_snapshots;
 mod multipart;
+mod per_group;
 mod reference;
 mod schema;
 mod temporal_named_zones;

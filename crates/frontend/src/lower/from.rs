@@ -10,6 +10,7 @@ use sqlws_ir::{
     ScalarExpression, SqlType, TableQualifier, TypeContext,
 };
 
+use super::integer::Projection;
 use super::output::ProjectionMode;
 use super::parse::QualifiedNameRole;
 use super::rewrite::fold;
@@ -65,9 +66,13 @@ impl Lowerer<'_> {
             // SQL: a non-recursive CTE sees outer CTEs and earlier siblings, never itself or later ones.
             let definition = scope.lower_projection(query, mode)?;
             // PostgreSQL: inlining a CTE can duplicate even an earlier CTE's choice of tied rows.
+            let inlined = matches!(materialized, Some(CteAsMaterialized::NotMaterialized));
+            if inlined && definition.ranking.is_some() {
+                let construct = "NOT MATERIALIZED CTE with a row_number() column";
+                return Err(self.unsupported(construct, query.span()));
+            }
             if contains_limit(&definition.query.plan)
-                && (matches!(materialized, Some(CteAsMaterialized::NotMaterialized))
-                    || !self.dialect.supports(Extension::MaterializedCte))
+                && (inlined || !self.dialect.supports(Extension::MaterializedCte))
             {
                 let construct = materialized.as_ref().map_or(
                     "inlined CTE depending on LIMIT",
@@ -111,6 +116,10 @@ impl Lowerer<'_> {
         for join in &table_with_joins.joins {
             let (kind, condition) = self.join_kind_and_constraint(join)?;
             let (right, right_table, scope_span) = self.lower_table_factor(&join.relation)?;
+            if from_scope.ranking().or(right_table.ranking.as_ref()).is_some() {
+                let construct = "JOIN on a query with a row_number() column";
+                return Err(self.unsupported(construct, join.span()));
+            }
             if from_scope.has_scope(&right_table.scope_name) {
                 let source = IrError::DuplicateTableScope(right_table.scope_name);
                 return Err(self.ir_error(source, scope_span));
@@ -256,6 +265,22 @@ impl Lowerer<'_> {
         factor: &TableFactor,
     ) -> Result<(RelationalExpression, TableScope, Span)> {
         let factor_span = factor.span();
+        if let TableFactor::Derived { lateral, subquery, alias, sample } = factor
+            && self.defines_rank(subquery)?
+        {
+            let clauses = [
+                (lateral.then_some(factor_span), "LATERAL subquery"),
+                (sample.is_some().then_some(factor_span), "TABLESAMPLE"),
+            ];
+            self.reject_clauses(factor_span, clauses)?;
+            let alias = alias.as_ref().ok_or_else(|| {
+                self.unsupported("subquery in FROM without an alias", factor_span)
+            })?;
+            let (name, span) = self.lower_table_alias(alias)?;
+            let projection = self.lower_projection(subquery, ProjectionMode::Values)?;
+            let (plan, scope) = subquery_relation(&projection, name);
+            return Ok((plan, scope, span));
+        }
         let TableFactor::Table {
             name,
             alias,
@@ -310,21 +335,8 @@ impl Lowerer<'_> {
         if qualifier.schema().is_none()
             && let Some(cte) = self.ctes.get(qualifier.name())
         {
-            let scope_rel = alias_name.unwrap_or_else(|| qualifier.name().clone());
-            let plan = RelationalExpression::Rename {
-                input: Box::new(cte.query.plan.clone()),
-                alias: scope_rel.clone(),
-            };
-            let scope_name = TableQualifier::unqualified(scope_rel);
-            let mut scope =
-                TableScope::from_schema(scope_name, &cte.query.output_schema, ScopeOrigin::Cte);
-            for (column, label) in scope.columns.iter_mut().zip(&cte.labels) {
-                column.name = label.clone();
-            }
-            for (column, ty) in scope.columns.iter_mut().zip(&cte.types) {
-                column.integer = ty.integer;
-            }
-            return Ok((plan, scope));
+            let name = alias_name.unwrap_or_else(|| qualifier.name().clone());
+            return Ok(subquery_relation(cte, name));
         }
         let table = self
             .session
@@ -363,6 +375,26 @@ impl Lowerer<'_> {
         }
         Ok(())
     }
+}
+
+/// The rows and columns that a FROM clause sees when it reads `projection` as `name`.
+fn subquery_relation(
+    projection: &Projection,
+    name: RelationName,
+) -> (RelationalExpression, TableScope) {
+    let Projection { query, types, labels, ranking } = projection;
+    let plan =
+        RelationalExpression::Rename { input: Box::new(query.plan.clone()), alias: name.clone() };
+    let scope_name = TableQualifier::unqualified(name);
+    let mut scope = TableScope::from_schema(scope_name, &query.output_schema, ScopeOrigin::Cte);
+    for (column, label) in scope.columns.iter_mut().zip(labels) {
+        column.name = label.clone();
+    }
+    for (column, ty) in scope.columns.iter_mut().zip(types) {
+        column.integer = ty.integer;
+    }
+    scope.ranking.clone_from(ranking);
+    (plan, scope)
 }
 
 pub(super) fn join_plan(

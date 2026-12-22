@@ -7,6 +7,7 @@ use sqlws_ir::{
 use super::aggregate::SelectAggregates;
 use super::analyze::Names;
 use super::cast_type::{CastTarget, CastType};
+use super::rank::{RANK_USE, Ranking};
 use super::rewrite::unwrap_nested;
 use super::scope::{BoundColumn, FromScope};
 use super::{LoweredQuery, Lowerer, Result};
@@ -43,20 +44,7 @@ pub(super) struct Projection {
     pub(super) query: LoweredQuery,
     pub(super) types: Vec<ProjectionType>,
     pub(super) labels: Vec<ColumnName>,
-}
-
-impl Projection {
-    pub(super) fn exposed(mut self) -> LoweredQuery {
-        for (column, ty) in self.query.output_schema.columns.iter_mut().zip(self.types) {
-            if column.ty.sql == SqlType::Int && ty.integer == IntegerResult::Numeric {
-                column.ty = ColumnType::numeric(None);
-            }
-        }
-        for (column, label) in self.query.output_schema.columns.iter_mut().zip(self.labels) {
-            column.name = label;
-        }
-        self.query
-    }
+    pub(super) ranking: Option<Ranking>,
 }
 
 impl ProjectionType {
@@ -82,6 +70,23 @@ impl ProjectionType {
 }
 
 impl Lowerer<'_> {
+    /// The query that callers outside a FROM clause read.
+    pub(super) fn exposed(&self, projection: Projection) -> Result<LoweredQuery> {
+        let Projection { mut query, types, labels, ranking } = projection;
+        if let Some(ranking) = ranking {
+            return Err(self.unsupported(RANK_USE, ranking.span));
+        }
+        for (column, ty) in query.output_schema.columns.iter_mut().zip(types) {
+            if column.ty.sql == SqlType::Int && ty.integer == IntegerResult::Numeric {
+                column.ty = ColumnType::numeric(None);
+            }
+        }
+        for (column, label) in query.output_schema.columns.iter_mut().zip(labels) {
+            column.name = label;
+        }
+        Ok(query)
+    }
+
     pub(super) fn projected_type(
         &self,
         expr: &Expr,

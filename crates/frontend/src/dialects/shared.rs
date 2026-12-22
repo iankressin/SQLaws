@@ -53,6 +53,7 @@ pub(crate) enum Extension {
     ReservedColumnAliases,
     DescribeCasts,
     EraseExtremaModifier,
+    PerGroupLimit,
 }
 
 type TokenRepair = fn(&str, Vec<TokenWithSpan>) -> Result<Vec<TokenWithSpan>, FrontendError>;

@@ -1,0 +1,7 @@
+[[tables]]
+name = "visits"
+columns = [
+  { name = "visitor_id", type = "int" },
+  { name = "page", type = "int" },
+  { name = "seen", type = "int" },
+]

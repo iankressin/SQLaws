@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use super::integer::IntegerResult;
+use super::rank::Ranking;
 
 use sqlws_ir::{
     ColumnName, ColumnRef, ColumnType, IrError, OutputColumn, OutputSchema, RelationName,
@@ -62,6 +63,7 @@ pub(super) struct TableScope {
     origin: ScopeOrigin,
     pub(super) scope_name: TableQualifier,
     pub(super) columns: Vec<BoundColumn>,
+    pub(super) ranking: Option<Ranking>,
 }
 
 impl TableScope {
@@ -81,7 +83,7 @@ impl TableScope {
             }
         };
         let columns = schema.columns.iter().map(bind).collect();
-        Self { origin, scope_name, columns }
+        Self { origin, scope_name, columns, ranking: None }
     }
 }
 
@@ -105,6 +107,18 @@ impl FromScope {
 
     pub(super) fn from_table(table: TableScope) -> Self {
         Self { visible: Vec::new(), tables: Vec::new() }.extend_on(table)
+    }
+
+    pub(super) fn ranking(&self) -> Option<&Ranking> {
+        self.tables.iter().find_map(|table| table.ranking.as_ref())
+    }
+
+    /// Whether `column` names a `row_number()` column, which no other lookup finds.
+    pub(super) fn reads_rank(&self, column: &ColumnRef) -> bool {
+        self.tables.iter().any(|table| {
+            table.ranking.as_ref().is_some_and(|ranking| ranking.name == column.column)
+                && column.table.as_ref().is_none_or(|name| name.matches_scope(&table.scope_name))
+        })
     }
 
     pub(super) fn has_scope(&self, name: &TableQualifier) -> bool {
@@ -197,7 +211,7 @@ impl FromScope {
         if let Some(alias_name) = alias {
             let scope_name = TableQualifier::unqualified(alias_name);
             let origin = ScopeOrigin::UsingAlias;
-            self.tables.push(TableScope { origin, scope_name, columns: merged });
+            self.tables.push(TableScope { origin, scope_name, columns: merged, ranking: None });
         }
         self
     }
@@ -273,6 +287,7 @@ mod tests {
             origin: ScopeOrigin::Table { hidden: &[], written_parts: 1 },
             scope_name: TableName::public(name).qualifier(),
             columns,
+            ranking: None,
         };
         let left = table("a", vec![col("a", "x"), col("a", "a_only")]);
         let right = table("b", vec![col("b", "x"), col("b", "b_only")]);

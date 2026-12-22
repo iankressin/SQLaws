@@ -145,8 +145,11 @@ pub fn validate_plan(
         Distinct { input } => validate_plan(catalog, input),
         Limit { input, limit } => {
             let schema = validate_plan(catalog, input)?;
-            if limit.keys.is_empty() {
+            if limit.partition.is_empty() && limit.keys.is_empty() {
                 return Err(IrError::EmptyOrder);
+            }
+            for expr in &limit.partition {
+                typecheck_expression(&schema, expr)?;
             }
             for key in &limit.keys {
                 let ty = typecheck_expression(&schema, &key.expr)?.sql().unwrap_or(SqlType::Text);

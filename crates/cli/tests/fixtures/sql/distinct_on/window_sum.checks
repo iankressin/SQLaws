@@ -1,0 +1,1 @@
+-- check: distinct_on.toml => error: window function (OVER)

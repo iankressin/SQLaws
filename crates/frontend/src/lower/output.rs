@@ -40,7 +40,8 @@ pub(crate) fn describe_sql(
 
 impl Lowerer<'_> {
     fn describe_query(&self, query: &Query) -> Result<LoweredQuery> {
-        let mut lowered = self.lower_projection(query, ProjectionMode::Descriptor)?.exposed();
+        let projection = self.lower_projection(query, ProjectionMode::Descriptor)?;
+        let mut lowered = self.exposed(projection)?;
         lowered.plan = RelationalExpression::Filter {
             input: Box::new(lowered.plan),
             predicate: ScalarExpression::Literal(Literal::Bool(false)),

@@ -300,6 +300,24 @@ fn presto_rejects_foreign_syntax_and_requires_aliases_for_computed_outputs() {
 }
 
 #[test]
+fn presto_rejects_cutoffs_per_group() {
+    let numbered =
+        "SELECT id, row_number() OVER (PARTITION BY price ORDER BY id) AS rn FROM offers";
+    for (sql, construct) in [
+        ("SELECT DISTINCT ON (id) id FROM offers ORDER BY id", "SELECT DISTINCT ON in presto"),
+        (numbered, "window function (OVER)"),
+        (
+            &format!("WITH r AS ({numbered}) SELECT id FROM r WHERE rn = 1"),
+            "window function (OVER)",
+        ),
+        (&format!("SELECT r.id FROM ({numbered}) AS r WHERE rn = 1"), "non-table FROM item"),
+    ] {
+        let error = presto().lower_sql(sql).expect_err(sql);
+        assert_eq!(error.to_string(), format!("unsupported SQL construct: {construct}"), "{sql}");
+    }
+}
+
+#[test]
 fn presto_token_errors_preserve_original_byte_offsets() {
     let schema = presto();
     let sql = "SELECT price FROM offers WHERE price IS NOT NULL -- note\r OR TRUE";

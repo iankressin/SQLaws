@@ -44,7 +44,7 @@ fn empty_global_aggregates_return_one_row_but_grouping_and_limit_zero_do_not() {
     check(&data, &grouped, &rows("x n", ""), &["no_rows"]);
     let key =
         OrderKey { expr: ucol("n"), direction: SortDirection::Asc, nulls: NullPlacement::Last };
-    let limit = OrderedLimit { id: LimitId(0), count: 0, keys: vec![key] };
+    let limit = OrderedLimit { id: LimitId(0), partition: Vec::new(), count: 0, keys: vec![key] };
     let limited = RelationalExpression::Limit { input: Box::new(counted), limit };
     check(&data, &limited, &rows("n", ""), &["no_rows"]);
 }

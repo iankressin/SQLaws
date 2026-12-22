@@ -15,10 +15,11 @@ use crate::temporal::SessionSettings;
 use super::aggregate::{self, SelectAggregates};
 use super::coalesce::is_coalesce;
 use super::integer::{Projection, ProjectionType};
-use super::order::{self, LimitCount, OrderScope};
+use super::order::{self, LimitCount, OrderScope, RowOrder};
 use super::output::{ProjectionMode, disambiguate_repeated_labels};
 use super::parameters::Parameters;
 use super::parse::{QualifiedNameRole, parse_query};
+use super::rank::RANK_USE;
 use super::rewrite::unwrap_nested;
 use super::scope::{BoundColumn, FromScope};
 use super::{Lowerer, Result, from, subquery};
@@ -115,6 +116,14 @@ pub(crate) fn lower_checked_sql(
     Lowerer::from_schema(sql, schema, parameters).lower_query(&query)
 }
 
+/// The projected rows that a `SELECT` returns.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum SelectedRows<'s> {
+    All,
+    Distinct,
+    PerGroup { on: &'s [Expr], at: Span },
+}
+
 pub(super) type BoundProjection = (ProjectionItem, ProjectionType);
 
 enum PendingItem<'a> {
@@ -152,7 +161,7 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn lower_query(&self, query: &Query) -> Result<LoweredQuery> {
-        self.lower_projection(query, ProjectionMode::Values).map(Projection::exposed)
+        self.exposed(self.lower_projection(query, ProjectionMode::Values)?)
     }
 
     pub(super) fn lower_projection(
@@ -191,15 +200,17 @@ impl Lowerer<'_> {
     ) -> Result<Projection> {
         let select_span = select.span();
         self.reject_any(select, SELECT_CLAUSES)?;
-        let select_distinct = self.is_distinct(select, select_span)?;
+        let selected = self.selected_rows(select, select_span)?;
+        let select_distinct = matches!(selected, SelectedRows::Distinct);
+        let (rank, projection) = self.split_rank(&select.projection)?;
         let group_by = self.group_by_exprs(select, select_span)?;
 
         // SQL: logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
-        let (mut input, from_scope) = self.lower_from(&select.from, select_span)?;
+        let (input, from_scope) = self.lower_from(&select.from, select_span)?;
+        let (input, terms) =
+            self.keep_first_rows(input, &from_scope, select.selection.as_ref(), select_span)?;
         let scope = self.static_scope(&input);
-        if let Some(predicate) = &select.selection {
-            input = self.lower_where(input, predicate, &scope, &from_scope)?;
-        }
+        let mut input = self.lower_where(input, &terms, &scope, &from_scope)?;
         let mut aggs = SelectAggregates::new(self, &input, group_by, &from_scope, select_span)?;
         let lower_item = |item| {
             if mode == ProjectionMode::Descriptor
@@ -209,7 +220,7 @@ impl Lowerer<'_> {
             }
             self.lower_select_item(item, &scope, &from_scope, &mut aggs)
         };
-        let pending = select.projection.iter().map(lower_item).collect::<Result<_>>()?;
+        let pending = projection.into_iter().map(lower_item).collect::<Result<_>>()?;
         let (mut items, modifiers) =
             self.expand_wildcards(pending, (!aggs.is_aggregate()).then_some(&from_scope))?;
         let order_scope = OrderScope {
@@ -218,15 +229,16 @@ impl Lowerer<'_> {
             modifiers: &modifiers,
             input: &scope,
             from: &from_scope,
-            distinct: select_distinct,
+            selected,
         };
-        let keys = self.lower_order_by(order, &order_scope, &mut aggs)?;
+        let row_order = self.order_rows(order, rank.as_ref(), &order_scope, &mut aggs)?;
         if aggs.is_aggregate() {
             input = aggs.finish(self, input, select_span)?;
         }
-        if !keys.is_empty() {
-            let rows = self.plan_schema(&input, select_span)?;
-            self.validate_sort_keys(&keys, &rows, limit)?;
+        self.validate_row_order(&row_order, &input, limit.is_some(), select_span)?;
+        let RowOrder { keys, first, numbering } = row_order;
+        if let Some(limit) = first {
+            input = RelationalExpression::Limit { input: Box::new(input), limit };
         }
         let labels = if mode == ProjectionMode::Descriptor {
             disambiguate_repeated_labels(&mut items)
@@ -235,40 +247,54 @@ impl Lowerer<'_> {
         };
         let limit =
             limit.map(|count| self.bind_limit(count, keys, &items, select_distinct)).transpose()?;
+        let ranking = numbering.map(|numbering| numbering.over(input.clone(), items.clone()));
         let plan = order::project(input, items, select_distinct, limit);
-        let mut output_schema = self.validate_projection(&plan, select_span, order)?;
-        for (column, modifier) in output_schema.columns.iter_mut().zip(&modifiers) {
-            column.ty.typmod = modifier.typmod;
-            self.dialect.validate_column(column.ty).map_err(|error| {
-                self.unsupported(format!("unsupported output type ({error})"), select_span)
-            })?;
-        }
-        Ok(Projection { query: LoweredQuery { plan, output_schema }, types: modifiers, labels })
+        self.reject_mixed_cutoffs(&plan, select_span)?;
+        let output_schema = self.validate_projection(&plan, &modifiers, select_span, order)?;
+        let query = LoweredQuery { plan, output_schema };
+        Ok(Projection { query, types: modifiers, labels, ranking })
     }
 
     fn validate_projection(
         &self,
         plan: &RelationalExpression,
+        modifiers: &[ProjectionType],
         select_span: Span,
         order: Option<&OrderBy>,
     ) -> Result<OutputSchema> {
-        validate_plan(self.catalog, plan).map_err(|source| {
+        let mut schema = validate_plan(self.catalog, plan).map_err(|source| {
             if let IrError::UnorderedLimitKey(ty) = source {
                 let span = order.map_or(select_span, Spanned::span);
                 return self.unsupported(format!("ordered LIMIT on {ty}"), span);
             }
             self.ir_error(source, select_span)
-        })
+        })?;
+        for (column, modifier) in schema.columns.iter_mut().zip(modifiers) {
+            column.ty.typmod = modifier.typmod;
+            self.dialect.validate_column(column.ty).map_err(|error| {
+                self.unsupported(format!("unsupported output type ({error})"), select_span)
+            })?;
+        }
+        Ok(schema)
     }
 
-    pub(super) fn is_distinct(&self, select: &Select, select_span: Span) -> Result<bool> {
+    pub(super) fn selected_rows<'s>(
+        &self,
+        select: &'s Select,
+        select_span: Span,
+    ) -> Result<SelectedRows<'s>> {
         match &select.distinct {
-            None => Ok(false),
-            Some(Distinct::Distinct) => Ok(true),
+            None => Ok(SelectedRows::All),
+            Some(Distinct::Distinct) => Ok(SelectedRows::Distinct),
             Some(Distinct::All) => Err(self.unsupported("SELECT ALL", select_span)),
-            Some(Distinct::On(exprs)) => {
-                let span = exprs.first().map_or(select_span, Spanned::span);
-                Err(self.unsupported_or("SELECT DISTINCT ON", span, select_span))
+            Some(Distinct::On(keys)) => {
+                let Some(first) = keys.first() else {
+                    return Err(self.unsupported("SELECT DISTINCT ON without keys", select_span));
+                };
+                let feature = crate::dialects::Extension::PerGroupLimit;
+                let at = first.span();
+                self.require(feature, "SELECT DISTINCT ON", at)?;
+                Ok(SelectedRows::PerGroup { on: keys, at })
             }
         }
     }
@@ -378,6 +404,9 @@ impl Lowerer<'_> {
     ) -> Result<Vec<BoundProjection>> {
         if has_wildcard_modifier(options) {
             return Err(self.unsupported("wildcard modifier", options.span()));
+        }
+        if from_scope.ranking().is_some() {
+            return Err(self.unsupported(RANK_USE, options.span()));
         }
         let columns = match qualifier {
             None => from_scope.visible(),

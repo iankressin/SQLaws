@@ -507,6 +507,14 @@ fn a_fixed_limit_lowers_like_a_number() {
 }
 
 #[test]
+fn a_rank_filter_needs_a_number_in_the_sql_text() {
+    let sql = "WITH w AS (SELECT id, row_number() OVER (PARTITION BY store_id ORDER BY id) AS rn \
+               FROM orders) SELECT id FROM w WHERE rn <= $1";
+    let expected = "row_number() filter other than = 1, <= n or < n";
+    assert_refused(sql, &[fixed(1, Literal::Int(2))], expected, Some("rn <= $1"));
+}
+
+#[test]
 fn conflicting_or_untyped_uses_are_refused_at_the_placeholder() {
     let cases = [
         (

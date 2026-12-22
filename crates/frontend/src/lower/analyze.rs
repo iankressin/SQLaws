@@ -10,6 +10,7 @@ use sqlws_ir::{
 
 use crate::temporal::TextCollation;
 
+use super::rank::RANK_USE;
 use super::scope::{BoundColumn, ColumnForm, FromScope};
 use super::temporal::TemporalType;
 use super::{Lowerer, Result};
@@ -31,6 +32,15 @@ impl<'s> Names<'s> {
     pub(super) const fn scope(self) -> &'s FromScope {
         match self {
             Self::Local(scope) | Self::Correlated { inner: scope, .. } => scope,
+        }
+    }
+
+    fn reads_rank(self, column: &ColumnRef) -> Result<bool, IrError> {
+        match self {
+            Self::Local(scope) => Ok(scope.reads_rank(column)),
+            Self::Correlated { inner, outer, .. } => {
+                Ok(outer.reads_rank(column) && inner.lookup(column)?.is_none())
+            }
         }
     }
 
@@ -65,6 +75,9 @@ impl Lowerer<'_> {
             && let Some(table) = &reference.table
         {
             self.check_qualifier(names.scope(), table, parts.len() - 1, span)?;
+        }
+        if names.reads_rank(&reference).map_err(|source| self.ir_error(source, span))? {
+            return Err(self.unsupported(RANK_USE, span));
         }
         let form = names.scope().column_form(&reference);
         let target =
