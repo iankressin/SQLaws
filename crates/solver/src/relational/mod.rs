@@ -182,14 +182,14 @@ fn encode_join(
     let schema = join_schema(kind, left.schema.clone(), right.schema.clone(), on)?;
     let unique_match =
         kind == JoinKind::Left && right_key.covered_by(on, &schema, left.schema.columns.len())?;
-    let combined = join_schema(JoinKind::Inner, left.schema, right.schema.clone(), on)?;
-    let right_nulls = match kind {
-        JoinKind::Inner | JoinKind::Semi | JoinKind::Anti => Vec::new(),
-        JoinKind::Left => {
-            right.schema.columns.iter().map(|col| SymVal::null_of_type(col.ty.sql)).collect()
-        }
+    let (left_nulls, right_nulls) = match kind {
+        JoinKind::Inner | JoinKind::Semi | JoinKind::Anti => (Vec::new(), Vec::new()),
+        JoinKind::Left => (Vec::new(), null_row(&right.schema)),
+        JoinKind::Full => (null_row(&left.schema), null_row(&right.schema)),
     };
+    let combined = join_schema(JoinKind::Inner, left.schema, right.schema.clone(), on)?;
     let mut rows = Vec::new();
+    let mut right_matches = vec![Vec::new(); right.rows.len()];
     for mut l_row in left.rows {
         let mut match_conds = Vec::with_capacity(right.rows.len());
         for r_row in &right.rows {
@@ -197,18 +197,23 @@ fn encode_join(
             let cond = eval_predicate(on, &combined, &vals, text_domain)?;
             let present = match kind {
                 JoinKind::Inner => Bool::and(&[&l_row.present, &r_row.present, &cond]),
-                JoinKind::Left if !unique_match => {
+                JoinKind::Left | JoinKind::Full if !unique_match => {
                     let matched = Bool::and(&[&r_row.present, &cond]);
                     let present = Bool::and(&[&l_row.present, &matched]);
                     match_conds.push(matched);
                     present
                 }
-                JoinKind::Left | JoinKind::Semi | JoinKind::Anti => {
+                JoinKind::Left | JoinKind::Full | JoinKind::Semi | JoinKind::Anti => {
                     match_conds.push(Bool::and(&[&r_row.present, &cond]));
                     continue;
                 }
             };
             rows.push(SymRow { present, vals });
+        }
+        if kind == JoinKind::Full {
+            for (matches, matched) in right_matches.iter_mut().zip(&match_conds) {
+                matches.push(Bool::and(&[&l_row.present, matched]));
+            }
         }
         match kind {
             JoinKind::Inner => {}
@@ -217,7 +222,7 @@ fn encode_join(
                 l_row.vals.extend(select_match(right, &match_conds, &right_nulls)?);
                 rows.push(l_row);
             }
-            JoinKind::Left => {
+            JoinKind::Left | JoinKind::Full => {
                 // SQL: LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
                 let present = Bool::and(&[&l_row.present, &z3_or(&match_conds).not()]);
                 rows.push(SymRow { present, vals: [l_row.vals.as_slice(), &right_nulls].concat() });
@@ -230,7 +235,26 @@ fn encode_join(
             }
         }
     }
+    if kind == JoinKind::Full {
+        rows.extend(unmatched_right_rows(&right.rows, &right_matches, &left_nulls));
+    }
     Ok(SymTable { schema, rows })
+}
+
+fn unmatched_right_rows(
+    right: &[SymRow],
+    matches: &[Vec<Bool>],
+    left_nulls: &[SymVal],
+) -> impl Iterator<Item = SymRow> {
+    // SQL: FULL JOIN also emits one row with NULL-padded left columns when no left-hand row satisfies ON.
+    right.iter().zip(matches).map(move |(row, matches)| SymRow {
+        present: Bool::and(&[&row.present, &z3_or(matches).not()]),
+        vals: [left_nulls, &row.vals].concat(),
+    })
+}
+
+fn null_row(schema: &OutputSchema) -> Vec<SymVal> {
+    schema.columns.iter().map(|col| SymVal::null_of_type(col.ty.sql)).collect()
 }
 
 fn select_match(right: &SymTable, matches: &[Bool], nulls: &[SymVal]) -> Result<Vec<SymVal>> {

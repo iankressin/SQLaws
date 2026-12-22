@@ -9,6 +9,7 @@ use crate::names::{ColumnName, ColumnRef, RelationName, TableName};
 pub enum JoinKind {
     Inner,
     Left,
+    Full,
     Semi,
     Anti,
 }
@@ -195,6 +196,11 @@ impl RelationalExpression {
                     JoinKind::Inner => rows.saturating_mul(right.row_ceiling(scan)),
                     // SQL: A LEFT JOIN keeps each unmatched left row once, padded with NULLs.
                     JoinKind::Left => rows.saturating_mul(right.row_ceiling(scan).max(1)),
+                    // SQL: A FULL JOIN also keeps each unmatched right row once.
+                    JoinKind::Full => {
+                        let other = right.row_ceiling(scan);
+                        rows.saturating_mul(other).max(rows.saturating_add(other))
+                    }
                 }
             }
         }

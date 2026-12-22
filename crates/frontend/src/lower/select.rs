@@ -195,10 +195,14 @@ impl Lowerer<'_> {
         let group_by = self.group_by_exprs(select, select_span)?;
 
         // SQL: logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
-        let (mut input, from_scope) = self.lower_from(&select.from, select_span)?;
-        let scope = self.static_scope(&input);
+        let (mut input, mut from_scope) = self.lower_from(&select.from, select_span)?;
+        let mut scope = self.static_scope(&input);
         if let Some(predicate) = &select.selection {
             input = self.lower_where(input, predicate, &scope, &from_scope)?;
+        }
+        if !from_scope.computed().is_empty() {
+            (input, from_scope) = self.project_computed(input, from_scope, select_span)?;
+            scope = self.static_scope(&input);
         }
         let mut aggs = SelectAggregates::new(self, &input, group_by, &from_scope, select_span)?;
         let lower_item = |item| {
@@ -393,8 +397,8 @@ impl Lowerer<'_> {
             }
         };
         let project = |col: &BoundColumn| {
-            let expr = ScalarExpression::Column(col.target.clone());
-            (ProjectionItem { expr, alias: col.name.clone() }, ProjectionType::column(col))
+            let item = ProjectionItem { expr: col.target.clone(), alias: col.name.clone() };
+            (item, ProjectionType::column(col))
         };
         Ok(columns.iter().map(project).collect())
     }

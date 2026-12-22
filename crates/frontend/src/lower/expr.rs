@@ -25,7 +25,7 @@ impl ExprCx<'_> {
         if let Some(aggs) = &mut self.aggs {
             aggs.record_column(column.clone());
         }
-        ScalarExpression::Column(column.target)
+        column.target
     }
 }
 

@@ -469,7 +469,7 @@ SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUN
 SELECT order_id FROM orders LIMIT 5 | unsupported
 SELECT order_id FROM orders UNION SELECT order_id FROM payments | unsupported
 DELETE FROM orders WHERE order_id = 1 | unsupported
-SELECT o.order_id, p.payment_id FROM orders o FULL OUTER JOIN payments p ON o.order_id = p.order_id | unsupported
+SELECT o.order_id, p.payment_id FROM orders o FULL OUTER JOIN payments p ON o.order_id > p.order_id | unsupported
 SELECT sub.order_id FROM (SELECT order_id FROM orders) sub | unsupported
 SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY order_id | unsupported
 SELECT order_id, COUNT(*) AS cnt FROM orders | unsupported

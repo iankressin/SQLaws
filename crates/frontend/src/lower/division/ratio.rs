@@ -32,6 +32,7 @@ impl Lowerer<'_> {
             ));
         };
         let (input, names) = self.lower_from(from, left.span())?;
+        let (input, names) = self.project_computed(input, names, left.span())?;
         let schema = self.plan_schema(&input, left.span())?;
         for predicate in filter.as_deref().into_iter().chain(condition.as_ref()) {
             let value = self.lower_local_expr(predicate, &schema, &names, None)?;

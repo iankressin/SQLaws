@@ -2,7 +2,7 @@ use sqlparser::ast::{CastKind, DataType, Expr, Spanned, TypedString, ValueWithSp
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{Literal, Numeric, ScalarExpression, SqlType, UnaryOp};
 
-use super::analyze::ColumnBinding;
+use super::analyze::{ColumnBinding, sql_type};
 use super::cast_type::{CastTarget, CastType, ExplicitCast};
 use super::decimal::numeric_value;
 use super::expr::ExprCx;
@@ -224,7 +224,7 @@ impl Lowerer<'_> {
         target: CastTarget,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        let source_type = cx.scope.resolve(&column.target).ok().map(|source| source.ty.sql);
+        let source_type = sql_type(cx.scope, &column.target);
         let is_noop = target.is_identity_on_own_type()
             && source_type.is_none_or(|ty| ty == target.ty.sql_type());
         if !is_noop {

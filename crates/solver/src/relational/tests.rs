@@ -241,6 +241,62 @@ fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_n
 }
 
 #[test]
+fn full_joins_emit_matches_then_each_unmatched_row_padded_with_typed_nulls() {
+    let left = |rows: &[(bool, Option<i64>, i64)]| {
+        let row = |&(present, k, x): &_| sym_row(present, vec![int_val(k), int_val(Some(x))]);
+        let columns = output_columns(None, &[("k", SqlType::Int), ("x", SqlType::Int)]);
+        sym_table(columns, rows.iter().map(row).collect())
+    };
+    let right = |rows: &[(bool, Option<i64>, &str)]| {
+        let row = |&(present, k, y): &_| sym_row(present, vec![int_val(k), numeric_val(Some(y))]);
+        let columns = output_columns(None, &[("k", SqlType::Int), ("y", SqlType::Numeric)]);
+        sym_table(columns, rows.iter().map(row).collect())
+    };
+    let pair =
+        |k, x, y| vec![int_val(Some(k)), int_val(Some(x)), int_val(Some(k)), numeric_val(Some(y))];
+    let left_only = |k, x| vec![int_val(k), int_val(Some(x)), int_val(None), numeric_val(None)];
+    let right_only = |k, y| vec![int_val(None), int_val(None), int_val(k), numeric_val(Some(y))];
+    let on = eq(public_qcol("l", "k"), public_qcol("r", "k"));
+    let one = [(true, Some(1), 10)];
+    let absent = [(false, Some(1), 10)];
+    let many = [(true, Some(1), 10), (true, Some(1), 10), (true, None, 11), (true, Some(2), 12)];
+    let unmatched = [left_only(None, 11), left_only(Some(2), 12), right_only(None, "2")];
+    let cases = [
+        (left(&[]), right(&[]), on.clone(), vec![]),
+        (left(&one), right(&[]), on.clone(), vec![left_only(Some(1), 10)]),
+        (left(&[]), right(&[(true, None, "0.5")]), on.clone(), vec![right_only(None, "0.5")]),
+        (left(&absent), right(&[(true, Some(1), "2")]), on.clone(), vec![right_only(Some(1), "2")]),
+        (left(&one), right(&[(false, Some(1), "2")]), on.clone(), vec![left_only(Some(1), 10)]),
+        (
+            left(&many),
+            right(&[(true, Some(1), "1"), (true, Some(1), "1"), (true, None, "2")]),
+            on,
+            vec![pair(1, 10, "1"); 4].into_iter().chain(unmatched).collect(),
+        ),
+        (
+            left(&one),
+            right(&[(true, Some(1), "1")]),
+            null_lit(),
+            vec![left_only(Some(1), 10), right_only(Some(1), "1")],
+        ),
+        (left(&one), right(&[(true, Some(1), "1")]), bool_lit(true), vec![pair(1, 10, "1")]),
+    ];
+    for (left, right, on, expected) in cases {
+        let slots = left.rows.len() * right.rows.len() + left.rows.len() + right.rows.len();
+        let inputs =
+            SymInputs::from([(TableName::public("l"), left), (TableName::public("r"), right)]);
+        let out = encode(&join(JoinKind::Full, scan("l"), scan("r"), on), &inputs).unwrap();
+        assert!(out.schema.columns.iter().all(|column| column.nullable));
+        assert_eq!(out.rows.len(), slots);
+        let rows: Vec<_> = out.rows.iter().filter(|row| eval_z3_bool(&row.present)).collect();
+        assert_eq!(rows.len(), expected.len());
+        for (row, vals) in rows.into_iter().zip(&expected) {
+            assert_vals(&row.vals, vals);
+        }
+    }
+}
+
+#[test]
 fn null_projections_preserve_column_and_value_types_even_with_no_rows() {
     let typed = [[("i", SqlType::Int), ("b", SqlType::Bool), ("s", SqlType::Text)], TEMPORAL];
     let mut columns: Vec<_> = typed.into_iter().flatten().collect();

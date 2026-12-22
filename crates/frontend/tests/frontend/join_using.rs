@@ -418,7 +418,7 @@ SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY b.x | ungrouped 
 SELECT event_day::timestamp AS ts FROM ta JOIN tb USING (event_day) | cast of column `event_day` to TIMESTAMP | event_day
 SELECT x::date AS d FROM a JOIN b USING (x) | cast of column `x` to DATE | x
 SELECT a.x FROM a JOIN b USING (a.x) | qualified column name in JOIN USING | a.x
-SELECT a.x FROM a FULL OUTER JOIN b USING (x) | unsupported JOIN type (only INNER, LEFT, RIGHT and CROSS joins are supported) | x
+SELECT a.x FROM a LEFT ANTI JOIN b USING (x) | unsupported JOIN type (only INNER, LEFT, RIGHT, FULL and CROSS joins are supported) | x
 ";
 
 #[test]

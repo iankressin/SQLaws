@@ -77,6 +77,8 @@ fn required_row_source(plan: &RelationalExpression) -> Option<&TableName> {
         RelationalExpression::Scan { table, .. } => Some(table),
         // SQL: A global aggregate emits a row even on empty input.
         RelationalExpression::Aggregate { group_by, .. } if group_by.is_empty() => None,
+        // SQL: A FULL JOIN emits the rows of either side even if the other side is empty.
+        RelationalExpression::Join { kind: JoinKind::Full, .. } => None,
         RelationalExpression::Aggregate { input, .. }
         | RelationalExpression::Filter { input, .. }
         | RelationalExpression::Project { input, .. }
@@ -93,4 +95,31 @@ fn required_row_source(plan: &RelationalExpression) -> Option<&TableName> {
 
 fn claim_tables(claim: &Claim) -> impl Iterator<Item = &TableName> {
     claim.all_probes().flat_map(|probe| probe.rows.scanned_tables())
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlws_ir::{JoinKind, Literal, RelationalExpression, ScalarExpression, TableName};
+
+    use super::required_row_source;
+
+    #[test]
+    fn only_a_full_join_can_emit_rows_while_its_left_table_is_empty() {
+        let scan =
+            |name| RelationalExpression::Scan { table: TableName::public(name), alias: None };
+        let join = |kind, left| RelationalExpression::Join {
+            kind,
+            left: Box::new(left),
+            right: Box::new(scan("payments")),
+            on: ScalarExpression::Literal(Literal::Bool(true)),
+        };
+        let orders = TableName::public("orders");
+        for kind in [JoinKind::Inner, JoinKind::Left, JoinKind::Semi, JoinKind::Anti] {
+            let plan = join(kind, scan("orders"));
+            assert_eq!(required_row_source(&plan), Some(&orders), "{kind:?}");
+        }
+        let full = join(JoinKind::Full, scan("orders"));
+        assert_eq!(required_row_source(&full), None);
+        assert_eq!(required_row_source(&join(JoinKind::Inner, full)), None);
+    }
 }

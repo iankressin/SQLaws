@@ -67,15 +67,16 @@ impl SelectAggregates {
             .collect::<Result<_>>()?;
         let pre_agg_schema = lowerer.plan_schema(input, select_span)?;
         for key in keys {
+            let target = lowerer.plain_column(&key)?;
             let resolved = pre_agg_schema
-                .resolve(&key.target)
+                .resolve(&target)
                 .map_err(|source| lowerer.ir_error(source, key.span))?;
             if aggs.grouped_columns.insert(resolved.clone(), key.form).is_some() {
-                let source = IrError::DuplicateColumnName(resolved.name.clone());
+                let source = IrError::DuplicateColumnName(key.reference.column);
                 return Err(lowerer.ir_error(source, key.span));
             }
             aggs.used_output_names.insert(resolved.name.clone());
-            aggs.group_by.push(key.target);
+            aggs.group_by.push(target);
         }
         aggs.pre_agg_schema = Some(pre_agg_schema);
         Ok(aggs)
@@ -167,14 +168,17 @@ impl SelectAggregates {
             Some(schema) => schema,
             None => lowerer.plan_schema(&input, select_span)?,
         };
-        for ColumnBinding { target, form, span, .. } in self.bare_columns {
+        for column in self.bare_columns {
+            let target = lowerer.plain_column(&column)?;
+            let ColumnBinding { reference, form, span, .. } = column;
             let resolved =
                 pre_agg_schema.resolve(&target).map_err(|source| lowerer.ir_error(source, span))?;
             // PostgreSQL: A grouped column permits a relabel of that column. Grouping by the
             // relabeled expression alone does not group the original column.
             let grouped = self.grouped_columns.get(resolved);
             if !grouped.is_some_and(|key| *key == ColumnForm::Direct || *key == form) {
-                let construct = format!("ungrouped column `{}` in aggregate query", target.column);
+                let construct =
+                    format!("ungrouped column `{}` in aggregate query", reference.column);
                 return Err(lowerer.unsupported(construct, span));
             }
         }
@@ -286,7 +290,8 @@ fn aggregate_argument(
             } else {
                 None
             };
-            return Ok((AggArg::Column(column.target), form(column.form, bound.integer, modifier)));
+            let target = lowerer.plain_column(&column)?;
+            return Ok((AggArg::Column(target), form(column.form, bound.integer, modifier)));
         }
         FunctionArgExpr::Wildcard if func.accepts_star() => {
             return Ok((AggArg::Star, form(ColumnForm::Direct, IntegerResult::Integer, None)));

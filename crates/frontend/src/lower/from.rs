@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlparser::ast::{
     Cte, CteAsMaterialized, Expr, Ident, Join, JoinConstraint, JoinOperator, ObjectName, Select,
@@ -6,15 +6,16 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    BinaryOp, ColumnName, ColumnType, IrError, JoinKind, Literal, RelationName,
-    RelationalExpression, ScalarExpression, SqlType, TableQualifier, TypeContext,
+    BinaryOp, ColumnName, ColumnRef, ColumnType, IrError, JoinKind, Literal, OutputSchema,
+    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableQualifier,
+    TypeContext,
 };
 
 use super::output::ProjectionMode;
 use super::parse::QualifiedNameRole;
 use super::rewrite::fold;
 use super::scope::{
-    BoundColumn, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
+    BoundColumn, ColumnForm, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
     resolve_unique_column,
 };
 use super::select::Clause;
@@ -43,6 +44,7 @@ enum JoinForm {
     Inner,
     Left,
     Right,
+    Full,
 }
 
 impl JoinForm {
@@ -58,6 +60,7 @@ impl JoinForm {
             // SQL: RIGHT JOIN is the LEFT JOIN of the swapped sides. Only the column order differs,
             // and that comes from the FROM scope.
             Self::Right => join_plan(JoinKind::Left, right, left, on),
+            Self::Full => join_plan(JoinKind::Full, left, right, on),
         }
     }
 }
@@ -151,10 +154,8 @@ impl Lowerer<'_> {
             let (on, next_scope) = match condition {
                 JoinCondition::Always => (always(), from_scope.extend_on(right_table)),
                 JoinCondition::On(on_expr) => {
-                    self.expect_type(on_expr, SqlType::Bool)?;
                     let combined = from_scope.extend_on(right_table);
-                    let scope = self.join_scope(&plan, &right);
-                    (self.lower_local_expr(on_expr, &scope, &combined, None)?, combined)
+                    (self.lower_join_on(on_expr, form, (&plan, &right), &combined)?, combined)
                 }
                 JoinCondition::Using(using) => {
                     self.require(Extension::JoinUsing, "JOIN USING", using.span)?;
@@ -170,6 +171,89 @@ impl Lowerer<'_> {
             plan = form.plan(plan, right, on);
         }
         Ok((plan, from_scope))
+    }
+
+    fn lower_join_on(
+        &self,
+        on_expr: &Expr,
+        form: JoinForm,
+        (left, right): (&RelationalExpression, &RelationalExpression),
+        combined: &FromScope,
+    ) -> Result<ScalarExpression> {
+        self.expect_type(on_expr, SqlType::Bool)?;
+        let scope = self.join_scope(left, right);
+        let on = self.lower_local_expr(on_expr, &scope, combined, None)?;
+        if form == JoinForm::Full {
+            let left_width = self.static_scope(left).columns.len();
+            self.require_full_join_equality(&on, &scope, left_width, on_expr.span())?;
+        }
+        Ok(on)
+    }
+
+    // PostgreSQL: runs a FULL JOIN only as a merge or hash join, so its condition has to be a
+    // constant or equate a value of the left side with a value of the right side.
+    fn require_full_join_equality(
+        &self,
+        on: &ScalarExpression,
+        scope: &OutputSchema,
+        left_width: usize,
+        span: Span,
+    ) -> Result<()> {
+        if on.columns().into_iter().any(|column| scope.position(column).is_err()) {
+            return Ok(());
+        }
+        let side = |expr: &ScalarExpression| {
+            let position = |column| scope.position(column).ok();
+            let mut lefts =
+                expr.columns().into_iter().filter_map(position).map(|index| index < left_width);
+            let first = lefts.next()?;
+            lefts.all(|left| left == first).then_some(first)
+        };
+        let equates_sides = |conjunct: &ScalarExpression| {
+            let ScalarExpression::Binary { op: BinaryOp::Eq, left, right } = conjunct else {
+                return false;
+            };
+            side(left).zip(side(right)).is_some_and(|(left, right)| left != right)
+        };
+        let constant = !on.nodes().into_iter().any(|node| {
+            matches!(node, ScalarExpression::Column(_) | ScalarExpression::Parameter(_))
+        });
+        if constant || on.conjuncts().into_iter().any(equates_sides) {
+            return Ok(());
+        }
+        Err(self.unsupported("FULL JOIN condition without an equality between its two sides", span))
+    }
+
+    /// Projects each merged column that needs a computation, and every input column, under a
+    /// plain name of its own. The scope is unchanged if it has no such merged column.
+    // PostgreSQL: GROUP BY, DISTINCT and ORDER BY treat the merged column of a FULL JOIN as one
+    // column, distinct from both inputs and from a COALESCE over them.
+    pub(super) fn project_computed(
+        &self,
+        input: RelationalExpression,
+        scope: FromScope,
+        span: Span,
+    ) -> Result<(RelationalExpression, FromScope)> {
+        let computed = scope.computed();
+        if computed.is_empty() {
+            return Ok((input, scope));
+        }
+        let schema = self.plan_schema(&input, span)?;
+        let sources = schema.columns.into_iter().map(|column| {
+            let source = ColumnRef { table: column.qualifier, column: column.name };
+            (ColumnName::new(source.to_string()), ScalarExpression::Column(source))
+        });
+        let mut targets = BTreeMap::new();
+        let mut items: Vec<ProjectionItem> = Vec::new();
+        for (mut alias, expr) in computed.into_iter().chain(sources) {
+            while items.iter().any(|item| item.alias == alias) {
+                alias = ColumnName::new(format!("{alias}_"));
+            }
+            targets.insert(expr.clone(), ColumnRef::unqualified(alias.clone()));
+            items.push(ProjectionItem { expr, alias });
+        }
+        let plan = RelationalExpression::Project { input: Box::new(input), items };
+        Ok((plan, scope.retarget(&targets)))
     }
 
     fn require_new_scope<const N: usize>(
@@ -254,25 +338,35 @@ impl Lowerer<'_> {
             };
             return Err(self.ir_error(source, span));
         }
-        let [left_column, right_column] =
-            [left, right].map(|bound| ScalarExpression::Column(bound.target.clone()));
-        let eq = ScalarExpression::binary(BinaryOp::Eq, left_column, right_column);
+        let [left_target, right_target] = [left, right].map(|bound| bound.target.clone());
         let typmod = left.ty.typmod.filter(|m| Some(*m) == right.ty.typmod);
-        let source = match form {
+        let bind = |source: &BoundColumn| {
+            let direct = source.ty.typmod == typmod && source.form() == ColumnForm::Direct;
+            let form = if direct { ColumnForm::Direct } else { ColumnForm::Relabeled };
+            (source.target.clone(), form)
+        };
+        let (target, merged) = match form {
             // PostgreSQL: prefers an unmodified input for INNER JOIN USING. Equal numerics
             // can have different display scales, which changes the rounding of AVG.
-            JoinForm::Inner if left.ty.typmod.is_some() && right.ty.typmod.is_none() => right,
-            JoinForm::Inner | JoinForm::Left => left,
+            JoinForm::Inner if left.ty.typmod.is_some() && right.ty.typmod.is_none() => bind(right),
+            JoinForm::Inner | JoinForm::Left => bind(left),
             // SQL: an unmatched right row has a key on the right side only.
-            JoinForm::Right => right,
+            JoinForm::Right => bind(right),
+            // SQL: an unmatched row of a FULL JOIN has a key on its own side only.
+            JoinForm::Full => {
+                let [left, right] = [left_target.clone(), right_target.clone()];
+                let key = ScalarExpression::binary(BinaryOp::Coalesce, left, right);
+                (key, ColumnForm::Direct)
+            }
         };
+        let eq = ScalarExpression::binary(BinaryOp::Eq, left_target, right_target);
         let ty = ColumnType { typmod, ..left.ty };
         Ok((
             BoundColumn {
                 name,
-                target: source.target.clone(),
+                target,
                 ty,
-                merged: true,
+                merged: Some(merged),
                 integer: left.integer.max(right.integer),
             },
             eq,
@@ -296,12 +390,13 @@ impl Lowerer<'_> {
             JoinOperator::Right(constraint) | JoinOperator::RightOuter(constraint) if extended => {
                 (JoinForm::Right, constraint)
             }
+            JoinOperator::FullOuter(constraint) if extended => (JoinForm::Full, constraint),
             JoinOperator::CrossJoin(JoinConstraint::None) if extended => {
                 return Ok((JoinForm::Inner, JoinCondition::Always));
             }
             _ => {
                 let supported = if extended {
-                    "only INNER, LEFT, RIGHT and CROSS joins are supported"
+                    "only INNER, LEFT, RIGHT, FULL and CROSS joins are supported"
                 } else {
                     "only INNER JOIN and LEFT JOIN are supported"
                 };

@@ -1,4 +1,4 @@
--- check: joins.toml => Proven, Violated
+-- check: joins.toml --bound 2 => Proven, Violated
 --   counterexample 1: len(/inputs/public.stores/rows) = 1
 --   counterexample 1: column(/output, store_id) = [{"Int": 0}]
 --   counterexample 1: column(/output, quantity) = ["Null"]

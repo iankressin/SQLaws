@@ -193,7 +193,7 @@ fn natural_joins_report_the_same_errors_as_using() {
 
 const UNSUPPORTED: &str = "
 SELECT a.x FROM a RIGHT JOIN c | JOIN without ON or USING clause | c
-SELECT a.x FROM a LEFT SEMI JOIN c ON a.x = c.x | unsupported JOIN type (only INNER, LEFT, RIGHT and CROSS joins are supported) | a.x = c.x
+SELECT a.x FROM a LEFT SEMI JOIN c ON a.x = c.x | unsupported JOIN type (only INNER, LEFT, RIGHT, FULL and CROSS joins are supported) | a.x = c.x
 SELECT a.x FROM a CROSS JOIN (c JOIN d ON TRUE) | non-table FROM item | c JOIN d ON TRUE
 SELECT a.x, COUNT(*) AS n FROM a RIGHT JOIN c USING (x) GROUP BY x | ungrouped column `x` in aggregate query | a.x
 ";

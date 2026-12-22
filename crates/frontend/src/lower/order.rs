@@ -234,9 +234,8 @@ impl Lowerer<'_> {
         }
         let column = self.require_column(expr, scope.from, "ORDER BY expression")?;
         let modifier = self.declared_type(&column, scope.from)?.and_then(|ty| ty.typmod);
-        let resolved =
-            scope.input.resolve(&column.target).map_err(|err| self.ir_error(err, span))?;
-        let target = column.target.clone();
+        let target = self.plain_column(&column)?;
+        let resolved = scope.input.resolve(&target).map_err(|err| self.ir_error(err, span))?;
         aggs.record_column(column);
         if !scope.distinct {
             return Ok(ScalarExpression::Column(target));
