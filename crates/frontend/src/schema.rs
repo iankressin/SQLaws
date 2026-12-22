@@ -669,12 +669,57 @@ columns = ['uid']
     }
 
     #[test]
-    fn bounded_literals_and_comparisons_keep_their_declared_domains() {
+    fn only_dialects_allowing_reserved_column_aliases_accept_them_unquoted() {
+        let sql = "SELECT buyer AS table FROM orders";
+        let err = sales_schema().lower_sql(sql).unwrap_err();
+        assert_eq!(err.span(), Some(TextSpan { offset: 16, len: 5 }));
+        sales_schema().lower_sql(r#"SELECT buyer AS "table" FROM orders"#).unwrap();
+        let schema =
+            parse_schema_toml("tables = [{name='orders', columns=[{name='buyer', type='int'}]}]")
+                .unwrap();
+        schema.lower_sql(sql).unwrap();
+    }
+
+    #[test]
+    fn bounded_decimal_parameters_keep_the_scale_of_their_binding() {
+        use crate::application::{ApplicationQuery, ParameterSpec};
+        use sqlws_ir::{Literal, NumericTypmod, SqlType};
+
+        let schema = sales_schema();
+        let laws =
+            [crate::parse_sql_directives("-- @law not_null(x)").unwrap().laws[0].call.clone()];
+        let params = [ParameterSpec {
+            position: std::num::NonZeroUsize::MIN,
+            name: None,
+            ty: Some(SqlType::Numeric),
+            nullable: None,
+            fixed: Some(Literal::Text("0.00".into())),
+        }];
+        let query = |sql: &str| ApplicationQuery::parse_with_params(sql, &schema, &laws, &params);
+        let app = query("SELECT ? AS x FROM orders").unwrap();
+        assert_eq!(
+            app.output_schema().unwrap().columns[0].ty.typmod,
+            Some(NumericTypmod::new(2, 2).unwrap())
+        );
+        for expr in ["99999. = ?", "? = 99999.", "0. IN (99999., ?)", "0. BETWEEN ? AND 99999."] {
+            let sql = format!("SELECT {expr} AS x FROM orders");
+            let error = query(&sql).expect_err(&sql);
+            assert!(error.span().is_some(), "{sql}: {error}");
+        }
+        query("SELECT 999. = ? AS x FROM orders").unwrap();
+    }
+
+    fn bounded_schema() -> super::SchemaSpec {
         let mut raw: RawSchema = toml::from_str(
             "tables = [{name='t', columns=[{name='i', type='int'}, {name='d', type='numeric(5,2)'}, {name='e', type='numeric(5,4)'}, {name='b', type='bool'}]}]"
         ).unwrap();
         raw.session.dialect = crate::dialects::BOUNDED;
-        let schema = raw.build().unwrap();
+        raw.build().unwrap()
+    }
+
+    #[test]
+    fn bounded_literals_and_comparisons_keep_their_declared_domains() {
+        let schema = bounded_schema();
         for expression in [
             "128",
             "-129",
@@ -691,6 +736,12 @@ columns = ['uid']
             "d = 0.0000",
             "CAST(1.234 AS DECIMAL(5,2))",
             "d = i",
+            "0.0 IN (99., CAST(0.1 AS DECIMAL(5,4)))",
+            "0.0 BETWEEN CAST(-0.1 AS DECIMAL(5,4)) AND 99.",
+            "0.0 IN (CAST(0.1 AS DECIMAL(5,4)), d)",
+            "0.0 BETWEEN CAST(-0.1 AS DECIMAL(5,4)) AND d",
+            "0. = CAST(0.1 AS DECIMAL(5,5))",
+            "CAST(0 AS DECIMAL(5,5))",
         ] {
             let sql = format!("SELECT {expression} AS x FROM t");
             let err = schema.lower_sql(&sql).expect_err(&sql);
@@ -705,10 +756,22 @@ columns = ['uid']
             "d = CAST(0 AS DECIMAL(5,2))",
             "d = 1.20",
             "d = 0",
+            "2.50 = 0.00",
+            "0.00 = 2.50",
+            "2.50 IN (0.00, 2.50)",
+            "0.0 BETWEEN 0.001 AND 9.0",
+            "CAST(0.0 AS DECIMAL(5,5))",
+            "CAST('0' AS DECIMAL(5,5))",
+            "CAST(NULL AS DECIMAL(5,5))",
         ] {
             let sql = format!("SELECT {expression} AS x FROM t");
             schema.lower_sql(&sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
         }
+    }
+
+    #[test]
+    fn bounded_decimal_outputs_keep_precision_and_scale() {
+        let schema = bounded_schema();
         for (expr, precision, scale) in [
             ("1.20", 3, 2),
             ("-0.10", 2, 2),

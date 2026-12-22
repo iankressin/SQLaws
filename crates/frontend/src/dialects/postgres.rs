@@ -35,6 +35,7 @@ pub(super) static DEFINITION: Definition = Definition {
         Extension::NumericWidening,
         Extension::ExtendedCasts,
         Extension::ImplicitLabels,
+        Extension::ReservedColumnAliases,
         Extension::DescribeCasts,
         Extension::EraseExtremaModifier,
     ],

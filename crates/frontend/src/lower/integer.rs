@@ -88,6 +88,9 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let expr = unwrap_nested(expr);
+        if let Some(parameter) = self.parameter_use(expr)? {
+            return self.parameter_modifier(parameter);
+        }
         if let Some(constant) = self.typed_constant(expr)? {
             if let ConstantOperand::Text(value) = constant.operand
                 && let Some(raw) = super::parse::single_quoted_value(value)
@@ -125,13 +128,13 @@ impl Lowerer<'_> {
         aggs: &SelectAggregates,
     ) -> Result<ProjectionType> {
         let expr = unwrap_nested(expr);
-        if self.parameter_use(expr)?.is_some() {
-            return Ok(ProjectionType::default());
-        }
         if matches!(lowered, ScalarExpression::Literal(Literal::Numeric(_)))
             && let Some(typmod) = self.literal_modifier(expr)?
         {
             return Ok(ProjectionType { typmod: Some(typmod), ..ProjectionType::default() });
+        }
+        if self.parameter_use(expr)?.is_some() {
+            return Ok(ProjectionType::default());
         }
         if let Expr::Function(func) = expr
             && let ScalarExpression::Binary { op: BinaryOp::Coalesce, left, right } = lowered

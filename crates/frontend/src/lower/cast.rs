@@ -126,15 +126,11 @@ impl Lowerer<'_> {
         let unsupported = || {
             self.unsupported(format!("inexact or unsupported cast to {}", constant.data_type), span)
         };
-        let value = match constant.operand {
-            ConstantOperand::Text(_) => return Err(unsupported()),
-            ConstantOperand::Expr(expr) => {
-                if let Some(parameter) = self.parameter_use(expr)? {
-                    self.parameter_value(parameter, Some(ty))?
-                } else {
-                    self.lower_expr(expr, cx)?
-                }
-            }
+        let ConstantOperand::Expr(source) = constant.operand else { return Err(unsupported()) };
+        let value = if let Some(parameter) = self.parameter_use(source)? {
+            self.parameter_value(parameter, Some(ty))?
+        } else {
+            self.lower_expr(source, cx)?
         };
         if let ScalarExpression::Literal(literal) = &value
             && literal.is_null()
@@ -146,7 +142,10 @@ impl Lowerer<'_> {
             && let Some(modifier) = target.typmod
         {
             let number = self.exact_number(literal, span)?.ok_or_else(unsupported)?;
-            if number.apply_typmod(modifier).as_ref() == Ok(&number) {
+            let scale = self.literal_modifier(source)?.map_or(0, sqlws_ir::NumericTypmod::scale);
+            if (matches!(literal, Literal::Text(_)) || self.dialect.can_rescale(scale, modifier))
+                && number.apply_typmod(modifier).as_ref() == Ok(&number)
+            {
                 return Ok(ScalarExpression::Literal(Literal::Numeric(number)));
             }
             return Err(unsupported());

@@ -73,6 +73,8 @@ pub(crate) const EXAMPLE: Dialect = Dialect {
 pub(crate) const BOUNDED: Dialect = Dialect {
     name: "bounded",
     rules: &Definition {
+        reserved: "table",
+        max_scale_increase: Some(4),
         cast_type: |ty| matches!(ty, sqlparser::ast::DataType::Decimal(_)),
         ..Definition::standard(
             &sqlparser::dialect::GenericDialect {},

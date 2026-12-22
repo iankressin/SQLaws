@@ -1,6 +1,6 @@
 use sqlparser::ast::Expr;
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{Literal, Numeric, OutputSchema, ScalarExpression, SqlType};
+use sqlws_ir::{Literal, Numeric, NumericTypmod, OutputSchema, ScalarExpression, SqlType};
 
 use crate::dialects::Extension;
 use crate::temporal::TemporalError;
@@ -25,7 +25,7 @@ pub(super) enum Operand {
     Untyped { text: String, span: Span },
     Parameter(ParameterUse),
     Typed(ScalarExpression),
-    DecimalLiteral(ScalarExpression, sqlws_ir::NumericTypmod),
+    DecimalLiteral(ScalarExpression, NumericTypmod),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -80,21 +80,13 @@ impl Lowerer<'_> {
     pub(super) fn lower_comparison(
         &self,
         op: ComparisonOp,
-        [left, right]: [Operand; 2],
+        mut operands: [Operand; 2],
         span: Span,
         scope: &OutputSchema,
     ) -> Result<ScalarExpression> {
-        let modifiers = [&left, &right].map(|operand| match operand {
-            Operand::DecimalLiteral(_, modifier) => Some(*modifier),
-            Operand::Untyped { .. } | Operand::Parameter(_) | Operand::Typed(_) => None,
-        });
-        let [left, right] = self.resolve_operands([left, right], scope, Self::resolve_operand)?;
+        self.prepare_decimals(&mut operands, scope, span)?;
+        let [left, right] = self.resolve_operands(operands, scope, Self::resolve_operand)?;
         let types = [operator_type(scope, &left), operator_type(scope, &right)];
-        if !self.dialect.supports(Extension::NumericWidening)
-            && types.contains(&Some(SqlType::Numeric))
-        {
-            self.require_exact_decimals(scope, [&left, &right], modifiers, span)?;
-        }
         if !matches!(op, ComparisonOp::Eq | ComparisonOp::Neq)
             && types.contains(&Some(SqlType::Text))
             && types.into_iter().flatten().all(|ty| ty == SqlType::Text)
@@ -109,57 +101,81 @@ impl Lowerer<'_> {
             .map_err(|source| self.temporal_error(source, span))
     }
 
-    fn require_exact_decimals(
+    // SQL: a predicate with a single comparison type must accommodate all operands
+    // before IN or BETWEEN is expanded into binary comparisons.
+    pub(super) fn prepare_decimals(
         &self,
+        operands: &mut [Operand],
         scope: &OutputSchema,
-        operands: [&ScalarExpression; 2],
-        literals: [Option<sqlws_ir::NumericTypmod>; 2],
         span: Span,
     ) -> Result<()> {
+        let crate::NumericInputs::FiniteDecimal { max_precision } =
+            self.dialect.value_requirements().numeric
+        else {
+            return Ok(());
+        };
+        if !operands
+            .iter()
+            .any(|op| self.operand_type(op, scope, operator_type) == Some(SqlType::Numeric))
+        {
+            return Ok(());
+        }
         let incompatible =
             || self.unsupported("decimal comparison requiring an unmodeled coercion", span);
-        let mut modifier = None;
+        let mut column = None;
+        let mut scale = 0;
+        let mut literals = Vec::new();
         for operand in operands {
-            if matches!(operand, ScalarExpression::Literal(_)) {
+            if let Operand::Parameter(parameter) = *operand {
+                let value = self.parameter_value(parameter, Some(SqlType::Numeric))?;
+                *operand = match self.parameter_modifier(parameter)? {
+                    Some(modifier) => Operand::DecimalLiteral(value, modifier),
+                    None => Operand::Typed(value),
+                };
+            }
+            let (expr, source) = match &*operand {
+                Operand::DecimalLiteral(value, modifier) => (value, modifier.scale()),
+                Operand::Typed(value) => (value, 0),
+                Operand::Untyped { .. } | Operand::Parameter(_) => return Err(incompatible()),
+            };
+            if let ScalarExpression::Literal(value) = expr {
+                scale = scale.max(source);
+                literals.push((value, source));
                 continue;
             }
-            let ty = sqlws_ir::expression_type(scope, operand)
+            let current = sqlws_ir::expression_type(scope, expr)
                 .ok()
                 .flatten()
+                .and_then(|ty| ty.typmod)
                 .ok_or_else(incompatible)?;
-            let current = ty.typmod.ok_or_else(incompatible)?;
-            if modifier.replace(current).is_some_and(|previous| previous != current) {
+            if column.replace(current).is_some_and(|other| other != current) {
                 return Err(incompatible());
             }
         }
-        if let Some(column) = modifier {
-            if literals.into_iter().flatten().any(|literal| literal.scale() > column.scale()) {
-                return Err(incompatible());
-            }
-        } else {
-            modifier = literals.into_iter().flatten().max_by_key(|m| m.scale());
-        }
-        for operand in operands {
-            let ScalarExpression::Literal(value) = operand else { continue };
-            if value.is_null() {
-                continue;
-            }
-            let number = match value {
-                Literal::Numeric(number) => number.clone(),
-                Literal::Int(integer) => Numeric::from_i64(*integer),
-                Literal::Bool(_)
-                | Literal::Text(_)
-                | Literal::Date(_)
-                | Literal::Timestamp(_)
-                | Literal::TimestampTz(_)
-                | Literal::Null
-                | Literal::TypedNull(_) => return Err(incompatible()),
-            };
-            if !modifier.is_some_and(|m| number.apply_typmod(m).as_ref() == Ok(&number)) {
-                return Err(incompatible());
-            }
+        let target = match column {
+            Some(modifier) if modifier.scale() < scale => return Err(incompatible()),
+            Some(modifier) => modifier,
+            None => NumericTypmod::new(max_precision, scale).map_err(|_| incompatible())?,
+        };
+        if literals.into_iter().any(|(value, source)| !self.fits_decimal(value, source, target)) {
+            return Err(incompatible());
         }
         Ok(())
+    }
+
+    fn fits_decimal(&self, value: &Literal, source: i16, target: NumericTypmod) -> bool {
+        let number = match value {
+            Literal::Numeric(number) => number.clone(),
+            Literal::Int(integer) => Numeric::from_i64(*integer),
+            Literal::Null | Literal::TypedNull(_) => return true,
+            Literal::Bool(_)
+            | Literal::Text(_)
+            | Literal::Date(_)
+            | Literal::Timestamp(_)
+            | Literal::TimestampTz(_) => return false,
+        };
+        self.dialect.can_rescale(source, target)
+            && number.apply_typmod(target).as_ref() == Ok(&number)
     }
 
     pub(super) fn parse_temporal(

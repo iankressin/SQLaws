@@ -38,7 +38,7 @@ pub(super) fn without_negation(expr: &Expr) -> (&Expr, bool) {
 }
 
 impl Lowerer<'_> {
-    // SQL: `x BETWEEN a AND b` means `x >= a AND x <= b`, each comparison typed on its own.
+    // SQL: `x BETWEEN a AND b` means `x >= a AND x <= b`.
     pub(super) fn lower_between(
         &self,
         operand: &Expr,
@@ -46,11 +46,15 @@ impl Lowerer<'_> {
         span: Span,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        let operand = self.lower_operand(operand, cx)?;
-        let low = self.lower_operand(low, cx)?;
-        let high = self.lower_operand(high, cx)?;
+        let mut operands = [
+            self.lower_operand(operand, cx)?,
+            self.lower_operand(low, cx)?,
+            self.lower_operand(high, cx)?,
+        ];
         let grouped = self.comparison_scope(cx, span)?;
         let scope = grouped.as_ref().unwrap_or(cx.scope);
+        self.prepare_decimals(&mut operands, scope, span)?;
+        let [operand, low, high] = operands;
         let at_least_low =
             self.lower_comparison(ComparisonOp::Gte, [operand.clone(), low], span, scope)?;
         let at_most_high =
@@ -66,10 +70,14 @@ impl Lowerer<'_> {
         span: Span,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        let left = self.membership_operand(operand, cx)?;
-        let items =
-            list.iter().map(|e| self.membership_operand(e, cx)).collect::<Result<Vec<_>>>()?;
-        let common = self.list_type(&left, &items, cx.scope, span)?;
+        let mut operands = std::iter::once(operand)
+            .chain(list)
+            .map(|e| self.membership_operand(e, cx))
+            .collect::<Result<Vec<_>>>()?;
+        self.prepare_decimals(&mut operands, cx.scope, span)?;
+        let mut items = operands.into_iter();
+        let left = items.next().ok_or_else(|| self.unsupported("empty IN list", span))?;
+        let common = self.list_type(&left, items.as_slice(), cx.scope, span)?;
         let mut comparisons = Vec::with_capacity(items.len());
         for item in items {
             let pair = if let Some(ty) = common

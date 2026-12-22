@@ -310,6 +310,13 @@ impl Lowerer<'_> {
                 (expr, alias, lowered)
             }
             SelectItem::ExprWithAlias { expr, alias } => {
+                if self.dialect.reserved(alias) {
+                    self.require(
+                        crate::dialects::Extension::ReservedColumnAliases,
+                        "unquoted reserved word in column alias",
+                        alias.span,
+                    )?;
+                }
                 let alias = ColumnName::new(self.dialect.normalize(alias));
                 let lowered = if let Expr::Function(func) = unwrap_nested(expr)
                     && !is_coalesce(func)

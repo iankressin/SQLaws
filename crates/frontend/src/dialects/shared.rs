@@ -50,6 +50,7 @@ pub(crate) enum Extension {
     NumericWidening,
     ExtendedCasts,
     ImplicitLabels,
+    ReservedColumnAliases,
     DescribeCasts,
     EraseExtremaModifier,
 }
@@ -70,6 +71,7 @@ pub(super) struct Definition {
     pub(super) extensions: &'static [Extension],
     pub(super) aggregate: fn(AggFunc) -> bool,
     pub(super) cast_type: fn(&DataType) -> bool,
+    pub(super) max_scale_increase: Option<u16>,
     pub(super) numeric: fn(&str) -> Result<Numeric, NumericError>,
     pub(super) values: ValueRequirements,
     pub(super) support: &'static str,
@@ -94,6 +96,7 @@ impl Definition {
             extensions: &[],
             aggregate: |func| matches!(func, AggFunc::Count | AggFunc::Min | AggFunc::Max),
             cast_type: |_| false,
+            max_scale_increase: None,
             numeric: plain_decimal,
             values,
             support,
@@ -207,6 +210,14 @@ impl Dialect {
             IntegerInputs::Unbounded => true,
             IntegerInputs::Bounded { min, max } => (min..=max).contains(&value),
         }
+    }
+
+    pub(crate) fn can_rescale(self, source: i16, target: NumericTypmod) -> bool {
+        target.scale() <= source
+            || self
+                .rules
+                .max_scale_increase
+                .is_none_or(|limit| target.scale().abs_diff(source) <= limit)
     }
 
     pub(crate) fn decimal_fits(self, value: &Numeric) -> bool {

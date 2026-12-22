@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 
 use sqlparser::ast::{Expr, Value, ValueWithSpan};
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{Literal, Numeric, Parameter, ScalarExpression, SqlType};
+use sqlws_ir::{Literal, Numeric, NumericTypmod, Parameter, ScalarExpression, SqlType};
 
 use super::analyze::wider_type;
 use super::rewrite::unwrap_nested;
@@ -187,6 +187,19 @@ impl Lowerer<'_> {
     pub(super) fn known_parameter_type(&self, parameter: ParameterUse) -> Option<SqlType> {
         let input = self.parameters.input(parameter.position);
         input.ty.or_else(|| self.parameters.inferred.borrow().get(&input.position).copied())
+    }
+
+    pub(super) fn parameter_modifier(
+        &self,
+        parameter: ParameterUse,
+    ) -> Result<Option<NumericTypmod>> {
+        let resolved = self.parameters.resolved.borrow();
+        let Some(input) = resolved.get(&parameter.position) else { return Ok(None) };
+        let Some(Literal::Numeric(value)) = &input.fixed else { return Ok(None) };
+        let raw = input.parsed_from.clone().unwrap_or_else(|| value.to_string());
+        self.dialect
+            .decimal_modifier(&raw)
+            .map_err(|source| self.numeric_error(source, parameter.span))
     }
 
     pub(super) fn parameter_value(
