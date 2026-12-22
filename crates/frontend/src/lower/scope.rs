@@ -85,10 +85,11 @@ impl TableScope {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct FromScope {
     visible: Vec<BoundColumn>,
     tables: Vec<TableScope>,
+    hidden: &'static [&'static str],
 }
 
 impl FromScope {
@@ -104,7 +105,11 @@ impl FromScope {
     }
 
     pub(super) fn from_table(table: TableScope) -> Self {
-        Self { visible: Vec::new(), tables: Vec::new() }.extend_on(table)
+        let hidden = match table.origin {
+            ScopeOrigin::Table { hidden, .. } => hidden,
+            ScopeOrigin::Cte | ScopeOrigin::UsingAlias => &[],
+        };
+        Self { hidden, ..Self::default().extend_on(table) }
     }
 
     pub(super) fn has_scope(&self, name: &TableQualifier) -> bool {
@@ -137,8 +142,7 @@ impl FromScope {
     // PostgreSQL: A single base relation exposes hidden system columns before the search reaches
     // outer scopes. A CTE or the result of a join has no implicit system columns.
     fn has_system_column(&self, name: &ColumnName) -> bool {
-        matches!(self.tables.as_slice(),
-            [TableScope { origin: ScopeOrigin::Table { hidden, .. }, .. }] if hidden.contains(&name.as_str()))
+        self.hidden.contains(&name.as_str())
     }
 
     pub(super) fn bound(&self, column: &ColumnRef) -> Result<&BoundColumn, IrError> {
@@ -177,7 +181,25 @@ impl FromScope {
     pub(super) fn extend_on(mut self, right: TableScope) -> Self {
         self.visible.extend(right.columns.iter().cloned());
         self.tables.push(right);
+        self.hidden = &[];
         self
+    }
+
+    // PostgreSQL: Unlike a join, a comma-separated FROM list keeps the hidden system columns of
+    // each item that is a single base relation.
+    pub(super) fn extend_list(mut self, item: Self) -> Self {
+        self.visible.extend(item.visible);
+        self.tables.extend(item.tables);
+        if self.hidden.is_empty() {
+            self.hidden = item.hidden;
+        }
+        self
+    }
+
+    // SQL: NATURAL JOIN merges every column name that both sides show, in the order of the left side.
+    pub(super) fn shared_names(&self, right: &TableScope) -> Vec<ColumnName> {
+        let shared = |col: &&BoundColumn| right.columns.iter().any(|other| other.name == col.name);
+        self.visible.iter().filter(shared).map(|col| col.name.clone()).collect()
     }
 
     // SQL: JOIN USING emits merged columns in USING order, then remaining left visible columns,
@@ -199,6 +221,7 @@ impl FromScope {
             let origin = ScopeOrigin::UsingAlias;
             self.tables.push(TableScope { origin, scope_name, columns: merged });
         }
+        self.hidden = &[];
         self
     }
 

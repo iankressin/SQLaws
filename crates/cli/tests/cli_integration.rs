@@ -80,7 +80,7 @@ impl FixtureProject {
     }
 
     fn stage(&self) -> Vec<String> {
-        let sources = ["sql", "checks", "toml"]
+        let sources = ["sql", "pgsql", "checks", "toml"]
             .into_iter()
             .flat_map(|extension| fixture_files(Path::new(FIXTURES), extension));
         let mut queries = Vec::new();

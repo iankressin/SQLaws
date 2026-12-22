@@ -461,7 +461,6 @@ SELECT note FROM orders ORDER BY note LIMIT 1 | text ordering without a confirme
 WITH r AS (SELECT order_id FROM orders ORDER BY random()) SELECT order_id FROM r | function `random` (only COUNT, SUM, AVG, MIN and MAX are supported) | random
 WITH r AS (SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1) SELECT customer_id FROM r | HAVING | COUNT(*) > 1
 WITH r AS (SELECT order_id FROM orders UNION SELECT order_id FROM payments) SELECT order_id FROM r | set operation (UNION/INTERSECT/EXCEPT) | SELECT order_id FROM orders UNION SELECT order_id FROM payments
-WITH r AS (SELECT o.order_id FROM orders o, payments p) SELECT order_id FROM r | comma-separated FROM (implicit cross join) | payments p
 ";
 
 const OUTCOMES: &str = "
@@ -470,11 +469,7 @@ SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUN
 SELECT order_id FROM orders LIMIT 5 | unsupported
 SELECT order_id FROM orders UNION SELECT order_id FROM payments | unsupported
 DELETE FROM orders WHERE order_id = 1 | unsupported
-SELECT o.order_id, p.payment_id FROM orders o RIGHT JOIN payments p ON o.order_id = p.order_id | unsupported
 SELECT o.order_id, p.payment_id FROM orders o FULL OUTER JOIN payments p ON o.order_id = p.order_id | unsupported
-SELECT o.order_id, p.payment_id FROM orders o CROSS JOIN payments p | unsupported
-SELECT o.order_id, p.payment_id FROM orders o NATURAL JOIN payments p | unsupported
-SELECT o.order_id, p.payment_id FROM orders o, payments p | unsupported
 SELECT sub.order_id FROM (SELECT order_id FROM orders) sub | unsupported
 SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY order_id | unsupported
 SELECT order_id, COUNT(*) AS cnt FROM orders | unsupported

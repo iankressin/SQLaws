@@ -12,10 +12,10 @@ in `sql/<feature>/` and CLI cases in `cli/<behavior>/`. Keep a schema beside
 the queries that use it. Move it to `schemas/` when a second folder needs it.
 The [law fixtures](../crates/cli/tests/fixtures/laws) have their own layout.
 
-The runner copies the SQL, schema and check files outside `laws/` into a
-temporary project's `tests/fixtures/` directory. Use unique filenames across
-these groups so that paths in checks and snapshots stay stable when a case
-moves.
+The runner copies the SQL, `.pgsql` reference, schema and check files outside
+`laws/` into a temporary project's `tests/fixtures/` directory. Use unique
+filenames across these groups so that paths in checks and snapshots stay
+stable when a case moves.
 
 The [fixture runner](../crates/cli/tests/cli_integration.rs) runs the compiled
 binary once for each `-- check:` header. Use plain comments for the checks.

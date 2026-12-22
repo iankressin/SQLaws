@@ -9,8 +9,8 @@ use sqlws_ir::{
 };
 
 use crate::common::{
-    columns, described_ir_error, ir_source, join_wrapped_cells, parse_schema, rows, schema_toml,
-    span_text,
+    assert_unsupported, columns, described_ir_error, ir_source, join_wrapped_cells, parse_schema,
+    rows, schema_toml, span_text,
 };
 
 const SESSION: &str = "[session]\ndialect = 'presto'\ncatalog = 'store'\nschema = 'sales'";
@@ -143,6 +143,22 @@ SELECT id FROM offers ORDER BY store.sales.offers.id LIMIT 1 | store.sales.offer
     ) {
         let error = schema.lower_sql(sql).expect_err(sql);
         assert_eq!(span_text(sql, &error), expected, "{sql}: {error}");
+    }
+}
+
+#[test]
+fn presto_keeps_rejecting_join_forms_outside_its_supported_subset() {
+    let schema = presto();
+    for [sql, construct, spanned] in rows("
+SELECT a.id FROM offers a CROSS JOIN offers b | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | offers b
+SELECT a.id FROM offers a RIGHT JOIN offers b ON a.id = b.id | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | a.id = b.id
+SELECT a.id FROM offers a FULL JOIN offers b ON a.id = b.id | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | a.id = b.id
+SELECT a.id FROM offers a, offers b | comma-separated FROM (implicit cross join) | offers b
+SELECT a.id FROM offers a NATURAL JOIN offers b | NATURAL JOIN | offers b
+SELECT a.id FROM offers a JOIN offers b USING (id) | JOIN USING in presto | id
+") {
+        let error = schema.lower_sql(sql).expect_err(sql);
+        assert_unsupported(sql, &error, construct, spanned);
     }
 }
 
