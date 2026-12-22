@@ -11,6 +11,7 @@ use super::compare::Operand;
 use super::expr::ExprCx;
 use super::from::{contains_limit, join_plan};
 use super::operators::{ComparisonOp, OperatorKind, binary_operator};
+use super::output::ProjectionMode;
 use super::rewrite::{fold, negated_if, unwrap_nested, without_negation};
 use super::scope::FromScope;
 use super::select::{Clause, LoweredQuery, QUERY_CLAUSES, SELECT_CLAUSES, has_wildcard_modifier};
@@ -173,7 +174,8 @@ impl Lowerer<'_> {
         test: &Subquery<'_>,
     ) -> Result<RelationalExpression> {
         let select = self.predicate_select(test)?;
-        let (input, inner) = self.lower_from(&select.from, select.span())?;
+        let (input, inner) =
+            self.lower_from(&select.from, select.span(), ProjectionMode::Values)?;
         if contains_limit(&input) {
             return Err(self.unsupported("subquery depending on LIMIT", select.span()));
         }

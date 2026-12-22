@@ -5,6 +5,7 @@ use sqlparser::ast::{
 use sqlws_ir::{BinaryOp, Literal, Numeric, ScalarExpression, UnaryOp, validate_predicate};
 
 use super::super::aggregate::counted_column;
+use super::super::output::ProjectionMode;
 use super::super::rewrite::unwrap_nested;
 use super::super::{Lowerer, Result};
 use super::bare_null;
@@ -31,7 +32,7 @@ impl Lowerer<'_> {
                 denominator.span(),
             ));
         };
-        let (input, names) = self.lower_from(from, left.span())?;
+        let (input, names) = self.lower_from(from, left.span(), ProjectionMode::Values)?;
         let schema = self.plan_schema(&input, left.span())?;
         for predicate in filter.as_deref().into_iter().chain(condition.as_ref()) {
             let value = self.lower_local_expr(predicate, &schema, &names, None)?;

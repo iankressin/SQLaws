@@ -913,6 +913,7 @@ fn safe_division_without_division_preserves_ordinary_lowering_and_value_laws() {
         "SELECT player_id, 'a/b' AS label FROM players /* score / games */",
         "SELECT player_id FROM players WHERE games > 0 -- score / games",
         "WITH p AS (SELECT player_id FROM players) SELECT player_id FROM p ORDER BY player_id LIMIT 1",
+        "SELECT player_id FROM (SELECT player_id FROM players) p",
     ] {
         let sql = format!("-- @law safe_division()\n-- @law not_null(player_id)\n{query}");
         let ordinary = lower_ok(PLAYERS, &sql);
@@ -948,6 +949,10 @@ fn safe_division_rejects_uninspected_or_unsupported_divisions() {
         "WITH p AS (SELECT score / games AS rate FROM players) SELECT rate FROM p",
         "WITH unused AS (SELECT score / games AS rate FROM players) SELECT score FROM players",
         "WITH p AS (SELECT score, games FROM players) SELECT score / games AS rate FROM p",
+        "SELECT score / games AS rate FROM (SELECT score, games FROM players) p",
+        "SELECT p.rate FROM (SELECT score / games AS rate FROM players) p",
+        "SELECT q.score / q.games AS rate FROM players p \
+         JOIN (SELECT score, games FROM players) q ON true",
         "SELECT (score / games)::numeric AS rate FROM players",
         "SELECT amount::int / games AS rate FROM players",
         "SELECT score / amount::numeric(12, 2) AS rate FROM players",
