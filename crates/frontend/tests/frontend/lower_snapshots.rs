@@ -580,6 +580,50 @@ fn queries_lower_to_their_output_columns_or_fail_as_listed() {
     assert_outcomes(SAMPLE_SCHEMA_TOML, OUTCOMES);
 }
 
+const INTERVAL_COLUMNS: &str = r#"
+SELECT interval FROM candles | interval text not null
+SELECT token, interval AS candle FROM candles | token text not null, candle text not null
+SELECT token, interval FROM candles GROUP BY token, interval ORDER BY token | token text not null, interval text not null
+SELECT token FROM candles ORDER BY interval DESC | token text not null
+SELECT token FROM candles WHERE interval IN ('1h', '1d') | token text not null
+SELECT token FROM candles WHERE interval IS NOT NULL | token text not null
+SELECT token FROM candles WHERE interval LIKE '1%' | token text not null
+SELECT token FROM candles WHERE interval BETWEEN '1d' AND '1h' | token text not null
+SELECT token FROM candles WHERE '1h' = interval AND token = 'BTC' | token text not null
+SELECT interval, token FROM candles | interval text not null, token text not null
+SELECT token FROM candles WHERE interval = '1d' | token text not null
+SELECT token FROM candles ORDER BY interval | token text not null
+SELECT c.interval FROM candles c | interval text not null
+SELECT "interval" FROM candles | interval text not null
+SELECT token FROM candles WHERE volume > 0 GROUP BY token, interval | token text not null
+SELECT InTeRvAl /* column */ AS period FROM candles | period text not null
+SELECT interval ISNULL AS missing FROM candles | missing bool not null
+"#;
+
+const INTERVAL_ERRORS: &str = "
+SELECT interval AS candle, INTERVAL '1 day' AS t FROM candles | unsupported expression | '1 day'
+SELECT CAST(InTeRvAl AS interval) AS t FROM candles | cast to INTERVAL | InTeRvAl
+SELECT token FROM candles WHERE interval LIKE '1%' | LIKE without a confirmed [session].text_collation | '1%'
+SELECT token FROM candles WHERE interval BETWEEN '1d' AND '1h' | text ordering without a confirmed [session].text_collation | interval BETWEEN '1d' AND '1h'
+SELECT token FROM candles ORDER BY interval DESC LIMIT 1 | text ordering without a confirmed [session].text_collation | interval
+";
+
+#[test]
+fn interval_resolves_as_a_column_in_expressions_and_sort_keys() {
+    let schema = "candles(token text not null, interval text not null, volume numeric not null)";
+    assert_outcomes(&collated(schema), INTERVAL_COLUMNS);
+    assert_outcome(
+        schema,
+        "SELECT volume AS interval FROM candles ORDER BY interval DESC LIMIT 1",
+        "interval numeric not null",
+    );
+    assert_unsupported_rows(schema, INTERVAL_ERRORS);
+    assert_ir_error_rows(
+        schema,
+        "SELECT /* durée */ InTeRvAl FROM candles a JOIN candles b ON a.token = b.token | ambiguous column interval | InTeRvAl",
+    );
+}
+
 /// Each `query | keys` row: an ORDER BY without LIMIT resolves its keys but keeps the bag of rows,
 /// so `{query} ORDER BY {keys}` lowers like `query`.
 const UNLIMITED_SORT_KEYS: &str = "

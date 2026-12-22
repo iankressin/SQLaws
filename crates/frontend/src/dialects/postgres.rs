@@ -93,6 +93,16 @@ fn repair_tokens(
             let span = from_sqlparser_span(sql, token.span);
             return Err(unsupported_at("zero-length delimited identifier", span));
         }
+        // PostgreSQL: INTERVAL can name a column unless it introduces a string literal
+        // (with optional precision) or names a cast target.
+        if let Token::Word(word) = &mut token.token
+            && word.keyword == Keyword::INTERVAL
+            && word.quote_style.is_none()
+            && !after_dot
+            && !interval_literal_or_type(&output, tokens.as_slice())
+        {
+            word.keyword = Keyword::NoKeyword;
+        }
         // PostgreSQL: reads postfix ISNULL as IS NULL, even where an implicit alias could appear.
         if follows_value
             && let Token::Word(word) = &token.token
@@ -118,9 +128,31 @@ fn repair_tokens(
     Ok(output)
 }
 
+fn significant_tokens(tokens: &[TokenWithSpan]) -> impl DoubleEndedIterator<Item = &Token> {
+    tokens.iter().map(|t| &t.token).filter(|token| !matches!(token, Token::Whitespace(_)))
+}
+
+fn interval_literal_or_type(before: &[TokenWithSpan], after: &[TokenWithSpan]) -> bool {
+    let previous = significant_tokens(before).next_back();
+    matches!(previous, Some(Token::DoubleColon))
+        || matches!(previous, Some(Token::Word(word)) if word.keyword == Keyword::AS)
+        || matches!(
+            significant_tokens(after).next(),
+            Some(
+                Token::LParen
+                    | Token::SingleQuotedString(_)
+                    | Token::EscapedStringLiteral(_)
+                    | Token::DollarQuotedString(_)
+                    | Token::UnicodeStringLiteral(_)
+                    | Token::NationalStringLiteral(_)
+            )
+        )
+}
+
 fn next_is_null(tokens: &[TokenWithSpan]) -> bool {
-    tokens.iter().find(|t| !matches!(t.token, Token::Whitespace(_))).is_some_and(
-        |next| matches!(&next.token, Token::Word(word) if word.keyword == Keyword::NULL),
+    matches!(
+        significant_tokens(tokens).next(),
+        Some(Token::Word(word)) if word.keyword == Keyword::NULL
     )
 }
 
