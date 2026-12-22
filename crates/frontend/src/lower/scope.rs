@@ -52,7 +52,7 @@ pub(super) enum ColumnForm {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) enum ScopeOrigin {
-    Table(&'static [&'static str]),
+    Table { hidden: &'static [&'static str], written_parts: usize },
     Cte,
     UsingAlias,
 }
@@ -138,7 +138,7 @@ impl FromScope {
     // outer scopes. A CTE or the result of a join has no implicit system columns.
     fn has_system_column(&self, name: &ColumnName) -> bool {
         matches!(self.tables.as_slice(),
-            [TableScope { origin: ScopeOrigin::Table(hidden), .. }] if hidden.contains(&name.as_str()))
+            [TableScope { origin: ScopeOrigin::Table { hidden, .. }, .. }] if hidden.contains(&name.as_str()))
     }
 
     pub(super) fn bound(&self, column: &ColumnRef) -> Result<&BoundColumn, IrError> {
@@ -154,6 +154,19 @@ impl FromScope {
             return Err(IrError::AmbiguousTable(name.name().clone()));
         }
         Ok(first)
+    }
+
+    pub(super) fn exposes_qualifier(
+        &self,
+        name: &TableQualifier,
+        parts: usize,
+    ) -> Result<bool, IrError> {
+        let Some(table) = self.table(name)? else { return Ok(false) };
+        let visible = match table.origin {
+            ScopeOrigin::Table { written_parts, .. } => written_parts,
+            ScopeOrigin::Cte | ScopeOrigin::UsingAlias => 1,
+        };
+        Ok(parts <= visible)
     }
 
     pub(super) fn qualified(&self, name: &TableQualifier) -> Result<&[BoundColumn], IrError> {
@@ -257,7 +270,7 @@ mod tests {
             integer: super::IntegerResult::Integer,
         };
         let table = |name: &str, columns: Vec<BoundColumn>| TableScope {
-            origin: ScopeOrigin::Table(&[]),
+            origin: ScopeOrigin::Table { hidden: &[], written_parts: 1 },
             scope_name: TableName::public(name).qualifier(),
             columns,
         };

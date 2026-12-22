@@ -376,6 +376,7 @@ impl Lowerer<'_> {
             None => from_scope.visible(),
             Some(SelectItemQualifiedWildcardKind::ObjectName(name)) => {
                 let qualifier = self.table_qualifier(name, QualifiedNameRole::WILDCARD)?;
+                self.check_qualifier(from_scope, &qualifier, name.0.len(), name.span())?;
                 from_scope
                     .qualified(&qualifier)
                     .map_err(|source| self.ir_error(source, name.span()))?

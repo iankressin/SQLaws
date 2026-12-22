@@ -585,8 +585,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn single_catalog_defaults_tables_and_both_sides_of_an_axiom_after_deserialization() {
+    fn sales_schema() -> super::SchemaSpec {
         let mut raw: RawSchema = toml::from_str(
             r"
 tables = [
@@ -612,7 +611,39 @@ columns = ['uid']
             toml::from_str("catalog = 'Store'\nschema = 'Sales'").unwrap();
         session.dialect = crate::dialects::BOUNDED;
         raw.session = session.into_single_catalog::<Error>().unwrap();
-        let schema = raw.build().unwrap();
+        raw.build().unwrap()
+    }
+
+    #[test]
+    fn single_catalog_references_can_use_only_visible_parts_of_a_table_name() {
+        let schema = sales_schema();
+        for sql in [
+            "SELECT store.sales.orders.buyer FROM store.sales.orders",
+            "SELECT sales.orders.buyer FROM store.sales.orders",
+            "SELECT store.sales.orders.* FROM store.sales.orders",
+            "SELECT sales.orders.* FROM sales.orders",
+            "SELECT orders.buyer FROM orders",
+            "SELECT o.buyer FROM store.sales.orders o",
+        ] {
+            schema.lower_sql(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+        }
+        for sql in [
+            "SELECT store.sales.orders.buyer FROM sales.orders",
+            "SELECT sales.orders.buyer FROM orders",
+            "SELECT store.sales.orders.* FROM orders",
+            "SELECT sales.orders.* FROM orders",
+            "SELECT sales.orders.buyer FROM store.sales.orders o",
+            "SELECT other.sales.orders.buyer FROM store.sales.orders",
+            "SELECT other.sales.orders.* FROM store.sales.orders",
+        ] {
+            let error = schema.lower_sql(sql).expect_err(sql);
+            assert!(error.span().is_some(), "{sql}: {error}");
+        }
+    }
+
+    #[test]
+    fn single_catalog_defaults_tables_and_both_sides_of_an_axiom_after_deserialization() {
+        let schema = sales_schema();
         assert_eq!(schema.catalog_name(), Some("store"));
         let query = "SELECT buyer FROM store.sales.orders";
         for law in [

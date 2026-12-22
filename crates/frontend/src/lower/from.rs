@@ -292,7 +292,9 @@ impl Lowerer<'_> {
             Some((alias_name, alias_span)) => (Some(alias_name), alias_span),
             None => (None, name_span),
         };
-        let (plan, table_scope) = self.resolve_table_relation(&qualifier, alias_name, name_span)?;
+        let written_parts = if alias_name.is_some() { 1 } else { name.0.len() };
+        let (plan, table_scope) =
+            self.resolve_table_relation(&qualifier, alias_name, name_span, written_parts)?;
         Ok((plan, table_scope, scope_span))
     }
 
@@ -301,6 +303,7 @@ impl Lowerer<'_> {
         qualifier: &TableQualifier,
         alias_name: Option<RelationName>,
         table_span: Span,
+        written_parts: usize,
     ) -> Result<(RelationalExpression, TableScope)> {
         // PostgreSQL: an unqualified FROM name binds to an in-scope CTE before searching `search_path`;
         // a schema-qualified `s.t` bypasses CTEs and reads the base table directly.
@@ -337,7 +340,7 @@ impl Lowerer<'_> {
             TableScope::from_schema(
                 scope_name,
                 &schema,
-                ScopeOrigin::Table(self.dialect.hidden_columns()),
+                ScopeOrigin::Table { hidden: self.dialect.hidden_columns(), written_parts },
             ),
         ))
     }

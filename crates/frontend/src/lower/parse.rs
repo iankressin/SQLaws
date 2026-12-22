@@ -111,6 +111,22 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    pub(super) fn check_qualifier(
+        &self,
+        scope: &super::scope::FromScope,
+        table: &TableQualifier,
+        parts: usize,
+        span: Span,
+    ) -> Result<()> {
+        if self.catalog_name.is_some()
+            && parts > 1
+            && !scope.exposes_qualifier(table, parts).map_err(|err| self.ir_error(err, span))?
+        {
+            return Err(self.unsupported("qualifier not visible in FROM", span));
+        }
+        Ok(())
+    }
+
     pub(super) fn column_ref(&self, expr: &Expr) -> Result<Option<ColumnRef>> {
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         let idents = match expr {
@@ -137,8 +153,12 @@ impl Lowerer<'_> {
                 Ok(Some(ColumnRef::qualified(self.schema_qualified(schema, table), name(column))))
             }
             _ => {
-                Err(self
-                    .unsupported("multi-part identifier with more than three parts", expr.span()))
+                let problem = if self.catalog_name.is_some() {
+                    "multi-part identifier with more than four parts"
+                } else {
+                    "multi-part identifier with more than three parts"
+                };
+                Err(self.unsupported(problem, expr.span()))
             }
         }
     }
@@ -172,6 +192,9 @@ impl Lowerer<'_> {
             }
             [_, _, _] => Err(self.unsupported(role.catalog, name.span())),
             [] => Err(self.unsupported(role.non_identifier, name.span())),
+            [_, _, _, _, ..] if self.catalog_name.is_some() => {
+                Err(self.unsupported("relation qualifier with more than three parts", name.span()))
+            }
             [_, _, _, _, ..] => Err(self.unsupported(role.too_many_parts, name.span())),
         }
     }

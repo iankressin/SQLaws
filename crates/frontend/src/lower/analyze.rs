@@ -61,6 +61,11 @@ impl Lowerer<'_> {
     ) -> Result<Option<ColumnBinding>> {
         let Some(reference) = self.column_ref(expr)? else { return Ok(None) };
         let span = expr.span();
+        if let Expr::CompoundIdentifier(parts) = expr
+            && let Some(table) = &reference.table
+        {
+            self.check_qualifier(names.scope(), table, parts.len() - 1, span)?;
+        }
         let form = names.scope().column_form(&reference);
         let target =
             names.resolve(reference.clone()).map_err(|source| self.ir_error(source, span))?;
