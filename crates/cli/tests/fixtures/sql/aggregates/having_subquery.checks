@@ -1,0 +1,2 @@
+-- check: having.toml => error: unsupported expression
+--   text: tests/fixtures/having_subquery.sql:5:

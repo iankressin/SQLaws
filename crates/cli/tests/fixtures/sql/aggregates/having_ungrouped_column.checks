@@ -1,0 +1,2 @@
+-- check: having.toml => error: ungrouped column `quantity` in aggregate query
+--   text: tests/fixtures/having_ungrouped_column.sql:5:8

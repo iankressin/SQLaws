@@ -5,15 +5,17 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
     Catalog, ColumnName, IrError, OutputSchema, ProjectionItem, RelationalExpression,
-    ScalarExpression, validate_plan,
+    ScalarExpression, SqlType, validate_plan, validate_predicate,
 };
 
 use crate::error::FrontendError;
 use crate::schema::SchemaSpec;
 use crate::temporal::SessionSettings;
 
-use super::aggregate::{self, SelectAggregates};
+use super::aggregate::SelectAggregates;
+use super::analyze::Names;
 use super::coalesce::is_coalesce;
+use super::expr::{Aggregates, ExprCx};
 use super::integer::{Projection, ProjectionType};
 use super::order::{self, LimitCount, OrderScope};
 use super::output::{ProjectionMode, disambiguate_repeated_labels};
@@ -67,7 +69,6 @@ pub(super) const SELECT_CLAUSES: &[&[Clause<Select>]] = &[
     from::FROM_CLAUSES,
     subquery::WHERE_CLAUSES,
     order::SORT_CLAUSES,
-    aggregate::GROUPING_CLAUSES,
     WINDOW_CLAUSES,
 ];
 
@@ -191,16 +192,19 @@ impl Lowerer<'_> {
     ) -> Result<Projection> {
         let select_span = select.span();
         self.reject_any(select, SELECT_CLAUSES)?;
+        if let Some(predicate) = &select.having {
+            self.require(crate::dialects::Extension::Having, "HAVING", predicate.span())?;
+        }
         let select_distinct = self.is_distinct(select, select_span)?;
         let group_by = self.group_by_exprs(select, select_span)?;
 
-        // SQL: logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
+        // SQL: logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> HAVING -> SELECT -> DISTINCT.
         let (mut input, from_scope) = self.lower_from(&select.from, select_span)?;
         let scope = self.static_scope(&input);
         if let Some(predicate) = &select.selection {
             input = self.lower_where(input, predicate, &scope, &from_scope)?;
         }
-        let mut aggs = SelectAggregates::new(self, &input, group_by, &from_scope, select_span)?;
+        let mut aggs = SelectAggregates::new(self, &input, select, group_by, &from_scope)?;
         let lower_item = |item| {
             if mode == ProjectionMode::Descriptor
                 && let Some(item) = self.describe_item(item, &from_scope, &mut aggs)?
@@ -212,6 +216,7 @@ impl Lowerer<'_> {
         let pending = select.projection.iter().map(lower_item).collect::<Result<_>>()?;
         let (mut items, modifiers) =
             self.expand_wildcards(pending, (!aggs.is_aggregate()).then_some(&from_scope))?;
+        let having = self.lower_having(select, &scope, &from_scope, &mut aggs)?;
         let order_scope = OrderScope {
             projection: &select.projection,
             items: &items,
@@ -222,7 +227,7 @@ impl Lowerer<'_> {
         };
         let keys = self.lower_order_by(order, &order_scope, &mut aggs)?;
         if aggs.is_aggregate() {
-            input = aggs.finish(self, input, select_span)?;
+            input = self.group_rows(input, aggs, having, select_span)?;
         }
         if !keys.is_empty() {
             let rows = self.plan_schema(&input, select_span)?;
@@ -244,6 +249,34 @@ impl Lowerer<'_> {
             })?;
         }
         Ok(Projection { query: LoweredQuery { plan, output_schema }, types: modifiers, labels })
+    }
+
+    fn lower_having(
+        &self,
+        select: &Select,
+        scope: &OutputSchema,
+        from_scope: &FromScope,
+        aggs: &mut SelectAggregates,
+    ) -> Result<Option<(ScalarExpression, Span)>> {
+        let Some(predicate) = &select.having else { return Ok(None) };
+        self.expect_type(predicate, SqlType::Bool)?;
+        let aggs = Aggregates::Having(aggs);
+        let mut cx = ExprCx { scope, names: Names::Local(from_scope), aggs };
+        Ok(Some((self.lower_expr(predicate, &mut cx)?, predicate.span())))
+    }
+
+    fn group_rows(
+        &self,
+        input: RelationalExpression,
+        aggs: SelectAggregates,
+        having: Option<(ScalarExpression, Span)>,
+        select_span: Span,
+    ) -> Result<RelationalExpression> {
+        let groups = aggs.finish(self, input, select_span)?;
+        let Some((predicate, span)) = having else { return Ok(groups) };
+        let schema = self.plan_schema(&groups, select_span)?;
+        validate_predicate(&schema, &predicate).map_err(|err| self.ir_error(err, span))?;
+        Ok(RelationalExpression::Filter { input: Box::new(groups), predicate })
     }
 
     fn validate_projection(
@@ -448,6 +481,6 @@ mod tests {
             flavor: _,
         } = *select;
         assert_eq!(QUERY_CLAUSES.iter().map(|stage| stage.len()).sum::<usize>(), 6);
-        assert_eq!(SELECT_CLAUSES.iter().map(|stage| stage.len()).sum::<usize>(), 17);
+        assert_eq!(SELECT_CLAUSES.iter().map(|stage| stage.len()).sum::<usize>(), 16);
     }
 }

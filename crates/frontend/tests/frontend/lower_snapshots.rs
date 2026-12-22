@@ -1,7 +1,7 @@
 use sqlws_frontend::{
     FrontendError, LoweredQuery, PreparedQuery, parse_sql_directives, prepare_query,
 };
-use sqlws_ir::{AggFunc, IrError, TableName, VerificationBound};
+use sqlws_ir::{AggFunc, IrError, RelationalExpression, SqlType, TableName, VerificationBound};
 
 use crate::common::{
     self, assert_error_rows, assert_ir_error_rows, assert_outcome, assert_outcomes,
@@ -459,14 +459,14 @@ SELECT note FROM orders WHERE note > 'é' AND note < 'é\0' | NUL byte in SQL in
 SELECT note FROM orders WHERE note <= 'z' | text ordering without a confirmed [session].text_collation | note <= 'z'
 SELECT note FROM orders ORDER BY note LIMIT 1 | text ordering without a confirmed [session].text_collation | note
 WITH r AS (SELECT order_id FROM orders ORDER BY random()) SELECT order_id FROM r | function `random` (only COUNT, SUM, AVG, MIN and MAX are supported) | random
-WITH r AS (SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1) SELECT customer_id FROM r | HAVING | COUNT(*) > 1
 WITH r AS (SELECT order_id FROM orders UNION SELECT order_id FROM payments) SELECT order_id FROM r | set operation (UNION/INTERSECT/EXCEPT) | SELECT order_id FROM orders UNION SELECT order_id FROM payments
 WITH r AS (SELECT o.order_id FROM orders o, payments p) SELECT order_id FROM r | comma-separated FROM (implicit cross join) | payments p
 ";
 
 const OUTCOMES: &str = "
 ## unsupported clauses, joins, statements, derived tables and aggregate shapes
-SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1 | unsupported
+SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1 | customer_id int, cnt int not null
+WITH r AS (SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1) SELECT customer_id FROM r | customer_id int
 SELECT order_id FROM orders LIMIT 5 | unsupported
 SELECT order_id FROM orders UNION SELECT order_id FROM payments | unsupported
 DELETE FROM orders WHERE order_id = 1 | unsupported
@@ -541,7 +541,8 @@ SELECT order_id FROM orders o WHERE amount < (SELECT MAX(missing) FROM orders) |
 SELECT order_id FROM orders o WHERE amount = (SELECT MAX(amount) FROM orders) OR amount = 0 | unsupported
 SELECT order_id FROM orders o WHERE amount + 1 = (SELECT MAX(amount) FROM orders) | unsupported
 SELECT order_id FROM orders o WHERE amount = (SELECT amount FROM payments ORDER BY amount LIMIT 1 OFFSET 1) | unsupported
-SELECT order_id FROM orders o WHERE amount = (SELECT MAX(amount) FROM payments HAVING COUNT(*) > 1) | unsupported
+SELECT order_id FROM orders o WHERE amount = (SELECT MAX(amount) FROM payments HAVING COUNT(*) > 1) | order_id int not null
+SELECT order_id FROM orders o WHERE amount = (SELECT MAX(amount) FROM payments GROUP BY order_id HAVING COUNT(*) > 1) | unsupported
 ## semijoins bind names at the innermost query level and keep presence and multiplicity
 SELECT o.order_id FROM orders o WHERE order_id IN (SELECT order_id FROM payments) | order_id int not null
 SELECT o.order_id FROM orders o WHERE order_id NOT IN (SELECT DISTINCT p.order_id FROM payments p) | order_id int not null
@@ -622,6 +623,175 @@ fn interval_resolves_as_a_column_in_expressions_and_sort_keys() {
         schema,
         "SELECT /* durée */ InTeRvAl FROM candles a JOIN candles b ON a.token = b.token | ambiguous column interval | InTeRvAl",
     );
+}
+
+const HAVING_PLANS: &str = "
+## an aggregate in both SELECT and HAVING is bound once
+SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id HAVING SUM(orders.amount) > 0
+  Project [customer_id AS customer_id, total AS total]
+    Filter [total > 0]
+      Aggregate [group_by: customer_id; aggs: SUM(amount) AS total]
+        Scan public.orders
+  columns: customer_id int, total int
+## an aggregate only in HAVING stays hidden, and repeating it adds nothing
+SELECT customer_id FROM orders GROUP BY customer_id HAVING COUNT(*) > 1 AND COUNT(*) < 9
+  Project [customer_id AS customer_id]
+    Filter [(__agg_0 > 1) AND (__agg_0 < 9)]
+      Aggregate [group_by: customer_id; aggs: COUNT(*) AS __agg_0]
+        Scan public.orders
+  columns: customer_id int
+## COUNT(note) and COUNT(DISTINCT note) are different aggregates
+SELECT customer_id, COUNT(note) AS notes FROM orders GROUP BY customer_id HAVING COUNT(DISTINCT note) < COUNT(note)
+  Project [customer_id AS customer_id, notes AS notes]
+    Filter [__agg_0 < notes]
+      Aggregate [group_by: customer_id; aggs: COUNT(note) AS notes, COUNT(DISTINCT note) AS __agg_0]
+        Scan public.orders
+  columns: customer_id int, notes int not null
+## without GROUP BY the whole input is one group
+SELECT SUM(amount) AS total FROM orders HAVING COUNT(*) > 0
+  Project [total AS total]
+    Filter [__agg_0 > 0]
+      Aggregate [aggs: SUM(amount) AS total, COUNT(*) AS __agg_0]
+        Scan public.orders
+  columns: total int
+SELECT 1 AS one FROM orders HAVING TRUE
+  Project [1 AS one]
+    Filter [TRUE]
+      Aggregate [aggs: COUNT(*) AS __agg_0]
+        Scan public.orders
+  columns: one int not null
+SELECT 1 AS one FROM orders HAVING 1 = 2
+  Project [1 AS one]
+    Filter [1 = 2]
+      Aggregate [aggs: COUNT(*) AS __agg_0]
+        Scan public.orders
+  columns: one int not null
+## a grouping column needs no aggregate
+SELECT customer_id FROM orders GROUP BY customer_id HAVING orders.customer_id IS NOT NULL
+  Project [customer_id AS customer_id]
+    Filter [orders.customer_id IS NOT NULL]
+      Aggregate [group_by: customer_id]
+        Scan public.orders
+  columns: customer_id int
+## WHERE filters rows before grouping, and ORDER BY and LIMIT read the remaining groups
+SELECT customer_id, COUNT(*) AS n FROM orders WHERE amount > 0 GROUP BY customer_id
+HAVING SUM(amount) > 10 ORDER BY SUM(amount) DESC, customer_id LIMIT 2
+  Project [customer_id AS customer_id, n AS n]
+    Limit 2 [__agg_0 DESC NULLS FIRST, customer_id ASC NULLS LAST]
+      Filter [__agg_0 > 10]
+        Aggregate [group_by: customer_id; aggs: COUNT(*) AS n, SUM(amount) AS __agg_0]
+          Filter [amount > 0]
+            Scan public.orders
+  columns: customer_id int, n int not null
+SELECT DISTINCT COUNT(*) AS n FROM orders GROUP BY customer_id HAVING MAX(amount) > 5
+  Distinct
+    Project [n AS n]
+      Filter [__agg_0 > 5]
+        Aggregate [group_by: customer_id; aggs: COUNT(*) AS n, MAX(amount) AS __agg_0]
+          Scan public.orders
+  columns: n int not null
+## an output alias does not hide the input column of the same name
+SELECT customer_id, SUM(amount) AS note FROM orders GROUP BY customer_id, orders.note HAVING orders.note IS NULL
+  Project [customer_id AS customer_id, __agg_0 AS note]
+    Filter [orders.note IS NULL]
+      Aggregate [group_by: customer_id, orders.note; aggs: SUM(amount) AS __agg_0]
+        Scan public.orders
+  columns: customer_id int, note int
+";
+
+#[test]
+fn having_filters_the_groups_of_an_aggregate() {
+    assert_plan_report(SAMPLE_SCHEMA_TOML, HAVING_PLANS);
+}
+
+const HAVING_SCHEMA: &str = "
+sales(store_id int not null, day date, placed_at timestamptz, price numeric(10,2), name text, qty int, tag opaque)
+[session]
+time_zone = \"UTC\"
+text_collation = \"builtin_c_utf8\"
+";
+
+const HAVING_PREDICATES: &str = "
+## literals take the type of the aggregate, not of an input column named like its alias
+MAX(placed_at) > '2026-01-01' | qty > TIMESTAMPTZ '2026-01-01 00:00:00+00'
+MAX(placed_at) BETWEEN '2026-01-01' AND '2026-02-01' | (qty >= TIMESTAMPTZ '2026-01-01 00:00:00+00') AND (qty <= TIMESTAMPTZ '2026-02-01 00:00:00+00')
+MAX(placed_at) IN ('2026-01-01', '2026-02-01') | (qty = TIMESTAMPTZ '2026-01-01 00:00:00+00') OR (qty = TIMESTAMPTZ '2026-02-01 00:00:00+00')
+MAX(placed_at) > DATE '2026-01-01' | qty > TIMESTAMPTZ '2026-01-01 00:00:00+00'
+## hidden aggregates
+MIN(day) = '2026-01-01' | __agg_0 = DATE '2026-01-01'
+MIN(day) <@ daterange('2026-01-01', '2026-02-01') | (__agg_0 >= DATE '2026-01-01') AND (__agg_0 < DATE '2026-02-01')
+SUM(price) > '1.5' | __agg_0 > NUMERIC '1.5'
+AVG(qty) >= 1.5 | __agg_0 >= NUMERIC '1.5'
+SUM(price) + '1.5' > 0 | (__agg_0 + NUMERIC '1.5') > 0
+-SUM(qty) < 0 | (-__agg_0) < 0
+SUM(price) NOT BETWEEN 1 AND '2.5' | NOT ((__agg_0 >= 1) AND (__agg_0 <= NUMERIC '2.5'))
+COUNT(*) IN (1, 2) | (__agg_0 = 1) OR (__agg_0 = 2)
+SUM(price) IN (COUNT(*), 1.5) | (__agg_0 = __agg_1) OR (__agg_0 = NUMERIC '1.5')
+store_id IN (COUNT(*), MIN(qty)) | (store_id = __agg_0) OR (store_id = __agg_1)
+SUM(qty) IS NULL | __agg_0 IS NULL
+COALESCE(SUM(price), 0) > 0 | (COALESCE(__agg_0, NUMERIC '0')) > 0
+COALESCE(MAX(name), 'none') = 'none' | (COALESCE(__agg_0, 'none')) = 'none'
+MAX(name) LIKE 'a%' | __agg_0 LIKE 'a%'
+NOT (SUM(qty) > 0) OR store_id = 3 | (NOT (__agg_0 > 0)) OR (store_id = 3)
+NULL | NULL
+";
+
+#[test]
+fn having_types_its_operands_after_aggregation() {
+    let query = "SELECT store_id, MAX(placed_at) AS qty FROM sales GROUP BY store_id HAVING";
+    for [condition, expected] in rows(HAVING_PREDICATES) {
+        let plan = common::lower_ok(HAVING_SCHEMA, &format!("{query} {condition}")).plan;
+        let filters = plan.nodes().into_iter().filter_map(|node| {
+            let RelationalExpression::Filter { input, predicate } = node else { return None };
+            assert!(matches!(input.as_ref(), RelationalExpression::Aggregate { .. }), "{plan}");
+            Some(predicate.to_string())
+        });
+        assert_eq!(filters.collect::<Vec<_>>(), [expected], "`{condition}`");
+    }
+}
+
+const UNSUPPORTED_HAVING: &str = "
+SELECT store_id FROM sales GROUP BY store_id HAVING qty > 0 | ungrouped column `qty` in aggregate query | qty
+SELECT store_id FROM sales GROUP BY store_id HAVING placed_at > '2026-01-01' | ungrouped column `placed_at` in aggregate query | placed_at
+SELECT store_id FROM sales GROUP BY store_id HAVING COALESCE(name, 'a') = 'a' | ungrouped column `name` in aggregate query | name
+SELECT store_id FROM sales GROUP BY store_id HAVING day::date = '2026-01-01' | ungrouped column `day` in aggregate query | day
+SELECT store_id, SUM(price) AS qty FROM sales GROUP BY store_id HAVING qty > 0 | ungrouped column `qty` in aggregate query | qty
+SELECT COUNT(*) AS n FROM sales HAVING store_id > 0 | ungrouped column `store_id` in aggregate query | store_id
+SELECT store_id FROM sales HAVING COUNT(*) > 0 | ungrouped column `store_id` in aggregate query | store_id
+SELECT store_id FROM sales HAVING TRUE | ungrouped column `store_id` in aggregate query | store_id
+SELECT * FROM sales HAVING TRUE | wildcard in aggregate query | *
+SELECT * FROM sales GROUP BY store_id HAVING COUNT(*) > 0 | wildcard in aggregate query | *
+SELECT store_id FROM sales GROUP BY store_id HAVING SUM(COUNT(*)) > 0 | nested aggregate inside SUM | COUNT
+SELECT store_id FROM sales GROUP BY store_id HAVING COUNT(*) FILTER (WHERE qty > 0) > 0 | aggregate FILTER clause | COUNT(*) FILTER (WHERE qty > 0
+SELECT store_id FROM sales GROUP BY store_id HAVING SUM(qty) OVER () > 0 | window function (OVER) | SUM(qty
+SELECT store_id FROM sales GROUP BY store_id HAVING COUNT(*) > (SELECT COUNT(*) FROM sales) | unsupported expression | SELECT COUNT(*) FROM sales
+SELECT store_id FROM sales GROUP BY store_id HAVING EXISTS (SELECT 1 FROM sales) | unsupported expression | SELECT 1 FROM sales
+SELECT store_id FROM sales GROUP BY store_id HAVING store_id IN (SELECT qty FROM sales) | unsupported expression | store_id IN (SELECT qty FROM sales
+SELECT store_id FROM sales GROUP BY store_id, tag HAVING tag IN ('a', 'b') | IN comparison on an opaque column | tag
+SELECT store_id FROM sales WHERE EXISTS (SELECT 1 FROM sales s HAVING COUNT(*) > 5) | HAVING in a predicate subquery | COUNT(*) > 5
+SELECT store_id FROM sales WHERE store_id IN (SELECT qty FROM sales s HAVING FALSE) | HAVING in a predicate subquery | FALSE
+SELECT store_id FROM sales WHERE NOT EXISTS (SELECT 1 FROM sales s GROUP BY qty HAVING COUNT(*) > 5) | HAVING in a predicate subquery | COUNT(*) > 5
+";
+
+#[test]
+fn having_rejects_what_a_group_cannot_supply() {
+    assert_unsupported_rows(HAVING_SCHEMA, UNSUPPORTED_HAVING);
+    assert_outcomes(
+        HAVING_SCHEMA,
+        "
+SELECT store_id, SUM(price) AS total FROM sales GROUP BY store_id HAVING total > 0 | unknown column
+SELECT a.store_id FROM sales a JOIN sales b ON a.qty = b.qty GROUP BY a.store_id HAVING qty > 0 | ambiguous column
+SELECT store_id FROM sales GROUP BY store_id HAVING SUM(qty) > '1.5' | rejected
+SELECT store_id FROM sales GROUP BY store_id HAVING MAX(day) = 1 | rejected
+SELECT store_id FROM sales GROUP BY store_id HAVING MAX(tag) = 'a' | rejected
+",
+    );
+    for (predicate, actual) in [("COUNT(*)", SqlType::Int), ("MAX(name)", SqlType::Text)] {
+        let sql = format!("SELECT store_id FROM sales GROUP BY store_id HAVING {predicate}");
+        let err = common::lower_err(HAVING_SCHEMA, &sql);
+        assert_eq!(ir_source(&err), &IrError::PredicateNotBool { actual }, "`{sql}`");
+        assert!(predicate.starts_with(span_text(&sql, &err)), "`{sql}`: {err:?}");
+    }
 }
 
 /// Each `query | keys` row: an ORDER BY without LIMIT resolves its keys but keeps the bag of rows,

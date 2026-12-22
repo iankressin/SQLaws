@@ -247,6 +247,53 @@ fn count_star_versus_count_nullable_column() {
 }
 
 #[test]
+fn having_keeps_only_groups_whose_predicate_is_true() {
+    let orders =
+        || db(&[("orders", "customer_id int, quantity int", "10 5; 10 5; 20 NULL; NULL 0")]);
+    let units = || ucol("units");
+    let any_units = || gt(units(), int_lit(0));
+    let no_units = || unary(UnaryOp::Not, any_units());
+    let by_customer = || vec![uref("customer_id")];
+    let global = Vec::new;
+    let cases = [
+        (by_customer(), any_units(), "SUM(quantity) > 0", "10 10 2", ""),
+        (by_customer(), no_units(), "NOT (SUM(quantity) > 0)", "NULL 0 1", ""),
+        (by_customer(), gt(ucol("n"), int_lit(1)), "COUNT(*) > 1", "10 10 2", ""),
+        (by_customer(), is_null(ucol("customer_id")), "customer_id IS NULL", "NULL 0 1", ""),
+        (global(), any_units(), "SUM(quantity) > 0", "10 4", ""),
+        (global(), no_units(), "NOT (SUM(quantity) > 0)", "", ""),
+        (global(), is_null(units()), "SUM(quantity) IS NULL", "", "NULL 0"),
+        (global(), eq(ucol("n"), int_lit(0)), "COUNT(*) = 0", "", "NULL 0"),
+    ];
+    let same_as_expected = Call::new(LawName::new("same_as"))
+        .with("reference", Value::Reference("expected.sql".to_owned()));
+    for (keys, predicate, having, kept, kept_when_empty) in cases {
+        let (list, clause, columns) = if keys.is_empty() {
+            ("", "", "units int, n int")
+        } else {
+            ("customer_id, ", "GROUP BY customer_id", "customer_id int, units int, n int")
+        };
+        let sql = format!(
+            "SELECT {list}SUM(quantity) AS units, COUNT(*) AS n FROM orders {clause} HAVING {having}"
+        );
+        let totals = vec![agg_sum(uref("quantity"), "units"), agg_count_star("n")];
+        let plan = filter(aggregate(scan("orders", None), keys, totals), predicate);
+        for (mut input, kept) in [(orders().emptied(), kept_when_empty), (orders(), kept)] {
+            let expected = db(&[("expected", columns, kept)]);
+            let kept = &expected.tables[&TableName::public("expected")];
+            let replayed = input.execute(&sql).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+            assert_bag_eq(kept, &replayed).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+            input.assert_replays_to(&plan, kept);
+            input.catalog.tables.extend(expected.catalog.tables.clone());
+            input.tables.extend(expected.tables.clone());
+            let outcome =
+                pinned_outcome(&input.catalog, &plan, &same_as_expected, &input.tables, 4);
+            assert_eq!(violation_up_to(outcome, 4), None, "{sql}");
+        }
+    }
+}
+
+#[test]
 fn group_by_nullable_and_qualified_shared_name_keys_collapse_null_keys_and_preserve_sums() {
     let order_columns = "id int not null, customer_id int, amount int not null";
     let data = db(&[

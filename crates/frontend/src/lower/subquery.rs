@@ -8,7 +8,7 @@ use sqlws_ir::{
 
 use super::analyze::{Names, sql_type};
 use super::compare::Operand;
-use super::expr::ExprCx;
+use super::expr::{Aggregates, ExprCx};
 use super::from::{contains_limit, join_plan};
 use super::operators::{ComparisonOp, OperatorKind, binary_operator};
 use super::rewrite::{fold, negated_if, unwrap_nested, without_negation};
@@ -181,7 +181,7 @@ impl Lowerer<'_> {
         let (right, targets) = isolate(input, columns, outer);
         let schema = self.join_scope(&left, &right);
         let names = Names::Correlated { inner: &inner, outer, targets: &targets };
-        let mut cx = ExprCx { scope: &schema, names, aggs: None };
+        let mut cx = ExprCx { scope: &schema, names, aggs: Aggregates::Rejected };
         let matched = if let Some(operand) = test.operand {
             let eq = self.in_comparison(operand, outer, select, &mut cx)?;
             Some(if test.kind == JoinKind::Anti { true_or_unknown(eq) } else { eq })
@@ -210,6 +210,9 @@ impl Lowerer<'_> {
             return Err(self.unsupported("non-SELECT predicate subquery", query.span()));
         };
         self.reject_any(select.as_ref(), SELECT_CLAUSES)?;
+        if let Some(having) = &select.having {
+            return Err(self.unsupported("HAVING in a predicate subquery", having.span()));
+        }
         let span = select.span();
         if !self.group_by_exprs(select, span)?.is_empty() {
             return Err(self.unsupported("grouped predicate subquery", span));
