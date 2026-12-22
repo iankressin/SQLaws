@@ -61,7 +61,7 @@ macro_rules! register_dialects {
     };
 }
 
-register_dialects!(postgres);
+register_dialects!(postgres, presto);
 
 #[cfg(test)]
 pub(crate) const EXAMPLE: Dialect = Dialect {
