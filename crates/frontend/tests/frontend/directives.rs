@@ -733,6 +733,155 @@ fn prepare_query_rejects_zero_laws_and_applies_bound_precedence() {
 }
 
 #[test]
+fn cutoff_coverage_uses_the_resolved_bound_and_the_relevant_law_span() {
+    let schema = parse_schema("max_bound = 5\nt(id int, score int)");
+    let query = "SELECT id FROM t ORDER BY score LIMIT 3";
+    for (file, cli, effective) in [
+        ("", None, 5),
+        ("-- @bound 3\n", None, 3),
+        ("-- @bound 3\n", Some(4), 4),
+        ("-- @bound 4\n", Some(2), 2),
+    ] {
+        let laws = ["on_empty(no_rows)", "deterministic()", "unique(id)"];
+        let sql = format!("{file}{}", header(laws, query));
+        let result = prepare_query(&sql, &schema, cli.and_then(VerificationBound::new));
+        if effective > 3 {
+            assert_eq!(result.unwrap().spec.max_bound.get(), effective);
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(span_text(&sql, &error), "@law deterministic()");
+            assert!(error.to_string().contains(&format!("bound {effective}")), "{error}");
+            assert!(error.to_string().contains("--bound 4"), "{error}");
+        }
+    }
+    let ordinary = header(["on_empty(no_rows)", "unique(id)", "safe_division()"], query);
+    prepare_query(&ordinary, &schema, Some(VerificationBound::MIN)).unwrap();
+    let mixed = header(["safe_division()", "deterministic()"], query);
+    let error = prepare_query(&mixed, &schema, Some(VerificationBound::MIN)).unwrap_err();
+    assert_eq!(span_text(&mixed, &error), "@law deterministic()");
+    assert!(error.to_string().contains("--bound 4"), "{error}");
+}
+
+#[test]
+fn cutoff_coverage_finds_the_first_sufficient_bound_for_each_plan() {
+    let schema = parse_schema("t(id int, k int)\nu(id int)");
+    let cases = [
+        ("SELECT DISTINCT k FROM t WHERE k IS NULL ORDER BY k LIMIT 3", 4),
+        ("SELECT k, SUM(id) AS n FROM t GROUP BY k ORDER BY n LIMIT 3", 4),
+        ("SELECT k FROM t GROUP BY k ORDER BY k LIMIT 3", 4),
+        ("SELECT t.id FROM t JOIN u ON TRUE ORDER BY t.id LIMIT 3", 2),
+        ("SELECT t.id FROM t LEFT JOIN u ON TRUE ORDER BY t.id LIMIT 9", 4),
+        ("SELECT id FROM t WHERE id IN (SELECT id FROM u) ORDER BY k LIMIT 5", 6),
+        ("SELECT id FROM t WHERE NOT EXISTS (SELECT 1 FROM u) ORDER BY k LIMIT 5", 6),
+        ("SELECT id FROM t WHERE id = (SELECT id FROM u ORDER BY id LIMIT 1)", 2),
+        (
+            "WITH c AS (SELECT id FROM t ORDER BY k LIMIT 5) \
+             SELECT id FROM c ORDER BY id LIMIT 2",
+            6,
+        ),
+        (
+            "WITH c AS (SELECT id FROM t ORDER BY k LIMIT 3) \
+             SELECT COUNT(*) AS n FROM c ORDER BY n LIMIT 1",
+            4,
+        ),
+        (
+            "WITH c AS MATERIALIZED (SELECT id FROM t ORDER BY k LIMIT 4) \
+             SELECT a.id FROM c a JOIN c b ON a.id = b.id",
+            5,
+        ),
+        (
+            "WITH c AS (SELECT id FROM t ORDER BY id LIMIT 2) \
+             SELECT c.id FROM c JOIN u ON TRUE ORDER BY c.id LIMIT 10",
+            6,
+        ),
+        (
+            "WITH c AS (SELECT id FROM u ORDER BY id LIMIT 0) \
+             SELECT t.id FROM t LEFT JOIN c ON TRUE ORDER BY t.id LIMIT 3",
+            4,
+        ),
+        (
+            "WITH c AS (SELECT id FROM u WHERE id = (SELECT id FROM u ORDER BY id LIMIT 0)) \
+             SELECT t.id FROM t LEFT JOIN c ON TRUE ORDER BY t.k LIMIT 3",
+            4,
+        ),
+    ];
+    for (query, required) in cases {
+        let sql = header(["deterministic()"], query);
+        let check = |n| prepare_query(&sql, &schema, VerificationBound::new(n));
+        let error = check(required - 1).expect_err(query);
+        assert!(error.to_string().contains(&format!("--bound {required}")), "{sql}: {error}");
+        assert_eq!(check(required).unwrap().spec.max_bound.get(), required, "{sql}");
+    }
+}
+
+#[test]
+fn large_cutoffs_find_the_minimum_bound_without_overflow() {
+    let schema = parse_schema("t(id int)");
+    for (from, required) in [
+        ("t", 9_223_372_036_854_775_808_u64),
+        ("t JOIN t b ON TRUE", 3_037_000_500),
+        ("t JOIN t b ON TRUE JOIN t c ON TRUE", 2_097_152),
+    ] {
+        let query = format!("SELECT t.id FROM {from} ORDER BY t.id LIMIT {}", i64::MAX);
+        let sql = header(["deterministic()"], &query);
+        let error = prepare_query(&sql, &schema, None).unwrap_err();
+        let FrontendError::InsufficientCutoffBound { required: actual, .. } = error else {
+            panic!("{error}");
+        };
+        assert_eq!(actual.map(VerificationBound::get), usize::try_from(required).ok(), "{sql}");
+        if actual.is_none() {
+            assert!(error.to_string().contains("platform maximum"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn redundant_cutoffs_and_queries_without_rows_do_not_require_a_larger_bound() {
+    let schema = parse_schema("t(id int, k int)");
+    for query in [
+        "SELECT id FROM t ORDER BY k LIMIT 0",
+        "SELECT COUNT(*) AS n FROM t WHERE FALSE ORDER BY n LIMIT 1",
+        "WITH c AS (SELECT id FROM t ORDER BY k LIMIT 2) SELECT id FROM c ORDER BY id LIMIT 9",
+        "WITH c AS (SELECT id FROM t ORDER BY k LIMIT 0) \
+         SELECT t.id FROM t JOIN c ON TRUE ORDER BY t.id LIMIT 3",
+        "WITH c AS (SELECT id FROM t WHERE id = (SELECT id FROM t ORDER BY id LIMIT 0)) \
+         SELECT id FROM c ORDER BY id LIMIT 3",
+        "SELECT k FROM t WHERE FALSE ORDER BY k LIMIT 2",
+        "SELECT k FROM t WHERE k IS NULL ORDER BY k LIMIT 2",
+    ] {
+        let prepared = prepare(&schema, &header(["deterministic()"], query));
+        assert_eq!(prepared.spec.max_bound.get(), 3);
+    }
+}
+
+#[test]
+fn same_as_reports_the_largest_required_bound_across_queries_and_references() {
+    let schema = catalog();
+    let query = "SELECT a.id FROM orders a JOIN orders b ON TRUE ORDER BY a.id LIMIT 9";
+    let first = "same_as(\"first.sql\")";
+    let second = "same_as(\"second.sql\")";
+    let load = |path: &str| {
+        let count = if path == "first.sql" { 6 } else { 5 };
+        Ok(format!(
+            "-- @bound 1\nWITH c AS (SELECT id FROM orders ORDER BY id LIMIT {count}) \
+             SELECT id FROM c ORDER BY id LIMIT 2"
+        ))
+    };
+    for laws in [[first, second], [second, first]] {
+        let sql = header(laws, query);
+        let check = |bound| sqlws_frontend::prepare_query_with_loader(&sql, &schema, bound, load);
+        let error = check(None).unwrap_err();
+        assert_eq!(span_text(&sql, &error), "@law same_as(\"first.sql\")");
+        for detail in ["first.sql", "LIMIT 6", "bound 3", "--bound 7"] {
+            assert!(error.to_string().contains(detail), "{error}");
+        }
+        let prepared = check(VerificationBound::new(7)).unwrap();
+        assert_eq!(prepared.spec.max_bound.get(), 7);
+        assert!(prepared.spec.laws.iter().all(|law| law.prerequisite.is_some()));
+    }
+}
+
+#[test]
 fn prepare_query_binds_one_claim_per_directive_in_order_and_across_lines() {
     let laws = [
         "unique(id, nulls_distinct = false)",

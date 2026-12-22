@@ -1,0 +1,12 @@
+[[tables]]
+name = "players"
+columns = [
+  { name = "player_id", type = "int", nullable = false },
+  { name = "team_id", type = "int" },
+  { name = "score", type = "int" },
+]
+
+[[axioms]]
+kind = "unique"
+table = "players"
+columns = ["player_id"]

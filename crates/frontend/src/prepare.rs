@@ -16,6 +16,7 @@ use crate::lower::{
 use crate::schema::SchemaSpec;
 use crate::span::TextSpan;
 
+mod cutoff;
 mod scope;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,6 +81,7 @@ pub(crate) fn without_references(_path: &str) -> io::Result<String> {
 pub(crate) struct LawInputs<'a> {
     schema: &'a SchemaSpec,
     laws: Vec<DeclaredLaw<'a>>,
+    cutoff_laws: Vec<DeclaredLaw<'a>>,
     query: LoweredQuery,
     zero_divisors: Option<Vec<ZeroDivisorSite>>,
     parameters: Vec<ResolvedParameter>,
@@ -96,14 +98,19 @@ impl<'a> LawInputs<'a> {
         if laws.is_empty() {
             return Err(FrontendError::NoLawsDeclared);
         }
-        let needs = laws
-            .iter()
-            .map(|law| query_input(law.call.law()).map_err(|error| law_error(error, law.span)))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut needs = Vec::with_capacity(laws.len());
+        let mut cutoff_laws = Vec::new();
+        for &law in &laws {
+            let need = query_input(law.call.law()).map_err(|error| law_error(error, law.span))?;
+            if need == QueryInput::CutoffRows {
+                cutoff_laws.push(law);
+            }
+            needs.push(need);
+        }
         let lower = |parameters: &Parameters| lower_inputs(sql, schema, &needs, parameters);
         let ((query, zero_divisors), parameters) = parameters.resolve(sql, schema, lower)?;
         let statement = TextSpan { offset: 0, len: sql.len() };
-        Ok(Self { schema, laws, query, zero_divisors, parameters, statement })
+        Ok(Self { schema, laws, cutoff_laws, query, zero_divisors, parameters, statement })
     }
 
     pub(crate) fn parameters(&self) -> &[ResolvedParameter] {
@@ -122,12 +129,13 @@ impl<'a> LawInputs<'a> {
         bound: Option<VerificationBound>,
         load: impl FnMut(&str) -> io::Result<String>,
     ) -> Result<PreparedQuery, FrontendError> {
-        let Self { schema, laws, query, zero_divisors, parameters: _, statement } = self;
+        let Self { schema, laws, cutoff_laws, query, zero_divisors, statement, .. } = self;
+        let max_bound = bound.unwrap_or_else(|| schema.default_max_bound());
         let references = load_references(&laws, schema, statement, load)?;
         let laws = bind_laws(&laws, &query, schema, &references, zero_divisors.as_deref())?;
+        cutoff::check(&cutoff_laws, &query.plan, &references, max_bound, statement)?;
         let LoweredQuery { plan, output_schema } = query;
         let (catalog, axioms) = scope::inputs(&plan, &laws, schema.catalog(), schema.axioms());
-        let max_bound = bound.unwrap_or_else(|| schema.default_max_bound());
         let spec = VerificationSpec { catalog, axioms, laws, max_bound };
         Ok(PreparedQuery { plan, output_schema, spec })
     }
@@ -139,11 +147,11 @@ fn lower_inputs(
     needs: &[QueryInput],
     parameters: &Parameters,
 ) -> Result<(LoweredQuery, Option<Vec<ZeroDivisorSite>>), FrontendError> {
-    use QueryInput::{CheckedRows, Descriptor, Rows, ZeroDivisors};
+    use QueryInput::{CheckedRows, CutoffRows, Descriptor, Rows, ZeroDivisors};
     let mut projection = ProjectionUse::Operands;
     for need in needs {
         match need {
-            Rows | CheckedRows | Descriptor => projection = ProjectionUse::Original,
+            Rows | CheckedRows | CutoffRows | Descriptor => projection = ProjectionUse::Original,
             ZeroDivisors => {}
         }
     }
@@ -151,7 +159,7 @@ fn lower_inputs(
         let (query, sites) = lower_zero_divisors(sql, schema, projection, parameters)?;
         return Ok((query, Some(sites)));
     }
-    let query = if needs.contains(&CheckedRows) {
+    let query = if needs.contains(&CheckedRows) || needs.contains(&CutoffRows) {
         lower_checked_sql(sql, schema, parameters)?
     } else if needs.contains(&Rows) {
         lower_sql(sql, schema, parameters)?
@@ -216,7 +224,7 @@ fn bind_laws(
 #[cfg(test)]
 mod tests {
     use sqlws_ir::LawName;
-    use sqlws_laws::QueryInput::{CheckedRows, Descriptor, Rows, ZeroDivisors};
+    use sqlws_laws::QueryInput::{CheckedRows, CutoffRows, Descriptor, Rows, ZeroDivisors};
     use sqlws_laws::Value;
 
     use super::*;
@@ -247,7 +255,9 @@ mod tests {
         }
         let opaque = "SELECT x IS NULL AS b FROM t";
         assert!(lower_inputs(opaque, &schema, &[Rows], &parameters).is_ok());
-        for pair in [[Rows, CheckedRows], [CheckedRows, Rows], [Rows, ZeroDivisors]] {
+        for pair in
+            [[Rows, CheckedRows], [CheckedRows, Rows], [Rows, CutoffRows], [Rows, ZeroDivisors]]
+        {
             let error = lower_inputs(opaque, &schema, &pair, &parameters).unwrap_err();
             assert!(error.to_string().contains("opaque_nulls"));
         }
@@ -257,7 +267,7 @@ mod tests {
     fn operands_cannot_replace_the_original_projection() {
         let schema = schema();
         let parameters = Parameters::default();
-        let pairs = [Descriptor, Rows, CheckedRows]
+        let pairs = [Descriptor, Rows, CheckedRows, CutoffRows]
             .into_iter()
             .flat_map(|input| [[input, ZeroDivisors], [ZeroDivisors, input]]);
         for pair in pairs {

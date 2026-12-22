@@ -106,7 +106,9 @@ SELECT team_id AS team FROM players ORDER BY team_id DESC;
 
 Each row must occur equally often in both results. sqlws matches values by position, including NULLs. The widths must agree and each pair of types must be comparable. An integer and an equivalent numeric compare equal. Use [`returns`](#returns) as well if the caller relies on names or types.
 
-A reference is one SELECT under the same schema, axioms and bound. Only directives on the query being checked apply. Keep the files in a trusted local directory. Use a relative path to a `.sql` or `.pgsql` file up to 4 MiB inside the query directory. For stdin or `--query`, paths start in the current directory. If a tie at a `LIMIT` cutoff can change either result, sqlws reports the comparison as inconclusive (exit 2). [How the comparison works](docs/adr/0018-result-comparison.md).
+A reference is one SELECT under the same schema, axioms and bound. Only directives on the query being checked apply. Keep the files in a trusted local directory. Use a relative path to a `.sql` or `.pgsql` file up to 4 MiB inside the query directory. For stdin or `--query`, paths start in the current directory.
+
+If the bound is too small to exercise a `LIMIT` in **either statement**, sqlws exits with code 2 and suggests a sufficient bound. This includes limits in the reference alone. Once the bound is sufficient, a tie that can change either result still makes the comparison inconclusive (exit 2). [How the comparison works](docs/adr/0018-result-comparison.md).
 
 Save both files before checking a rewrite in the editor. The checker compares the saved inputs with the editor’s copy. If they differ, save the query again to check the latest version.
 
@@ -130,7 +132,15 @@ ORDER BY score DESC NULLS LAST, player_id LIMIT 1;
 
 **PASS** when `player_id` is unique and non-NULL. Selecting just `score` also passes without the tiebreaker because tied players show the same score. A query can pass even if it returns no rows. This law makes no promise about how many winners there should be.
 
-For grouped reports, adding every grouping column to the sort breaks ties between groups. Choose a bound large enough to exercise the cutoff. For example, `LIMIT 10` over a single table with a bound of three can never drop a row. Both `deterministic()` and `same_as` can pass at that bound and find a difference at a larger one.
+For grouped reports, adding every grouping column to the sort breaks ties between groups. To test `LIMIT 3`, there must be room for a fourth row or group. When the bound is too small, sqlws exits with code 2 and tells you how to raise it.
+
+Suppose `players` has a unique, non-NULL `player_id` and nullable `team_id` and `score`. All three checks below exit with code 2 at the default bound of 3. Rerun with `--bound 4` or add `-- @bound 4` to the checked file. Each check then finds a four-player counterexample and exits with code 1.
+
+| Check | What the fourth player can reveal |
+| --- | --- |
+| `deterministic()` on `SELECT player_id, score FROM players ORDER BY score DESC LIMIT 3` | Two players tied for third can swap places in the result. |
+| `same_as` comparing the three lowest scores (`ORDER BY score ASC, player_id LIMIT 3`) with the three highest (`ORDER BY score DESC, player_id LIMIT 3`) | The queries can return different players even though both sorts break ties. |
+| `deterministic()` on `SELECT team_id, SUM(score) AS total FROM players GROUP BY team_id ORDER BY total DESC LIMIT 3` | Four teams can have a tie for third by total score. |
 
 ### `on_empty`
 
@@ -675,11 +685,13 @@ Use `--bound N` to set the maximum rows per table for this run. The CLI flag tak
 | --- | --- |
 | `0` | All laws hold within the bound. |
 | `1` | At least one law failed. The report shows the mismatch or a counterexample. |
-| `2` | The check could not finish. Look for invalid input, unsupported SQL, a file error or a solver error. |
+| `2` | The check could not finish. Possible causes include an insufficient bound for a `LIMIT`, an inconclusive comparison, invalid input, unsupported SQL, a file error or a solver error. |
+
+For an insufficient bound, `sqlws check` leaves stdout empty and reports the law, the affected query or reference, the `LIMIT` and a suggested `--bound` on stderr. If the required bound exceeds the platform maximum, the message gives that maximum. sqlws never raises the bound automatically. Remove a lower CLI override if you want the file’s `-- @bound` to take effect.
 
 ### Application commands
 
-`sqlws verify-json` reads one versioned request from stdin and writes one JSON reply. Pass either `{"toml": "…"}` with the contents of the schema file, or a structured schema using the same table and axiom fields. A query supplies laws separately and must omit `@law` and `@bound` directives.
+`sqlws verify-json` reads one versioned request from stdin and writes one JSON reply. Pass either `{"toml": "…"}` with the contents of the schema file, or a structured schema using the same table and axiom fields. A query supplies laws separately and must omit `@law` and `@bound` directives. If a `LIMIT` needs a larger bound, set the query’s `bound` field to the suggested value.
 
 ```sh
 sqlws verify-json <<'JSON'
@@ -1001,7 +1013,11 @@ A check needs the tables read by the query and the law, plus any tables their co
 
 For dates, timestamps and exact numerics, `sqlws` models PostgreSQL 16 values. Session-dependent results use the settings in your schema. The model ignores timestamp column precision and numeric display scale.
 
-For [ordered limits](docs/adr/0012-ordered-limit.md), the verifier checks every permitted choice among tied rows at the cutoff. PostgreSQL can return a different tied row when you replay a counterexample. Add a unique final sort key to make the result deterministic. A limit above the maximum number of rows at the chosen bound cannot drop a row in that check.
+For [ordered limits](docs/adr/0012-ordered-limit.md), the verifier checks every permitted choice among tied rows at the cutoff. PostgreSQL can return a different tied row when you replay a counterexample. Add a unique final sort key to make the result deterministic.
+
+Before solving `deterministic()` or `same_as`, sqlws checks how many rows can reach each `LIMIT`, including those in CTEs, scalar subqueries and references. A scan can supply up to the bound. Grouping can produce at most one group per input row. Joining two scans can produce up to four rows at bound 2, enough to exercise `LIMIT 3`. These are upper bounds. Filters, duplicate values, join conditions and schema constraints may leave fewer matching rows.
+
+The suggested bound is the smallest one that gives every relevant cutoff room to exclude a row. `LIMIT 0` always returns an empty result. A limit that could never drop a row also needs no increase. For example, a global aggregate returns one row even on empty input, and an outer `LIMIT 5` can never trim the result of an inner `LIMIT 2`. The inner cutoff still needs coverage.
 
 ### Text ordering
 

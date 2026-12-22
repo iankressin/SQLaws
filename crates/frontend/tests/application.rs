@@ -6,16 +6,16 @@ use std::io::{self, ErrorKind};
 use serde::Deserialize;
 use serde::de::value::{Error as ValueError, MapDeserializer};
 use sqlws_frontend::application::{
-    AdapterColumn, AdapterTable, ApplicationQuery, AxiomCall, Call, LawCall, SchemaInput, Value,
-    prepare, prepare_with_loader,
+    AdapterColumn, AdapterTable, ApplicationQuery, AxiomCall, Call, LawCall, ParameterSpec,
+    SchemaInput, Value, prepare, prepare_with_loader,
 };
 use sqlws_frontend::{
     FrontendError, NumericError, PreparedQuery, SchemaSpec, TextSpan, directive_laws,
     parse_schema_toml, prepare_query_with_loader,
 };
 use sqlws_ir::{
-    Catalog, Claim, ColumnDef, ColumnName, ColumnRef, IrError, LawName, NumericTypmodError,
-    SqlType, TableName, TableSchema, VerificationBound,
+    Catalog, Claim, ColumnDef, ColumnName, ColumnRef, IrError, LawName, Literal,
+    NumericTypmodError, SqlType, TableName, TableSchema, VerificationBound,
 };
 use sqlws_laws::{FilterRefusal, Form, LawError};
 
@@ -275,6 +275,57 @@ fn separate_laws_read_reference_queries_through_the_loader() {
     assert_eq!(denied, refused("access denied"));
     let empty = prepare_with_loader(SELECT_ORDERS, &schema, &laws, None, |_| Ok(String::new()));
     assert_eq!(empty, refused("query contains no SQL statement"));
+}
+
+#[test]
+fn separate_laws_check_cutoffs_at_bind_time_on_both_sides() {
+    let schema = schema("max_bound = 3\n", &[]);
+    let laws = [law_call("kind = 'same_as'\nreference = 'before.sql'")];
+    let limited = "SELECT id, amount FROM orders ORDER BY amount LIMIT 3";
+    for (sql, reference, path) in
+        [(limited, SELECT_ORDERS, None), (SELECT_ORDERS, limited, Some("before.sql"))]
+    {
+        let bind = |bound| {
+            let parsed = ApplicationQuery::parse(sql, &schema, &laws).unwrap();
+            parsed.bind_with_loader(bound, |_| Ok(format!("-- @bound 99\n{reference}")))
+        };
+        for bound in [None, VerificationBound::new(2)] {
+            let expected = FrontendError::InsufficientCutoffBound {
+                law: LawName::new("same_as"),
+                reference: path.map(str::to_owned),
+                limit: 3,
+                bound: bound.unwrap_or_else(|| schema.default_max_bound()),
+                required: VerificationBound::new(4),
+                span: TextSpan { offset: 0, len: sql.len() },
+            };
+            assert_eq!(bind(bound).unwrap_err(), expected, "{sql}");
+        }
+        let prepared = bind(VerificationBound::new(4)).unwrap();
+        assert_eq!(prepared.spec.max_bound.get(), 4);
+        assert!(prepared.spec.laws[0].prerequisite.is_some());
+    }
+}
+
+#[test]
+fn a_fixed_limit_uses_its_parameter_value_for_cutoff_coverage() {
+    let schema = schema("max_bound = 4\n", &[]);
+    let laws = [call("deterministic", &[])];
+    let sql = "SELECT id FROM orders ORDER BY amount LIMIT $1";
+    let bind = |limit| {
+        let params = [ParameterSpec {
+            position: std::num::NonZeroUsize::MIN,
+            name: None,
+            ty: None,
+            nullable: None,
+            fixed: Some(Literal::Int(limit)),
+        }];
+        ApplicationQuery::parse_with_params(sql, &schema, &laws, &params).unwrap().bind(None)
+    };
+    for limit in [0, 3] {
+        assert_eq!(bind(limit).unwrap().spec.max_bound.get(), 4);
+    }
+    let error = bind(4).unwrap_err();
+    assert!(error.to_string().contains("bound to at least 5"), "{error}");
 }
 
 #[test]
