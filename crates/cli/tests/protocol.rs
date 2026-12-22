@@ -50,6 +50,42 @@ fn omitted_and_null_sessions_keep_the_default_dialect() {
 }
 
 #[test]
+fn single_catalog_queries_and_application_axioms_share_the_schema_in_both_wire_forms() {
+    let adapter = json!({
+        "session":{"dialect":"presto", "catalog":"store", "schema":"sales"},
+        "tables":[{"name":"offers","columns":[
+            {"name":"id","type":"int","nullable":false},
+            {"name":"amount","type":"numeric(3,2)","nullable":false}
+        ]}]
+    });
+    let file = json!({"toml":include_str!("fixtures/sql/presto/presto.toml")});
+    for schema in [file, adapter] {
+        let mut input = json!({
+            "version":1, "schema":schema,
+            "axioms":[{"kind":"unique", "table":"OFFERS", "columns":["ID"]}],
+            "queries":[{
+                "sql":"SELECT CAST(? AS BIGINT) AS tag, o.amount AS total FROM store.sales.offers o WHERE o.id = ?",
+                "bound":2,
+                "projection":[{"field":"totalValue","column":"TOTAL"}],
+                "parameters":[{"position":2,"type":"int","fixed":{"Int":"42"}}],
+                "laws":[{"kind":"finite","column":"TOTAL"},{"kind":"not_null","column":"tag"}]
+            }]
+        });
+        let reply = exchange(&input.to_string(), ExitStatus::Pass);
+        let report = &reply["reports"][0];
+        assert_eq!(report["assumptions"][0]["label"]["on"], "sales.offers");
+        assert_eq!(report["results"][0]["outcome"]["Proven"]["bound"], 2);
+        let example = &report["results"][1]["outcome"]["Violated"]["counterexample"];
+        assert_eq!(example["parameters"], json!({"1":"Null","2":{"Int":"42"}}));
+        assert_eq!(example["inputs"]["sales.offers"]["rows"][0]["cells"][0]["Int"], "42");
+        input["queries"][0]["sql"] = json!("SELECT id FROM wrong.sales.offers");
+        let refusal = exchange(&input.to_string(), ExitStatus::Error);
+        assert!(refusal["error"]["message"].as_str().unwrap().contains("cross-catalog"));
+        assert!(refusal.get("reports").is_none());
+    }
+}
+
+#[test]
 fn adapter_assumptions_and_application_reasons_reach_the_report() {
     let mut input = request();
     input["schema"]["axioms"] = json!([{"kind":"not_null","table":"items","column":"id"}]);

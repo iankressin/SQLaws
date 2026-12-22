@@ -13,6 +13,13 @@ use sqlws_rs::{
 };
 
 const SCHEMA: &str = include_str!("fixtures/schema.toml");
+const OFFERS: &str = r#"
+max_bound = 2
+tables = [
+  { name = "offers", columns = [{ name = "price", type = "numeric(38,2)", nullable = false }] },
+  { name = "orders", columns = [{ name = "id", type = "int" }] },
+]
+"#;
 const REPORT: &str = "SELECT o.order_id, COUNT(*) AS payment_count
     FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id";
 
@@ -39,23 +46,16 @@ fn annotated_and_application_results_agree() {
     assert!(text.contains("Query output (1 row)\n    id = <NULL>"), "{text}");
 }
 
+fn rows(result: &ReportedResult) -> &Counterexample {
+    let ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) = &result.outcome
+    else {
+        panic!("expected row evidence for {result:?}");
+    };
+    counterexample
+}
+
 #[test]
 fn explicit_postgres_matches_the_default_for_scoped_laws_and_parameters() {
-    fn rows(result: &ReportedResult) -> &Counterexample {
-        let ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) = &result.outcome
-        else {
-            panic!("expected row evidence for {result:?}");
-        };
-        counterexample
-    }
-
-    let schema = r#"
-max_bound = 2
-tables = [
-  { name = "offers", columns = [{ name = "price", type = "numeric(38,2)", nullable = false }] },
-  { name = "orders", columns = [{ name = "id", type = "int" }] },
-]
-"#;
     let run = |toml: &str| {
         let verifier = Verifier::from_toml(toml).unwrap();
         let sql = "SELECT price FROM offers WHERE price = $1";
@@ -72,8 +72,8 @@ tables = [
             ])
             .unwrap()
     };
-    let reports = run(schema);
-    assert_eq!(reports, run(&format!("{schema}\n[session]\ndialect = 'postgres'")));
+    let reports = run(OFFERS);
+    assert_eq!(reports, run(&format!("{OFFERS}\n[session]\ndialect = 'postgres'")));
     let [one, two, empty] = reports.as_slice() else { panic!("expected three reports") };
     assert_eq!([one.bound.get(), two.bound.get()], [1, 2]);
     assert!(matches!(
@@ -89,6 +89,27 @@ tables = [
     assert_eq!(count.inputs.len(), 2);
     assert_eq!(count.parameters[&empty.parameters[0].position], CellValue::Null);
     assert!(count.output.rows.is_empty());
+}
+
+#[test]
+fn presto_folds_projection_names_and_keeps_decimals_finite_across_law_scopes() {
+    let sql = r#"SELECT price AS "OfferPrice" FROM offers"#;
+    let laws = [preserves_count("orders", CountOptions::default()), finite(column("OfferPrice"))];
+    let default = Verifier::from_toml(OFFERS).unwrap().verify(sql, &laws).unwrap();
+    let non_finite = rows(&default.results[1]);
+    assert_eq!(non_finite.inputs.len(), 1);
+    assert_eq!(non_finite.output.columns, [ColumnName::new("OfferPrice")]);
+    assert_eq!(format_cell(&non_finite.output.rows[0].cells[0]), "NaN");
+
+    let schema =
+        format!("{OFFERS}\n[session]\ndialect = 'presto'\ncatalog = 'store'\nschema = 'sales'");
+    let report = Verifier::from_toml(&schema).unwrap().verify(sql, &laws).unwrap();
+    let count = rows(&report.results[0]);
+    assert_eq!(count.inputs.len(), 2);
+    assert_eq!(count.output.columns, [ColumnName::new("offerprice")]);
+    assert!(
+        matches!(report.results[1].outcome, ReportOutcome::Proven { bound, .. } if bound == report.bound)
+    );
 }
 
 #[test]

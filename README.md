@@ -2,7 +2,7 @@
 
 **Find the rows that break your SQL.**
 
-`sqlws` is a static verifier for PostgreSQL queries. Write a rule in a `-- @law` comment and give it your schema. It finds a counterexample or proves the rule up to a row limit. Checks run locally without a database or test fixtures.
+`sqlws` is a static verifier for PostgreSQL and [PrestoDB](#prestodb) queries. Write a rule in a `-- @law` comment and give it your schema. It finds a counterexample or proves the rule up to a row limit. Checks run locally without a database or test fixtures.
 
 [Laws](#laws) · [Industry examples](#industry-examples) · [Getting started](#getting-started) · [Check your own SQL](#check-your-own-sql) · [Editor setup](#check-on-save) · [Reference](#reference)
 
@@ -435,6 +435,51 @@ sqlws check --schema schema.toml queries/order_report.sql
 
 Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) includes CTEs, inner and left joins, filters, `DISTINCT`, grouping, aggregates and `ORDER BY` with an optional `LIMIT`. Queries with `HAVING` or window functions exit with code `2`.
 
+### PrestoDB
+
+Select `presto` in the schema. This example uses [PrestoDB 0.300](https://github.com/prestodb/presto/releases/tag/0.300) with `parse_decimal_literals_as_double = false`. PostgreSQL remains the default when `dialect` is omitted.
+
+Save the following as `shop.toml`. The catalog and default schema are required.
+
+```toml
+[session]
+dialect = "presto"
+catalog = "shop"
+schema = "sales"
+
+[[tables]]
+name = "orders"
+columns = [
+  { name = "merchant_id", type = "int", nullable = false },
+  { name = "total", type = "numeric(12,2)", nullable = false },
+]
+```
+
+Save this query as `top_merchant.sql`. It reports the merchant with the largest single order and counts all orders for that merchant.
+
+```sql
+-- @law unique(merchant_id)
+-- @law not_null(order_count)
+-- @law finite(largest_order)
+-- @law deterministic()
+SELECT merchant_id, COUNT(*) AS order_count, MAX(total) AS largest_order
+FROM shop.sales.orders
+GROUP BY merchant_id
+ORDER BY largest_order DESC, merchant_id
+LIMIT 1
+```
+
+```sh
+sqlws check --schema shop.toml --bound 2 top_merchant.sql
+```
+
+All four laws pass at bound two. Remove `, merchant_id` from the `ORDER BY` and run it again. Two merchants can have the same largest order, so either can win the tie and `deterministic()` fails.
+
+- SQLws `int`, `bool` and `text` model BIGINT, BOOLEAN and VARCHAR values. Use `numeric(p,s)` for finite DECIMAL with `1 ≤ p ≤ 38` and `0 ≤ s ≤ p`. Declare `nullable = false` only when the source guarantees it. `finite` also rejects NULL.
+- `orders`, `sales.orders` and `shop.sales.orders` resolve to the same input here. A column or wildcard qualifier can use the parts visible in `FROM`. An alias hides the original name. Names are case-insensitive even inside double quotes. SQLws reports them in lowercase. Cross-catalog reads and names that collide after folding are rejected.
+- [NULLs sort last](https://github.com/prestodb/presto/blob/0.300/presto-docs/src/main/sphinx/sql/select.rst#L614-L620) for both ascending and descending keys unless you specify otherwise. With prices NULL and 9, `ORDER BY price DESC LIMIT 1` selects 9. PostgreSQL selects NULL.
+- Use explicit aliases for computed outputs. Quote reserved names with double quotes. Use LF or CRLF line endings. See the [supported subset](#supported-sql-subset) for excluded operations and the [application guide](docs/application-queries.md#prestodb-parameters) for `?` parameters.
+
 ### Check a query from Rust
 
 Use the `sqlws-rs` library in your application's tests. Until it is published, add it as a path dependency on a checkout of this repository. Adjust the path to match your checkout.
@@ -545,7 +590,7 @@ For Prisma, use `sqlws.fromPrisma({ schemaFile: "schema.toml" })` and pass a [re
 
 ### Check parameterized statements
 
-Application queries use PostgreSQL placeholders. Each position is symbolic by default, including `NULL`. The verifier uses the same `$1` for every row and every law probe. `$2` can vary independently. The sample values an ORM binds while constructing SQL do not restrict the proof.
+PostgreSQL statements use numbered placeholders. [PrestoDB statements](docs/application-queries.md#prestodb-parameters) use a separate `?` for each position. Each position is symbolic by default, including `NULL`. The verifier uses the same `$1` for every row and every law probe. `$2` can vary independently. The sample values an ORM binds while constructing SQL do not restrict the proof.
 
 ```rust
 use sqlws_rs::{Param, Verifier, laws::unique, sql::column, with_params};
@@ -734,11 +779,11 @@ Put at least one `-- @law` above the statement. A law can span consecutive `--` 
 
 An **axiom** describes a constraint you assume about the inputs. A **law** describes what you want to prove about the output. For a primary key, combine `nullable = false` with a `unique` axiom. For a nullable PostgreSQL `UNIQUE` constraint with the default treatment of nulls, set `nulls_distinct = true`.
 
-The schema requires a nonempty `tables` array. Optional top-level keys are `axioms`, `max_bound` and `session`. Put `max_bound` before the first table header. Unknown keys cause an error. See [dates and times](#dates--times) for session settings.
+The schema requires a nonempty `tables` array. Optional top-level keys are `axioms`, `max_bound` and `session`. Put `max_bound` before the first table header. Unknown keys cause an error. Use `[session].dialect` to select `postgres` (the default) or [`presto`](#prestodb). See [dates and times](#dates--times) for PostgreSQL session settings.
 
-Each table has a `name`, `columns` and an optional `schema` (default `"public"`). Columns have a `name`, `type` and optional `nullable` (default `true`). Names keep their exact case. Quote mixed-case identifiers and names containing dots in SQL.
+Each table has a `name`, `columns` and an optional `schema`. Columns have a `name`, `type` and optional `nullable` (default `true`). For PostgreSQL, schema names default to `"public"` and catalog names keep their exact case. Quote mixed-case identifiers and names containing dots in SQL. For PrestoDB, tables and axioms use `[session].schema` wherever the table below lists `"public"` as the default.
 
-Supported column types are `int`, `bool`, `text`, [`numeric`, `numeric(p)`, `numeric(p,s)`](#exact-numerics-numeric), `date`, `timestamp`, `timestamptz` and [`opaque`](#opaque-columns-opaque).
+PostgreSQL column types are `int`, `bool`, `text`, [`numeric`, `numeric(p)`, `numeric(p,s)`](#exact-numerics-numeric), `date`, `timestamp`, `timestamptz` and [`opaque`](#opaque-columns-opaque).
 
 | Axiom `kind` | Required fields | Optional fields & behavior |
 | :--- | :--- | :--- |
@@ -781,6 +826,9 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators, `numrange` |
+| **[PrestoDB 0.300](#prestodb)** · `[session]` `dialect = "presto"` with `catalog` and `schema` | Other catalogs, PostgreSQL session settings, unmodeled casts and coercions |
+| Single `SELECT`, ordinary CTEs, projections, `DISTINCT`, `WHERE`, inner and left joins with `ON`, `GROUP BY`, `COUNT`, `MIN`, `MAX`, `ORDER BY` with optional integer `LIMIT`. NULLs sort last by default in both directions. | Unordered limits, parameterized limits, `OFFSET`, `USING`, materialized CTEs, subqueries in predicates, `SUM`, `AVG`, arithmetic and division checks |
+| Case-insensitive names, double quotes, one to three table name parts, `?` application parameters, booleans, BIGINT, text equality, finite DECIMAL up to precision 38, exact casts and three-valued predicates | `$1`, `::`, temporal and range types, patterns, exponent notation, decimal rounding, nonfinite values and symbolic decimals without a fixed precision and scale |
 <!-- sql:end -->
 
 ### Subquery predicates

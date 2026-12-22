@@ -1,0 +1,19 @@
+[session]
+dialect = "presto"
+catalog = "store"
+schema = "sales"
+
+[[tables]]
+name = "offers"
+columns = [
+  { name = "id", type = "int", nullable = false },
+  { name = "price", type = "int" },
+  { name = "amount", type = "numeric(3,2)", nullable = false },
+]
+
+[[tables]]
+name = "bids"
+columns = [
+  { name = "offer_id", type = "int", nullable = false },
+  { name = "price", type = "int", nullable = false },
+]

@@ -45,6 +45,27 @@ test("raw SQL finds the unpaid order and proves the corrected report", async () 
   assert.equal(proven.bound, 3)
 })
 
+test("a Presto schema binds anonymous parameters and checks finite decimals", async () => {
+  const schema = new URL("../../../crates/cli/tests/fixtures/sql/presto/presto.toml", import.meta.url)
+  const verifier = await sqlws.fromFile(schema)
+  const query = sqlws.withParams(
+    "SELECT CAST(? AS BIGINT) AS tag, amount FROM store.sales.offers WHERE id = ?",
+    [sqlws.symbolic(), sqlws.fixed(42)],
+  )
+  const report = await verifier.verifySql(query, (law) => [law.finite("AMOUNT"), law.notNull("tag")], { bound: 2 })
+  assert.deepEqual(statuses(report), ["proven", "violated"])
+  assert.deepEqual(report.parameters.map((parameter) => parameter.position), [1, 2])
+  const tag = report.results[1]
+  assert.ok(tag?.status === "violated")
+  assert.equal(tag.counterexample.parameters.get(1), "Null")
+  assert.deepEqual(tag.counterexample.parameters.get(2), { Int: "42" })
+  assert.deepEqual(tag.counterexample.inputs.get("sales.offers")?.rows[0]?.[0], { Int: "42" })
+  await assert.rejects(verifier.verifySql("SELECT id FROM offers WHERE id = $1", (law) => [law.unique("id")]), {
+    name: "CheckError",
+    message: /anonymous/,
+  })
+})
+
 test("Drizzle finds the unpaid order and proves the corrected report", async () => {
   const verifier = await sqlws.fromDrizzle({ tables: { orders, payments } })
   const check = (query: ReturnType<typeof orderReport>) =>
