@@ -1,9 +1,10 @@
 use std::fmt;
 
-use sqlparser::ast::{CharacterLength, DataType, ExactNumberInfo, TimezoneInfo};
+use sqlparser::ast::{CharacterLength, DataType, TimezoneInfo};
 use sqlws_ir::{NumericTypmod, SqlType};
 
 use super::temporal::{TemporalType, rounding_precision};
+use crate::dialects::numeric_typmod;
 use crate::numeric::NumericError;
 
 const MAX_VARCHAR_LENGTH: u64 = 10_485_760;
@@ -177,14 +178,4 @@ const fn is_valid_varchar_length(length: Option<&CharacterLength>) -> bool {
         }
         Some(CharacterLength::IntegerLength { unit: Some(_), .. } | CharacterLength::Max) => false,
     }
-}
-
-// PostgreSQL: reads numeric(p) as numeric(p,0).
-fn numeric_typmod(info: &ExactNumberInfo) -> Result<Option<NumericTypmod>, NumericError> {
-    let (precision, scale) = match *info {
-        ExactNumberInfo::None => return Ok(None),
-        ExactNumberInfo::Precision(precision) => (precision, 0),
-        ExactNumberInfo::PrecisionAndScale(precision, scale) => (precision, scale),
-    };
-    Ok(Some(NumericTypmod::from_raw(precision, scale)?))
 }

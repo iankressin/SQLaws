@@ -6,6 +6,7 @@ use sqlws_laws::{Call, OutputContract, Param, Params, TableRef, Value};
 use super::directive_laws;
 use super::scan::closing_quote;
 use super::split_bare_word;
+use crate::directives::DirectiveContext;
 
 mod output;
 
@@ -84,6 +85,8 @@ pub(crate) enum GrammarError {
     CatalogQualifiedColumn,
     #[error("catalog-qualified table name is not supported; expected table or schema.table")]
     CatalogQualifiedTable,
+    #[error("cross-catalog reference in directive")]
+    CrossCatalog,
     #[error("unexpected trailing token `{0}`")]
     TrailingToken(String),
 }
@@ -103,11 +106,16 @@ fn law_list() -> String {
     alternatives(&names.iter().map(LawName::as_str).collect::<Vec<_>>())
 }
 
-pub(crate) fn parse_args(law: &LawName, params: &Params, text: &str) -> Result<Call, GrammarError> {
+pub(super) fn parse_args(
+    context: DirectiveContext<'_>,
+    law: &LawName,
+    params: &Params,
+    text: &str,
+) -> Result<Call, GrammarError> {
     let mut reader = Reader {
         law,
         params,
-        cursor: Cursor { rest: text },
+        cursor: Cursor { context, rest: text },
         values: BTreeMap::new(),
         filled: 0,
         remaining_columns: None,
@@ -269,6 +277,7 @@ const fn first_field(param: &Param) -> &'static str {
 }
 
 struct Cursor<'a> {
+    context: DirectiveContext<'a>,
     rest: &'a str,
 }
 
@@ -288,7 +297,7 @@ impl<'a> Cursor<'a> {
         let Some(quoted) = self.rest.strip_prefix('"') else {
             return Err(GrammarError::ExpectedReference);
         };
-        self.quoted_ident(quoted).map_err(|_| GrammarError::ExpectedReference)
+        self.quoted_text(quoted).map_err(|_| GrammarError::ExpectedReference)
     }
 
     fn column(&mut self) -> Result<ColumnName, GrammarError> {
@@ -348,6 +357,10 @@ impl<'a> Cursor<'a> {
         match self.dotted_name(2)?.as_slice() {
             [table] => Ok(table_ref(None, table)),
             [schema, table] => Ok(table_ref(Some(schema.as_str()), table)),
+            [catalog, schema, table] if self.context.catalog.is_some() => {
+                self.check_catalog(catalog)?;
+                Ok(table_ref(Some(schema.as_str()), table))
+            }
             [] | [_, _, _, ..] => Err(GrammarError::CatalogQualifiedTable),
         }
     }
@@ -359,8 +372,16 @@ impl<'a> Cursor<'a> {
             [schema, table, column] => {
                 Ok((table_ref(Some(schema.as_str()), table), ColumnName::new(column)))
             }
+            [catalog, schema, table, column] if self.context.catalog.is_some() => {
+                self.check_catalog(catalog)?;
+                Ok((table_ref(Some(schema.as_str()), table), ColumnName::new(column)))
+            }
             [] | [_, _, _, _, ..] => Err(GrammarError::CatalogQualifiedColumn),
         }
+    }
+
+    fn check_catalog(&self, catalog: &str) -> Result<(), GrammarError> {
+        if self.context.catalog == Some(catalog) { Ok(()) } else { Err(GrammarError::CrossCatalog) }
     }
 
     fn dotted_name(&mut self, max_parts: usize) -> Result<Vec<String>, GrammarError> {
@@ -391,13 +412,14 @@ impl<'a> Cursor<'a> {
 
     fn adjacent_ident(&mut self) -> Result<String, GrammarError> {
         if let Some(quoted) = self.rest.strip_prefix('"') {
-            return self.quoted_ident(quoted);
+            let text = self.quoted_text(quoted)?;
+            return Ok(self.context.dialect.directive_ident(&text, true));
         }
-        // SQL: unquoted identifiers fold ASCII letters to lowercase.
-        self.bare_word().map(str::to_ascii_lowercase).ok_or(GrammarError::ExpectedIdentifier)
+        let word = self.bare_word().ok_or(GrammarError::ExpectedIdentifier)?;
+        Ok(self.context.dialect.directive_ident(word, false))
     }
 
-    fn quoted_ident(&mut self, quoted: &'a str) -> Result<String, GrammarError> {
+    fn quoted_text(&mut self, quoted: &'a str) -> Result<String, GrammarError> {
         let line = quoted.split_once('\n').map_or(quoted, |(before, _)| before);
         let close = closing_quote(line, '"').ok_or(GrammarError::UnterminatedQuotedIdentifier)?;
         let ident = quoted.get(..close).unwrap_or_default().replace("\"\"", "\"");
@@ -439,6 +461,7 @@ mod tests {
     use sqlws_laws::{OutputContract, Param, Params, SubjectFields, Value, names, params};
 
     use super::parse_args;
+    use crate::directives::DirectiveContext;
     use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
 
     const SPREAD: Params = Params {
@@ -484,7 +507,8 @@ mod tests {
             ),
         ];
         for (params, text, expected) in cases {
-            let parsed = parse_args(&law(), params, text).map_err(|error| error.to_string());
+            let parsed = parse_args(DirectiveContext::default(), &law(), params, text)
+                .map_err(|error| error.to_string());
             assert_eq!(parsed, expected.map_err(str::to_owned), "{text:?}");
         }
     }
@@ -500,7 +524,8 @@ mod tests {
             subject: SubjectFields::TABLE,
         };
         let text = r#"(reverse, a integer, b text, before = "x.sql", after = "y.sql")"#;
-        let parsed = parse_args(&law(), &params, text).unwrap();
+        let parse = |text| parse_args(DirectiveContext::default(), &law(), &params, text);
+        let parsed = parse(text).unwrap();
         assert_eq!(parsed.get("direction"), Some(&Value::Keyword("reverse")));
         let Some(Value::Output(OutputContract::Typed(columns))) = parsed.get("shape") else {
             panic!("missing typed output");
@@ -508,9 +533,9 @@ mod tests {
         assert_eq!(columns.len(), 2);
         assert_eq!(parsed.get("before"), Some(&Value::Reference("x.sql".to_owned())));
         assert_eq!(parsed.get("after"), Some(&Value::Reference("y.sql".to_owned())));
-        let width = parse_args(&law(), &params, "(forward, columns = 2)").unwrap();
+        let width = parse("(forward, columns = 2)").unwrap();
         assert_eq!(width.get("shape"), Some(&Value::Output(OutputContract::Width(2))));
-        let error = parse_args(&law(), &params, "(other, a)").unwrap_err();
+        let error = parse("(other, a)").unwrap_err();
         assert_eq!(error.to_string(), "expected `forward` or `reverse`");
     }
 

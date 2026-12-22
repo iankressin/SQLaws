@@ -2,12 +2,14 @@
 
 use sqlws_rs::axioms::{Interval, foreign_key, no_overlap};
 use sqlws_rs::laws::{
-    CountOptions, at_least_once, at_most_once, not_null, preserves_count, preserves_sum, unique,
+    CountOptions, at_least_once, at_most_once, finite, not_null, preserves_count, preserves_sum,
+    unique,
 };
 use sqlws_rs::sql::{TableName, column};
 use sqlws_rs::{
-    AnnotatedQuery, CheckError, ColumnName, Error, Query, RawSql, ReportOutcome, ReportViolation,
-    Result, Source, Statement, VerificationBound, Verifier, fields, parse_schema_toml,
+    AnnotatedQuery, CellValue, CheckError, ColumnName, Counterexample, Error, Param, Query, RawSql,
+    ReportOutcome, ReportViolation, ReportedResult, Result, Source, Statement, VerificationBound,
+    Verifier, fields, format_cell, parse_schema_toml, with_params,
 };
 
 const SCHEMA: &str = include_str!("fixtures/schema.toml");
@@ -35,6 +37,58 @@ fn annotated_and_application_results_agree() {
     assert!(text.contains("FAIL  not_null(id)"), "{text}");
     assert!(text.contains("id is NULL"), "{text}");
     assert!(text.contains("Query output (1 row)\n    id = <NULL>"), "{text}");
+}
+
+#[test]
+fn explicit_postgres_matches_the_default_for_scoped_laws_and_parameters() {
+    fn rows(result: &ReportedResult) -> &Counterexample {
+        let ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) = &result.outcome
+        else {
+            panic!("expected row evidence for {result:?}");
+        };
+        counterexample
+    }
+
+    let schema = r#"
+max_bound = 2
+tables = [
+  { name = "offers", columns = [{ name = "price", type = "numeric(38,2)", nullable = false }] },
+  { name = "orders", columns = [{ name = "id", type = "int" }] },
+]
+"#;
+    let run = |toml: &str| {
+        let verifier = Verifier::from_toml(toml).unwrap();
+        let sql = "SELECT price FROM offers WHERE price = $1";
+        let laws = [
+            finite(column("price")),
+            preserves_count("orders", CountOptions::default()),
+            unique(column("price")),
+        ];
+        verifier
+            .verify_all([
+                verifier.query(sql, &laws).unwrap().bound(VerificationBound::MIN),
+                verifier.query(sql, &laws).unwrap(),
+                verifier.query(with_params(sql, [Param::null()]), &laws).unwrap(),
+            ])
+            .unwrap()
+    };
+    let reports = run(schema);
+    assert_eq!(reports, run(&format!("{schema}\n[session]\ndialect = 'postgres'")));
+    let [one, two, empty] = reports.as_slice() else { panic!("expected three reports") };
+    assert_eq!([one.bound.get(), two.bound.get()], [1, 2]);
+    assert!(matches!(
+        one.results[2].outcome,
+        ReportOutcome::Proven { bound: VerificationBound::MIN, .. }
+    ));
+    let non_finite = rows(&two.results[0]);
+    assert_eq!(non_finite.inputs.len(), 1);
+    assert_eq!(format_cell(&non_finite.parameters[&two.parameters[0].position]), "NaN");
+    let duplicates = &rows(&two.results[2]).output.rows;
+    assert!(matches!(duplicates.as_slice(), [left, right] if left == right));
+    let count = rows(&empty.results[1]);
+    assert_eq!(count.inputs.len(), 2);
+    assert_eq!(count.parameters[&empty.parameters[0].position], CellValue::Null);
+    assert!(count.output.rows.is_empty());
 }
 
 #[test]

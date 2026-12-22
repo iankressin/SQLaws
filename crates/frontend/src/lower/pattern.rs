@@ -15,6 +15,7 @@ impl Lowerer<'_> {
         pattern: &Expr,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
+        self.require(crate::dialects::Extension::Patterns, "text patterns", pattern.span())?;
         self.require_collation(op, pattern.span())?;
         let (text, span) = self.pattern_text(op, pattern)?;
         if op == BinaryOp::ILike && !text.is_ascii() {

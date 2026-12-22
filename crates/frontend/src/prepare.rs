@@ -6,7 +6,7 @@ use sqlws_ir::{
 };
 use sqlws_laws::{Call, Form, QueryInput, Relation, Site, bind, query_input};
 
-use crate::directives::{QueryDirectives, SpannedLaw, parse_sql_directives};
+use crate::directives::{QueryDirectives, SpannedLaw};
 use crate::error::{FrontendError, law_error};
 use crate::host::SessionHost;
 use crate::lower::{
@@ -63,7 +63,7 @@ pub fn prepare_query_with_loader(
     cli_bound_override: Option<VerificationBound>,
     load: impl FnMut(&str) -> io::Result<String>,
 ) -> Result<PreparedQuery, FrontendError> {
-    let QueryDirectives { bound_override, laws } = parse_sql_directives(sql)?;
+    let QueryDirectives { bound_override, laws } = schema.parse_sql_directives(sql)?;
     let laws: Vec<DeclaredLaw<'_>> = laws
         .iter()
         .map(|SpannedLaw { call, span }| DeclaredLaw { call, span: Some(*span) })
@@ -154,9 +154,9 @@ fn lower_inputs(
     let query = if needs.contains(&CheckedRows) {
         lower_checked_sql(sql, schema, parameters)?
     } else if needs.contains(&Rows) {
-        lower_sql(sql, schema.catalog(), schema.session(), parameters)?
+        lower_sql(sql, schema, parameters)?
     } else {
-        describe_sql(sql, schema.catalog(), schema.session(), parameters)?
+        describe_sql(sql, schema, parameters)?
     };
     Ok((query, None))
 }
@@ -207,7 +207,8 @@ fn bind_laws(
     let site = Site { subject: &subject, host: &host, form: Form::Law };
     let mut claims = Vec::with_capacity(laws.len());
     for DeclaredLaw { call, span } in laws {
-        claims.extend(bind(call, &site).map_err(|error| law_error(error, *span))?);
+        let normalized = crate::axioms::normalize_call(call, schema.dialect());
+        claims.extend(bind(&normalized, &site).map_err(|error| law_error(error, *span))?);
     }
     Ok(claims)
 }

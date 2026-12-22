@@ -1,6 +1,7 @@
 mod adr;
 mod codeowners;
 mod comments;
+mod dialects;
 mod errors;
 mod expects;
 mod git;
@@ -42,6 +43,7 @@ fn check(out: &mut dyn Write) -> io::Result<()> {
     codeowners::check(&workspace.members, &mut violations)?;
     expects::check(&diff, &workspace.allowed_expects, &mut violations)?;
     comments::check(&diff, &mut violations)?;
+    dialects::check(&diff, &mut violations)?;
     errors::check(&diff, &mut violations)?;
     walks::check(&diff, &mut violations)?;
     adr::check(&mut violations)?;

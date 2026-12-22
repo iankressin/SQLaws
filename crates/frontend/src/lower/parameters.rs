@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 
 use sqlparser::ast::{Expr, Value, ValueWithSpan};
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{Literal, Numeric, Parameter, ScalarExpression, SqlType};
+use sqlws_ir::{Literal, Numeric, NumericTypmod, Parameter, ScalarExpression, SqlType};
 
 use super::analyze::wider_type;
 use super::rewrite::unwrap_nested;
@@ -188,6 +188,19 @@ impl Lowerer<'_> {
         input.ty.or_else(|| self.parameters.inferred.borrow().get(&input.position).copied())
     }
 
+    pub(super) fn parameter_modifier(
+        &self,
+        parameter: ParameterUse,
+    ) -> Result<Option<NumericTypmod>> {
+        let resolved = self.parameters.resolved.borrow();
+        let Some(input) = resolved.get(&parameter.position) else { return Ok(None) };
+        let Some(Literal::Numeric(value)) = &input.fixed else { return Ok(None) };
+        let raw = input.parsed_from.clone().unwrap_or_else(|| value.to_string());
+        self.dialect
+            .decimal_modifier(&raw)
+            .map_err(|source| self.numeric_error(source, parameter.span))
+    }
+
     pub(super) fn parameter_value(
         &self,
         parameter: ParameterUse,
@@ -197,6 +210,7 @@ impl Lowerer<'_> {
         let input = self.parameters.input(parameter.position);
         let fixed = input.fixed.as_ref().map(|value| self.fixed_value(parameter, value, ty));
         let fixed = fixed.transpose()?;
+        self.validate_parameter(parameter, ty, fixed.as_ref())?;
         if ty == SqlType::Opaque && fixed.is_none() {
             let problem = "of an opaque type, such as uuid, without a fixed value";
             return Err(self.unsupported_parameter(parameter, problem));
@@ -216,6 +230,38 @@ impl Lowerer<'_> {
         };
         self.parameters.resolved.borrow_mut().insert(parameter.position, resolved);
         Ok(fixed.map_or(ScalarExpression::Parameter(symbolic), ScalarExpression::Literal))
+    }
+
+    fn validate_parameter(
+        &self,
+        parameter: ParameterUse,
+        ty: SqlType,
+        fixed: Option<&Literal>,
+    ) -> Result<()> {
+        if !self.dialect.accepts_type(ty) {
+            return Err(self.unsupported_parameter(parameter, &format!("of unsupported type {ty}")));
+        }
+        if let Some(Literal::Int(value)) = fixed
+            && !self.dialect.integer_fits(*value)
+        {
+            return Err(self.unsupported_parameter(parameter, "outside the integer domain"));
+        }
+        if ty == SqlType::Numeric && self.dialect.max_decimal_precision().is_some() {
+            let Some(value) = fixed else {
+                return Err(self.unsupported_parameter(
+                    parameter,
+                    "without a fixed decimal precision and scale",
+                ));
+            };
+            if !value.is_null()
+                && !matches!(value, Literal::Numeric(n) if self.dialect.accepts_fixed_decimal(n))
+            {
+                return Err(
+                    self.unsupported_parameter(parameter, "outside the finite decimal domain")
+                );
+            }
+        }
+        Ok(())
     }
 
     // PostgreSQL: a later use can supply the type of a parameter tested with IS NULL.
@@ -251,7 +297,9 @@ impl Lowerer<'_> {
     ) -> Result<SqlType> {
         let input = self.parameters.input(parameter.position);
         let problem = match (input.ty, self.known_parameter_type(parameter), expected) {
-            (Some(declared), _, Some(expected)) if wider_type(declared, expected).is_none() => {
+            (Some(declared), _, Some(expected))
+                if wider_type(self.dialect, declared, expected).is_none() =>
+            {
                 format!("declared as {declared} where {expected} is expected")
             }
             (None, Some(known), Some(expected)) if known != expected => {

@@ -7,8 +7,8 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use sqlws_rs::{
-    AnnotatedQuery, FrontendError, SchemaSpec, SolveError, SolverError, VerificationBound,
-    ViolationError, load_reference, parse_schema_toml,
+    AnnotatedQuery, FrontendError, InputDomainError, SchemaSpec, SolveError, SolverError,
+    VerificationBound, ViolationError, load_reference, parse_schema_toml,
 };
 
 use crate::render::{FileReport, Report};
@@ -40,6 +40,7 @@ pub(crate) enum CliError {
     RepeatedStdin,
     ReadSource { kind: SourceKind, path: String, source: io::Error },
     Frontend { error: Box<FrontendError>, source: SourceFile },
+    InputDomain { query: String, source: InputDomainError },
     Solver { query: String, source: SolverError },
     Violation { query: String, source: ViolationError },
     WriteOutput(io::Error),
@@ -193,6 +194,7 @@ fn next_job<I: Iterator>(queue: &Mutex<I>) -> Option<I::Item> {
 fn verify_query(PreparedFile { query, prepared }: PreparedFile) -> Result<FileReport, CliError> {
     let bound = prepared.bound();
     let results = prepared.verify().map_err(|error| match error {
+        SolveError::InputDomain(source) => CliError::InputDomain { query: query.clone(), source },
         SolveError::Solver(source) => CliError::Solver { query: query.clone(), source },
         SolveError::Violation(source) => CliError::Violation { query: query.clone(), source },
     })?;

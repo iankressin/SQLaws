@@ -1,27 +1,34 @@
 use sqlws_frontend::{
-    Evidence, FrontendError, PreparedQuery, SchemaSpec, accepts_operands, evidence_for,
-    prepare_query, prepare_query_with_loader,
+    Evidence, FrontendError, IntegerInputs, NumericInputs, PreparedQuery, SchemaSpec,
+    ValueRequirements, accepts_operands, evidence_for, prepare_query, prepare_query_with_loader,
 };
 use sqlws_ir::{
     Catalog, Claim, ClaimResult, OperandEvidence, Outcome, OutputSchema, Parameter, ReportOutcome,
     ReportViolation, TableInstance, VerificationBound,
 };
-use sqlws_solver::{InputDomain, SolverError};
+use sqlws_solver::{InputDomain, InputDomainError, SolverError};
 
 use crate::ReportedResult;
 use crate::violation::{ViolationError, violation};
 
 #[derive(Debug)]
-pub struct AnnotatedQuery(PreparedQuery);
+pub struct AnnotatedQuery {
+    prepared: PreparedQuery,
+    requirements: ValueRequirements,
+}
 
 impl AnnotatedQuery {
+    fn new(prepared: PreparedQuery, schema: &SchemaSpec) -> Self {
+        Self { prepared, requirements: schema.dialect().value_requirements() }
+    }
+
     #[doc = "Bind the laws declared in an annotated statement before solving it.\n\nLaws that name a reference query need [`Self::prepare_with_loader`].\n\n# Errors\nReturns a diagnostic for invalid SQL, directives or law bindings."]
     pub fn prepare(
         sql: &str,
         schema: &SchemaSpec,
         bound: Option<VerificationBound>,
     ) -> Result<Self, FrontendError> {
-        prepare_query(sql, schema, bound).map(Self)
+        Ok(Self::new(prepare_query(sql, schema, bound)?, schema))
     }
 
     #[doc = "Bind the declared laws, calling `load` with the name of each reference query to get its SQL.\n\n# Errors\nReturns a diagnostic for invalid SQL, directives, law bindings or references."]
@@ -31,22 +38,24 @@ impl AnnotatedQuery {
         bound: Option<VerificationBound>,
         load: impl FnMut(&str) -> std::io::Result<String>,
     ) -> Result<Self, FrontendError> {
-        prepare_query_with_loader(sql, schema, bound, load).map(Self)
+        Ok(Self::new(prepare_query_with_loader(sql, schema, bound, load)?, schema))
     }
 
     #[must_use]
     pub fn bound(&self) -> VerificationBound {
-        self.0.spec.max_bound
+        self.prepared.spec.max_bound
     }
 
-    #[doc = "# Errors\nReturns a solver or witness diagnostic if the check cannot complete."]
+    #[doc = "# Errors\nReturns an input domain, solver or witness diagnostic if the check cannot complete."]
     pub fn verify(self) -> Result<Vec<ReportedResult>, SolveError> {
-        solve(self.0, &[])
+        solve(self.prepared, self.requirements, &[])
     }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum SolveError {
+    #[error("unsupported input domain: {0}")]
+    InputDomain(#[from] InputDomainError),
     #[error("solver error: {0}")]
     Solver(#[from] SolverError),
     #[error("cannot describe the violation: {0}")]
@@ -55,14 +64,21 @@ pub enum SolveError {
 
 pub(crate) fn solve(
     mut prepared: PreparedQuery,
+    requirements: ValueRequirements,
     parameters: &[Parameter],
 ) -> Result<Vec<ReportedResult>, SolveError> {
+    let mut domain = InputDomain::default();
+    if let IntegerInputs::Bounded { min, max } = requirements.integers {
+        domain = domain.with_integer_range(min, max)?;
+    }
+    if let NumericInputs::FiniteDecimal { max_precision } = requirements.numeric {
+        domain = domain.with_bounded_numeric(max_precision, 0)?;
+    }
     let output_schema = std::mem::take(&mut prepared.output_schema);
     let (plan, specs) = prepared.into_scoped_specs();
     let mut results = Vec::new();
     for spec in specs {
-        let verified =
-            sqlws_solver::verify_with_parameters(&plan, &spec, InputDomain::POSTGRES, parameters)?;
+        let verified = sqlws_solver::verify_with_parameters(&plan, &spec, domain, parameters)?;
         for (claim, result) in spec.laws.iter().zip(verified) {
             results.push(report_result(&spec.catalog, claim, result, &output_schema)?);
         }
@@ -117,13 +133,16 @@ mod tests {
     use std::io;
     use std::num::NonZeroUsize;
 
-    use sqlws_frontend::{SchemaSpec, parse_schema_toml};
+    use sqlws_frontend::{
+        NumericInputs, SchemaSpec, ValueRequirements, parse_schema_toml, prepare_query_with_loader,
+    };
     use sqlws_ir::{
         CellValue, ClaimResult, ColumnName, Counterexample, Outcome, OutputSchema, ParameterValues,
         ReportOutcome, ReportViolation, Row, SqlType, TableInstance, TableName, VerificationBound,
     };
+    use sqlws_solver::InputDomainError;
 
-    use super::{AnnotatedQuery, report_result};
+    use super::{AnnotatedQuery, SolveError, report_result, solve};
     use crate::tests::{law_claims, witness};
     use crate::{ReportedResult, ViolationError};
 
@@ -178,6 +197,42 @@ columns = [{ name = "a", type = "int", nullable = true }]
             let [result] = results.as_slice() else { panic!("expected one result: {results:?}") };
             let proven = matches!(result.outcome, ReportOutcome::Proven { .. });
             assert_eq!(proven, same, "{reference}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn one_numeric_domain_applies_to_the_query_and_reference_scopes() {
+        let schema = parse_schema_toml(
+            r#"tables = [
+                { name = "offers", columns = [{ name = "price", type = "numeric(1,1)" }] },
+                { name = "prior", columns = [{ name = "price", type = "numeric(1,1)" }] },
+            ]"#,
+        )
+        .unwrap();
+        let sql = "-- @law finite(price)\n-- @law same_as(\"prior.sql\")\n\
+                   SELECT price FROM offers WHERE price > 1";
+        let load = |_: &str| Ok("SELECT price FROM prior WHERE price > 1".to_owned());
+        let bound = VerificationBound::MIN;
+        let prepared = prepare_query_with_loader(sql, &schema, Some(bound), load).unwrap();
+        let check = |requirements| solve(prepared.clone(), requirements, &[]);
+        let decimal = |max_precision| ValueRequirements {
+            numeric: NumericInputs::FiniteDecimal { max_precision },
+            ..ValueRequirements::default()
+        };
+        let unrestricted = check(ValueRequirements::default()).unwrap();
+        assert_eq!(unrestricted.len(), 2);
+        assert!(unrestricted.iter().all(|r| matches!(r.outcome, ReportOutcome::Violated(_))));
+        for max_precision in [1, 38] {
+            let results = check(decimal(max_precision)).unwrap();
+            assert_eq!(results.len(), 2);
+            for result in results {
+                assert_eq!(result.outcome, ReportOutcome::Proven { bound, uses: Vec::new() });
+            }
+        }
+        for max_precision in [0, 39] {
+            let error = check(decimal(max_precision)).unwrap_err();
+            let SolveError::InputDomain(source) = error else { panic!("{error:?}") };
+            assert_eq!(source, InputDomainError::NumericPrecisionOutOfRange { max_precision });
         }
     }
 
