@@ -1,0 +1,69 @@
+[[tables]]
+name = "customers"
+columns = [
+  { name = "customer_id", type = "int", nullable = false },
+]
+
+[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "customer_id", type = "int", nullable = false },
+]
+
+[[tables]]
+name = "order_items"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "line_number", type = "int", nullable = false },
+  { name = "quantity", type = "int", nullable = false },
+]
+
+[[tables]]
+name = "payments"
+columns = [
+  { name = "payment_id", type = "int", nullable = false },
+  { name = "order_id", type = "int", nullable = false },
+  { name = "amount", type = "int", nullable = false },
+]
+
+[[axioms]]
+kind = "unique"
+table = "customers"
+columns = ["customer_id"]
+
+[[axioms]]
+kind = "unique"
+table = "orders"
+columns = ["order_id"]
+
+[[axioms]]
+kind = "unique"
+table = "order_items"
+columns = ["order_id", "line_number"]
+
+[[axioms]]
+kind = "unique"
+table = "payments"
+columns = ["payment_id"]
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "orders"
+child_column = "customer_id"
+parent_table = "customers"
+parent_column = "customer_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "order_items"
+child_column = "order_id"
+parent_table = "orders"
+parent_column = "order_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "payments"
+child_column = "order_id"
+parent_table = "orders"
+parent_column = "order_id"
