@@ -37,6 +37,7 @@ pub(crate) enum Extension {
     JoinUsing,
     MaterializedCte,
     Subqueries,
+    SelectWithoutFrom,
     Arithmetic,
     DivisionChecks,
     Temporal,

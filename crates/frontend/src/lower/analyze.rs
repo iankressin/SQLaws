@@ -43,6 +43,14 @@ impl<'s> Names<'s> {
         };
         targets.get(&bound.target).cloned().ok_or(IrError::UnknownColumn(column))
     }
+
+    fn declares(self, column: &ColumnRef) -> bool {
+        let missing = |scope: &FromScope| matches!(scope.lookup(column), Ok(None));
+        match self {
+            Self::Local(scope) => !missing(scope),
+            Self::Correlated { inner, outer, .. } => !missing(inner) || !missing(outer),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +73,15 @@ impl Lowerer<'_> {
             && let Some(table) = &reference.table
         {
             self.check_qualifier(names.scope(), table, parts.len() - 1, span)?;
+        }
+        if !names.declares(&reference)
+            && self.outers.iter().any(|outer| matches!(outer.lookup(&reference), Ok(Some(_))))
+        {
+            let construct = format!(
+                "outer column `{reference}` in a scalar subquery (only `inner column = outer \
+                 column` filters of one aggregate SELECT are supported)"
+            );
+            return Err(self.unsupported(construct, span));
         }
         let form = names.scope().column_form(&reference);
         let target =
@@ -140,11 +157,14 @@ impl Lowerer<'_> {
         left: &RelationalExpression,
         right: &RelationalExpression,
     ) -> OutputSchema {
-        let [left, right] = [left, right].map(|plan| self.static_scope(plan));
-        let columns = left.columns.into_iter().chain(right.columns).collect();
-        let scopes = left.scopes.into_iter().chain(right.scopes).collect();
-        OutputSchema::with_scopes(columns, scopes)
+        combined_scope(self.static_scope(left), self.static_scope(right))
     }
+}
+
+pub(super) fn combined_scope(left: OutputSchema, right: OutputSchema) -> OutputSchema {
+    let columns = left.columns.into_iter().chain(right.columns).collect();
+    let scopes = left.scopes.into_iter().chain(right.scopes).collect();
+    OutputSchema::with_scopes(columns, scopes)
 }
 
 pub(super) fn sql_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {

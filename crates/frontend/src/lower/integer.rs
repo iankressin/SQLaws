@@ -90,6 +90,9 @@ impl Lowerer<'_> {
         aggs: &SelectAggregates,
     ) -> Result<ProjectionType> {
         let expr = unwrap_nested(expr);
+        if let Expr::Subquery(query) = expr {
+            return self.scalar_value(query, scope).map(|value| value.ty);
+        }
         if let Some(typmod) = self.literal_modifier(expr, lowered)? {
             return Ok(ProjectionType { typmod: Some(typmod), ..ProjectionType::default() });
         }
