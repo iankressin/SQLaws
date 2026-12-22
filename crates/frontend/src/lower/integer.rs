@@ -1,4 +1,4 @@
-use sqlparser::ast::{Expr, Spanned, UnaryOperator, Value};
+use sqlparser::ast::{Expr, Spanned};
 use sqlws_ir::{
     AggFunc, BinaryOp, ColumnName, ColumnType, IrError, Literal, NumericTypmod, ScalarExpression,
     SqlType, UnaryOp,
@@ -6,7 +6,6 @@ use sqlws_ir::{
 
 use super::aggregate::SelectAggregates;
 use super::analyze::Names;
-use super::cast::ConstantOperand;
 use super::cast_type::{CastTarget, CastType};
 use super::rewrite::unwrap_nested;
 use super::scope::{BoundColumn, FromScope};
@@ -83,43 +82,6 @@ impl ProjectionType {
 }
 
 impl Lowerer<'_> {
-    pub(super) fn literal_modifier(&self, expr: &Expr) -> Result<Option<NumericTypmod>> {
-        if let crate::NumericInputs::Unrestricted = self.dialect.value_requirements().numeric {
-            return Ok(None);
-        }
-        let expr = unwrap_nested(expr);
-        if let Some(parameter) = self.parameter_use(expr)? {
-            return self.parameter_modifier(parameter);
-        }
-        if let Some(constant) = self.typed_constant(expr)? {
-            if let ConstantOperand::Text(value) = constant.operand
-                && let Some(raw) = super::parse::single_quoted_value(value)
-            {
-                return self
-                    .dialect
-                    .decimal_modifier(raw)
-                    .map_err(|source| self.numeric_error(source, constant.span));
-            }
-            let target = CastTarget::from_data_type(constant.data_type)
-                .map_err(|source| self.numeric_error(source, constant.span))?;
-            return Ok(target.and_then(|target| target.typmod));
-        }
-        let value = if let Expr::UnaryOp { op: UnaryOperator::Minus, expr } = expr {
-            unwrap_nested(expr)
-        } else {
-            expr
-        };
-        if let Expr::Value(value) = value
-            && let Value::Number(raw, false) = &value.value
-        {
-            return self
-                .dialect
-                .decimal_modifier(raw)
-                .map_err(|source| self.numeric_error(source, value.span));
-        }
-        Ok(None)
-    }
-
     pub(super) fn projected_type(
         &self,
         expr: &Expr,
@@ -128,9 +90,7 @@ impl Lowerer<'_> {
         aggs: &SelectAggregates,
     ) -> Result<ProjectionType> {
         let expr = unwrap_nested(expr);
-        if matches!(lowered, ScalarExpression::Literal(Literal::Numeric(_)))
-            && let Some(typmod) = self.literal_modifier(expr)?
-        {
+        if let Some(typmod) = self.literal_modifier(expr, lowered)? {
             return Ok(ProjectionType { typmod: Some(typmod), ..ProjectionType::default() });
         }
         if self.parameter_use(expr)?.is_some() {

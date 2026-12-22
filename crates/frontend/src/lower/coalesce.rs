@@ -57,8 +57,7 @@ impl Lowerer<'_> {
         let scope = grouped.as_ref().unwrap_or(cx.scope);
         let types = [&left, &right].map(|operand| self.operand_type(operand, scope, sql_type));
         self.reject_opaque(types, "COALESCE on an opaque column", func.span())?;
-        if !self.dialect.supports(crate::dialects::Extension::NumericWidening)
-            && types.contains(&Some(SqlType::Numeric))
+        if self.dialect.max_decimal_precision().is_some() && types.contains(&Some(SqlType::Numeric))
         {
             return Err(self.unsupported("COALESCE with decimal result", func.span()));
         }

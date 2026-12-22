@@ -11,7 +11,6 @@ use super::analyze::wider_type;
 use super::rewrite::unwrap_nested;
 use super::temporal::{TemporalType, TemporalValue};
 use super::{Lowerer, Result, unsupported_at};
-use crate::NumericInputs;
 use crate::error::FrontendError;
 use crate::schema::SchemaSpec;
 
@@ -242,15 +241,12 @@ impl Lowerer<'_> {
         if !self.dialect.accepts_type(ty) {
             return Err(self.unsupported_parameter(parameter, &format!("of unsupported type {ty}")));
         }
-        let inputs = self.dialect.value_requirements();
         if let Some(Literal::Int(value)) = fixed
             && !self.dialect.integer_fits(*value)
         {
             return Err(self.unsupported_parameter(parameter, "outside the integer domain"));
         }
-        if ty == SqlType::Numeric
-            && let NumericInputs::FiniteDecimal { .. } = inputs.numeric
-        {
+        if ty == SqlType::Numeric && self.dialect.max_decimal_precision().is_some() {
             let Some(value) = fixed else {
                 return Err(self.unsupported_parameter(
                     parameter,
@@ -258,7 +254,7 @@ impl Lowerer<'_> {
                 ));
             };
             if !value.is_null()
-                && !matches!(value, Literal::Numeric(n) if self.dialect.decimal_fits(n))
+                && !matches!(value, Literal::Numeric(n) if self.dialect.accepts_fixed_decimal(n))
             {
                 return Err(
                     self.unsupported_parameter(parameter, "outside the finite decimal domain")

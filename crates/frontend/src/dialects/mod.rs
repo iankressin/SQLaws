@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, de};
 
 use crate::lower::unsupported_at;
 use shared::Definition;
-pub(crate) use shared::{Extension, Namespace};
+pub(crate) use shared::{Extension, Namespace, numeric_typmod};
 
 /// Input bounds for both table cells and symbolic parameters.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

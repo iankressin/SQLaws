@@ -10,7 +10,7 @@ use super::coalesce::is_coalesce;
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
 use super::rewrite::{negated_if, unwrap_nested};
 use super::scope::FromScope;
-use super::{Lowerer, Result};
+use super::{Lowerer, Result, is_bare_comparison};
 use crate::dialects::Extension;
 use crate::schema::OpaqueNulls;
 
@@ -94,10 +94,10 @@ impl Lowerer<'_> {
         cx: &ExprCx<'_>,
         span: Span,
     ) -> Result<Option<OutputSchema>> {
-        if self.dialect.supports(Extension::NumericWidening) {
-            Ok(None)
-        } else {
+        if self.dialect.max_decimal_precision().is_some() {
             self.grouped_scope(cx, span)
+        } else {
+            Ok(None)
         }
     }
 
@@ -272,11 +272,6 @@ impl Lowerer<'_> {
         }
         self.parse_numeric_text(raw, span).map(Literal::Numeric)
     }
-}
-
-fn is_bare_comparison(expr: &Expr) -> bool {
-    let Expr::BinaryOp { op, .. } = expr else { return false };
-    matches!(binary_operator(op), Some(OperatorKind::Comparison(_)))
 }
 
 fn is_untyped_literal(expr: &Expr) -> bool {

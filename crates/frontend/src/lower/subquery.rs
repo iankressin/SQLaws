@@ -145,7 +145,7 @@ impl Lowerer<'_> {
         let target = ColumnRef::qualified(alias.clone(), value.name.clone());
         let right = RelationalExpression::Rename { input: Box::new(scalar.plan), alias };
         let operands = [source.target.clone(), target]
-            .map(|col| Operand::Typed(ScalarExpression::Column(col)));
+            .map(|col| Operand::typed(ScalarExpression::Column(col)));
         let comparison =
             self.lower_comparison(test.op, operands, span, &self.join_scope(&left, &right))?;
         // SQL: An empty scalar result is NULL. Even a negated comparison is then
@@ -255,8 +255,8 @@ impl Lowerer<'_> {
             return Err(self.unsupported("non-column IN subquery target", expr.span()));
         }
         let operands = [
-            Operand::Typed(ScalarExpression::Column(left.target.clone())),
-            Operand::Typed(self.lower_expr(expr, cx)?),
+            Operand::typed(ScalarExpression::Column(left.target.clone())),
+            Operand::typed(self.lower_expr(expr, cx)?),
         ];
         let types = operands.iter().map(|operand| self.operand_type(operand, cx.scope, sql_type));
         self.reject_opaque(types, "opaque IN subquery operand", expr.span())?;

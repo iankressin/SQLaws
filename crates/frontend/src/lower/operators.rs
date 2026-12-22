@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use sqlparser::ast::{BinaryOperator, UnaryOperator};
+use sqlparser::ast::{BinaryOperator, Expr, UnaryOperator};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, ScalarExpression, UnaryOp};
 
@@ -60,6 +60,11 @@ impl OperatorKind {
             Self::Logical(_) | Self::Comparison(_) => true,
         }
     }
+}
+
+pub(crate) fn is_bare_comparison(expr: &Expr) -> bool {
+    let Expr::BinaryOp { op, .. } = expr else { return false };
+    matches!(binary_operator(op), Some(OperatorKind::Comparison(_)))
 }
 
 pub(super) fn binary_operator(op: &BinaryOperator) -> Option<OperatorKind> {

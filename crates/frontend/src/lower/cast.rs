@@ -4,6 +4,7 @@ use sqlws_ir::{Literal, Numeric, ScalarExpression, SqlType, UnaryOp};
 
 use super::analyze::ColumnBinding;
 use super::cast_type::{CastTarget, CastType, ExplicitCast};
+use super::decimal::numeric_value;
 use super::expr::ExprCx;
 use super::functions::range_type_named;
 use super::parameters::ParameterUse;
@@ -141,14 +142,9 @@ impl Lowerer<'_> {
         if let ScalarExpression::Literal(literal) = &value
             && let Some(modifier) = target.typmod
         {
-            let number = self.exact_number(literal, span)?.ok_or_else(unsupported)?;
-            let scale = self.literal_modifier(source)?.map_or(0, sqlws_ir::NumericTypmod::scale);
-            if (matches!(literal, Literal::Text(_)) || self.dialect.can_rescale(scale, modifier))
-                && number.apply_typmod(modifier).as_ref() == Ok(&number)
-            {
-                return Ok(ScalarExpression::Literal(Literal::Numeric(number)));
-            }
-            return Err(unsupported());
+            let number =
+                self.exact_decimal(literal, source, modifier, span)?.ok_or_else(unsupported)?;
+            return Ok(ScalarExpression::Literal(Literal::Numeric(number)));
         }
         let grouped = self.grouped_scope(cx, span)?;
         if sqlws_ir::expression_type(grouped.as_ref().unwrap_or(cx.scope), &value).ok().flatten()
@@ -157,21 +153,6 @@ impl Lowerer<'_> {
             return Ok(value);
         }
         Err(unsupported())
-    }
-
-    fn exact_number(&self, value: &Literal, span: Span) -> Result<Option<Numeric>> {
-        let number = match value {
-            Literal::Int(integer) => Numeric::from_i64(*integer),
-            Literal::Numeric(number) => number.clone(),
-            Literal::Text(text) => self.parse_numeric_text(text, span)?,
-            Literal::Null
-            | Literal::TypedNull(_)
-            | Literal::Bool(_)
-            | Literal::Date(_)
-            | Literal::Timestamp(_)
-            | Literal::TimestampTz(_) => return Ok(None),
-        };
-        Ok(Some(number))
     }
 
     fn lower_cast(
@@ -321,17 +302,7 @@ impl Lowerer<'_> {
         span: Span,
     ) -> Result<Literal> {
         let unsupported = || self.unsupported_literal_cast(literal, target.ty, span);
-        let value = match literal {
-            Literal::Int(value) => Numeric::from_i64(*value),
-            Literal::Numeric(value) => value.clone(),
-            Literal::Null
-            | Literal::TypedNull(_)
-            | Literal::Bool(_)
-            | Literal::Text(_)
-            | Literal::Date(_)
-            | Literal::Timestamp(_)
-            | Literal::TimestampTz(_) => return Err(unsupported()),
-        };
+        let value = numeric_value(literal).ok_or_else(unsupported)?;
         let integer = match target.ty {
             CastType::Numeric => {
                 return self.fit_to_typmod(value, target, span).map(Literal::Numeric);

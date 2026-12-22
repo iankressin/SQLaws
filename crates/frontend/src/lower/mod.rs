@@ -5,6 +5,7 @@ mod cast_type;
 mod coalesce;
 mod compare;
 mod containment;
+mod decimal;
 mod division;
 mod expr;
 mod from;
@@ -40,6 +41,7 @@ use crate::temporal::{SessionSettings, TemporalError};
 
 pub use self::cast_type::CastType;
 pub(crate) use self::division::{ProjectionUse, lower_zero_divisors};
+pub(crate) use self::operators::is_bare_comparison;
 pub(crate) use self::output::describe_sql;
 pub(crate) use self::parameters::Parameters;
 pub use self::parameters::{ParameterSpec, ResolvedParameter};

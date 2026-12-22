@@ -1,6 +1,6 @@
 use sqlparser::ast::Expr;
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{Literal, Numeric, NumericTypmod, OutputSchema, ScalarExpression, SqlType};
+use sqlws_ir::{Literal, NumericTypmod, OutputSchema, ScalarExpression, SqlType};
 
 use crate::dialects::Extension;
 use crate::temporal::TemporalError;
@@ -18,14 +18,19 @@ use super::{Lowerer, Result};
 const OPAQUE_LITERAL_COMPARISON: &str = "comparing an opaque column with a string literal (literal \
      parsing and equivalence depend on the unmodelled PostgreSQL type)";
 
-/// A comparison operand before `PostgreSQL` type resolution: a string literal stays of unknown
-/// type until the other operand's type is known.
+/// Strings and parameters can wait for context. Typed literals retain the
+/// precision and scale that normalization would otherwise erase.
 #[derive(Clone, Debug)]
 pub(super) enum Operand {
     Untyped { text: String, span: Span },
     Parameter(ParameterUse),
-    Typed(ScalarExpression),
-    DecimalLiteral(ScalarExpression, NumericTypmod),
+    Typed { expr: ScalarExpression, typmod: Option<NumericTypmod> },
+}
+
+impl Operand {
+    pub(super) fn typed(expr: ScalarExpression) -> Self {
+        Self::Typed { expr, typmod: None }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,7 +58,7 @@ impl Lowerer<'_> {
         match operand {
             Operand::Untyped { .. } => None,
             Operand::Parameter(parameter) => self.known_parameter_type(*parameter),
-            Operand::Typed(expr) | Operand::DecimalLiteral(expr, _) => typed(scope, expr),
+            Operand::Typed { expr, .. } => typed(scope, expr),
         }
     }
 
@@ -66,15 +71,9 @@ impl Lowerer<'_> {
         if let Some(parameter) = self.parameter_use(expr)? {
             return Ok(Operand::Parameter(parameter));
         }
-        let lowered = self.lower_expr(expr, cx)?;
-        if matches!(
-            lowered,
-            ScalarExpression::Literal(Literal::Numeric(_) | Literal::TypedNull(SqlType::Numeric))
-        ) && let Some(modifier) = self.literal_modifier(expr)?
-        {
-            return Ok(Operand::DecimalLiteral(lowered, modifier));
-        }
-        Ok(Operand::Typed(lowered))
+        let value = self.lower_expr(expr, cx)?;
+        let typmod = self.literal_modifier(expr, &value)?;
+        Ok(Operand::Typed { expr: value, typmod })
     }
 
     pub(super) fn lower_comparison(
@@ -85,6 +84,16 @@ impl Lowerer<'_> {
         scope: &OutputSchema,
     ) -> Result<ScalarExpression> {
         self.prepare_decimals(&mut operands, scope, span)?;
+        self.compare_prepared(op, operands, span, scope)
+    }
+
+    pub(super) fn compare_prepared(
+        &self,
+        op: ComparisonOp,
+        operands: [Operand; 2],
+        span: Span,
+        scope: &OutputSchema,
+    ) -> Result<ScalarExpression> {
         let [left, right] = self.resolve_operands(operands, scope, Self::resolve_operand)?;
         let types = [operator_type(scope, &left), operator_type(scope, &right)];
         if !matches!(op, ComparisonOp::Eq | ComparisonOp::Neq)
@@ -101,83 +110,6 @@ impl Lowerer<'_> {
             .map_err(|source| self.temporal_error(source, span))
     }
 
-    // SQL: a predicate with a single comparison type must accommodate all operands
-    // before IN or BETWEEN is expanded into binary comparisons.
-    pub(super) fn prepare_decimals(
-        &self,
-        operands: &mut [Operand],
-        scope: &OutputSchema,
-        span: Span,
-    ) -> Result<()> {
-        let crate::NumericInputs::FiniteDecimal { max_precision } =
-            self.dialect.value_requirements().numeric
-        else {
-            return Ok(());
-        };
-        if !operands
-            .iter()
-            .any(|op| self.operand_type(op, scope, operator_type) == Some(SqlType::Numeric))
-        {
-            return Ok(());
-        }
-        let incompatible =
-            || self.unsupported("decimal comparison requiring an unmodeled coercion", span);
-        let mut column = None;
-        let mut scale = 0;
-        let mut literals = Vec::new();
-        for operand in operands {
-            if let Operand::Parameter(parameter) = *operand {
-                let value = self.parameter_value(parameter, Some(SqlType::Numeric))?;
-                *operand = match self.parameter_modifier(parameter)? {
-                    Some(modifier) => Operand::DecimalLiteral(value, modifier),
-                    None => Operand::Typed(value),
-                };
-            }
-            let (expr, source) = match &*operand {
-                Operand::DecimalLiteral(value, modifier) => (value, modifier.scale()),
-                Operand::Typed(value) => (value, 0),
-                Operand::Untyped { .. } | Operand::Parameter(_) => return Err(incompatible()),
-            };
-            if let ScalarExpression::Literal(value) = expr {
-                scale = scale.max(source);
-                literals.push((value, source));
-                continue;
-            }
-            let current = sqlws_ir::expression_type(scope, expr)
-                .ok()
-                .flatten()
-                .and_then(|ty| ty.typmod)
-                .ok_or_else(incompatible)?;
-            if column.replace(current).is_some_and(|other| other != current) {
-                return Err(incompatible());
-            }
-        }
-        let target = match column {
-            Some(modifier) if modifier.scale() < scale => return Err(incompatible()),
-            Some(modifier) => modifier,
-            None => NumericTypmod::new(max_precision, scale).map_err(|_| incompatible())?,
-        };
-        if literals.into_iter().any(|(value, source)| !self.fits_decimal(value, source, target)) {
-            return Err(incompatible());
-        }
-        Ok(())
-    }
-
-    fn fits_decimal(&self, value: &Literal, source: i16, target: NumericTypmod) -> bool {
-        let number = match value {
-            Literal::Numeric(number) => number.clone(),
-            Literal::Int(integer) => Numeric::from_i64(*integer),
-            Literal::Null | Literal::TypedNull(_) => return true,
-            Literal::Bool(_)
-            | Literal::Text(_)
-            | Literal::Date(_)
-            | Literal::Timestamp(_)
-            | Literal::TimestampTz(_) => return false,
-        };
-        self.dialect.can_rescale(source, target)
-            && number.apply_typmod(target).as_ref() == Ok(&number)
-    }
-
     pub(super) fn parse_temporal(
         &self,
         ty: TemporalType,
@@ -187,10 +119,6 @@ impl Lowerer<'_> {
         self.require(Extension::Temporal, "temporal literal", span)?;
         TemporalValue::parse(ty, text, self.session)
             .map_err(|source| self.temporal_error(source, span))
-    }
-
-    pub(super) fn parse_numeric_text(&self, text: &str, span: Span) -> Result<Numeric> {
-        self.dialect.parse_numeric(text).map_err(|source| self.numeric_error(source, span))
     }
 
     pub(super) fn resolve_operands(
@@ -204,22 +132,18 @@ impl Lowerer<'_> {
         Ok([resolve(self, left, right_type)?, resolve(self, right, left_type)?])
     }
 
-    // PostgreSQL: resolves an unknown-typed string literal added to or subtracted from a numeric
-    // operand as numeric; any other unknown-typed operand of `+` or `-` is read as text here.
+    // PostgreSQL: arithmetic can coerce an untyped string to numeric, but never to a temporal type.
     pub(super) fn resolve_arithmetic_operand(
         &self,
         operand: Operand,
         counterpart: Option<SqlType>,
     ) -> Result<ScalarExpression> {
-        match operand {
-            Operand::Untyped { text, span } if counterpart == Some(SqlType::Numeric) => {
-                self.untyped_numeric(&text, span)
-            }
-            // PostgreSQL: resolves a string literal with no typed counterpart as `text`.
-            Operand::Untyped { text, .. } => Ok(ScalarExpression::Literal(Literal::Text(text))),
-            Operand::Parameter(parameter) => self.parameter_value(parameter, counterpart),
-            Operand::Typed(expr) | Operand::DecimalLiteral(expr, _) => Ok(expr),
+        if counterpart != Some(SqlType::Numeric)
+            && let Operand::Untyped { text, .. } = operand
+        {
+            return Ok(ScalarExpression::Literal(Literal::Text(text)));
         }
+        self.resolve_operand(operand, counterpart)
     }
 
     // PostgreSQL: resolves an unknown-typed string literal compared with a typed operand as a value
@@ -232,7 +156,7 @@ impl Lowerer<'_> {
         let (text, span) = match operand {
             Operand::Untyped { text, span } => (text, span),
             Operand::Parameter(parameter) => return self.parameter_value(parameter, counterpart),
-            Operand::Typed(expr) | Operand::DecimalLiteral(expr, _) => return Ok(expr),
+            Operand::Typed { expr, .. } => return Ok(expr),
         };
         // PostgreSQL: reads a string literal compared with an opaque operand through the input
         // function of the unmodelled type, which can give distinct spellings one value (`uuid`
@@ -240,16 +164,13 @@ impl Lowerer<'_> {
         // cannot be modelled.
         self.reject_opaque([counterpart], OPAQUE_LITERAL_COMPARISON, span)?;
         if counterpart == Some(SqlType::Numeric) {
-            return self.untyped_numeric(&text, span);
+            let number = self.parse_numeric_text(&text, span)?;
+            return Ok(ScalarExpression::Literal(Literal::Numeric(number)));
         }
         let Some(ty) = counterpart.and_then(TemporalType::from_sql_type) else {
             return Ok(ScalarExpression::Literal(Literal::Text(text)));
         };
         self.parse_temporal(ty, &text, span).map(TemporalValue::expr)
-    }
-
-    fn untyped_numeric(&self, text: &str, span: Span) -> Result<ScalarExpression> {
-        self.parse_numeric_text(text, span).map(Literal::Numeric).map(ScalarExpression::Literal)
     }
 
     // PostgreSQL: compares different temporal types by converting the narrower operand to the wider

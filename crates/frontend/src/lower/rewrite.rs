@@ -56,9 +56,9 @@ impl Lowerer<'_> {
         self.prepare_decimals(&mut operands, scope, span)?;
         let [operand, low, high] = operands;
         let at_least_low =
-            self.lower_comparison(ComparisonOp::Gte, [operand.clone(), low], span, scope)?;
+            self.compare_prepared(ComparisonOp::Gte, [operand.clone(), low], span, scope)?;
         let at_most_high =
-            self.lower_comparison(ComparisonOp::Lte, [operand, high], span, scope)?;
+            self.compare_prepared(ComparisonOp::Lte, [operand, high], span, scope)?;
         Ok(ScalarExpression::binary(BinaryOp::And, at_least_low, at_most_high))
     }
 
@@ -87,7 +87,7 @@ impl Lowerer<'_> {
             } else {
                 [left.clone(), item]
             };
-            comparisons.push(self.lower_comparison(ComparisonOp::Eq, pair, span, cx.scope)?);
+            comparisons.push(self.compare_prepared(ComparisonOp::Eq, pair, span, cx.scope)?);
         }
         disjunction(comparisons).ok_or_else(|| self.unsupported("empty IN list", span))
     }
@@ -98,18 +98,12 @@ impl Lowerer<'_> {
         let construct = "IN comparison on an opaque column";
         let ty = self.operand_type(&operand, cx.scope, sql_type);
         self.reject_opaque([ty], construct, expr.span())?;
-        if let Operand::Typed(ScalarExpression::Unary { op: UnaryOp::Neg, expr }) = &operand
-            && matches!(expr.as_ref(), ScalarExpression::Literal(Literal::Int(_)))
-        {
+        let Operand::Typed { expr: value, .. } = &operand else { return Ok(operand) };
+        if matches!(value, ScalarExpression::Literal(_)) || self.column_ref(expr)?.is_some() {
             return Ok(operand);
         }
-        if matches!(
-            operand,
-            Operand::Untyped { .. }
-                | Operand::Parameter(_)
-                | Operand::DecimalLiteral(..)
-                | Operand::Typed(ScalarExpression::Literal(_))
-        ) || self.column_ref(expr)?.is_some()
+        if let ScalarExpression::Unary { op: UnaryOp::Neg, expr } = value
+            && matches!(expr.as_ref(), ScalarExpression::Literal(Literal::Int(_)))
         {
             return Ok(operand);
         }
@@ -146,13 +140,10 @@ impl Lowerer<'_> {
     }
 
     fn coerce_item(&self, item: Operand, ty: SqlType, span: Span) -> Result<Operand> {
-        if matches!(item, Operand::DecimalLiteral(..)) && ty == SqlType::Numeric {
-            return Ok(item);
-        }
         let value = self.resolve_operand(item, Some(ty))?;
-        let ScalarExpression::Literal(literal) = &value else { return Ok(Operand::Typed(value)) };
+        let ScalarExpression::Literal(literal) = &value else { return Ok(Operand::typed(value)) };
         if literal.sql_type() == Some(ty) {
-            return Ok(Operand::Typed(value));
+            return Ok(Operand::typed(value));
         }
         let converted = if literal.is_null() {
             Literal::TypedNull(ty)
@@ -168,12 +159,12 @@ impl Lowerer<'_> {
         } else {
             return Err(self.unsupported("unsupported IN list coercion", span));
         };
-        Ok(Operand::Typed(ScalarExpression::Literal(converted)))
+        Ok(Operand::typed(ScalarExpression::Literal(converted)))
     }
 }
 
 fn is_column(value: &Operand) -> bool {
-    matches!(value, Operand::Typed(ScalarExpression::Column(_)))
+    matches!(value, Operand::Typed { expr: ScalarExpression::Column(_), .. })
 }
 
 fn disjunction(mut comparisons: Vec<ScalarExpression>) -> Option<ScalarExpression> {

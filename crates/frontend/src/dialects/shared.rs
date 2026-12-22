@@ -1,4 +1,4 @@
-use sqlparser::ast::{DataType, Ident};
+use sqlparser::ast::{DataType, ExactNumberInfo, Ident};
 use sqlparser::dialect::Dialect as ParserDialect;
 use sqlparser::tokenizer::{Token, TokenWithSpan};
 use sqlws_ir::{
@@ -182,12 +182,7 @@ impl Dialect {
     }
 
     pub(crate) fn reserved(self, ident: &Ident) -> bool {
-        ident.quote_style.is_none()
-            && self
-                .rules
-                .reserved
-                .split_ascii_whitespace()
-                .any(|word| word.eq_ignore_ascii_case(&ident.value))
+        ident.quote_style.is_none() && reserved_word(self.rules.reserved, &ident.value)
     }
 
     pub(crate) const fn default_nulls(self, direction: SortDirection) -> NullPlacement {
@@ -212,16 +207,32 @@ impl Dialect {
         }
     }
 
-    pub(crate) fn can_rescale(self, source: i16, target: NumericTypmod) -> bool {
-        target.scale() <= source
-            || self
-                .rules
-                .max_scale_increase
-                .is_none_or(|limit| target.scale().abs_diff(source) <= limit)
+    /// Text parses directly at the target precision. A numeric input can also
+    /// require a scale increase that the engine cannot represent.
+    pub(crate) fn represents_exactly(
+        self,
+        number: &Numeric,
+        source_scale: Option<i16>,
+        target: NumericTypmod,
+    ) -> bool {
+        if let (Some(source), Some(limit)) = (source_scale, self.rules.max_scale_increase)
+            && target.scale() > source
+            && target.scale().abs_diff(source) > limit
+        {
+            return false;
+        }
+        number.apply_typmod(target).as_ref() == Ok(number)
     }
 
-    pub(crate) fn decimal_fits(self, value: &Numeric) -> bool {
-        let NumericInputs::FiniteDecimal { max_precision } = self.rules.values.numeric else {
+    pub(crate) const fn max_decimal_precision(self) -> Option<u16> {
+        match self.rules.values.numeric {
+            NumericInputs::Unrestricted => None,
+            NumericInputs::FiniteDecimal { max_precision } => Some(max_precision),
+        }
+    }
+
+    pub(crate) fn accepts_fixed_decimal(self, value: &Numeric) -> bool {
+        let Some(max_precision) = self.max_decimal_precision() else {
             return true;
         };
         let Numeric::Finite(decimal) = value else { return false };
@@ -240,7 +251,7 @@ impl Dialect {
         self,
         input: &str,
     ) -> Result<Option<NumericTypmod>, NumericError> {
-        let NumericInputs::FiniteDecimal { max_precision } = self.rules.values.numeric else {
+        let Some(max_precision) = self.max_decimal_precision() else {
             return Ok(None);
         };
         let plain = input.strip_prefix('-').unwrap_or(input);
@@ -269,8 +280,7 @@ impl Dialect {
             return Err(unsupported_at(format!("column type {} in {}", ty.sql, self.name), None));
         }
         if ty.sql == SqlType::Numeric
-            && let NumericInputs::FiniteDecimal { max_precision } =
-                self.value_requirements().numeric
+            && let Some(max_precision) = self.max_decimal_precision()
             && !ty.typmod.is_some_and(|m| valid_decimal(m, max_precision))
         {
             return Err(unsupported_at(
@@ -282,7 +292,23 @@ impl Dialect {
     }
 }
 
-fn valid_decimal(modifier: NumericTypmod, max_precision: u16) -> bool {
+pub(super) fn reserved_word(words: &str, value: &str) -> bool {
+    words.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case(value))
+}
+
+// SQL: DECIMAL(p) has scale zero.
+pub(crate) fn numeric_typmod(
+    info: &ExactNumberInfo,
+) -> Result<Option<NumericTypmod>, NumericError> {
+    let (precision, scale) = match *info {
+        ExactNumberInfo::None => return Ok(None),
+        ExactNumberInfo::Precision(precision) => (precision, 0),
+        ExactNumberInfo::PrecisionAndScale(precision, scale) => (precision, scale),
+    };
+    Ok(Some(NumericTypmod::from_raw(precision, scale)?))
+}
+
+pub(super) fn valid_decimal(modifier: NumericTypmod, max_precision: u16) -> bool {
     modifier.precision() <= max_precision
         && u16::try_from(modifier.scale()).is_ok_and(|s| s <= modifier.precision())
 }
