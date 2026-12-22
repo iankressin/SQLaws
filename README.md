@@ -2,7 +2,7 @@
 
 **Find the rows that break your SQL.**
 
-`sqlws` is a static verifier for PostgreSQL queries. Write a rule in a `-- @law` comment and give it your schema. It finds a counterexample or proves the rule up to a row limit. Checks run locally without a database or test fixtures.
+`sqlws` is a static verifier for PostgreSQL and [PrestoDB](#prestodb) queries. Write a rule in a `-- @law` comment and give it your schema. It finds a counterexample or proves the rule up to a row limit. Checks run locally without a database or test fixtures.
 
 [Laws](#laws) · [Industry examples](#industry-examples) · [Getting started](#getting-started) · [Check your own SQL](#check-your-own-sql) · [Editor setup](#check-on-save) · [Reference](#reference)
 
@@ -120,7 +120,9 @@ SELECT team_id AS team FROM players ORDER BY team_id DESC;
 
 Each row must occur equally often in both results. sqlws matches values by position, including NULLs. The widths must agree and each pair of types must be comparable. An integer and an equivalent numeric compare equal. Use [`returns`](#returns) as well if the caller relies on names or types.
 
-A reference is one SELECT under the same schema, axioms and bound. Only directives on the query being checked apply. Keep the files in a trusted local directory. Use a relative path to a `.sql` or `.pgsql` file up to 4 MiB inside the query directory. For stdin or `--query`, paths start in the current directory. If a tie at a `LIMIT` cutoff can change either result, sqlws reports the comparison as inconclusive (exit 2). [How the comparison works](docs/adr/0018-result-comparison.md).
+A reference is one SELECT under the same schema, axioms and bound. Only directives on the query being checked apply. Keep the files in a trusted local directory. Use a relative path to a `.sql` or `.pgsql` file up to 4 MiB inside the query directory. For stdin or `--query`, paths start in the current directory.
+
+If the bound is too small to exercise a `LIMIT` in **either statement**, sqlws exits with code 2 and suggests a sufficient bound. This includes limits in the reference alone. Once the bound is sufficient, a tie that can change either result still makes the comparison inconclusive (exit 2). [How the comparison works](docs/adr/0018-result-comparison.md).
 
 Save both files before checking a rewrite in the editor. The checker compares the saved inputs with the editor’s copy. If they differ, save the query again to check the latest version.
 
@@ -144,7 +146,15 @@ ORDER BY score DESC NULLS LAST, player_id LIMIT 1;
 
 **PASS** when `player_id` is unique and non-NULL. Selecting just `score` also passes without the tiebreaker because tied players show the same score. A query can pass even if it returns no rows. This law makes no promise about how many winners there should be.
 
-For grouped reports, adding every grouping column to the sort breaks ties between groups. Choose a bound large enough to exercise the cutoff. For example, `LIMIT 10` over a single table with a bound of three can never drop a row. Both `deterministic()` and `same_as` can pass at that bound and find a difference at a larger one.
+For grouped reports, adding every grouping column to the sort breaks ties between groups. To test `LIMIT 3`, there must be room for a fourth row or group. When the bound is too small, sqlws exits with code 2 and tells you how to raise it.
+
+Suppose `players` has a unique, non-NULL `player_id` and nullable `team_id` and `score`. All three checks below exit with code 2 at the default bound of 3. Rerun with `--bound 4` or add `-- @bound 4` to the checked file. Each check then finds a four-player counterexample and exits with code 1.
+
+| Check | What the fourth player can reveal |
+| --- | --- |
+| `deterministic()` on `SELECT player_id, score FROM players ORDER BY score DESC LIMIT 3` | Two players tied for third can swap places in the result. |
+| `same_as` comparing the three lowest scores (`ORDER BY score ASC, player_id LIMIT 3`) with the three highest (`ORDER BY score DESC, player_id LIMIT 3`) | The queries can return different players even though both sorts break ties. |
+| `deterministic()` on `SELECT team_id, SUM(score) AS total FROM players GROUP BY team_id ORDER BY total DESC LIMIT 3` | Four teams can have a tie for third by total score. |
 
 ### `on_empty`
 
@@ -328,8 +338,9 @@ GROUP BY order_id;
 
 ### `finite`
 
-A table can use `NOT NULL` and `CHECK` to restrict stored amounts. This law also checks calculated `numeric` results. It rejects `NULL` and PostgreSQL's [special numeric values](https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-NUMERIC-DECIMAL) `NaN`, `Infinity` and `-Infinity`.
+Every integer is finite, so `finite(column)` checks only for `NULL` on an `int` output. This is equivalent to `not_null(column)`. For a `numeric` output, the law also rejects PostgreSQL's [special numeric values](https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-NUMERIC-DECIMAL) `NaN`, `Infinity` and `-Infinity`.
 
+- `-- @law finite(total)` fails for `SUM(score) AS total` when every score on a team is `NULL`. Use `COALESCE(SUM(score), 0) AS total` if the team should get zero points.
 - `-- @law finite(amount)` accepts a payment of `12.50` and rejects `NaN`, which would pass `not_null(amount)`.
 - `-- @law finite(net)` checks `amount - refund AS net`. If both values are `Infinity`, the result is `NaN`.
 
@@ -431,7 +442,7 @@ psql "$DATABASE_URL" -X -v tables='orders,payments' \
 
 Use schema-qualified names like `billing.payments` when needed. Omit `-v tables='orders,payments'` to export all ordinary tables on your connection's `search_path`.
 
-Open `schema.toml.new`. Check that `[session]` matches your application and read `# Notes` for omissions. The script skips `CHECK` and `EXCLUDE` constraints. If you already have a `schema.toml`, review the diff before replacing it.
+Open `schema.toml.new`. Check that `[session]` matches your application and read `# Notes` for omissions. The script maps supported half-open range exclusions to `no_overlap`, explains each omitted `EXCLUDE` constraint and skips `CHECK` constraints. If you already have a `schema.toml`, review the diff before replacing it.
 
 ```sh
 mv -i schema.toml.new schema.toml
@@ -448,6 +459,51 @@ sqlws check --schema schema.toml queries/order_report.sql
 `PASS` means the law holds within the bound. For a `FAIL`, compare the input rows with the query output to see what broke the law. Refresh `schema.toml` after migrations.
 
 Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) includes CTEs, inner and left joins, filters, `DISTINCT`, grouping, aggregates and `ORDER BY` with an optional `LIMIT`. Queries with `HAVING` or window functions exit with code `2`.
+
+### PrestoDB
+
+Select `presto` in the schema. This example uses [PrestoDB 0.300](https://github.com/prestodb/presto/releases/tag/0.300) with `parse_decimal_literals_as_double = false`. PostgreSQL remains the default when `dialect` is omitted.
+
+Save the following as `shop.toml`. The catalog and default schema are required.
+
+```toml
+[session]
+dialect = "presto"
+catalog = "shop"
+schema = "sales"
+
+[[tables]]
+name = "orders"
+columns = [
+  { name = "merchant_id", type = "int", nullable = false },
+  { name = "total", type = "numeric(12,2)", nullable = false },
+]
+```
+
+Save this query as `top_merchant.sql`. It reports the merchant with the largest single order and counts all orders for that merchant.
+
+```sql
+-- @law unique(merchant_id)
+-- @law not_null(order_count)
+-- @law finite(largest_order)
+-- @law deterministic()
+SELECT merchant_id, COUNT(*) AS order_count, MAX(total) AS largest_order
+FROM shop.sales.orders
+GROUP BY merchant_id
+ORDER BY largest_order DESC, merchant_id
+LIMIT 1
+```
+
+```sh
+sqlws check --schema shop.toml --bound 2 top_merchant.sql
+```
+
+All four laws pass at bound two. Remove `, merchant_id` from the `ORDER BY` and run it again. Two merchants can have the same largest order, so either can win the tie and `deterministic()` fails.
+
+- SQLws `int`, `bool` and `text` model BIGINT, BOOLEAN and VARCHAR values. Use `numeric(p,s)` for finite DECIMAL with `1 ≤ p ≤ 38` and `0 ≤ s ≤ p`. Declare `nullable = false` only when the source guarantees it. `finite` also rejects NULL.
+- `orders`, `sales.orders` and `shop.sales.orders` resolve to the same input here. A column or wildcard qualifier can use the parts visible in `FROM`. An alias hides the original name. Names are case-insensitive even inside double quotes. SQLws reports them in lowercase. Cross-catalog reads and names that collide after folding are rejected.
+- [NULLs sort last](https://github.com/prestodb/presto/blob/0.300/presto-docs/src/main/sphinx/sql/select.rst#L614-L620) for both ascending and descending keys unless you specify otherwise. With prices NULL and 9, `ORDER BY price DESC LIMIT 1` selects 9. PostgreSQL selects NULL.
+- Use explicit aliases for computed outputs. Quote reserved names with double quotes. Use LF or CRLF line endings. See the [supported subset](#supported-sql-subset) for excluded operations and the [application guide](docs/application-queries.md#prestodb-parameters) for `?` parameters.
 
 ### Check a query from Rust
 
@@ -559,7 +615,7 @@ For Prisma, use `sqlws.fromPrisma({ schemaFile: "schema.toml" })` and pass a [re
 
 ### Check parameterized statements
 
-Application queries use PostgreSQL placeholders. Each position is symbolic by default, including `NULL`. The verifier uses the same `$1` for every row and every law probe. `$2` can vary independently. The sample values an ORM binds while constructing SQL do not restrict the proof.
+PostgreSQL statements use numbered placeholders. [PrestoDB statements](docs/application-queries.md#prestodb-parameters) use a separate `?` for each position. Each position is symbolic by default, including `NULL`. The verifier uses the same `$1` for every row and every law probe. `$2` can vary independently. The sample values an ORM binds while constructing SQL do not restrict the proof.
 
 ```rust
 use sqlws_rs::{Param, Verifier, laws::unique, sql::column, with_params};
@@ -643,11 +699,13 @@ Use `--bound N` to set the maximum rows per table for this run. The CLI flag tak
 | --- | --- |
 | `0` | All laws hold within the bound. |
 | `1` | At least one law failed. The report shows the mismatch or a counterexample. |
-| `2` | The check could not finish. Look for invalid input, unsupported SQL, a file error or a solver error. |
+| `2` | The check could not finish. Possible causes include an insufficient bound for a `LIMIT`, an inconclusive comparison, invalid input, unsupported SQL, a file error or a solver error. |
+
+For an insufficient bound, `sqlws check` leaves stdout empty and reports the law, the affected query or reference, the `LIMIT` and a suggested `--bound` on stderr. If the required bound exceeds the platform maximum, the message gives that maximum. sqlws never raises the bound automatically. Remove a lower CLI override if you want the file’s `-- @bound` to take effect.
 
 ### Application commands
 
-`sqlws verify-json` reads one versioned request from stdin and writes one JSON reply. Pass either `{"toml": "…"}` with the contents of the schema file, or a structured schema using the same table and axiom fields. A query supplies laws separately and must omit `@law` and `@bound` directives.
+`sqlws verify-json` reads one versioned request from stdin and writes one JSON reply. Pass either `{"toml": "…"}` with the contents of the schema file, or a structured schema using the same table and axiom fields. A query supplies laws separately and must omit `@law` and `@bound` directives. If a `LIMIT` needs a larger bound, set the query’s `bound` field to the suggested value.
 
 ```sh
 sqlws verify-json <<'JSON'
@@ -731,7 +789,7 @@ Put at least one `-- @law` above the statement. A law can span consecutive `--` 
 | `-- @law no_overlap(start, end[, by = (a, b)])` | No two output rows share overlapping half-open `[start, end)` ranges. With `by = (k1, k2)` (or `by = key`), ranges are checked within each key group, and `NULL` keys form one group (`IS NOT DISTINCT FROM`). An empty range `[x, x)`, an inverted range (`start > end`), and a range with a `NULL` bound overlap nothing. `start` and `end` must have compatible orderable types (`int`/`numeric`, `date`, `timestamp`, or `timestamptz`). |
 | `-- @law at_most_once([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has at most as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
 | `-- @law at_least_once([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has at least as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
-| `-- @law finite(column)` | `numeric` output column `column` is never `NULL`, `NaN`, `Infinity` or `-Infinity`. |
+| `-- @law finite(column)` | For `int` output, this is equivalent to `not_null(column)`. For `numeric` output, it rejects `NULL`, `NaN`, `Infinity` and `-Infinity`. |
 | `-- @law returns(columns = N or name [type], ...)` | Checks the column count, ordered names, or ordered names and types, even on empty input. Type names are case-insensitive. `int`, `bigint`, `int8`, `smallint`, `int2` and `int4` all match and display as `integer` regardless of width. `varchar` matches and displays as `text`. `varchar(n)` is unsupported. Numeric precision and scale must match exactly. Use `not_null` separately. |
 | `-- @law same_as("query.sql")` | Compares rows and copy counts with a reference query on the same inputs. Matches NULLs by position and ignores labels and display order. A tie that changes either result is inconclusive. |
 | `-- @law deterministic()` | Checks that every legal choice at a LIMIT cutoff produces the same visible rows and copy counts. Ignores display order. |
@@ -748,11 +806,11 @@ Put at least one `-- @law` above the statement. A law can span consecutive `--` 
 
 An **axiom** describes a constraint you assume about the inputs. A **law** describes what you want to prove about the output. For a primary key, combine `nullable = false` with a `unique` axiom. For a nullable PostgreSQL `UNIQUE` constraint with the default treatment of nulls, set `nulls_distinct = true`.
 
-The schema requires a nonempty `tables` array. Optional top-level keys are `axioms`, `max_bound` and `session`. Put `max_bound` before the first table header. Unknown keys cause an error. See [dates and times](#dates--times) for session settings.
+The schema requires a nonempty `tables` array. Optional top-level keys are `axioms`, `max_bound` and `session`. Put `max_bound` before the first table header. Unknown keys cause an error. Use `[session].dialect` to select `postgres` (the default) or [`presto`](#prestodb). See [dates and times](#dates--times) for PostgreSQL session settings.
 
-Each table has a `name`, `columns` and an optional `schema` (default `"public"`). Columns have a `name`, `type` and optional `nullable` (default `true`). Names keep their exact case. Quote mixed-case identifiers and names containing dots in SQL.
+Each table has a `name`, `columns` and an optional `schema`. Columns have a `name`, `type` and optional `nullable` (default `true`). For PostgreSQL, schema names default to `"public"` and catalog names keep their exact case. Quote mixed-case identifiers and names containing dots in SQL. For PrestoDB, tables and axioms use `[session].schema` wherever the table below lists `"public"` as the default.
 
-Supported column types are `int`, `bool`, `text`, [`numeric`, `numeric(p)`, `numeric(p,s)`](#exact-numerics-numeric), `date`, `timestamp`, `timestamptz` and [`opaque`](#opaque-columns-opaque).
+PostgreSQL column types are `int`, `bool`, `text`, [`numeric`, `numeric(p)`, `numeric(p,s)`](#exact-numerics-numeric), `date`, `timestamp`, `timestamptz` and [`opaque`](#opaque-columns-opaque).
 
 | Axiom `kind` | Required fields | Optional fields & behavior |
 | :--- | :--- | :--- |
@@ -764,7 +822,7 @@ Supported column types are `int`, `bool`, `text`, [`numeric`, `numeric(p)`, `num
 | `no_overlap` | `table`, `start`, `end` | `schema` (default `"public"`), `by` (array of column names, e.g. `by = ["token", "interval"]`). No two rows in the same `by` key group (`NULL` keys form one group) have overlapping half-open `[start, end)` ranges. Empty `[x, x)`, inverted (`start > end`), and `NULL`-bounded ranges overlap nothing. |
 | `at_most_once` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["symbol", "token"]]`). `output_table` has at most as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count, whole-table or per `by` key group. `filtered = true` is rejected. |
 | `at_least_once` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["symbol", "token"]]`). `output_table` has at least as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count, whole-table or per `by` key group. `filtered = true` is rejected. |
-| `finite` | `table`, `column` | `schema` (default `"public"`). The `numeric` column never holds `NULL`, `NaN`, `Infinity` or `-Infinity`. |
+| `finite` | `table`, `column` | `schema` (default `"public"`). For `int`, this is equivalent to the `not_null` axiom. For `numeric`, it forbids `NULL`, `NaN`, `Infinity` and `-Infinity`. |
 
 </details>
 
@@ -778,6 +836,7 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 <!-- sql:begin -->
 | Supported | Explicitly Rejected (Exit 2) |
 | :--- | :--- |
+| **PostgreSQL** (default) · `[session]` `dialect = "postgres"` | Other dialects require explicit selection. |
 | Single `SELECT` statement with `FROM`, including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
 | `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted except when a `NOT MATERIALIZED` CTE depends on a limit | `WITH RECURSIVE`, CTE column lists `name(a, b)`, a CTE name declared twice in one `WITH` |
 | `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `NATURAL JOIN`, subqueries in `FROM` |
@@ -794,6 +853,9 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators, `numrange` |
+| **[PrestoDB 0.300](#prestodb)** · `[session]` `dialect = "presto"` with `catalog` and `schema` | Other catalogs, PostgreSQL session settings, unmodeled casts and coercions |
+| Single `SELECT`, ordinary CTEs, projections, `DISTINCT`, `WHERE`, inner and left joins with `ON`, `GROUP BY`, `COUNT`, `MIN`, `MAX`, `ORDER BY` with optional integer `LIMIT`. NULLs sort last by default in both directions. | Unordered limits, parameterized limits, `OFFSET`, `USING`, materialized CTEs, subqueries in predicates, `SUM`, `AVG`, arithmetic and division checks |
+| Case-insensitive names, double quotes, one to three table name parts, `?` application parameters, booleans, BIGINT, text equality, finite DECIMAL up to precision 38, exact casts and three-valued predicates | `$1`, `::`, temporal and range types, patterns, exponent notation, decimal rounding, nonfinite values and symbolic decimals without a fixed precision and scale |
 <!-- sql:end -->
 
 ### Subquery predicates
@@ -965,7 +1027,11 @@ A check needs the tables read by the query and the law, plus any tables their co
 
 For dates, timestamps and exact numerics, `sqlws` models PostgreSQL 16 values. Session-dependent results use the settings in your schema. The model ignores timestamp column precision and numeric display scale.
 
-For [ordered limits](docs/adr/0012-ordered-limit.md), the verifier checks every permitted choice among tied rows at the cutoff. PostgreSQL can return a different tied row when you replay a counterexample. Add a unique final sort key to make the result deterministic. A limit above the maximum number of rows at the chosen bound cannot drop a row in that check.
+For [ordered limits](docs/adr/0012-ordered-limit.md), the verifier checks every permitted choice among tied rows at the cutoff. PostgreSQL can return a different tied row when you replay a counterexample. Add a unique final sort key to make the result deterministic.
+
+Before solving `deterministic()` or `same_as`, sqlws checks how many rows can reach each `LIMIT`, including those in CTEs, scalar subqueries and references. A scan can supply up to the bound. Grouping can produce at most one group per input row. Joining two scans can produce up to four rows at bound 2, enough to exercise `LIMIT 3`. These are upper bounds. Filters, duplicate values, join conditions and schema constraints may leave fewer matching rows.
+
+The suggested bound is the smallest one that gives every relevant cutoff room to exclude a row. `LIMIT 0` always returns an empty result. A limit that could never drop a row also needs no increase. For example, a global aggregate returns one row even on empty input, and an outer `LIMIT 5` can never trim the result of an inner `LIMIT 2`. The inner cutoff still needs coverage.
 
 ### Text ordering
 
@@ -1067,7 +1133,7 @@ Aggregates over member mask `m_i`: `COUNT(*)` is `Σ ite(m_i, 1, 0)`; `COUNT(c)`
 
 `MIN` and `MAX` skip NULLs and return a value of the input type. They return NULL if no non-NULL member remains. `ALL` and `DISTINCT` give the same result. For numeric columns, `MAX` selects NaN if present, and `MIN` selects NaN only if every non-NULL input is NaN.
 
-**Axioms and laws as probes.** Every axiom and law compiles to relational probe plans whose rows represent violations (`not_null` filters `col IS NULL`, `finite` filters `NULL`/`NaN`/`±Infinity`, `unique` groups and keeps `COUNT(*) > 1`, `foreign_key` keeps unmatched child keys, totals laws compare totals overall or via paired grouped `LEFT JOIN` probes for `by`, and `no_overlap` uses one grouped probe for duplicate ranges plus one self-join probe for distinct overlapping ranges). The solver asserts that no axiom probe row is present and at least one law probe row is present; the first present probe row is the counterexample witness.
+**Axioms and laws as probes.** Every axiom and law compiles to relational probe plans whose rows represent violations. Both `not_null` and `finite` select rows where `col IS NULL`. For `numeric` columns, `finite` also selects rows containing `NaN`, `Infinity` or `-Infinity`. `unique` groups and keeps `COUNT(*) > 1`, `foreign_key` keeps unmatched child keys, totals laws compare totals overall or via paired grouped `LEFT JOIN` probes for `by`, and `no_overlap` uses one grouped probe for duplicate ranges plus one self-join probe for distinct overlapping ranges. The solver asserts that no axiom probe row is present and at least one law probe row is present. The first present probe row is the counterexample witness.
 
 #### DuckDB oracle testing
 

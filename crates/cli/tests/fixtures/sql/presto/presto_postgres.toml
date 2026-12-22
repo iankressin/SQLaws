@@ -1,0 +1,12 @@
+[session]
+dialect = "postgres"
+search_path = ["sales"]
+
+[[tables]]
+schema = "sales"
+name = "offers"
+columns = [
+  { name = "id", type = "int", nullable = false },
+  { name = "price", type = "int" },
+  { name = "amount", type = "numeric(3,2)", nullable = false },
+]

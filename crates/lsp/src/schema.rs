@@ -5,7 +5,7 @@ use std::{fs, str};
 
 use ls_types::{InitializeParams, Uri};
 use serde::Deserialize;
-use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
+use sqlws_frontend::{Dialect, FrontendError, SchemaSpec, parse_schema_toml};
 
 const SCHEMA_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -120,6 +120,13 @@ pub(crate) enum SchemaState {
 }
 
 impl SchemaState {
+    pub(crate) fn dialect(&self) -> Dialect {
+        match self {
+            Self::Ready(schema) => schema.dialect(),
+            Self::Missing(_) | Self::Unreadable(..) | Self::Invalid(..) => Dialect::default(),
+        }
+    }
+
     fn parse(path: &Path, contents: &Result<Vec<u8>, ErrorKind>) -> Self {
         let text = match contents {
             Err(ErrorKind::NotFound) => return Self::Missing(path.to_owned()),

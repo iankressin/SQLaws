@@ -39,7 +39,7 @@ struct SchemaFile {
 #[derive(Debug, Deserialize)]
 struct Assumption {
     because: Option<String>,
-    #[serde(flatten)]
+    #[serde(flatten, deserialize_with = "AxiomCall::deserialize_for_schema")]
     call: AxiomCall,
 }
 

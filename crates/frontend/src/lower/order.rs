@@ -12,11 +12,11 @@ use super::aggregate::SelectAggregates;
 use super::analyze::sql_type;
 use super::integer::ProjectionType;
 use super::parameters::ParameterUse;
-use super::parse::{normalize_ident, reserved_name};
 use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
 use super::select::Clause;
 use super::{Lowerer, Result};
+use crate::dialects::Extension;
 
 pub(super) const LIMIT_CLAUSES: &[Clause<Query>] =
     &[("FETCH", |query, _| query.fetch.as_ref().map(Spanned::span))];
@@ -87,6 +87,7 @@ impl Lowerer<'_> {
             return Err(unsupported());
         }
         if let Some(offset) = offset {
+            self.require(Extension::ZeroOffset, "OFFSET", offset.value.span())?;
             self.require_zero_offset(&offset.value, clause.span())?;
             if limit.is_none() {
                 return Ok(None);
@@ -97,6 +98,7 @@ impl Lowerer<'_> {
             return Err(unsupported());
         }
         let count = if let Some(parameter) = self.parameter_use(expr)? {
+            self.require(Extension::ParameterLimit, "LIMIT parameter", expr.span())?;
             self.limit_parameter(parameter)?
         } else {
             let Expr::Value(ValueWithSpan { value: Value::Number(count, false), .. }) = expr else {
@@ -183,8 +185,11 @@ impl Lowerer<'_> {
                 let expr = self.sort_expr(unwrap_nested(&key.expr), scope, aggs)?;
                 let descending = matches!(key.options.sort, Some(OrderBySort::Desc));
                 let direction = if descending { SortDirection::Desc } else { SortDirection::Asc };
-                let nulls_first = key.options.nulls_first.unwrap_or(descending);
-                let nulls = if nulls_first { NullPlacement::First } else { NullPlacement::Last };
+                let nulls = match key.options.nulls_first {
+                    Some(true) => NullPlacement::First,
+                    Some(false) => NullPlacement::Last,
+                    None => self.dialect.default_nulls(direction),
+                };
                 Ok(SortKey { key: OrderKey { expr, direction, nulls }, span: key.expr.span() })
             })
             .collect()
@@ -204,10 +209,10 @@ impl Lowerer<'_> {
             return Ok(item.expr.clone());
         }
         if let Expr::Identifier(name) = expr {
-            if reserved_name(name) {
+            if self.dialect.reserved(name) {
                 return Err(self.unsupported("unquoted reserved word in ORDER BY", span));
             }
-            let alias = normalize_ident(name);
+            let alias = self.dialect.normalize(name);
             let mut matches =
                 scope.items.iter().enumerate().filter(|(_, item)| item.alias.as_str() == alias);
             let projected = matches.next();
@@ -240,7 +245,7 @@ impl Lowerer<'_> {
             matches!(&item.expr, ScalarExpression::Column(projected)
                 if scope.input.resolve(projected).ok() == Some(resolved))
                 && claimed.typmod == modifier
-                && projects_column(scope.projection, &item.alias)
+                && projects_column(self.dialect, scope.projection, &item.alias)
         });
         selected
             .map(|(item, _)| item.expr.clone())
@@ -266,10 +271,10 @@ impl Lowerer<'_> {
 }
 
 // PostgreSQL: matches DISTINCT sort keys before simplifying casts that drop a typmod.
-fn projects_column(projection: &[SelectItem], name: &ColumnName) -> bool {
+fn projects_column(dialect: crate::Dialect, projection: &[SelectItem], name: &ColumnName) -> bool {
     for item in projection {
         if let SelectItem::ExprWithAlias { expr, alias } = item
-            && normalize_ident(alias) == name.as_str()
+            && dialect.normalize(alias) == name.as_str()
         {
             let expr = unwrap_nested(expr);
             return matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_));

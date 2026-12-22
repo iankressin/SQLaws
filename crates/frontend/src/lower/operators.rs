@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
 
-use sqlparser::ast::{BinaryOperator, UnaryOperator};
+use sqlparser::ast::{BinaryOperator, Expr, UnaryOperator};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, ScalarExpression, UnaryOp};
 
+use crate::dialects::Extension;
 use crate::error::FrontendError;
 
 use super::Lowerer;
@@ -50,6 +51,21 @@ const BINARY_OPERATORS: [(BinaryOperator, OperatorKind); 12] = [
 
 const UNARY_OPERATORS: [(UnaryOperator, UnaryOp); 2] =
     [(UnaryOperator::Not, UnaryOp::Not), (UnaryOperator::Minus, UnaryOp::Neg)];
+
+impl OperatorKind {
+    pub(super) fn available(self, dialect: crate::Dialect) -> bool {
+        match self {
+            Self::Arithmetic(_) => dialect.supports(Extension::Arithmetic),
+            Self::Containment { .. } => dialect.supports(Extension::Ranges),
+            Self::Logical(_) | Self::Comparison(_) => true,
+        }
+    }
+}
+
+pub(crate) fn is_bare_comparison(expr: &Expr) -> bool {
+    let Expr::BinaryOp { op, .. } = expr else { return false };
+    matches!(binary_operator(op), Some(OperatorKind::Comparison(_)))
+}
 
 pub(super) fn binary_operator(op: &BinaryOperator) -> Option<OperatorKind> {
     BINARY_OPERATORS.iter().find(|(sql, _)| sql == op).map(|(_, kind)| *kind)

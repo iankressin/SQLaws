@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod common;
+mod dialects;
 mod directives;
 mod editor;
 mod join_using;

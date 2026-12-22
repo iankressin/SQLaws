@@ -1,5 +1,5 @@
 use sqlws_frontend::{
-    DateOrder, FrontendError, SchemaSpec, SessionSettings, SessionTimeZone, TextCollation,
+    DateOrder, Dialect, FrontendError, SchemaSpec, SessionSettings, SessionTimeZone, TextCollation,
     UtcOffset, parse_schema_toml,
 };
 use sqlws_ir::{
@@ -207,6 +207,41 @@ fn applies_schema_column_and_axiom_defaults() {
     assert_axiom_labels(&items, &[[unique, "unique(public.items.id) on public.items"]]);
 }
 
+#[test]
+fn explicit_and_omitted_postgres_build_the_same_catalog_session_and_axioms() {
+    let tables = schema_toml("Users(Id int, Amount numeric(10,2))\norders(user_id int)");
+    let input = with_axioms(
+        &tables,
+        &[
+            "kind = 'unique'; table = 'Users'; columns = ['Id']",
+            "kind = 'foreign_key'; child_table = 'orders'; child_column = 'user_id'; parent_table = 'Users'; parent_column = 'Id'",
+        ],
+    );
+    let without_session = parse_schema(&input);
+    assert_eq!(without_session.dialect(), Dialect::default());
+    assert_eq!(without_session.dialect().name(), "postgres");
+    assert_eq!(parse_schema(&format!("{input}\n[session]\ndialect = 'postgres'")), without_session);
+    for settings in ["search_path = []", "search_path = ['billing']\ndate_order = 'DMY'"] {
+        let omitted = format!("{input}\n[session]\n{settings}");
+        let explicit = format!("{omitted}\ndialect = 'postgres'");
+        let schema = parse_schema(&omitted);
+        assert_eq!(parse_schema(&explicit), schema);
+        assert_eq!(schema.catalog(), without_session.catalog());
+        assert_eq!(schema.axioms(), without_session.axioms());
+    }
+}
+
+#[test]
+fn search_path_sessions_reject_catalog_and_schema_settings() {
+    for dialect in ["", "dialect = 'postgres'"] {
+        for key in ["catalog", "schema"] {
+            let input =
+                format!("[session]\n{dialect}\n{key} = 'sales'\n{}", table("t", "id", "int"));
+            assert_toml_error(&input, &format!("[session].{key}"), "[session]");
+        }
+    }
+}
+
 const KEY_AND_NAME_ERRORS: &str = r#"
 unexpected_key = true; [[tables]]; name = "users"; columns = [{ name = "id", type = "int" }] | unexpected_key | unexpected_key
 [[tables]]; name = "users"; columns = [{ name = "id", type = "int" }]; [[laws]]; kind = "not_null"; column = "id" | laws | laws
@@ -276,6 +311,10 @@ fn rejects_zero_bounds_empty_catalogs_duplicate_names_and_unresolvable_axioms_wi
 }
 
 const SESSION_ERRORS: &str = r#"
+dialect = "unknown" | unknown | "unknown"
+dialect = 1 | invalid type | 1
+catalog = "" | catalog name cannot be empty | ""
+schema = "a\u0000b" | schema name cannot contain a NUL byte | "a\u0000b"
 date_order = "MYD" | invalid date_order "MYD" | "MYD"
 time_zone = "  " | invalid time_zone | "  "
 time_zone = "+25:00" | invalid time_zone "+25:00" | "+25:00"
@@ -475,6 +514,8 @@ kind = "finite"; table = "readings"; column = "price"
   finite(public.readings.price) on public.readings
 kind = "finite"; table = "readings"; column = "total"
   finite(public.readings.total) on public.readings
+kind = "finite"; table = "readings"; column = "units"
+  finite(public.readings.units) on public.readings
 "#;
 
 #[test]
@@ -489,8 +530,8 @@ kind = "no_overlap"; table = "candles"; start = "token"; end = "close_time"
   `no_overlap`: `token` is TEXT, which has no ordering
 kind = "no_overlap"; table = "candles"; start = "open_date"; end = "close_at"
   `no_overlap`: range bound `open_date` is DATE, but `close_at` is TIMESTAMP
-kind = "finite"; table = "readings"; column = "units"
-  `finite`: `units` is INT, but the law needs NUMERIC
+kind = "finite"; table = "blocks"; column = "hash"
+  `finite`: `hash` is TEXT, but the law needs INT or NUMERIC
 kind = "preserves_count"; input_table = "transactions"; output_table = "blocks"; filtered = true
   `preserves_count`: `filtered = true` cannot be used in an axiom
 kind = "preserves_sum"; input_table = "orders"; input_column = "amount"; output_table = "out"; output_column = "total"; filtered = true

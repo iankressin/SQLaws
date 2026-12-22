@@ -1,0 +1,4 @@
+-- check: presto.toml --bound 2 => error: unsupported SQL construct: LIMIT
+--   text: tests/fixtures/presto_limit_parameter.sql:4:7
+--   text: LIMIT ?
+--   line:    ·       ─

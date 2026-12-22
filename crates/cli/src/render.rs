@@ -57,6 +57,9 @@ pub(crate) fn write_error(err: &CliError, err_out: &mut dyn Write) {
         CliError::Frontend { error, source } => {
             return write_frontend_error(error, source, err_out);
         }
+        CliError::InputDomain { query, source } => {
+            format!("unsupported input domain for `{query}`: {source}")
+        }
         CliError::Solver { query, source } => format!("solver error for `{query}`: {source}"),
         CliError::Violation { query, source } => {
             format!("{query}: cannot describe the violation: {source}")
@@ -550,6 +553,11 @@ mod tests {
             write_error(error, &mut buf);
             String::from_utf8(buf).unwrap()
         };
+        let source = sqlws_rs::InputDomainError::NumericPrecisionOutOfRange { max_precision: 39 };
+        assert_eq!(
+            stderr_of(&CliError::InputDomain { query: query(), source }),
+            format!("unsupported input domain for `queries/a.sql`: {source}\n"),
+        );
         let broken_pipe = report.write(OutputFormat::Text, &mut BrokenPipe).unwrap_err();
         assert_eq!(
             stderr_of(&CliError::WriteOutput(broken_pipe)),

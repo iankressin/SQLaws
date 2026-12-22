@@ -16,6 +16,6 @@ fn readme_sql_table_equals_the_generated_reference() {
     assert_eq!(
         readme.get(start..end).expect("README markers define a valid slice"),
         sql_reference_table(),
-        "edit crates/frontend/src/reference.rs, then copy sql_reference_table() into the README"
+        "edit the registered dialect support rows, then copy sql_reference_table() into the README"
     );
 }

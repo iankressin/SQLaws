@@ -404,6 +404,7 @@ impl<A, I> Verifier<A, I> {
         )?;
         if !case.projection.is_empty() {
             validate_projection(
+                self.schema.dialect(),
                 &case.projection,
                 query.output_schema().ok_or(CheckError::NoOutput)?,
             )?;
@@ -420,7 +421,7 @@ impl<A, I> Verifier<A, I> {
         let assumptions =
             self.assumptions.iter().filter(|a| active.contains(&a.label)).cloned().collect();
         let bound = prepared.spec.max_bound;
-        let mut results = solve(prepared, &symbolic)?;
+        let mut results = solve(prepared, self.schema.dialect().value_requirements(), &symbolic)?;
         for result in &mut results {
             parameters::record_assignments(&mut result.outcome, &parameters);
         }
@@ -441,14 +442,19 @@ impl Mapping {
     }
 }
 
-fn validate_projection(mapping: &[Mapping], output: &OutputSchema) -> Result<(), CheckError> {
+fn validate_projection(
+    dialect: sqlws_frontend::Dialect,
+    mapping: &[Mapping],
+    output: &OutputSchema,
+) -> Result<(), CheckError> {
     let positional = mapping.iter().any(|m| m.position.is_some());
     if positional && mapping.len() != output.columns.len() {
         return Err(CheckError::Width { expected: mapping.len(), actual: output.columns.len() });
     }
     let mut positions = BTreeSet::new();
     for item in mapping {
-        let matches = |name: &str| name == item.column;
+        let expected = dialect.catalog_ident(&item.column);
+        let matches = |name: &str| name == expected;
         let valid = if positional {
             item.position.is_some_and(|index| {
                 positions.insert(index)

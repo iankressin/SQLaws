@@ -193,3 +193,104 @@ CREATE TABLE ci_users (
   note text
 );
 INSERT INTO ci_users (handle, note) VALUES ('alice', NULL);
+
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+CREATE TABLE bookings (
+  booking_id int PRIMARY KEY,
+  room_id int NOT NULL,
+  starts_at timestamptz NOT NULL,
+  ends_at timestamptz NOT NULL,
+  EXCLUDE USING gist (room_id WITH =, tstzrange(starts_at, ends_at) WITH &&)
+);
+INSERT INTO bookings VALUES
+  (1, 7, '2026-01-01 10:00+00', '2026-01-01 11:00+00'),
+  (2, 7, '2026-01-01 11:00+00', '2026-01-01 12:00+00'),
+  (3, 8, '2026-01-01 10:00+00', '2026-01-01 11:00+00'),
+  (4, 7, '2026-01-01 10:30+00', '2026-01-01 10:30+00'),
+  (5, 7, '2026-01-01 10:30+00', '2026-01-01 10:30+00');
+
+CREATE TABLE unassigned (
+  room_id int, starts_at timestamptz NOT NULL, ends_at timestamptz NOT NULL,
+  CONSTRAINT unassigned_room EXCLUDE USING gist (room_id WITH =, tstzrange(starts_at, ends_at) WITH &&)
+);
+INSERT INTO unassigned VALUES
+  (NULL, '2026-01-01 10:00+00', '2026-01-01 11:00+00'),
+  (NULL, '2026-01-01 10:00+00', '2026-01-01 11:00+00');
+
+CREATE TABLE tentative (
+  room_id int NOT NULL, starts_at timestamptz NOT NULL, ends_at timestamptz NOT NULL, confirmed boolean,
+  CONSTRAINT confirmed_room EXCLUDE USING gist (room_id WITH =, tstzrange(starts_at, ends_at) WITH &&)
+    WHERE (confirmed)
+);
+INSERT INTO tentative VALUES
+  (7, '2026-01-01 10:00+00', '2026-01-01 11:00+00', true),
+  (7, '2026-01-01 10:30+00', '2026-01-01 11:30+00', false);
+
+CREATE TABLE stored_ranges (
+  room_id int NOT NULL, period tstzrange NOT NULL,
+  CONSTRAINT stored_period EXCLUDE USING gist (room_id WITH =, period WITH &&)
+);
+INSERT INTO stored_ranges VALUES
+  (7, '[2026-01-01 10:00+00,2026-01-01 11:00+00)'),
+  (7, '[2026-01-01 11:00+00,2026-01-01 12:00+00)');
+
+CREATE SCHEMA schedules;
+CREATE TABLE schedules."Slots" (
+  "Room""Id" int NOT NULL, "Region" varchar NOT NULL, status order_status NOT NULL, label text,
+  "end, at" int NOT NULL, "start, at" int NOT NULL,
+  lo bigint NOT NULL, hi bigint NOT NULL,
+  min_price numeric(8,2) NOT NULL, max_price numeric(8,2) NOT NULL,
+  arrival date NOT NULL, departure date NOT NULL,
+  opens timestamp NOT NULL, closes timestamp NOT NULL,
+  EXCLUDE USING gist ("Region" WITH =, int4range("start, at", "end, at", '[)') WITH &&, "Room""Id" WITH =)
+    INCLUDE (label),
+  EXCLUDE USING gist (int8range(lo, hi) WITH &&),
+  EXCLUDE USING gist (int8range(lo, hi, '[)') WITH &&),
+  EXCLUDE USING gist (numrange(min_price, max_price) WITH &&),
+  EXCLUDE USING gist (daterange(arrival, departure, '[)') WITH &&),
+  EXCLUDE USING gist (tsrange(opens, closes) WITH &&, status WITH =),
+  CONSTRAINT U&"partial\000A[[axioms]]" EXCLUDE USING gist (int4range("start, at", "end, at") WITH &&)
+    WHERE (label IS NULL),
+  CONSTRAINT "partial?[[axioms]]" EXCLUDE USING gist (int4range("start, at", "end, at") WITH &&)
+    WHERE (label IS NOT NULL)
+);
+
+CREATE FUNCTION schedules.int4range(int, int) RETURNS int4range
+  LANGUAGE sql IMMUTABLE AS 'SELECT pg_catalog.int4range($1, $1)';
+CREATE FUNCTION schedules.pg_get_expr(pg_node_tree, oid) RETURNS text
+  LANGUAGE sql IMMUTABLE AS 'SELECT NULL::text';
+CREATE TABLE schedules.unsupported (
+  room_id int NOT NULL, lo int NOT NULL, hi int NOT NULL, optional int, bounds text NOT NULL,
+  amount numeric(8,2) NOT NULL, total numeric(10,2) NOT NULL, small_lo smallint NOT NULL,
+  CONSTRAINT null_lower EXCLUDE USING gist (int4range(optional, hi) WITH &&),
+  CONSTRAINT null_upper EXCLUDE USING gist (int4range(lo, optional) WITH &&),
+  CONSTRAINT deferred EXCLUDE USING gist (int4range(lo, hi) WITH &&) DEFERRABLE,
+  CONSTRAINT computed_key EXCLUDE USING gist ((room_id + 1) WITH =, int4range(lo, hi) WITH &&),
+  CONSTRAINT computed_bound EXCLUDE USING gist (int4range(lo + 1, hi) WITH &&),
+  CONSTRAINT cast_bounds EXCLUDE USING gist (int8range(lo::bigint, hi::bigint) WITH &&),
+  CONSTRAINT implicit_cast EXCLUDE USING gist (int4range(small_lo, hi) WITH &&),
+  CONSTRAINT different_types EXCLUDE USING gist (numrange(amount, total) WITH &&),
+  CONSTRAINT same_column EXCLUDE USING gist (int4range(lo, lo) WITH &&),
+  CONSTRAINT closed_bounds EXCLUDE USING gist (int4range(lo, hi, '[]') WITH &&),
+  CONSTRAINT variable_bounds EXCLUDE USING gist (int4range(lo, hi, bounds) WITH &&),
+  CONSTRAINT lookalike EXCLUDE USING gist (schedules.int4range(lo, hi) WITH &&),
+  CONSTRAINT wrong_operator EXCLUDE USING gist (room_id WITH <>, int4range(lo, hi) WITH &&),
+  CONSTRAINT other_collation EXCLUDE USING gist (bounds COLLATE "C" WITH =, int4range(lo, hi) WITH &&),
+  CONSTRAINT repeated_key EXCLUDE USING gist (room_id WITH =, room_id WITH =, int4range(lo, hi) WITH &&),
+  CONSTRAINT no_range EXCLUDE USING gist (room_id WITH =),
+  CONSTRAINT multirange_operator EXCLUDE USING gist (int4multirange(int4range(lo, hi)) WITH &&),
+  CONSTRAINT two_ranges EXCLUDE USING gist (int4range(lo, hi) WITH &&, int4range(lo, hi) WITH &&)
+);
+CREATE TABLE schedules.parent (
+  lo int NOT NULL, hi int NOT NULL,
+  CONSTRAINT parent_only EXCLUDE USING gist (int4range(lo, hi) WITH &&)
+);
+CREATE TABLE schedules.child () INHERITS (schedules.parent);
+INSERT INTO schedules.parent VALUES (1, 3);
+INSERT INTO schedules.child VALUES (1, 3);
+
+CREATE TABLE schedules.open_slots (
+  room_id int NOT NULL, starts_at int NOT NULL, ends_at int NOT NULL,
+  CONSTRAINT open_period EXCLUDE USING gist (room_id WITH =, int4range(starts_at, ends_at, '()') WITH &&)
+);
+INSERT INTO schedules.open_slots VALUES (7, 1, 2), (7, 1, 2);

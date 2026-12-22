@@ -5,6 +5,7 @@ use super::scan::{
     SPACE_OR_TAB, Segment, closing_quote, continuation_body, next_segment, scan_law_tail,
 };
 use super::{DirectiveHead, DirectiveKind, parse_directive_head, split_bare_word};
+use crate::Dialect;
 use crate::span::TextSpan;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,25 +45,33 @@ pub enum DirectiveTokenKind {
 #[doc = "Scans complete markers and unfinished header prefixes without validating arguments."]
 #[must_use]
 pub fn scan_directives(sql: &str) -> Vec<DirectiveLine> {
-    let mut lines = Vec::new();
-    let mut placement = DirectivePlacement::Header;
-    let mut pos = 0;
-    while let Some((segment, next_pos)) = next_segment(sql, pos) {
-        pos = next_pos;
-        let (start, site) = match segment {
-            Segment::Code => {
-                placement = DirectivePlacement::Body;
-                continue;
-            }
-            Segment::LineDirective(_, span) => (span.offset, placement),
-            Segment::BlockComment(text, span) if text.starts_with('@') => {
-                (span.offset, DirectivePlacement::Block)
-            }
-            Segment::Blank | Segment::BlockComment(_, _) => continue,
-        };
-        lines.extend(scan_line(sql, start, &mut pos, site));
+    Dialect::default().scan_directives(sql)
+}
+
+impl Dialect {
+    /// Scans markers and unfinished header prefixes using this dialect's string literal rules.
+    #[must_use]
+    pub fn scan_directives(self, sql: &str) -> Vec<DirectiveLine> {
+        let mut lines = Vec::new();
+        let mut placement = DirectivePlacement::Header;
+        let mut pos = 0;
+        while let Some((segment, next_pos)) = next_segment(self, sql, pos) {
+            pos = next_pos;
+            let (start, site) = match segment {
+                Segment::Code => {
+                    placement = DirectivePlacement::Body;
+                    continue;
+                }
+                Segment::LineDirective(_, span) => (span.offset, placement),
+                Segment::BlockComment(text, span) if text.starts_with('@') => {
+                    (span.offset, DirectivePlacement::Block)
+                }
+                Segment::Blank | Segment::BlockComment(_, _) => continue,
+            };
+            lines.extend(scan_line(sql, start, &mut pos, site));
+        }
+        lines
     }
-    lines
 }
 
 fn scan_line(

@@ -5,7 +5,7 @@ use sqlws_ir::Timestamp;
 /// [`InputDomain::POSTGRES`], the default, is every value a `PostgreSQL` column of each type can
 /// store, so a proof covers every database `PostgreSQL` accepts. A narrowed domain restricts the
 /// finite range of `timestamp` and `timestamptz` input cells (`NULL`, `-infinity` and `infinity`
-/// stay allowed), the values of `numeric` input cells ([`NumericDomain`]), or both; every other
+/// stay allowed), the values of `numeric` input cells ([`NumericDomain`]), or the integer range. Every other
 /// type keeps its full domain. A law proven in a narrowed domain is proven only for databases
 /// whose values lie inside it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,6 +13,7 @@ pub struct InputDomain {
     finite_timestamp_min: Timestamp,
     finite_timestamp_max: Timestamp,
     numeric_domain: NumericDomain,
+    integer_range: Option<(i64, i64)>,
 }
 
 /// The values the solver may choose for `numeric` input cells.
@@ -45,6 +46,9 @@ pub(crate) enum DecimalRefinement {
 /// Why [`InputDomain::with_finite_timestamp_range`] rejected a range.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, thiserror::Error)]
 pub enum InputDomainError {
+    #[error("integer range is empty: its minimum {min} is after its maximum {max}")]
+    EmptyIntegerRange { min: i64, max: i64 },
+
     #[error(
         "timestamp range bound {bound} must be finite; -infinity and infinity stay allowed in every input domain"
     )]
@@ -70,6 +74,7 @@ impl InputDomain {
         finite_timestamp_min: Timestamp::MIN,
         finite_timestamp_max: Timestamp::MAX,
         numeric_domain: NumericDomain::Postgres,
+        integer_range: None,
     };
 
     /// Restricts finite `timestamp` and `timestamptz` input cells to `min..=max`.
@@ -91,6 +96,22 @@ impl InputDomain {
             return Err(InputDomainError::EmptyTimestampRange { min, max });
         }
         Ok(Self { finite_timestamp_min: min, finite_timestamp_max: max, ..Self::POSTGRES })
+    }
+
+    /// Restricts integer inputs without limiting intermediate results.
+    ///
+    /// # Errors
+    /// Returns [`InputDomainError::EmptyIntegerRange`] when `min > max`.
+    pub const fn with_integer_range(self, min: i64, max: i64) -> Result<Self, InputDomainError> {
+        if min > max {
+            return Err(InputDomainError::EmptyIntegerRange { min, max });
+        }
+        Ok(Self { integer_range: Some((min, max)), ..self })
+    }
+
+    #[must_use]
+    pub const fn integer_range(self) -> Option<(i64, i64)> {
+        self.integer_range
     }
 
     /// Restricts `numeric` input cells to [`NumericDomain::BoundedDecimal`], keeping the

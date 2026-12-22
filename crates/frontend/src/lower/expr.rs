@@ -10,7 +10,8 @@ use super::coalesce::is_coalesce;
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
 use super::rewrite::{negated_if, unwrap_nested};
 use super::scope::FromScope;
-use super::{Lowerer, Result};
+use super::{Lowerer, Result, is_bare_comparison};
+use crate::dialects::Extension;
 use crate::schema::OpaqueNulls;
 
 pub(super) struct ExprCx<'c> {
@@ -88,6 +89,18 @@ impl Lowerer<'_> {
             .map_err(|source| self.ir_error(source, span))
     }
 
+    pub(super) fn comparison_scope(
+        &self,
+        cx: &ExprCx<'_>,
+        span: Span,
+    ) -> Result<Option<OutputSchema>> {
+        if self.dialect.max_decimal_precision().is_some() {
+            self.grouped_scope(cx, span)
+        } else {
+            Ok(None)
+        }
+    }
+
     fn lower_null_test(
         &self,
         op: UnaryOp,
@@ -118,6 +131,16 @@ impl Lowerer<'_> {
         span: Span,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
+        if op == UnaryOperator::Minus && !self.dialect.supports(Extension::Arithmetic) {
+            let Expr::Value(ValueWithSpan { value: Value::Number(raw, false), .. }) =
+                unwrap_nested(inner)
+            else {
+                return Err(self.unsupported("negation with possible overflow", span));
+            };
+            return self
+                .lower_number_literal(&format!("-{raw}"), span)
+                .map(ScalarExpression::Literal);
+        }
         if let Some(literal) = signed_boundary(op, inner) {
             return Ok(ScalarExpression::Literal(literal));
         }
@@ -146,7 +169,7 @@ impl Lowerer<'_> {
         span: Span,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        let Some(kind) = binary_operator(op) else {
+        let Some(kind) = binary_operator(op).filter(|kind| kind.available(self.dialect)) else {
             return Err(self.unsupported_operator(op, span));
         };
         match kind {
@@ -161,7 +184,13 @@ impl Lowerer<'_> {
                     return Err(self.unsupported("unparenthesized chained comparison", span));
                 }
                 let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
-                self.lower_comparison(comparison, operands, span, cx.scope)
+                let grouped = self.comparison_scope(cx, span)?;
+                self.lower_comparison(
+                    comparison,
+                    operands,
+                    span,
+                    grouped.as_ref().unwrap_or(cx.scope),
+                )
             }
             OperatorKind::Arithmetic(_)
                 if is_untyped_literal(left) && is_untyped_literal(right) =>
@@ -228,17 +257,21 @@ impl Lowerer<'_> {
             return Err(self.unsupported("non-decimal integer literal", span));
         }
         let integer = !raw.contains(['.', 'e', 'E']);
-        let text = if integer { raw.replace('_', "") } else { raw.to_owned() };
-        if integer && let Ok(value) = text.parse::<i64>() {
-            return Ok(Literal::Int(value));
+        if integer {
+            let wide = self.dialect.supports(Extension::WideIntegerLiterals);
+            let text = if wide { raw.replace('_', "") } else { raw.to_owned() };
+            if let Ok(value) = text.parse::<i64>()
+                && self.dialect.integer_fits(value)
+            {
+                return Ok(Literal::Int(value));
+            }
+            if !wide {
+                return Err(self.unsupported("integer literal outside the input domain", span));
+            }
+            return self.parse_numeric_text(&text, span).map(Literal::Numeric);
         }
-        self.parse_numeric_text(&text, span).map(Literal::Numeric)
+        self.parse_numeric_text(raw, span).map(Literal::Numeric)
     }
-}
-
-fn is_bare_comparison(expr: &Expr) -> bool {
-    let Expr::BinaryOp { op, .. } = expr else { return false };
-    matches!(binary_operator(op), Some(OperatorKind::Comparison(_)))
 }
 
 fn is_untyped_literal(expr: &Expr) -> bool {

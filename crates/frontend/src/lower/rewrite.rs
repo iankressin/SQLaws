@@ -38,7 +38,7 @@ pub(super) fn without_negation(expr: &Expr) -> (&Expr, bool) {
 }
 
 impl Lowerer<'_> {
-    // SQL: `x BETWEEN a AND b` means `x >= a AND x <= b`, each comparison typed on its own.
+    // SQL: `x BETWEEN a AND b` means `x >= a AND x <= b`.
     pub(super) fn lower_between(
         &self,
         operand: &Expr,
@@ -46,13 +46,19 @@ impl Lowerer<'_> {
         span: Span,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        let operand = self.lower_operand(operand, cx)?;
-        let low = self.lower_operand(low, cx)?;
-        let high = self.lower_operand(high, cx)?;
+        let mut operands = [
+            self.lower_operand(operand, cx)?,
+            self.lower_operand(low, cx)?,
+            self.lower_operand(high, cx)?,
+        ];
+        let grouped = self.comparison_scope(cx, span)?;
+        let scope = grouped.as_ref().unwrap_or(cx.scope);
+        self.prepare_decimals(&mut operands, scope, span)?;
+        let [operand, low, high] = operands;
         let at_least_low =
-            self.lower_comparison(ComparisonOp::Gte, [operand.clone(), low], span, cx.scope)?;
+            self.compare_prepared(ComparisonOp::Gte, [operand.clone(), low], span, scope)?;
         let at_most_high =
-            self.lower_comparison(ComparisonOp::Lte, [operand, high], span, cx.scope)?;
+            self.compare_prepared(ComparisonOp::Lte, [operand, high], span, scope)?;
         Ok(ScalarExpression::binary(BinaryOp::And, at_least_low, at_most_high))
     }
 
@@ -64,10 +70,14 @@ impl Lowerer<'_> {
         span: Span,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        let left = self.membership_operand(operand, cx)?;
-        let items =
-            list.iter().map(|e| self.membership_operand(e, cx)).collect::<Result<Vec<_>>>()?;
-        let common = self.list_type(&left, &items, cx.scope, span)?;
+        let mut operands = std::iter::once(operand)
+            .chain(list)
+            .map(|e| self.membership_operand(e, cx))
+            .collect::<Result<Vec<_>>>()?;
+        self.prepare_decimals(&mut operands, cx.scope, span)?;
+        let mut items = operands.into_iter();
+        let left = items.next().ok_or_else(|| self.unsupported("empty IN list", span))?;
+        let common = self.list_type(&left, items.as_slice(), cx.scope, span)?;
         let mut comparisons = Vec::with_capacity(items.len());
         for item in items {
             let pair = if let Some(ty) = common
@@ -77,7 +87,7 @@ impl Lowerer<'_> {
             } else {
                 [left.clone(), item]
             };
-            comparisons.push(self.lower_comparison(ComparisonOp::Eq, pair, span, cx.scope)?);
+            comparisons.push(self.compare_prepared(ComparisonOp::Eq, pair, span, cx.scope)?);
         }
         disjunction(comparisons).ok_or_else(|| self.unsupported("empty IN list", span))
     }
@@ -88,17 +98,12 @@ impl Lowerer<'_> {
         let construct = "IN comparison on an opaque column";
         let ty = self.operand_type(&operand, cx.scope, sql_type);
         self.reject_opaque([ty], construct, expr.span())?;
-        if let Operand::Typed(ScalarExpression::Unary { op: UnaryOp::Neg, expr }) = &operand
-            && matches!(expr.as_ref(), ScalarExpression::Literal(Literal::Int(_)))
-        {
+        let Operand::Typed { expr: value, .. } = &operand else { return Ok(operand) };
+        if matches!(value, ScalarExpression::Literal(_)) || self.column_ref(expr)?.is_some() {
             return Ok(operand);
         }
-        if matches!(
-            operand,
-            Operand::Untyped { .. }
-                | Operand::Parameter(_)
-                | Operand::Typed(ScalarExpression::Literal(_))
-        ) || self.column_ref(expr)?.is_some()
+        if let ScalarExpression::Unary { op: UnaryOp::Neg, expr } = value
+            && matches!(expr.as_ref(), ScalarExpression::Literal(Literal::Int(_)))
         {
             return Ok(operand);
         }
@@ -114,25 +119,31 @@ impl Lowerer<'_> {
         scope: &OutputSchema,
         span: Span,
     ) -> Result<Option<SqlType>> {
-        let constants = items.iter().filter(|item| !is_column(item));
-        if constants.clone().take(2).count() < 2 {
+        let independent =
+            self.dialect.supports(crate::dialects::Extension::IndependentListComparisons);
+        let constants = items.iter().filter(|item| !independent || !is_column(item));
+        if independent && constants.clone().take(2).count() < 2 {
             return Ok(None);
         }
         let operands = std::iter::once(left).chain(constants);
         let has_parameter = operands.clone().any(|v| matches!(v, Operand::Parameter(_)));
         let mut types = operands.filter_map(|v| self.operand_type(v, scope, sql_type));
         let Some(first) = types.next() else {
-            return Ok((!has_parameter).then_some(SqlType::Text));
+            return Ok((!has_parameter
+                && self.dialect.supports(crate::dialects::Extension::UnknownAsText))
+            .then_some(SqlType::Text));
         };
         let incompatible = || self.unsupported("incompatible types in IN list", span);
-        types.try_fold(first, |a, b| wider_type(a, b).ok_or_else(incompatible)).map(Some)
+        types
+            .try_fold(first, |a, b| wider_type(self.dialect, a, b).ok_or_else(incompatible))
+            .map(Some)
     }
 
     fn coerce_item(&self, item: Operand, ty: SqlType, span: Span) -> Result<Operand> {
         let value = self.resolve_operand(item, Some(ty))?;
-        let ScalarExpression::Literal(literal) = &value else { return Ok(Operand::Typed(value)) };
+        let ScalarExpression::Literal(literal) = &value else { return Ok(Operand::typed(value)) };
         if literal.sql_type() == Some(ty) {
-            return Ok(Operand::Typed(value));
+            return Ok(Operand::typed(value));
         }
         let converted = if literal.is_null() {
             Literal::TypedNull(ty)
@@ -148,12 +159,12 @@ impl Lowerer<'_> {
         } else {
             return Err(self.unsupported("unsupported IN list coercion", span));
         };
-        Ok(Operand::Typed(ScalarExpression::Literal(converted)))
+        Ok(Operand::typed(ScalarExpression::Literal(converted)))
     }
 }
 
 fn is_column(value: &Operand) -> bool {
-    matches!(value, Operand::Typed(ScalarExpression::Column(_)))
+    matches!(value, Operand::Typed { expr: ScalarExpression::Column(_), .. })
 }
 
 fn disjunction(mut comparisons: Vec<ScalarExpression>) -> Option<ScalarExpression> {

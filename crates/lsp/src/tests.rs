@@ -520,6 +520,37 @@ fn targeted_schema_refresh() {
 }
 
 #[test]
+fn changing_dialect_rescans_names_catalogs_and_directives_in_open_documents() {
+    let project = Project::new("dialect");
+    let setup = format!("{SCHEMA}\n[session]\ndialect='presto'\ncatalog='store'\nschema='sales'");
+    let schema = project.write("schema.toml", &setup);
+    let query = project.uri("offers.sql");
+    let sql = "-- @law not_null(ORDER_ID)\nSELECT ORDER_ID FROM store.sales.orders";
+    let mut session = Session::default();
+    let at = clock();
+    open_buffer(&mut session, &query, sql, at(0));
+    assert!(single(session.tick(at(150)), &query).diagnostics.is_empty());
+    assert!(session.documents[&query].analysis.check_input.is_some());
+    fs::write(&schema, SCHEMA).unwrap();
+    let errors = single(session.tick(at(1000)), &query).diagnostics;
+    assert_errors(&errors, &[(range_of((1, 21), (1, 39)), "catalog-qualified")]);
+    assert!(session.documents[&query].analysis.check_input.is_none());
+    fs::write(&schema, setup).unwrap();
+    assert!(single(session.tick(at(2000)), &query).diagnostics.is_empty());
+    edit(&mut session, &query, 2, &sql.replace("store", "other"), at(2100));
+    let errors = single(session.tick(at(2250)), &query).diagnostics;
+    assert_errors(&errors, &[(range_of((1, 21), (1, 26)), "cross-catalog")]);
+    fs::write(&schema, SCHEMA).unwrap();
+    session.tick(at(3000));
+    let quoted = "SELECT $$\n-- @law not_null(order_id)\n$$ AS note FROM orders";
+    edit(&mut session, &query, 3, quoted, at(3100));
+    session.tick(at(3250));
+    let doc = &session.documents[&query];
+    assert!(!doc.annotated());
+    assert!(doc.analysis.diagnostics.is_empty());
+}
+
+#[test]
 fn shared_schema_refresh_respects_pending_edits() {
     let project = Project::new("shared");
     let schema = project.write("schema.toml", SCHEMA);

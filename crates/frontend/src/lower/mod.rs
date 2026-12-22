@@ -5,6 +5,7 @@ mod cast_type;
 mod coalesce;
 mod compare;
 mod containment;
+mod decimal;
 mod division;
 mod expr;
 mod from;
@@ -30,6 +31,8 @@ use sqlparser::ast::{Function, Spanned};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{Catalog, IrError, RelationName};
 
+use crate::Dialect;
+use crate::dialects::Extension;
 use crate::error::FrontendError;
 use crate::numeric::NumericError;
 use crate::schema::{OpaqueNulls, SchemaSpec};
@@ -38,6 +41,7 @@ use crate::temporal::{SessionSettings, TemporalError};
 
 pub use self::cast_type::CastType;
 pub(crate) use self::division::{ProjectionUse, lower_zero_divisors};
+pub(crate) use self::operators::is_bare_comparison;
 pub(crate) use self::output::describe_sql;
 pub(crate) use self::parameters::Parameters;
 pub use self::parameters::{ParameterSpec, ResolvedParameter};
@@ -49,13 +53,18 @@ pub(crate) use self::select::{lower_checked_sql, lower_sql};
 
 type Result<T, E = FrontendError> = std::result::Result<T, E>;
 
-fn unsupported_at(construct: impl Into<String>, span: Option<TextSpan>) -> FrontendError {
+pub(crate) fn unsupported_at(
+    construct: impl Into<String>,
+    span: Option<TextSpan>,
+) -> FrontendError {
     FrontendError::UnsupportedConstruct { construct: construct.into(), span }
 }
 
 #[derive(Clone)]
 pub(super) struct Lowerer<'a> {
     sql: &'a str,
+    dialect: Dialect,
+    catalog_name: Option<&'a str>,
     pub(super) catalog: &'a Catalog,
     session: &'a SessionSettings,
     opaque_nulls: OpaqueNulls,
@@ -72,6 +81,8 @@ impl<'a> Lowerer<'a> {
     ) -> Self {
         Self {
             sql,
+            dialect: Dialect::default(),
+            catalog_name: None,
             catalog,
             session,
             opaque_nulls: OpaqueNulls::Scalar,
@@ -82,9 +93,22 @@ impl<'a> Lowerer<'a> {
 
     fn from_schema(sql: &'a str, schema: &'a SchemaSpec, parameters: &'a Parameters) -> Self {
         Self {
+            dialect: schema.dialect(),
+            catalog_name: schema.catalog_name(),
             opaque_nulls: schema.opaque_nulls,
             ..Self::new(sql, schema.catalog(), schema.session(), parameters)
         }
+    }
+
+    fn for_rows(sql: &'a str, schema: &'a SchemaSpec, parameters: &'a Parameters) -> Self {
+        Self { opaque_nulls: OpaqueNulls::Scalar, ..Self::from_schema(sql, schema, parameters) }
+    }
+
+    fn require(&self, feature: Extension, construct: &str, span: Span) -> Result<()> {
+        if self.dialect.supports(feature) {
+            return Ok(());
+        }
+        Err(self.unsupported(format!("{construct} in {}", self.dialect.name()), span))
     }
 
     pub(super) fn span(&self, span: Span) -> Option<TextSpan> {

@@ -78,9 +78,19 @@ impl Lowerer<'_> {
             return Ok((input, fold(BinaryOp::And, lhs.into_iter().chain(rhs))));
         }
         if let Some(test) = Subquery::predicate(predicate) {
+            self.require(
+                crate::dialects::Extension::Subqueries,
+                "predicate subquery",
+                predicate.span(),
+            )?;
             return Ok((self.lower_subquery(input, from, &test)?, None));
         }
         if let Some(test) = self.scalar_comparison(predicate)? {
+            self.require(
+                crate::dialects::Extension::Subqueries,
+                "scalar subquery",
+                predicate.span(),
+            )?;
             return Ok((self.lower_scalar_comparison(input, from, &test)?, None));
         }
         self.expect_type(predicate, SqlType::Bool)?;
@@ -135,7 +145,7 @@ impl Lowerer<'_> {
         let target = ColumnRef::qualified(alias.clone(), value.name.clone());
         let right = RelationalExpression::Rename { input: Box::new(scalar.plan), alias };
         let operands = [source.target.clone(), target]
-            .map(|col| Operand::Typed(ScalarExpression::Column(col)));
+            .map(|col| Operand::typed(ScalarExpression::Column(col)));
         let comparison =
             self.lower_comparison(test.op, operands, span, &self.join_scope(&left, &right))?;
         // SQL: An empty scalar result is NULL. Even a negated comparison is then
@@ -245,8 +255,8 @@ impl Lowerer<'_> {
             return Err(self.unsupported("non-column IN subquery target", expr.span()));
         }
         let operands = [
-            Operand::Typed(ScalarExpression::Column(left.target.clone())),
-            Operand::Typed(self.lower_expr(expr, cx)?),
+            Operand::typed(ScalarExpression::Column(left.target.clone())),
+            Operand::typed(self.lower_expr(expr, cx)?),
         ];
         let types = operands.iter().map(|operand| self.operand_type(operand, cx.scope, sql_type));
         self.reject_opaque(types, "opaque IN subquery operand", expr.span())?;

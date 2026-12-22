@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use crate::Dialect;
 use crate::span::{TextSpan, from_byte_range};
 
 pub(super) const SPACE_OR_TAB: [char; 2] = [' ', '\t'];
@@ -11,7 +12,11 @@ pub(super) enum Segment<'a> {
     BlockComment(&'a str, TextSpan),
 }
 
-pub(super) fn next_segment(sql: &str, start: usize) -> Option<(Segment<'_>, usize)> {
+pub(super) fn next_segment(
+    dialect: Dialect,
+    sql: &str,
+    start: usize,
+) -> Option<(Segment<'_>, usize)> {
     let rest = sql.get(start..)?;
     let first = rest.chars().next()?;
     let next_pos = start + first.len_utf8();
@@ -19,8 +24,10 @@ pub(super) fn next_segment(sql: &str, start: usize) -> Option<(Segment<'_>, usiz
         '-' if rest.starts_with("--") => line_comment(sql, start + 2),
         '/' if rest.starts_with("/*") => block_comment(sql, start),
         '\'' | '"' => (Segment::Code, quoted_end(sql, next_pos, first)),
-        '$' => (Segment::Code, dollar_quoted_end(sql, start).unwrap_or(next_pos)),
-        'e' | 'E' if rest.as_bytes().get(1) == Some(&b'\'') => {
+        '$' if dialect.extended_strings() => {
+            (Segment::Code, dollar_quoted_end(sql, start).unwrap_or(next_pos))
+        }
+        'e' | 'E' if rest.as_bytes().get(1) == Some(&b'\'') && dialect.extended_strings() => {
             (Segment::Code, escape_quoted_end(sql, start + 2))
         }
         ch if ch.is_whitespace() => (Segment::Blank, next_pos),
@@ -203,8 +210,7 @@ pub(super) fn closing_quote(quoted: &str, quote: char) -> Option<usize> {
     }
 }
 
-// PostgreSQL: E'...' strings escape quotes via \' and '', escape backslashes via \\,
-// and continue in escape mode across newline-separated '...' fragments.
+// SQL: E'...' strings retain backslash escapes across newline-separated '...' fragments.
 fn escape_quoted_end(sql: &str, mut body_start: usize) -> usize {
     loop {
         let end = escape_fragment_end(sql, body_start);
@@ -265,8 +271,7 @@ fn plain_line_comment_end(sql: &str, start: usize) -> Option<usize> {
     }
 }
 
-// PostgreSQL: dollar-quoted strings use $tag$...$tag$ where tag is empty or starts with
-// ASCII [A-Za-z_]/non-ASCII bytes and continues with ASCII [A-Za-z0-9_]/non-ASCII bytes.
+// SQL: Dollar-quoted strings use $tag$...$tag$ with an empty or identifier-like tag.
 fn dollar_quoted_end(sql: &str, start: usize) -> Option<usize> {
     let rest = sql.get(start..)?;
     let after_open = rest.strip_prefix('$')?;

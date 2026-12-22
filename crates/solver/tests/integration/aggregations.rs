@@ -34,6 +34,121 @@ fn amount_sum() -> Call {
     preserves_sum_law("orders", "amount", "total_amount")
 }
 
+fn customer_data() -> Db {
+    db(&[
+        ("customers", "customer_id int not null", "1; 2; 3"),
+        ("orders", "order_id int not null, customer_id int not null", "10 1; 11 1; 12 2"),
+        (
+            "order_items",
+            "order_id int not null, line_number int not null, quantity int not null",
+            "10 1 4; 10 2 4; 11 1 3",
+        ),
+        (
+            "payments",
+            "payment_id int not null, order_id int not null, amount int not null",
+            "1 10 5; 2 11 5; 3 12 7",
+        ),
+    ])
+}
+
+fn customer_verifier() -> Verifier {
+    verifier(customer_data().catalog, 3).with(vec![
+        unique_axiom("customers", &["customer_id"], false),
+        unique_axiom("orders", &["order_id"], false),
+        unique_axiom("order_items", &["order_id", "line_number"], false),
+        unique_axiom("payments", &["payment_id"], false),
+        fk_axiom("orders", "customer_id", "customers", "customer_id"),
+        fk_axiom("order_items", "order_id", "orders", "order_id"),
+        fk_axiom("payments", "order_id", "orders", "order_id"),
+    ])
+}
+
+fn customer_report(paid_by: Vec<ColumnRef>) -> RelationalExpression {
+    let totals = |table, alias, measure, total, keys| {
+        let on = eq(qcol("o", "order_id"), qcol(alias, "order_id"));
+        let source = scan(table, Some(alias));
+        let joined = join(JoinKind::Inner, source, scan("orders", Some("o")), on);
+        let grouped = aggregate(joined, keys, vec![agg_sum(qref(alias, measure), total)]);
+        project(grouped, vec![(qcol("o", "customer_id"), "customer_id"), (ucol(total), total)])
+    };
+    let customer = vec![qref("o", "customer_id")];
+    let units = totals("order_items", "i", "quantity", "units_ordered", customer);
+    let paid = totals("payments", "p", "amount", "total_paid", paid_by);
+    let attach = |left, right, alias| {
+        let on = eq(qcol(alias, "customer_id"), qcol("c", "customer_id"));
+        join(JoinKind::Left, left, rename(right, alias), on)
+    };
+    let joined = attach(attach(scan("customers", Some("c")), units, "u"), paid, "pd");
+    let total = |alias, name| (bin(BinaryOp::Coalesce, qcol(alias, name), int_lit(0)), name);
+    project(
+        joined,
+        vec![
+            (qcol("c", "customer_id"), "customer_id"),
+            total("u", "units_ordered"),
+            total("pd", "total_paid"),
+        ],
+    )
+}
+
+fn count_by_customer() -> Call {
+    Call::new(LawName::new("preserves_count"))
+        .with("input_table", Value::table("customers"))
+        .with("input_schema", Value::Schema(SchemaName::public()))
+        .with("by", Value::pairs(&[("customer_id", "customer_id")]))
+}
+
+#[test]
+fn customer_totals_preserve_item_quantities_at_bound_three() {
+    let plan = customer_report(vec![qref("o", "customer_id")]);
+    let law = preserves_sum_law("order_items", "quantity", "units_ordered");
+    customer_verifier().proves(&plan, &law);
+}
+
+#[test]
+fn customer_totals_preserve_counts_by_customer_at_bound_three() {
+    let plan = customer_report(vec![qref("o", "customer_id")]);
+    customer_verifier().proves(&plan, &count_by_customer());
+}
+
+#[test]
+fn customer_totals_count_repeated_amounts_and_coalesce_missing_groups() {
+    let plan = customer_report(vec![qref("o", "customer_id")]);
+    let mut data = customer_data();
+    let expected = db(&[(
+        "expected",
+        "customer_id int, units_ordered int, total_paid int",
+        "1 11 10; 2 0 7; 3 0 0",
+    )]);
+    data.catalog.tables.extend(expected.catalog.tables);
+    data.tables.extend(expected.tables);
+    let law = Call::new(LawName::new("same_as"))
+        .with("reference", Value::Reference("expected.sql".to_owned()));
+    for input in [data.emptied(), data] {
+        input.assert_replays_to(&plan, &input.tables[&TableName::public("expected")]);
+        let outcome = pinned_outcome(&input.catalog, &plan, &law, &input.tables, 3);
+        assert_eq!(violation_up_to(outcome, 3), None);
+    }
+}
+
+#[test]
+fn grouping_by_payment_as_well_as_customer_can_duplicate_a_customer() {
+    let plan = customer_report(vec![qref("o", "customer_id"), qref("p", "payment_id")]);
+    let law = count_by_customer();
+    let checked = customer_verifier();
+    let (cx, witness) = violated(checked.outcome_in(&plan, &law, duckdb_input_domain()));
+    assert_eq!(witness.probe, 0);
+    let [id, CellValue::Int(1), CellValue::Int(2)] = witness.row.cells.as_slice() else {
+        panic!("expected one input and two output rows for the same customer: {witness:?}");
+    };
+    let copies = |ids: Vec<CellValue>| ids.iter().filter(|value| *value == id).count();
+    assert_eq!(copies(input_cells(&cx, "customers", "customer_id")), 1);
+    assert_eq!(copies(column_cells(&cx.output, "customer_id")), 2);
+    assert_eq!(
+        verify_counterexample(&render_sql(&plan), &plan, &checked.spec(&law), &law, &cx),
+        Ok(())
+    );
+}
+
 #[test]
 fn joins_keep_sums_only_onto_unique_rows_and_inner_joins_only_behind_a_not_null_foreign_key() {
     let catalog = tables(&[

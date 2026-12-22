@@ -5,7 +5,7 @@ use sqlws_ir::{OutputSchema, VerificationBound};
 pub use sqlws_laws::{Call, TableRef, Value, calls};
 
 pub use crate::axioms::{AxiomCall, LawCall};
-use crate::directives::{QueryDirectives, parse_sql_directives};
+use crate::directives::QueryDirectives;
 use crate::error::FrontendError;
 use crate::lower::Parameters;
 pub use crate::lower::{ParameterSpec, ResolvedParameter};
@@ -37,7 +37,7 @@ impl SchemaInput {
 pub struct ApplicationQuery<'a>(LawInputs<'a>);
 
 impl<'a> ApplicationQuery<'a> {
-    #[doc = "Lowers the query for the specified laws before checking field mappings. Leaves every `$n` symbolic and infers its type from the query.\n\n# Errors\nRejects directives, unknown or empty laws and unsupported SQL."]
+    #[doc = "Lowers the query for the specified laws before checking field mappings. Leaves each parameter symbolic and infers its type from the query.\n\n# Errors\nRejects directives, unknown or empty laws and unsupported SQL."]
     pub fn parse(
         sql: &str,
         schema: &'a SchemaSpec,
@@ -53,13 +53,13 @@ impl<'a> ApplicationQuery<'a> {
         laws: &'a [Call],
         params: &[ParameterSpec],
     ) -> Result<Self, FrontendError> {
-        reject_directives(sql)?;
+        reject_directives(sql, schema)?;
         let parameters = Parameters::declare(params)?;
         let laws = laws.iter().map(|call| DeclaredLaw { call, span: None }).collect();
         LawInputs::lower(sql, schema, laws, parameters).map(Self)
     }
 
-    #[doc = "Every `$n` in the SQL, by position."]
+    #[doc = "Every parameter in the SQL, by position."]
     #[must_use]
     pub fn parameters(&self) -> &[ResolvedParameter] {
         self.0.parameters()
@@ -107,8 +107,8 @@ pub fn prepare_with_loader(
     ApplicationQuery::parse(sql, schema, laws)?.bind_with_loader(bound, load)
 }
 
-fn reject_directives(sql: &str) -> Result<(), FrontendError> {
-    let QueryDirectives { bound_override, laws } = parse_sql_directives(sql)?;
+fn reject_directives(sql: &str, schema: &SchemaSpec) -> Result<(), FrontendError> {
+    let QueryDirectives { bound_override, laws } = schema.parse_sql_directives(sql)?;
     let bound = bound_override.map(|(_, span)| span);
     let Some(first) = laws.iter().map(|law| law.span).chain(bound).min() else { return Ok(()) };
     let construct = "`@law` or `@bound` directive in a query whose laws are supplied separately";

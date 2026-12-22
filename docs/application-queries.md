@@ -36,11 +36,77 @@ schema when available. For an incompatible ORM, incomplete metadata or any
 other reason, the caller can load [`schema.toml`](../README.md#schema--axioms-schematoml)
 directly. Both paths use the same Rust verifier.
 
-One check covers **one PostgreSQL statement**. A proof holds for every database
+One check covers **one statement in the selected dialect**. A proof holds for every database
 within the row bound that satisfies the schema and any additional application
 axioms, for every permitted parameter assignment. It says nothing about
 unexamined branches, transactions, or objects that the application assembles
 from multiple results.
+
+## PrestoDB parameters
+
+For PrestoDB 0.300, pass a schema with `dialect = "presto"`, `catalog` and
+`schema` under `[session]`. The [merchant example](../README.md#prestodb)
+supplies a complete `shop.toml`. Use the raw SQL entry points. The PostgreSQL
+query builders keep their original SQL generation and placeholder syntax.
+
+Each `?` in an application statement gets a one-based position in source
+order. A question mark in a string, quoted name or comment consumes no
+position. The first input below supplies the projected tag, even though the
+filter runs before the projection. The second selects merchant 42.
+
+```ts
+import { sqlws } from "@sqlws/node"
+
+const verifier = await sqlws.fromFile("shop.toml")
+const orders = sqlws.withParams(
+  "SELECT CAST(? AS BIGINT) AS tag, total FROM shop.sales.orders WHERE merchant_id = ?",
+  [sqlws.symbolic({ nullable: false }), sqlws.fixed(42)],
+)
+await verifier.assertSql(orders, law => [law.notNull("tag"), law.finite("total")], { bound: 2 })
+```
+
+In Rust, use `Verifier::from_toml` and pass the same SQL to `with_params`.
+The [parameter tests](../crates/sqlws-rs/tests/parameters.rs) show how to
+read fixed and symbolic assignments from a counterexample. The JSON
+protocol uses the same positions and schema settings.
+
+A bare `?` needs an inferable or declared type. Supply a literal count for
+an ordered `LIMIT`. Annotated SQL files and reference queries cannot bind
+parameters.
+
+For a fixed decimal, pass its exact digits and scale. In Rust,
+`Param::fixed("2.50").typed(SqlType::Numeric)` retains both fractional
+digits for type checking. SQLws accepts the comparison when the value
+fits the column and the input scale is no larger than the column scale.
+It checks the whole list or range before expanding `IN` or `BETWEEN`.
+SQLws rejects symbolic decimals without a known precision and scale,
+conversions that would round or overflow, and a scale increase of 38
+digits. In PrestoDB 0.300, `CAST(0 AS DECIMAL(38,38))` fails while
+`CAST(0.0 AS DECIMAL(38,38))` succeeds.
+
+### Reproduce the engine checks
+
+The [offline conformance cases](../crates/frontend/tests/frontend/dialects.rs)
+use PrestoDB 0.300 with `parse_decimal_literals_as_double = false`. Run this
+query in PrestoDB to check the input values and ordering used by the
+[ordered-limit fixture](../crates/cli/tests/fixtures/sql/presto/presto_desc.sql).
+
+```sql
+WITH offers(price, amount) AS (
+  VALUES (CAST(NULL AS BIGINT), DECIMAL '2.50'), (BIGINT '9', DECIMAL '2.50')
+)
+SELECT price, amount FROM offers ORDER BY price DESC LIMIT 1
+```
+
+Both the implicit order and `DESC NULLS LAST` return `(9, 2.50)`.
+`DESC NULLS FIRST` returns `(NULL, 2.50)`. SQLws checks the two equivalent
+queries with `same_as` over every permitted input up to the bound.
+
+The verifier models `COUNT` as an integer and preserves the declared decimal
+precision and scale of `MIN` and `MAX`. For empty input, an ungrouped count
+is zero and both extrema are NULL. Arithmetic, `SUM`, `AVG`, temporal
+operations and mixed numeric coercions that could change the result type
+or overflow are outside this subset.
 
 ## Example workflow
 
@@ -178,7 +244,7 @@ await reports.assert(orderReport(db), law => [
 ```
 
 For an unsupported ORM or a plain SQL string, `fromFile` creates a verifier
-with no ORM adapter. Pass the application's PostgreSQL statement, including
+with no ORM adapter. Pass the application's statement, including
 its placeholders, to `assertSql`. All references use SQL names. None of
 these paths requires code generation.
 
@@ -444,7 +510,7 @@ its own.
 | `Verifier::from_sqlx(include_str!("../schema.toml"))?` | Use the same TOML with string input names. Keep typed SQLx result fields. |
 | `Verifier::from_sea_orm((order::Entity, payment::Entity))?` | Read supported table and column definitions from the registered [entities](https://docs.rs/sea-orm/latest/sea_orm/entity/trait.EntityTrait.html). |
 | `Verifier::from_diesel((orders::table, payments::table))?` | Use supported [`table!`](https://docs.rs/diesel/latest/diesel/macro.table.html) declarations and [column types](https://docs.rs/diesel/latest/diesel/query_source/trait.Column.html). |
-| `Verifier::from_toml(include_str!("../schema.toml"))?` | Use the file and plain PostgreSQL statements without an ORM feature. |
+| `Verifier::from_toml(include_str!("../schema.toml"))?` | Use the file and plain SQL in its selected dialect without an ORM feature. |
 
 SeaORM and Diesel use ORM metadata by default. To override it, pass a
 file-backed schema to the constructor so it can skip constraint extraction
@@ -664,7 +730,7 @@ for an ordered batch. Use `verify_sql` and `query_sql` for SQL strings or
 
 | Input | Meaning |
 | --- | --- |
-| SQL | One complete PostgreSQL statement with placeholders intact. |
+| SQL | One complete statement in the selected dialect with placeholders intact. |
 | Projection | Field names, expected SQL labels and any required positions. |
 | Laws | One or more typed law specifications with the same semantics as [SQL directives](../README.md#query-directives----law----bound). |
 | Parameters | Symbolic or fixed values, types and nullability keyed by SQL position. Preserve any verified mapping from parameter names to positions. |
@@ -782,7 +848,7 @@ All parameters are **symbolic by default**. Passing a query directly to
 `assert` checks every permitted assignment, even if the application built
 the query with concrete values. A SQL literal in the statement stays fixed.
 
-Both named and positional overrides are available. Suppose
+Both named and positional overrides are available. The examples below use PostgreSQL. For anonymous markers, see [PrestoDB parameters](#prestodb-parameters). Suppose
 an application selects orders by customer and store.
 
 ```sql
@@ -825,7 +891,7 @@ names and suggest positional overrides when the mapping is unavailable.
 
 ### Positional parameters
 
-Every adapter and the raw SQL entry points accept an ordered list. The
+Every adapter and the raw SQL entry points accept an ordered list. In PostgreSQL, the
 first entry controls `$1` and the second controls `$2`, regardless of the
 order in which they appear in the SQL. These examples express the same
 store restriction as the named versions.

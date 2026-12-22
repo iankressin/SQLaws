@@ -64,6 +64,13 @@ impl ProjectionType {
         Self { typmod: column.ty.typmod, integer: column.integer }
     }
 
+    fn coalesced(self, other: Self) -> Self {
+        Self {
+            typmod: self.typmod.filter(|ty| Some(*ty) == other.typmod),
+            integer: self.integer.max(other.integer),
+        }
+    }
+
     pub(super) fn cast(target: CastTarget) -> Self {
         let integer = if target.ty == CastType::BigInt {
             IntegerResult::Bigint
@@ -83,6 +90,9 @@ impl Lowerer<'_> {
         aggs: &SelectAggregates,
     ) -> Result<ProjectionType> {
         let expr = unwrap_nested(expr);
+        if let Some(typmod) = self.literal_modifier(expr, lowered)? {
+            return Ok(ProjectionType { typmod: Some(typmod), ..ProjectionType::default() });
+        }
         if self.parameter_use(expr)?.is_some() {
             return Ok(ProjectionType::default());
         }
@@ -92,10 +102,7 @@ impl Lowerer<'_> {
             let [first, second] = self.coalesce_arguments(func)?;
             let first = self.projected_type(first, left, scope, aggs)?;
             let second = self.projected_type(second, right, scope, aggs)?;
-            return Ok(ProjectionType {
-                typmod: first.typmod.filter(|ty| Some(*ty) == second.typmod),
-                integer: first.integer.max(second.integer),
-            });
+            return Ok(first.coalesced(second));
         }
         if let Some(column) = self.bind_column(expr, Names::Local(scope))? {
             return Ok(ProjectionType::column(self.bound_column(&column, scope)?));
@@ -107,9 +114,11 @@ impl Lowerer<'_> {
             return Ok(ProjectionType::cast(target));
         }
         let integer = match lowered {
-            ScalarExpression::Column(column) => aggs.integer_result(column).ok_or_else(|| {
-                self.ir_error(IrError::UnknownColumn(column.clone()), expr.span())
-            })?,
+            ScalarExpression::Column(column) => {
+                return aggs.result_type(column).ok_or_else(|| {
+                    self.ir_error(IrError::UnknownColumn(column.clone()), expr.span())
+                });
+            }
             ScalarExpression::Literal(Literal::Int(n)) if i32::try_from(*n).is_err() => {
                 IntegerResult::Bigint
             }

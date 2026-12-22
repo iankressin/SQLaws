@@ -529,6 +529,13 @@ SELECT id FROM events WHERE seen_at < CURRENT_TIMESTAMP | `current_timestamp`, w
 SELECT id FROM events WHERE event_day = current_date | `current_date`, which depends on the current time | current_date
 SELECT id FROM events WHERE seen_at > pg_catalog.now() | `now`, which depends on the current time | pg_catalog.now
 SELECT clock_timestamp() AS checked_at FROM events | `clock_timestamp`, which depends on the current time | clock_timestamp
+SELECT interval '1 day' AS t FROM events | unsupported expression | '1 day'
+SELECT interval(3) '1 day' AS t FROM events | unsupported expression | '1 day'
+SELECT INTERVAL /* value */ '1 day' AS t FROM events | unsupported expression | '1 day'
+SELECT INTERVAL E'1 day' AS t FROM events | unsupported expression | E'1 day'
+SELECT INTERVAL $$1 day$$ AS t FROM events | unsupported expression | $$1 day$$
+SELECT INTERVAL U&'1 day' AS t FROM events | unsupported expression | U&'1 day'
+SELECT INTERVAL N'1 day' AS t FROM events | unsupported expression | N'1 day'
 ## unsupported_casts_of_typed_nulls_literals_and_columns
 SELECT NULL::int::bool AS f FROM events | cast of INT to BOOL (PostgreSQL casts only a 4-byte integer to boolean, and sqlws INT does not keep the width) | NULL
 SELECT NULL::integer::boolean AS f FROM events | cast of INT to BOOL (PostgreSQL casts only a 4-byte integer to boolean, and sqlws INT does not keep the width) | NULL
@@ -539,6 +546,9 @@ SELECT NULL::bpchar AS c FROM events | cast to bpchar | NULL
 SELECT NULL::json AS j FROM events | cast to JSON | NULL
 SELECT NULL::time AS t FROM events | cast to TIME | NULL
 SELECT NULL::interval AS t FROM events | cast to INTERVAL | NULL
+SELECT CAST(NULL AS interval) AS t FROM events | cast to INTERVAL | NULL
+SELECT NULL:: /* type */ interval AS t FROM events | cast to INTERVAL | NULL
+SELECT CAST(NULL AS /* type */ interval) AS t FROM events | cast to INTERVAL | NULL
 SELECT NULL::varchar(0) AS v FROM events | cast to VARCHAR(0) | NULL
 SELECT NULL::varchar(10485761) AS v FROM events | cast to VARCHAR(10485761) | NULL
 SELECT NULL::int4(5) AS v FROM events | cast to INT4(5) | NULL
@@ -568,6 +578,10 @@ SELECT v FROM accounts WHERE id = 'abc'::uuid | cast to UUID | 'abc'
 #[test]
 fn unsupported_constructs_report_the_construct_and_span() {
     assert_unsupported_rows(SCHEMA, UNSUPPORTED_CONSTRUCTS);
+    assert_unsupported_rows(
+        UTC_PRICES,
+        "SELECT token FROM int_binance_token_prices WHERE open_time >= '2026-12-14' - interval '7 days' | unsupported expression | '7 days'",
+    );
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,9 +1,7 @@
 use std::collections::BTreeSet;
 
 use sqlparser::ast::{Expr, Query, SelectItem};
-use sqlws_ir::{
-    Catalog, ColumnName, Literal, ProjectionItem, RelationalExpression, ScalarExpression,
-};
+use sqlws_ir::{ColumnName, Literal, ProjectionItem, RelationalExpression, ScalarExpression};
 
 use super::aggregate::SelectAggregates;
 use super::analyze::Names;
@@ -12,12 +10,12 @@ use super::cast_type::CastTarget;
 use super::coalesce::is_coalesce;
 use super::integer::ProjectionType;
 use super::parameters::Parameters;
-use super::parse::{normalize_ident, parse_query};
+use super::parse::parse_query;
 use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
 use super::select::BoundProjection;
 use super::{LoweredQuery, Lowerer, Result};
-use crate::temporal::SessionSettings;
+use crate::SchemaSpec;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProjectionMode {
@@ -27,13 +25,17 @@ pub(super) enum ProjectionMode {
 
 pub(crate) fn describe_sql(
     sql: &str,
-    catalog: &Catalog,
-    session: &SessionSettings,
+    schema: &SchemaSpec,
     parameters: &Parameters,
 ) -> Result<LoweredQuery> {
-    let query = parse_query(sql)?;
-    let lowerer = Lowerer::new(sql, catalog, session, parameters);
-    lowerer.lower_query(&query).or_else(|_| lowerer.describe_query(&query))
+    let query = parse_query(sql, schema.dialect())?;
+    let lowerer = Lowerer::for_rows(sql, schema, parameters);
+    let result = lowerer.lower_query(&query);
+    if lowerer.dialect.supports(crate::dialects::Extension::DescribeCasts) {
+        result.or_else(|_| lowerer.describe_query(&query))
+    } else {
+        result
+    }
 }
 
 impl Lowerer<'_> {
@@ -64,7 +66,7 @@ impl Lowerer<'_> {
             && !is_coalesce(function)
         {
             let name = self.single_ident(&function.name, "qualified function name")?;
-            let alias = ColumnName::new(normalize_ident(name));
+            let alias = ColumnName::new(self.dialect.normalize(name));
             let lowered = aggs.aggregate(self, function, Some(&alias), scope)?;
             let ty = self.projected_type(expr, &lowered, scope, aggs)?;
             return Ok(Some((ProjectionItem { expr: lowered, alias }, ty)));
@@ -83,7 +85,7 @@ impl Lowerer<'_> {
         self.require_explicit_cast(source, target.ty, cast.span)?;
         let alias = alias.map_or_else(
             || column.reference.column.clone(),
-            |name| ColumnName::new(normalize_ident(name)),
+            |name| ColumnName::new(self.dialect.normalize(name)),
         );
         aggs.record_column(column);
         let expr = ScalarExpression::Literal(Literal::TypedNull(target.ty.sql_type()));

@@ -1,0 +1,10 @@
+[session]
+text_collation = "builtin_c_utf8"
+
+[[tables]]
+name = "candles"
+columns = [
+  { name = "token", type = "text", nullable = false },
+  { name = "interval", type = "text", nullable = false },
+  { name = "volume", type = "numeric", nullable = false },
+]

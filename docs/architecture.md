@@ -21,8 +21,51 @@ The workspace is a strict dependency DAG enforced by `deny.toml` and `just polic
 ## Where SQL Support Lives
 
 * `crates/ir`: `RelationalExpression::{inputs, expressions, map_inputs, nodes, scanned_tables, max_rows}` and `ScalarExpression::{children, nodes, columns, conjuncts, try_map_columns}` are the only exhaustive walks. Other passes build on them and `match` per variant only in the SQL-decision modules allowlisted in `tools/check-policy/src/walks.rs`. `AggOp { func, arg, distinct }` with `AggFunc::result` types every aggregate. `ColumnType { sql, typmod, collation }` describes every column, and `project_schema`, `join_schema`, `aggregate_schema` and `rename_schema` alone decide how modifiers propagate. `InDialect` prints expressions in a `SqlDialect`.
-* `crates/frontend/src/lower`: `parse.rs` (PostgreSQL parser fixes and name rules), `select.rs` (the clause pipeline; each stage owns a `*_CLAUSES` list of rejected clauses), `analyze.rs` (column binding, opaque rejection, the collation check and type widening), `operators.rs` and `functions.rs` (tables keyed by operator and function name), `rewrite.rs` (syntax sugar into canonical forms).
+* `crates/frontend/src/lower`: `parse.rs` (tokenization, parser invocation and name resolution using the selected dialect), `select.rs` (the clause pipeline; each stage owns a `*_CLAUSES` list of rejected clauses), `analyze.rs` (column binding, opaque rejection, the collation check and type widening), `operators.rs` and `functions.rs` (tables keyed by operator and function name), `rewrite.rs` (syntax sugar into canonical forms).
 * `crates/solver`: one `AggEncoder` per aggregate function over a shared `GroupView`. Relations carry the IR `OutputSchema`.
+
+## Adding a SQL dialect
+
+The [dialect contract](adr/draft-sql-dialects.md) starts at schema load. The optional
+`[session].dialect` selects one immutable `Dialect`. Omission and schema-free
+APIs keep PostgreSQL behavior. Unknown names and incompatible settings are errors.
+Use `SchemaSpec::lower_sql` when a schema is available. The same selection drives
+directive scanning, axiom binding, references, descriptors, application parameters
+and editor diagnostics. Clients pass through the schema and need no registry.
+
+| Decision | Shared implementation | Dialect selection or restriction |
+| --- | --- | --- |
+| SQL text | Token spans, one query, clause checks | Parser, token repairs, identifier rules, reserved words and placeholder syntax |
+| Names | Scopes, aliases, ambiguity and collision checks | Search path or one checked catalog and default schema |
+| Relations | Bags, projection, filtering, joins, grouping, DISTINCT and ordered limits | Ordering defaults, limit syntax, merged columns and CTE or subquery forms |
+| Values | Three-valued predicates, NULL propagation and type validation | Casts, literal parsing, widening, aggregates and input bounds |
+| Extended expressions | Existing IR rewrites where equivalent | Opt into arithmetic, patterns, ranges, temporal literals and division checks only when modeled |
+| Verification | Scoped laws, references, counterexamples and the Z3 encoding | The frontend supplies value requirements for cells and parameters. `sqlws-rs` translates them into `InputDomain`. |
+
+For example, a dialect with anonymous parameters and a different default for
+descending keys can start with the following definition in
+`crates/frontend/src/dialects/example.rs`. Supply its parser, input requirements,
+support rows and conformance tests in that module.
+
+```rust
+pub(super) static DEFINITION: Definition = Definition {
+    descending_nulls: NullPlacement::First,
+    ..Definition::standard(&ExampleParser, INPUTS, SUPPORT)
+};
+```
+
+Append `example` to `register_dialects!(...)` in `dialects/mod.rs`. Registration
+creates the module, selector and support entry. A dialect cannot inherit another
+dialect's behavior. Add missing shared capabilities in a prerequisite change.
+Keep engine names out of consumers, laws and the IR. The IR's `SqlDialect`
+controls rendering only.
+
+`just check-policy` checks registration and restricts new dialects to those
+two production files relative to the parent branch. Include a pinned engine
+version and offline cases for explicit and implicit defaults, type boundaries,
+NULLs, duplicate rows, ties, empty input and unsupported forms. Run stacked
+checks against the parent revision and compare the original PostgreSQL cases
+with both omitted and explicit selection.
 
 ## Adding SQL Support
 
@@ -37,7 +80,7 @@ Lower new syntax into existing IR unless its Z3 encoding has to differ ([ADR 001
 | A clause that is currently rejected | Remove its row from the stage's `*_CLAUSES` list and add the stage in `lower/select.rs` |
 | A new column modifier | A `ColumnType` field and its propagation rule in `crates/ir/src/validate.rs` |
 
-Then add a fixture `crates/cli/tests/fixtures/sql/<group>/<feature>.sql` using the [fixture header and case table guide](sql-test-cases.md). Add a row in `SQL_FEATURES` (`crates/frontend/src/reference.rs`) and copy it into `README.md` between `<!-- sql:begin -->` and `<!-- sql:end -->` (verified by `readme_sql_table_equals_the_generated_reference`).
+Then add a fixture `crates/cli/tests/fixtures/sql/<group>/<feature>.sql` using the [fixture header and case table guide](sql-test-cases.md). Update the support metadata of the affected dialects and copy the resulting `sql_reference_table()` from `crates/frontend/src/reference.rs` into `README.md` between `<!-- sql:begin -->` and `<!-- sql:end -->` (verified by `readme_sql_table_equals_the_generated_reference`).
 
 ## ADRs
 

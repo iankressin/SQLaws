@@ -26,11 +26,12 @@ pub(crate) fn lower_zero_divisors(
     projection: ProjectionUse,
     parameters: &Parameters,
 ) -> Result<(LoweredQuery, Vec<ZeroDivisorSite>)> {
-    let (mut query, total) = parse_query_with_divisions(sql)?;
+    let (mut query, total) = parse_query_with_divisions(sql, schema.dialect())?;
     let lowerer = Lowerer::from_schema(sql, schema, parameters);
     if total == 0 {
         return Ok((lowerer.lower_query(&query)?, Vec::new()));
     }
+    lowerer.require(crate::dialects::Extension::DivisionChecks, "division checks", query.span())?;
     if projection == ProjectionUse::Original {
         return Err(lowerer.unsupported("division with other laws", query.span()));
     }
