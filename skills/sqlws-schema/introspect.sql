@@ -290,6 +290,7 @@ toml_string AS (
     SELECT nsp AS raw FROM typed
     UNION SELECT rel FROM typed
     UNION SELECT name FROM typed
+    UNION SELECT name FROM exclusion
     UNION SELECT time_zone FROM session_value
     UNION SELECT date_order FROM session_value
     UNION SELECT s FROM want, unnest(want.schemas) AS s
@@ -407,6 +408,120 @@ fk_block AS (
   FROM fk_judged
   WHERE verdict = 'ok'
 ),
+exclusion AS (
+  SELECT
+    con.oid, con.conname::text AS name, s.oid AS relid, s.nsp, s.rel,
+    con.conkey, con.conexclop, i.indkey, i.indcollation, i.indexprs,
+    CASE
+      WHEN NOT coalesce((pg_catalog.to_jsonb(con) ->> 'conenforced')::boolean, true) THEN 'is NOT ENFORCED'
+      WHEN con.convalidated IS NOT TRUE THEN 'is NOT VALID'
+      WHEN con.condeferrable IS NOT FALSE THEN 'is DEFERRABLE'
+      WHEN s.has_children THEN 'does not cover inherited child rows'
+      WHEN s.relkind <> 'r' THEN 'is not on an ordinary table'
+      WHEN i.indpred IS NOT NULL THEN 'covers only the rows its WHERE clause selects'
+      WHEN (i.indisexclusion AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate) IS NOT TRUE
+        THEN 'has no valid immediate exclusion index'
+      WHEN (i.indnkeyatts > 0 AND i.indnkeyatts = cardinality(con.conkey)
+            AND i.indnkeyatts = cardinality(con.conexclop)
+            AND i.indnkeyatts = cardinality(i.indcollation)
+            AND i.indnatts = cardinality(i.indkey)) IS NOT TRUE
+        THEN 'has incomplete exclusion key metadata'
+    END AS reason
+  FROM pg_catalog.pg_constraint con
+  JOIN sel s ON s.oid = con.conrelid
+  LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = con.conindid AND i.indrelid = s.oid
+  WHERE con.contype = 'x'
+),
+exclusion_element AS (
+  SELECT x.oid, k.ord, k.attnum, q.name_q, q.not_null,
+    k.attnum = x.indkey[k.ord - 1] AND op.oid IS NOT NULL AS aligned,
+    op.oid = 'pg_catalog.&&(pg_catalog.anyrange,pg_catalog.anyrange)'::regoperator AS is_overlap,
+    op.oprnamespace = 'pg_catalog'::regnamespace AND op.oprname = '='
+      AND op.oprleft = op.oprright
+      AND (op.oprleft = q.base
+        OR (op.oprleft = 'pg_catalog.text'::regtype AND q.base = 'pg_catalog.varchar'::regtype)
+        OR (op.oprleft = 'pg_catalog.anyenum'::regtype AND EXISTS (
+          SELECT 1 FROM pg_catalog.pg_type t WHERE t.oid = q.base AND t.typtype = 'e'
+        )))
+      AND x.indcollation[k.ord - 1] = q.attcollation AS is_equality
+  FROM exclusion x
+  -- conkey and conexclop contain only the key positions. indkey is zero-based and can
+  -- also have trailing INCLUDE columns, which do not participate in the exclusion.
+  CROSS JOIN LATERAL unnest(x.conkey, x.conexclop) WITH ORDINALITY AS k (attnum, opid, ord)
+  LEFT JOIN pg_catalog.pg_operator op ON op.oid = k.opid
+  LEFT JOIN quoted q ON q.relid = x.relid AND q.attnum = k.attnum
+),
+exclusion_keys AS (
+  SELECT oid,
+    string_agg(name_q, ', ' ORDER BY ord) FILTER (WHERE NOT is_overlap) AS keys,
+    CASE
+      WHEN bool_or(aligned IS NOT TRUE) THEN 'has inconsistent exclusion key metadata'
+      WHEN count(*) FILTER (WHERE is_overlap) <> 1 THEN 'needs exactly one built-in range && operator'
+      WHEN bool_or(is_overlap AND attnum <> 0) THEN 'uses a stored range column instead of two bounds'
+      WHEN bool_or(NOT is_overlap AND attnum = 0) THEN 'has an expression where a plain equality key is required'
+      WHEN bool_or(NOT is_overlap AND is_equality IS NOT TRUE) THEN 'has an unsupported equality operator or collation'
+      WHEN bool_or(NOT is_overlap AND not_null IS NOT TRUE) THEN 'has a nullable equality key. NULL keys can overlap'
+      WHEN count(DISTINCT attnum) <> count(*) THEN 'repeats an equality key'
+    END AS reason
+  FROM exclusion_element
+  GROUP BY oid
+),
+exclusion_range AS (
+  SELECT x.*, k.keys, k.reason AS key_reason,
+    -- The only expression must be the && key. Match its function OID and two Var
+    -- attribute numbers so quoted names and shadowed functions are unambiguous.
+    -- A cast, nested expression or unfamiliar node layout must fail this whole match.
+    pg_catalog.regexp_match(x.indexprs::text,
+      '^\(\{FUNCEXPR :funcid ([0-9]+) [^{}]*:args \('
+      '\{VAR :varno 1 :varattno ([0-9]+) [^{}]*\} '
+      '\{VAR :varno 1 :varattno ([0-9]+) [^{}]*\}'
+      '( \{CONST [^{}]*\})?\) [^{}]*\}\)$') AS args
+  FROM exclusion x
+  LEFT JOIN exclusion_keys k ON k.oid = x.oid
+),
+exclusion_judged AS (
+  SELECT x.nsp, x.rel, x.name, lo.nsp_q, lo.rel_q, lo.name_q AS start_q, hi.name_q AS end_q, x.keys,
+    CASE
+      WHEN x.reason IS NOT NULL THEN x.reason
+      WHEN x.key_reason IS NOT NULL THEN x.key_reason
+      WHEN x.args IS NULL THEN 'requires two plain columns and optional literal [) bounds'
+      WHEN p.oid IS NULL THEN 'does not use a supported built-in range constructor'
+      -- With a single constructor and a Const third argument, only the literal's
+      -- spelling is needed from the deparser. Its binary representation can vary.
+      WHEN (p.pronargs = 2 AND x.args[4] IS NULL
+            OR p.pronargs = 3 AND x.args[4] IS NOT NULL
+              AND pg_catalog.pg_get_expr(x.indexprs, x.relid)
+                LIKE pg_catalog.format('%%, %L::%s)', '[)', 'pg_catalog.text'::regtype)) IS NOT TRUE
+        THEN 'does not use default or literal [) bounds'
+      WHEN lo.attnum = hi.attnum THEN 'uses the same column for both bounds'
+      WHEN (lo.base = p.proargtypes[0] AND hi.base = p.proargtypes[1] AND lo.ty = hi.ty AND NOT lo.opaque) IS NOT TRUE
+        THEN 'requires bounds of the same sqlws type matching the range constructor'
+      WHEN (lo.not_null AND hi.not_null) IS NOT TRUE THEN 'has a nullable bound. PostgreSQL treats NULL as unbounded'
+    END AS reason
+  FROM exclusion_range x
+  LEFT JOIN pg_catalog.pg_proc p ON p.oid = x.args[1]::oid AND p.oid IN (
+    'pg_catalog.int4range(pg_catalog.int4,pg_catalog.int4)'::regprocedure,
+    'pg_catalog.int4range(pg_catalog.int4,pg_catalog.int4,pg_catalog.text)'::regprocedure,
+    'pg_catalog.int8range(pg_catalog.int8,pg_catalog.int8)'::regprocedure,
+    'pg_catalog.int8range(pg_catalog.int8,pg_catalog.int8,pg_catalog.text)'::regprocedure,
+    'pg_catalog.numrange(pg_catalog.numeric,pg_catalog.numeric)'::regprocedure,
+    'pg_catalog.numrange(pg_catalog.numeric,pg_catalog.numeric,pg_catalog.text)'::regprocedure,
+    'pg_catalog.daterange(pg_catalog.date,pg_catalog.date)'::regprocedure,
+    'pg_catalog.daterange(pg_catalog.date,pg_catalog.date,pg_catalog.text)'::regprocedure,
+    'pg_catalog.tsrange(pg_catalog.timestamp,pg_catalog.timestamp)'::regprocedure,
+    'pg_catalog.tsrange(pg_catalog.timestamp,pg_catalog.timestamp,pg_catalog.text)'::regprocedure,
+    'pg_catalog.tstzrange(pg_catalog.timestamptz,pg_catalog.timestamptz)'::regprocedure,
+    'pg_catalog.tstzrange(pg_catalog.timestamptz,pg_catalog.timestamptz,pg_catalog.text)'::regprocedure)
+  LEFT JOIN quoted lo ON lo.relid = x.relid AND lo.attnum = x.args[2]::int
+  LEFT JOIN quoted hi ON hi.relid = x.relid AND hi.attnum = x.args[3]::int
+),
+exclusion_block AS (
+  SELECT nsp, rel, name AS sort_key,
+    format(E'[[axioms]]\nkind = "no_overlap"\nschema = %s\ntable = %s\nstart = %s\nend = %s%s',
+      nsp_q, rel_q, start_q, end_q,
+      CASE WHEN keys IS NULL THEN '' ELSE E'\nby = [' || keys || ']' END) AS block
+  FROM exclusion_judged WHERE reason IS NULL
+),
 session_search_path AS (
   SELECT coalesce(
     (SELECT string_agg(ts.quoted, ', ' ORDER BY u.ord)
@@ -509,6 +624,10 @@ note AS (
   FROM typed t
   WHERE t.ty = 'text' AND t.base = 'varchar'::regtype AND t.base_typmod >= 0
   GROUP BY t.nsp, t.rel
+  UNION ALL
+  SELECT x.nsp, x.rel, 8, format('EXCLUDE constraint %s %s. Not written.', n.quoted, x.reason)
+  FROM exclusion_judged x JOIN toml_string n ON n.raw = x.name
+  WHERE x.reason IS NOT NULL
 ),
 session_note AS (
   SELECT 1 AS ord, 'TimeZone, DateStyle and search_path as this connection started (or from -v schemas): the server, database or role defaults, or PGTZ, PGDATESTYLE or PGOPTIONS where psql ran. A client may set others. Change [session] to the settings the queries run under.' AS text
@@ -540,7 +659,8 @@ block AS (
   UNION ALL SELECT 2, nsp, rel, '', block FROM table_block
   UNION ALL SELECT 3, nsp, rel, sort_key, block FROM unique_block
   UNION ALL SELECT 4, nsp, rel, sort_key, block FROM fk_block
-  UNION ALL SELECT 5, '', '', '', block FROM notes_block
+  UNION ALL SELECT 5, nsp, rel, sort_key, block FROM exclusion_block
+  UNION ALL SELECT 6, '', '', '', block FROM notes_block
 )
 SELECT string_agg(block, E'\n\n' ORDER BY section, nsp COLLATE "C", rel COLLATE "C", sort_key COLLATE "C", block COLLATE "C") FROM block;
 

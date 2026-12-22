@@ -417,7 +417,7 @@ psql "$DATABASE_URL" -X -v tables='orders,payments' \
 
 Use schema-qualified names like `billing.payments` when needed. Omit `-v tables='orders,payments'` to export all ordinary tables on your connection's `search_path`.
 
-Open `schema.toml.new`. Check that `[session]` matches your application and read `# Notes` for omissions. The script skips `CHECK` and `EXCLUDE` constraints. If you already have a `schema.toml`, review the diff before replacing it.
+Open `schema.toml.new`. Check that `[session]` matches your application and read `# Notes` for omissions. The script maps supported half-open range exclusions to `no_overlap`, explains each omitted `EXCLUDE` constraint and skips `CHECK` constraints. If you already have a `schema.toml`, review the diff before replacing it.
 
 ```sh
 mv -i schema.toml.new schema.toml
