@@ -844,7 +844,7 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | `ORDER BY` on columns, aliases, output positions and supported aggregates, with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Laws check the rows and their multiplicities, independent of display order. | Opaque sort keys, custom ordering operators, hidden sort keys with `SELECT DISTINCT` |
 | `ORDER BY ... LIMIT n` with an integer literal from 0 through 9223372036854775807 and integer, numeric, boolean, date, timestamp (including `timestamptz`) or [collated text](#text-ordering) keys | Unordered limits, text keys without a known collation, opaque keys with limits, `NOT MATERIALIZED` CTEs that depend on `LIMIT` |
 | `GROUP BY` on plain column references, `COUNT(*)`, `COUNT(col)`, `COUNT(ALL col)`, `COUNT(DISTINCT col)` on non-opaque columns, `SUM(col)` on `int` or `numeric`, `AVG([ALL] col)` on `int` or `numeric(p,s)`, `MIN(col)` and `MAX(col)` on ordered numeric, temporal or [text](#text-ordering) columns | `GROUP BY` expressions, `FILTER`, distinct counts on opaque columns, `SUM(DISTINCT col)`, `AVG(DISTINCT col)`, nested aggregates, `MIN` and `MAX` on booleans, opaque types or text without a known collation, other non-aggregate functions, qualified function names (`pg_catalog.sum`) |
-| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering). Binary `COALESCE` with compatible arguments, including aggregate defaults | `*`, division in value expressions, `%`, `CASE`, `COALESCE` with more than two arguments, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
+| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering). Binary `COALESCE` with compatible arguments, including aggregate defaults. `*` on `int` and `numeric` | Division in value expressions, `%`, `CASE`, `COALESCE` with more than two arguments, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
 | Zero-divisor checks on top-level SELECT divisions, with optional `NULLIF` guards | Quotient values, divisions in predicates or nested expressions, and division with `WITH`, `DISTINCT`, `ORDER BY` or `LIMIT` |
 | `[NOT] LIKE` and `[NOT] ILIKE` with [literal patterns](#text-patterns) and the builtin C.UTF-8 setting | Non-ASCII ILIKE patterns, pattern expressions, explicit `ESCAPE`, `ANY` |
 | `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists and opaque operands in `IN` |
@@ -958,7 +958,7 @@ A `NULL` or omitted bound is unbounded on that side, an empty range matches no r
 
 ### Exact Numerics (`numeric`)
 
-`numeric` columns follow PostgreSQL 16 semantics (`numeric`, `numeric(p)`, or `numeric(p,s)` in `schema.toml`; `DECIMAL` and `DEC` are SQL aliases). Money and quantity columns support comparisons, `+`, `-`, `SUM`, and `preserves_sum`, including PostgreSQL's `NaN`, `Infinity`, and `-Infinity` rules.
+`numeric` columns follow PostgreSQL 16 semantics (`numeric`, `numeric(p)`, or `numeric(p,s)` in `schema.toml`; `DECIMAL` and `DEC` are SQL aliases). Money and quantity columns support comparisons, `+`, `-`, `*`, `SUM`, and `preserves_sum`, including PostgreSQL's `NaN`, `Infinity`, and `-Infinity` rules.
 
 | Type | Finite values | Special values |
 | :--- | :--- | :--- |
@@ -979,14 +979,16 @@ A `NULL` or omitted bound is unbounded on that side, an empty range matches no r
 **Typing and coercion.**
 
 * `+`, `-`, and unary `-` on `numeric` yield `numeric`. `NaN` absorbs every operand, `Infinity + -Infinity` is `NaN`, and an infinity absorbs finite values.
-* An `int` operand combined with a `numeric` one is promoted to `numeric` (`order_id + amount` and `quantity >= order_id` are valid).
-* An untyped string literal compared with, added to, or subtracted from a `numeric` operand is read as `numeric`: `amount > '1.5'`, and `1.5 + '2.5'` is `4.0`.
+* `*` on two `int` operands yields `int`. With a `numeric` operand it yields `numeric` without a precision or scale, so `amount * 2` does not match `returns(total numeric(10,2))`. `NaN` absorbs every operand, an infinity times zero is `NaN`, and an infinity times any other value is an infinity with the sign of the product.
+* A product keeps at most 16383 fractional digits and rounds half away from zero. Products of `int` and `numeric(p,s)` columns stay within that limit unless you chain many of them. A product can round when one operand is an unconstrained `numeric` column and the other is not an `int`. If rounding could change the verdict, the check exits `2`. Declare `numeric(p,s)` in `schema.toml` to avoid this.
+* An `int` operand combined with a `numeric` one is promoted to `numeric` (`order_id + amount`, `order_id * amount` and `quantity >= order_id` are valid).
+* An untyped string literal compared with, added to, subtracted from, or multiplied by a `numeric` operand is read as `numeric`: `amount > '1.5'`, and `1.5 + '2.5'` is `4.0`.
 * `SUM(numeric)` is `numeric` and evaluates to `NULL` over zero non-`NULL` rows, even when the column is `nullable = false`.
 * `AVG(col)` returns a nullable `numeric`. NULL inputs are skipped and duplicates contribute separately. For integer values 1, 0 and 0, PostgreSQL returns `0.33333333333333333333`. The checker models [PostgreSQL's decimal rounding](docs/adr/0015-average.md), including ties away from zero. Use `int`, `numeric(p)` or `numeric(p,s)` columns. Unconstrained numerics and computed numeric results with unknown scale are rejected because stored trailing zeros can change the average. In an inner `JOIN USING` between `numeric(p,s)` and unrestricted `numeric`, PostgreSQL takes the merged value from the unrestricted side. Qualify the fixed-scale column to average that side explicitly.
 
 **Counterexample rendering.** Cells print in canonical form without trailing zeros: `12.5`, `-0.001`, `NaN`, `Infinity`, `-Infinity`. Display scale is not modelled. JSON output carries the exact text, `{"Numeric": "12.5"}`.
 
-**Not supported.** `*`, `/`, `%`, `round`, `trunc`, `abs`, and other numeric functions; `real`, `double precision`, and `money`; display scale; casts of columns to other types (a bare `::numeric` on a `numeric` column is a no-op; a cast with a typmod exits `2`); `numrange`; and foreign keys between `int` and `numeric` columns (leaving such an axiom out of `schema.toml` only widens the set of databases a proof covers).
+**Not supported.** `/`, `%`, `round`, `trunc`, `abs`, and other numeric functions; `real`, `double precision`, and `money`; display scale; casts of columns to other types (a bare `::numeric` on a `numeric` column is a no-op; a cast with a typmod exits `2`); `numrange`; and foreign keys between `int` and `numeric` columns (leaving such an axiom out of `schema.toml` only widens the set of databases a proof covers).
 
 </details>
 
@@ -1099,10 +1101,10 @@ flowchart TD
 
 **Nullable values (`SymVal`).** Every scalar value is a pair `(is_null: Bool, val)`:
 
-* `INT` maps to an unbounded Z3 `Int` (linear integer arithmetic).
+* `INT` maps to an unbounded Z3 `Int`. The arithmetic is linear unless a query multiplies two columns.
 * `BOOL` maps to a Z3 `Bool`.
 * `DATE`, `TIMESTAMP`, and `TIMESTAMPTZ` map to Z3 `Int`s counting days or microseconds since `2000-01-01`, constrained to PostgreSQL's finite range or `-infinity`/`infinity`.
-* `NUMERIC` maps to a pair (`kind`, `finite`): `kind` is a Z3 `Int` in `0..=3` for `-Infinity`, finite, `Infinity`, and `NaN`, and `finite` is a Z3 `Real` fixed to `0` unless finite. `numeric(p,s)` constrains `finite` to `u * 10^-s` for a Z3 `Int` `u` of at most `p` digits (or `NaN`). Unconstrained `numeric` solves over the reals, retrying with scale `10^-16383` (and digit cap `< 10^131072`) if a model picks a non-terminating rational like `1/3`, keeping verdicts exact. Queries without numeric operands stay in pure integer arithmetic.
+* `NUMERIC` maps to a pair (`kind`, `finite`): `kind` is a Z3 `Int` in `0..=3` for `-Infinity`, finite, `Infinity`, and `NaN`, and `finite` is a Z3 `Real` fixed to `0` unless finite. `numeric(p,s)` constrains `finite` to `u * 10^-s` for a Z3 `Int` `u` of at most `p` digits (or `NaN`). Unconstrained `numeric` solves over the reals, retrying with scale `10^-16383` (and digit cap `< 10^131072`) if a model picks a non-terminating rational like `1/3`, keeping verdicts exact. A product that can exceed 16383 fractional digits carries a bounded rounding error. A proof must hold for every such error, and a counterexample uses only values that do not round. Queries without numeric operands stay in pure integer arithmetic.
 * `TEXT` maps to integer IDs in a [bounded domain](docs/adr/0013-text-order.md). IDs preserve equality and, when enabled, text ordering. Literal patterns also preserve the [LIKE and ILIKE match results](docs/adr/0014-text-patterns.md).
 * `OPAQUE` maps to an unconstrained Z3 `Int` ID with no literals; distinct IDs decode to `v0`, `v1`, ....
 

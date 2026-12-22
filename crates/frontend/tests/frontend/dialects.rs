@@ -285,6 +285,7 @@ fn presto_rejects_foreign_syntax_and_requires_aliases_for_computed_outputs() {
         "SELECT id AS col:x FROM offers",
         "SELECT id AS ü FROM offers",
         "SELECT id::bigint AS n FROM offers",
+        "SELECT id * 2 AS n FROM offers",
         "SELECT 1_000 AS n FROM offers",
         "SELECT E'abc' AS s FROM offers",
         "SELECT $$abc$$ AS s FROM offers",

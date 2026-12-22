@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+use sqlws_ir::numeric::MAX_FRACTIONAL_DIGITS;
 use sqlws_ir::{
     CellValue, ColumnName, Decimal, Numeric, ParameterValues, Row, TableInstance, TableName,
 };
@@ -145,6 +146,19 @@ impl Total {
         Ok(Self { units: units.ok_or(WorldError::Overflow)?, scale })
     }
 
+    // PostgreSQL: rounds a product half away from zero to at most 16383 fractional digits.
+    pub(crate) fn times(self, other: Self) -> Result<Self, WorldError> {
+        let units = self.units.checked_mul(other.units).ok_or(WorldError::Overflow)?;
+        let scale = self.scale.checked_add(other.scale).ok_or(WorldError::Overflow)?;
+        let extra = scale.saturating_sub(MAX_FRACTIONAL_DIGITS);
+        if extra == 0 {
+            return Ok(Self { units, scale });
+        }
+        let units =
+            10_i128.checked_pow(extra).map_or(0, |unit| units / unit + (units % unit) / (unit / 2));
+        Ok(Self { units, scale: MAX_FRACTIONAL_DIGITS })
+    }
+
     pub(crate) fn to_decimal(self) -> Result<Decimal, WorldError> {
         let digits = self.units.unsigned_abs().to_string();
         let length = i64::try_from(digits.len()).map_err(|_| WorldError::Overflow)?;
@@ -202,6 +216,31 @@ mod tests {
 
     fn total(text: &str) -> Total {
         Total::of_decimal(&decimal(text)).unwrap()
+    }
+
+    #[test]
+    fn products_are_exact_until_postgresql_rounds_them_half_away_from_zero() {
+        let scaled = |units, scale| Total { units, scale };
+        let last = MAX_FRACTIONAL_DIGITS;
+        for (left, right, expected) in [
+            (total("2.5"), total("-0.4"), Ok(total("-1"))),
+            (total("0"), total("-7.25"), Ok(Total::ZERO)),
+            (total("12.34"), Total::ONE, Ok(total("12.34"))),
+            (scaled(3, last - 1), scaled(7, 1), Ok(scaled(21, last))),
+            (scaled(1, last), scaled(14, 1), Ok(scaled(1, last))),
+            (scaled(1, last), scaled(15, 1), Ok(scaled(2, last))),
+            (scaled(-1, last), scaled(14, 1), Ok(scaled(-1, last))),
+            (scaled(-1, last), scaled(15, 1), Ok(scaled(-2, last))),
+            (scaled(1, last), scaled(4, 1), Ok(Total::ZERO)),
+            (scaled(-1, last), scaled(5, 1), Ok(scaled(-1, last))),
+            (scaled(1, 10_000), scaled(1, 10_000), Ok(Total::ZERO)),
+            (scaled(i128::MAX, last), scaled(1, 38), Ok(scaled(2, last))),
+            (scaled(i128::MAX, 0), scaled(2, 0), Err(WorldError::Overflow)),
+            (scaled(1, u32::MAX), scaled(1, 1), Err(WorldError::Overflow)),
+        ] {
+            let product = left.times(right).and_then(Total::to_decimal);
+            assert_eq!(product, expected.and_then(Total::to_decimal), "{left:?} * {right:?}");
+        }
     }
 
     #[test]

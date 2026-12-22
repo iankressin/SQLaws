@@ -6,20 +6,23 @@ use sqlws_ir::{
     Catalog, Claim, IrError, Outcome, OutputSchema, Parameter, Probe, RelationalExpression,
     SqlType, VerificationBound, collect_parameters,
 };
-use z3::ast::{Bool, Int};
-use z3::{Config, SatResult, Solver};
+use z3::ast::{Ast, Bool, Int};
+use z3::{Config, Model, SatResult, Solver};
 
 use crate::domain::{DecimalRefinement, InputDomain};
 use crate::encode::{
     alloc_input_tables, decimal_refinement_constraints, output_magnitude_constraints,
-    parameter_constraints, parameter_prefix, parameter_value, unconstrained_numeric_cells,
+    parameter_constraints, parameter_prefix, parameter_value, short_decimal_constraints,
+    unconstrained_numeric_cells,
 };
 use crate::error::{Result, SolverError};
 use crate::extract::{Extractor, ViolationReading};
 use crate::relational::encode_rel;
-use crate::sym::{SymInputs, SymTable, SymVal};
+use crate::sym::{
+    SymInputs, SymNumericVal, SymTable, SymVal, rounding_limit, rounding_limit_domain,
+};
 use crate::text_domain::TextDomain;
-use crate::z3_ops::z3_or;
+use crate::z3_ops::{real_zero, z3_or};
 
 pub(crate) struct Engine<'a> {
     plan: &'a RelationalExpression,
@@ -34,7 +37,11 @@ pub(crate) struct Encoded {
     pub(crate) parameters: BTreeMap<NonZeroUsize, SymVal>,
     pub(crate) output: SymTable,
     pub(crate) probes: Vec<SymTable>,
+    pub(crate) rounds_products: bool,
 }
+
+const ROUNDED_PRODUCT: &str = "the verdict depends on how PostgreSQL rounds a product of numeric \
+    values after 16383 fractional digits; declare numeric(p,s) for the columns it multiplies";
 
 type ParameterDomain = BTreeMap<NonZeroUsize, Parameter>;
 
@@ -87,15 +94,21 @@ impl<'a> Engine<'a> {
         parameters: &ParameterDomain,
     ) -> Result<Outcome> {
         let domains = self.domains(probes, max_bound, parameters)?;
+        let mut undecided = None;
         for bound in 1..=max_bound.get() {
             let violation = self.solve(probes, bound, &domains, |solver, encoded| {
                 self.find_violation(solver, encoded, &domains.text)
-            })?;
-            if let Some(outcome) = violation {
-                return Ok(outcome);
+            });
+            match violation {
+                Ok(Some(outcome)) => return Ok(outcome),
+                Ok(None) => {}
+                Err(error @ SolverError::Inconclusive { .. }) => {
+                    undecided.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
             }
         }
-        Ok(Outcome::Proven { bound: max_bound, uses: Vec::new() })
+        undecided.map_or(Ok(Outcome::Proven { bound: max_bound, uses: Vec::new() }), Err)
     }
 
     pub(crate) fn dump_smt2(&self, law: &Claim, bound: VerificationBound) -> Result<String> {
@@ -171,7 +184,11 @@ impl<'a> Engine<'a> {
                 solver.assert(constraint);
             }
             solver.assert(&violation);
-            inspect(&solver, &Encoded { inputs, parameters, output, probes })
+            let rounds_products = mentions_rounding(&solver);
+            if rounds_products {
+                solver.assert(rounding_limit_domain());
+            }
+            inspect(&solver, &Encoded { inputs, parameters, output, probes, rounds_products })
         })
     }
 
@@ -180,10 +197,35 @@ impl<'a> Engine<'a> {
         Ok(tables.iter().flat_map(|table| &table.rows).map(|row| row.present.not()).collect())
     }
 
+    /// A product that can round is encoded with any error up to the rounding limit, so an
+    /// unsatisfiable check covers `PostgreSQL`'s rounding. A satisfiable one may owe its model to
+    /// an error `PostgreSQL` never makes, so the violation has to exist without any rounding.
+    fn find_violation(
+        &self,
+        solver: &Solver,
+        encoded: &Encoded,
+        text_domain: &TextDomain,
+    ) -> Result<Option<Outcome>> {
+        if !encoded.rounds_products {
+            return self.find_decimal_violation(solver, encoded, text_domain);
+        }
+        if solver.check() == SatResult::Unsat {
+            return Ok(None);
+        }
+        solver.assert(rounding_limit().eq(real_zero()));
+        for constraint in short_decimal_constraints(&self.free_numeric_cells(encoded)?) {
+            solver.assert(&constraint);
+        }
+        let violation = self.find_decimal_violation(solver, encoded, text_domain)?;
+        violation
+            .map(Some)
+            .ok_or_else(|| SolverError::Inconclusive { reason: ROUNDED_PRODUCT.to_owned() })
+    }
+
     /// Solves over the reals first; a model whose unconstrained `numeric` input cell, output cell
     /// or law probe cell holds a value `PostgreSQL` cannot store triggers a re-solve with those
     /// cells restricted to `PostgreSQL`'s decimals, so both verdicts stay exact.
-    fn find_violation(
+    fn find_decimal_violation(
         &self,
         solver: &Solver,
         encoded: &Encoded,
@@ -226,6 +268,10 @@ impl<'a> Engine<'a> {
             SatResult::Unsat => Ok(None),
             SatResult::Sat => {
                 let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
+                if refutes_an_assertion(solver, &model) {
+                    let reason = "the solver's model does not satisfy the query".to_owned();
+                    return Err(SolverError::SolverUnknown { reason });
+                }
                 let extractor = Extractor::new(&model, text_domain);
                 extractor.violation(self.catalog, &self.output_schema, encoded).map(Some)
             }
@@ -241,13 +287,7 @@ impl<'a> Engine<'a> {
         encoded: &Encoded,
         needed: DecimalRefinement,
     ) -> Result<Vec<Bool>> {
-        let mut cells =
-            unconstrained_numeric_cells(self.catalog, &encoded.inputs, self.input_domain)?;
-        for (&position, value) in &encoded.parameters {
-            if let SymVal::Numeric(number) = value {
-                cells.push((parameter_prefix(position), &number.val));
-            }
-        }
+        let cells = self.free_numeric_cells(encoded)?;
         let mut constraints = decimal_refinement_constraints(&cells, needed);
         if needed >= DecimalRefinement::ScaleAndMagnitude {
             for table in iter::once(&encoded.output).chain(&encoded.probes) {
@@ -256,6 +296,32 @@ impl<'a> Engine<'a> {
         }
         Ok(constraints)
     }
+
+    fn free_numeric_cells<'e>(
+        &self,
+        encoded: &'e Encoded,
+    ) -> Result<Vec<(String, &'e SymNumericVal)>> {
+        let mut cells =
+            unconstrained_numeric_cells(self.catalog, &encoded.inputs, self.input_domain)?;
+        for (&position, value) in &encoded.parameters {
+            if let SymVal::Numeric(number) = value {
+                cells.push((parameter_prefix(position), &number.val));
+            }
+        }
+        Ok(cells)
+    }
+}
+
+/// Z3 can report SAT for an unsatisfiable product such as `n * n = 2.25` over integers, with a
+/// model that breaks its own assertions.
+fn refutes_an_assertion(solver: &Solver, model: &Model) -> bool {
+    let value = |term: &Bool| model.eval(term, true).and_then(|value| value.as_bool());
+    solver.get_assertions().iter().any(|term| value(term) == Some(false))
+}
+
+fn mentions_rounding(solver: &Solver) -> bool {
+    let (limit, zero) = (rounding_limit(), real_zero());
+    solver.get_assertions().iter().any(|term| term.substitute(&[(&limit, &zero)]) != *term)
 }
 
 fn constrain_text_ranks<'a>(

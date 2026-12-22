@@ -45,7 +45,7 @@ pub(super) fn any_proj_expr_strategy(schema: &OutputSchema) -> ExprStrategy {
     prop_oneof![
         4 => select(col_choices).prop_map(ScalarExpression::Column),
         3 => int_expr_strategy(schema, 2),
-        numeric_weight(schema) => numeric_expr_strategy(schema, 2),
+        numeric_weight(schema) => numeric_proj_expr_strategy(schema),
         2 => bool_expr_strategy(schema, 1),
         1 => literal_strategy(SqlType::Int), 1 => literal_strategy(SqlType::Bool),
         1 => literal_strategy(SqlType::Text), 1 => literal_strategy(SqlType::Opaque),
@@ -98,7 +98,12 @@ pub(super) fn int_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrateg
     let neg = child.clone().prop_map(|expr| unary(UnaryOp::Neg, expr));
     let plus = (child.clone(), child.clone()).prop_map(|(left, right)| add(left, right));
     let minus = (child.clone(), child).prop_map(|(left, right)| sub(left, right));
-    prop_oneof![4 => leaf, 1 => neg, 1 => plus, 1 => minus].boxed()
+    let times = (leaf.clone(), leaf.clone()).prop_map(|(left, right)| mul(left, right));
+    prop_oneof![4 => leaf, 1 => neg, 1 => plus, 1 => minus, 1 => times].boxed()
+}
+
+pub(super) fn numeric_proj_expr_strategy(schema: &OutputSchema) -> ExprStrategy {
+    with_optional_product(schema, numeric_expr_strategy(schema, 2))
 }
 
 pub(super) fn numeric_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrategy {
@@ -110,7 +115,17 @@ pub(super) fn numeric_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStr
     let neg = child.clone().prop_map(|expr| unary(UnaryOp::Neg, expr));
     let op = prop_oneof![Just(BinaryOp::Add), Just(BinaryOp::Sub)];
     let binary = swappable_binary(op, (child, int_or_numeric_operand(schema, depth - 1)));
-    prop_oneof![4 => leaf, 1 => neg, 2 => binary].boxed()
+    let factor = literal_strategy(SqlType::Numeric);
+    let scaled = swappable_binary(Just(BinaryOp::Mul), (int_or_numeric_operand(schema, 0), factor));
+    prop_oneof![4 => leaf, 1 => neg, 2 => binary, 1 => scaled].boxed()
+}
+
+// DuckDB: a product of two numeric columns can need 36 of the 38 digits a DECIMAL holds, so it
+// never feeds an expression that would add digits.
+fn with_optional_product(schema: &OutputSchema, other: ExprStrategy) -> ExprStrategy {
+    let factors = (numeric_expr_strategy(schema, 0), int_or_numeric_operand(schema, 0));
+    let product = swappable_binary(Just(BinaryOp::Mul), factors);
+    prop_oneof![4 => other, 1 => product].boxed()
 }
 
 fn int_or_numeric_operand(schema: &OutputSchema, depth: u8) -> ExprStrategy {
@@ -189,8 +204,8 @@ fn leaf_pair(schema: &OutputSchema, ty: SqlType) -> BoxedStrategy<OperandPair> {
 }
 
 fn numeric_pair_arm(schema: &OutputSchema) -> (u32, BoxedStrategy<OperandPair>) {
-    let pair =
-        (numeric_expr_strategy(schema, 1), with_optional_null(int_or_numeric_operand(schema, 1)));
+    let first = with_optional_product(schema, numeric_expr_strategy(schema, 1));
+    let pair = (first, with_optional_null(int_or_numeric_operand(schema, 1)));
     (numeric_weight(schema), pair.boxed())
 }
 

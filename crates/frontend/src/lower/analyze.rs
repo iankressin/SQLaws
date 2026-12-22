@@ -174,7 +174,7 @@ pub(super) fn operator_type(scope: &OutputSchema, expr: &ScalarExpression) -> Op
             | BinaryOp::ILike
             | BinaryOp::And
             | BinaryOp::Or => SqlType::Bool,
-            BinaryOp::Add | BinaryOp::Sub => {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
                 arithmetic_type(&[operator_type(scope, left), operator_type(scope, right)])
             }
             BinaryOp::Coalesce => {
@@ -184,7 +184,7 @@ pub(super) fn operator_type(scope: &OutputSchema, expr: &ScalarExpression) -> Op
     }
 }
 
-// PostgreSQL: promotes an integer operand of `+`, `-` or unary `-` to numeric when another
+// PostgreSQL: promotes an integer operand of `+`, `-`, `*` or unary `-` to numeric when another
 // operand is numeric, so the result is numeric; otherwise it is an integer.
 fn arithmetic_type(operands: &[Option<SqlType>]) -> SqlType {
     if operands.contains(&Some(SqlType::Numeric)) { SqlType::Numeric } else { SqlType::Int }

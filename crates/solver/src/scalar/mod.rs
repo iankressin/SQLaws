@@ -113,6 +113,7 @@ fn eval_binary(
         BinaryOp::Like | BinaryOp::ILike => SymVal::Bool(eval_pattern(op, l, r, domain)?),
         BinaryOp::Add => eval_arithmetic(l, r, Arithmetic::Add)?,
         BinaryOp::Sub => eval_arithmetic(l, r, Arithmetic::Sub)?,
+        BinaryOp::Mul => eval_arithmetic(l, r, Arithmetic::Mul)?,
         BinaryOp::Coalesce => eval_coalesce(l, r)?,
     }))
 }
@@ -210,6 +211,7 @@ impl Comparison {
 enum Arithmetic {
     Add,
     Sub,
+    Mul,
 }
 
 impl Arithmetic {
@@ -217,13 +219,15 @@ impl Arithmetic {
         match self {
             Self::Add => left + right,
             Self::Sub => left - right,
+            Self::Mul => left * right,
         }
     }
 
-    fn numerics(self, left: &SymNumericVal, right: &SymNumericVal) -> SymNumericVal {
+    fn numerics(self, left: &SymNumericVal, right: &SymNumericVal) -> Result<SymNumericVal> {
         match self {
-            Self::Add => left.add(right),
-            Self::Sub => left.sub(right),
+            Self::Add => Ok(left.add(right)),
+            Self::Sub => Ok(left.sub(right)),
+            Self::Mul => left.mul(right),
         }
     }
 }
@@ -248,14 +252,14 @@ impl NumericOperands {
     fn combine<T>(
         self,
         null: fn() -> Nullable<T>,
-        op: impl FnOnce(&SymNumericVal, &SymNumericVal) -> T,
-    ) -> Nullable<T> {
+        op: impl FnOnce(&SymNumericVal, &SymNumericVal) -> Result<T>,
+    ) -> Result<Nullable<T>> {
         match self {
-            Self::UntypedNull => null(),
-            Self::Pair(left, right) => Nullable {
+            Self::UntypedNull => Ok(null()),
+            Self::Pair(left, right) => Ok(Nullable {
                 is_null: Bool::or(&[&left.is_null, &right.is_null]),
-                val: op(&left.val, &right.val),
-            },
+                val: op(&left.val, &right.val)?,
+            }),
         }
     }
 }
@@ -288,7 +292,7 @@ fn eval_ordering(
     comparison: Comparison,
 ) -> Result<SymBool> {
     if let Some(operands) = NumericOperands::detect(left, right)? {
-        return Ok(operands.combine(SymBool::null, |l, r| comparison.numerics(l, r)));
+        return operands.combine(SymBool::null, |l, r| Ok(comparison.numerics(l, r)));
     }
     if let (Some(left), Some(right)) = (left, right) {
         left.require_same_type(right)?;
@@ -304,7 +308,7 @@ fn eval_arithmetic(
     arithmetic: Arithmetic,
 ) -> Result<SymVal> {
     if let Some(operands) = NumericOperands::detect(left, right)? {
-        let result = operands.combine(SymNumeric::null, |l, r| arithmetic.numerics(l, r));
+        let result = operands.combine(SymNumeric::null, |l, r| arithmetic.numerics(l, r))?;
         return Ok(SymVal::Numeric(result));
     }
     let result =
@@ -314,7 +318,7 @@ fn eval_arithmetic(
 
 fn eval_eq(left: Option<&SymVal>, right: Option<&SymVal>) -> Result<SymBool> {
     if let Some(operands) = NumericOperands::detect(left, right)? {
-        return Ok(operands.combine(SymBool::null, SymNumericVal::equals));
+        return operands.combine(SymBool::null, |l, r| Ok(l.equals(r)));
     }
     let (Some(left), Some(right)) = (left, right) else {
         return Ok(SymBool::null());

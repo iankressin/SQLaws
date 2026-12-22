@@ -130,15 +130,18 @@ impl Lowerer<'_> {
                 };
                 self.projected_type(inner, operand, scope, aggs)?.integer
             }
-            ScalarExpression::Binary { op: BinaryOp::Add | BinaryOp::Sub, left, right } => {
+            ScalarExpression::Binary {
+                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+                left,
+                right,
+            } => {
                 let Expr::BinaryOp { left: lhs, right: rhs, .. } = expr else {
                     return Err(
                         self.unsupported("integer width of rewritten arithmetic", expr.span())
                     );
                 };
                 let lhs = self.projected_type(lhs, left, scope, aggs)?.integer;
-                let rhs = self.projected_type(rhs, right, scope, aggs)?.integer;
-                lhs.max(rhs)
+                lhs.max(self.projected_type(rhs, right, scope, aggs)?.integer)
             }
             ScalarExpression::Literal(_)
             | ScalarExpression::Parameter(_)

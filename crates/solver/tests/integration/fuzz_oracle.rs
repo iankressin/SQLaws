@@ -201,7 +201,9 @@ fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
     let axioms = case.spec.axioms.iter().map(|call| format!("axiom {}", call.law()));
     let aggregates =
         ["MIN", "MAX"].into_iter().filter(|name| case.sql.contains(&format!("{name}(")));
-    laws.chain(axioms).chain(aggregates.map(|name| format!("aggregate {name}"))).collect()
+    let products = case.sql.contains(" * ").then(|| PRODUCT.to_owned());
+    let aggregates = aggregates.map(|name| format!("aggregate {name}"));
+    laws.chain(axioms).chain(aggregates).chain(products).collect()
 }
 
 fn law_kind(call: &Call) -> String {
@@ -215,6 +217,8 @@ const COUNTING_LAWS: [&str; 3] = ["preserves_count", "at_most_once", "at_least_o
 
 const SUMMING_LAW: &str = "preserves_sum";
 
+const PRODUCT: &str = "operator *";
+
 fn expected_kinds() -> Vec<String> {
     let aggregates = ["MIN", "MAX"].map(|name| format!("aggregate {name}"));
     let plain_laws = ["unique", "unique nulls_distinct", "not_null", "no_overlap", "no_overlap by"];
@@ -224,7 +228,8 @@ fn expected_kinds() -> Vec<String> {
     let axioms = ["unique", "not_null", "foreign_key", "no_overlap", SUMMING_LAW];
     let axioms = axioms.into_iter().chain(COUNTING_LAWS).map(|law| format!("axiom {law}"));
     let laws = plain_laws.map(|kind| format!("law {kind}"));
-    aggregates.into_iter().chain(laws).chain(scoped_laws).chain(axioms).collect()
+    let kinds = aggregates.into_iter().chain(laws).chain(scoped_laws).chain(axioms);
+    kinds.chain([PRODUCT.to_owned()]).collect()
 }
 
 #[test]
@@ -240,7 +245,7 @@ fn fuzz_draws_every_kind() {
         }
     }
     let expected = expected_kinds();
-    assert_eq!(expected.len(), 31, "the expected kinds changed: {expected:#?}");
+    assert_eq!(expected.len(), 32, "the expected kinds changed: {expected:#?}");
     for kind in expected {
         assert!(drawn.contains(&kind), "the fuzzer never draws {kind}: {drawn:#?}");
     }

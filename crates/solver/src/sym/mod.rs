@@ -9,7 +9,8 @@ use crate::z3_ops::{z3_or, z3_sum_ints};
 mod numeric;
 
 pub(crate) use numeric::{
-    NumericKind, SymNumeric, SymNumericVal, numeric_literal_val, promote_int_to_numeric,
+    FractionalDigits, NumericKind, SHORT_FRACTIONAL_DIGITS, SymNumeric, SymNumericVal,
+    numeric_literal_val, promote_int_to_numeric, rounding_limit, rounding_limit_domain,
     sum_numerics,
 };
 

@@ -5,8 +5,8 @@ use sqlws_ir::numeric::{MAX_FRACTIONAL_DIGITS, MAX_INTEGER_DIGITS};
 use crate::test_support::*;
 
 use super::{
-    DecimalReading, SmtReal, eval_int, parse_smt_int, parse_smt_real, read_plain_decimal,
-    terminating_scale,
+    DecimalReading, SmtReal, eval_decimal, eval_int, parse_smt_int, parse_smt_real,
+    read_plain_decimal, terminating_scale,
 };
 
 fn decoded_cells() -> [(SymVal, CellValue); 14] {
@@ -196,21 +196,33 @@ fn numeric_cells_decode_postgresql_values_reject_other_kinds_and_request_needed_
         assert_eq!(extractor.cell(&numeric_val(None), "t[0].n"), Ok(CellValue::Null));
         assert_eq!(extractor.refinement, None);
         for raw in [-1, 4, 7] {
-            let bad = cell_of(SymNumericVal { kind: Int::from_i64(raw), finite: real_zero() });
+            let bad =
+                cell_of(SymNumericVal { kind: Int::from_i64(raw), ..finite_sym(real_zero()) });
             let out_of_domain = SolverError::NumericKindOutOfDomain { raw: i128::from(raw) };
             assert_eq!(extractor.cell(&bad, "t[0].n"), Err(out_of_domain));
         }
         let tiny = Real::from_rational_str("1", &format!("1{}", "0".repeat(16_384))).expect("tiny");
         for value in [Real::from_rational(1, 3), tiny] {
-            let unstorable = cell_of(SymNumericVal::finite(value));
+            let unstorable = cell_of(finite_sym(value));
             assert_eq!(extractor.cell(&unstorable, "t[0].n"), Ok(CellValue::Null));
             assert_eq!(extractor.refinement, Some(DecimalRefinement::Scale));
         }
         extractor.placeholder_pending_refinement(DecimalRefinement::ScaleAndMagnitude);
-        let seventh = cell_of(SymNumericVal::finite(Real::from_rational(1, 7)));
+        let seventh = cell_of(finite_sym(Real::from_rational(1, 7)));
         assert_eq!(extractor.cell(&seventh, "t[0].n"), Ok(CellValue::Null));
         assert_eq!(extractor.refinement, Some(DecimalRefinement::ScaleAndMagnitude));
     });
+}
+
+#[test]
+fn an_irrational_model_value_requests_a_scale_refinement() {
+    let root = Real::new_const("root");
+    let solver = Solver::new();
+    solver.assert(Real::mul(&[&root, &root]).eq(Real::from_rational(2, 1)));
+    assert_eq!(solver.check(), SatResult::Sat);
+    let model = solver.get_model().expect("model");
+    let reading = eval_decimal(&model, &root, "root");
+    assert_eq!(reading, Ok(DecimalReading::NotStorable(DecimalRefinement::Scale)));
 }
 
 #[test]

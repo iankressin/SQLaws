@@ -273,6 +273,8 @@ fn uninterned_text_and_ill_typed_operands() -> Vec<Expr> {
         lte(token(), null_lit()),
         add(token(), ucol("same_token")),
         sub(token(), int_lit(1)),
+        mul(token(), int_lit(0)),
+        mul(bool_lit(true), numeric_lit("1")),
         add(token(), numeric_lit("1")),
         unary(UnaryOp::Neg, token()),
         unary(UnaryOp::Not, token()),
@@ -301,6 +303,32 @@ fn typed_null_mismatches() -> Vec<Expr> {
             and(typed_null_lit(SqlType::Text), bool_lit(true)),
         ])
         .collect()
+}
+
+#[test]
+fn products_follow_postgresql_for_every_operand_type() {
+    let env = sample_row();
+    let null_int = || typed_null_lit(SqlType::Int);
+    for (expr, expected) in [
+        (mul(int_lit(-3), int_lit(4)), Some(-12)),
+        (mul(ucol("five"), ucol("five")), Some(25)),
+        (mul(ucol("null_int"), int_lit(0)), None),
+        (mul(int_lit(0), null_lit()), None),
+        (mul(null_int(), null_int()), None),
+    ] {
+        env.assert_value(&expr, &int_val(expected));
+    }
+    for (expr, expected) in [
+        (mul(ucol("five"), ucol("amount")), Some("7.5")),
+        (mul(ucol("amount"), numeric_lit("-0.5")), Some("-0.75")),
+        (mul(int_lit(-2), numeric_lit("Infinity")), Some("-Infinity")),
+        (mul(numeric_lit("-Infinity"), int_lit(0)), Some("NaN")),
+        (mul(int_lit(0), numeric_lit("NaN")), Some("NaN")),
+        (mul(null_lit(), numeric_lit("0")), None),
+        (mul(numeric_lit("NaN"), typed_null_lit(SqlType::Int)), None),
+    ] {
+        env.assert_value(&expr, &numeric_val(expected));
+    }
 }
 
 #[test]

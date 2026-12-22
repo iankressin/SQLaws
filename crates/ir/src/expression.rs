@@ -96,6 +96,7 @@ pub enum BinaryOp {
     Or,
     Add,
     Sub,
+    Mul,
     Coalesce,
 }
 
