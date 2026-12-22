@@ -337,16 +337,25 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
 }
 
 fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
-    let (ty, context) = match op {
-        UnaryOp::Not => (SqlType::Bool, TypeContext::NotOperand),
+    let (operand_ty, result_ty, context) = match op {
+        UnaryOp::Not => (SqlType::Bool, SqlType::Bool.into(), TypeContext::NotOperand),
         UnaryOp::Neg => {
-            (arithmetic_operand_type(&[operand.sql()]), TypeContext::UnaryNegationOperand)
+            let ty = arithmetic_operand_type(&[operand.sql()]);
+            (ty, ty.into(), TypeContext::UnaryNegationOperand)
+        }
+        UnaryOp::CastToInt => {
+            (SqlType::Numeric, SqlType::Int.into(), TypeContext::ArithmeticOperand)
+        }
+        UnaryOp::CastToNumeric(typmod) => {
+            let ty = ColumnType::numeric(Some(typmod));
+            (SqlType::Numeric, ty, TypeContext::ArithmeticOperand)
         }
         // SQL: IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
         UnaryOp::IsNull | UnaryOp::IsNotNull => return Ok(Typed::known(SqlType::Bool, false)),
     };
-    require_operand_type(operand, Some(ty), context)?;
-    Ok(Typed::known(ty, operand.nullable))
+    require_operand_type(operand, Some(operand_ty), context)?;
+    // SQL: a unary operator or cast of NULL is NULL, so nullability propagates.
+    Ok(Typed::known(result_ty, operand.nullable))
 }
 
 fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, IrError> {

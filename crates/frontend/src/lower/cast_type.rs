@@ -1,7 +1,7 @@
 use std::fmt;
 
 use sqlparser::ast::{CharacterLength, DataType, TimezoneInfo};
-use sqlws_ir::{NumericTypmod, SqlType};
+use sqlws_ir::{ColumnType, NumericTypmod, SqlType, UnaryOp};
 
 use super::temporal::{TemporalType, rounding_precision};
 use crate::dialects::numeric_typmod;
@@ -30,6 +30,14 @@ pub(super) enum ExplicitCast {
     Exists,
     Missing,
     DependsOnIntegerWidth,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Conversion {
+    Unchanged,
+    Widened,
+    Rounded(UnaryOp),
+    WidenedThenRounded(UnaryOp),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -151,17 +159,31 @@ impl CastTarget {
         }
     }
 
-    /// Whether casting a column that already has this target's type leaves every value unchanged.
-    pub(super) const fn is_identity_on_own_type(self) -> bool {
-        match self.ty {
-            CastType::Date | CastType::Timestamp | CastType::TimestampTz => self.rounding.is_none(),
-            CastType::Numeric => self.typmod.is_none(),
-            CastType::SmallInt
-            | CastType::Int
-            | CastType::BigInt
-            | CastType::Bool
-            | CastType::Text => false,
+    /// How a cast from `source` changes a value that is not a constant, or `None` if sqlws does
+    /// not model that cast. The integer types share one [`SqlType`] without a range, so a cast
+    /// among them changes nothing.
+    pub(super) fn conversion_from(self, source: ColumnType) -> Option<Conversion> {
+        let rounding = self.typmod.map(UnaryOp::CastToNumeric);
+        match (source.sql, self.ty) {
+            (SqlType::Int, CastType::SmallInt | CastType::Int | CastType::BigInt)
+            | (SqlType::Bool, CastType::Bool) => Some(Conversion::Unchanged),
+            (SqlType::Numeric, CastType::SmallInt | CastType::Int | CastType::BigInt) => {
+                Some(Conversion::Rounded(UnaryOp::CastToInt))
+            }
+            (SqlType::Int, CastType::Numeric) => {
+                Some(rounding.map_or(Conversion::Widened, Conversion::WidenedThenRounded))
+            }
+            (SqlType::Numeric, CastType::Numeric) => {
+                let rounding = rounding.filter(|_| source.typmod != self.typmod);
+                Some(rounding.map_or(Conversion::Unchanged, Conversion::Rounded))
+            }
+            _ => None,
         }
+    }
+
+    /// Whether this cast leaves every value of the date/time type `source` unchanged.
+    pub(super) fn keeps_temporal(self, source: SqlType) -> bool {
+        self.temporal_type().is_some() && self.ty.sql_type() == source && self.rounding.is_none()
     }
 
     pub(super) const fn temporal_type(self) -> Option<TemporalType> {

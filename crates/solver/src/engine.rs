@@ -16,7 +16,7 @@ use crate::encode::{
 };
 use crate::error::{Result, SolverError};
 use crate::extract::{Extractor, ViolationReading};
-use crate::relational::encode_rel;
+use crate::relational::{encode_cast_errors, encode_rel};
 use crate::sym::{SymInputs, SymTable, SymVal};
 use crate::text_domain::TextDomain;
 use crate::z3_ops::z3_or;
@@ -35,6 +35,15 @@ pub(crate) struct Encoded {
     pub(crate) output: SymTable,
     pub(crate) probes: Vec<SymTable>,
 }
+
+/// What a search over the databases within one row bound finds.
+enum Search {
+    Unbroken,
+    OnlyCastErrors,
+    Broken(Outcome),
+}
+
+const ONLY_CAST_ERRORS: &str = "a rounding cast raises an error on every database found that breaks this law. Filter out the rows that raise the error or add a `finite` axiom";
 
 type ParameterDomain = BTreeMap<NonZeroUsize, Parameter>;
 
@@ -87,15 +96,46 @@ impl<'a> Engine<'a> {
         parameters: &ParameterDomain,
     ) -> Result<Outcome> {
         let domains = self.domains(probes, max_bound, parameters)?;
+        let mut only_cast_errors = false;
         for bound in 1..=max_bound.get() {
-            let violation = self.solve(probes, bound, &domains, |solver, encoded| {
-                self.find_violation(solver, encoded, &domains.text)
+            let search = self.solve(probes, bound, &domains, |solver, encoded| {
+                self.search(solver, encoded, probes, &domains.text)
             })?;
-            if let Some(outcome) = violation {
-                return Ok(outcome);
+            match search {
+                Search::Unbroken => {}
+                Search::OnlyCastErrors => only_cast_errors = true,
+                Search::Broken(outcome) => return Ok(outcome),
             }
         }
+        if only_cast_errors {
+            return Err(SolverError::Inconclusive { reason: ONLY_CAST_ERRORS.to_owned() });
+        }
         Ok(Outcome::Proven { bound: max_bound, uses: Vec::new() })
+    }
+
+    /// Solves without regard to cast errors first, so a proof also covers a query that
+    /// `PostgreSQL` can answer because it skips a cast. A violation must then survive a second
+    /// solve in which every rounding cast succeeds on the rows that reach it.
+    fn search(
+        &self,
+        solver: &Solver,
+        encoded: &Encoded,
+        probes: &[Probe],
+        text_domain: &TextDomain,
+    ) -> Result<Search> {
+        let Some(outcome) = self.find_violation(solver, encoded, text_domain)? else {
+            return Ok(Search::Unbroken);
+        };
+        let plans = iter::once(self.plan).chain(probes.iter().map(|probe| &probe.rows));
+        let errors = encode_cast_errors(plans, &encoded.inputs, text_domain)?;
+        if errors.is_empty() {
+            return Ok(Search::Broken(outcome));
+        }
+        for error in &errors {
+            solver.assert(error.not());
+        }
+        let survivor = self.find_violation(solver, encoded, text_domain)?;
+        Ok(survivor.map_or(Search::OnlyCastErrors, Search::Broken))
     }
 
     pub(crate) fn dump_smt2(&self, law: &Claim, bound: VerificationBound) -> Result<String> {
