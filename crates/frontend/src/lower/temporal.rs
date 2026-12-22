@@ -1,6 +1,6 @@
 use std::fmt;
 
-use sqlws_ir::{Date, Literal, ScalarExpression, SqlType, Timestamp};
+use sqlws_ir::{Date, Literal, ScalarExpression, SqlType, TimeOp, Timestamp};
 
 use crate::temporal::{
     SessionSettings, Step, TemporalError, parse_date, parse_timestamp, parse_timestamptz,
@@ -54,6 +54,15 @@ impl TemporalType {
             Self::Date => SqlType::Date,
             Self::Timestamp => SqlType::Timestamp,
             Self::TimestampTz => SqlType::TimestampTz,
+        }
+    }
+
+    /// The operation that gives a timestamp of either kind this type.
+    pub(super) const fn conversion(self) -> TimeOp {
+        match self {
+            Self::Date => TimeOp::ToDate,
+            Self::Timestamp => TimeOp::ToTimestamp,
+            Self::TimestampTz => TimeOp::ToTimestampTz,
         }
     }
 

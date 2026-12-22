@@ -1,25 +1,26 @@
 use sqlparser::ast::{BinaryOperator, Expr, Function, Spanned};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::temporal::MICROS_PER_DAY;
-use sqlws_ir::{ScalarExpression, SqlType};
+use sqlws_ir::{OutputSchema, ScalarExpression, SqlType, TimeOp, UnaryOp};
 
 use super::analyze::sql_type;
 use super::cast::ConstantOperand;
 use super::cast_type::CastTarget;
 use super::compare::{Operand, comparison_bound, typed_null};
 use super::expr::ExprCx;
+use super::extract::IN_CHANGING_ZONE;
 use super::functions::TimeFunction;
 use super::interval::{IntervalConstant, is_null};
 use super::operators::ComparisonOp;
 use super::parse::single_quoted;
 use super::preimage::Preimage;
 use super::rewrite::unwrap_nested;
-use super::temporal::{TemporalType, TemporalValue, conversion_steps};
+use super::temporal::{TemporalType, TemporalValue, conversion_steps, out_of_range};
 use super::{Lowerer, Result};
 use crate::dialects::Extension;
-use crate::error::FrontendError;
 use crate::temporal::{
     Grid, Interval, IntervalError, SessionSettings, Step, TemporalError, TimeUnit, ZoneRules,
+    time_ops,
 };
 
 /// A date/time value that `steps` compute from `source` alone.
@@ -34,7 +35,7 @@ pub(super) struct ComputedTime {
 }
 
 #[derive(Clone, Debug)]
-enum Moment {
+pub(super) enum Moment {
     Null(TemporalType),
     Constant(TemporalValue),
     Computed(ComputedTime),
@@ -55,7 +56,7 @@ enum BinArgument<'e> {
 }
 
 impl Moment {
-    const fn ty(&self) -> TemporalType {
+    pub(super) const fn ty(&self) -> TemporalType {
         match self {
             Self::Null(ty) => *ty,
             Self::Constant(value) => value.ty(),
@@ -87,18 +88,19 @@ impl Lowerer<'_> {
     }
 
     /// Compares `computed` with a constant by finding the source values that satisfy the
-    /// comparison, so that only the source column is left in the predicate.
+    /// comparison, so that only the source column is left in the predicate. Any other operand is
+    /// compared with the computed value itself.
     pub(super) fn compare_computed(
         &self,
         op: ComparisonOp,
-        computed: &ComputedTime,
-        other: Operand,
+        (computed, other): (ComputedTime, Operand),
         span: Span,
+        scope: &OutputSchema,
     ) -> Result<ScalarExpression> {
-        let ScalarExpression::Literal(literal) =
-            self.resolve_operand(other, Some(computed.ty.sql_type()))?
-        else {
-            return Err(self.uncompared(computed));
+        let other = self.resolve_operand(other, Some(computed.ty.sql_type()))?;
+        let ScalarExpression::Literal(literal) = other else {
+            let operands = [self.computed_value(computed)?, other].map(Operand::typed);
+            return self.compare_prepared(op, operands, span, scope);
         };
         if literal.is_null() && literal.sql_type().is_none_or(is_temporal) {
             return Ok(op.apply(computed.source.clone(), typed_null(computed.source_type)));
@@ -112,9 +114,16 @@ impl Lowerer<'_> {
             .map_err(|source| self.temporal_error(source, span))
     }
 
-    pub(super) fn uncompared(&self, computed: &ComputedTime) -> FrontendError {
-        let construct = format!("{} outside a comparison with a constant", computed.construct);
-        self.unsupported(construct, computed.span)
+    pub(super) fn computed_value(&self, computed: ComputedTime) -> Result<ScalarExpression> {
+        let ComputedTime { source, source_type, steps, ty, construct, span } = computed;
+        let Some(ops) = time_ops(&steps) else {
+            let construct =
+                format!("{construct} outside a comparison with a constant, {IN_CHANGING_ZONE}");
+            return Err(self.unsupported(construct, span));
+        };
+        let last = ops.iter().fold(source_type.sql_type(), |ty, op| op.result_type(ty));
+        let retyped = (last != ty.sql_type()).then(|| ty.conversion());
+        Ok(apply_ops(source, ops.into_iter().chain(retyped)))
     }
 
     fn moment(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<Option<Moment>> {
@@ -136,7 +145,12 @@ impl Lowerer<'_> {
     }
 
     /// Lowers an operand that must have a date/time type.
-    fn moment_operand(&self, expr: &Expr, construct: &str, cx: &mut ExprCx<'_>) -> Result<Moment> {
+    pub(super) fn moment_operand(
+        &self,
+        expr: &Expr,
+        construct: &str,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<Moment> {
         let expr = unwrap_nested(expr);
         if let Some(moment) = self.moment(expr, cx)? {
             return Ok(moment);
@@ -149,14 +163,22 @@ impl Lowerer<'_> {
             let construct = format!("{construct} on a value that is not a date or timestamp");
             return Err(self.unsupported(construct, span));
         };
-        if let ScalarExpression::Literal(literal) = &source {
-            let value = TemporalValue::from_literal(literal);
-            return Ok(value.map_or(Moment::Null(ty), Moment::Constant));
+        Ok(moment_of(source, ty, construct, span))
+    }
+
+    /// The value of an operand that has, or takes, the type `ty`.
+    pub(super) fn operand_moment(
+        &self,
+        operand: Operand,
+        ty: TemporalType,
+        construct: &str,
+        span: Span,
+    ) -> Result<Moment> {
+        if let Operand::Computed(computed) = operand {
+            return Ok(Moment::Computed(*computed));
         }
-        let construct = construct.to_owned();
-        let computed =
-            ComputedTime { source, source_type: ty, steps: Vec::new(), ty, construct, span };
-        Ok(Moment::Computed(computed))
+        let source = self.resolve_operand(operand, Some(ty.sql_type()))?;
+        Ok(moment_of(source, ty, construct, span))
     }
 
     fn advance(&self, moment: Moment, stage: Stage, span: Span) -> Result<Moment> {
@@ -173,7 +195,7 @@ impl Lowerer<'_> {
         })
     }
 
-    fn converted(&self, moment: Moment, ty: TemporalType, span: Span) -> Result<Moment> {
+    pub(super) fn converted(&self, moment: Moment, ty: TemporalType, span: Span) -> Result<Moment> {
         let steps = conversion_steps(moment.ty(), ty, self.session)
             .map_err(|source| self.temporal_error(source, span))?;
         self.advance(
@@ -249,7 +271,7 @@ impl Lowerer<'_> {
         self.advance(source, Stage { ty, steps, construct: name.to_owned() }, span)
     }
 
-    fn reject_untyped_source(&self, source: &Expr, name: &str) -> Result<()> {
+    pub(super) fn reject_untyped_source(&self, source: &Expr, name: &str) -> Result<()> {
         let source = unwrap_nested(source);
         if single_quoted(source).is_none() && !is_null(source) {
             return Ok(());
@@ -424,6 +446,29 @@ impl ComputedTime {
     }
 }
 
+fn moment_of(source: ScalarExpression, ty: TemporalType, construct: &str, span: Span) -> Moment {
+    if let ScalarExpression::Literal(literal) = &source {
+        let value = TemporalValue::from_literal(literal);
+        return value.map_or(Moment::Null(ty), Moment::Constant);
+    }
+    let construct = construct.to_owned();
+    Moment::Computed(ComputedTime {
+        source,
+        source_type: ty,
+        steps: Vec::new(),
+        ty,
+        construct,
+        span,
+    })
+}
+
+pub(super) fn apply_ops(
+    source: ScalarExpression,
+    ops: impl IntoIterator<Item = TimeOp>,
+) -> ScalarExpression {
+    ops.into_iter().fold(source, |value, op| ScalarExpression::unary(UnaryOp::Time(op), value))
+}
+
 fn is_temporal(ty: SqlType) -> bool {
     TemporalType::from_sql_type(ty).is_some()
 }
@@ -450,11 +495,12 @@ pub(super) fn shift_steps(
         steps.extend(on_wall_clock(Step::AddMonths(interval.months)));
     }
     if interval.days != 0 {
-        let micros = i128::from(interval.days) * i128::from(MICROS_PER_DAY);
-        steps.extend(on_wall_clock(Step::AddMicros(micros)));
+        let micros = i64::from(interval.days).checked_mul(MICROS_PER_DAY);
+        let days = || out_of_range(ty.sql_type(), format!("{} days", interval.days));
+        steps.extend(on_wall_clock(Step::AddMicros(micros.ok_or_else(days)?)));
     }
     if interval.micros != 0 {
-        steps.extend([Step::AddMicros(i128::from(interval.micros)), Step::CheckRange]);
+        steps.extend([Step::AddMicros(interval.micros), Step::CheckRange]);
     }
     Ok(steps)
 }
@@ -493,205 +539,4 @@ fn bin_grid(
 }
 
 #[cfg(test)]
-mod tests {
-    use sqlws_ir::{Catalog, Literal, RelationalExpression, ScalarExpression, SqlType};
-
-    use crate::lower::operators::ComparisonOp;
-    use crate::lower::preimage::holds;
-    use crate::lower::temporal::TemporalValue;
-    use crate::temporal::{SessionSettings, SessionTimeZone, TemporalError};
-    use crate::{FrontendError, parse_and_lower_sql, parse_schema_toml, tsv};
-
-    const ARITHMETIC: &str = include_str!("../temporal/tests/pg16_arithmetic_cases.tsv");
-    const SOURCES: [(&str, &str); 3] =
-        [("TIMESTAMPTZ '", "instant"), ("TIMESTAMP '", "local_ts"), ("DATE '", "day")];
-
-    fn catalog() -> Catalog {
-        let columns = "[{name='instant', type='timestamptz'}, {name='local_ts', type='timestamp'}, \
-             {name='day', type='date'}]";
-        let schema = parse_schema_toml(&format!("tables = [{{name='t', columns={columns}}}]"));
-        schema.expect("valid schema").catalog().clone()
-    }
-
-    fn session(name: &str) -> SessionSettings {
-        let zone = match name {
-            "Utc" => "UTC",
-            "NewYork" => "America/New_York",
-            "SaoPaulo" => "America/Sao_Paulo",
-            "Apia" => "Pacific/Apia",
-            "LordHowe" => "Australia/Lord_Howe",
-            "Kathmandu" => "Asia/Kathmandu",
-            other => panic!("unknown session {other}"),
-        };
-        let time_zone = SessionTimeZone::from_setting(zone).expect("known zone");
-        SessionSettings { time_zone, ..SessionSettings::default() }
-    }
-
-    fn lowered(
-        sql: &str,
-        catalog: &Catalog,
-        session: &str,
-    ) -> Result<RelationalExpression, FrontendError> {
-        parse_and_lower_sql(sql, catalog, &self::session(session)).map(|query| query.plan)
-    }
-
-    fn folded(
-        expression: &str,
-        catalog: &Catalog,
-        session: &str,
-    ) -> Result<Literal, FrontendError> {
-        lowered(&format!("SELECT {expression} AS v FROM t"), catalog, session)
-            .map(|plan| projected_literal(plan, expression))
-    }
-
-    fn projected_literal(plan: RelationalExpression, expression: &str) -> Literal {
-        let RelationalExpression::Project { items, .. } = plan else {
-            panic!("expected a projection for {expression}");
-        };
-        match items.into_iter().map(|item| item.expr).collect::<Vec<_>>().as_slice() {
-            [ScalarExpression::Literal(literal)] => literal.clone(),
-            other => panic!("expected one literal for {expression}, got {other:?}"),
-        }
-    }
-
-    fn observed(result: Result<Literal, FrontendError>) -> [String; 2] {
-        let literal = match result {
-            Ok(literal) => literal,
-            Err(FrontendError::InvalidTemporalLiteral {
-                source: TemporalError::OutOfRange { .. },
-                ..
-            }) => return ["-", "range"].map(str::to_owned),
-            Err(error) => return ["-".to_owned(), error.to_string()],
-        };
-        let ty = literal.sql_type().map_or_else(String::new, |ty| ty.to_string().to_lowercase());
-        let result = TemporalValue::from_literal(&literal).map(|value| {
-            let infinite = if value == value.ty().infinity() { "infinity" } else { "-infinity" };
-            value.finite_count().map_or_else(|| infinite.to_owned(), |count| count.to_string())
-        });
-        [ty, result.unwrap_or_else(|| "null".to_owned())]
-    }
-
-    #[test]
-    fn constants_fold_to_the_values_postgres_16_gives() {
-        let catalog = catalog();
-        let rows = tsv::rows(ARITHMETIC, ["session", "expression", "type", "result"]);
-        tsv::assert_no_mismatches(&rows, |[session, expression, ty, result]| {
-            let observed = observed(folded(expression, &catalog, session));
-            (observed != [*ty, *result]).then(|| {
-                format!("{session}: {expression}: expected {ty} {result}, got {observed:?}")
-            })
-        });
-    }
-
-    /// Splits `expression` at its first typed literal: the expression over a column of the same
-    /// type instead, and the literal.
-    fn over_column(expression: &str) -> Option<(String, &str)> {
-        let starts = SOURCES.into_iter().filter_map(|(prefix, column)| {
-            expression.find(prefix).map(|start| (start, prefix.len(), column))
-        });
-        let (start, prefix, column) = starts.min_by_key(|(start, ..)| *start)?;
-        let (before, literal) = expression.split_at_checked(start)?;
-        let end = prefix + literal.get(prefix..)?.find('\'')? + 1;
-        let (literal, after) = literal.split_at_checked(end)?;
-        Some((format!("{before}{column}{after}"), literal))
-    }
-
-    fn predicate(condition: &str, catalog: &Catalog, session: &str) -> ScalarExpression {
-        let plan = lowered(&format!("SELECT 1 AS n FROM t WHERE {condition}"), catalog, session);
-        let plan = plan.unwrap_or_else(|error| panic!("{session}: {condition}: {error}"));
-        let predicate = plan.nodes().into_iter().find_map(|node| {
-            let RelationalExpression::Filter { predicate, .. } = node else { return None };
-            Some(predicate.clone())
-        });
-        predicate.unwrap_or_else(|| panic!("no filter for {condition}"))
-    }
-
-    fn sql_operator(op: ComparisonOp) -> &'static str {
-        match op {
-            ComparisonOp::Eq => "=",
-            ComparisonOp::Neq => "<>",
-            ComparisonOp::Lt => "<",
-            ComparisonOp::Lte => "<=",
-            ComparisonOp::Gt => ">",
-            ComparisonOp::Gte => ">=",
-        }
-    }
-
-    fn sql_literal(ty: &str, value: TemporalValue) -> String {
-        match value {
-            TemporalValue::Date(date) => format!("{ty} '{date}'"),
-            TemporalValue::Timestamp(timestamp) => format!("{ty} '{timestamp}'"),
-            TemporalValue::TimestampTz(instant) => format!("{ty} '{}'", instant.display_utc()),
-        }
-    }
-
-    /// Compares `computed`, whose source has the value of `literal`, with constants next to
-    /// `result`. Returns the number of comparisons.
-    fn assert_comparisons(
-        [session, computed, literal]: [&str; 3],
-        catalog: &Catalog,
-        ty: &str,
-        result: TemporalValue,
-    ) -> usize {
-        let source = folded(literal, catalog, session).expect("valid literal");
-        let source = TemporalValue::from_literal(&source).expect("date/time literal");
-        let count = result.finite_count().expect("finite result");
-        let mut checks = 0;
-        for nudge in [-1, 0, 1] {
-            let Some(bound) = result.ty().finite_value(count + nudge) else { continue };
-            for op in [ComparisonOp::Eq, ComparisonOp::Lt, ComparisonOp::Gt] {
-                let condition =
-                    format!("{computed} {} {}", sql_operator(op), sql_literal(ty, bound));
-                let predicate = predicate(&condition, catalog, session);
-                assert_eq!(
-                    holds(&predicate, source),
-                    op.holds(0.cmp(&nudge)),
-                    "{session}: {condition} at {literal} lowered to {predicate}"
-                );
-                checks += 1;
-            }
-        }
-        checks
-    }
-
-    #[test]
-    fn comparisons_over_a_column_agree_with_the_values_postgres_16_gives() {
-        let catalog = catalog();
-        let rows = tsv::rows(ARITHMETIC, ["session", "expression", "type", "result"]);
-        let mut checks = 0;
-        for [session, expression, ty, result] in rows {
-            let Some((computed, literal)) = over_column(expression) else { continue };
-            if result.parse::<i64>().is_err() {
-                continue;
-            }
-            let result = folded(expression, &catalog, session).expect("folded above");
-            let result = TemporalValue::from_literal(&result).expect("date/time result");
-            checks += assert_comparisons([session, &computed, literal], &catalog, ty, result);
-        }
-        assert!(checks > 8_000, "only {checks} checks");
-    }
-
-    #[test]
-    fn a_null_constant_or_source_makes_the_comparison_null() {
-        let catalog = catalog();
-        let cases = [
-            ("instant + INTERVAL '1 day' = NULL", "instant = NULL::TIMESTAMPTZ"),
-            ("date_trunc('day', local_ts) < NULL::date", "local_ts < NULL::TIMESTAMP"),
-            ("NULL::timestamptz >= day + INTERVAL '1 day'", "day <= NULL::DATE"),
-        ];
-        for (condition, expected) in cases {
-            assert_eq!(predicate(condition, &catalog, "Utc").to_string(), expected, "{condition}");
-        }
-        let nulls = [
-            ("NULL::date + INTERVAL '1 day'", SqlType::Timestamp),
-            ("TIMESTAMPTZ '2026-11-01' + NULL::interval", SqlType::TimestampTz),
-            ("DATE '2026-11-01' - make_interval(days => NULL)", SqlType::Timestamp),
-            ("date_trunc('day', NULL::date)", SqlType::TimestampTz),
-            ("date_bin(NULL::interval, TIMESTAMP '2026-11-01', '2000-01-01')", SqlType::Timestamp),
-        ];
-        for (expression, ty) in nulls {
-            let folded = folded(expression, &catalog, "Utc").expect("a NULL constant");
-            assert_eq!(folded, Literal::TypedNull(ty), "{expression}");
-        }
-    }
-}
+mod tests;

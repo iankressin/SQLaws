@@ -61,6 +61,16 @@ pub(super) fn single_table_catalog_strategy() -> BoxedStrategy<Catalog> {
     table_schema_strategy("t0", "c1", "c2").prop_map(|t0| catalog(vec![t0])).boxed()
 }
 
+pub(super) fn timestamp_catalog_strategy() -> BoxedStrategy<Catalog> {
+    let columns = ["c1", "c2"].map(|name| column_def_strategy(name, Some(SqlType::Timestamp)));
+    (column_def_strategy("c0", Some(SqlType::Int)), columns)
+        .prop_map(|(col0, [col1, col2])| {
+            let schema = TableSchema { columns: vec![col0, col1, col2] };
+            catalog(vec![(TableName::public("t0"), schema)])
+        })
+        .boxed()
+}
+
 pub(super) fn join_setup_strategy() -> BoxedStrategy<JoinSetup> {
     let two_table =
         (table_schema_strategy("t0", "c1", "c2"), table_schema_strategy("t1", "d1", "d2"))

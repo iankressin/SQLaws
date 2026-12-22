@@ -1,5 +1,6 @@
 use sqlparser::ast::{
-    BinaryOperator, Expr, Function, InTarget, Spanned, UnaryOperator, Value, ValueWithSpan,
+    BinaryOperator, Expr, ExtractSyntax, Function, InTarget, Spanned, UnaryOperator, Value,
+    ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlType, UnaryOp};
@@ -7,6 +8,7 @@ use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlTy
 use super::aggregate::SelectAggregates;
 use super::analyze::{ColumnBinding, Names, sql_type};
 use super::coalesce::is_coalesce;
+use super::compare::Operand;
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
 use super::rewrite::{negated_if, unwrap_nested};
 use super::scope::FromScope;
@@ -78,8 +80,8 @@ impl Lowerer<'_> {
             Expr::Interval(_) => {
                 Err(self.unsupported("INTERVAL outside date/time arithmetic", span))
             }
-            Expr::Extract { field, .. } => {
-                Err(self.unsupported(format!("EXTRACT({field} FROM ...)"), span))
+            Expr::Extract { field, syntax: ExtractSyntax::From, expr: source } => {
+                self.lower_extract(field, source, span, cx)
             }
             _ => Err(self.unsupported("unsupported expression", span)),
         }
@@ -201,27 +203,47 @@ impl Lowerer<'_> {
                     grouped.as_ref().unwrap_or(cx.scope),
                 )
             }
-            OperatorKind::Arithmetic(_)
-                if is_untyped_literal(left) && is_untyped_literal(right) =>
-            {
-                Err(self.unsupported(format!("ambiguous `{op}` on two untyped literals"), span))
+            OperatorKind::Arithmetic(op) => {
+                let value = self.lower_arithmetic(op, [left, right], span, cx)?;
+                self.resolve_operand(value, None)
             }
-            OperatorKind::Arithmetic(op) => self.lower_operator(op, [left, right], cx),
             OperatorKind::Logical(op) => {
                 self.expect_type(left, SqlType::Bool)?;
                 self.expect_type(right, SqlType::Bool)?;
-                self.lower_operator(op, [left, right], cx)
+                let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
+                self.lower_operator(op, operands, cx)
             }
         }
+    }
+
+    pub(super) fn lower_arithmetic(
+        &self,
+        op: BinaryOp,
+        [left, right]: [&Expr; 2],
+        span: Span,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<Operand> {
+        if is_untyped_literal(left) && is_untyped_literal(right) {
+            let construct = format!("ambiguous `{op}` on two untyped literals");
+            return Err(self.unsupported(construct, span));
+        }
+        let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
+        if op == BinaryOp::Sub && self.dialect.supports(Extension::Intervals) {
+            let grouped = self.grouped_scope(cx, span)?;
+            let scope = grouped.as_ref().unwrap_or(cx.scope);
+            if let Some(difference) = self.difference(operands.each_ref(), scope, span)? {
+                return Ok(difference);
+            }
+        }
+        self.lower_operator(op, operands, cx).map(Operand::typed)
     }
 
     fn lower_operator(
         &self,
         op: BinaryOp,
-        [left, right]: [&Expr; 2],
-        cx: &mut ExprCx<'_>,
+        operands: [Operand; 2],
+        cx: &ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
         let [left, right] =
             self.resolve_operands(operands, cx.scope, Self::resolve_arithmetic_operand)?;
         Ok(ScalarExpression::binary(op, left, right))

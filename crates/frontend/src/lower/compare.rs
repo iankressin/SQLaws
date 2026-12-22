@@ -1,12 +1,13 @@
-use sqlparser::ast::Expr;
+use sqlparser::ast::{BinaryOperator, Expr, Spanned};
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{Literal, NumericTypmod, OutputSchema, ScalarExpression, SqlType};
+use sqlws_ir::{BinaryOp, Literal, NumericTypmod, OutputSchema, ScalarExpression, SqlType};
 
 use crate::dialects::Extension;
 use crate::temporal::TemporalError;
 
 use super::analyze::{operator_type, sql_type};
 use super::computed::ComputedTime;
+use super::difference::ComparedInterval;
 use super::expr::ExprCx;
 use super::operators::{ComparisonOp, Side};
 use super::parameters::ParameterUse;
@@ -27,6 +28,7 @@ pub(super) enum Operand {
     Parameter(ParameterUse),
     Typed { expr: ScalarExpression, typmod: Option<NumericTypmod> },
     Computed(Box<ComputedTime>),
+    Interval(ComparedInterval),
 }
 
 impl Operand {
@@ -58,7 +60,7 @@ impl Lowerer<'_> {
         typed: fn(&OutputSchema, &ScalarExpression) -> Option<SqlType>,
     ) -> Option<SqlType> {
         match operand {
-            Operand::Untyped { .. } => None,
+            Operand::Untyped { .. } | Operand::Interval(_) => None,
             Operand::Parameter(parameter) => self.known_parameter_type(*parameter),
             Operand::Typed { expr, .. } => typed(scope, expr),
             Operand::Computed(computed) => Some(computed.ty.sql_type()),
@@ -76,6 +78,14 @@ impl Lowerer<'_> {
         }
         if let Some(computed) = self.lower_computed_time(expr, cx)? {
             return Ok(computed);
+        }
+        if let Some(interval) = self.compared_interval(expr)? {
+            return Ok(interval);
+        }
+        if let Expr::BinaryOp { left, op: BinaryOperator::Minus, right } = unwrap_nested(expr)
+            && self.dialect.supports(Extension::Intervals)
+        {
+            return self.lower_arithmetic(BinaryOp::Sub, [left, right], expr.span(), cx);
         }
         let value = self.lower_expr(expr, cx)?;
         let typmod = self.literal_modifier(expr, &value)?;
@@ -101,11 +111,17 @@ impl Lowerer<'_> {
         scope: &OutputSchema,
     ) -> Result<ScalarExpression> {
         let operands = match operands {
-            [Operand::Computed(computed), constant] => {
-                return self.compare_computed(op, &computed, constant, span);
+            [Operand::Interval(interval), other] => {
+                return self.compare_intervals(op, interval, other, span);
             }
-            [constant, Operand::Computed(computed)] => {
-                return self.compare_computed(op.flipped(), &computed, constant, span);
+            [other, Operand::Interval(interval)] => {
+                return self.compare_intervals(op.flipped(), interval, other, span);
+            }
+            [Operand::Computed(computed), other] => {
+                return self.compare_computed(op, (*computed, other), span, scope);
+            }
+            [other, Operand::Computed(computed)] => {
+                return self.compare_computed(op.flipped(), (*computed, other), span, scope);
             }
             operands => operands,
         };
@@ -172,7 +188,8 @@ impl Lowerer<'_> {
             Operand::Untyped { text, span } => (text, span),
             Operand::Parameter(parameter) => return self.parameter_value(parameter, counterpart),
             Operand::Typed { expr, .. } => return Ok(expr),
-            Operand::Computed(computed) => return Err(self.uncompared(&computed)),
+            Operand::Computed(computed) => return self.computed_value(*computed),
+            Operand::Interval(interval) => return Err(self.misplaced_interval(&interval)),
         };
         // PostgreSQL: reads a string literal compared with an opaque operand through the input
         // function of the unmodelled type, which can give distinct spellings one value (`uuid`

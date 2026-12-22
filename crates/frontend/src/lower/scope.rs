@@ -145,6 +145,13 @@ impl FromScope {
         self.lookup(column)?.ok_or_else(|| IrError::UnknownColumn(column.clone()))
     }
 
+    /// The column that a lowered expression reads as `target`, such as the source of a date/time
+    /// computation that changes nothing.
+    pub(super) fn bound_to(&self, target: &ColumnRef) -> Option<&BoundColumn> {
+        let mut columns = self.tables.iter().flat_map(|table| &table.columns);
+        columns.find(|column| column.target == *target).or_else(|| self.bound(target).ok())
+    }
+
     fn table(&self, name: &TableQualifier) -> Result<Option<&TableScope>, IrError> {
         let mut matches = self.tables.iter().filter(|table| name.matches_scope(&table.scope_name));
         let first = matches.next();

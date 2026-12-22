@@ -6,6 +6,7 @@ use crate::names::{ColumnName, ColumnRef};
 use crate::numeric::Numeric;
 use crate::schema::SqlType;
 use crate::temporal::{Date, Timestamp};
+use crate::time_op::TimeOp;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum Literal {
@@ -73,12 +74,13 @@ impl Literal {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum UnaryOp {
     Not,
     Neg,
     IsNull,
     IsNotNull,
+    Time(TimeOp),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -189,7 +191,7 @@ impl ScalarExpression {
             Self::Column(column) => f(column)?,
             Self::Literal(literal) => Self::Literal(literal.clone()),
             Self::Parameter(parameter) => Self::Parameter(*parameter),
-            Self::Unary { op, expr } => Self::unary(*op, expr.try_map_columns(f)?),
+            Self::Unary { op, expr } => Self::unary(op.clone(), expr.try_map_columns(f)?),
             Self::Binary { op, left, right } => {
                 Self::binary(*op, left.try_map_columns(f)?, right.try_map_columns(f)?)
             }

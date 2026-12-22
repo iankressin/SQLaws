@@ -77,6 +77,39 @@ SELECT e.id FROM events e JOIN shifts s ON e.id = s.event_id AND s.starts_at + I
       Scan public.events AS e
       Scan public.shifts AS s
   columns: id int not null
+## computed_times_as_values
+SELECT event_day::timestamp AS midnight, instant::date AS day, instant + INTERVAL '1 hour' AS due, date_trunc('microsecond', instant) AS same FROM events
+  Project [CAST(event_day AS TIMESTAMP) AS midnight, CAST((instant + INTERVAL '18000000000 microseconds') AS DATE) AS day, instant + INTERVAL '3600000000 microseconds' AS due, instant AS same]
+    Scan public.events
+  columns: midnight timestamp, day date, due timestamptz, same timestamptz
+SELECT event_day + INTERVAL '1 month' AS next, date_trunc('month', local_ts) AS month, date_trunc('week', local_ts) AS week, date_bin('15 minutes', local_ts, TIMESTAMP '2026-01-01 00:05') AS bin FROM events
+  Project [(CAST(event_day AS TIMESTAMP)) + INTERVAL '1 months' AS next, date_trunc('month', local_ts) AS month, date_bin(INTERVAL '604800000000 microseconds', local_ts, TIMESTAMP '2000-01-03 00:00:00') AS week, date_bin(INTERVAL '900000000 microseconds', local_ts, TIMESTAMP '2026-01-01 00:05:00') AS bin]
+    Scan public.events
+  columns: next timestamp, month timestamp, week timestamp, bin timestamp
+SELECT date_trunc('day', instant) AS day, date_trunc('hour', starts_at) = starts_at AS on_the_hour FROM events e JOIN shifts s ON e.id = s.event_id
+  Project [(date_bin(INTERVAL '86400000000 microseconds', (instant + INTERVAL '18000000000 microseconds'), TIMESTAMP '2000-01-01 00:00:00')) + INTERVAL '-18000000000 microseconds' AS day, (date_bin(INTERVAL '3600000000 microseconds', starts_at, TIMESTAMP '2000-01-01 00:00:00')) = starts_at AS on_the_hour]
+    Join [INNER ON e.id = s.event_id]
+      Scan public.events AS e
+      Scan public.shifts AS s
+  columns: day timestamptz, on_the_hour bool
+SELECT EXTRACT(epoch FROM instant) AS seconds, EXTRACT(hour FROM instant) AS hour, EXTRACT(dow FROM starts_on) AS weekday, EXTRACT(year FROM DATE '2026-11-08') AS year, EXTRACT(year FROM NULL::date) AS none FROM events e JOIN shifts s ON e.id = s.event_id
+  Project [EXTRACT(epoch FROM instant) AS seconds, EXTRACT(hour FROM (instant + INTERVAL '18000000000 microseconds')) AS hour, EXTRACT(dow FROM starts_on) AS weekday, NUMERIC '2026' AS year, NULL::NUMERIC AS none]
+    Join [INNER ON e.id = s.event_id]
+      Scan public.events AS e
+      Scan public.shifts AS s
+  columns: seconds numeric, hour numeric, weekday numeric, year numeric not null, none numeric
+SELECT starts_on, starts_on + INTERVAL '1 day' AS next, MAX(starts_at) + INTERVAL '1 hour' AS last FROM shifts GROUP BY starts_on
+  Project [starts_on AS starts_on, (CAST(starts_on AS TIMESTAMP)) + INTERVAL '86400000000 microseconds' AS next, __agg_0 + INTERVAL '3600000000 microseconds' AS last]
+    Aggregate [group_by: starts_on; aggs: MAX(starts_at) AS __agg_0]
+      Scan public.shifts
+  columns: starts_on date not null, next timestamp not null, last timestamptz
+WITH hours AS (SELECT date_trunc('hour', instant) AS hour FROM events) SELECT hour, COUNT(*) AS n FROM hours GROUP BY hour
+  Project [hour AS hour, n AS n]
+    Aggregate [group_by: hour; aggs: COUNT(*) AS n]
+      Rename AS hours
+        Project [date_bin(INTERVAL '3600000000 microseconds', instant, TIMESTAMP '2000-01-01 00:00:00') AS hour]
+          Scan public.events
+  columns: hour timestamptz, n int not null
 ## typed_null_select_lists
 SELECT NULL::date AS d, CAST(NULL AS timestamp(3)) AS ts, NULL::timestamptz AS tz, NULL::int AS i, NULL::bigint AS b,
 NULL::bool AS f, NULL::text AS t, NULL::varchar(5) AS v, NULL AS u, NULL::date::timestamptz AS nested,
@@ -255,6 +288,27 @@ instant::date BETWEEN '2026-11-01' AND '2026-11-07' | (instant >= TIMESTAMPTZ '2
 instant::date + INTERVAL '1 day' = DATE '2026-11-08' | (instant >= TIMESTAMPTZ '2026-11-06 19:00:00+00') AND (instant < TIMESTAMPTZ '2026-11-07 19:00:00+00')
 event_day::timestamp > TIMESTAMP '2026-11-01' | event_day >= DATE '2026-11-02'
 local_ts::timestamptz < TIMESTAMPTZ '2026-11-01 00:00+00' | local_ts < TIMESTAMP '2026-11-01 05:00:00'
+## computed_values_compare_with_columns_and_each_other
+date_trunc('hour', instant) = instant | (date_bin(INTERVAL '3600000000 microseconds', instant, TIMESTAMP '2000-01-01 00:00:00')) = instant
+instant <> date_trunc('hour', instant) | (date_bin(INTERVAL '3600000000 microseconds', instant, TIMESTAMP '2000-01-01 00:00:00')) != instant
+date_bin('1 hour', instant, TIMESTAMPTZ '2026-01-01') <= instant | (date_bin(INTERVAL '3600000000 microseconds', instant, TIMESTAMP '2025-12-31 19:00:00')) <= instant
+event_day + INTERVAL '1 day' = local_ts | ((CAST(event_day AS TIMESTAMP)) + INTERVAL '86400000000 microseconds') = local_ts
+date_trunc('hour', instant) IS NULL | (date_bin(INTERVAL '3600000000 microseconds', instant, TIMESTAMP '2000-01-01 00:00:00')) IS NULL
+date_trunc('hour', instant) IN (instant, TIMESTAMPTZ '2026-11-01') | ((date_bin(INTERVAL '3600000000 microseconds', instant, TIMESTAMP '2000-01-01 00:00:00')) = instant) OR ((instant >= TIMESTAMPTZ '2026-10-31 19:00:00+00') AND (instant < TIMESTAMPTZ '2026-10-31 20:00:00+00'))
+## timestamp_differences_compare_with_intervals
+local_ts - local_ts < INTERVAL '1 day' | ((EXTRACT(epoch FROM local_ts)) - (EXTRACT(epoch FROM local_ts))) < NUMERIC '86400'
+instant - event_day >= INTERVAL '1 month 2 days 3 seconds' | ((EXTRACT(epoch FROM instant)) - (EXTRACT(epoch FROM (CAST(((CAST(event_day AS TIMESTAMP)) + INTERVAL '-18000000000 microseconds') AS TIMESTAMPTZ))))) >= NUMERIC '2764803'
+'2026-11-01' - instant > '1 hour' | (NUMERIC '1793473200' - (EXTRACT(epoch FROM instant))) > NUMERIC '3600'
+INTERVAL '0.5 seconds' > instant - TIMESTAMP '2026-11-01' | NUMERIC '0.5' > ((EXTRACT(epoch FROM instant)) - NUMERIC '1793473200')
+instant - instant = NULL | ((EXTRACT(epoch FROM instant)) - (EXTRACT(epoch FROM instant))) = NULL::NUMERIC
+instant - instant NOT IN (INTERVAL '1 day', '2 days') | NOT ((((EXTRACT(epoch FROM instant)) - (EXTRACT(epoch FROM instant))) = NUMERIC '86400') OR (((EXTRACT(epoch FROM instant)) - (EXTRACT(epoch FROM instant))) = NUMERIC '172800'))
+instant - instant BETWEEN INTERVAL '-1 second' AND INTERVAL '1 month' | (((EXTRACT(epoch FROM instant)) - (EXTRACT(epoch FROM instant))) >= NUMERIC '-1') AND (((EXTRACT(epoch FROM instant)) - (EXTRACT(epoch FROM instant))) <= NUMERIC '2592000')
+INTERVAL '1 day' = INTERVAL '24 hours' | NUMERIC '86400' = NUMERIC '86400'
+## extracted_fields_are_numeric
+EXTRACT(year FROM instant) = 2026 | (EXTRACT(year FROM (instant + INTERVAL '18000000000 microseconds'))) = 2026
+EXTRACT(year FROM instant) IN (2026, 2027) | ((EXTRACT(year FROM (instant + INTERVAL '18000000000 microseconds'))) = NUMERIC '2026') OR ((EXTRACT(year FROM (instant + INTERVAL '18000000000 microseconds'))) = NUMERIC '2027')
+EXTRACT(second FROM local_ts) >= 59.5 | (EXTRACT(second FROM local_ts)) >= NUMERIC '59.5'
+EXTRACT(day FROM event_day) + 1 = id | ((EXTRACT(day FROM event_day)) + 1) = id
 ## typed_null_casts_to_every_modeled_type
 event_day = NULL::date | event_day = NULL::DATE
 instant = CAST(NULL AS timestamptz) | instant = NULL::TIMESTAMPTZ
@@ -572,7 +626,6 @@ fn numeric_errors_repeat_postgres_messages_and_spans() {
 
 const UNSUPPORTED_CONSTRUCTS: &str = "
 ## temporal_casts_ranges_and_clock_dependent_functions
-SELECT event_day::timestamp AS ts FROM events | cast of column `event_day` to TIMESTAMP outside a comparison with a constant | event_day
 SELECT id FROM events WHERE local_ts::timestamp(3) > TIMESTAMP '2026-11-01' | cast of column `local_ts` to TIMESTAMP | local_ts
 SELECT id FROM events WHERE instant <@ tstzrange(instant, NULL) | non-constant range bound | instant
 SELECT id FROM events WHERE instant <@ tstzrange('2026-11-01') | tstzrange constructor with 1 arguments | tstzrange('2026-11-01')
@@ -598,15 +651,17 @@ SELECT INTERVAL U&'1 day' AS t FROM events | INTERVAL outside date/time arithmet
 SELECT INTERVAL N'1 day' AS t FROM events | INTERVAL outside date/time arithmetic | N'1 day'
 ## intervals_and_computed_times_outside_supported_forms
 SELECT make_interval(days => 1) AS t FROM events | make_interval outside date/time arithmetic | make_interval(days => 1
-SELECT id FROM events WHERE INTERVAL '1 day' = INTERVAL '24 hours' | INTERVAL outside date/time arithmetic | '1 day'
-SELECT instant + INTERVAL '1 hour' AS due FROM events | INTERVAL arithmetic outside a comparison with a constant | instant + INTERVAL '1 hour'
-SELECT date_trunc('day', instant) AS day FROM events | date_trunc outside a comparison with a constant | date_trunc('day', instant
-SELECT id FROM events WHERE date_trunc('hour', instant) = instant | date_trunc outside a comparison with a constant | date_trunc('hour', instant
-SELECT id FROM events WHERE date_bin('1 hour', instant, TIMESTAMPTZ '2026-01-01') = instant | date_bin outside a comparison with a constant | date_bin('1 hour', instant, TIMESTAMPTZ '2026-01-01'
-SELECT id FROM events WHERE instant < local_ts + INTERVAL '1 day' | INTERVAL arithmetic outside a comparison with a constant | local_ts + INTERVAL '1 day'
-SELECT id FROM events WHERE instant - instant < INTERVAL '1 day' | INTERVAL outside date/time arithmetic | '1 day'
-SELECT EXTRACT(minute FROM instant) AS m FROM events | EXTRACT(MINUTE FROM ...) | instant
-SELECT id FROM events WHERE EXTRACT(EPOCH FROM instant) > 0 | EXTRACT(EPOCH FROM ...) | instant
+SELECT instant - instant AS elapsed FROM events | difference of two timestamps outside a comparison with an INTERVAL | instant - instant
+SELECT id FROM events WHERE instant - instant IS NULL | difference of two timestamps outside a comparison with an INTERVAL | instant - instant
+SELECT id FROM events WHERE event_day - event_day < 5 | difference of two dates | event_day - event_day
+SELECT id FROM events WHERE instant - instant < 5 | INTERVAL compared with a value that is not a constant INTERVAL | instant - instant < 5
+SELECT id FROM events WHERE instant - instant IN (INTERVAL '1 day', 5) | INTERVAL compared with a value that is not a constant INTERVAL | instant - instant IN (INTERVAL '1 day', 5
+SELECT EXTRACT(hour FROM event_day) AS h FROM events | EXTRACT(HOUR FROM ...) on a date | event_day
+SELECT EXTRACT(week FROM instant) AS w FROM events | EXTRACT(WEEK FROM ...) | instant
+SELECT EXTRACT(year FROM label) AS y FROM events | EXTRACT on a value that is not a date or timestamp | label
+SELECT EXTRACT(year FROM '2026-11-08') AS y FROM events | EXTRACT on an untyped literal | '2026-11-08'
+SELECT EXTRACT(day FROM INTERVAL '1 day') AS d FROM events | INTERVAL outside date/time arithmetic | '1 day'
+SELECT EXTRACT(year FROM now()) AS y FROM events | `now`, which depends on the current time | now
 SELECT id FROM events WHERE instant + INTERVAL '1 day' = 5 | INTERVAL arithmetic compared with 5 | instant + INTERVAL '1 day' = 5
 SELECT id FROM events WHERE id + INTERVAL '1 day' = 1 | INTERVAL arithmetic on a value that is not a date or timestamp | id
 SELECT id FROM events WHERE instant = INTERVAL '1 day' - TIMESTAMPTZ '2026-11-08' | subtracting a value from an INTERVAL | '1 day' - TIMESTAMPTZ '2026-11-08'

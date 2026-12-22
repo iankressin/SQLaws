@@ -72,7 +72,7 @@ pub(super) fn binary_operator(op: &BinaryOperator) -> Option<OperatorKind> {
 }
 
 pub(super) fn unary_operator(op: UnaryOperator) -> Option<UnaryOp> {
-    UNARY_OPERATORS.iter().find(|(sql, _)| *sql == op).map(|(_, unary)| *unary)
+    UNARY_OPERATORS.iter().find(|(sql, _)| *sql == op).map(|(_, unary)| unary.clone())
 }
 
 impl Lowerer<'_> {

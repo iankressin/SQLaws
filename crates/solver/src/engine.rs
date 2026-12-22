@@ -17,6 +17,7 @@ use crate::encode::{
 use crate::error::{Result, SolverError};
 use crate::extract::{Extractor, ViolationReading};
 use crate::relational::encode_rel;
+use crate::scalar::ScalarCx;
 use crate::sym::{SymInputs, SymTable, SymVal};
 use crate::text_domain::TextDomain;
 use crate::z3_ops::z3_or;
@@ -34,6 +35,8 @@ pub(crate) struct Encoded {
     pub(crate) parameters: BTreeMap<NonZeroUsize, SymVal>,
     pub(crate) output: SymTable,
     pub(crate) probes: Vec<SymTable>,
+    /// Limits the calendar to a few months, when the query reads any.
+    pub(crate) recent_times: Vec<Bool>,
 }
 
 type ParameterDomain = BTreeMap<NonZeroUsize, Parameter>;
@@ -161,22 +164,25 @@ impl<'a> Engine<'a> {
                 let cells = inputs.values().flat_map(|table| &table.rows).flat_map(|row| &row.vals);
                 constrain_text_ranks(&solver, cells.chain(parameters.values()), highest);
             }
-            let output = encode_rel(self.plan, &inputs, text_domain)?;
-            let axiom_terms = self.axiom_terms(&inputs, text_domain)?;
-            let probes = encode_probes(probes, &inputs, text_domain)?;
+            let cx = ScalarCx::new(text_domain);
+            let output = encode_rel(self.plan, &inputs, &cx)?;
+            let axiom_terms = self.axiom_terms(&inputs, &cx)?;
+            let probes = encode_probes(probes, &inputs, &cx)?;
             let present =
                 probes.iter().flat_map(|table| &table.rows).map(|row| row.present.clone());
             let violation = z3_or(&present.collect::<Vec<_>>());
-            for constraint in schema_constraints.iter().chain(&axiom_terms) {
+            let recent_times = cx.times.recent();
+            let time_facts = cx.times.into_facts();
+            for constraint in schema_constraints.iter().chain(&axiom_terms).chain(&time_facts) {
                 solver.assert(constraint);
             }
             solver.assert(&violation);
-            inspect(&solver, &Encoded { inputs, parameters, output, probes })
+            inspect(&solver, &Encoded { inputs, parameters, output, probes, recent_times })
         })
     }
 
-    fn axiom_terms(&self, inputs: &SymInputs, text_domain: &TextDomain) -> Result<Vec<Bool>> {
-        let tables = encode_probes(self.axiom_probes(), inputs, text_domain)?;
+    fn axiom_terms(&self, inputs: &SymInputs, cx: &ScalarCx<'_>) -> Result<Vec<Bool>> {
+        let tables = encode_probes(self.axiom_probes(), inputs, cx)?;
         Ok(tables.iter().flat_map(|table| &table.rows).map(|row| row.present.not()).collect())
     }
 
@@ -222,7 +228,12 @@ impl<'a> Engine<'a> {
         encoded: &Encoded,
         text_domain: &TextDomain,
     ) -> Result<Option<ViolationReading>> {
-        match solver.check() {
+        let recent = check_recent(solver, &encoded.recent_times);
+        let (result, solver) = match &recent {
+            Some((result, limited)) => (*result, limited),
+            None => (solver.check(), solver),
+        };
+        match result {
             SatResult::Unsat => Ok(None),
             SatResult::Sat => {
                 let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
@@ -258,6 +269,29 @@ impl<'a> Engine<'a> {
     }
 }
 
+/// Searches the times within `limits`, because Z3 is slow to search every year for a counterexample.
+/// A counterexample there is one everywhere, and so is a proof that does not use the limits.
+fn check_recent(solver: &Solver, limits: &[Bool]) -> Option<(SatResult, Solver)> {
+    if limits.is_empty() {
+        return None;
+    }
+    let limited = Solver::new();
+    for constraint in solver.get_assertions() {
+        limited.assert(&constraint);
+    }
+    let uses_limit = Bool::new_const("recent_times");
+    for limit in limits {
+        limited.assert(uses_limit.implies(limit));
+    }
+    let result = limited.check_assumptions(&[uses_limit]);
+    let is_final = match result {
+        SatResult::Sat => true,
+        SatResult::Unsat => limited.get_unsat_core().is_empty(),
+        SatResult::Unknown => false,
+    };
+    is_final.then_some((result, limited))
+}
+
 fn constrain_text_ranks<'a>(
     solver: &Solver,
     values: impl Iterator<Item = &'a SymVal>,
@@ -276,9 +310,9 @@ fn constrain_text_ranks<'a>(
 fn encode_probes<'p>(
     probes: impl IntoIterator<Item = &'p Probe>,
     inputs: &SymInputs,
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<Vec<SymTable>> {
-    probes.into_iter().map(|probe| encode_rel(&probe.rows, inputs, text_domain)).collect()
+    probes.into_iter().map(|probe| encode_rel(&probe.rows, inputs, cx)).collect()
 }
 
 #[cfg(test)]

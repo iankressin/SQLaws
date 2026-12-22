@@ -115,7 +115,8 @@ impl Lowerer<'_> {
         }
         let integer = match lowered {
             ScalarExpression::Column(column) => {
-                return aggs.result_type(column).ok_or_else(|| {
+                let source = || scope.bound_to(column).map(ProjectionType::column);
+                return aggs.result_type(column).or_else(source).ok_or_else(|| {
                     self.ir_error(IrError::UnknownColumn(column.clone()), expr.span())
                 });
             }

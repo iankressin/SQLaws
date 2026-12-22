@@ -2,9 +2,8 @@ use sqlws_ir::{NullPlacement, OrderKey, OrderedLimit};
 use z3::ast::{Bool, Int};
 
 use crate::error::Result;
-use crate::scalar::sorts_before;
+use crate::scalar::{ScalarCx, sorts_before};
 use crate::sym::{SymTable, SymVal};
-use crate::text_domain::TextDomain;
 
 use super::{count_true, project_item};
 
@@ -18,7 +17,7 @@ struct Candidate {
 pub(super) fn encode_limit(
     mut table: SymTable,
     limit: &OrderedLimit,
-    domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<SymTable> {
     if usize::try_from(limit.count).is_ok_and(|n| n >= table.rows.len()) {
         return Ok(table);
@@ -27,7 +26,7 @@ pub(super) fn encode_limit(
         table.rows.clear();
         return Ok(table);
     }
-    let candidates = candidates(&table, limit, domain)?;
+    let candidates = candidates(&table, limit, cx)?;
     let count = Int::from_u64(limit.count);
     for (row, current) in table.rows.iter_mut().zip(&candidates) {
         let earlier = candidates.iter().filter(|other| other.slot != current.slot).map(|other| {
@@ -40,11 +39,7 @@ pub(super) fn encode_limit(
     Ok(table)
 }
 
-fn candidates(
-    table: &SymTable,
-    limit: &OrderedLimit,
-    domain: &TextDomain,
-) -> Result<Vec<Candidate>> {
+fn candidates(table: &SymTable, limit: &OrderedLimit, cx: &ScalarCx<'_>) -> Result<Vec<Candidate>> {
     table
         .rows
         .iter()
@@ -53,8 +48,9 @@ fn candidates(
             let values = limit
                 .keys
                 .iter()
-                .map(|key| project_item(&key.expr, &table.schema, &row.vals, domain))
+                .map(|key| project_item(&key.expr, &table.schema, &row.vals, cx))
                 .collect::<Result<_>>()?;
+            cx.times.require_in_range(&row.present);
             let preferred = Bool::new_const(format!("limit_{}_slot_{slot}", limit.id.0));
             Ok(Candidate { slot, present: row.present.clone(), preferred, values })
         })

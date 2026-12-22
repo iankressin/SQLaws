@@ -50,7 +50,7 @@ impl RowScope<'_> {
                 Ok(value.clone())
             }
             ScalarExpression::Literal(literal) => Ok(literal.into()),
-            ScalarExpression::Unary { op, expr } => unary(*op, self.evaluate(expr)?),
+            ScalarExpression::Unary { op, expr } => unary(op, self.evaluate(expr)?),
             ScalarExpression::Binary { op, left, right } => {
                 binary(*op, self.evaluate(left)?, || self.evaluate(right))
             }
@@ -67,7 +67,7 @@ impl RowScope<'_> {
     }
 }
 
-fn unary(op: UnaryOp, value: CellValue) -> Result<CellValue, WorldError> {
+fn unary(op: &UnaryOp, value: CellValue) -> Result<CellValue, WorldError> {
     match op {
         // SQL: IS NULL and IS NOT NULL are TRUE or FALSE, never NULL.
         UnaryOp::IsNull => Ok(CellValue::Bool(value.is_null())),
@@ -75,6 +75,7 @@ fn unary(op: UnaryOp, value: CellValue) -> Result<CellValue, WorldError> {
         // SQL: three-valued logic: NOT NULL is NULL.
         UnaryOp::Not => Ok(truth_cell(truth(value)?.map(|known| !known))),
         UnaryOp::Neg => negate(value),
+        UnaryOp::Time(op) => op.apply(&value).ok_or(WorldError::Overflow),
     }
 }
 
@@ -326,9 +327,10 @@ fn numeric_sum(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
 mod tests {
     use sqlws_ir::BinaryOp::{Add, And, Coalesce, Gte, Lte, Or, Sub, TextBefore};
     use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
+    use sqlws_ir::temporal::MICROS_PER_DAY;
     use sqlws_ir::{
         CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, Row, ScalarExpression,
-        TableName, Timestamp,
+        TableName, TimeOp, TimeStep, Timestamp, UnaryOp,
     };
 
     use super::{passes, strictly_less};
@@ -458,6 +460,24 @@ mod tests {
             (binary(Coalesce, FALSE, fallback.clone()), Ok(false)),
             (binary(Coalesce, NULL, fallback), Err(WorldError::Overflow)),
         ]);
+    }
+
+    #[test]
+    fn time_functions_keep_null_and_overflow_past_the_last_timestamp() {
+        let next_day = || UnaryOp::Time(TimeOp::Map(TimeStep::AddMicros(MICROS_PER_DAY).into()));
+        let start = Timestamp::from_micros(0).unwrap();
+        let tomorrow = start.checked_add_micros(MICROS_PER_DAY).unwrap();
+        let is_tomorrow =
+            || eq(unary(next_day(), column("at")), literal(Literal::Timestamp(tomorrow)));
+        for (cell, expected) in [
+            (CellValue::Timestamp(start), Ok(true)),
+            (CellValue::Timestamp(tomorrow), Ok(false)),
+            (CellValue::Timestamp(Timestamp::INFINITY), Ok(false)),
+            (CellValue::Null, Ok(false)),
+            (CellValue::Timestamp(Timestamp::MAX), Err(WorldError::Overflow)),
+        ] {
+            OnRow(&[("at", cell)]).check([(is_tomorrow(), expected)]);
+        }
     }
 
     #[test]

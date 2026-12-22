@@ -1,0 +1,2 @@
+-- check: schema_placed_orders.toml => Proven
+-- check: schema_placed_orders.toml with session = { time_zone = "America/New_York" } => error: INTERVAL arithmetic outside a comparison with a constant, in a time

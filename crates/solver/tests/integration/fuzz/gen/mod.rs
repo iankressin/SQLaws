@@ -10,7 +10,9 @@ use proptest::sample::subsequence;
 use plan::{
     PlanState, join_aggregate_plan_strategy, join_plan_strategy, single_table_plan_strategy,
 };
-use schema::{JoinSetup, join_setup_strategy, single_table_catalog_strategy};
+use schema::{
+    JoinSetup, join_setup_strategy, single_table_catalog_strategy, timestamp_catalog_strategy,
+};
 pub(crate) use schema::{axiom_candidates, law_candidates};
 
 use crate::support::prelude::*;
@@ -42,7 +44,16 @@ impl FuzzCase {
 
 #[must_use = "proptest strategies do nothing unless executed"]
 pub(crate) fn single_table_case_strategy() -> BoxedStrategy<FuzzCase> {
-    let setups = (single_table_catalog_strategy(), (2_usize..=3_usize).prop_map(bound));
+    one_table_case_strategy(single_table_catalog_strategy())
+}
+
+#[must_use = "proptest strategies do nothing unless executed"]
+pub(crate) fn timestamp_case_strategy() -> BoxedStrategy<FuzzCase> {
+    one_table_case_strategy(timestamp_catalog_strategy())
+}
+
+fn one_table_case_strategy(catalogs: BoxedStrategy<Catalog>) -> BoxedStrategy<FuzzCase> {
+    let setups = (catalogs, (2_usize..=3_usize).prop_map(bound));
     case_strategy(setups.prop_map(|(catalog, max_bound)| {
         let plans = single_table_plan_strategy(&catalog);
         (catalog, max_bound, plans)

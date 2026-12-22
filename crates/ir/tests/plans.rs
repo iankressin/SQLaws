@@ -4,23 +4,25 @@ use std::fmt::{self, Debug, Display};
 use serde::de::DeserializeOwned;
 use serde::de::value::{Error, StrDeserializer};
 use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
-use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
+use sqlws_ir::BinaryOp::{
+    Add, And, Coalesce, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore,
+};
 use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{
     ArithmeticOperand, EqualityComparison, LogicalOperand, OrderingComparison,
-    PreservesSumInputColumn,
+    PreservesSumInputColumn, TimeOperand,
 };
 use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
-    AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
-    ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal,
-    InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message, NullPlacement,
+    AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, CalendarUnit, Catalog, CivilDate,
+    CivilTime, Claim, ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue,
+    Decimal, InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message, NullPlacement,
     Numeric as NumericValue, NumericTypmod, OrderKey, OrderedLimit, OutputColumn, OutputSchema,
     Piece, Probe, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SchemaName,
-    SortDirection, SqlDialect, SqlType, TableName, TableQualifier, TableSchema,
-    Timestamp as TimestampValue, TypeContext, VerificationBound, VerificationSpec,
-    validate_catalog, validate_claim, validate_plan, validate_spec,
+    SortDirection, SqlDialect, SqlType, TableName, TableQualifier, TableSchema, TimeField, TimeMap,
+    TimeOp, TimeStep, Timestamp as TimestampValue, TypeContext, UnaryOp, VerificationBound,
+    VerificationSpec, validate_catalog, validate_claim, validate_plan, validate_spec,
 };
 
 type Plan = RelationalExpression;
@@ -353,6 +355,35 @@ fn null_tests_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
         (Expr::unary(Not, col("active")), "not_nullable", Bool, true),
     ];
     assert_projection(&sample_catalog(), scan("orders"), rows);
+}
+
+fn time(op: TimeOp, operand: Expr) -> Expr {
+    Expr::unary(UnaryOp::Time(op), operand)
+}
+
+#[test]
+fn time_functions_take_date_time_operands_and_type_their_results() {
+    let next = || TimeOp::Map(TimeStep::AddMicros(1).into());
+    let field = |field, name| time(TimeOp::Extract(field), col(name));
+    let rows = [
+        (time(TimeOp::ToDate, col("at")), "at_day", Date, false),
+        (time(TimeOp::ToTimestamp, col("day")), "midnight", Timestamp, false),
+        (time(TimeOp::ToTimestampTz, col("local_at")), "instant", TimestampTz, true),
+        (time(next(), col("at")), "next_at", TimestampTz, false),
+        (time(next(), col("local_at")), "next_local", Timestamp, true),
+        (time(next(), null()), "next_null", Timestamp, true),
+        (field(TimeField::Epoch, "at"), "epoch", Numeric, false),
+        (field(TimeField::Epoch, "local_at"), "local_epoch", Numeric, true),
+        (field(TimeField::Hour, "at"), "hour_unless_infinite", Numeric, true),
+    ];
+    assert_projection(&temporal_catalog(), scan("events"), rows);
+    let is_null = |op, operand| Expr::unary(IsNull, time(op, operand));
+    let cases = vec![
+        (is_null(TimeOp::ToDate, col("label")), mismatch(TimeOperand, Timestamp, Text)),
+        (is_null(next(), col("day")), mismatch(TimeOperand, Timestamp, Date)),
+        (is_null(TimeOp::Extract(TimeField::Day), int(1)), mismatch(TimeOperand, Timestamp, Int)),
+    ];
+    assert_predicates(&temporal_catalog(), "events", cases);
 }
 
 fn claim(text: &str, probes: Vec<Probe>) -> Claim {
@@ -1017,8 +1048,6 @@ mod display {
         let type_names = "INT | BOOL | TEXT | DATE | TIMESTAMP | TIMESTAMPTZ | NUMERIC | OPAQUE";
         assert_eq!(joined(&types), type_names);
         assert_eq!(joined(&[Inner, Left]), "INNER | LEFT");
-        let unary = [Not, Neg, IsNull, IsNotNull];
-        assert_eq!(joined(&unary), "NOT | - | IS NULL | IS NOT NULL");
         let binary = [BinaryOp::Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub];
         assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | -");
         let ops =
@@ -1074,5 +1103,38 @@ mod display {
         ] {
             assert_eq!(expr.to_string(), expected);
         }
+    }
+
+    #[test]
+    fn formats_time_functions_as_postgres_calls() {
+        let origin = TimestampValue::from_micros(0).expect("valid");
+        let quarter_hour = std::num::NonZeroU64::new(900_000_000).expect("positive");
+        let zone = TimeMap {
+            first: TimeStep::AddMicros(-2),
+            later: [(origin, TimeStep::AddMicros(-1))].into(),
+        };
+        let map = |step: TimeStep| TimeOp::Map(step.into());
+        for (op, expected) in [
+            (TimeOp::ToDate, "CAST(x AS DATE)"),
+            (TimeOp::ToTimestamp, "CAST(x AS TIMESTAMP)"),
+            (TimeOp::ToTimestampTz, "CAST(x AS TIMESTAMPTZ)"),
+            (TimeOp::Extract(TimeField::DayOfWeek), "EXTRACT(dow FROM x)"),
+            (map(TimeStep::AddMicros(5)), "x + INTERVAL '5 microseconds'"),
+            (map(TimeStep::AddMonths(-1)), "x + INTERVAL '-1 months'"),
+            (map(TimeStep::Trunc(CalendarUnit::Quarter)), "date_trunc('quarter', x)"),
+            (
+                map(TimeStep::Bin { stride: quarter_hour, origin }),
+                "date_bin(INTERVAL '900000000 microseconds', x, TIMESTAMP '2000-01-01 00:00:00')",
+            ),
+            (
+                TimeOp::Map(zone),
+                "CASE WHEN x < TIMESTAMP '2000-01-01 00:00:00' THEN x + INTERVAL '-2 microseconds' \
+                 ELSE x + INTERVAL '-1 microseconds' END",
+            ),
+        ] {
+            assert_eq!(time(op, col("x")).to_string(), expected);
+        }
+        let nested = time(TimeOp::ToDate, Expr::binary(Coalesce, col("a"), col("b")));
+        assert_eq!(nested.to_string(), "CAST((COALESCE(a, b)) AS DATE)");
     }
 }

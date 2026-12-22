@@ -11,6 +11,7 @@ pub enum TypeContext {
     TextPattern,
     ArithmeticOperand,
     LogicalOperand,
+    TimeOperand,
     PreservesSumInputColumn,
     PreservesSumOutputColumn,
 }

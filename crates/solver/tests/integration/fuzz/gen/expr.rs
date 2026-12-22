@@ -3,7 +3,7 @@ use proptest::prop_oneof;
 use proptest::sample::select;
 use proptest::strategy::Union;
 
-use crate::fuzz::temporal_pool::{date_pool, timestamp_pool};
+use crate::fuzz::temporal_pool::{civil_step_pool, date_pool, timestamp_pool, total_field_pool};
 use crate::support::prelude::*;
 
 const TEMPORAL_TYPES: [SqlType; 3] = [SqlType::Date, SqlType::Timestamp, SqlType::TimestampTz];
@@ -49,7 +49,7 @@ pub(super) fn any_proj_expr_strategy(schema: &OutputSchema) -> ExprStrategy {
         2 => bool_expr_strategy(schema, 1),
         1 => literal_strategy(SqlType::Int), 1 => literal_strategy(SqlType::Bool),
         1 => literal_strategy(SqlType::Text), 1 => literal_strategy(SqlType::Opaque),
-        1 => Union::new(TEMPORAL_TYPES.map(literal_strategy)),
+        1 => Union::new(TEMPORAL_TYPES.map(|ty| typed_leaf_strategy(schema, ty))),
         1 => Just(null_lit()),
     ]
     .boxed()
@@ -86,7 +86,24 @@ fn typed_leaf_strategy(schema: &OutputSchema, ty: SqlType) -> ExprStrategy {
     if !cols.is_empty() {
         arms.push((3, select(cols).prop_map(ScalarExpression::Column).boxed()));
     }
+    let stamps = col_ref_choices(schema, Some(SqlType::Timestamp));
+    let time_ops = time_ops_from_timestamp(ty);
+    if !stamps.is_empty() && !time_ops.is_empty() {
+        let computed = (select(time_ops), select(stamps))
+            .prop_map(|(op, column)| unary(UnaryOp::Time(op), ScalarExpression::Column(column)));
+        arms.push((2, computed.boxed()));
+    }
     Union::new_weighted(arms).boxed()
+}
+
+fn time_ops_from_timestamp(result: SqlType) -> Vec<TimeOp> {
+    match result {
+        SqlType::Date => vec![TimeOp::ToDate],
+        SqlType::Timestamp => civil_step_pool().into_iter().map(TimeOp::Map).collect(),
+        SqlType::TimestampTz => vec![TimeOp::ToTimestampTz],
+        SqlType::Numeric => total_field_pool().into_iter().map(TimeOp::Extract).collect(),
+        SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Opaque => Vec::new(),
+    }
 }
 
 pub(super) fn int_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrategy {

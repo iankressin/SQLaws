@@ -19,7 +19,7 @@ pub(crate) enum Step {
     LocalToInstant(ZoneRules),
     InstantToLocal(ZoneRules),
     AddMonths(i32),
-    AddMicros(i128),
+    AddMicros(i64),
     Floor(Grid),
     /// An instant to the start of its hour or shorter unit on the wall clock, with the UTC offset
     /// in effect at the instant.
@@ -80,7 +80,7 @@ impl Step {
             Self::AddMonths(months) => add_months(value.div_euclid(MICROS_PER_DAY), *months)
                 .checked_mul(MICROS_PER_DAY)?
                 .checked_add(value.rem_euclid(MICROS_PER_DAY)),
-            Self::AddMicros(micros) => i64::try_from(i128::from(value) + micros).ok(),
+            Self::AddMicros(micros) => value.checked_add(*micros),
             Self::Floor(grid) => grid.floor(value),
             Self::FloorInZone { stride, zone } => {
                 let offset = zone.offset_at_instant(value).micros_east();
@@ -108,9 +108,7 @@ impl Step {
                 })
             }
             Self::AddMonths(months) => months_reaching(bound, *months),
-            Self::AddMicros(micros) => {
-                Flips::from_iter([saturated(i128::from(bound).saturating_sub(*micros))])
-            }
+            Self::AddMicros(micros) => Flips::from_iter([bound.saturating_sub(*micros)]),
             Self::Floor(grid) => Flips::from_iter([grid.ceiling(bound)]),
             Self::FloorInZone { stride, zone } => {
                 let window = bound..bound.saturating_add(*stride);
@@ -135,10 +133,6 @@ const fn finite_range() -> Range<i64> {
 
 const fn clock_grid(stride: i64) -> Grid {
     Grid::Micros { stride, origin: 0 }
-}
-
-fn saturated(value: i128) -> i64 {
-    i64::try_from(value).unwrap_or(if value < 0 { i64::MIN } else { i64::MAX })
 }
 
 const fn ceiling_day(micros: i64) -> i64 {
@@ -179,22 +173,12 @@ fn transitions(zone: &ZoneRules, window: &Range<i64>) -> BTreeSet<i64> {
     zone.transitions_between(start, end).into_iter().map(Timestamp::micros).collect()
 }
 
-// PostgreSQL: A forward transition skips the local times from `instant + offset before` up to
-// `instant + offset after`, a backward one repeats them; PostgreSQL's DetermineTimeZoneOffset
-// switches to the offset after the transition somewhere in that span, and since it only looks
-// at the first transition later than the local time minus one day, also one day after the
-// transition. So only transitions within twice the largest offset plus a day matter here.
+/// The breakpoints of the local times that can be read as `instant`: only transitions within twice
+/// the largest offset plus a day of it matter.
 fn local_breakpoints(zone: &ZoneRules, instant: i64) -> BTreeSet<i64> {
     let radius = zone.widest_offset().saturating_mul(2).saturating_add(MICROS_PER_DAY);
-    let breakpoints = |transition: i64| {
-        let offset = |instant: i64| zone.offset_at_instant(instant).micros_east();
-        [
-            transition.saturating_add(offset(transition.saturating_sub(1))),
-            transition.saturating_add(offset(transition)),
-            transition.saturating_add(MICROS_PER_DAY),
-        ]
-    };
-    transitions(zone, &around(instant, radius)).into_iter().flat_map(breakpoints).collect()
+    let transitions = transitions(zone, &around(instant, radius)).into_iter();
+    transitions.flat_map(|transition| zone.local_breakpoints(transition)).collect()
 }
 
 /// Adding months keeps the time of day, but the last days of a long month all move to the last day

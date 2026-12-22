@@ -13,6 +13,7 @@ use crate::relational::{
 };
 use crate::schema::SqlType;
 use crate::temporal::{Date, Timestamp};
+use crate::time_op::{CalendarUnit, TimeField, TimeMap, TimeOp, TimeStep};
 
 macro_rules! display_keywords {
     ($ty:ty { $($variant:ident => $keyword:literal),+ $(,)? }) => {
@@ -44,9 +45,6 @@ display_keywords!(SqlType {
     Numeric => "NUMERIC", Opaque => "OPAQUE",
 });
 display_keywords!(JoinKind { Inner => "INNER", Left => "LEFT", Semi => "SEMI", Anti => "ANTI" });
-display_keywords!(UnaryOp {
-    Not => "NOT", Neg => "-", IsNull => "IS NULL", IsNotNull => "IS NOT NULL",
-});
 display_keywords!(BinaryOp {
     Eq => "=", Neq => "!=", Lt => "<", Lte => "<=", Gt => ">", Gte => ">=",
     TextBefore => "<", Like => "LIKE", ILike => "ILIKE",
@@ -58,8 +56,19 @@ display_keywords!(TypeContext {
     NotOperand => "NOT operand", UnaryNegationOperand => "unary negation operand",
     EqualityComparison => "equality comparison", OrderingComparison => "ordering comparison",
     TextPattern => "text pattern comparison", ArithmeticOperand => "arithmetic operand",
-    LogicalOperand => "logical operand", PreservesSumInputColumn => "PreservesSum input column",
+    LogicalOperand => "logical operand", TimeOperand => "date/time function operand",
+    PreservesSumInputColumn => "PreservesSum input column",
     PreservesSumOutputColumn => "PreservesSum output column",
+});
+display_keywords!(CalendarUnit {
+    Month => "month", Quarter => "quarter", Year => "year", Decade => "decade",
+    Century => "century", Millennium => "millennium",
+});
+display_keywords!(TimeField {
+    Epoch => "epoch", Year => "year", Quarter => "quarter", Month => "month", Day => "day",
+    DayOfWeek => "dow", IsoDayOfWeek => "isodow", DayOfYear => "doy", Hour => "hour",
+    Minute => "minute", Second => "second", Milliseconds => "milliseconds",
+    Microseconds => "microseconds",
 });
 
 impl fmt::Display for ColumnRef {
@@ -108,9 +117,63 @@ pub trait SqlDialect {
         write!(f, "{literal}")
     }
 
+    /// Writes a date/time function of `operand`.
+    ///
+    /// # Errors
+    /// Returns any error from the formatter.
+    fn time_op(
+        &self,
+        op: &TimeOp,
+        operand: &dyn fmt::Display,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        match op {
+            TimeOp::ToDate => write!(f, "CAST({operand} AS DATE)"),
+            TimeOp::ToTimestamp => write!(f, "CAST({operand} AS TIMESTAMP)"),
+            TimeOp::ToTimestampTz => write!(f, "CAST({operand} AS TIMESTAMPTZ)"),
+            TimeOp::Map(map) => write_time_map(map, operand, f),
+            TimeOp::Extract(field) => write!(f, "EXTRACT({field} FROM {operand})"),
+        }
+    }
+
     /// The escape clause written after `LIKE` and `ILIKE` patterns, such as ` ESCAPE '\'`.
     fn pattern_escape(&self) -> &'static str {
         ""
+    }
+}
+
+fn write_time_map(
+    map: &TimeMap,
+    operand: &dyn fmt::Display,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    if map.later.is_empty() {
+        return write_time_step(map.first, operand, f);
+    }
+    f.write_str("CASE")?;
+    let mut step = map.first;
+    for (until, next) in &map.later {
+        write!(f, " WHEN {operand} < TIMESTAMP '{until}' THEN ")?;
+        write_time_step(step, operand, f)?;
+        step = *next;
+    }
+    f.write_str(" ELSE ")?;
+    write_time_step(step, operand, f)?;
+    f.write_str(" END")
+}
+
+fn write_time_step(
+    step: TimeStep,
+    operand: &dyn fmt::Display,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    match step {
+        TimeStep::AddMicros(micros) => write!(f, "{operand} + INTERVAL '{micros} microseconds'"),
+        TimeStep::AddMonths(months) => write!(f, "{operand} + INTERVAL '{months} months'"),
+        TimeStep::Bin { stride, origin } => {
+            write!(f, "date_bin(INTERVAL '{stride} microseconds', {operand}, TIMESTAMP '{origin}')")
+        }
+        TimeStep::Trunc(unit) => write!(f, "date_trunc('{unit}', {operand})"),
     }
 }
 
@@ -145,8 +208,14 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
                 | ScalarExpression::Unary { .. }
                 | ScalarExpression::Binary { .. } => write!(f, "-{}", Operand(expr, dialect)),
             },
-            ScalarExpression::Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
-                write!(f, "{} {op}", Operand(expr, dialect))
+            ScalarExpression::Unary { op: UnaryOp::IsNull, expr } => {
+                write!(f, "{} IS NULL", Operand(expr, dialect))
+            }
+            ScalarExpression::Unary { op: UnaryOp::IsNotNull, expr } => {
+                write!(f, "{} IS NOT NULL", Operand(expr, dialect))
+            }
+            ScalarExpression::Unary { op: UnaryOp::Time(op), expr } => {
+                dialect.time_op(op, &Operand(expr, dialect), f)
             }
             ScalarExpression::Binary { op: op @ BinaryOp::Coalesce, left, right } => {
                 write!(

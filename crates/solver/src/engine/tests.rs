@@ -46,6 +46,7 @@ fn decimal_refinement_constraints_and_engine_refinement_constraints_bound_digits
         parameters: BTreeMap::new(),
         output,
         probes: vec![probe],
+        recent_times: Vec::new(),
     };
     let (plan, catalog) = (scan("orders"), Catalog::default());
     let engine = Engine::new(&plan, &catalog, &[], OutputSchema::default(), InputDomain::POSTGRES);

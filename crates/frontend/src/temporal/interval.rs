@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
+use sqlws_ir::{Decimal, Numeric};
 use thiserror::Error;
 
 use super::decode::{DecodeError, parse_clock_time};
@@ -12,6 +13,7 @@ const INPUT_BUFFER_BYTES: usize = 256;
 const MINUTES_PER_HOUR: i64 = 60;
 const MONTHS_PER_YEAR: i32 = 12;
 const DAYS_PER_MONTH: i32 = 30;
+const MICROS_DIGITS: i64 = 6;
 const CLOCK_UNITS: [TimeUnit; 5] = [
     TimeUnit::Hour,
     TimeUnit::Minute,
@@ -90,6 +92,16 @@ impl Interval {
             days: self.days.checked_neg()?,
             micros: self.micros.checked_neg()?,
         })
+    }
+
+    /// The seconds by which intervals compare.
+    // PostgreSQL: a month counts as 30 days there, and a day as 24 hours.
+    pub(crate) fn compared_seconds(self) -> Option<Numeric> {
+        let days = i64::from(self.months) * i64::from(DAYS_PER_MONTH) + i64::from(self.days);
+        let micros = i128::from(days) * i128::from(MICROS_PER_DAY) + i128::from(self.micros);
+        let digits = micros.unsigned_abs().to_string();
+        let exponent = i64::try_from(digits.len()).ok()? - MICROS_DIGITS;
+        Decimal::from_parts(micros < 0, &digits, exponent).ok().map(Numeric::Finite)
     }
 
     // PostgreSQL: `INTERVAL '1 day 90 minutes' HOUR` drops the parts below an hour and keeps the

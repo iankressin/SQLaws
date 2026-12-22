@@ -851,7 +851,7 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | `[NOT] EXISTS (SELECT ...)` and `col [NOT] IN (SELECT [DISTINCT] col ...)` as top-level `WHERE` conditions joined by `AND`. Inner filters and selected columns may refer to the outer query. | Subqueries under `OR`, correlations in an inner `ON`, nested predicates, aggregates, grouping, ordering and limits inside these subqueries |
 | A column compared to a scalar subquery on either side of a top-level `WHERE` comparison, including `NOT` and conjunctions | Correlated scalar subqueries, multiple columns, possibly multiple rows, mixed temporal types and `opaque` operands |
 | Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), other casts of a column to another type, qualified type names (`pg_catalog.date`), `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `time`/`timetz` |
-| A date/time value `+` or `-` a constant interval (`INTERVAL '7 days'`, `'7 days'::interval`, `make_interval(...)`), `date_trunc(unit, source[, zone])`, `date_bin(stride, source, origin)` and casts from one date/time type to another, over constants, or over a column when [compared with a constant](#dates--times) | The same over a column as output or beside another column, `INTERVAL` columns and results, `timestamp - timestamp`, `date + 1`, `EXTRACT`, ISO 8601 intervals |
+| A date/time value `+` or `-` a constant interval (`INTERVAL '7 days'`, `'7 days'::interval`, `make_interval(...)`), `date_trunc(unit, source[, zone])`, `date_bin(stride, source, origin)`, `EXTRACT(field FROM source)` and casts from one date/time type to another, over constants and columns. `timestamp - timestamp` compared with an interval | [Some of these](#dates--times) in a time zone with recurring daylight saving time, `INTERVAL` columns and results, `date - date`, `date + 1`, `date_part`, ISO 8601 intervals |
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators, `numrange` |
 | **[PrestoDB 0.300](#prestodb)** · `[session]` `dialect = "presto"` with `catalog` and `schema` | Other catalogs, PostgreSQL session settings, unmodeled casts and coercions |
@@ -929,7 +929,7 @@ PostgreSQL uses its own copy of the time zone database. If your server uses a di
 
 **Literals and casts.** Every PostgreSQL date/time input form for the three types is accepted, with the result PostgreSQL 16 gives under the configured session: ISO 8601 (`2026-11-01`, `2026-11-01T10:00:00.5Z`, `20261101T100000`), a date with a zone and no time (`2026-11-01+00`), month names (`November 1, 2026`, `1-Nov-2026`), `date_order`-dependent numeric dates (`11/01/2026`), day of year (`2026.305`), Julian days (`J2461346`), `AM`/`PM`, `BC`/`AD`, `24:00:00`, numeric offsets (`-8`, `-08:00`, `+05:30:15`), `Z`/`UTC`/`GMT`, the abbreviations of PostgreSQL's `Default` set (`EST`, `PDT`, `CET`, and date-dependent ones such as `MSK`, which take the offset the zone used them with at that date), IANA zone names (`'2026-11-01 00:00 America/Sao_Paulo'`), POSIX zone specs (`'2026-11-01 00:00 UTC+05'`), and `epoch`, `infinity`, `-infinity`. Clock-dependent inputs (`now`, `today`, `tomorrow`, `yesterday`) exit `2`.
 
-Write literals as typed literals (`DATE '…'`, `TIMESTAMP '…'`, `TIMESTAMP(3) '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH TIME ZONE '…'`, `TIMESTAMP WITHOUT TIME ZONE '…'`) or as casts of string literals (`'…'::date`, `CAST('…' AS timestamptz)`). A literal can also be cast from one temporal type to another (`DATE '2026-11-01'::timestamp`), and a precision `p` rounds the literal as PostgreSQL does. Casting a column to its own type is a no-op. A cast of a column to another date/time type works in a comparison with a constant (`placed_at::date = DATE '2026-11-08'`). Any other cast of a column exits `2`.
+Write literals as typed literals (`DATE '…'`, `TIMESTAMP '…'`, `TIMESTAMP(3) '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH TIME ZONE '…'`, `TIMESTAMP WITHOUT TIME ZONE '…'`) or as casts of string literals (`'…'::date`, `CAST('…' AS timestamptz)`). A literal can also be cast from one temporal type to another (`DATE '2026-11-01'::timestamp`), and a precision `p` rounds the literal as PostgreSQL does. Casting a column to its own type is a no-op. A column can be cast to another date/time type (`placed_at::date`), within the [limits below](#dates--times). Any other cast of a column exits `2`.
 
 **Typed `NULL`.** `NULL::type` and `CAST(NULL AS type)` keep their type, as in PostgreSQL, for `int` (`smallint`, `integer`, `bigint`, `int2`/`int4`/`int8`), `bool`, `text`, `varchar[(n)]`, `numeric[(p[,s])]` (also `decimal`, `dec`), `date`, `timestamp[(p)]`, and `timestamptz`. `SELECT NULL::date AS d` projects a nullable `date` column, `NULL::date = '2026-11-01'` reads the string as a `date`, and a typed `NULL` range bound is unbounded while still requiring a type the range accepts. Casts of a typed `NULL` follow PostgreSQL's explicit casts (`NULL::text::date` is a `date`); a pair PostgreSQL cannot cast, such as `NULL::int::date`, exits `2` with `cannot cast type INT to DATE`. `int` to `bool` exits `2` as well because PostgreSQL casts only a 4-byte integer to `boolean`, and `sqlws` `int` does not track width. Other types (`real`, `char`, `json`, ...) are rejected.
 
@@ -955,18 +955,33 @@ A `NULL` or omitted bound is unbounded on that side, an empty range matches no r
 * `date_trunc` reads a `timestamptz` in `zone`, or in the session `time_zone` without one. It turns a `date` into a `timestamptz`.
 * `infinity` and `-infinity` stay the same, and `NULL` gives `NULL`.
 
-Over constants the result is a literal. Over a column, compare the result with a constant. `sqlws` then finds the column values that satisfy the comparison:
+`EXTRACT(field FROM source)` gives a `numeric`. The field can be `epoch`, `year`, `quarter`, `month`, `day`, `dow`, `isodow`, `doy`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. For an infinite value, `epoch` and `year` are infinite and every other field is `NULL`.
+
+You can use these over a column as output, beside another column or in a join condition. To group by a computed time, compute it in a CTE and group by its name:
+
+```sql
+WITH days AS (SELECT date_trunc('day', placed_at) AS day FROM orders)
+SELECT day, COUNT(*) AS orders FROM days GROUP BY day
+```
+
+When you compare a shifted, truncated or converted column with a constant, `sqlws` finds the column values that satisfy the comparison:
 
 ```text
 date_trunc('day', placed_at) = TIMESTAMPTZ '2026-11-08 00:00+00'
   →  placed_at >= TIMESTAMPTZ '2026-11-08 00:00:00+00' AND placed_at < TIMESTAMPTZ '2026-11-09 00:00:00+00'
 ```
 
-PostgreSQL raises an error for a row whose result it cannot store. `sqlws` does not check for that error, and treats such a result as later or earlier than every finite value.
+You can compare the difference of two timestamps with an interval, as in `paid_at - placed_at < INTERVAL '1 day'`. As in PostgreSQL, a day counts as 24 hours there and a month as 30 days.
+
+These limits apply:
+
+* **Recurring daylight saving time.** Some zones, such as `America/New_York`, still change their clocks every year. There, over a `timestamptz` column, a shift or cut of a day or longer and a cast to `date` or `timestamp` work only in a comparison with a constant. So do a cast of a `date` or `timestamp` column to `timestamptz` and `date_trunc` over a `date` column. `EXTRACT` of an hour or a longer field exits `2`. `UTC` and zones that no longer change their clocks, such as `America/Sao_Paulo`, do not have this limit.
+* **Results out of range.** PostgreSQL raises an error for a row whose result it cannot store. `sqlws` does not check for that error. Laws skip databases where a computed value falls outside PostgreSQL's range, and can also skip times within a day of its ends (4714 BC and AD 294276). In a comparison with a constant, such a result counts as later or earlier than every finite value.
+* **Differences of infinite timestamps.** PostgreSQL 16 raises an error for them. `sqlws` keeps those rows, so a counterexample can hold `infinity` or `-infinity`.
 
 **Counterexample rendering.** Cells print in PostgreSQL's ISO output style: `2026-11-01` (`date`), `2026-11-01 08:00:00` (`timestamp`), `2026-11-01 00:00:00.5+00` (`timestamptz`, always in UTC whatever the session `time_zone`), `0001-12-31 BC`, `infinity`, `-infinity`. JSON output tags each cell with its type: `{"Date": "2026-11-01"}`, `{"Timestamp": "2026-11-01 08:00:00"}`, `{"TimestampTz": "2026-11-01 00:00:00+00"}`, and `{"Numeric": "12.5"}` for `numeric`.
 
-**Not supported.** Shifted, truncated or converted columns as output or beside another column (`placed_at + INTERVAL '1 hour' AS due`), `INTERVAL` columns and results, `EXTRACT`, the difference of two timestamps (`paid_at - placed_at`), a `date` plus an integer (`event_day + 1`), ISO 8601 intervals (`'P1D'`), interval field ranges (`DAY TO HOUR`) and precision, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP` and other clock-dependent input, `time`/`timetz`, range-typed columns and range-to-range operators, POSIX zone specs with explicit transition rules (`EST5EDT,M3.2.0,M11.1.0`) or a daylight-saving offset beyond 24:59:59, 3-part catalog-qualified names (`database.schema.table`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path`, and `timestamp(p)` column precision.
+**Not supported.** `INTERVAL` columns and results, such as `paid_at - placed_at AS wait`, the difference of two dates, a `date` plus an integer (`event_day + 1`), `date_part`, `EXTRACT` of weeks, decades and longer units, ISO 8601 intervals (`'P1D'`), interval field ranges (`DAY TO HOUR`) and precision, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP` and other clock-dependent input, `time`/`timetz`, range-typed columns and range-to-range operators, POSIX zone specs with explicit transition rules (`EST5EDT,M3.2.0,M11.1.0`) or a daylight-saving offset beyond 24:59:59, 3-part catalog-qualified names (`database.schema.table`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path`, and `timestamp(p)` column precision.
 
 </details>
 

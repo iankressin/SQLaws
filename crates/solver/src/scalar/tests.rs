@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 
+use super::ScalarCx;
 use crate::test_support::TriBool::{False, True, Unknown};
 use crate::test_support::*;
 
@@ -16,11 +17,11 @@ impl Env {
     }
 
     fn eval(&self, expr: &Expr) -> Result<Option<SymVal>, SolverError> {
-        super::eval_scalar(expr, &self.schema, &self.vals, &self.domain)
+        super::eval_scalar(expr, &self.schema, &self.vals, &ScalarCx::new(&self.domain))
     }
 
     fn predicate(&self, expr: &Expr) -> Result<Bool, SolverError> {
-        super::eval_predicate(expr, &self.schema, &self.vals, &self.domain)
+        super::eval_predicate(expr, &self.schema, &self.vals, &ScalarCx::new(&self.domain))
     }
 
     fn type_of(&self, expr: &Expr) -> Result<Option<SqlType>, IrError> {
