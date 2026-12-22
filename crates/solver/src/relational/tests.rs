@@ -46,6 +46,169 @@ fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, S
     encode_rel(plan, inputs, &TextDomain::from_plans([plan]))
 }
 
+fn assert_same_visible_rows(actual: &SymTable, ordinary: &SymTable) {
+    assert_eq!(actual.schema, ordinary.schema);
+    let present = |row: &&SymRow| eval_z3_bool(&row.present);
+    let actual: Vec<_> = actual.rows.iter().filter(present).collect();
+    let ordinary: Vec<_> = ordinary.rows.iter().filter(present).collect();
+    assert_eq!(actual.len(), ordinary.len());
+    for (row, expected) in actual.into_iter().zip(ordinary) {
+        assert_vals(&row.vals, &expected.vals);
+    }
+}
+
+#[test]
+fn grouped_left_joins_match_ordinary_joins_only_compacting_complete_keys() {
+    let keys = [("a", SqlType::Int), ("b", SqlType::Int)];
+    let left = [(Some(1), 2), (Some(1), 2), (Some(2), 3), (None, 2), (Some(4), 2), (Some(5), 2)]
+        .map(|(a, b)| sym_row(true, vec![int_val(a), int_val(Some(b))]));
+    let left = sym_table(output_columns(None, &keys), left.into());
+    let mut columns = output_columns(None, &keys);
+    columns.push(col_meta(None, "amount", SqlType::Numeric));
+    let rows = [
+        (Some(1), 2, Some("1.25")),
+        (Some(1), 2, Some("1.25")),
+        (Some(1), 3, Some("7")),
+        (Some(2), 3, None),
+        (None, 2, Some("Infinity")),
+        (Some(4), 2, Some("NaN")),
+    ]
+    .map(|(a, b, value)| sym_row(true, vec![int_val(a), int_val(Some(b)), numeric_val(value)]));
+    let right = sym_table(columns, rows.into());
+    let inputs = SymInputs::from([(TableName::public("l"), left), (TableName::public("r"), right)]);
+    let grouped =
+        aggregate(scan("r"), vec![uref("a"), uref("b")], vec![agg_sum(uref("amount"), "s")]);
+    let projected = |y| {
+        let items = vec![(ucol("s"), "total"), (y, "y"), (ucol("a"), "x")];
+        rename(project(grouped.clone(), items), "totals")
+    };
+    let right = projected(ucol("b"));
+    let x = eq(ucol("x"), ucol("a"));
+    let y = eq(ucol("b"), ucol("y"));
+    let both = and(x.clone(), y.clone());
+    let residual = gt(ucol("total"), int_lit(3));
+    let cases = [
+        (right.clone(), both.clone(), true),
+        (right.clone(), and(both.clone(), residual), true),
+        (right.clone(), x.clone(), false),
+        (right.clone(), and(x.clone(), eq(ucol("y"), ucol("y"))), false),
+        (right.clone(), or(x.clone(), y), false),
+        (right.clone(), and(x, eq(add(ucol("y"), int_lit(0)), ucol("b"))), false),
+        (projected(add(ucol("b"), int_lit(0))), both.clone(), false),
+        (projected(ucol("a")), both, false),
+    ];
+    for (right, on, compact) in cases {
+        let run = |predicate| {
+            let plan = join(JoinKind::Left, scan("l"), right.clone(), predicate);
+            encode(&plan, &inputs).unwrap()
+        };
+        let ordinary = run(or(on.clone(), bool_lit(false)));
+        let actual = run(on.clone());
+        let slots = if compact { 6 } else { 6 * 7 };
+        assert_eq!(ordinary.rows.len(), 6 * 7);
+        assert_eq!(actual.rows.len(), slots, "{on}");
+        assert_same_visible_rows(&actual, &ordinary);
+    }
+}
+
+#[test]
+fn grouped_left_joins_select_typed_values_and_pad_empty_groups() {
+    let instant = civil_timestamp(2026, 1, 1, 12);
+    for value in [
+        int_val(Some(7)),
+        bool_val(Some(true)),
+        text_val(Some(2)),
+        date_val(Some(Date::INFINITY)),
+        timestamp_val(Some(instant)),
+        timestamptz_val(Some(instant)),
+        numeric_val(Some("-Infinity")),
+        opaque_val(Some(1)),
+    ] {
+        let ty = value.sql_type();
+        let null = SymVal::null_of_type(ty);
+        let left = x_table(ty, [(true, value.clone()), (false, value.clone())]);
+        let right = x_table(ty, [(true, value.clone()), (true, value.clone())]);
+        for (table, expected) in [(x_table(ty, []), &null), (right, &value)] {
+            let inputs = SymInputs::from([
+                (TableName::public("l"), left.clone()),
+                (TableName::public("r"), table),
+            ]);
+            let grouped = aggregate(scan("r"), vec![uref("x")], vec![]);
+            let on = eq(public_qcol("l", "x"), public_qcol("r", "x"));
+            let plan = join(JoinKind::Left, scan("l"), grouped, on);
+            let result = encode(&plan, &inputs).unwrap();
+            assert_eq!(visible(&result), [true, false]);
+            assert_same_val(&result.rows[0].vals[1], expected);
+        }
+    }
+}
+
+#[test]
+fn compact_left_join_preserves_multiplicity_and_values_for_each_symbolic_left_row() {
+    let catalog = tables(&[("l", "id int, keep bool"), ("r", "k numeric, v int")]);
+    let (inputs, constraints) =
+        crate::encode::alloc_input_tables(&catalog, 2, InputDomain::POSTGRES);
+    let grouped = aggregate(scan("r"), vec![uref("k")], vec![agg_sum(uref("v"), "s")]);
+    let right =
+        project(grouped, vec![(ucol("k"), "k"), (ucol("s"), "s"), (is_null(ucol("s")), "empty")]);
+    let run = |on| encode(&join(JoinKind::Left, scan("l"), right.clone(), on), &inputs).unwrap();
+    let on = and(eq(ucol("id"), ucol("k")), ucol("keep"));
+    let ordinary = run(or(on.clone(), bool_lit(false)));
+    let compact = run(on);
+    assert_eq!(ordinary.rows.len(), 6);
+    assert_eq!(compact.rows.len(), 2);
+    let mut differences = Vec::new();
+    for (row, candidates) in compact.rows.iter().zip(ordinary.rows.chunks_exact(3)) {
+        let count = super::count_true(candidates.iter().map(|r| Ok(r.present.clone()))).unwrap();
+        let copies = row.present.ite(&Int::from_i64(1), &Int::from_i64(0));
+        differences.push(count.val.eq(&copies).not());
+        for candidate in candidates {
+            let same = super::same_tuple(row, candidate).unwrap();
+            differences.push(Bool::and(&[&candidate.present, &same.not()]));
+        }
+    }
+    assert_eq!(check(&constraints, [Bool::or(&differences)]), SatResult::Unsat);
+}
+
+#[test]
+fn two_grouped_left_joins_keep_one_slot_per_customer_at_bound_three() {
+    let catalog = tables(&[
+        ("customers", "customer_id int"),
+        ("orders", "customer_id int, order_id int"),
+        ("items", "order_id int, quantity int"),
+        ("payments", "order_id int, amount numeric"),
+    ]);
+    let (inputs, _) = crate::encode::alloc_input_tables(&catalog, 3, InputDomain::POSTGRES);
+    let report = |ordinary| {
+        let mut plan = scan("customers");
+        for (table, value, alias) in
+            [("items", "quantity", "units"), ("payments", "amount", "paid")]
+        {
+            let on = eq(public_qcol(table, "order_id"), public_qcol("orders", "order_id"));
+            let joined = join(JoinKind::Inner, scan(table), scan("orders"), on);
+            let totals =
+                aggregate(joined, vec![uref("customer_id")], vec![agg_sum(uref(value), "s")]);
+            let right = rename(
+                project(totals, vec![(ucol("customer_id"), "id"), (ucol("s"), "total")]),
+                alias,
+            );
+            let id = column(qref_in(RelationName::new(alias), "id"));
+            let on = eq(id, public_qcol("customers", "customer_id"));
+            let on = if ordinary { or(on, bool_lit(false)) } else { on };
+            plan = join(JoinKind::Left, plan, right, on);
+        }
+        encode(&plan, &inputs).unwrap()
+    };
+    let ordinary = report(true);
+    let compact = report(false);
+    assert_eq!(ordinary.rows.len(), 300);
+    assert_eq!(compact.rows.len(), 3);
+    assert_eq!(compact.schema, ordinary.schema);
+    for (output, input) in compact.rows.iter().zip(&inputs[&TableName::public("customers")].rows) {
+        assert_eq!(output.present, input.present);
+    }
+}
+
 #[test]
 fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_numeric() {
     let rows =

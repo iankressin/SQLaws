@@ -96,6 +96,25 @@ enum Z3Value<'a> {
 }
 
 impl SymVal {
+    pub(crate) fn ite(take: &Bool, new: &Self, old: &Self) -> Result<Self> {
+        Ok(match (new, old) {
+            (Self::Int(a), Self::Int(b)) => Self::Int(SymInt::ite(take, a, b)),
+            (Self::Text(a), Self::Text(b)) => Self::Text(SymInt::ite(take, a, b)),
+            (Self::Date(a), Self::Date(b)) => Self::Date(SymInt::ite(take, a, b)),
+            (Self::Timestamp(a), Self::Timestamp(b)) => Self::Timestamp(SymInt::ite(take, a, b)),
+            (Self::TimestampTz(a), Self::TimestampTz(b)) => {
+                Self::TimestampTz(SymInt::ite(take, a, b))
+            }
+            (Self::Opaque(a), Self::Opaque(b)) => Self::Opaque(SymInt::ite(take, a, b)),
+            (Self::Numeric(a), Self::Numeric(b)) => Self::Numeric(SymNumeric::ite(take, a, b)),
+            (Self::Bool(a), Self::Bool(b)) => Self::Bool(SymBool {
+                is_null: take.ite(&a.is_null, &b.is_null),
+                val: take.ite(&a.val, &b.val),
+            }),
+            _ => return Err(new.type_mismatch(old)),
+        })
+    }
+
     pub(crate) fn null_of_type(ty: SqlType) -> Self {
         match ty {
             SqlType::Int => Self::Int(SymInt::null()),
