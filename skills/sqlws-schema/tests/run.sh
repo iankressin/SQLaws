@@ -41,6 +41,16 @@ law_breaks_in_database() {
   law="$(sed -n 's/^-- @law //p' "$query")"
   body="$(grep -v '^--' "$query" | tr '\n' ' ' | sed 's/; *$//')"
   case "$law" in
+    'no_overlap(starts_at, ends_at, by = room_id)')
+      psql "$url" -X -A -t -c "
+        WITH rows AS (SELECT row_number() OVER () AS id, q.* FROM ($body) q)
+        SELECT EXISTS (
+          SELECT 1 FROM rows a JOIN rows b ON a.id < b.id
+          WHERE a.room_id IS NOT DISTINCT FROM b.room_id
+            AND a.starts_at < a.ends_at AND b.starts_at < b.ends_at
+            AND a.starts_at < b.ends_at AND b.starts_at < a.ends_at
+        )"
+      ;;
     unique\(*)
       law="${law#unique(}"
       psql "$url" -X -A -t -c "SELECT EXISTS (SELECT 1 FROM ($body) q GROUP BY ${law%)} HAVING count(*) > 1)"
@@ -88,6 +98,112 @@ expect_multiline() {
   fi
 }
 
+expect_axiom() {
+  local label="$1" block="$2" file="$3" expected="${4:-1}"
+  if BLOCK="$block" awk -v expected="$expected" 'BEGIN { RS = "" } $0 == ENVIRON["BLOCK"] { n++ } END { exit (n != expected) }' "$file"; then
+    pass "$label"
+  else
+    fail "$label: expected $expected exact matches for the axiom block"
+  fi
+}
+
+expect_exclusion_note() {
+  local file="$1" table="$2" constraint="$3" reason="$4" lines
+  local prefix="#   $table: EXCLUDE constraint \"$constraint\" "
+  lines="$(grep -F "$prefix" "$file" || true)"
+  if [[ $lines == "$prefix"* && $lines != *$'\n'* && ${lines#"$prefix"} == *"$reason"* ]]; then
+    pass "$constraint is reported once ($reason)"
+  else
+    fail "$constraint: expected one EXCLUDE note mentioning '$reason', got '$lines'"
+  fi
+}
+
+expect_exclusion_count() {
+  local file="$1" namespace="$2" expected="$3" total inferred omitted
+  total="$(psql "$url" -X -A -t -c "SELECT count(*) FROM pg_constraint WHERE contype = 'x' AND connamespace = '$namespace'::regnamespace")"
+  inferred="$(grep -c '^kind = "no_overlap"$' "$file" || true)"
+  omitted="$(grep -c '^#   .*: EXCLUDE constraint ' "$file" || true)"
+  if ((inferred == expected && inferred + omitted == total)); then
+    pass "$namespace accounts for all $total exclusions ($inferred inferred, $omitted omitted)"
+  else
+    fail "$namespace has $inferred axioms and $omitted notes for $total exclusions, expected $expected axioms"
+  fi
+}
+
+expect_exclusions() {
+  local bookings="$work/bookings.toml" slots="$work/slots.toml" query="$here/cases/precise-exclude-no-overlap.sql" constraint reason
+  local booking=$'[[axioms]]\nkind = "no_overlap"\nschema = "public"\ntable = "bookings"\nstart = "starts_at"\nend = "ends_at"\nby = ["room_id"]'
+  local slot=$'[[axioms]]\nkind = "no_overlap"\nschema = "schedules"\ntable = "Slots"\n'
+  expect_axiom "bookings has exactly one room-scoped axiom" "$booking" "$schema"
+  expect_axiom "bookings retains its primary key" $'[[axioms]]\nkind = "unique"\nschema = "public"\ntable = "bookings"\ncolumns = ["booking_id"]' "$schema"
+  expect_exclusion_note "$schema" public.unassigned unassigned_room 'nullable equality'
+  expect_exclusion_note "$schema" public.tentative confirmed_room 'WHERE'
+  expect_exclusion_note "$schema" public.stored_ranges stored_period 'range column'
+  if [[ $major -ge 18 ]]; then
+    expect_text "unvalidated room key stays nullable" 'public.unassigned: NOT NULL on "room_id" is NOT VALID' "$schema"
+  fi
+  expect_exclusion_count "$schema" public 1
+
+  psql "$url" -X -v tables=bookings -f "$script" -o "$bookings"
+  expect_absent "filtered export omits unrelated exclusions" 'EXCLUDE constraint' "$bookings"
+  expect_axiom "filtered export retains bookings" "$booking" "$bookings"
+  expect_exit "filtered bookings prove no_overlap" 0 "$bookings" "$query"
+  BLOCK="$booking" awk 'BEGIN { RS = ""; ORS = "\n\n" } $0 != ENVIRON["BLOCK"]' "$bookings" >"$work/without.toml"
+  expect_exit "removing only the inferred axiom permits overlap" 1 "$work/without.toml" "$query"
+
+  psql "$url" -X -v tables=unassigned,tentative,stored_ranges,schedules.parent -f "$script" -o "$work/rejected.toml"
+  expect_absent "unsupported exclusions produce no axiom" '^kind = "no_overlap"$' "$work/rejected.toml"
+  expect_exclusion_note "$work/rejected.toml" schedules.parent parent_only 'child'
+  expect_absent "filtering out other tables also drops their notes" 'schedules\.(Slots|open_slots|unsupported):' "$work/rejected.toml"
+
+  PGOPTIONS='-c search_path=schedules,pg_catalog -c quote_all_identifiers=on' \
+    psql "$url" -X -v schemas=schedules -f "$script" -o "$slots"
+  expect_axiom "int4range keeps quoted keys in index order and ignores INCLUDE" "$slot"$'start = "start, at"\nend = "end, at"\nby = ["Region", "Room\\"Id"]' "$slots"
+  expect_axiom "two unkeyed int8range exclusions keep both axioms" "$slot"$'start = "lo"\nend = "hi"' "$slots" 2
+  expect_axiom "numrange maps numeric bounds" "$slot"$'start = "min_price"\nend = "max_price"' "$slots"
+  expect_axiom "daterange maps explicit half-open bounds" "$slot"$'start = "arrival"\nend = "departure"' "$slots"
+  expect_axiom "tsrange can precede an enum equality key" "$slot"$'start = "opens"\nend = "closes"\nby = ["status"]' "$slots"
+  if [[ $numeric != 0 ]]; then
+    printf '%s\n' '-- @law no_overlap("start, at", "end, at", by = ("Region", "Room""Id"))' \
+      'SELECT * FROM schedules."Slots";' >"$work/quoted.sql"
+    expect_exit "quoted compound keys prove no_overlap" 0 "$slots" "$work/quoted.sql"
+    printf '%s\n' '-- @law no_overlap(arrival, departure)' \
+      'SELECT arrival, departure FROM schedules."Slots";' >"$work/unkeyed.sql"
+    expect_exit "explicit half-open bounds prove unkeyed no_overlap" 0 "$slots" "$work/unkeyed.sql"
+    printf '%s\n' '-- @law no_overlap(starts_at, ends_at, by = room_id)' \
+      'SELECT room_id, starts_at, ends_at FROM schedules.open_slots;' >"$work/open.sql"
+    expect_database "duplicate open integer ranges can overlap as half-open intervals" t "$work/open.sql"
+    expect_exit "open bounds cannot prove a half-open law" 1 "$slots" "$work/open.sql"
+  fi
+  expect_exclusion_count "$slots" schedules 6
+  expect_exclusion_note "$slots" schedules.Slots 'partial\u000a[[axioms]]' 'WHERE'
+  expect_exclusion_note "$slots" schedules.Slots 'partial?[[axioms]]' 'WHERE'
+  expect_exclusion_note "$slots" schedules.open_slots open_period '[)'
+  expect_exclusion_note "$slots" schedules.parent parent_only 'child'
+  while IFS='|' read -r constraint reason; do
+    expect_exclusion_note "$slots" schedules.unsupported "$constraint" "$reason"
+  done <<'NOTES'
+null_lower|nullable bound
+null_upper|nullable bound
+deferred|DEFERRABLE
+computed_key|equality
+computed_bound|plain columns
+cast_bounds|plain columns
+implicit_cast|plain columns
+different_types|same sqlws type
+same_column|same column
+closed_bounds|[)
+variable_bounds|[)
+lookalike|built-in
+wrong_operator|operator
+other_collation|collation
+repeated_key|repeats
+no_range|exactly one
+multirange_operator|range && operator
+two_ranges|exactly one
+NOTES
+}
+
 expect_before() {
   local label="$1" first="$2" second="$3" file="$4" a b
   a="$(grep -nE "$first" "$file" | head -1 | cut -d: -f1)"
@@ -132,10 +248,13 @@ expect_refusal() {
   if [[ $status -ne 0 ]] && grep -qE "$pattern" <<<"$out"; then pass "$label"; else fail "$label: exit $status, output: ${out:0:200}"; fi
 }
 
-name=""
+container_id=""
 work=""
 cleanup() {
-  if [[ -n "$name" ]]; then docker rm -f "$name" >/dev/null 2>&1 || true; name=""; fi
+  if [[ -n "$container_id" ]]; then
+    docker rm -fv "$container_id" >/dev/null || fail "could not remove the test container"
+    container_id=""
+  fi
   if [[ -n "$work" ]]; then rm -rf "$work"; work=""; fi
 }
 trap cleanup EXIT
@@ -143,11 +262,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 for image in "${images[@]}"; do
-  name="sqlws-schema-test-$$"
-  work="$(mktemp -d)"
+  work="$(mktemp -d "${TMPDIR:-/tmp}/sqlws-schema.XXXXXXXX")"
   echo "== $image"
-  docker run -d --name "$name" -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 "$image" >/dev/null
-  port="$(docker port "$name" 5432/tcp | head -1 | sed 's/.*://')"
+  container_id="$(docker create --name "sqlws-schema-test-$$" -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 "$image")"
+  docker start "$container_id" >/dev/null
+  port="$(docker port "$container_id" 5432/tcp | head -1 | sed 's/.*://')"
   url="postgresql://postgres:test@127.0.0.1:$port/postgres"
   for _ in $(seq 1 60); do
     if psql "$url" -X -q -c 'select 1' >/dev/null 2>&1; then break; fi
@@ -157,10 +276,14 @@ for image in "${images[@]}"; do
 
   psql "$url" -X -q -v ON_ERROR_STOP=1 -f "$here/traps.sql" >/dev/null
   if [[ $major -ge 15 ]]; then psql "$url" -X -q -v ON_ERROR_STOP=1 -f "$here/traps-pg15.sql" >/dev/null; fi
-  if [[ $major -ge 18 ]]; then psql "$url" -X -q -v ON_ERROR_STOP=1 -f "$here/traps-pg18.sql" >/dev/null; fi
+  if [[ $major -ge 18 ]]; then
+    psql "$url" -X -q -v ON_ERROR_STOP=1 -f "$here/traps-pg18.sql" \
+      -c 'ALTER TABLE unassigned ADD CONSTRAINT room_required NOT NULL room_id NOT VALID' >/dev/null
+  fi
 
   schema="$work/schema.toml"
   psql "$url" -X -f "$script" -o "$schema"
+  expect_exclusions
   expect_absent "libc locale leaves text ordering unspecified" '^text_collation =' "$schema"
   if [[ $major -ge 17 ]]; then
     psql "$url" -X -q -v ON_ERROR_STOP=1 -c "CREATE DATABASE text_order TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8'"
