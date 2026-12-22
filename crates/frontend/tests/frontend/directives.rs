@@ -5,7 +5,7 @@ use sqlws_frontend::{
     directive_laws, parse_sql_directives, prepare_query, scan_directives,
 };
 use sqlws_ir::{
-    ColumnName, ColumnRef, ColumnType, IrError, NumericTypmod, SqlType, VerificationBound,
+    ColumnName, ColumnRef, ColumnType, IrError, NumericTypmod, Piece, SqlType, VerificationBound,
 };
 use sqlws_laws::{Call, OutputContract, Value};
 
@@ -281,6 +281,62 @@ fn returns_keeps_width_or_ordered_names_with_optional_types() {
 }
 
 #[test]
+fn returns_accepts_all_integer_names_for_count() {
+    let schema = parse_schema("players(player_id int not null)");
+    for ty in ["int", "integer", "bigint", "int8", "smallint", "int2", "int4", "BiGiNt", "InT8"] {
+        let sql = header([format!("returns(n {ty})")], "SELECT COUNT(*) AS n FROM players");
+        let prepared = prepare(&schema, &sql);
+        assert_eq!(labels(&prepared), ["returns(n integer)"], "{sql}");
+        assert!(prepared.spec.laws[0].probes[0].says.0.is_empty(), "{sql}");
+    }
+}
+
+#[test]
+fn returns_accepts_varchar_for_nullable_text() {
+    let schema = parse_schema("players(name text)");
+    for ty in ["varchar", "VaRcHaR"] {
+        let sql = header([format!("returns(name {ty})")], "SELECT name FROM players");
+        let prepared = prepare(&schema, &sql);
+        assert!(prepared.output_schema.columns[0].nullable);
+        assert_eq!(labels(&prepared), ["returns(name text)"], "{sql}");
+        assert!(prepared.spec.laws[0].probes[0].says.0.is_empty(), "{sql}");
+    }
+}
+
+#[test]
+fn returns_reports_type_mismatches_using_canonical_names() {
+    let schema = parse_schema("players(name text)");
+    for (ty, expression, reason) in [
+        ("varchar", "COUNT(*)", "column 1 (n) has type integer, expected text"),
+        ("bigint", "name", "column 1 (n) has type text, expected integer"),
+    ] {
+        let query = format!("SELECT {expression} AS n FROM players WHERE FALSE");
+        let sql = header([format!("returns(n {ty})")], &query);
+        let prepared = prepare(&schema, &sql);
+        assert_eq!(
+            prepared.spec.laws[0].probes[0].says.0,
+            [Piece::Text(reason.to_owned())],
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn returns_lists_supported_types_and_preserves_the_unknown_spelling() {
+    let supported = "`integer` (`int`, `bigint`, `int8`, `smallint`, `int2`, `int4`), \
+                     `text` (`varchar`), `boolean` (`bool`), `date`, `timestamp`, `timestamptz`, \
+                     and `numeric` (`decimal`)";
+    for ty in ["uuid", "opaque", "UuId"] {
+        let directive = format!("@law returns(id {ty})");
+        let sql = format!("-- {directive}\nSELECT 1 AS id");
+        assert_refused(&sql, &directive, |span| FrontendError::InvalidDirectiveSyntax {
+            message: format!("unsupported output type `{ty}`. Supported types are {supported}"),
+            span,
+        });
+    }
+}
+
+#[test]
 fn returns_keeps_cte_labels_separate_from_their_column_positions() {
     let schema = parse_schema("players(player_id int, nickname text)");
     let cte = r#"WITH t AS (
@@ -514,8 +570,8 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law returns(id, score, types = (int, int)) | expected `)`
 @law returns(id integer, score) | give a type for every output column or omit all types
 @law returns(id, score integer) | give a type for every output column or omit all types
-@law returns(id bigint) | unsupported output type `bigint`
-@law returns(id opaque) | unsupported output type `opaque`
+@law returns(name varchar(32)) | `varchar(n)` is unsupported. Use `varchar` or `text`
+@law returns(name VarChar (32)) | `varchar(n)` is unsupported. Use `varchar` or `text`
 @law returns("id"integer) | expected `)`
 @law returns(score numeric()) | expected an unsigned integer precision
 @law returns(score numeric(-1)) | expected an unsigned integer precision

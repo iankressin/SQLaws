@@ -51,9 +51,12 @@ impl Cursor<'_> {
         self.skip_whitespace();
         let Some(word) = self.bare_word() else { return Ok(None) };
         let ty = match word.to_ascii_lowercase().as_str() {
-            "int" | "integer" => SqlType::Int,
+            "int" | "integer" | "bigint" | "int8" | "smallint" | "int2" | "int4" => SqlType::Int,
             "bool" | "boolean" => SqlType::Bool,
-            "text" => SqlType::Text,
+            "varchar" if self.eat(Token::Open) => {
+                return Err(GrammarError::UnsupportedVarcharLength);
+            }
+            "text" | "varchar" => SqlType::Text,
             "date" => SqlType::Date,
             "timestamp" => SqlType::Timestamp,
             "timestamptz" => SqlType::TimestampTz,

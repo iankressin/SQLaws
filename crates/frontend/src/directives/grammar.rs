@@ -60,8 +60,14 @@ pub(crate) enum GrammarError {
     ExpectedKeyword(&'static [&'static str]),
     #[error("give a type for every output column or omit all types")]
     MixedOutputTypes,
-    #[error("unsupported output type `{0}`")]
+    #[error(
+        "unsupported output type `{0}`. Supported types are `integer` (`int`, `bigint`, `int8`, \
+         `smallint`, `int2`, `int4`), `text` (`varchar`), `boolean` (`bool`), `date`, `timestamp`, \
+         `timestamptz`, and `numeric` (`decimal`)"
+    )]
     UnsupportedOutputType(String),
+    #[error("`varchar(n)` is unsupported. Use `varchar` or `text`")]
+    UnsupportedVarcharLength,
     #[error("expected an unsigned integer precision")]
     InvalidPrecision,
     #[error("expected an integer scale")]
