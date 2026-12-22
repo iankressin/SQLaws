@@ -264,7 +264,8 @@ trap 'exit 143' TERM
 for image in "${images[@]}"; do
   work="$(mktemp -d "${TMPDIR:-/tmp}/sqlws-schema.XXXXXXXX")"
   echo "== $image"
-  container_id="$(docker run -d --name "sqlws-schema-test-$$" -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 "$image")"
+  container_id="$(docker create --name "sqlws-schema-test-$$" -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 "$image")"
+  docker start "$container_id" >/dev/null
   port="$(docker port "$container_id" 5432/tcp | head -1 | sed 's/.*://')"
   url="postgresql://postgres:test@127.0.0.1:$port/postgres"
   for _ in $(seq 1 60); do
