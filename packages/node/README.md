@@ -163,7 +163,7 @@ await verifier.assertSql("SELECT order_id FROM orders", (law) => {
 | --- | --- |
 | `unique(columns)` | No two rows share a key. |
 | `notNull(column)` | The column has no `NULL`. |
-| `finite(column)` | The column has no `NaN` or infinity. |
+| `finite(column)` | For `int`, this is equivalent to `notNull(column)`. A `numeric` column has no `NULL`, `NaN`, `Infinity` or `-Infinity`. |
 | `noOverlap({ start, end, by })` | No two periods overlap. |
 | `preservesCount(table, { output, by })` | The result counts every input row once. |
 | `atMostOnce(table, { output, by })` | The result counts no input row twice. |

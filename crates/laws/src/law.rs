@@ -89,7 +89,7 @@ pub enum LawError {
     UnreadField { law: LawName, field: String },
     #[error("`{law}`: `{column}` is {actual}, but a total needs INT or NUMERIC")]
     NotSummable { law: LawName, column: ColumnName, actual: SqlType },
-    #[error("`{law}`: `{column}` is {actual}, but the law needs NUMERIC")]
+    #[error("`{law}`: `{column}` is {actual}, but the law needs INT or NUMERIC")]
     NotNumeric { law: LawName, column: ColumnName, actual: SqlType },
     #[error("`{law}`: `filtered = true` {reason}")]
     FilteredRefused { law: LawName, reason: FilterRefusal },
@@ -204,8 +204,8 @@ mod tests {
                 "`no_overlap`: range bound `open_date` is DATE, but `close_time` is TIMESTAMP",
             ),
             (
-                NotNumeric { law: LawName::new("finite"), column: name("qty"), actual: Int },
-                "`finite`: `qty` is INT, but the law needs NUMERIC",
+                NotNumeric { law: LawName::new("finite"), column: name("label"), actual: Text },
+                "`finite`: `label` is TEXT, but the law needs INT or NUMERIC",
             ),
         ];
         for (error, text) in cases {

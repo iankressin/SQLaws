@@ -514,6 +514,8 @@ kind = "finite"; table = "readings"; column = "price"
   finite(public.readings.price) on public.readings
 kind = "finite"; table = "readings"; column = "total"
   finite(public.readings.total) on public.readings
+kind = "finite"; table = "readings"; column = "units"
+  finite(public.readings.units) on public.readings
 "#;
 
 #[test]
@@ -528,8 +530,8 @@ kind = "no_overlap"; table = "candles"; start = "token"; end = "close_time"
   `no_overlap`: `token` is TEXT, which has no ordering
 kind = "no_overlap"; table = "candles"; start = "open_date"; end = "close_at"
   `no_overlap`: range bound `open_date` is DATE, but `close_at` is TIMESTAMP
-kind = "finite"; table = "readings"; column = "units"
-  `finite`: `units` is INT, but the law needs NUMERIC
+kind = "finite"; table = "blocks"; column = "hash"
+  `finite`: `hash` is TEXT, but the law needs INT or NUMERIC
 kind = "preserves_count"; input_table = "transactions"; output_table = "blocks"; filtered = true
   `preserves_count`: `filtered = true` cannot be used in an axiom
 kind = "preserves_sum"; input_table = "orders"; input_column = "amount"; output_table = "out"; output_column = "total"; filtered = true

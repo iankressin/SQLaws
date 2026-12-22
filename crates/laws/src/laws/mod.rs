@@ -928,22 +928,38 @@ mod tests {
     }
 
     #[test]
-    fn finite_prints_its_column_takes_only_numerics_and_offers_each_one() {
-        let readings = "readings: x numeric, units int, ok bool, note text, day date, \
-                        at timestamp, at_tz timestamptz, raw opaque, y numeric";
+    fn finite_checks_integers_like_not_null_but_only_suggests_numeric_columns() {
+        let readings = fixture(&["readings: x numeric, units int, y numeric"], "readings");
+        readings.assert_labels(&[
+            (LAW, &finite("x"), "finite(x)"),
+            (AXIOM, &finite("x"), "finite(public.readings.x)"),
+            (LAW, &finite("units"), "finite(units)"),
+            (AXIOM, &finite("units"), "finite(public.readings.units)"),
+        ]);
+        for form in [LAW, AXIOM] {
+            assert_eq!(readings.probe(form, &finite("x")).says, says("x is {x}"));
+            assert_eq!(
+                readings.probe(form, &finite("units")).rows,
+                readings.probe(form, &not_null("units")).rows
+            );
+        }
+        assert_eq!(readings.candidates("finite"), [finite("x"), finite("y")]);
+    }
+
+    #[test]
+    fn finite_rejects_non_numeric_columns_in_both_forms() {
+        let readings = "readings: ok bool, note text, day date, at timestamp, at_tz timestamptz, \
+                        raw opaque";
         let readings = fixture(&[readings], "readings");
         let columns = &readings.catalog.tables[&readings.subject].columns;
-        let others = &columns[1..columns.len() - 1];
-        for (form, label) in [(LAW, "finite(x)"), (AXIOM, "finite(public.readings.x)")] {
-            readings.assert_labels(&[(form, &finite("x"), label)]);
-            assert_eq!(readings.probe(form, &finite("x")).says, says("x is {x}"));
-            let refused = others.iter().map(|other| {
+        for form in [LAW, AXIOM] {
+            let refused = columns.iter().map(|other| {
                 let (column, actual) = (other.name.clone(), other.ty.sql);
                 let error = LawError::NotNumeric { law: law("finite"), column, actual };
                 (form, finite(other.name.as_str()), error)
             });
             readings.assert_refuses(refused.collect());
         }
-        assert_eq!(readings.candidates("finite"), [finite("x"), finite("y")]);
+        assert!(readings.candidates("finite").is_empty());
     }
 }

@@ -172,7 +172,7 @@ mod tests {
         let law_errors = [
             LawError::FormNotOpen { law: law("foreign_key"), form: Form::Law },
             LawError::NotSummable { law: count.clone(), column: column("label"), actual: Text },
-            LawError::NotNumeric { law: law("finite"), column: column("qty"), actual: Int },
+            LawError::NotNumeric { law: law("finite"), column: column("label"), actual: Text },
             LawError::FilteredRefused { law: count.clone(), reason: FilterRefusal::InAxiom },
             LawError::KeyTypeMismatch {
                 law: count,
