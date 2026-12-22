@@ -9,13 +9,12 @@ const REFERENCE_LIMIT: u64 = 4 * 1024 * 1024;
 /// or a file over 4 MiB.
 pub fn load_reference(directory: &Path, name: &str) -> io::Result<String> {
     let relative = Path::new(name);
-    if name.contains([':', '\0'])
-        || !relative
-            .components()
-            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
-        || !sql_file(relative)
-        || name.ends_with(['/', '\\', '.'])
-    {
+    if relative.components().any(|part| {
+        matches!(part, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+    }) {
+        return Err(non_local_reference());
+    }
+    if name.contains([':', '\0']) || !sql_file(relative) || name.ends_with(['/', '\\', '.']) {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
             "expected a relative .sql or .pgsql file",
@@ -25,10 +24,7 @@ pub fn load_reference(directory: &Path, name: &str) -> io::Result<String> {
     let named = root.join(relative);
     let path = named.canonicalize()?;
     if !path.starts_with(&root) || !sql_file(&path) {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            "expected a local SQL file under the query directory",
-        ));
+        return Err(non_local_reference());
     }
     let expected = fs::symlink_metadata(&path)?;
     check_file(&expected)?;
@@ -41,6 +37,10 @@ pub fn load_reference(directory: &Path, name: &str) -> io::Result<String> {
     }
     confirm_target(&named, &path, &expected, &fs::symlink_metadata(&path)?)?;
     Ok(text)
+}
+
+fn non_local_reference() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, "expected a local SQL file under the query directory")
 }
 
 fn confirm_target(
@@ -93,6 +93,12 @@ mod tests {
 
     use super::{REFERENCE_LIMIT, load_reference, source_directory};
 
+    fn assert_invalid(directory: &Path, name: &str, expected: &str) {
+        let error = load_reference(directory, name).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{name:?}");
+        assert_eq!(error.to_string(), expected, "{name:?}");
+    }
+
     #[test]
     fn reads_only_local_sql_files_within_the_limit() {
         let root = std::env::temp_dir().join(format!("sqlws-references-{}", std::process::id()));
@@ -104,22 +110,36 @@ mod tests {
             fs::write(directory.join(name), "SELECT 1").unwrap();
             assert_eq!(load_reference(&directory, name).unwrap(), "SELECT 1");
         }
+        assert_eq!(load_reference(&directory, "./prior.sql").unwrap(), "SELECT 1");
         fs::write(root.join("outside.sql"), "SELECT 2").unwrap();
         fs::write(directory.join("notes.txt"), "SELECT 3").unwrap();
         fs::create_dir(directory.join("folder.sql")).unwrap();
         let absolute = directory.join("prior.sql");
-        for name in [
-            "",
-            "../outside.sql",
-            "saved/../prior.sql",
-            "prior.sql/",
-            "prior.sql/.",
-            "notes.txt",
-            "folder.sql",
-            absolute.to_str().unwrap(),
+        let non_local = "expected a local SQL file under the query directory";
+        let invalid_name = "expected a relative .sql or .pgsql file";
+        for (name, expected) in [
+            ("../outside.sql", non_local),
+            ("saved/../prior.sql", non_local),
+            ("../notes.txt", non_local),
+            (absolute.to_str().unwrap(), non_local),
+            #[cfg(windows)]
+            (r"C:prior.sql", non_local),
+            #[cfg(windows)]
+            (r"\prior.sql", non_local),
+            #[cfg(windows)]
+            (r"\\server\share\prior.sql", non_local),
+            ("", invalid_name),
+            ("notes.txt", invalid_name),
+            ("bad:name.sql", invalid_name),
+            ("bad\0name.sql", invalid_name),
+            ("prior.sql/", invalid_name),
+            ("prior.sql\\", invalid_name),
+            ("prior.sql/.", invalid_name),
+            ("prior.sql.", invalid_name),
         ] {
-            assert!(load_reference(&directory, name).is_err(), "{name}");
+            assert_invalid(&directory, name, expected);
         }
+        assert_invalid(&directory, "folder.sql", "expected a regular SQL file");
         let error = |name| load_reference(&directory, name).unwrap_err().kind();
         assert_eq!(error("missing.sql"), ErrorKind::NotFound);
         fs::write(nested.join("bad.sql"), [0xff]).unwrap();
@@ -136,7 +156,7 @@ mod tests {
             symlink(&root, directory.join("escape")).unwrap();
             symlink(directory.join("notes.txt"), directory.join("notes.sql")).unwrap();
             for name in ["link.sql", "escape/outside.sql", "notes.sql"] {
-                assert!(load_reference(&directory, name).is_err(), "{name}");
+                assert_invalid(&directory, name, non_local);
             }
         }
         fs::remove_dir_all(root).unwrap();
