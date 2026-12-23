@@ -68,6 +68,22 @@ fn coalesce_renders_as_a_function_and_preserves_duplicates_and_empty_sums() {
 }
 
 #[test]
+fn rounding_casts_render_and_replay_with_ties_nulls_duplicates_and_no_rows() {
+    let db = db(&[("t", "x numeric(4,2)", "2.5; -2.5; 2.25; -2.25; 3.0; NULL; NULL")]);
+    let tenths = NumericTypmod::new(38, 1).expect("a valid typmod");
+    let items = vec![
+        (unary(UnaryOp::CastToInt, ucol("x")), "whole"),
+        (unary(UnaryOp::CastToNumeric(tenths), ucol("x")), "tenths"),
+    ];
+    let plan = project(scan("t", None), items);
+    let casts = r#"CAST("x" AS HUGEINT) AS "whole", CAST("x" AS numeric(38,1)) AS "tenths""#;
+    db.assert_renders(&plan, &format!(r#"SELECT {casts} FROM "public"."t""#));
+    let rounded = "3 2.5; -3 -2.5; 2 2.3; -2 -2.3; 3 3.0; NULL NULL; NULL NULL";
+    db.assert_replays(&plan, "whole tenths", rounded);
+    db.emptied().assert_replays(&plan, "whole tenths", "");
+}
+
+#[test]
 fn renders_distinct_flat_project_stacked_filters_and_nested_joins() {
     let db = db(&[
         ("a", "id int not null, x int", ""),
@@ -408,10 +424,29 @@ fn duckdb_evaluates_rendered_mixed_int_numeric_arithmetic_and_sums_exactly() {
 fn renders_ordered_limit_with_hidden_qualified_key_and_explicit_nulls() {
     let (direction, nulls) = (SortDirection::Desc, NullPlacement::First);
     let key = OrderKey { expr: qcol("a", "k"), direction, nulls };
-    let limit = OrderedLimit { id: LimitId(1), count: 1, keys: vec![key] };
-    let limited = RelationalExpression::Limit { input: Box::new(scan("t", Some("a"))), limit };
-    let plan = project(limited, vec![(qcol("a", "x"), "x")]);
-    db(&[("t", "x int not null, k int", "1 9; 2 NULL")]).assert_replays(&plan, "x", "2");
+    let top = |partition, count| {
+        let limit = OrderedLimit { id: LimitId(1), partition, count, keys: vec![key.clone()] };
+        let limited = RelationalExpression::Limit { input: Box::new(scan("t", Some("a"))), limit };
+        project(limited, vec![(qcol("a", "x"), "x")])
+    };
+    db(&[("t", "x int not null, k int", "1 9; 2 NULL")]).assert_replays(&top(vec![], 1), "x", "2");
+
+    let teams = db(&[(
+        "t",
+        "g int, x int not null, k int",
+        "NULL 1 9; NULL 2 NULL; NULL 3 8; 1 4 5; 1 5 6; 1 6 4; 2 7 1",
+    )]);
+    for (count, expected) in [(0, ""), (1, "2; 5; 7"), (2, "1; 2; 4; 5; 7"), (9, "1;2;3;4;5;6;7")] {
+        teams.assert_replays(&top(vec![qcol("a", "g")], count), "x", expected);
+    }
+    teams.emptied().assert_replays(&top(vec![qcol("a", "g")], 1), "x", "");
+}
+
+#[test]
+fn renders_a_cutoff_per_group_without_sort_keys() {
+    let limit = OrderedLimit { id: LimitId(1), partition: vec![ucol("x")], count: 1, keys: vec![] };
+    let plan = RelationalExpression::Limit { input: Box::new(scan("t", None)), limit };
+    db(&[("t", "x int", "1; 1; NULL; NULL; 2")]).assert_replays(&plan, "x", "1; NULL; 2");
 }
 
 #[test]

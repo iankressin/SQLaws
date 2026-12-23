@@ -1,0 +1,1 @@
+-- check: schema_scalar.toml => error: multi-column scalar subquery

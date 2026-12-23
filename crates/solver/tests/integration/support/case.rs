@@ -192,7 +192,7 @@ fn both_evaluations_of_a_limit_read_the_same_parameter() {
         direction: SortDirection::Desc,
         nulls: NullPlacement::Last,
     };
-    let limit = OrderedLimit { id: LimitId(0), count: 1, keys: vec![order] };
+    let limit = OrderedLimit { id: LimitId(0), partition: Vec::new(), count: 1, keys: vec![order] };
     let input = Box::new(scan_where("sales", store_is_the_first_parameter()));
     let top = RelationalExpression::Limit { input, limit };
     let store = project_columns(top.clone(), &["store"]);

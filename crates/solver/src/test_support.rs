@@ -9,8 +9,8 @@ pub(crate) use crate::domain::{DecimalRefinement, InputDomain};
 pub(crate) use crate::error::SolverError;
 use crate::extract::Extractor;
 pub(crate) use crate::sym::{
-    FractionalDigits, NumericKind, SymBool, SymInputs, SymInt, SymNumeric, SymNumericVal, SymRow,
-    SymTable, SymVal, numeric_literal_val,
+    NumericKind, SymBool, SymInputs, SymInt, SymNumeric, SymNumericVal, SymRow, SymTable, SymVal,
+    numeric_literal_val,
 };
 pub(crate) use crate::text_domain::TextDomain;
 pub(crate) use crate::z3_ops::{pow10_int, real_zero};
@@ -96,7 +96,7 @@ pub(crate) fn numeric_sym(text: &str) -> SymNumericVal {
 }
 
 pub(crate) fn finite_sym(value: Real) -> SymNumericVal {
-    SymNumericVal::finite(value, FractionalDigits::UNCONSTRAINED)
+    SymNumericVal::finite(value, None)
 }
 
 pub(crate) fn numeric_val(text: Option<&str>) -> SymVal {

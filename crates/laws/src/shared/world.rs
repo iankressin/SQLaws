@@ -81,6 +81,8 @@ pub enum WorldError {
     NotArithmetic { value: CellValue },
     #[error("{value:?} is not a boolean")]
     NotBoolean { value: CellValue },
+    #[error("PostgreSQL raises an error when it casts {value} to this type")]
+    CastRaises { value: Numeric },
 }
 
 pub(crate) fn cells<'a>(

@@ -18,7 +18,7 @@ pub(crate) enum Deterministic {
 impl Law for Deterministic {
     const DOC: LawDoc = LawDoc {
         name: "deterministic",
-        meaning: "Checks that every legal choice at a LIMIT cutoff produces the same visible rows and copy counts. Ignores display order.",
+        meaning: "Checks that every legal choice at a cutoff produces the same visible rows and copy counts. Ignores display order.",
     };
 
     const PARAMS: Params = Params { positional: &[], options: &[], subject: SubjectFields::TABLE };

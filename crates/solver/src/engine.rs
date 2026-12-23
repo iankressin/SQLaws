@@ -17,7 +17,7 @@ use crate::encode::{
 };
 use crate::error::{Result, SolverError};
 use crate::extract::{Extractor, ViolationReading};
-use crate::relational::encode_rel;
+use crate::relational::{encode_cast_errors, encode_rel};
 use crate::sym::{
     SymInputs, SymNumericVal, SymTable, SymVal, rounding_limit, rounding_limit_domain,
 };
@@ -39,6 +39,15 @@ pub(crate) struct Encoded {
     pub(crate) probes: Vec<SymTable>,
     pub(crate) rounds_products: bool,
 }
+
+/// What a search over the databases within one row bound finds.
+enum Search {
+    Unbroken,
+    OnlyCastErrors,
+    Broken(Outcome),
+}
+
+const ONLY_CAST_ERRORS: &str = "a rounding cast raises an error on every database found that breaks this law. Filter out the rows that raise the error or add a `finite` axiom";
 
 const ROUNDED_PRODUCT: &str = "the verdict depends on how PostgreSQL rounds a product of numeric \
     values after 16383 fractional digits; declare numeric(p,s) for the columns it multiplies";
@@ -96,12 +105,16 @@ impl<'a> Engine<'a> {
         let domains = self.domains(probes, max_bound, parameters)?;
         let mut undecided = None;
         for bound in 1..=max_bound.get() {
-            let violation = self.solve(probes, bound, &domains, |solver, encoded| {
-                self.find_violation(solver, encoded, &domains.text)
+            let search = self.solve(probes, bound, &domains, |solver, encoded| {
+                self.search(solver, encoded, probes, &domains.text)
             });
-            match violation {
-                Ok(Some(outcome)) => return Ok(outcome),
-                Ok(None) => {}
+            match search {
+                Ok(Search::Unbroken) => {}
+                Ok(Search::OnlyCastErrors) => {
+                    let reason = ONLY_CAST_ERRORS.to_owned();
+                    undecided.get_or_insert(SolverError::Inconclusive { reason });
+                }
+                Ok(Search::Broken(outcome)) => return Ok(outcome),
                 Err(error @ SolverError::Inconclusive { .. }) => {
                     undecided.get_or_insert(error);
                 }
@@ -109,6 +122,35 @@ impl<'a> Engine<'a> {
             }
         }
         undecided.map_or(Ok(Outcome::Proven { bound: max_bound, uses: Vec::new() }), Err)
+    }
+
+    /// Solves without regard to cast errors first, so a proof also covers a query that
+    /// `PostgreSQL` can answer because it skips a cast. A violation must then survive a second
+    /// solve in which every rounding cast succeeds on the rows that reach it and no product that
+    /// such a cast reads rounds.
+    fn search(
+        &self,
+        solver: &Solver,
+        encoded: &Encoded,
+        probes: &[Probe],
+        text_domain: &TextDomain,
+    ) -> Result<Search> {
+        let Some(outcome) = self.find_violation(solver, encoded, text_domain)? else {
+            return Ok(Search::Unbroken);
+        };
+        let plans = iter::once(self.plan).chain(probes.iter().map(|probe| &probe.rows));
+        let errors = encode_cast_errors(plans, &encoded.inputs, text_domain)?;
+        if errors.is_empty() {
+            return Ok(Search::Broken(outcome));
+        }
+        for error in &errors {
+            solver.assert(error.not());
+        }
+        if !encoded.rounds_products && mentions_rounding(solver) {
+            self.exclude_rounding(solver, encoded)?;
+        }
+        let survivor = self.find_violation(solver, encoded, text_domain)?;
+        Ok(survivor.map_or(Search::OnlyCastErrors, Search::Broken))
     }
 
     pub(crate) fn dump_smt2(&self, law: &Claim, bound: VerificationBound) -> Result<String> {
@@ -212,14 +254,21 @@ impl<'a> Engine<'a> {
         if solver.check() == SatResult::Unsat {
             return Ok(None);
         }
-        solver.assert(rounding_limit().eq(real_zero()));
-        for constraint in short_decimal_constraints(&self.free_numeric_cells(encoded)?) {
-            solver.assert(&constraint);
-        }
+        self.exclude_rounding(solver, encoded)?;
         let violation = self.find_decimal_violation(solver, encoded, text_domain)?;
         violation
             .map(Some)
             .ok_or_else(|| SolverError::Inconclusive { reason: ROUNDED_PRODUCT.to_owned() })
+    }
+
+    /// Keeps free `numeric` inputs short enough that `PostgreSQL` rounds no product, and fixes
+    /// every product to its exact value.
+    fn exclude_rounding(&self, solver: &Solver, encoded: &Encoded) -> Result<()> {
+        solver.assert(rounding_limit().eq(real_zero()));
+        for constraint in short_decimal_constraints(&self.free_numeric_cells(encoded)?) {
+            solver.assert(&constraint);
+        }
+        Ok(())
     }
 
     /// Solves over the reals first; a model whose unconstrained `numeric` input cell, output cell

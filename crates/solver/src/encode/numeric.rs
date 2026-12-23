@@ -12,6 +12,7 @@ use crate::z3_ops::{pow10_int, real_zero};
 
 use super::{column_prefix, row_prefix, table_prefix};
 
+/// The variables of one cell. [`numeric_cell_domain`] holds it to the scale of `typmod`.
 pub(super) fn alloc_numeric(
     col_prefix: &str,
     typmod: Option<NumericTypmod>,
@@ -24,6 +25,7 @@ pub(super) fn alloc_numeric(
     SymNumericVal {
         kind: Int::new_const(format!("{col_prefix}__kind")),
         finite: Real::new_const(format!("{col_prefix}__val")),
+        scale: typmod.map(NumericTypmod::scale),
         digits,
     }
 }

@@ -427,7 +427,12 @@ fn key(name: &str, direction: SortDirection, nulls: NullPlacement) -> OrderKey {
 }
 
 fn limit(table: SymTable, keys: Vec<OrderKey>, count: u64) -> SymTable {
-    let limit = OrderedLimit { id: LimitId(4), count, keys };
+    limit_per(table, &[], keys, count)
+}
+
+fn limit_per(table: SymTable, partition: &[&str], keys: Vec<OrderKey>, count: u64) -> SymTable {
+    let partition = partition.iter().map(|name| ucol(name)).collect();
+    let limit = OrderedLimit { id: LimitId(4), partition, count, keys };
     encode_limit(table, &limit, &TextDomain::from_plans([])).unwrap()
 }
 
@@ -478,6 +483,63 @@ fn ordered_limits_cross_ties_legally_keep_bag_multiplicities_and_rank_nan_first_
     let keys = vec![key("x", SortDirection::Asc, NullPlacement::Last)];
     let out = limit(encode_distinct(&data).unwrap(), keys, 2);
     assert_eq!(visible(&out), [true, false, true, false]);
+}
+
+#[test]
+fn a_cutoff_per_group_reaches_every_tied_subset_of_all_groups_at_once() {
+    let rows = [(Some(1), 5), (None, 7), (Some(1), 5), (None, 7), (Some(1), 5), (Some(2), 3)]
+        .map(|(g, x)| sym_row(true, vec![int_val(g), int_val(Some(x))]));
+    let absent = sym_row(false, vec![int_val(Some(1)), int_val(Some(0))]);
+    let data = sym_table(
+        output_columns(None, &[("g", SqlType::Int), ("x", SqlType::Int)]),
+        rows.into_iter().chain([absent]).collect(),
+    );
+    let groups = [0b001_0101_u8, 0b000_1010, 0b010_0000];
+    let by_x = || vec![key("x", SortDirection::Asc, NullPlacement::Last)];
+    for (keys, count) in [(by_x(), 1), (by_x(), 2), (vec![], 1), (vec![], 2)] {
+        let out = limit_per(data.clone(), &["g"], keys, count);
+        for mask in 0u8..128 {
+            let pins = out
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(slot, row)| row.present.eq(Bool::from_bool(mask & (1 << slot) != 0)));
+            let kept = |group: u8| u64::from((mask & group).count_ones());
+            let full = |group: u8| count.min(u64::from(group.count_ones()));
+            let legal =
+                mask & 0b100_0000 == 0 && groups.iter().all(|group| kept(*group) == full(*group));
+            let expected = if legal { SatResult::Sat } else { SatResult::Unsat };
+            assert_eq!(check(&[], pins), expected, "{count} per group, mask {mask:07b}");
+        }
+    }
+    assert!(limit_per(data, &["g"], by_x(), 0).rows.is_empty());
+}
+
+#[test]
+fn cutoffs_per_group_compare_whole_partition_tuples_by_value() {
+    let rows = [
+        (Some("1.0"), Some(true), 4),
+        (Some("1.00"), Some(true), 3),
+        (Some("1"), None, 2),
+        (Some("NaN"), None, 1),
+        (Some("NaN"), None, 0),
+        (None, None, 6),
+        (None, None, 5),
+    ]
+    .map(|(n, b, x)| sym_row(true, vec![numeric_val(n), bool_val(b), int_val(Some(x))]));
+    let columns = [("n", SqlType::Numeric), ("b", SqlType::Bool), ("x", SqlType::Int)];
+    let data = sym_table(output_columns(None, &columns), rows.into());
+    let keys = || vec![key("x", SortDirection::Asc, NullPlacement::Last)];
+    for (partition, expected) in [
+        (&["n", "b"][..], [false, true, true, false, true, false, true]),
+        (&["n"][..], [false, false, true, false, true, false, true]),
+        (&["b"][..], [false, true, false, false, true, false, false]),
+    ] {
+        let out = limit_per(data.clone(), partition, keys(), 1);
+        assert_eq!(visible(&out), expected, "{partition:?}");
+    }
+    let out = limit_per(data, &["n", "b"], keys(), 2);
+    assert_eq!(visible(&out), [true; 7]);
 }
 
 #[test]

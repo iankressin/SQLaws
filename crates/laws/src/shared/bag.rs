@@ -47,10 +47,16 @@ pub fn needs_comparison(query: &Relation<'_>) -> bool {
     }
     let RelationalExpression::Aggregate { group_by, .. } = input else { return true };
     // SQL: GROUP BY produces one row per key tuple, including tuples containing NULL.
-    let ordered = |column| {
-        limit.keys.iter().any(|key| matches!(&key.expr, ScalarExpression::Column(c) if c == column))
+    // SQL: Rows that share a cutoff agree on its partition keys, so only other keys can tie.
+    let fixed = |column| {
+        let keys = limit.keys.iter().map(|key| &key.expr);
+        limit
+            .partition
+            .iter()
+            .chain(keys)
+            .any(|expr| matches!(expr, ScalarExpression::Column(c) if c == column))
     };
-    !group_by.iter().all(ordered)
+    !group_by.iter().all(fixed)
 }
 
 /// # Errors
@@ -165,11 +171,70 @@ fn remap(mut plan: RelationalExpression, ids: &BTreeMap<LimitId, LimitId>) -> Re
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::JoinKind;
+    use sqlws_ir::{
+        Catalog, ColumnName, ColumnRef, JoinKind, LimitId, NullPlacement, OrderKey, OrderedLimit,
+        RelationalExpression, SortDirection,
+    };
 
-    use super::{differences, equal};
+    use super::{differences, equal, independent, limit_ids, needs_comparison};
+    use crate::relation::Relation;
     use crate::shared::logic::always;
-    use crate::testing::{assert_probe_columns, schema_catalog, table_instance, table_relation};
+    use crate::testing::{
+        assert_probe_columns, column, schema_catalog, table_instance, table_relation,
+    };
+
+    fn first_rows<'c>(
+        catalog: &'c Catalog,
+        input: RelationalExpression,
+        id: usize,
+        (partition, keys, count): (&[&str], &[&str], u64),
+    ) -> Relation<'c> {
+        let key = |name: &&str| OrderKey {
+            expr: column(name),
+            direction: SortDirection::Asc,
+            nulls: NullPlacement::Last,
+        };
+        let partition = partition.iter().map(|name| column(name)).collect();
+        let keys = keys.iter().map(key).collect();
+        let limit = OrderedLimit { id: LimitId(id), partition, count, keys };
+        let plan = RelationalExpression::Limit { input: Box::new(input), limit };
+        Relation::from_plan(catalog, plan).unwrap()
+    }
+
+    #[test]
+    fn a_cutoff_over_groups_needs_no_comparison_once_its_keys_cover_the_grouping() {
+        let catalog = schema_catalog(&["t: a int, b int"]);
+        let groups = RelationalExpression::Aggregate {
+            input: Box::new(table_relation(&catalog, "t").into_plan()),
+            group_by: ["a", "b"].map(|name| ColumnRef::unqualified(ColumnName::new(name))).into(),
+            aggregates: Vec::new(),
+        };
+        let cases: [(&[&str], &[&str], u64, bool); 7] = [
+            (&["a"], &["b"], 1, false),
+            (&["a", "b"], &[], 1, false),
+            (&["a"], &[], 1, true),
+            (&["a"], &["a"], 1, true),
+            (&["a"], &[], 0, false),
+            (&[], &["a", "b"], 1, false),
+            (&[], &["a"], 1, true),
+        ];
+        for (partition, keys, count, expected) in cases {
+            let query = first_rows(&catalog, groups.clone(), 0, (partition, keys, count));
+            assert_eq!(needs_comparison(&query), expected, "{}", query.plan());
+        }
+    }
+
+    #[test]
+    fn an_independent_copy_shares_no_choice_with_either_partitioned_cutoff() {
+        let catalog = schema_catalog(&["t: a int, b int"]);
+        let rows = table_relation(&catalog, "t").into_plan();
+        let inner = first_rows(&catalog, rows, 3, (&["a"], &["b"], 2)).into_plan();
+        let query = first_rows(&catalog, inner, 7, (&["b"], &[], 1));
+        let copy = independent(&query, query.plan()).unwrap();
+        let (first, second) = (limit_ids(query.plan()), limit_ids(copy.plan()));
+        assert_eq!((first.len(), second.len()), (2, 2));
+        assert!(first.is_disjoint(&second), "{first:?} and {second:?}");
+    }
 
     #[test]
     fn equality_counts_complete_rows_including_nulls() {

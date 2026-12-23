@@ -8,6 +8,7 @@ use sqlws_ir::{
 
 use super::super::aggregate::counted_column;
 use super::super::functions::aggregate_named;
+use super::super::output::ProjectionMode;
 use super::super::rewrite::unwrap_nested;
 use super::super::{Lowerer, Result};
 use super::bare_null;
@@ -37,15 +38,14 @@ impl Lowerer<'_> {
                 denominator.span(),
             ));
         };
-        let (input, names) = self.lower_from(from, left.span())?;
+        let (input, names) = self.lower_from(from, left.span(), ProjectionMode::Values)?;
         let schema = self.plan_schema(&input, left.span())?;
         for predicate in filter.as_deref().into_iter().chain(condition.as_ref()) {
             let value = self.lower_local_expr(predicate, &schema, &names, None)?;
             validate_predicate(&schema, &value).map_err(|e| self.ir_error(e, predicate.span()))?;
-            if value.nodes().into_iter().any(arithmetic) {
-                return Err(
-                    self.unsupported("arithmetic in a count ratio predicate", predicate.span())
-                );
+            if value.nodes().into_iter().any(can_raise) {
+                let construct = "arithmetic or a rounding cast in a count ratio predicate";
+                return Err(self.unsupported(construct, predicate.span()));
             }
         }
         let part = counted_column(self, &count, &names, &schema)?;
@@ -83,11 +83,14 @@ impl Lowerer<'_> {
     }
 }
 
-fn arithmetic(value: &ScalarExpression) -> bool {
+fn can_raise(value: &ScalarExpression) -> bool {
     matches!(
         value,
         ScalarExpression::Binary { op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul, .. }
-            | ScalarExpression::Unary { op: UnaryOp::Neg, .. }
+            | ScalarExpression::Unary {
+                op: UnaryOp::Neg | UnaryOp::CastToInt | UnaryOp::CastToNumeric(_),
+                ..
+            }
     )
 }
 

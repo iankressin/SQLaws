@@ -3,17 +3,18 @@ use std::collections::BTreeMap;
 use sqlparser::ast::{BinaryOperator, Expr, InTarget, Query, Select, SelectItem, SetExpr, Spanned};
 use sqlws_ir::{
     BinaryOp, ColumnName, ColumnRef, JoinKind, Literal, OutputSchema, ProjectionItem, RelationName,
-    RelationalExpression, ScalarExpression, SqlType, TableQualifier, UnaryOp,
+    RelationalExpression, ScalarExpression, SqlType, UnaryOp,
 };
 
 use super::analyze::{Names, sql_type};
 use super::compare::Operand;
-use super::expr::ExprCx;
+use super::expr::{Aggregates, ExprCx};
 use super::from::{contains_limit, join_plan};
 use super::operators::{ComparisonOp, OperatorKind, binary_operator};
+use super::output::ProjectionMode;
 use super::rewrite::{fold, negated_if, unwrap_nested, without_negation};
 use super::scope::FromScope;
-use super::select::{Clause, LoweredQuery, QUERY_CLAUSES, SELECT_CLAUSES, has_wildcard_modifier};
+use super::select::{Clause, QUERY_CLAUSES, SELECT_CLAUSES, SelectedRows, has_wildcard_modifier};
 use super::{Lowerer, Result};
 
 pub(super) const WHERE_CLAUSES: &[Clause<Select>] = &[
@@ -21,21 +22,21 @@ pub(super) const WHERE_CLAUSES: &[Clause<Select>] = &[
     ("CONNECT BY", |select, _| select.connect_by.first().map(Spanned::span)),
 ];
 
-struct ScalarComparison<'a> {
-    operand: &'a Expr,
+pub(super) struct ScalarComparison<'a> {
+    pub(super) operand: &'a Expr,
     op: ComparisonOp,
-    query: &'a Query,
+    pub(super) query: &'a Query,
     negated: bool,
 }
 
-struct Subquery<'a> {
+pub(super) struct Subquery<'a> {
     operand: Option<&'a Expr>,
     query: &'a Query,
     kind: JoinKind,
 }
 
 impl<'a> Subquery<'a> {
-    fn predicate(expr: &'a Expr) -> Option<Self> {
+    pub(super) fn predicate(expr: &'a Expr) -> Option<Self> {
         let (expr, invert) = without_negation(expr);
         let kind = |negated: bool| if negated == invert { JoinKind::Semi } else { JoinKind::Anti };
         if let Expr::Exists { subquery, negated } = expr {
@@ -51,15 +52,20 @@ impl<'a> Subquery<'a> {
 }
 
 impl Lowerer<'_> {
-    pub(super) fn lower_where(
+    pub(super) fn lower_filters(
         &self,
-        input: RelationalExpression,
-        predicate: &Expr,
+        mut input: RelationalExpression,
+        terms: &[&Expr],
         schema: &OutputSchema,
         from: &FromScope,
     ) -> Result<RelationalExpression> {
-        let (input, condition) = self.lower_terms(input, predicate, schema, from)?;
-        Ok(match condition {
+        let mut conditions = Vec::new();
+        for term in terms {
+            let condition;
+            (input, condition) = self.lower_terms(input, term, schema, from)?;
+            conditions.extend(condition);
+        }
+        Ok(match fold(BinaryOp::And, conditions) {
             None => input,
             Some(predicate) => RelationalExpression::Filter { input: Box::new(input), predicate },
         })
@@ -85,7 +91,9 @@ impl Lowerer<'_> {
             )?;
             return Ok((self.lower_subquery(input, from, &test)?, None));
         }
-        if let Some(test) = self.scalar_comparison(predicate)? {
+        if let Some(test) = scalar_comparison(predicate)
+            && from.scalar(test.query).is_none()
+        {
             self.require(
                 crate::dialects::Extension::Subqueries,
                 "scalar subquery",
@@ -95,30 +103,6 @@ impl Lowerer<'_> {
         }
         self.expect_type(predicate, SqlType::Bool)?;
         Ok((input, Some(self.lower_local_expr(predicate, schema, from, None)?)))
-    }
-
-    fn scalar_comparison<'a>(&self, expr: &'a Expr) -> Result<Option<ScalarComparison<'a>>> {
-        let (expr, negated) = without_negation(expr);
-        let Expr::BinaryOp { left, op, right } = expr else { return Ok(None) };
-        let left = unwrap_nested(left);
-        let right = unwrap_nested(right);
-        let comparison = || match binary_operator(op) {
-            Some(OperatorKind::Comparison(comparison)) => Ok(comparison),
-            Some(OperatorKind::Arithmetic(_) | OperatorKind::Logical(_)) => {
-                Err(self.unsupported("scalar subquery outside comparison", expr.span()))
-            }
-            Some(OperatorKind::Containment { .. }) | None => {
-                Err(self.unsupported_operator(op, expr.span()))
-            }
-        };
-        let (operand, query, op) = if let Expr::Subquery(query) = right {
-            (left, query, comparison()?)
-        } else if let Expr::Subquery(query) = left {
-            (right, query, comparison()?.flipped())
-        } else {
-            return Ok(None);
-        };
-        Ok(Some(ScalarComparison { operand, op, query, negated }))
     }
 
     fn lower_scalar_comparison(
@@ -131,18 +115,11 @@ impl Lowerer<'_> {
         let column =
             self.require_column(test.operand, outer, "non-column scalar comparison operand")?;
         let source = self.bound_column(&column, outer)?;
-        let scalar = self.scalar_query(test.query)?;
-        let [value] = scalar.output_schema.columns.as_slice() else {
-            return Err(self.unsupported("multi-column scalar subquery", test.query.span()));
-        };
-        if scalar.plan.max_rows().is_none_or(|rows| rows > 1) {
-            return Err(self
-                .unsupported("scalar subquery could return more than one row", test.query.span()));
-        }
-        let types = [Some(source.ty.sql), Some(value.ty.sql)];
+        let scalar = self.within(outer).lower_singleton(test.query)?;
+        let types = [Some(source.ty.sql), Some(scalar.column.ty.sql)];
         self.reject_opaque(types, "opaque scalar comparison operand", span)?;
         let alias = inner_alias(outer);
-        let target = ColumnRef::qualified(alias.clone(), value.name.clone());
+        let target = ColumnRef::qualified(alias.clone(), scalar.column.name);
         let right = RelationalExpression::Rename { input: Box::new(scalar.plan), alias };
         let operands = [source.target.clone(), target]
             .map(|col| Operand::typed(ScalarExpression::Column(col)));
@@ -153,19 +130,6 @@ impl Lowerer<'_> {
         Ok(join_plan(JoinKind::Semi, left, right, negated_if(test.negated, comparison)))
     }
 
-    fn scalar_query(&self, query: &Query) -> Result<LoweredQuery> {
-        let mut inner = query.clone();
-        if let SetExpr::Select(select) = inner.body.as_mut()
-            && let [item] = select.projection.as_mut_slice()
-            && let SelectItem::UnnamedExpr(expr) = item
-            && let Expr::Function(func) = unwrap_nested(expr)
-        {
-            let alias = self.single_ident(&func.name, "qualified function name")?.clone();
-            *item = SelectItem::ExprWithAlias { expr: expr.clone(), alias };
-        }
-        self.lower_query(&inner)
-    }
-
     fn lower_subquery(
         &self,
         left: RelationalExpression,
@@ -173,7 +137,11 @@ impl Lowerer<'_> {
         test: &Subquery<'_>,
     ) -> Result<RelationalExpression> {
         let select = self.predicate_select(test)?;
-        let (input, inner) = self.lower_from(&select.from, select.span())?;
+        let (input, inner) =
+            self.lower_from(&select.from, select.span(), ProjectionMode::Values)?;
+        if inner.ranking().is_some() {
+            return Err(self.unsupported("row_number() column in EXISTS or IN", select.span()));
+        }
         if contains_limit(&input) {
             return Err(self.unsupported("subquery depending on LIMIT", select.span()));
         }
@@ -181,7 +149,7 @@ impl Lowerer<'_> {
         let (right, targets) = isolate(input, columns, outer);
         let schema = self.join_scope(&left, &right);
         let names = Names::Correlated { inner: &inner, outer, targets: &targets };
-        let mut cx = ExprCx { scope: &schema, names, aggs: None };
+        let mut cx = ExprCx { scope: &schema, names, aggs: Aggregates::Rejected };
         let matched = if let Some(operand) = test.operand {
             let eq = self.in_comparison(operand, outer, select, &mut cx)?;
             Some(if test.kind == JoinKind::Anti { true_or_unknown(eq) } else { eq })
@@ -210,14 +178,22 @@ impl Lowerer<'_> {
             return Err(self.unsupported("non-SELECT predicate subquery", query.span()));
         };
         self.reject_any(select.as_ref(), SELECT_CLAUSES)?;
+        if let Some(having) = &select.having {
+            return Err(self.unsupported("HAVING in a predicate subquery", having.span()));
+        }
         let span = select.span();
         if !self.group_by_exprs(select, span)?.is_empty() {
             return Err(self.unsupported("grouped predicate subquery", span));
         }
-        if self.is_distinct(select, span)? && test.operand.is_none() {
-            return Err(self.unsupported("DISTINCT in EXISTS", span));
+        match self.selected_rows(select, span)? {
+            SelectedRows::PerGroup { .. } => {
+                Err(self.unsupported("DISTINCT ON in a predicate subquery", span))
+            }
+            SelectedRows::Distinct if test.operand.is_none() => {
+                Err(self.unsupported("DISTINCT in EXISTS", span))
+            }
+            SelectedRows::Distinct | SelectedRows::All => Ok(select),
         }
-        Ok(select)
     }
 
     fn check_exists_projection(&self, select: &Select, cx: &mut ExprCx<'_>) -> Result<()> {
@@ -263,7 +239,11 @@ impl Lowerer<'_> {
         self.lower_comparison(ComparisonOp::Eq, operands, expr.span(), cx.scope)
     }
 
-    fn select_item_expr<'i>(&self, item: &'i SelectItem, construct: &str) -> Result<&'i Expr> {
+    pub(super) fn select_item_expr<'i>(
+        &self,
+        item: &'i SelectItem,
+        construct: &str,
+    ) -> Result<&'i Expr> {
         let (SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. }) = item else {
             return Err(self.unsupported(construct, item.span()));
         };
@@ -271,12 +251,28 @@ impl Lowerer<'_> {
     }
 }
 
+pub(super) fn conjuncts(expr: &Expr) -> Vec<&Expr> {
+    let Expr::BinaryOp { left, op: BinaryOperator::And, right } = unwrap_nested(expr) else {
+        return vec![expr];
+    };
+    [left, right].into_iter().flat_map(|side| conjuncts(side)).collect()
+}
+
+pub(super) fn scalar_comparison(expr: &Expr) -> Option<ScalarComparison<'_>> {
+    let (expr, negated) = without_negation(expr);
+    let Expr::BinaryOp { left, op, right } = expr else { return None };
+    let Some(OperatorKind::Comparison(op)) = binary_operator(op) else { return None };
+    let [left, right] = [left, right].map(|side| unwrap_nested(side));
+    let (operand, query, op) = match (left, right) {
+        (operand, Expr::Subquery(query)) => (operand, query, op),
+        (Expr::Subquery(query), operand) => (operand, query, op.flipped()),
+        _ => return None,
+    };
+    Some(ScalarComparison { operand, op, query, negated })
+}
+
 fn inner_alias(outer: &FromScope) -> RelationName {
-    let mut name = String::from("__sqlws_inner");
-    while outer.has_scope(&TableQualifier::unqualified(RelationName::new(name.clone()))) {
-        name.push('_');
-    }
-    RelationName::new(name)
+    outer.free_scope("__sqlws_inner".to_owned())
 }
 
 fn isolate(
