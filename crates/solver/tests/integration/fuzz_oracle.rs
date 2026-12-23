@@ -7,7 +7,7 @@ use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
 
 use crate::fuzz::r#gen::{
     FuzzCase, axiom_candidates, join_aggregate_case_strategy, join_case_strategy, law_candidates,
-    single_table_case_strategy,
+    single_table_case_strategy, timestamp_case_strategy,
 };
 use crate::law_checks::duck::probe_row_counts;
 use crate::support::prelude::*;
@@ -153,6 +153,11 @@ fn fuzz_join_aggregate_queries() {
 }
 
 #[test]
+fn fuzz_timestamp_queries() {
+    run_fuzz_suite(24, timestamp_case_strategy());
+}
+
+#[test]
 fn committed_regression_case_replays_postgres_domain_witnesses_in_duckdb() {
     let a_col = |column: &str| qcol("a", column);
     let b_minus_a = sub(qcol("b", "c0"), a_col("c0"));
@@ -219,7 +224,9 @@ fn rounding_cast_kind(expr: &ScalarExpression) -> Option<&'static str> {
     match op {
         UnaryOp::CastToInt => Some(to_int),
         UnaryOp::CastToNumeric(_) => Some(to_numeric),
-        UnaryOp::Not | UnaryOp::Neg | UnaryOp::IsNull | UnaryOp::IsNotNull => None,
+        UnaryOp::Not | UnaryOp::Neg | UnaryOp::IsNull | UnaryOp::IsNotNull | UnaryOp::Time(_) => {
+            None
+        }
     }
 }
 
@@ -271,6 +278,17 @@ fn fuzz_draws_every_kind() {
     assert_eq!(expected.len(), 38, "the expected kinds changed: {expected:#?}");
     for kind in expected {
         assert!(drawn.contains(&kind), "the fuzzer never draws {kind}: {drawn:#?}");
+    }
+}
+
+#[test]
+fn timestamp_queries_draw_steps_fields_and_casts() {
+    let mut runner = TestRunner::deterministic();
+    let strategy = timestamp_case_strategy();
+    let mut draw = || strategy.new_tree(&mut runner).expect("the strategy draws a case").current();
+    let drawn: Vec<String> = (0..48).map(|_| draw().sql).collect();
+    for text in ["INTERVAL", "EXTRACT(", " AS DATE)"] {
+        assert!(drawn.iter().any(|sql| sql.contains(text)), "the fuzzer never draws {text}");
     }
 }
 

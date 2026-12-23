@@ -138,7 +138,9 @@ impl Lowerer<'_> {
         }
         let integer = match lowered {
             ScalarExpression::Column(column) => {
-                return aggs.and_then(|aggs| aggs.result_type(column)).ok_or_else(|| {
+                let source = || scope.bound_to(column).map(ProjectionType::column);
+                let aggregate = aggs.and_then(|aggs| aggs.result_type(column));
+                return aggregate.or_else(source).ok_or_else(|| {
                     self.ir_error(IrError::UnknownColumn(column.clone()), expr.span())
                 });
             }

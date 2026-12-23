@@ -1,7 +1,7 @@
 use sqlws_ir::CellValue::{Int, Null};
 
 use super::sql_render::render_sql;
-use super::temporal_pool::{date_pool, timestamp_pool};
+use super::temporal_pool::{civil_step_pool, date_pool, timestamp_pool, total_field_pool};
 use crate::support::prelude::*;
 
 #[test]
@@ -277,6 +277,31 @@ fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
     let plan = project(scan("t", None), items.collect());
     let expected = table_rows(&alias_refs, vec![Row { cells }]);
     db(&[("t", "x int not null", "1")]).assert_replays_to(&plan, &expected);
+}
+
+#[test]
+fn duckdb_evaluates_every_drawn_time_function_as_the_ir_defines_it() {
+    let steps = civil_step_pool().into_iter().map(TimeOp::Map);
+    let fields = total_field_pool().into_iter().map(TimeOp::Extract);
+    let ops: Vec<TimeOp> =
+        steps.chain(fields).chain([TimeOp::ToDate, TimeOp::ToTimestampTz]).collect();
+    let aliases: Vec<String> = (0..ops.len()).map(|idx| format!("v{idx}")).collect();
+    let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
+    let computed = ops.iter().map(|op| unary(UnaryOp::Time(op.clone()), ucol("x")));
+    let items = computed.zip(alias_refs.iter().copied()).collect();
+    let plan = project(scan("t", None), items);
+    let inside_the_steps = [civil_timestamp(2024, 2, 29, 23), civil_timestamp(2099, 12, 31, 23)];
+    let stamps = timestamp_pool().into_iter().chain(inside_the_steps).map(CellValue::Timestamp);
+    let inputs: Vec<CellValue> = stamps.chain([Null]).collect();
+    let results = inputs.iter().map(|input| {
+        let cells = ops.iter().map(|op| op.apply(input).expect("a drawn step stays in range"));
+        Row { cells: cells.collect() }
+    });
+    let expected = table_rows(&alias_refs, results.collect());
+    let catalog = tables(&[("t", "x timestamp")]);
+    let rows = inputs.iter().map(|input| row([input.clone()])).collect();
+    let db = Db { catalog, tables: [(table_name("t"), table_rows(&["x"], rows))].into() };
+    db.assert_replays_to(&plan, &expected);
 }
 
 #[test]

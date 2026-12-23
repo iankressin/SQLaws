@@ -1,5 +1,6 @@
 use sqlparser::ast::{
-    BinaryOperator, Expr, Function, InTarget, Spanned, UnaryOperator, Value, ValueWithSpan,
+    BinaryOperator, Expr, ExtractSyntax, Function, InTarget, Spanned, UnaryOperator, Value,
+    ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlType, UnaryOp};
@@ -7,6 +8,7 @@ use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlTy
 use super::aggregate::{RowClause, SelectAggregates};
 use super::analyze::{ColumnBinding, Names, sql_type};
 use super::coalesce::is_coalesce;
+use super::compare::Operand;
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
 use super::rewrite::{negated_if, unwrap_nested};
 use super::scope::{ColumnForm, FromScope};
@@ -71,14 +73,14 @@ impl Lowerer<'_> {
             return Ok(cx.read_column(column));
         }
         // PostgreSQL: matches an expression with the grouping keys before its operands.
-        if let Aggregates::Select(aggs) | Aggregates::Having(aggs) = &cx.aggs
-            && aggs.groups_expressions()
-            && let Some(key) = aggs.grouping_key(self, expr, cx.names.scope())
-        {
+        if let Some(key) = self.repeated_key(expr, cx) {
             return Ok(key);
         }
         if let Some(parameter) = self.parameter_use(expr)? {
             return self.parameter_value(parameter, None);
+        }
+        if let Some(computed) = self.lower_computed_time(expr, cx)? {
+            return self.resolve_operand(computed, None);
         }
         let span = expr.span();
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
@@ -104,11 +106,26 @@ impl Lowerer<'_> {
             }
             Expr::Cast { .. } | Expr::TypedString(_) => self.lower_typed_constant(expr, cx),
             Expr::Function(func) => self.lower_function_expr(func, span, cx),
+            Expr::Interval(_) => {
+                Err(self.unsupported("INTERVAL outside date/time arithmetic", span))
+            }
+            Expr::Extract { field, syntax: ExtractSyntax::From, expr: source } => {
+                self.lower_extract(field, source, span, cx)
+            }
             Expr::Subquery(query) => {
                 self.scalar_value(query, cx.names.scope()).map(|value| value.expr.clone())
             }
             _ => Err(self.unsupported("unsupported expression", span)),
         }
+    }
+
+    /// The grouping key that `expr` repeats in a `SELECT` or `HAVING` that groups by expressions.
+    pub(super) fn repeated_key(&self, expr: &Expr, cx: &ExprCx<'_>) -> Option<ScalarExpression> {
+        let (Aggregates::Select(aggs) | Aggregates::Having(aggs)) = &cx.aggs else { return None };
+        if !aggs.groups_expressions() {
+            return None;
+        }
+        aggs.grouping_key(self, expr, cx.names.scope())
     }
 
     pub(super) fn grouped_scope(
@@ -244,28 +261,48 @@ impl Lowerer<'_> {
                     grouped.as_ref().unwrap_or(cx.scope),
                 )
             }
-            OperatorKind::Arithmetic(_)
-                if is_untyped_literal(left) && is_untyped_literal(right) =>
-            {
-                Err(self.unsupported(format!("ambiguous `{op}` on two untyped literals"), span))
+            OperatorKind::Arithmetic(op) => {
+                let value = self.lower_arithmetic(op, [left, right], span, cx)?;
+                self.resolve_operand(value, None)
             }
-            OperatorKind::Arithmetic(op) => self.lower_operator(op, [left, right], span, cx),
             OperatorKind::Logical(op) => {
                 self.expect_type(left, SqlType::Bool)?;
                 self.expect_type(right, SqlType::Bool)?;
-                self.lower_operator(op, [left, right], span, cx)
+                let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
+                self.lower_operator(op, operands, span, cx)
             }
         }
     }
 
-    fn lower_operator(
+    pub(super) fn lower_arithmetic(
         &self,
         op: BinaryOp,
         [left, right]: [&Expr; 2],
         span: Span,
         cx: &mut ExprCx<'_>,
-    ) -> Result<ScalarExpression> {
+    ) -> Result<Operand> {
+        if is_untyped_literal(left) && is_untyped_literal(right) {
+            let construct = format!("ambiguous `{op}` on two untyped literals");
+            return Err(self.unsupported(construct, span));
+        }
         let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
+        if op == BinaryOp::Sub && self.dialect.supports(Extension::Intervals) {
+            let grouped = self.grouped_scope(cx, span)?;
+            let scope = grouped.as_ref().unwrap_or(cx.scope);
+            if let Some(difference) = self.difference(operands.each_ref(), scope, span)? {
+                return Ok(difference);
+            }
+        }
+        self.lower_operator(op, operands, span, cx).map(Operand::typed)
+    }
+
+    fn lower_operator(
+        &self,
+        op: BinaryOp,
+        operands: [Operand; 2],
+        span: Span,
+        cx: &ExprCx<'_>,
+    ) -> Result<ScalarExpression> {
         let grouped = self.operand_scope(cx, span)?;
         let scope = grouped.as_ref().unwrap_or(cx.scope);
         let [left, right] =
@@ -283,6 +320,10 @@ impl Lowerer<'_> {
             return self.lower_coalesce(func, cx);
         }
         self.reject_clock_function(func, span)?;
+        if self.is_scalar_function(func) {
+            let construct = format!("{} outside date/time arithmetic", func.name);
+            return Err(self.unsupported(construct, span));
+        }
         match &mut cx.aggs {
             Aggregates::Select(aggs) => aggs.aggregate(self, func, None, cx.names.scope()),
             Aggregates::Having(aggs) => {

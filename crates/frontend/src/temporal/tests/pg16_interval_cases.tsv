@@ -1,0 +1,157 @@
+input	interval
+7 days	0 7 0
+1 day	0 1 0
+24 hours	0 0 86400000000
+1 month	1 0 0
+1 mon	1 0 0
+-1 day	0 -1 0
+1 day -2 hours	0 1 -7200000000
+1 year 2 months 3 days 04:05:06.789	14 3 14706789000
+1-2	14 0 0
+-1-2	-14 0 0
++1-2	14 0 0
+1-12	range
+1-2 3 4:05	14 3 14700000000
+3 4:05:06	0 3 14706000000
+04:05	0 0 14700000000
+04:05:06	0 0 14706000000
+-04:05:06	0 0 -14706000000
++04:05:06.5	0 0 14706500000
+05:06.5	0 0 306500000
+1:60	range
+1:59:60	0 0 7200000000
+1:59:61	range
+100:00:00	0 0 360000000000
+2562047788:00:54.775807	0 0 9223372036854775807
+2562047789:00	range
+5	0 0 5000000
+-5	0 0 -5000000
+1.5	0 0 1500000
+-1.5	0 0 -1500000
+.5 days	0 0 43200000000
+-.5 days	syntax
+0.5 days	0 0 43200000000
+1.5 days	0 1 43200000000
+-1.5 days	0 -1 -43200000000
+1.5 weeks	0 10 43200000000
+0.7 weeks	0 4 77760000000
+1.5 months	1 15 0
+-1.5 months	-1 -15 0
+0.33 months	0 9 77760000000
+1.5 years	18 0 0
+1.04 years	12 0 0
+1.05 decades	126 0 0
+0.0001 centuries	0 0 0
+0.0333 millennia	400 0 0
+1 week 2 days	0 9 0
+1 decade	120 0 0
+2 centuries	2400 0 0
+1 millennium	12000 0 0
+1 c	1200 0 0
+1 dec	120 0 0
+1 d	0 1 0
+1 h	0 0 3600000000
+1 m	0 0 60000000
+1 mil	12000 0 0
+1 ms	0 0 1000
+1 s	0 0 1000000
+1 us	0 0 1
+1 w	0 7 0
+1 y	12 0 0
+1 quarter	syntax
+1 qtr	syntax
+3 hrs	0 0 10800000000
+3 mins	0 0 180000000
+3 secs	0 0 3000000
+2 yrs	24 0 0
+1 microsecond	0 0 1
+1 microseconds	0 0 1
+250 milliseconds	0 0 250000
+1.5 milliseconds	0 0 1500
+1.5 microseconds	0 0 1
+2.5 microseconds	0 0 2
+0.0000005 seconds	0 0 0
+0.0000015 seconds	0 0 1
+1 day ago	0 -1 0
+1 day 2 hours ago	0 -1 -7200000000
+ago 1 day	0 -1 0
+1 day ago 2 hours	0 -1 -7200000000
+1 ago	syntax
+ago	syntax
+@ 1 day	0 1 0
+1 day, 2 hours	0 1 7200000000
+1day	0 1 0
+1day2hours	syntax
+1.5hours	0 0 5400000000
+1 2 hours	0 1 7200000000
+1 2:03	0 1 7380000000
+1 2 minutes	syntax
+1 day hour	0 1 0
+1 day 1 day	syntax
+1 day 24 hours 5	0 1 86405000000
+1:02 3 microseconds	syntax
+1.5 seconds 3 milliseconds	syntax
+1 second 3 milliseconds	0 0 1003000
+1 day at 3:00	syntax
+dow 1 day	syntax
+epoch	syntax
+infinity	syntax
+now	syntax
+day	syntax
+1 foo	syntax
+2026-12-14	range
+2026-11	24323 0 0
+1 -2:03	0 1 -7380000000
+1 day -2:03:04.5	0 1 -7384500000
+  1   day  	0 1 0
+	syntax
+1 year ago 1 day	-12 -1 0
+178000000 years	2136000000 0 0
+178956970 years 7 months	2147483647 0 0
+178956970 years 8 months	range
+200000000 years	range
+2147483647 days	0 2147483647 0
+2147483648 days	range
+-2147483648 days	0 -2147483648 0
+3000000000 days	range
+9223372036854 seconds	0 0 9223372036854000000
+9223372036855 seconds	range
+99999999999999999999 seconds	range
+1.	0 0 1000000
+1.x days	syntax
+1..5 days	syntax
+1e3 days	syntax
+1 day 2.5	0 1 2500000
+1 hour 2.5 minutes 3.25 seconds	0 0 3753250000
+MONTHS	syntax
+1 MONTH 2 Days	1 2 0
+1 minutes 30	0 0 90000000
+0	0 0 0
+0 days	0 0 0
+1/2 days	syntax
+1 day + 2 hours	0 1 7200000000
+1 day - 2 hours	0 1 -7200000000
+millenniums 1	0 0 1000000
+1 millenniums	12000 0 0
+1\tday	0 1 0
+quarter 1 day	0 1 0
+timezone 1 day	0 1 0
+1 timezone	syntax
+monday 1 day	syntax
+epoch 1 day	syntax
+1 day ago ago	0 -1 0
+ago 5	0 0 -5000000
+5 hours ago 3	0 0 -18003000000
+1 -2	syntax
+-1 -2:00	0 -1 -7200000000
+-1 12:30	0 -1 45000000000
+-0-1	-1 0 0
+-1- months	-12 0 0
+1--2	range
+1-+2	12 0 2000000
+-1 day 2:00 ago	0 1 -7200000000
+1.5 days 12:00	0 1 86400000000
+12:00 1.5 days	0 1 43200000000
+0.9999999 seconds	0 0 1000000
+1.9999999 minutes	0 0 119999994
+9223372036854775807.9 microseconds	range

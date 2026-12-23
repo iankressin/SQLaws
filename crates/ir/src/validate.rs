@@ -10,6 +10,7 @@ use crate::names::{ColumnName, ColumnRef, RelationName, TableName, TableQualifie
 use crate::pattern::TextPattern;
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
 use crate::schema::{Catalog, ColumnType, OutputColumn, OutputSchema, SqlType, TableSchema};
+use crate::time_op::TimeOp;
 
 /// # Errors
 /// Returns [`IrError`] if any catalog table defines duplicate column names.
@@ -369,7 +370,7 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
             Ok(lit.sql_type().map_or(Typed::UNTYPED_NULL, |ty| Typed::known(ty, lit.is_null())))
         }
         ScalarExpression::Unary { op, expr } => {
-            typecheck_unary(*op, typecheck_expression(schema, expr)?)
+            typecheck_unary(op, typecheck_expression(schema, expr)?)
         }
         ScalarExpression::Binary { op, left, right } => {
             if let Some(case) = op.pattern_case() {
@@ -385,7 +386,7 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
     }
 }
 
-fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
+fn typecheck_unary(op: &UnaryOp, operand: Typed) -> Result<Typed, IrError> {
     let (operand_ty, result_ty, context) = match op {
         UnaryOp::Not => (SqlType::Bool, SqlType::Bool.into(), TypeContext::NotOperand),
         UnaryOp::Neg => {
@@ -396,15 +397,38 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
             (SqlType::Numeric, SqlType::Int.into(), TypeContext::ArithmeticOperand)
         }
         UnaryOp::CastToNumeric(typmod) => {
-            let ty = ColumnType::numeric(Some(typmod));
+            let ty = ColumnType::numeric(Some(*typmod));
             (SqlType::Numeric, ty, TypeContext::ArithmeticOperand)
         }
         // SQL: IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
         UnaryOp::IsNull | UnaryOp::IsNotNull => return Ok(Typed::known(SqlType::Bool, false)),
+        UnaryOp::Time(op) => return typecheck_time_op(op, operand),
     };
     require_operand_type(operand, Some(operand_ty), context)?;
     // SQL: a unary operator or cast of NULL is NULL, so nullability propagates.
     Ok(Typed::known(result_ty, operand.nullable))
+}
+
+// PostgreSQL: EXTRACT is NULL for an infinite value, except for the fields that grow without
+// bound.
+fn typecheck_time_op(op: &TimeOp, operand: Typed) -> Result<Typed, IrError> {
+    let ty = operand.sql().unwrap_or(SqlType::Timestamp);
+    let is_accepted = match ty {
+        SqlType::Timestamp | SqlType::TimestampTz => true,
+        SqlType::Date => !matches!(op, TimeOp::Map(_)),
+        SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Numeric | SqlType::Opaque => false,
+    };
+    if !is_accepted {
+        let (expected, context) = (SqlType::Timestamp, TypeContext::TimeOperand);
+        return Err(IrError::TypeMismatch { expected, actual: ty, context });
+    }
+    let nullable = match op {
+        TimeOp::Extract(field) => operand.nullable || !field.grows_without_bound(),
+        TimeOp::ToDate | TimeOp::ToTimestamp | TimeOp::ToTimestampTz | TimeOp::Map(_) => {
+            operand.nullable
+        }
+    };
+    Ok(Typed::known(op.result_type(ty), nullable))
 }
 
 fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, IrError> {

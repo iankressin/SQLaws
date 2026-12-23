@@ -1,0 +1,1 @@
+-- check: schema_placed_orders.toml => error: `now`, which depends on the current time

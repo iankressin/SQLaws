@@ -108,6 +108,9 @@ impl Lowerer<'_> {
         {
             return Ok(operand);
         }
+        if matches!(value, ScalarExpression::Unary { op: UnaryOp::Time(_), .. }) {
+            return Ok(operand);
+        }
         if let ScalarExpression::Unary { op: UnaryOp::Neg, expr } = value
             && matches!(expr.as_ref(), ScalarExpression::Literal(Literal::Int(_)))
         {
@@ -125,6 +128,9 @@ impl Lowerer<'_> {
         scope: &OutputSchema,
         span: Span,
     ) -> Result<Option<SqlType>> {
+        if matches!(left, Operand::Interval(_)) {
+            return Ok(None);
+        }
         let independent =
             self.dialect.supports(crate::dialects::Extension::IndependentListComparisons);
         let constants = items.iter().filter(|item| !independent || !is_column(item));
@@ -146,6 +152,9 @@ impl Lowerer<'_> {
     }
 
     fn coerce_item(&self, item: Operand, ty: SqlType, span: Span) -> Result<Operand> {
+        if matches!(item, Operand::Computed(_) | Operand::Interval(_)) {
+            return Ok(item);
+        }
         let value = self.resolve_operand(item, Some(ty))?;
         let ScalarExpression::Literal(literal) = &value else { return Ok(Operand::typed(value)) };
         if literal.sql_type() == Some(ty) {

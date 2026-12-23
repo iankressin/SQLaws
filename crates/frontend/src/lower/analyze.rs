@@ -251,6 +251,7 @@ pub(super) fn operator_type(scope: &OutputSchema, expr: &ScalarExpression) -> Op
             UnaryOp::Neg => arithmetic_type(&[operator_type(scope, expr)]),
             UnaryOp::CastToInt => SqlType::Int,
             UnaryOp::CastToNumeric(_) => SqlType::Numeric,
+            UnaryOp::Time(op) => op.result_type(operator_type(scope, expr)?),
         }),
         ScalarExpression::Binary { op, left, right } => Some(match op {
             BinaryOp::Eq

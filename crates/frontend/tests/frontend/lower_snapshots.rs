@@ -1241,7 +1241,8 @@ SELECT interval ISNULL AS missing FROM candles | missing bool not null
 "#;
 
 const INTERVAL_ERRORS: &str = "
-SELECT interval AS candle, INTERVAL '1 day' AS t FROM candles | unsupported expression | '1 day'
+SELECT interval AS candle, INTERVAL '1 day' AS t FROM candles | INTERVAL outside date/time arithmetic | '1 day'
+SELECT token FROM candles WHERE volume > INTERVAL (3) '1 day' | INTERVAL with a precision | INTERVAL
 SELECT CAST(InTeRvAl AS interval) AS t FROM candles | cast to INTERVAL | InTeRvAl
 SELECT token FROM candles WHERE interval LIKE '1%' | LIKE without a confirmed [session].text_collation | '1%'
 SELECT token FROM candles WHERE interval BETWEEN '1d' AND '1h' | text ordering without a confirmed [session].text_collation | interval BETWEEN '1d' AND '1h'

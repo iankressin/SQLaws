@@ -1,3 +1,4 @@
+use crate::scalar::ScalarCx;
 use crate::test_support::*;
 
 use super::aggregate::{GroupView, encode_aggregate};
@@ -43,7 +44,7 @@ fn output_columns(qualifier: Option<&str>, columns: &[(&str, SqlType)]) -> Vec<O
 }
 
 fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, SolverError> {
-    encode_rel(plan, inputs, &TextDomain::from_plans([plan]))
+    encode_rel(plan, inputs, &ScalarCx::new(&TextDomain::from_plans([plan])))
 }
 
 fn assert_same_visible_rows(actual: &SymTable, ordinary: &SymTable) {
@@ -545,7 +546,7 @@ fn limit(table: SymTable, keys: Vec<OrderKey>, count: u64) -> SymTable {
 fn limit_per(table: SymTable, partition: &[&str], keys: Vec<OrderKey>, count: u64) -> SymTable {
     let partition = partition.iter().map(|name| ucol(name)).collect();
     let limit = OrderedLimit { id: LimitId(4), partition, count, keys };
-    encode_limit(table, &limit, &TextDomain::from_plans([])).unwrap()
+    encode_limit(table, &limit, &ScalarCx::new(&TextDomain::from_plans([]))).unwrap()
 }
 
 fn x_table<const N: usize>(ty: SqlType, rows: [(bool, SymVal); N]) -> SymTable {

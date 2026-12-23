@@ -11,7 +11,7 @@ use super::numbers::int_prefix;
 use super::rules::ZoneRules;
 use super::zones;
 
-pub(super) use clock::TimeOfDay;
+pub(super) use clock::{TimeOfDay, parse_clock_time};
 use mask::FieldMask;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -165,7 +165,7 @@ impl Decoder {
 
     fn time_field(&mut self, text: &str) -> Result<FieldMask, DecodeError> {
         self.take_time_prefix()?;
-        let time = clock::parse_clock_time(text)?;
+        let time = parse_clock_time(text)?;
         if time.exceeds_one_day() {
             return Err(DecodeError::FieldOutOfRange);
         }

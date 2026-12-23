@@ -12,6 +12,7 @@ pub enum TypeContext {
     ArithmeticOperand,
     LogicalOperand,
     UnionColumn,
+    TimeOperand,
     PreservesSumInputColumn,
     PreservesSumOutputColumn,
 }

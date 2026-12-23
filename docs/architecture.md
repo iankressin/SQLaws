@@ -39,7 +39,7 @@ and editor diagnostics. Clients pass through the schema and need no registry.
 | Names | Scopes, aliases, ambiguity and collision checks | Search path or one checked catalog and default schema |
 | Relations | Bags, projection, filtering, joins, grouping, DISTINCT and ordered limits | Ordering defaults, limit syntax, merged columns and CTE or subquery forms |
 | Values | Three-valued predicates, NULL propagation and type validation | Casts, literal parsing, widening, aggregates and input bounds |
-| Extended expressions | Existing IR rewrites where equivalent | Opt into arithmetic, patterns, ranges, temporal literals and division checks only when modeled |
+| Extended expressions | Existing IR rewrites where equivalent | Opt into arithmetic, patterns, ranges, temporal literals, intervals and division checks only when modeled |
 | Verification | Scoped laws, references, counterexamples and the Z3 encoding | The frontend supplies value requirements for cells and parameters. `sqlws-rs` translates them into `InputDomain`. |
 
 For example, a dialect with anonymous parameters and a different default for

@@ -433,7 +433,9 @@ impl Lowerer<'_> {
         if let Some(key) = self.output_key(expr, clause, scope)? {
             return Ok(key);
         }
-        if let Expr::Function(func) = expr {
+        if let Expr::Function(func) = expr
+            && !self.is_scalar_function(func)
+        {
             let column = aggs.order_aggregate(self, func, scope.from)?;
             let expr = ScalarExpression::Column(column.clone());
             let target = match scope.items.iter().position(|item| item.expr == expr) {

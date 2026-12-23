@@ -1,4 +1,6 @@
-use crate::common::{join_wrapped_cells, lower_ok, rows, split_sections, where_predicate};
+use crate::common::{
+    assert_unsupported_rows, join_wrapped_cells, lower_ok, rows, split_sections, where_predicate,
+};
 
 fn zone_schema(zone: &str) -> String {
     let events = "events(id int not null, event_day date, local_ts timestamp, instant timestamptz)";
@@ -46,6 +48,14 @@ local_ts = TIMESTAMPTZ '2026-11-01 06:00+00' | local_ts = TIMESTAMP '2026-11-01 
 local_ts < TIMESTAMPTZ '2026-11-01 06:30+00' | local_ts < TIMESTAMP '2026-11-01 01:30:00'
 TIMESTAMPTZ '2026-11-01 05:30+00' <= local_ts | local_ts >= TIMESTAMP '2026-11-01 01:00:00'
 event_day <= TIMESTAMPTZ '2026-11-01 05:30+00' | event_day <= DATE '2026-11-01'
+## new_york_computed_values_that_every_offset_since_1883_agrees_on | America/New_York
+date_trunc('hour', instant) = instant
+  => (CASE WHEN instant < TIMESTAMP '1883-11-18 17:00:00' THEN date_bin(INTERVAL '3600000000 microseconds', instant, TIMESTAMP '1999-12-31 23:56:02') ELSE date_bin(INTERVAL '3600000000 microseconds', instant, TIMESTAMP '2000-01-01 00:00:00') END) = instant
+date_trunc('day', local_ts) = local_ts | (date_bin(INTERVAL '86400000000 microseconds', local_ts, TIMESTAMP '2000-01-01 00:00:00')) = local_ts
+instant + INTERVAL '24 hours' > instant | (instant + INTERVAL '86400000000 microseconds') > instant
+instant - instant < INTERVAL '1 day' | ((EXTRACT(epoch FROM instant)) - (EXTRACT(epoch FROM instant))) < NUMERIC '86400'
+EXTRACT(minute FROM instant) = 0
+  => (EXTRACT(minute FROM (CASE WHEN instant < TIMESTAMP '1883-11-18 17:00:00' THEN instant + INTERVAL '238000000 microseconds' ELSE instant + INTERVAL '0 microseconds' END))) = 0
 ## new_york_literal_casts_and_folded_literals | America/New_York
 instant = TIMESTAMP '2026-03-08 02:30' | instant = TIMESTAMPTZ '2026-03-08 07:30:00+00'
 instant = TIMESTAMP '2026-03-08 03:30' | instant = TIMESTAMPTZ '2026-03-08 07:30:00+00'
@@ -207,5 +217,23 @@ fn in_list_converts_constants_to_a_common_type_before_comparing() {
             lower_ok(&zone_schema(zone), &format!("SELECT id FROM events WHERE {condition}"))
         };
         assert_eq!(query(membership), query(expanded));
+    }
+}
+
+const YEARLY_CHANGES: &str = "
+SELECT date_trunc('day', instant) AS day FROM events | date_trunc outside a comparison with a constant, in a time zone with recurring daylight saving time | date_trunc('day', instant
+SELECT instant + INTERVAL '1 day' AS due FROM events | INTERVAL arithmetic outside a comparison with a constant, in a time zone with recurring daylight saving time | instant + INTERVAL '1 day'
+SELECT instant::date AS day FROM events | cast of column `instant` to DATE outside a comparison with a constant, in a time zone with recurring daylight saving time | instant
+SELECT EXTRACT(hour FROM instant) AS hour FROM events | EXTRACT(HOUR FROM ...) in a time zone with recurring daylight saving time | instant
+SELECT id FROM events WHERE EXTRACT(year FROM instant) = 2026 | EXTRACT(YEAR FROM ...) in a time zone with recurring daylight saving time | instant
+SELECT id FROM events WHERE date_trunc('day', instant) = instant | date_trunc outside a comparison with a constant, in a time zone with recurring daylight saving time | date_trunc('day', instant
+SELECT id FROM events WHERE instant - event_day < INTERVAL '1 day' | cast to TIMESTAMPTZ outside a comparison with a constant, in a time zone with recurring daylight saving time | instant - event_day
+";
+
+#[test]
+fn values_that_change_with_daylight_saving_every_year_are_unsupported() {
+    assert_unsupported_rows(&zone_schema("America/New_York"), YEARLY_CHANGES);
+    for [sql, ..] in rows::<3>(YEARLY_CHANGES) {
+        lower_ok(&zone_schema("America/Sao_Paulo"), sql);
     }
 }

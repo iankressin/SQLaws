@@ -1,3 +1,7 @@
+mod time;
+
+pub(crate) use time::ScalarCx;
+
 use sqlws_ir::{
     BinaryOp, Literal, OutputSchema, ScalarExpression, SortDirection, SqlType, UnaryOp,
 };
@@ -14,23 +18,23 @@ pub(crate) fn eval_scalar(
     expr: &ScalarExpression,
     schema: &OutputSchema,
     vals: &[SymVal],
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<Option<SymVal>> {
     match expr {
         ScalarExpression::Column(col_ref) => {
             Ok(Some(val_at(vals, schema.position(col_ref)?)?.clone()))
         }
-        ScalarExpression::Literal(lit) => eval_literal(lit, text_domain),
+        ScalarExpression::Literal(lit) => eval_literal(lit, cx.text),
         ScalarExpression::Parameter(parameter) => {
             Ok(Some(crate::encode::parameter_value(*parameter)))
         }
         ScalarExpression::Unary { op, expr: inner } => {
-            eval_unary(*op, eval_scalar(inner, schema, vals, text_domain)?.as_ref())
+            eval_unary(op, eval_scalar(inner, schema, vals, cx)?.as_ref(), cx)
         }
         ScalarExpression::Binary { op, left, right } => {
-            let left_val = eval_scalar(left, schema, vals, text_domain)?;
-            let right_val = eval_scalar(right, schema, vals, text_domain)?;
-            eval_binary(*op, left_val.as_ref(), right_val.as_ref(), text_domain)
+            let left_val = eval_scalar(left, schema, vals, cx)?;
+            let right_val = eval_scalar(right, schema, vals, cx)?;
+            eval_binary(*op, left_val.as_ref(), right_val.as_ref(), cx.text)
         }
     }
 }
@@ -40,9 +44,9 @@ pub(crate) fn eval_predicate(
     expr: &ScalarExpression,
     schema: &OutputSchema,
     vals: &[SymVal],
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<Bool> {
-    let Some(val) = eval_scalar(expr, schema, vals, text_domain)? else {
+    let Some(val) = eval_scalar(expr, schema, vals, cx)? else {
         return Ok(Bool::from_bool(false));
     };
     Ok(val.as_bool()?.is_true())
@@ -75,7 +79,7 @@ fn int_literal(value: i64) -> SymInt {
     SymInt::non_null(Int::from_i64(value))
 }
 
-fn eval_unary(op: UnaryOp, val: Option<&SymVal>) -> Result<Option<SymVal>> {
+fn eval_unary(op: &UnaryOp, val: Option<&SymVal>, cx: &ScalarCx<'_>) -> Result<Option<SymVal>> {
     // SQL: IS NULL and IS NOT NULL always evaluate to 2-valued TRUE or FALSE, never NULL.
     let is_null = || val.map_or_else(|| Bool::from_bool(true), |v| v.is_null().clone());
     Ok(Some(match op {
@@ -85,8 +89,9 @@ fn eval_unary(op: UnaryOp, val: Option<&SymVal>) -> Result<Option<SymVal>> {
         UnaryOp::Neg => eval_negation(val)?,
         UnaryOp::CastToInt => SymVal::Int(numeric_operand(val)?.map(SymNumericVal::round_to_int)),
         UnaryOp::CastToNumeric(typmod) => {
-            SymVal::Numeric(numeric_operand(val)?.map(|number| number.round_to_typmod(typmod)))
+            SymVal::Numeric(numeric_operand(val)?.map(|number| number.round_to_typmod(*typmod)))
         }
+        UnaryOp::Time(op) => cx.times.eval(op, val)?,
     }))
 }
 
@@ -95,11 +100,11 @@ fn numeric_operand(val: Option<&SymVal>) -> Result<SymNumeric> {
 }
 
 /// Whether `op` raises an error on `operand`. [`eval_scalar`] gives such a cast a non-NULL value.
-pub(crate) fn cast_error(op: UnaryOp, operand: &SymVal) -> Result<Bool> {
+pub(crate) fn cast_error(op: &UnaryOp, operand: &SymVal) -> Result<Bool> {
     let raises = match op {
         UnaryOp::CastToInt => operand.as_numeric()?.val.int_cast_raises(),
-        UnaryOp::CastToNumeric(typmod) => operand.as_numeric()?.val.typmod_cast_raises(typmod),
-        UnaryOp::Not | UnaryOp::Neg | UnaryOp::IsNull | UnaryOp::IsNotNull => {
+        UnaryOp::CastToNumeric(typmod) => operand.as_numeric()?.val.typmod_cast_raises(*typmod),
+        UnaryOp::Not | UnaryOp::Neg | UnaryOp::IsNull | UnaryOp::IsNotNull | UnaryOp::Time(_) => {
             return Ok(Bool::from_bool(false));
         }
     };

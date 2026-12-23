@@ -4,9 +4,8 @@ use sqlws_ir::{JoinKind, Literal, OutputSchema, RelationalExpression, ScalarExpr
 use z3::ast::Bool;
 
 use crate::error::{Result, SolverError};
-use crate::scalar::{cast_error, eval_scalar};
+use crate::scalar::{ScalarCx, cast_error, eval_scalar};
 use crate::sym::{SymInputs, SymRow, SymTable};
-use crate::text_domain::TextDomain;
 
 use super::encode_rel;
 
@@ -15,7 +14,7 @@ use super::encode_rel;
 pub(crate) fn encode_cast_errors<'p>(
     plans: impl IntoIterator<Item = &'p RelationalExpression>,
     inputs: &SymInputs,
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<Vec<Bool>> {
     let mut seen = BTreeSet::new();
     let mut errors = Vec::new();
@@ -26,26 +25,27 @@ pub(crate) fn encode_cast_errors<'p>(
         }
         let mut sources = vec![constant_row()];
         for read in rows_read(node) {
-            sources.push(encode_rel(&read, inputs, text_domain)?);
+            sources.push(encode_rel(&read, inputs, cx)?);
         }
         for (op, operand) in casts {
             let source = sources.iter().find(|source| has_columns_of(source, operand));
             let source = source.ok_or_else(|| SolverError::invariant("cast without its rows"))?;
-            errors.extend(errors_on_rows(op, operand, source, text_domain)?);
+            errors.extend(errors_on_rows(op, operand, source, cx)?);
         }
     }
     Ok(errors)
 }
 
 fn errors_on_rows(
-    op: UnaryOp,
+    op: &UnaryOp,
     operand: &ScalarExpression,
     table: &SymTable,
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<Vec<Bool>> {
     let mut errors = Vec::with_capacity(table.rows.len());
     for row in &table.rows {
-        let value = eval_scalar(operand, &table.schema, &row.vals, text_domain)?;
+        let value = eval_scalar(operand, &table.schema, &row.vals, cx)?;
+        cx.times.require_in_range(&row.present);
         // SQL: a bare NULL has no type, and a cast of NULL is NULL.
         let Some(value) = value else { continue };
         errors.push(Bool::and(&[&row.present, &cast_error(op, &value)?]));
@@ -82,16 +82,16 @@ fn before_limit(mut input: &RelationalExpression) -> &RelationalExpression {
     input
 }
 
-fn rounding_casts(node: &RelationalExpression) -> Vec<(UnaryOp, &ScalarExpression)> {
+fn rounding_casts(node: &RelationalExpression) -> Vec<(&UnaryOp, &ScalarExpression)> {
     let evaluated = node.expressions().into_iter().flat_map(ScalarExpression::nodes);
     evaluated.filter_map(rounding_cast).collect()
 }
 
-fn rounding_cast(expr: &ScalarExpression) -> Option<(UnaryOp, &ScalarExpression)> {
+fn rounding_cast(expr: &ScalarExpression) -> Option<(&UnaryOp, &ScalarExpression)> {
     if let ScalarExpression::Unary { op, expr } = expr
         && matches!(op, UnaryOp::CastToInt | UnaryOp::CastToNumeric(_))
     {
-        return Some((*op, expr));
+        return Some((op, expr));
     }
     None
 }
