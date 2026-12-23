@@ -49,12 +49,19 @@ fn check_determinism_at_the_full_bound_before_reporting_a_smaller_difference() {
         direction: SortDirection::Desc,
         nulls: NullPlacement::Last,
     };
-    let limit = OrderedLimit { id: LimitId(0), count: 1, keys: vec![order] };
-    let top = RelationalExpression::Limit { input: Box::new(scan("actual", None)), limit };
-    let plan = project_columns(top, &["id"]);
-    let check = verifier(catalog.clone(), 2);
-    let (spec, _) = check.spec(&compare()).bind_one(&plan);
-    assert!(matches!(verify(&plan, &spec), Err(SolverError::Inconclusive { .. })));
-    assert!(matches!(check.smt2(&plan, &compare()), Err(SolverError::Inconclusive { .. })));
-    assert!(verifier(catalog, 1).violation(&plan, &compare()).is_some());
+    let top = |partition: &[&str]| {
+        let partition = partition.iter().map(|name| ucol(name)).collect();
+        let limit = OrderedLimit { id: LimitId(0), partition, count: 1, keys: vec![order.clone()] };
+        let top = RelationalExpression::Limit { input: Box::new(scan("actual", None)), limit };
+        project_columns(top, &["id"])
+    };
+    for plan in [top(&[]), top(&["score"])] {
+        let check = verifier(catalog.clone(), 2);
+        let (spec, _) = check.spec(&compare()).bind_one(&plan);
+        assert!(matches!(verify(&plan, &spec), Err(SolverError::Inconclusive { .. })));
+        assert!(matches!(check.smt2(&plan, &compare()), Err(SolverError::Inconclusive { .. })));
+        assert!(verifier(catalog.clone(), 1).violation(&plan, &compare()).is_some());
+    }
+    // SQL: One row per id shows the same ids whichever tied score it keeps.
+    assert!(verifier(catalog, 2).violation(&top(&["id"]), &compare()).is_some());
 }

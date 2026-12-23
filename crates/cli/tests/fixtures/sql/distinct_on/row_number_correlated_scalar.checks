@@ -1,0 +1,1 @@
+-- check: distinct_on.toml => error: row_number() column in a correlated scalar subquery

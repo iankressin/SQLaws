@@ -51,6 +51,14 @@ pub(super) fn fraction_value(point_and_digits: &str) -> Option<f64> {
     format!("0.{digits}").parse().ok()
 }
 
+/// The double equal to a count from 0 up to 2^32 million.
+pub(super) fn exact_double(count: i64) -> Option<f64> {
+    const MILLION: i64 = 1_000_000;
+    let millions = u32::try_from(count / MILLION).ok()?;
+    let rest = u32::try_from(count % MILLION).ok()?;
+    Some(f64::from(millions) * 1e6 + f64::from(rest))
+}
+
 /// Fractional seconds in microseconds, rounded half to even from the binary double exactly as
 /// `PostgreSQL` computes `rint(strtod(fraction) * 1000000)`.
 pub(super) fn fraction_micros(point_and_digits: &str) -> Option<i64> {

@@ -5,12 +5,14 @@ mod schema;
 use std::ops::RangeInclusive;
 
 use proptest::prelude::{BoxedStrategy, Just, Strategy};
-use proptest::sample::subsequence;
+use proptest::sample::{select, subsequence};
 
 use plan::{
     PlanState, join_aggregate_plan_strategy, join_plan_strategy, single_table_plan_strategy,
 };
-use schema::{JoinSetup, join_setup_strategy, single_table_catalog_strategy};
+use schema::{
+    JoinSetup, join_setup_strategy, single_table_catalog_strategy, timestamp_catalog_strategy,
+};
 pub(crate) use schema::{axiom_candidates, law_candidates};
 
 use crate::support::prelude::*;
@@ -42,7 +44,16 @@ impl FuzzCase {
 
 #[must_use = "proptest strategies do nothing unless executed"]
 pub(crate) fn single_table_case_strategy() -> BoxedStrategy<FuzzCase> {
-    let setups = (single_table_catalog_strategy(), (2_usize..=3_usize).prop_map(bound));
+    one_table_case_strategy(single_table_catalog_strategy())
+}
+
+#[must_use = "proptest strategies do nothing unless executed"]
+pub(crate) fn timestamp_case_strategy() -> BoxedStrategy<FuzzCase> {
+    one_table_case_strategy(timestamp_catalog_strategy())
+}
+
+fn one_table_case_strategy(catalogs: BoxedStrategy<Catalog>) -> BoxedStrategy<FuzzCase> {
+    let setups = (catalogs, (2_usize..=3_usize).prop_map(bound));
     case_strategy(setups.prop_map(|(catalog, max_bound)| {
         let plans = single_table_plan_strategy(&catalog);
         (catalog, max_bound, plans)
@@ -88,7 +99,16 @@ fn case_strategy(setups: impl Strategy<Value = CaseSetup> + 'static) -> BoxedStr
         .boxed()
 }
 
+/// Draws laws first and then one offered call of each, so a law that offers many calls is drawn
+/// as often as a law that offers few.
 fn drawn_calls(offered: Vec<Call>, sizes: RangeInclusive<usize>) -> BoxedStrategy<Vec<Call>> {
-    let most = offered.len().min(*sizes.end());
-    subsequence(offered, *sizes.start()..=most).boxed()
+    let mut by_law: BTreeMap<LawName, Vec<Call>> = BTreeMap::new();
+    for call in offered {
+        by_law.entry(call.law().clone()).or_default().push(call);
+    }
+    let laws: Vec<_> = by_law.into_values().collect();
+    let most = laws.len().min(*sizes.end());
+    subsequence(laws, *sizes.start()..=most)
+        .prop_flat_map(|laws| laws.into_iter().map(select).collect::<Vec<_>>())
+        .boxed()
 }

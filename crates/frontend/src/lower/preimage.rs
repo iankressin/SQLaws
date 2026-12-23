@@ -1,25 +1,18 @@
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
 
-use sqlws_ir::temporal::MICROS_PER_DAY;
+use sqlws_ir::temporal::MICROS_PER_SECOND;
 use sqlws_ir::{BinaryOp, Date, ScalarExpression, Timestamp};
 
-use crate::temporal::{SessionSettings, TemporalError, ZoneRules};
+use crate::temporal::{Flips, Step};
 
 use super::operators::ComparisonOp;
 use super::range::{ConstRange, RangeBound, containment};
 use super::rewrite::fold;
 use super::temporal::{TemporalType, TemporalValue};
 
-// PostgreSQL: converts a local time to an instant at most the zone's largest UTC offset away
-// from it, so only local times within that offset of the instant can compare either way; and a
-// transition only changes how it reads local times within that offset of the transition or one
-// day after it.
-const TRANSITION_SEARCH_RADIUS: i64 = 2 * ZoneRules::MAX_NAMED_OFFSET_MICROS + MICROS_PER_DAY;
-
-/// The values of a `date` or `timestamp` column `c` for which `PostgreSQL` finds
-/// `c::timestamptz OP instant` true, as maximal intervals of one integer line on which every
-/// value of the column's type has an ordinal.
+/// The values of a date/time column `c` for which `PostgreSQL` finds `f(c) OP bound` true, where
+/// `f` is a chain of steps, as maximal intervals of one integer line on which every value of the
+/// column's type has an ordinal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Preimage {
     ty: TemporalType,
@@ -27,57 +20,38 @@ pub(super) struct Preimage {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Edge {
-    Closed(i64),
-    Open(i64),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Interval {
-    lower: Edge,
-    upper: Edge,
-}
-
-/// Local wall-clock times `start..end` that all convert to an instant with the same UTC offset.
-#[derive(Clone, Copy, Debug)]
-struct Piece {
-    start: i64,
-    end: i64,
-    offset: i64,
+    first: i64,
+    last: i64,
 }
 
 impl Preimage {
-    /// The exact preimage when the session zone's offset changes, so converting the column is not
-    /// a shift and comparing the column with the shifted `instant` can be wrong. `None` for
-    /// fixed-offset rules (including a zone name such as `UTC+167` that resolves to one),
-    /// infinite instants and instants far from any transition, where the shifted comparison is
-    /// exact.
-    pub(super) fn of_zone_conversion(
+    // PostgreSQL: every step maps `infinity` and `-infinity` to themselves.
+    pub(super) fn of(
         column: TemporalType,
+        steps: &[Step],
         op: ComparisonOp,
-        instant: Timestamp,
-        session: &SessionSettings,
-    ) -> Result<Option<Self>, TemporalError> {
-        let rules = session.zone_rules()?;
-        match rules {
-            ZoneRules::Fixed(_) => return Ok(None),
-            ZoneRules::Named(_) => {}
+        bound: TemporalValue,
+    ) -> Self {
+        let (lowest, highest) = (column.neg_infinity_ordinal(), column.infinity_ordinal());
+        let target = bound.finite_count().map(|count| flips_at(op, count)).unwrap_or_default();
+        let flips = steps.iter().rev().fold(target, |flips, step| flips.before(step));
+        let at_infinity = |value: TemporalValue| op.holds(value.cmp(&bound));
+        let is_negative_infinity = bound == bound.ty().neg_infinity();
+        let smallest = if is_negative_infinity { Ordering::Greater } else { Ordering::Less };
+        let mut line = Line::default();
+        line.set_from(lowest, at_infinity(bound.ty().neg_infinity()));
+        line.set_from(lowest + 1, op.holds(smallest));
+        for point in flips.iter().take_while(|point| *point < highest) {
+            line.flip_from(point.max(lowest + 1));
         }
-        if !instant.is_finite() {
-            return Ok(None);
-        }
-        let intervals = match column {
-            TemporalType::Date => Some(date_preimage(op, instant, session)?),
-            TemporalType::Timestamp => timestamp_preimage(op, instant.micros(), &rules)?,
-            TemporalType::TimestampTz => None,
-        };
-        Ok(intervals.map(|intervals| Self { ty: column, intervals: merge(intervals) }))
+        line.set_from(highest, at_infinity(bound.ty().infinity()));
+        Self { ty: column, intervals: line.intervals(highest) }
     }
 
     /// Whether `column OP bound` selects exactly these values.
     pub(super) fn matches_comparison(&self, op: ComparisonOp, bound: TemporalValue) -> bool {
-        let actual = self.intervals.iter().map(|interval| (interval.first(), interval.last()));
-        actual.eq(self.ty.comparison_intervals(op, bound))
+        *self == Self::of(self.ty, &[], op, bound)
     }
 
     /// A predicate over `column` that is TRUE exactly for these values, FALSE for every other
@@ -93,14 +67,13 @@ impl Preimage {
             return fold(BinaryOp::And, inequalities).unwrap_or_else(|| in_range(unbounded));
         }
         let members = self.intervals.iter().map(|interval| {
-            let (first, last) = (interval.first(), interval.last());
+            let Interval { first, last } = *interval;
             if first == last {
                 return atom(ComparisonOp::Eq, first);
             }
-            let lower = (first > self.ty.neg_infinity_ordinal())
-                .then(|| self.ty.range_bound(interval.lower));
-            let upper =
-                (last < self.ty.infinity_ordinal()).then(|| self.ty.range_bound(interval.upper));
+            let lower =
+                (first > self.ty.neg_infinity_ordinal()).then(|| self.ty.lower_bound(first));
+            let upper = (last < self.ty.infinity_ordinal()).then(|| self.ty.upper_bound(last));
             in_range(ConstRange::Bounded { lower, upper })
         });
         fold(BinaryOp::Or, members).unwrap_or_else(|| in_range(ConstRange::Empty))
@@ -110,16 +83,54 @@ impl Preimage {
     fn excluded_points(&self) -> Option<Vec<i64>> {
         let mut excluded = Vec::new();
         let mut next_uncovered = self.ty.neg_infinity_ordinal();
-        let past_infinity = Interval::point(self.ty.infinity_ordinal().saturating_add(1));
-        for interval in self.intervals.iter().copied().chain([past_infinity]) {
-            match interval.first().saturating_sub(next_uncovered) {
+        let past_infinity = self.ty.infinity_ordinal() + 1;
+        let end = Interval { first: past_infinity, last: past_infinity };
+        for interval in self.intervals.iter().copied().chain([end]) {
+            match interval.first.saturating_sub(next_uncovered) {
                 0 => {}
                 1 => excluded.push(next_uncovered),
                 _ => return None,
             }
-            next_uncovered = interval.last().saturating_add(1);
+            next_uncovered = interval.last.saturating_add(1);
         }
         Some(excluded)
+    }
+}
+
+/// Where `x OP count` changes as `x` grows.
+fn flips_at(op: ComparisonOp, count: i64) -> Flips {
+    let next = count.saturating_add(1);
+    match op {
+        ComparisonOp::Lt | ComparisonOp::Gte => Flips::from_iter([count]),
+        ComparisonOp::Lte | ComparisonOp::Gt => Flips::from_iter([next]),
+        ComparisonOp::Eq | ComparisonOp::Neq => Flips::from_iter([count, next]),
+    }
+}
+
+/// A set of ordinals built from left to right.
+#[derive(Debug, Default)]
+struct Line {
+    flips: Flips,
+    is_inside: bool,
+}
+
+impl Line {
+    fn flip_from(&mut self, ordinal: i64) {
+        self.flips.toggle(ordinal);
+        self.is_inside = !self.is_inside;
+    }
+
+    fn set_from(&mut self, ordinal: i64, is_inside: bool) {
+        if self.is_inside != is_inside {
+            self.flip_from(ordinal);
+        }
+    }
+
+    fn intervals(mut self, last: i64) -> Vec<Interval> {
+        self.set_from(last + 1, false);
+        let firsts = self.flips.iter().step_by(2);
+        let ends = self.flips.iter().skip(1).step_by(2);
+        firsts.zip(ends).map(|(first, end)| Interval { first, last: end - 1 }).collect()
     }
 }
 
@@ -143,257 +154,86 @@ impl TemporalType {
         self.finite_ordinals().1 + 1
     }
 
-    fn ordinal(self, value: TemporalValue) -> i64 {
-        let (raw, is_finite) = match value {
-            TemporalValue::Date(date) => (i64::from(date.days()), date.is_finite()),
-            TemporalValue::Timestamp(timestamp) | TemporalValue::TimestampTz(timestamp) => {
-                (timestamp.micros(), timestamp.is_finite())
-            }
-        };
-        match (is_finite, raw < 0) {
-            (true, _) => raw,
-            (false, true) => self.neg_infinity_ordinal(),
-            (false, false) => self.infinity_ordinal(),
-        }
-    }
-
     fn value_at(self, ordinal: i64) -> TemporalValue {
+        if ordinal <= self.neg_infinity_ordinal() {
+            return self.neg_infinity();
+        }
+        self.finite_value(ordinal).unwrap_or_else(|| self.infinity())
+    }
+
+    /// The bound that starts an interval, written as a whole second or date where one fits.
+    fn lower_bound(self, first: i64) -> RangeBound {
+        let before = first - 1;
+        let exclusive = before == self.neg_infinity_ordinal()
+            || (self.is_whole_second(before) && !self.is_whole_second(first));
+        let ordinal = if exclusive { before } else { first };
+        RangeBound { value: self.value_at(ordinal), inclusive: !exclusive }
+    }
+
+    fn upper_bound(self, last: i64) -> RangeBound {
+        let after = last + 1;
+        let inclusive = after != self.infinity_ordinal() && self.is_whole_second(last);
+        let ordinal = if inclusive { last } else { after };
+        RangeBound { value: self.value_at(ordinal), inclusive }
+    }
+
+    const fn is_whole_second(self, ordinal: i64) -> bool {
         match self {
-            Self::Date => TemporalValue::Date(date_at(ordinal)),
-            Self::Timestamp => TemporalValue::Timestamp(timestamp_at(ordinal)),
-            Self::TimestampTz => TemporalValue::TimestampTz(timestamp_at(ordinal)),
-        }
-    }
-
-    fn range_bound(self, edge: Edge) -> RangeBound {
-        match edge {
-            Edge::Closed(ordinal) => RangeBound { value: self.value_at(ordinal), inclusive: true },
-            Edge::Open(ordinal) => RangeBound { value: self.value_at(ordinal), inclusive: false },
-        }
-    }
-
-    fn comparison_intervals(self, op: ComparisonOp, bound: TemporalValue) -> Vec<(i64, i64)> {
-        let (low, high) = (self.neg_infinity_ordinal(), self.infinity_ordinal());
-        let bound = self.ordinal(bound);
-        let (below, above) = (bound.saturating_sub(1), bound.saturating_add(1));
-        let candidates = match op {
-            ComparisonOp::Eq => [(bound, bound), (1, 0)],
-            ComparisonOp::Neq => [(low, below), (above, high)],
-            ComparisonOp::Lt => [(low, below), (1, 0)],
-            ComparisonOp::Lte => [(low, bound), (1, 0)],
-            ComparisonOp::Gt => [(above, high), (1, 0)],
-            ComparisonOp::Gte => [(bound, high), (1, 0)],
-        };
-        candidates.into_iter().filter(|(first, last)| first <= last).collect()
-    }
-}
-
-fn date_at(ordinal: i64) -> Date {
-    if ordinal < i64::from(Date::MIN.days()) {
-        return Date::NEG_INFINITY;
-    }
-    let finite = i32::try_from(ordinal).ok().and_then(Date::from_days);
-    finite.filter(|date| date.is_finite()).unwrap_or(Date::INFINITY)
-}
-
-fn timestamp_at(ordinal: i64) -> Timestamp {
-    if ordinal < Timestamp::MIN.micros() {
-        return Timestamp::NEG_INFINITY;
-    }
-    let finite = Timestamp::from_micros(ordinal);
-    finite.filter(|timestamp| timestamp.is_finite()).unwrap_or(Timestamp::INFINITY)
-}
-
-impl Edge {
-    const fn first_member(self) -> i64 {
-        match self {
-            Self::Closed(value) => value,
-            Self::Open(value) => value.saturating_add(1),
-        }
-    }
-
-    const fn last_member(self) -> i64 {
-        match self {
-            Self::Closed(value) => value,
-            Self::Open(value) => value.saturating_sub(1),
+            Self::Date => true,
+            Self::Timestamp | Self::TimestampTz => ordinal % MICROS_PER_SECOND == 0,
         }
     }
 }
 
-impl Interval {
-    const fn first(self) -> i64 {
-        self.lower.first_member()
-    }
+#[cfg(test)]
+const OPS: [ComparisonOp; 6] = {
+    use ComparisonOp::{Eq, Gt, Gte, Lt, Lte, Neq};
+    [Eq, Neq, Lt, Lte, Gt, Gte]
+};
 
-    const fn last(self) -> i64 {
-        self.upper.last_member()
-    }
-
-    fn new(lower: Edge, upper: Edge) -> Option<Self> {
-        let interval = Self { lower, upper };
-        (interval.first() <= interval.last()).then_some(interval)
-    }
-
-    fn point(ordinal: i64) -> Self {
-        Self { lower: Edge::Closed(ordinal), upper: Edge::Closed(ordinal) }
-    }
-}
-
-fn merge(mut intervals: Vec<Interval>) -> Vec<Interval> {
-    intervals.sort_by_key(|interval| interval.first());
-    let mut merged: Vec<Interval> = Vec::with_capacity(intervals.len());
-    for next in intervals {
-        match merged.last_mut() {
-            Some(current) if next.first() <= current.last().saturating_add(1) => {
-                if next.last() > current.last() {
-                    current.upper = next.upper;
-                }
-            }
-            Some(_) | None => merged.push(next),
-        }
-    }
-    merged
-}
-
-// PostgreSQL: converts a date to an instant at most the zone's largest UTC offset away from its
-// local midnight, so a date whose midnight lies more than that offset below the instant converts
-// to something smaller and one more than that offset above it to something larger; only the few
-// dates in between need converting one by one.
-fn date_preimage(
-    op: ComparisonOp,
-    instant: Timestamp,
-    session: &SessionSettings,
-) -> Result<Vec<Interval>, TemporalError> {
-    let (min, max) = TemporalType::Date.finite_ordinals();
-    let radius = ZoneRules::MAX_NAMED_OFFSET_MICROS;
-    let day_of = |micros: i64| micros.div_euclid(MICROS_PER_DAY).clamp(min, max);
-    let first = day_of(instant.micros().saturating_sub(radius));
-    let last = day_of(instant.micros().saturating_add(radius));
-    let mut intervals = outer_intervals(op, TemporalType::Date, first, last);
-    for days in first..=last {
-        if op.holds(TemporalValue::Date(date_at(days)).cmp_as_instant(instant, session)?) {
-            intervals.push(Interval::point(days));
-        }
-    }
-    Ok(intervals)
-}
-
-fn timestamp_preimage(
-    op: ComparisonOp,
-    instant: i64,
-    rules: &ZoneRules,
-) -> Result<Option<Vec<Interval>>, TemporalError> {
-    let breakpoints = local_breakpoints(rules, instant)?;
-    if breakpoints.is_empty() {
-        return Ok(None);
-    }
-    let (first, last) = TemporalType::Timestamp.finite_ordinals();
-    let mut intervals = outer_intervals(op, TemporalType::Timestamp, first, last);
-    for piece in pieces(rules, &breakpoints, instant) {
-        intervals.extend(piece.solutions(op, instant).into_iter().flatten());
-    }
-    Ok(Some(intervals))
-}
-
-/// The values below `first` and above `last` for which `op` holds, given that they convert to
-/// instants below and above the compared instant respectively.
-fn outer_intervals(op: ComparisonOp, ty: TemporalType, first: i64, last: i64) -> Vec<Interval> {
-    let (lowest, highest) = (ty.neg_infinity_ordinal(), ty.infinity_ordinal());
-    let below = Interval::new(Edge::Closed(lowest), Edge::Closed(first.saturating_sub(1)))
-        .filter(|_| op.holds(Ordering::Less));
-    let above = Interval::new(Edge::Closed(last.saturating_add(1)), Edge::Closed(highest))
-        .filter(|_| op.holds(Ordering::Greater));
-    below.into_iter().chain(above).collect()
-}
-
-// PostgreSQL: A forward transition skips the local times from `instant + offset before` up to
-// `instant + offset after`, a backward one repeats them; PostgreSQL's DetermineTimeZoneOffset
-// switches to the offset after the transition somewhere in that span, and since it only looks
-// at the first transition later than the local time minus one day, also one day after the
-// transition.
-fn local_breakpoints(rules: &ZoneRules, instant: i64) -> Result<BTreeSet<i64>, TemporalError> {
-    let clamp =
-        |micros: i64| timestamp_at(micros.clamp(Timestamp::MIN.micros(), Timestamp::MAX.micros()));
-    let start = clamp(instant.saturating_sub(TRANSITION_SEARCH_RADIUS));
-    let end = clamp(instant.saturating_add(TRANSITION_SEARCH_RADIUS));
-    let mut breakpoints = BTreeSet::new();
-    for transition in rules.transitions_between(start, end) {
-        breakpoints.insert(rules.instant_to_local(transition)?.micros());
-        if let Some(previous) = transition.checked_add_micros(-1) {
-            breakpoints.insert(rules.instant_to_local(previous)?.micros().saturating_add(1));
-        }
-        breakpoints.insert(transition.micros().saturating_add(MICROS_PER_DAY));
-    }
-    breakpoints
-        .retain(|local| *local > Timestamp::MIN.micros() && *local <= Timestamp::MAX.micros());
-    Ok(breakpoints)
-}
-
-/// The pieces between breakpoints, each with the offset its local times nearest `instant` are
-/// read with: only those can compare differently under another offset.
-fn pieces(rules: &ZoneRules, breakpoints: &BTreeSet<i64>, instant: i64) -> Vec<Piece> {
-    let starts = std::iter::once(Timestamp::MIN.micros()).chain(breakpoints.iter().copied());
-    let ends = breakpoints.iter().copied().chain(std::iter::once(Timestamp::MAX.micros() + 1));
-    let piece = |(start, end): (i64, i64)| {
-        let probe = instant.max(start).min(end - 1);
-        Piece { start, end, offset: rules.offset_of_local(probe).micros_east() }
+/// Whether a predicate built by [`Preimage::predicate`] or a plain comparison holds for `value`.
+#[cfg(test)]
+pub(super) fn holds(predicate: &ScalarExpression, value: TemporalValue) -> bool {
+    use BinaryOp::{
+        Add, And, Coalesce, Eq, Gt, Gte, ILike, Like, Lt, Lte, Mul, Neq, Or, Sub, TextBefore, When,
     };
-    starts.zip(ends).map(piece).collect()
-}
-
-impl Piece {
-    /// The local times of this piece whose conversion compares with `instant` as `op`: the
-    /// conversion subtracts one offset throughout the piece, so it is increasing there and the
-    /// local time that converts to `instant` splits the piece.
-    fn solutions(self, op: ComparisonOp, instant: i64) -> [Option<Interval>; 2] {
-        let local = instant.saturating_add(self.offset);
-        match op {
-            ComparisonOp::Lt => [self.below(Edge::Open(local)), None],
-            ComparisonOp::Lte => [self.below(Edge::Closed(local)), None],
-            ComparisonOp::Gt => [self.above(Edge::Open(local)), None],
-            ComparisonOp::Gte => [self.above(Edge::Closed(local)), None],
-            ComparisonOp::Eq => [self.contains(local).then(|| Interval::point(local)), None],
-            ComparisonOp::Neq => [self.below(Edge::Open(local)), self.above(Edge::Open(local))],
+    let ScalarExpression::Binary { op, left, right } = predicate else {
+        panic!("unexpected predicate {predicate}");
+    };
+    match op {
+        And => holds(left, value) && holds(right, value),
+        Or => holds(left, value) || holds(right, value),
+        Eq | Neq | Lt | Lte | Gt | Gte | TextBefore | Like | ILike | Add | Sub | Mul | Coalesce
+        | When => {
+            let ScalarExpression::Literal(literal) = right.as_ref() else {
+                panic!("unexpected comparison {predicate}");
+            };
+            let bound = TemporalValue::from_literal(literal).expect("temporal literal");
+            let op = OPS.into_iter().find(|cmp| cmp.binary_op() == *op).expect("comparison");
+            op.holds(value.cmp(&bound))
         }
-    }
-
-    const fn contains(self, local: i64) -> bool {
-        self.start <= local && local < self.end
-    }
-
-    fn below(self, upper: Edge) -> Option<Interval> {
-        let piece_end = Edge::Open(self.end);
-        let upper = if upper.last_member() < piece_end.last_member() { upper } else { piece_end };
-        Interval::new(Edge::Closed(self.start), upper)
-    }
-
-    fn above(self, lower: Edge) -> Option<Interval> {
-        let piece_start = Edge::Closed(self.start);
-        let lower =
-            if lower.first_member() > piece_start.first_member() { lower } else { piece_start };
-        Interval::new(lower, Edge::Open(self.end))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Ordering;
     use std::collections::BTreeSet;
 
     use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
     use sqlws_ir::{
-        BinaryOp, CivilDate, CivilTime, ColumnName, ColumnRef, Date, ScalarExpression, Timestamp,
+        CivilDate, CivilTime, ColumnName, ColumnRef, Date, ScalarExpression, Timestamp,
     };
 
-    use super::Preimage;
+    use super::{OPS, Preimage, holds};
     use crate::lower::compare::comparison_bound;
+    use crate::lower::computed::{shift_steps, trunc_steps};
     use crate::lower::operators::ComparisonOp;
-    use crate::lower::temporal::{TemporalType, TemporalValue};
-    use crate::temporal::{SessionSettings, SessionTimeZone, UtcOffset, ZoneRules};
-
-    const OPS: [ComparisonOp; 6] = {
-        use ComparisonOp::{Eq, Gt, Gte, Lt, Lte, Neq};
-        [Eq, Neq, Lt, Lte, Gt, Gte]
+    use crate::lower::temporal::{Placement, TemporalType, TemporalValue, conversion_steps};
+    use crate::temporal::{
+        Grid, Interval, SessionSettings, SessionTimeZone, Step, TimeUnit, UtcOffset, ZoneRules,
     };
+
     const MICROS_PER_MINUTE: i64 = 60 * MICROS_PER_SECOND;
     const MICROS_PER_HOUR: i64 = 60 * MICROS_PER_MINUTE;
     const LARGE_OFFSET_DAYLIGHT_ZONES: [&str; 3] =
@@ -413,40 +253,38 @@ mod tests {
         ScalarExpression::Column(ColumnRef::unqualified(ColumnName::new("c")))
     }
 
+    fn converted(
+        ty: TemporalType,
+        op: ComparisonOp,
+        instant: Timestamp,
+        session: &SessionSettings,
+    ) -> Preimage {
+        let steps = conversion_steps(ty, TemporalType::TimestampTz, session).expect("known zone");
+        Preimage::of(ty, &steps, op, TemporalValue::TimestampTz(instant))
+    }
+
+    fn shifted(
+        ty: TemporalType,
+        op: ComparisonOp,
+        instant: Timestamp,
+        session: &SessionSettings,
+    ) -> (ComparisonOp, TemporalValue) {
+        let placement = TemporalValue::TimestampTz(instant).place_in(ty, session).expect("placed");
+        comparison_bound(op, placement)
+    }
+
     fn lowered(
         ty: TemporalType,
         op: ComparisonOp,
         instant: Timestamp,
         session: &SessionSettings,
     ) -> ScalarExpression {
-        let placement = TemporalValue::TimestampTz(instant).place_in(ty, session).expect("placed");
-        let (bound_op, bound) = comparison_bound(op, placement);
-        let preimage = Preimage::of_zone_conversion(ty, op, instant, session).expect("converted");
-        match preimage {
-            Some(exact) if !exact.matches_comparison(bound_op, bound) => exact.predicate(&column()),
-            Some(_) | None => bound_op.apply(column(), ScalarExpression::Literal(bound.literal())),
+        let (bound_op, bound) = shifted(ty, op, instant, session);
+        let exact = converted(ty, op, instant, session);
+        if exact.matches_comparison(bound_op, bound) {
+            return bound_op.apply(column(), bound.expr());
         }
-    }
-
-    fn holds(predicate: &ScalarExpression, value: TemporalValue) -> bool {
-        use BinaryOp::{
-            Add, And, Coalesce, Eq, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore,
-        };
-        let ScalarExpression::Binary { op, left, right } = predicate else {
-            panic!("unexpected predicate {predicate}");
-        };
-        match op {
-            And => holds(left, value) && holds(right, value),
-            Or => holds(left, value) || holds(right, value),
-            Eq | Neq | Lt | Lte | Gt | Gte | TextBefore | Like | ILike | Add | Sub | Coalesce => {
-                let ScalarExpression::Literal(literal) = right.as_ref() else {
-                    panic!("unexpected comparison {predicate}");
-                };
-                let bound = TemporalValue::from_literal(literal).expect("temporal literal");
-                let op = OPS.into_iter().find(|cmp| cmp.binary_op() == *op).expect("comparison");
-                op.holds(value.cmp(&bound))
-            }
-        }
+        exact.predicate(&column())
     }
 
     fn transitions(rules: &ZoneRules, from: Timestamp, to: Timestamp) -> Vec<(i64, i64, i64)> {
@@ -518,8 +356,16 @@ mod tests {
             TemporalType::Timestamp => probed_locals(rules, instant),
             TemporalType::TimestampTz => panic!("a timestamptz column compares without a preimage"),
         };
-        let as_instant =
-            |value: &TemporalValue| value.cmp_as_instant(instant, session).expect("comparable");
+        let as_instant = |value: &TemporalValue| match value
+            .place_in(TemporalType::TimestampTz, session)
+            .expect("placed")
+        {
+            Placement::Exact(value) => value.cmp(&TemporalValue::TimestampTz(instant)),
+            Placement::Between { below, .. } if below >= TemporalValue::TimestampTz(instant) => {
+                Ordering::Greater
+            }
+            Placement::Between { .. } => Ordering::Less,
+        };
         let orderings: Vec<_> = values.iter().map(as_instant).collect();
         for op in OPS {
             let predicate = lowered(ty, op, instant, session);
@@ -543,6 +389,151 @@ mod tests {
         for instant in instants {
             assert_lowering_matches(&session, &rules, ty, instant);
         }
+    }
+
+    const SHIFTS: [&str; 8] = [
+        "1 month",
+        "-1 month",
+        "1 year 1 day",
+        "1 day",
+        "-1 day",
+        "24 hours",
+        "-3 months 2 days -90 minutes",
+        "1 month -30 days",
+    ];
+    const BINS: [(&str, &str); 3] =
+        [("7 hours", "2000-01-01"), ("1 day", "2030-01-01 00:00:01"), ("61 seconds", "2026-03-08")];
+
+    /// Computations from `ty`, each with the type of its result.
+    fn computations(ty: TemporalType, session: &SessionSettings) -> Vec<(TemporalType, Vec<Step>)> {
+        let widened = ty.max(TemporalType::Timestamp);
+        let from_source =
+            |steps: Vec<Step>| [conversion_steps(ty, widened, session).unwrap(), steps].concat();
+        let shifts = SHIFTS.map(|text| {
+            let interval = Interval::parse(text, None).expect("interval");
+            shift_steps(widened, interval, session).expect("known zone")
+        });
+        let units = [TimeUnit::Minute, TimeUnit::Hour, TimeUnit::Day, TimeUnit::Week]
+            .into_iter()
+            .chain([TimeUnit::Month, TimeUnit::Quarter, TimeUnit::Decade, TimeUnit::Millennium]);
+        let truncated = units.map(|unit| {
+            if widened == TemporalType::Timestamp {
+                return vec![Step::Floor(unit.grid()), Step::CheckRange];
+            }
+            trunc_steps(unit, session.zone_rules().expect("known zone"))
+        });
+        let binned = BINS.map(|(stride, origin)| {
+            let stride = Interval::parse(stride, None).expect("interval");
+            let stride = i64::from(stride.days) * MICROS_PER_DAY + stride.micros;
+            let origin = TemporalValue::parse(widened, origin, session).expect("origin");
+            let origin = origin.finite_count().expect("finite");
+            vec![Step::Floor(Grid::Micros { stride, origin }), Step::CheckRange]
+        });
+        let mut chains: Vec<_> =
+            shifts.into_iter().chain(truncated).chain(binned).map(from_source).collect();
+        let first_shift = chains.first().cloned().expect("a shift");
+        chains.push(
+            [first_shift, trunc_steps(TimeUnit::Day, session.zone_rules().unwrap())].concat(),
+        );
+        let mut computations: Vec<_> = chains.into_iter().map(|steps| (widened, steps)).collect();
+        for target in [TemporalType::Date, TemporalType::Timestamp, TemporalType::TimestampTz] {
+            computations.push((target, conversion_steps(ty, target, session).expect("known zone")));
+        }
+        computations
+    }
+
+    fn sources(ty: TemporalType, session: &SessionSettings, year: i32) -> Vec<TemporalValue> {
+        let rules = session.zone_rules().expect("known zone");
+        let transitions = rules.transitions_between(utc(year, 1, 1), utc(year + 1, 1, 1));
+        let month_ends = (28..=31).map(|day| utc(2024, 1, day)).chain([utc(2025, 2, 28)]);
+        let instants = transitions.into_iter().chain(month_ends).chain([utc(1999, 12, 31)]);
+        let nudged = instants.flat_map(|instant| {
+            [-MICROS_PER_DAY, -1, 0, 30 * MICROS_PER_MINUTE]
+                .map(|nudge| instant.checked_add_micros(nudge).expect("in range"))
+        });
+        nudged
+            .map(|instant| TemporalValue::TimestampTz(instant).cast(ty, session).expect("in range"))
+            .chain([ty.neg_infinity(), ty.infinity()])
+            .collect()
+    }
+
+    /// The results of the computation at `sources`, and the values right after them.
+    fn bounds(
+        (result, steps): &(TemporalType, Vec<Step>),
+        sources: &[TemporalValue],
+    ) -> Vec<TemporalValue> {
+        let results =
+            sources.iter().map(|source| source.through(steps, *result).expect("in range"));
+        let with_next = results.flat_map(|bound| {
+            let after = bound.finite_count().and_then(|count| result.finite_value(count + 1));
+            [Some(bound), after]
+        });
+        with_next.flatten().collect()
+    }
+
+    /// Asserts that the preimage of `computed OP bound` holds exactly where evaluating the
+    /// computation says so, at both sides of every edge of the preimage and at `sources`.
+    fn assert_preimages_are_exact(
+        ty: TemporalType,
+        computation: &(TemporalType, Vec<Step>),
+        sources: &[TemporalValue],
+        zone: &str,
+    ) {
+        let (result, steps) = computation;
+        let bounds = bounds(computation, sources).into_iter();
+        for (bound, op) in bounds.flat_map(|bound| OPS.map(|op| (bound, op))) {
+            let preimage = Preimage::of(ty, steps, op, bound);
+            let predicate = preimage.predicate(&column());
+            let edges = preimage.intervals.iter().flat_map(|interval| {
+                [interval.first - 1, interval.first, interval.last, interval.last + 1]
+            });
+            let values = edges.map(|ordinal| ty.value_at(ordinal)).chain(sources.iter().copied());
+            for (value, computed) in
+                values.filter_map(|value| Some((value, value.through(steps, *result).ok()?)))
+            {
+                assert_eq!(
+                    holds(&predicate, value),
+                    op.holds(computed.cmp(&bound)),
+                    "{zone}: {steps:?} {op:?} {bound:?} lowered to {predicate}, at {value:?}"
+                );
+            }
+        }
+    }
+
+    fn assert_computations(zone: &str, year: i32) {
+        let session = session(zone);
+        for ty in [TemporalType::Date, TemporalType::Timestamp, TemporalType::TimestampTz] {
+            let sources = sources(ty, &session, year);
+            for computation in computations(ty, &session) {
+                assert_preimages_are_exact(ty, &computation, &sources, zone);
+            }
+        }
+    }
+
+    #[test]
+    fn computed_preimages_match_evaluation_without_daylight_saving() {
+        assert_computations("UTC", 2026);
+        assert_computations("Asia/Kathmandu", 1986);
+    }
+
+    #[test]
+    fn computed_preimages_match_evaluation_where_an_hour_is_skipped_at_night() {
+        assert_computations("America/New_York", 2026);
+    }
+
+    #[test]
+    fn computed_preimages_match_evaluation_where_midnight_is_skipped() {
+        assert_computations("America/Sao_Paulo", 2018);
+    }
+
+    #[test]
+    fn computed_preimages_match_evaluation_where_half_an_hour_is_skipped() {
+        assert_computations("Australia/Lord_Howe", 2026);
+    }
+
+    #[test]
+    fn computed_preimages_match_evaluation_where_a_whole_day_is_skipped() {
+        assert_computations("Pacific/Apia", 2011);
     }
 
     #[test]
@@ -594,8 +585,10 @@ mod tests {
         let columns = [TemporalType::Date, TemporalType::Timestamp];
         for session in sessions {
             for (op, ty) in OPS.into_iter().flat_map(|op| columns.map(|ty| (op, ty))) {
-                let preimage = Preimage::of_zone_conversion(ty, op, utc(2026, 3, 8), &session);
-                assert_eq!(preimage, Ok(None), "{:?}", session.time_zone);
+                let instant = utc(2026, 3, 8);
+                let (bound_op, bound) = shifted(ty, op, instant, &session);
+                let exact = converted(ty, op, instant, &session);
+                assert!(exact.matches_comparison(bound_op, bound), "{:?}", session.time_zone);
             }
         }
     }

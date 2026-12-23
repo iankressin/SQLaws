@@ -26,10 +26,10 @@ pub use directives::{
     DirectiveTokenKind, QueryDirectives, SpannedLaw, directive_help, directive_laws,
     parse_sql_directives, scan_directives,
 };
-pub use error::FrontendError;
+pub use error::{Cutoff, FrontendError};
 pub use lower::{
     CastType, JoinSide, JoinUsingError, LoweredQuery, MalformedRangeDetail, RangeError, RangeType,
-    check_sql_syntax, parse_and_lower_sql,
+    SetOperationError, check_sql_syntax, parse_and_lower_sql,
 };
 pub use numeric::{IntegerTarget, NumericError};
 pub use prepare::{PreparedQuery, prepare_query, prepare_query_with_loader};
@@ -39,7 +39,8 @@ pub use schema::{SchemaSpec, parse_schema_toml};
 pub use span::{TextSpan, diagnostic_span};
 pub use sqlws_laws::{Evidence, accepts_operands};
 pub use temporal::{
-    DateOrder, SessionSettings, SessionTimeZone, TemporalError, TextCollation, UtcOffset,
+    DateOrder, IntervalError, SessionSettings, SessionTimeZone, TemporalError, TextCollation,
+    UtcOffset,
 };
 
 /// # Errors

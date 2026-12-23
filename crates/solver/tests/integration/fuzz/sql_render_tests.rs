@@ -1,7 +1,7 @@
 use sqlws_ir::CellValue::{Int, Null};
 
 use super::sql_render::render_sql;
-use super::temporal_pool::{date_pool, timestamp_pool};
+use super::temporal_pool::{civil_step_pool, date_pool, timestamp_pool, total_field_pool};
 use crate::support::prelude::*;
 
 #[test]
@@ -30,6 +30,7 @@ fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
             (is_null(col("x")), "in"),
             (is_not_null(col("x")), "inn"),
             (add(col("x"), col("y")), "sum_xy"),
+            (mul(col("x"), add(col("y"), int_lit(-2))), "product"),
         ],
     );
     let expected = concat!(
@@ -39,7 +40,8 @@ fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
         r#"CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
         r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "tn", "#,
         r#"NOT "t""1"."f" AS "un", -"t""1"."x" AS "ug", "t""1"."x" IS NULL AS "in", "#,
-        r#""t""1"."x" IS NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy" "#,
+        r#""t""1"."x" IS NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy", "#,
+        r#""t""1"."x" * ("t""1"."y" + -2) AS "product" "#,
         r#"FROM "public"."a""b" AS "t""1""#,
     );
     db(&[("a\"b", "f bool, x int, y int", "")]).assert_renders(&plan, expected);
@@ -83,6 +85,22 @@ fn case_renders_and_takes_the_first_true_branch_in_duckdb() {
     let rows = "'big' NULL; 'big' NULL; NULL -1; 'none' NULL; 'none' NULL";
     db.assert_replays(&plan, "size nested", rows);
     db.emptied().assert_replays(&plan, "size nested", "");
+}
+
+#[test]
+fn rounding_casts_render_and_replay_with_ties_nulls_duplicates_and_no_rows() {
+    let db = db(&[("t", "x numeric(4,2)", "2.5; -2.5; 2.25; -2.25; 3.0; NULL; NULL")]);
+    let tenths = NumericTypmod::new(38, 1).expect("a valid typmod");
+    let items = vec![
+        (unary(UnaryOp::CastToInt, ucol("x")), "whole"),
+        (unary(UnaryOp::CastToNumeric(tenths), ucol("x")), "tenths"),
+    ];
+    let plan = project(scan("t", None), items);
+    let casts = r#"CAST("x" AS HUGEINT) AS "whole", CAST("x" AS numeric(38,1)) AS "tenths""#;
+    db.assert_renders(&plan, &format!(r#"SELECT {casts} FROM "public"."t""#));
+    let rounded = "3 2.5; -3 -2.5; 2 2.3; -2 -2.3; 3 3.0; NULL NULL; NULL NULL";
+    db.assert_replays(&plan, "whole tenths", rounded);
+    db.emptied().assert_replays(&plan, "whole tenths", "");
 }
 
 #[test]
@@ -244,6 +262,29 @@ fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
 }
 
 #[test]
+fn render_sql_full_joins_keep_unmatched_rows_of_both_sides() {
+    let db = db(&[
+        ("t0", "k int, x int not null", "1 10; 1 11; 2 12; NULL 13"),
+        ("t1", "k int, y int not null", "1 20; 1 21; 3 22; NULL 23"),
+    ]);
+    let full = |on| {
+        let joined = join(JoinKind::Full, scan("t0", Some("a")), scan("t1", Some("b")), on);
+        project(joined, vec![(qcol("a", "x"), "x"), (qcol("b", "y"), "y")])
+    };
+    let plan = full(eq(qcol("a", "k"), qcol("b", "k")));
+    let expected = concat!(
+        r#"SELECT "a"."x" AS "x", "b"."y" AS "y" FROM "public"."t0" AS "a" "#,
+        r#"FULL JOIN "public"."t1" AS "b" ON ("a"."k" = "b"."k")"#,
+    );
+    db.assert_renders(&plan, expected);
+    let unmatched = "12 NULL; 13 NULL; NULL 22; NULL 23";
+    db.assert_replays(&plan, "x y", &format!("10 20; 10 21; 11 20; 11 21; {unmatched}"));
+    let disjoint = "10 NULL; 11 NULL; 12 NULL; 13 NULL; NULL 20; NULL 21; NULL 22; NULL 23";
+    db.assert_replays(&full(bool_lit(false)), "x y", disjoint);
+    db.emptied().assert_replays(&plan, "x y", "");
+}
+
+#[test]
 fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
     let stamps = timestamp_pool();
     let dates = date_pool().into_iter().map(|at| (Literal::Date(at), CellValue::Date(at)));
@@ -256,6 +297,31 @@ fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
     let plan = project(scan("t", None), items.collect());
     let expected = table_rows(&alias_refs, vec![Row { cells }]);
     db(&[("t", "x int not null", "1")]).assert_replays_to(&plan, &expected);
+}
+
+#[test]
+fn duckdb_evaluates_every_drawn_time_function_as_the_ir_defines_it() {
+    let steps = civil_step_pool().into_iter().map(TimeOp::Map);
+    let fields = total_field_pool().into_iter().map(TimeOp::Extract);
+    let ops: Vec<TimeOp> =
+        steps.chain(fields).chain([TimeOp::ToDate, TimeOp::ToTimestampTz]).collect();
+    let aliases: Vec<String> = (0..ops.len()).map(|idx| format!("v{idx}")).collect();
+    let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
+    let computed = ops.iter().map(|op| unary(UnaryOp::Time(op.clone()), ucol("x")));
+    let items = computed.zip(alias_refs.iter().copied()).collect();
+    let plan = project(scan("t", None), items);
+    let inside_the_steps = [civil_timestamp(2024, 2, 29, 23), civil_timestamp(2099, 12, 31, 23)];
+    let stamps = timestamp_pool().into_iter().chain(inside_the_steps).map(CellValue::Timestamp);
+    let inputs: Vec<CellValue> = stamps.chain([Null]).collect();
+    let results = inputs.iter().map(|input| {
+        let cells = ops.iter().map(|op| op.apply(input).expect("a drawn step stays in range"));
+        Row { cells: cells.collect() }
+    });
+    let expected = table_rows(&alias_refs, results.collect());
+    let catalog = tables(&[("t", "x timestamp")]);
+    let rows = inputs.iter().map(|input| row([input.clone()])).collect();
+    let db = Db { catalog, tables: [(table_name("t"), table_rows(&["x"], rows))].into() };
+    db.assert_replays_to(&plan, &expected);
 }
 
 #[test]
@@ -426,10 +492,29 @@ fn duckdb_evaluates_rendered_mixed_int_numeric_arithmetic_and_sums_exactly() {
 fn renders_ordered_limit_with_hidden_qualified_key_and_explicit_nulls() {
     let (direction, nulls) = (SortDirection::Desc, NullPlacement::First);
     let key = OrderKey { expr: qcol("a", "k"), direction, nulls };
-    let limit = OrderedLimit { id: LimitId(1), count: 1, keys: vec![key] };
-    let limited = RelationalExpression::Limit { input: Box::new(scan("t", Some("a"))), limit };
-    let plan = project(limited, vec![(qcol("a", "x"), "x")]);
-    db(&[("t", "x int not null, k int", "1 9; 2 NULL")]).assert_replays(&plan, "x", "2");
+    let top = |partition, count| {
+        let limit = OrderedLimit { id: LimitId(1), partition, count, keys: vec![key.clone()] };
+        let limited = RelationalExpression::Limit { input: Box::new(scan("t", Some("a"))), limit };
+        project(limited, vec![(qcol("a", "x"), "x")])
+    };
+    db(&[("t", "x int not null, k int", "1 9; 2 NULL")]).assert_replays(&top(vec![], 1), "x", "2");
+
+    let teams = db(&[(
+        "t",
+        "g int, x int not null, k int",
+        "NULL 1 9; NULL 2 NULL; NULL 3 8; 1 4 5; 1 5 6; 1 6 4; 2 7 1",
+    )]);
+    for (count, expected) in [(0, ""), (1, "2; 5; 7"), (2, "1; 2; 4; 5; 7"), (9, "1;2;3;4;5;6;7")] {
+        teams.assert_replays(&top(vec![qcol("a", "g")], count), "x", expected);
+    }
+    teams.emptied().assert_replays(&top(vec![qcol("a", "g")], 1), "x", "");
+}
+
+#[test]
+fn renders_a_cutoff_per_group_without_sort_keys() {
+    let limit = OrderedLimit { id: LimitId(1), partition: vec![ucol("x")], count: 1, keys: vec![] };
+    let plan = RelationalExpression::Limit { input: Box::new(scan("t", None)), limit };
+    db(&[("t", "x int", "1; 1; NULL; NULL; 2")]).assert_replays(&plan, "x", "1; NULL; 2");
 }
 
 #[test]
@@ -441,6 +526,40 @@ fn renders_count_distinct_without_changing_other_aggregates() {
     ];
     let plan = aggregate(scan("t", None), vec![], aggregates);
     db(&[("t", "v int", "5; 5; NULL")]).assert_replays(&plan, "n all_n total", "1 2 10");
+}
+
+#[test]
+fn renders_unions_as_whole_queries_and_as_named_subqueries() {
+    let db = db(&[("a", "x int, k int", "1 5; 1 5; NULL 6"), ("b", "y int", "1; NULL; 3")]);
+    let branches = || {
+        union_all(
+            project_columns(scan("a", None), &["x"]),
+            project_columns(scan("b", None), &["y"]),
+        )
+    };
+    let sql =
+        r#"(SELECT "x" AS "x" FROM "public"."a") UNION ALL (SELECT "y" AS "y" FROM "public"."b")"#;
+    db.assert_renders(&branches(), sql);
+    db.assert_replays(&branches(), "x", "1; 1; NULL; 1; NULL; 3");
+    db.emptied().assert_replays(&branches(), "x", "");
+    db.assert_renders(
+        &distinct(branches()),
+        &format!(r#"SELECT DISTINCT * FROM ({sql}) AS "__sub0""#),
+    );
+    db.assert_replays(&distinct(branches()), "x", "1; NULL; 3");
+
+    let counted = aggregate(branches(), vec![uref("x")], vec![agg_count_star("n")]);
+    db.assert_replays(&counted, "x n", "1 3; NULL 2; 3 1");
+    let key =
+        OrderKey { expr: ucol("x"), direction: SortDirection::Desc, nulls: NullPlacement::Last };
+    let limit = OrderedLimit { id: LimitId(0), partition: Vec::new(), count: 2, keys: vec![key] };
+    let top = RelationalExpression::Limit { input: Box::new(branches()), limit };
+    db.assert_replays(&top, "x", "3; 1");
+    db.assert_replays(&union_all(top, branches()), "x", "3; 1; 1; 1; NULL; 1; NULL; 3");
+    let on = eq(qcol("u", "x"), qcol("b", "y"));
+    let filtered = filter(rename(branches(), "u"), is_not_null(qcol("u", "x")));
+    let joined = join(JoinKind::Inner, filtered, scan("b", None), on);
+    db.assert_replays(&project(joined, vec![(qcol("u", "x"), "x")]), "x", "1; 1; 1; 3");
 }
 
 #[test]

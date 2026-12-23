@@ -10,6 +10,7 @@ use crate::names::{ColumnName, ColumnRef, RelationName, TableName, TableQualifie
 use crate::pattern::TextPattern;
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
 use crate::schema::{Catalog, ColumnType, OutputColumn, OutputSchema, SqlType, TableSchema};
+use crate::time_op::TimeOp;
 
 /// # Errors
 /// Returns [`IrError`] if any catalog table defines duplicate column names.
@@ -119,7 +120,9 @@ pub fn validate_plan(
     catalog: &Catalog,
     plan: &RelationalExpression,
 ) -> Result<OutputSchema, IrError> {
-    use RelationalExpression::{Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan};
+    use RelationalExpression::{
+        Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan, UnionAll,
+    };
     match plan {
         Scan { table, alias } => {
             let table_schema =
@@ -139,14 +142,20 @@ pub fn validate_plan(
             let right_schema = validate_plan(catalog, right)?;
             join_schema(*kind, left_schema, right_schema, on)
         }
+        UnionAll { left, right } => {
+            union_all_schema(&validate_plan(catalog, left)?, &validate_plan(catalog, right)?)
+        }
         Aggregate { input, group_by, aggregates } => {
             aggregate_schema(&validate_plan(catalog, input)?, group_by, aggregates)
         }
         Distinct { input } => validate_plan(catalog, input),
         Limit { input, limit } => {
             let schema = validate_plan(catalog, input)?;
-            if limit.keys.is_empty() {
+            if limit.partition.is_empty() && limit.keys.is_empty() {
                 return Err(IrError::EmptyOrder);
+            }
+            for expr in &limit.partition {
+                typecheck_expression(&schema, expr)?;
             }
             for key in &limit.keys {
                 let ty = typecheck_expression(&schema, &key.expr)?.sql().unwrap_or(SqlType::Text);
@@ -196,17 +205,58 @@ pub fn join_schema(
     }
     let left_output = match kind {
         JoinKind::Semi | JoinKind::Anti => Some(left.clone()),
-        JoinKind::Inner | JoinKind::Left => None,
+        JoinKind::Inner | JoinKind::Left | JoinKind::Full => None,
     };
     // SQL: LEFT JOIN emits NULL-padded right columns when no right row satisfies the ON predicate.
-    let null_padded = kind == JoinKind::Left;
-    let pad = |col: OutputColumn| OutputColumn { nullable: col.nullable || null_padded, ..col };
-    let right_columns = right.columns.into_iter().map(pad);
+    // SQL: FULL JOIN also emits NULL-padded left columns for each unmatched right row.
+    let pad_left = kind == JoinKind::Full;
+    let pad_right = matches!(kind, JoinKind::Left | JoinKind::Full);
+    let pad = |col: OutputColumn, padded| OutputColumn { nullable: col.nullable || padded, ..col };
+    let left_columns = left.columns.into_iter().map(|col| pad(col, pad_left));
+    let right_columns = right.columns.into_iter().map(|col| pad(col, pad_right));
     let scopes = left_qualifiers.into_iter().chain(right_qualifiers).collect();
-    let combined =
-        OutputSchema::with_scopes(left.columns.into_iter().chain(right_columns).collect(), scopes);
+    let combined = OutputSchema::with_scopes(left_columns.chain(right_columns).collect(), scopes);
     validate_predicate(&combined, on)?;
     Ok(left_output.unwrap_or(combined))
+}
+
+/// The columns `UNION ALL` returns: the left names, each column nullable if either side is.
+///
+/// # Errors
+/// Returns [`IrError::UnionWidthMismatch`] if the inputs have different column counts,
+/// [`IrError::DuplicateColumnName`] if two left columns share a name, or
+/// [`IrError::TypeMismatch`] for the first pair of columns whose SQL types differ.
+pub fn union_all_schema(
+    left: &OutputSchema,
+    right: &OutputSchema,
+) -> Result<OutputSchema, IrError> {
+    let (left_width, right_width) = (left.columns.len(), right.columns.len());
+    if left_width != right_width {
+        return Err(IrError::UnionWidthMismatch { left: left_width, right: right_width });
+    }
+    let mut seen_names = BTreeSet::new();
+    let columns = left
+        .columns
+        .iter()
+        .zip(&right.columns)
+        .map(|(first, second)| {
+            claim_unique_name(&mut seen_names, &first.name)?;
+            let (expected, actual) = (first.ty.sql, second.ty.sql);
+            if expected != actual {
+                let context = TypeContext::UnionColumn;
+                return Err(IrError::TypeMismatch { expected, actual, context });
+            }
+            // PostgreSQL: a result column keeps a precision and scale only if both inputs share it.
+            let ty = ColumnType {
+                sql: expected,
+                typmod: first.ty.typmod.filter(|typmod| Some(*typmod) == second.ty.typmod),
+                collation: first.ty.collation.filter(|name| Some(*name) == second.ty.collation),
+            };
+            let nullable = first.nullable || second.nullable;
+            Ok(OutputColumn { qualifier: None, name: first.name.clone(), ty, nullable })
+        })
+        .collect::<Result<_, IrError>>()?;
+    Ok(OutputSchema::with_scopes(columns, BTreeSet::new()))
 }
 
 /// The schema of a projection of `items` over `input`.
@@ -320,7 +370,7 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
             Ok(lit.sql_type().map_or(Typed::UNTYPED_NULL, |ty| Typed::known(ty, lit.is_null())))
         }
         ScalarExpression::Unary { op, expr } => {
-            typecheck_unary(*op, typecheck_expression(schema, expr)?)
+            typecheck_unary(op, typecheck_expression(schema, expr)?)
         }
         ScalarExpression::Binary { op, left, right } => {
             if let Some(case) = op.pattern_case() {
@@ -369,17 +419,49 @@ fn typecheck_case(
     Ok(Typed::known(ty, values.iter().any(|value| value.nullable)))
 }
 
-fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
-    let (ty, context) = match op {
-        UnaryOp::Not => (SqlType::Bool, TypeContext::NotOperand),
+fn typecheck_unary(op: &UnaryOp, operand: Typed) -> Result<Typed, IrError> {
+    let (operand_ty, result_ty, context) = match op {
+        UnaryOp::Not => (SqlType::Bool, SqlType::Bool.into(), TypeContext::NotOperand),
         UnaryOp::Neg => {
-            (arithmetic_operand_type(&[operand.sql()]), TypeContext::UnaryNegationOperand)
+            let ty = arithmetic_operand_type(&[operand.sql()]);
+            (ty, ty.into(), TypeContext::UnaryNegationOperand)
+        }
+        UnaryOp::CastToInt => {
+            (SqlType::Numeric, SqlType::Int.into(), TypeContext::ArithmeticOperand)
+        }
+        UnaryOp::CastToNumeric(typmod) => {
+            let ty = ColumnType::numeric(Some(*typmod));
+            (SqlType::Numeric, ty, TypeContext::ArithmeticOperand)
         }
         // SQL: IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
         UnaryOp::IsNull | UnaryOp::IsNotNull => return Ok(Typed::known(SqlType::Bool, false)),
+        UnaryOp::Time(op) => return typecheck_time_op(op, operand),
     };
-    require_operand_type(operand, Some(ty), context)?;
-    Ok(Typed::known(ty, operand.nullable))
+    require_operand_type(operand, Some(operand_ty), context)?;
+    // SQL: a unary operator or cast of NULL is NULL, so nullability propagates.
+    Ok(Typed::known(result_ty, operand.nullable))
+}
+
+// PostgreSQL: EXTRACT is NULL for an infinite value, except for the fields that grow without
+// bound.
+fn typecheck_time_op(op: &TimeOp, operand: Typed) -> Result<Typed, IrError> {
+    let ty = operand.sql().unwrap_or(SqlType::Timestamp);
+    let is_accepted = match ty {
+        SqlType::Timestamp | SqlType::TimestampTz => true,
+        SqlType::Date => !matches!(op, TimeOp::Map(_)),
+        SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Numeric | SqlType::Opaque => false,
+    };
+    if !is_accepted {
+        let (expected, context) = (SqlType::Timestamp, TypeContext::TimeOperand);
+        return Err(IrError::TypeMismatch { expected, actual: ty, context });
+    }
+    let nullable = match op {
+        TimeOp::Extract(field) => operand.nullable || !field.grows_without_bound(),
+        TimeOp::ToDate | TimeOp::ToTimestamp | TimeOp::ToTimestampTz | TimeOp::Map(_) => {
+            operand.nullable
+        }
+    };
+    Ok(Typed::known(op.result_type(ty), nullable))
 }
 
 fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, IrError> {
@@ -387,6 +469,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
     let promoted = promotes_to_numeric(left.sql(), right.sql());
     let (operand_ty, result_ty, context) = match op {
         BinaryOp::Coalesce => return typecheck_coalesce(left, right),
+        BinaryOp::When => return typecheck_when(left, right),
         BinaryOp::Eq
         | BinaryOp::Neq
         | BinaryOp::Lt
@@ -397,7 +480,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
         {
             return Ok(Typed::known(SqlType::Bool, nullable));
         }
-        BinaryOp::Add | BinaryOp::Sub if promoted => {
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul if promoted => {
             return Ok(Typed::known(SqlType::Numeric, nullable));
         }
         BinaryOp::Eq | BinaryOp::Neq => {
@@ -414,7 +497,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
             SqlType::Bool,
             TypeContext::OrderingComparison,
         ),
-        BinaryOp::Add | BinaryOp::Sub => {
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
             let ty = arithmetic_operand_type(&[left.sql(), right.sql()]);
             (Some(ty), ty, TypeContext::ArithmeticOperand)
         }
@@ -453,6 +536,12 @@ fn ordering_operand_type(left: Typed, right: Typed) -> SqlType {
     orderable.unwrap_or(SqlType::Int)
 }
 
+// SQL: CASE without ELSE is NULL where its condition is FALSE or UNKNOWN.
+fn typecheck_when(condition: Typed, value: Typed) -> Result<Typed, IrError> {
+    require_operand_type(condition, Some(SqlType::Bool), TypeContext::LogicalOperand)?;
+    Ok(Typed::known(value.ty.unwrap_or_else(|| SqlType::Text.into()), true))
+}
+
 fn require_operand_type(
     operand: Typed,
     expected: Option<SqlType>,
@@ -469,7 +558,7 @@ fn require_operand_type(
 #[cfg(test)]
 mod tests {
     use super::{Typed, typecheck_binary};
-    use crate::{BinaryOp, ColumnType, IrError, NumericTypmod, SqlType};
+    use crate::{BinaryOp, ColumnType, IrError, NumericTypmod, SqlType, TypeContext};
 
     #[test]
     fn coalesce_needs_a_common_type_and_is_nullable_only_if_both_inputs_are() {
@@ -492,6 +581,25 @@ mod tests {
                 Err(IrError::TypeMismatch { .. })
             ));
         }
+    }
+
+    #[test]
+    fn a_conditional_value_is_nullable_and_keeps_its_type() {
+        let typmod = NumericTypmod::new(12, 2).unwrap();
+        let condition = Typed::known(SqlType::Bool, false);
+        for ty in [SqlType::Int.into(), SqlType::Opaque.into(), ColumnType::numeric(Some(typmod))] {
+            for condition in [condition, Typed::UNTYPED_NULL] {
+                let result = typecheck_binary(BinaryOp::When, condition, Typed::known(ty, false));
+                assert_eq!(result, Ok(Typed::known(ty, true)));
+            }
+        }
+        let untyped = typecheck_binary(BinaryOp::When, condition, Typed::UNTYPED_NULL);
+        assert_eq!(untyped, Ok(Typed::known(SqlType::Text, true)));
+        let int = Typed::known(SqlType::Int, false);
+        assert!(matches!(
+            typecheck_binary(BinaryOp::When, int, int),
+            Err(IrError::TypeMismatch { context: TypeContext::LogicalOperand, .. })
+        ));
     }
 
     #[test]

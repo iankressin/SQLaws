@@ -1,10 +1,40 @@
-use sqlws_ir::{IrError, LawName, SqlType, TableName, VerificationBound};
+use std::fmt;
+
+use sqlws_ir::{
+    IrError, LawName, OrderedLimit, RelationName, SqlType, TableName, VerificationBound,
+};
 use sqlws_laws::LawError;
 
-use crate::lower::{CastType, JoinUsingError, RangeError};
+use crate::lower::{CastType, JoinUsingError, RangeError, SetOperationError};
 use crate::numeric::NumericError;
 use crate::span::TextSpan;
 use crate::temporal::TemporalError;
+
+/// How many rows a cutoff keeps.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Cutoff {
+    Limit(u64),
+    PerGroup(u64),
+}
+
+impl From<&OrderedLimit> for Cutoff {
+    fn from(limit: &OrderedLimit) -> Self {
+        if limit.partition.is_empty() {
+            Self::Limit(limit.count)
+        } else {
+            Self::PerGroup(limit.count)
+        }
+    }
+}
+
+impl fmt::Display for Cutoff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Limit(count) => write!(f, "LIMIT {count}"),
+            Self::PerGroup(count) => write!(f, "a cutoff of {count} per group"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum FrontendError {
@@ -21,7 +51,7 @@ pub enum FrontendError {
     InvalidBound { max_bound: usize, span: Option<TextSpan> },
 
     #[error(
-        "`{law}` cannot exercise LIMIT {limit} in {target} at bound {bound}.\n{guidance}",
+        "`{law}` cannot exercise {cutoff} in {target} at bound {bound}.\n{guidance}",
         target = reference.as_ref().map_or_else(
             || "the query".to_owned(),
             |path| format!("reference `{path}`"),
@@ -34,7 +64,7 @@ pub enum FrontendError {
     InsufficientCutoffBound {
         law: LawName,
         reference: Option<String>,
-        limit: u64,
+        cutoff: Cutoff,
         bound: VerificationBound,
         /// `None` if the required bound exceeds the platform maximum.
         required: Option<VerificationBound>,
@@ -77,6 +107,16 @@ pub enum FrontendError {
     #[error("expression `{expr}` in SELECT list requires an explicit AS alias")]
     MissingAlias { expr: String, span: Option<TextSpan> },
 
+    #[error(
+        "relation `{relation}` has {available} columns available but {specified} columns specified"
+    )]
+    ColumnAliasCount {
+        relation: RelationName,
+        available: usize,
+        specified: usize,
+        span: Option<TextSpan>,
+    },
+
     #[error("{source}")]
     InvalidNumeric { source: NumericError, span: Option<TextSpan> },
 
@@ -91,6 +131,9 @@ pub enum FrontendError {
 
     #[error("{source}")]
     InvalidJoinUsing { source: JoinUsingError, span: Option<TextSpan> },
+
+    #[error("{source}")]
+    InvalidSetOperation { source: SetOperationError, span: Option<TextSpan> },
 
     #[error("{source}")]
     Ir { source: IrError, span: Option<TextSpan> },
@@ -108,11 +151,13 @@ impl FrontendError {
             | Self::MultipleStatements { span, .. }
             | Self::UnsupportedConstruct { span, .. }
             | Self::MissingAlias { span, .. }
+            | Self::ColumnAliasCount { span, .. }
             | Self::InvalidNumeric { span, .. }
             | Self::InvalidTemporalLiteral { span, .. }
             | Self::InvalidCast { span, .. }
             | Self::InvalidRange { span, .. }
             | Self::InvalidJoinUsing { span, .. }
+            | Self::InvalidSetOperation { span, .. }
             | Self::Ir { span, .. }
             | Self::Law { span, .. } => *span,
             Self::InsufficientCutoffBound { span, .. }
@@ -147,7 +192,7 @@ mod tests {
     };
     use sqlws_laws::{FilterRefusal, Form, HostError, LawError, TableRef};
 
-    use super::{FrontendError, law_error};
+    use super::{Cutoff, FrontendError, law_error};
     use crate::lower::{JoinSide, JoinUsingError};
     use crate::span::TextSpan;
 
@@ -158,7 +203,7 @@ mod tests {
         let error = FrontendError::InsufficientCutoffBound {
             law: LawName::new("same_as"),
             reference: Some("prior.sql".to_owned()),
-            limit: u64::MAX,
+            cutoff: Cutoff::Limit(u64::MAX),
             bound: VerificationBound::MIN,
             required: None,
             span: SPAN,

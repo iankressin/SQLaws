@@ -247,6 +247,102 @@ fn count_star_versus_count_nullable_column() {
 }
 
 #[test]
+fn having_keeps_only_groups_whose_predicate_is_true() {
+    let orders =
+        || db(&[("orders", "customer_id int, quantity int", "10 5; 10 5; 20 NULL; NULL 0")]);
+    let units = || ucol("units");
+    let any_units = || gt(units(), int_lit(0));
+    let no_units = || unary(UnaryOp::Not, any_units());
+    let by_customer = || vec![uref("customer_id")];
+    let global = Vec::new;
+    let cases = [
+        (by_customer(), any_units(), "SUM(quantity) > 0", "10 10 2", ""),
+        (by_customer(), no_units(), "NOT (SUM(quantity) > 0)", "NULL 0 1", ""),
+        (by_customer(), gt(ucol("n"), int_lit(1)), "COUNT(*) > 1", "10 10 2", ""),
+        (by_customer(), is_null(ucol("customer_id")), "customer_id IS NULL", "NULL 0 1", ""),
+        (global(), any_units(), "SUM(quantity) > 0", "10 4", ""),
+        (global(), no_units(), "NOT (SUM(quantity) > 0)", "", ""),
+        (global(), is_null(units()), "SUM(quantity) IS NULL", "", "NULL 0"),
+        (global(), eq(ucol("n"), int_lit(0)), "COUNT(*) = 0", "", "NULL 0"),
+    ];
+    let same_as_expected = Call::new(LawName::new("same_as"))
+        .with("reference", Value::Reference("expected.sql".to_owned()));
+    for (keys, predicate, having, kept, kept_when_empty) in cases {
+        let (list, clause, columns) = if keys.is_empty() {
+            ("", "", "units int, n int")
+        } else {
+            ("customer_id, ", "GROUP BY customer_id", "customer_id int, units int, n int")
+        };
+        let sql = format!(
+            "SELECT {list}SUM(quantity) AS units, COUNT(*) AS n FROM orders {clause} HAVING {having}"
+        );
+        let totals = vec![agg_sum(uref("quantity"), "units"), agg_count_star("n")];
+        let plan = filter(aggregate(scan("orders", None), keys, totals), predicate);
+        for (mut input, kept) in [(orders().emptied(), kept_when_empty), (orders(), kept)] {
+            let expected = db(&[("expected", columns, kept)]);
+            let kept = &expected.tables[&TableName::public("expected")];
+            let replayed = input.execute(&sql).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+            assert_bag_eq(kept, &replayed).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+            input.assert_replays_to(&plan, kept);
+            input.catalog.tables.extend(expected.catalog.tables.clone());
+            input.tables.extend(expected.tables.clone());
+            let outcome =
+                pinned_outcome(&input.catalog, &plan, &same_as_expected, &input.tables, 4);
+            assert_eq!(violation_up_to(outcome, 4), None, "{sql}");
+        }
+    }
+}
+
+#[test]
+fn grouped_left_joins_equal_correlated_aggregates_for_null_keys_duplicates_and_empty_tables() {
+    let sql = "SELECT o.order_id, \
+        (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id) AS n, \
+        (SELECT COUNT(p.amount) FROM payments p WHERE p.order_id = o.order_id) AS paid, \
+        (SELECT SUM(p.amount) FROM payments p WHERE p.order_id = o.order_id) AS total, \
+        (SELECT MAX(p.amount) FROM payments p WHERE p.order_id = o.order_id) AS top FROM orders o";
+    let aggregates = vec![
+        agg_count_star("n"),
+        agg_count(uref("amount"), "paid"),
+        agg_sum(uref("amount"), "total"),
+        agg_item(AggOp::of(AggFunc::Max, uref("amount")), "top"),
+    ];
+    let groups = aggregate(scan("payments", None), vec![uref("order_id")], aggregates);
+    let on = eq(qcol("g", "order_id"), qcol("o", "order_id"));
+    let joined = join(JoinKind::Left, scan("orders", Some("o")), rename(groups, "g"), on);
+    let count = |name| (bin(BinaryOp::Coalesce, qcol("g", name), int_lit(0)), name);
+    let items = vec![
+        (qcol("o", "order_id"), "order_id"),
+        count("n"),
+        count("paid"),
+        (qcol("g", "total"), "total"),
+        (qcol("g", "top"), "top"),
+    ];
+    let plan = project(joined, items);
+    let law = Call::new(LawName::new("same_as"))
+        .with("reference", Value::Reference("expected.sql".to_owned()));
+    for (orders, payments, expected) in [
+        ("1; 1; NULL", "1 5; 1 5; NULL 9", "1 2 2 10 5; 1 2 2 10 5; NULL 0 0 NULL NULL"),
+        ("1; 2; 3", "1 5; 2 NULL; 4 1", "1 1 1 5 5; 2 1 0 NULL NULL; 3 0 0 NULL NULL"),
+        ("1; NULL", "", "1 0 0 NULL NULL; NULL 0 0 NULL NULL"),
+        ("", "1 5; NULL 9", ""),
+        ("", "", ""),
+    ] {
+        let columns = "order_id int, n int, paid int, total int, top int";
+        let data = db(&[
+            ("orders", "order_id int", orders),
+            ("payments", "order_id int, amount int", payments),
+            ("expected", columns, expected),
+        ]);
+        let expected = &data.tables[&TableName::public("expected")];
+        let correlated = data.execute(sql).expect("DuckDB must execute the correlated query");
+        assert_bag_eq(expected, &correlated).expect("the correlated query returns these rows");
+        data.assert_replays_to(&plan, expected);
+        let outcome = pinned_outcome(&data.catalog, &plan, &law, &data.tables, 3);
+        assert_eq!(violation_up_to(outcome, 3), None);
+    }
+}
+
+#[test]
 fn group_by_nullable_and_qualified_shared_name_keys_collapse_null_keys_and_preserve_sums() {
     let order_columns = "id int not null, customer_id int, amount int not null";
     let data = db(&[
@@ -288,4 +384,52 @@ fn group_by_nullable_and_qualified_shared_name_keys_collapse_null_keys_and_prese
     nullable_amounts.violates(&plan, &not_null_law("total"), sql);
     let snapshot = "aggregations__grouped_sum_preserves_sum_bound2";
     verifier(catalog, 2).assert_smt2_snapshot(&plan, &sum, snapshot);
+}
+
+fn filtered_totals(group_by: Vec<ColumnRef>) -> RelationalExpression {
+    let large = || gt(ucol("quantity"), int_lit(1));
+    let items = vec![
+        (add(ucol("customer_id"), int_lit(1)), "customer"),
+        (or(large(), null_lit()), "counted"),
+        (add(ucol("quantity"), ucol("returned")), "moved"),
+        (bin(BinaryOp::When, large(), ucol("quantity")), "filtered"),
+        (ucol("quantity"), "quantity"),
+    ];
+    let aggregates = vec![
+        agg_count(uref("counted"), "large"),
+        agg_sum(uref("moved"), "moved"),
+        agg_sum(uref("filtered"), "total"),
+        agg_item(AggOp::of(AggFunc::Min, uref("filtered")), "low"),
+        agg_item(AggOp::of(AggFunc::Max, uref("filtered")), "high"),
+        agg_item(AggOp::distinct(AggFunc::Count, uref("filtered")), "kinds"),
+        agg_sum(uref("quantity"), "every"),
+        agg_count_star("n"),
+    ];
+    aggregate(project(scan("orders", None), items), group_by, aggregates)
+}
+
+#[test]
+fn filtered_aggregates_keep_groups_without_a_match_and_skip_null_arguments() {
+    let orders = "customer_id int, quantity int, returned int";
+    let totals = "large int, moved int, total int, low int, high int, kinds int, every int, n int";
+    let grouped = format!("customer int, {totals}");
+    let law = Call::new(LawName::new("same_as"))
+        .with("reference", Value::Reference("expected.sql".to_owned()));
+    for (group_by, columns, data, expected) in [
+        (
+            vec![uref("customer")],
+            grouped.as_str(),
+            "1 5 NULL; 1 5 2; 2 1 4; 2 NULL 1; NULL 3 0",
+            "2 2 7 10 5 5 1 10 2; 3 0 5 NULL NULL NULL 0 1 2; NULL 1 3 3 3 3 1 3 1",
+        ),
+        (vec![uref("customer")], grouped.as_str(), "", ""),
+        (vec![], totals, "", "0 NULL NULL NULL NULL 0 NULL 0"),
+        (vec![], totals, "1 NULL NULL; 1 1 1", "0 2 NULL NULL NULL 0 1 2"),
+    ] {
+        let input = db(&[("orders", orders, data), ("expected", columns, expected)]);
+        let plan = filtered_totals(group_by);
+        input.assert_replays_to(&plan, &input.tables[&TableName::public("expected")]);
+        let outcome = pinned_outcome(&input.catalog, &plan, &law, &input.tables, 5);
+        assert_eq!(violation_up_to(outcome, 5), None, "{data}");
+    }
 }

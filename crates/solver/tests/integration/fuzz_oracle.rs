@@ -7,7 +7,7 @@ use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
 
 use crate::fuzz::r#gen::{
     FuzzCase, axiom_candidates, join_aggregate_case_strategy, join_case_strategy, law_candidates,
-    single_table_case_strategy,
+    single_table_case_strategy, timestamp_case_strategy,
 };
 use crate::law_checks::duck::probe_row_counts;
 use crate::support::prelude::*;
@@ -153,6 +153,11 @@ fn fuzz_join_aggregate_queries() {
 }
 
 #[test]
+fn fuzz_timestamp_queries() {
+    run_fuzz_suite(24, timestamp_case_strategy());
+}
+
+#[test]
 fn committed_regression_case_replays_postgres_domain_witnesses_in_duckdb() {
     let a_col = |column: &str| qcol("a", column);
     let b_minus_a = sub(qcol("b", "c0"), a_col("c0"));
@@ -201,9 +206,31 @@ fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
     let axioms = case.spec.axioms.iter().map(|call| format!("axiom {}", call.law()));
     let aggregates =
         ["MIN", "MAX"].into_iter().filter(|name| case.sql.contains(&format!("{name}(")));
-    let conditional = case.sql.contains("CASE WHEN").then(|| "expression CASE".to_owned());
-    let aggregates = aggregates.map(|name| format!("aggregate {name}"));
-    laws.chain(axioms).chain(aggregates).chain(conditional).collect()
+    let joins = JOINS.into_iter().filter(|join| case.sql.contains(join)).map(String::from);
+    let products = case.sql.contains(" * ").then(|| PRODUCT.to_owned());
+    let nodes = case.plan.nodes().into_iter().flat_map(RelationalExpression::expressions);
+    let scalars: Vec<_> = nodes.flat_map(ScalarExpression::nodes).collect();
+    let casts = scalars.iter().copied().filter_map(rounding_cast_kind);
+    let is_case = |expr: &&ScalarExpression| matches!(expr, ScalarExpression::Case { .. });
+    let conditional = scalars.iter().any(is_case).then(|| CONDITIONAL.to_owned());
+    let named = aggregates.map(|name| format!("aggregate {name}"));
+    let unions = case.sql.contains("UNION ALL").then(|| UNION.to_owned());
+    let kinds = laws.chain(axioms).chain(named).chain(joins).chain(products).chain(unions);
+    kinds.chain(conditional).chain(casts.map(str::to_owned)).collect()
+}
+
+const ROUNDING_CASTS: [&str; 2] = ["cast to an integer", "cast to numeric(p,s)"];
+
+fn rounding_cast_kind(expr: &ScalarExpression) -> Option<&'static str> {
+    let ScalarExpression::Unary { op, .. } = expr else { return None };
+    let [to_int, to_numeric] = ROUNDING_CASTS;
+    match op {
+        UnaryOp::CastToInt => Some(to_int),
+        UnaryOp::CastToNumeric(_) => Some(to_numeric),
+        UnaryOp::Not | UnaryOp::Neg | UnaryOp::IsNull | UnaryOp::IsNotNull | UnaryOp::Time(_) => {
+            None
+        }
+    }
 }
 
 fn law_kind(call: &Call) -> String {
@@ -213,9 +240,17 @@ fn law_kind(call: &Call) -> String {
     std::iter::once(call.law().to_string()).chain(options).collect()
 }
 
+const JOINS: [&str; 3] = ["INNER JOIN", "LEFT JOIN", "FULL JOIN"];
+
 const COUNTING_LAWS: [&str; 3] = ["preserves_count", "at_most_once", "at_least_once"];
 
 const SUMMING_LAW: &str = "preserves_sum";
+
+const PRODUCT: &str = "operator *";
+
+const UNION: &str = "union";
+
+const CONDITIONAL: &str = "expression CASE";
 
 fn expected_kinds() -> Vec<String> {
     let aggregates = ["MIN", "MAX"].map(|name| format!("aggregate {name}"));
@@ -226,8 +261,11 @@ fn expected_kinds() -> Vec<String> {
     let axioms = ["unique", "not_null", "foreign_key", "no_overlap", SUMMING_LAW];
     let axioms = axioms.into_iter().chain(COUNTING_LAWS).map(|law| format!("axiom {law}"));
     let laws = plain_laws.map(|kind| format!("law {kind}"));
-    let conditional = ["expression CASE".to_owned()];
-    aggregates.into_iter().chain(conditional).chain(laws).chain(scoped_laws).chain(axioms).collect()
+    let joins = JOINS.map(String::from);
+    let casts = ROUNDING_CASTS.map(str::to_owned);
+    let kinds = aggregates.into_iter().chain(laws).chain(scoped_laws).chain(axioms).chain(joins);
+    let expressions = [PRODUCT, UNION, CONDITIONAL].map(str::to_owned);
+    kinds.chain(expressions).chain(casts).collect()
 }
 
 #[test]
@@ -243,9 +281,20 @@ fn fuzz_draws_every_kind() {
         }
     }
     let expected = expected_kinds();
-    assert_eq!(expected.len(), 32, "the expected kinds changed: {expected:#?}");
+    assert_eq!(expected.len(), 39, "the expected kinds changed: {expected:#?}");
     for kind in expected {
         assert!(drawn.contains(&kind), "the fuzzer never draws {kind}: {drawn:#?}");
+    }
+}
+
+#[test]
+fn timestamp_queries_draw_steps_fields_and_casts() {
+    let mut runner = TestRunner::deterministic();
+    let strategy = timestamp_case_strategy();
+    let mut draw = || strategy.new_tree(&mut runner).expect("the strategy draws a case").current();
+    let drawn: Vec<String> = (0..48).map(|_| draw().sql).collect();
+    for text in ["INTERVAL", "EXTRACT(", " AS DATE)"] {
+        assert!(drawn.iter().any(|sql| sql.contains(text)), "the fuzzer never draws {text}");
     }
 }
 

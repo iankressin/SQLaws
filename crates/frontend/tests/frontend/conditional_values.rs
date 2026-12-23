@@ -46,6 +46,13 @@ SELECT NULLIF(label, '') AS name, COALESCE(NULLIF(id, 0), 1) AS n FROM events WH
     Filter [CASE WHEN flag = FALSE THEN NULL ELSE flag END]
       Scan public.events
   columns: name text, n int not null
+
+SELECT CASE WHEN flag THEN 1 ELSE 0 END AS k, SUM(NULLIF(id, 0)) AS s FROM ledger GROUP BY CASE WHEN flag THEN 1 ELSE 0 END
+  Project [__expr_0 AS k, s AS s]
+    Aggregate [group_by: __expr_0; aggs: SUM(__expr_1) AS s]
+      Project [CASE WHEN public.ledger.flag THEN 1 ELSE 0 END AS __expr_0, CASE WHEN public.ledger.id = 0 THEN NULL ELSE public.ledger.id END AS __expr_1]
+        Scan public.ledger
+  columns: k int not null, s int
 ",
     );
 }
@@ -141,7 +148,6 @@ CASE WHEN flag THEN 1 ELSE 'a' END AS x FROM events | 'a' | unsupported SQL cons
 CASE WHEN flag THEN event_day ELSE instant END AS x FROM events | event_day | unsupported SQL construct: CASE result requiring conversion to TIMESTAMPTZ
 NULLIF('1', id) AS x FROM events | '1' | unsupported SQL construct: NULLIF argument requiring conversion to INT
 CASE WHEN label = 'a' THEN id ELSE other_id END AS x FROM accounts | CASE WHEN label = 'a' THEN id ELSE other_id END | unsupported SQL construct: CASE on an opaque column
-SUM(CASE WHEN flag THEN 1 END) AS x FROM events | CASE WHEN flag THEN 1 END | unsupported SQL construct: non-column argument to SUM
 ",
         |error| matches!(error, FrontendError::UnsupportedConstruct { .. }),
     );
@@ -167,7 +173,6 @@ CASE WHEN flag THEN 1 WHEN label THEN 2 END AS x FROM events | label | type mism
         "SELECT CASE WHEN flag THEN mystery(id) END AS x FROM events",
         "SELECT CASE WHEN missing THEN 1 END AS x FROM events",
         "SELECT id FROM events ORDER BY CASE WHEN flag THEN 1 ELSE 0 END",
-        "SELECT COUNT(*) AS n FROM events GROUP BY CASE WHEN flag THEN 1 ELSE 0 END",
     ] {
         let error = lower_err(SCHEMA, sql);
         span_text(sql, &error);

@@ -197,6 +197,29 @@ fn undeclared_parameters_take_the_type_their_context_expects() {
 }
 
 #[test]
+fn having_types_a_parameter_from_the_aggregate_it_is_compared_with() {
+    let cases: [(&str, &str, &[SqlType]); 8] = [
+        ("COUNT(*) > $1", "__agg_0 > $1", &[INT]),
+        ("$1 <= SUM(price)", "$1 <= __agg_0", &[NUMERIC]),
+        ("MAX(day) = $1", "price = $1", &[SqlType::Date]),
+        ("MIN(day) BETWEEN $1 AND $2", "(__agg_0 >= $1) AND (__agg_0 <= $2)", &[SqlType::Date; 2]),
+        ("COUNT(*) IN ($1, $2)", "(__agg_0 = $1) OR (__agg_0 = $2)", &[INT, INT]),
+        ("COUNT(*) - $1 > 0", "(__agg_0 - $1) > 0", &[INT]),
+        ("COALESCE(MAX(email), $1) = 'a'", "(COALESCE(__agg_0, $1)) = 'a'", &[TEXT]),
+        ("$1", "$1", &[BOOL]),
+    ];
+    for (condition, expected, expected_types) in cases {
+        let sql =
+            format!("SELECT id, MAX(day) AS price FROM orders GROUP BY id HAVING {condition}");
+        let Lowered { plan, parameters } =
+            lower(&sql, &[]).unwrap_or_else(|err| panic!("`{sql}` should lower, got {err:?}"));
+        assert_eq!(predicate(&plan).to_string(), expected, "`{condition}`");
+        let actual: Vec<_> = parameters.iter().map(|p| p.parameter.ty).collect();
+        assert_eq!(actual, expected_types, "`{condition}`");
+    }
+}
+
+#[test]
 fn a_null_test_takes_its_type_from_a_later_use() {
     for condition in ["$1 IS NULL OR store_id = $1", "store_id = $1 OR $1 IS NULL"] {
         let Lowered { plan, parameters } = lower_where(condition, &[]);
@@ -555,6 +578,22 @@ fn explicit_casts_type_a_parameter() {
 }
 
 #[test]
+fn a_grouping_expression_matches_only_the_same_parameter_positions() {
+    let query = |selected: &str| {
+        format!("SELECT id + {selected} AS id, COUNT(*) AS n FROM orders GROUP BY id + $1")
+    };
+    let value = |index| fixed(index, Literal::Int(2));
+    let both = [value(1), value(2)];
+    lower("SELECT id + $1 AS id, COUNT($2 + id) AS n FROM orders GROUP BY id + $1", &both).unwrap();
+    lower(&query("$1"), &[typed(1, INT)]).unwrap();
+    for (selected, specs) in [("$2", both.to_vec()), ("2", vec![value(1)])] {
+        let error = lower(&query(selected), &specs).err().map(|error| error.to_string());
+        let expected = "unsupported SQL construct: ungrouped column `id` in aggregate query";
+        assert_eq!(error.as_deref(), Some(expected), "{selected}");
+    }
+}
+
+#[test]
 fn a_fixed_zero_offset_retains_every_row_and_parameter() {
     let base = "SELECT id FROM orders";
     for sql in [base.to_owned(), format!("{base} ORDER BY id LIMIT 2")] {
@@ -588,6 +627,14 @@ fn a_fixed_limit_lowers_like_a_number() {
     for (spec, expected) in refusals {
         assert_refused(&sql("$1"), &[spec], expected, Some("$1"));
     }
+}
+
+#[test]
+fn a_rank_filter_needs_a_number_in_the_sql_text() {
+    let sql = "WITH w AS (SELECT id, row_number() OVER (PARTITION BY store_id ORDER BY id) AS rn \
+               FROM orders) SELECT id FROM w WHERE rn <= $1";
+    let expected = "row_number() filter other than = 1, <= n or < n";
+    assert_refused(sql, &[fixed(1, Literal::Int(2))], expected, Some("rn <= $1"));
 }
 
 #[test]

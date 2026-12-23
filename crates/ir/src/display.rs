@@ -13,6 +13,7 @@ use crate::relational::{
 };
 use crate::schema::SqlType;
 use crate::temporal::{Date, Timestamp};
+use crate::time_op::{CalendarUnit, TimeField, TimeMap, TimeOp, TimeStep};
 
 macro_rules! display_keywords {
     ($ty:ty { $($variant:ident => $keyword:literal),+ $(,)? }) => {
@@ -43,14 +44,14 @@ display_keywords!(SqlType {
     Date => "DATE", Timestamp => "TIMESTAMP", TimestampTz => "TIMESTAMPTZ",
     Numeric => "NUMERIC", Opaque => "OPAQUE",
 });
-display_keywords!(JoinKind { Inner => "INNER", Left => "LEFT", Semi => "SEMI", Anti => "ANTI" });
-display_keywords!(UnaryOp {
-    Not => "NOT", Neg => "-", IsNull => "IS NULL", IsNotNull => "IS NOT NULL",
+display_keywords!(JoinKind {
+    Inner => "INNER", Left => "LEFT", Full => "FULL", Semi => "SEMI", Anti => "ANTI",
 });
 display_keywords!(BinaryOp {
     Eq => "=", Neq => "!=", Lt => "<", Lte => "<=", Gt => ">", Gte => ">=",
     TextBefore => "<", Like => "LIKE", ILike => "ILIKE",
-    And => "AND", Or => "OR", Add => "+", Sub => "-", Coalesce => "COALESCE",
+    And => "AND", Or => "OR", Add => "+", Sub => "-", Mul => "*", Coalesce => "COALESCE",
+    When => "WHEN",
 });
 display_keywords!(SortDirection { Asc => "ASC", Desc => "DESC" });
 display_keywords!(NullPlacement { First => "NULLS FIRST", Last => "NULLS LAST" });
@@ -59,8 +60,20 @@ display_keywords!(TypeContext {
     EqualityComparison => "equality comparison", OrderingComparison => "ordering comparison",
     TextPattern => "text pattern comparison", ArithmeticOperand => "arithmetic operand",
     LogicalOperand => "logical operand", CaseCondition => "CASE condition",
-    CaseResult => "CASE result", PreservesSumInputColumn => "PreservesSum input column",
+    CaseResult => "CASE result", UnionColumn => "UNION ALL column",
+    TimeOperand => "date/time function operand",
+    PreservesSumInputColumn => "PreservesSum input column",
     PreservesSumOutputColumn => "PreservesSum output column",
+});
+display_keywords!(CalendarUnit {
+    Month => "month", Quarter => "quarter", Year => "year", Decade => "decade",
+    Century => "century", Millennium => "millennium",
+});
+display_keywords!(TimeField {
+    Epoch => "epoch", Year => "year", Quarter => "quarter", Month => "month", Day => "day",
+    DayOfWeek => "dow", IsoDayOfWeek => "isodow", DayOfYear => "doy", Hour => "hour",
+    Minute => "minute", Second => "second", Milliseconds => "milliseconds",
+    Microseconds => "microseconds",
 });
 
 impl fmt::Display for ColumnRef {
@@ -109,9 +122,63 @@ pub trait SqlDialect {
         write!(f, "{literal}")
     }
 
+    /// Writes a date/time function of `operand`.
+    ///
+    /// # Errors
+    /// Returns any error from the formatter.
+    fn time_op(
+        &self,
+        op: &TimeOp,
+        operand: &dyn fmt::Display,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        match op {
+            TimeOp::ToDate => write!(f, "CAST({operand} AS DATE)"),
+            TimeOp::ToTimestamp => write!(f, "CAST({operand} AS TIMESTAMP)"),
+            TimeOp::ToTimestampTz => write!(f, "CAST({operand} AS TIMESTAMPTZ)"),
+            TimeOp::Map(map) => write_time_map(map, operand, f),
+            TimeOp::Extract(field) => write!(f, "EXTRACT({field} FROM {operand})"),
+        }
+    }
+
     /// The escape clause written after `LIKE` and `ILIKE` patterns, such as ` ESCAPE '\'`.
     fn pattern_escape(&self) -> &'static str {
         ""
+    }
+}
+
+fn write_time_map(
+    map: &TimeMap,
+    operand: &dyn fmt::Display,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    if map.later.is_empty() {
+        return write_time_step(map.first, operand, f);
+    }
+    f.write_str("CASE")?;
+    let mut step = map.first;
+    for (until, next) in &map.later {
+        write!(f, " WHEN {operand} < TIMESTAMP '{until}' THEN ")?;
+        write_time_step(step, operand, f)?;
+        step = *next;
+    }
+    f.write_str(" ELSE ")?;
+    write_time_step(step, operand, f)?;
+    f.write_str(" END")
+}
+
+fn write_time_step(
+    step: TimeStep,
+    operand: &dyn fmt::Display,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    match step {
+        TimeStep::AddMicros(micros) => write!(f, "{operand} + INTERVAL '{micros} microseconds'"),
+        TimeStep::AddMonths(months) => write!(f, "{operand} + INTERVAL '{months} months'"),
+        TimeStep::Bin { stride, origin } => {
+            write!(f, "date_bin(INTERVAL '{stride} microseconds', {operand}, TIMESTAMP '{origin}')")
+        }
+        TimeStep::Trunc(unit) => write!(f, "date_trunc('{unit}', {operand})"),
     }
 }
 
@@ -147,8 +214,20 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
                 | ScalarExpression::Binary { .. }
                 | ScalarExpression::Case { .. } => write!(f, "-{}", Operand(expr, dialect)),
             },
-            ScalarExpression::Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
-                write!(f, "{} {op}", Operand(expr, dialect))
+            ScalarExpression::Unary { op: UnaryOp::IsNull, expr } => {
+                write!(f, "{} IS NULL", Operand(expr, dialect))
+            }
+            ScalarExpression::Unary { op: UnaryOp::IsNotNull, expr } => {
+                write!(f, "{} IS NOT NULL", Operand(expr, dialect))
+            }
+            ScalarExpression::Unary { op: UnaryOp::Time(op), expr } => {
+                dialect.time_op(op, &Operand(expr, dialect), f)
+            }
+            ScalarExpression::Unary { op: UnaryOp::CastToInt, expr } => {
+                write!(f, "CAST({} AS {})", InDialect(expr.as_ref(), dialect), SqlType::Int)
+            }
+            ScalarExpression::Unary { op: UnaryOp::CastToNumeric(typmod), expr } => {
+                write!(f, "CAST({} AS {typmod})", InDialect(expr.as_ref(), dialect))
             }
             ScalarExpression::Binary { op: op @ BinaryOp::Coalesce, left, right } => {
                 write!(
@@ -158,6 +237,11 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
                     InDialect(right.as_ref(), dialect)
                 )
             }
+            ScalarExpression::Binary { op: op @ BinaryOp::When, left, right } => {
+                let (condition, value) =
+                    (InDialect(left.as_ref(), dialect), InDialect(right.as_ref(), dialect));
+                write!(f, "CASE {op} {condition} THEN {value} END")
+            }
             ScalarExpression::Binary { op, left, right } => {
                 write!(f, "{} {op} {}", Operand(left, dialect), Operand(right, dialect))?;
                 let escape =
@@ -165,15 +249,24 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
                 f.write_str(escape)
             }
             ScalarExpression::Case { branches, otherwise } => {
-                f.write_str("CASE")?;
-                for CaseBranch { condition, value } in branches {
-                    write!(f, " WHEN {}", InDialect(condition, dialect))?;
-                    write!(f, " THEN {}", InDialect(value, dialect))?;
-                }
-                write!(f, " ELSE {} END", InDialect(otherwise.as_ref(), dialect))
+                write_case(branches, otherwise, dialect, f)
             }
         }
     }
+}
+
+fn write_case<D: SqlDialect + ?Sized>(
+    branches: &[CaseBranch],
+    otherwise: &ScalarExpression,
+    dialect: &D,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    f.write_str("CASE")?;
+    for CaseBranch { condition, value } in branches {
+        write!(f, " WHEN {}", InDialect(condition, dialect))?;
+        write!(f, " THEN {}", InDialect(value, dialect))?;
+    }
+    write!(f, " ELSE {} END", InDialect(otherwise, dialect))
 }
 
 /// Wraps a compound operand in parentheses so precedence never depends on the engine.
@@ -278,7 +371,9 @@ fn write_node(
 }
 
 fn write_node_header(expr: &RelationalExpression, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    use RelationalExpression::{Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan};
+    use RelationalExpression::{
+        Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan, UnionAll,
+    };
     match expr {
         Scan { table, alias: Some(alias) } => {
             write!(f, "Scan {table} AS {}", SqlIdent(alias.as_str()))
@@ -287,6 +382,7 @@ fn write_node_header(expr: &RelationalExpression, f: &mut fmt::Formatter<'_>) ->
         Filter { predicate, .. } => write!(f, "Filter [{predicate}]"),
         Project { items, .. } => write!(f, "Project [{}]", comma_separated(items)),
         Join { kind, on, .. } => write!(f, "Join [{kind} ON {on}]"),
+        UnionAll { .. } => f.write_str("UnionAll"),
         Aggregate { group_by, aggregates, .. } => {
             let mut sections = Vec::new();
             if !group_by.is_empty() {
@@ -299,7 +395,11 @@ fn write_node_header(expr: &RelationalExpression, f: &mut fmt::Formatter<'_>) ->
         }
         Distinct { .. } => f.write_str("Distinct"),
         Limit { limit, .. } => {
-            write!(f, "Limit {} [{}]", limit.count, comma_separated(&limit.keys))
+            let keys = comma_separated(&limit.keys);
+            if limit.partition.is_empty() {
+                return write!(f, "Limit {} [{keys}]", limit.count);
+            }
+            write!(f, "Limit {} PER [{}] [{keys}]", limit.count, comma_separated(&limit.partition))
         }
         Rename { alias, .. } => write!(f, "Rename AS {}", SqlIdent(alias.as_str())),
     }

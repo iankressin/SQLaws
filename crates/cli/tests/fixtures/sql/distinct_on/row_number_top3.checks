@@ -1,0 +1,5 @@
+-- check: distinct_on.toml => error: --bound 4
+--   text: deterministic
+--   text: bound 3
+-- check: distinct_on.toml --bound 3 => error: --bound 4
+-- check: distinct_on.toml --bound 4 => Proven

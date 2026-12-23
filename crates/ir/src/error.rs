@@ -13,6 +13,8 @@ pub enum TypeContext {
     LogicalOperand,
     CaseCondition,
     CaseResult,
+    UnionColumn,
+    TimeOperand,
     PreservesSumInputColumn,
     PreservesSumOutputColumn,
 }
@@ -45,6 +47,11 @@ pub enum IrError {
 
     #[error("projection must contain at least one item")]
     EmptyProjection,
+
+    #[error(
+        "UNION ALL inputs need equal column counts: the left has {left}, the right has {right}"
+    )]
+    UnionWidthMismatch { left: usize, right: usize },
 
     #[error("uniqueness constraint must list at least one column")]
     EmptyUniqueColumns,

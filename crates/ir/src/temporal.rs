@@ -146,6 +146,18 @@ impl Date {
         Self::from_days(i32::try_from(shifted).ok()?).filter(|date| date.is_finite())
     }
 
+    /// Shifts a finite date by `months`, to the last day of the month when that month is too
+    /// short; `-infinity` and `infinity` are returned unchanged.
+    #[must_use]
+    pub fn checked_add_months(self, months: i32) -> Option<Self> {
+        let Some(date) = self.civil() else { return Some(self) };
+        let month = i64::from(date.year) * 12 + i64::from(date.month) - 1 + i64::from(months);
+        let year = i32::try_from(month.div_euclid(12)).ok()?;
+        let month = u8::try_from(month.rem_euclid(12) + 1).ok()?;
+        let day = date.day.min(CivilDate::days_in_month(year, month)?);
+        Self::from_civil(CivilDate { year, month, day })
+    }
+
     /// Midnight at the start of this date, as `PostgreSQL` casts `date` to `timestamp`.
     #[must_use]
     pub fn to_timestamp(self) -> Option<Timestamp> {

@@ -53,6 +53,28 @@ pub(super) const fn has_julian_day(year: i64, month: i64) -> bool {
     after_start && before_end
 }
 
+/// The month that holds a day (days since 2000-01-01), counted from January of year 0.
+pub(super) fn month_index(day: i64) -> i64 {
+    let date = date_from_julian_day(day.saturating_add(JULIAN_DAY_OF_2000_01_01));
+    date.year * 12 + date.month - 1
+}
+
+/// The first day of a month that [`month_index`] numbers, as days since 2000-01-01.
+pub(super) fn month_start(index: i64) -> i64 {
+    let first =
+        YearMonthDay { year: index.div_euclid(12), month: index.rem_euclid(12) + 1, day: 1 };
+    julian_day(first) - JULIAN_DAY_OF_2000_01_01
+}
+
+/// The day (days since 2000-01-01) `months` later, or the last day of its month when that month
+/// is too short.
+pub(super) fn add_months(day: i64, months: i32) -> i64 {
+    let month = month_index(day);
+    let target = month + i64::from(months);
+    let last = month_start(target + 1) - 1;
+    (month_start(target) + day - month_start(month)).min(last)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +92,22 @@ mod tests {
             assert_eq!(julian_day(date_from_julian_day(day)), day);
         }
         assert_eq!(date_from_julian_day(2_147_483_647), ymd(5_874_898, 6, 3));
+    }
+
+    #[test]
+    fn adding_months_keeps_the_day_or_takes_the_last_one() {
+        let day = |year, month, day| julian_day(ymd(year, month, day)) - JULIAN_DAY_OF_2000_01_01;
+        let cases = [
+            (day(2026, 1, 31), 1, day(2026, 2, 28)),
+            (day(2024, 1, 31), 1, day(2024, 2, 29)),
+            (day(2024, 2, 29), 12, day(2025, 2, 28)),
+            (day(2026, 3, 31), -1, day(2026, 2, 28)),
+            (day(2026, 2, 28), 1, day(2026, 3, 28)),
+            (day(1, 1, 15), -1, day(0, 12, 15)),
+        ];
+        for (from, months, expected) in cases {
+            assert_eq!(add_months(from, months), expected, "{from} {months}");
+        }
     }
 
     #[test]

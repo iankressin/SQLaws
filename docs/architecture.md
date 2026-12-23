@@ -20,8 +20,8 @@ The workspace is a strict dependency DAG enforced by `deny.toml` and `just polic
 
 ## Where SQL Support Lives
 
-* `crates/ir`: `RelationalExpression::{inputs, expressions, map_inputs, nodes, scanned_tables, max_rows}` and `ScalarExpression::{children, nodes, columns, conjuncts, try_map_columns}` are the only exhaustive walks. Other passes build on them and `match` per variant only in the SQL-decision modules allowlisted in `tools/check-policy/src/walks.rs`. `AggOp { func, arg, distinct }` with `AggFunc::result` types every aggregate. `ColumnType { sql, typmod, collation }` describes every column, and `project_schema`, `join_schema`, `aggregate_schema` and `rename_schema` alone decide how modifiers propagate. `InDialect` prints expressions in a `SqlDialect`.
-* `crates/frontend/src/lower`: `parse.rs` (tokenization, parser invocation and name resolution using the selected dialect), `select.rs` (the clause pipeline; each stage owns a `*_CLAUSES` list of rejected clauses), `analyze.rs` (column binding, opaque rejection, the collation check and type widening), `operators.rs` and `functions.rs` (tables keyed by operator and function name), `rewrite.rs` (syntax sugar into canonical forms).
+* `crates/ir`: `RelationalExpression::{inputs, expressions, map_inputs, nodes, scanned_tables, max_rows}` and `ScalarExpression::{children, nodes, columns, conjuncts, try_map_columns}` are the only exhaustive walks. Other passes build on them and `match` per variant only in the SQL-decision modules allowlisted in `tools/check-policy/src/walks.rs`. `AggOp { func, arg, distinct }` with `AggFunc::result` types every aggregate. `ColumnType { sql, typmod, collation }` describes every column, and `project_schema`, `join_schema`, `union_all_schema`, `aggregate_schema` and `rename_schema` alone decide how modifiers propagate. `InDialect` prints expressions in a `SqlDialect`.
+* `crates/frontend/src/lower`: `parse.rs` (tokenization, parser invocation and name resolution using the selected dialect), `select.rs` (the clause pipeline; each stage owns a `*_CLAUSES` list of rejected clauses), `set_operation.rs` (UNION, INTERSECT and EXCEPT: matching the columns of both branches and lowering to `UnionAll`, `Distinct`, and semi or anti joins), `analyze.rs` (column binding, opaque rejection, the collation check and type widening), `operators.rs` and `functions.rs` (tables keyed by operator and function name), `rewrite.rs` (syntax sugar into canonical forms).
 * `crates/solver`: one `AggEncoder` per aggregate function over a shared `GroupView`. Relations carry the IR `OutputSchema`.
 
 ## Adding a SQL dialect
@@ -39,7 +39,7 @@ and editor diagnostics. Clients pass through the schema and need no registry.
 | Names | Scopes, aliases, ambiguity and collision checks | Search path or one checked catalog and default schema |
 | Relations | Bags, projection, filtering, joins, grouping, DISTINCT and ordered limits | Ordering defaults, limit syntax, merged columns and CTE or subquery forms |
 | Values | Three-valued predicates, NULL propagation and type validation | Casts, literal parsing, widening, aggregates and input bounds |
-| Extended expressions | Existing IR rewrites where equivalent | Opt into arithmetic, patterns, ranges, temporal literals and division checks only when modeled |
+| Extended expressions | Existing IR rewrites where equivalent | Opt into arithmetic, patterns, ranges, temporal literals, intervals and division checks only when modeled |
 | Verification | Scoped laws, references, counterexamples and the Z3 encoding | The frontend supplies value requirements for cells and parameters. `sqlws-rs` translates them into `InputDomain`. |
 
 For example, a dialect with anonymous parameters and a different default for

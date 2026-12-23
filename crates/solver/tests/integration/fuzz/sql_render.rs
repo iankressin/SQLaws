@@ -63,6 +63,7 @@ fn exposed_alias(node: &Rel) -> Option<&str> {
         | Rel::Aggregate { .. }
         | Rel::Limit { .. }
         | Rel::Distinct { .. }
+        | Rel::UnionAll { .. }
         | Rel::Join { .. } => None,
     }
 }
@@ -100,9 +101,16 @@ impl SqlRenderer<'_> {
                 let select = SelectList::Aggregate { group_by, aggregates };
                 self.render_select(input, select, distinct, None)
             }
-            Rel::Filter { .. } | Rel::Scan { .. } | Rel::Join { .. } | Rel::Rename { .. } => {
-                self.render_select(plan, SelectList::Star, distinct, None)
+            Rel::UnionAll { left, right } if distinct == SelectDistinct::All => {
+                let [left, right] =
+                    [left, right].map(|branch| self.render_query(branch, SelectDistinct::All));
+                format!("({left}) UNION ALL ({right})")
             }
+            Rel::UnionAll { .. }
+            | Rel::Filter { .. }
+            | Rel::Scan { .. }
+            | Rel::Join { .. }
+            | Rel::Rename { .. } => self.render_select(plan, SelectList::Star, distinct, None),
         }
     }
 
@@ -172,6 +180,7 @@ impl SqlRenderer<'_> {
             }
             Rel::Filter { .. }
             | Rel::Project { .. }
+            | Rel::UnionAll { .. }
             | Rel::Aggregate { .. }
             | Rel::Limit { .. }
             | Rel::Distinct { .. } => RenderedFrom::plain(self.render_auto_subquery(source)),
@@ -193,6 +202,7 @@ impl SqlRenderer<'_> {
             Rel::Filter { .. }
             | Rel::Project { .. }
             | Rel::Join { .. }
+            | Rel::UnionAll { .. }
             | Rel::Aggregate { .. }
             | Rel::Limit { .. }
             | Rel::Distinct { .. } => RenderedFrom::plain(self.render_auto_subquery(operand)),
@@ -214,6 +224,7 @@ fn join_keyword(kind: JoinKind) -> &'static str {
     match kind {
         JoinKind::Inner => "INNER JOIN",
         JoinKind::Left => "LEFT JOIN",
+        JoinKind::Full => "FULL JOIN",
         JoinKind::Semi => "SEMI JOIN",
         JoinKind::Anti => "ANTI JOIN",
     }
@@ -258,6 +269,7 @@ fn column_scope_for_source<'a>(source: &Rel, rewrites: &'a Rewrites) -> ColumnSc
         }
         Rel::Filter { .. }
         | Rel::Project { .. }
+        | Rel::UnionAll { .. }
         | Rel::Aggregate { .. }
         | Rel::Limit { .. }
         | Rel::Distinct { .. } => ColumnScope::Unqualified,
@@ -265,6 +277,19 @@ fn column_scope_for_source<'a>(source: &Rel, rewrites: &'a Rewrites) -> ColumnSc
 }
 
 fn render_limit(limit: &OrderedLimit, scope: ColumnScope<'_>) -> String {
+    let order = render_order(limit, scope);
+    if limit.partition.is_empty() {
+        return format!("{order} LIMIT {}", limit.count);
+    }
+    let partition = comma_separated(limit.partition.iter().map(|key| render_scalar(key, scope)));
+    let window = format!("PARTITION BY {partition}{order}");
+    format!(" QUALIFY row_number() OVER ({window}) <= {}", limit.count)
+}
+
+fn render_order(limit: &OrderedLimit, scope: ColumnScope<'_>) -> String {
+    if limit.keys.is_empty() {
+        return String::new();
+    }
     let keys = comma_separated(limit.keys.iter().map(|key| {
         let mut expr = render_scalar(&key.expr, scope);
         if matches!(key.expr, ScalarExpression::Literal(_)) {
@@ -272,7 +297,7 @@ fn render_limit(limit: &OrderedLimit, scope: ColumnScope<'_>) -> String {
         }
         format!("{expr} {} {}", key.direction, key.nulls)
     }));
-    format!(" ORDER BY {keys} LIMIT {}", limit.count)
+    format!(" ORDER BY {keys}")
 }
 
 fn render_where_clause(predicates: &[&ScalarExpression], scope: ColumnScope<'_>) -> String {
@@ -296,13 +321,79 @@ impl SqlDialect for DuckDb<'_> {
         f.write_str(&render_literal(literal))
     }
 
+    fn time_op(
+        &self,
+        op: &TimeOp,
+        operand: &dyn std::fmt::Display,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        let sql = match op {
+            TimeOp::ToDate => format!("CAST({operand} AS DATE)"),
+            TimeOp::ToTimestamp => format!("CAST({operand} AS TIMESTAMP)"),
+            TimeOp::ToTimestampTz => format!("CAST({operand} AS TIMESTAMPTZ)"),
+            TimeOp::Map(map) => render_time_map(map, operand),
+            TimeOp::Extract(field) => render_extract(*field, operand),
+        };
+        f.write_str(&sql)
+    }
+
     fn pattern_escape(&self) -> &'static str {
         " ESCAPE '\\'"
     }
 }
 
+fn render_time_map(map: &TimeMap, operand: &dyn std::fmt::Display) -> String {
+    let steps = std::iter::once(&map.first).chain(map.later.values());
+    let branches = map.later.keys().zip(steps.clone()).map(|(until, step)| {
+        let until = duckdb_timestamp_text(*until, "");
+        format!(" WHEN {operand} < TIMESTAMP '{until}' THEN {}", render_time_step(*step, operand))
+    });
+    let branches: String = branches.collect();
+    let last = render_time_step(*steps.last().unwrap_or(&map.first), operand);
+    if branches.is_empty() { last } else { format!("CASE{branches} ELSE {last} END") }
+}
+
+// DuckDB: truncates decades before year 1 toward zero and starts centuries and millennia in years
+// divisible by 100 and 1000, so those cuts differ from PostgreSQL's.
+fn render_time_step(step: TimeStep, operand: &dyn std::fmt::Display) -> String {
+    match step {
+        TimeStep::AddMicros(micros) => format!("{operand} + INTERVAL '{micros} microseconds'"),
+        TimeStep::AddMonths(months) => format!("{operand} + INTERVAL '{months} months'"),
+        TimeStep::Bin { stride, origin } => {
+            let origin = duckdb_timestamp_text(origin, "");
+            format!(
+                "time_bucket(INTERVAL '{stride} microseconds', {operand}, TIMESTAMP '{origin}')"
+            )
+        }
+        TimeStep::Trunc(unit) => format!("date_trunc('{unit}', {operand})"),
+    }
+}
+
+// DuckDB: returns whole seconds and milliseconds, counts a year 0, and gives NULL for every field
+// of an infinite value.
+fn render_extract(field: TimeField, operand: &dyn std::fmt::Display) -> String {
+    let number = match field {
+        TimeField::Second => format!("EXTRACT(microseconds FROM {operand}) / 1000000"),
+        TimeField::Milliseconds => format!("EXTRACT(microseconds FROM {operand}) / 1000"),
+        TimeField::Epoch
+        | TimeField::Year
+        | TimeField::Quarter
+        | TimeField::Month
+        | TimeField::Day
+        | TimeField::DayOfWeek
+        | TimeField::IsoDayOfWeek
+        | TimeField::DayOfYear
+        | TimeField::Hour
+        | TimeField::Minute
+        | TimeField::Microseconds => format!("EXTRACT({field} FROM {operand})"),
+    };
+    format!("CAST({number} AS {})", duckdb_decimal_type_name(6))
+}
+
 fn render_scalar(expr: &ScalarExpression, scope: ColumnScope<'_>) -> String {
-    InDialect(expr, &DuckDb { scope }).to_string()
+    let sql = InDialect(expr, &DuckDb { scope }).to_string();
+    // DuckDB: INT has 32 bits, and the oracle stores integers as HUGEINT.
+    sql.replace(" AS INT)", " AS HUGEINT)")
 }
 
 fn render_column_ref(col_ref: &ColumnRef, scope: ColumnScope<'_>) -> String {

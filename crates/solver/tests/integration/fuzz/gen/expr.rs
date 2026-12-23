@@ -4,7 +4,7 @@ use proptest::prop_oneof;
 use proptest::sample::select;
 use proptest::strategy::Union;
 
-use crate::fuzz::temporal_pool::{date_pool, timestamp_pool};
+use crate::fuzz::temporal_pool::{civil_step_pool, date_pool, timestamp_pool, total_field_pool};
 use crate::support::prelude::*;
 
 const TEMPORAL_TYPES: [SqlType; 3] = [SqlType::Date, SqlType::Timestamp, SqlType::TimestampTz];
@@ -46,11 +46,11 @@ pub(super) fn any_proj_expr_strategy(schema: &OutputSchema) -> ExprStrategy {
     prop_oneof![
         4 => select(col_choices).prop_map(ScalarExpression::Column),
         3 => int_expr_strategy(schema, 2),
-        numeric_weight(schema) => numeric_expr_strategy(schema, 2),
+        numeric_weight(schema) => numeric_proj_expr_strategy(schema),
         2 => bool_expr_strategy(schema, 1), 2 => case_strategy(schema),
         1 => literal_strategy(SqlType::Int), 1 => literal_strategy(SqlType::Bool),
         1 => literal_strategy(SqlType::Text), 1 => literal_strategy(SqlType::Opaque),
-        1 => Union::new(TEMPORAL_TYPES.map(literal_strategy)),
+        1 => Union::new(TEMPORAL_TYPES.map(|ty| typed_leaf_strategy(schema, ty))),
         1 => Just(null_lit()),
     ]
     .boxed()
@@ -87,7 +87,24 @@ fn typed_leaf_strategy(schema: &OutputSchema, ty: SqlType) -> ExprStrategy {
     if !cols.is_empty() {
         arms.push((3, select(cols).prop_map(ScalarExpression::Column).boxed()));
     }
+    let stamps = col_ref_choices(schema, Some(SqlType::Timestamp));
+    let time_ops = time_ops_from_timestamp(ty);
+    if !stamps.is_empty() && !time_ops.is_empty() {
+        let computed = (select(time_ops), select(stamps))
+            .prop_map(|(op, column)| unary(UnaryOp::Time(op), ScalarExpression::Column(column)));
+        arms.push((2, computed.boxed()));
+    }
     Union::new_weighted(arms).boxed()
+}
+
+fn time_ops_from_timestamp(result: SqlType) -> Vec<TimeOp> {
+    match result {
+        SqlType::Date => vec![TimeOp::ToDate],
+        SqlType::Timestamp => civil_step_pool().into_iter().map(TimeOp::Map).collect(),
+        SqlType::TimestampTz => vec![TimeOp::ToTimestampTz],
+        SqlType::Numeric => total_field_pool().into_iter().map(TimeOp::Extract).collect(),
+        SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Opaque => Vec::new(),
+    }
 }
 
 pub(super) fn int_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrategy {
@@ -99,7 +116,14 @@ pub(super) fn int_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrateg
     let neg = child.clone().prop_map(|expr| unary(UnaryOp::Neg, expr));
     let plus = (child.clone(), child.clone()).prop_map(|(left, right)| add(left, right));
     let minus = (child.clone(), child).prop_map(|(left, right)| sub(left, right));
-    prop_oneof![4 => leaf, 1 => neg, 1 => plus, 1 => minus].boxed()
+    let times = (leaf.clone(), leaf.clone()).prop_map(|(left, right)| mul(left, right));
+    let rounded = typed_leaf_strategy(schema, SqlType::Numeric)
+        .prop_map(|expr| unary(UnaryOp::CastToInt, expr));
+    prop_oneof![4 => leaf, 1 => neg, 1 => plus, 1 => minus, 1 => times, 1 => rounded].boxed()
+}
+
+pub(super) fn numeric_proj_expr_strategy(schema: &OutputSchema) -> ExprStrategy {
+    with_optional_product(schema, numeric_expr_strategy(schema, 2))
 }
 
 pub(super) fn numeric_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrategy {
@@ -110,8 +134,26 @@ pub(super) fn numeric_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStr
     let child = numeric_expr_strategy(schema, depth - 1);
     let neg = child.clone().prop_map(|expr| unary(UnaryOp::Neg, expr));
     let op = prop_oneof![Just(BinaryOp::Add), Just(BinaryOp::Sub)];
-    let binary = swappable_binary(op, (child, int_or_numeric_operand(schema, depth - 1)));
-    prop_oneof![4 => leaf, 1 => neg, 2 => binary].boxed()
+    let binary = swappable_binary(op, (child.clone(), int_or_numeric_operand(schema, depth - 1)));
+    let factor = literal_strategy(SqlType::Numeric);
+    let scaled = swappable_binary(Just(BinaryOp::Mul), (int_or_numeric_operand(schema, 0), factor));
+    let rounded = (select(rounding_typmods()), child)
+        .prop_map(|(typmod, expr)| unary(UnaryOp::CastToNumeric(typmod), expr));
+    prop_oneof![4 => leaf, 1 => neg, 2 => binary, 1 => scaled, 1 => rounded].boxed()
+}
+
+// DuckDB: a product of two numeric columns can need 36 of the 38 digits a DECIMAL holds, so it
+// never feeds an expression that would add digits.
+fn with_optional_product(schema: &OutputSchema, other: ExprStrategy) -> ExprStrategy {
+    let factors = (numeric_expr_strategy(schema, 0), int_or_numeric_operand(schema, 0));
+    let product = swappable_binary(Just(BinaryOp::Mul), factors);
+    prop_oneof![4 => other, 1 => product].boxed()
+}
+
+// DuckDB: DECIMAL has at most 38 digits. The oracle's inputs have at most 18, so no generated cast
+// raises an error.
+fn rounding_typmods() -> Vec<NumericTypmod> {
+    (0..=2).filter_map(|scale| NumericTypmod::new(38, scale).ok()).collect()
 }
 
 fn case_strategy(schema: &OutputSchema) -> ExprStrategy {
@@ -215,15 +257,17 @@ fn leaf_pair(schema: &OutputSchema, ty: SqlType) -> BoxedStrategy<OperandPair> {
 }
 
 fn numeric_pair_arm(schema: &OutputSchema) -> (u32, BoxedStrategy<OperandPair>) {
-    let pair =
-        (numeric_expr_strategy(schema, 1), with_optional_null(int_or_numeric_operand(schema, 1)));
+    let first = with_optional_product(schema, numeric_expr_strategy(schema, 1));
+    let pair = (first, with_optional_null(int_or_numeric_operand(schema, 1)));
     (numeric_weight(schema), pair.boxed())
 }
 
+/// Pairs of each temporal type that a column has or that a cast of a `timestamp` column gives.
 fn temporal_pair_arms(schema: &OutputSchema) -> Vec<(u32, BoxedStrategy<OperandPair>)> {
+    let stamps = col_ref_choices(schema, Some(SqlType::Timestamp));
     TEMPORAL_TYPES
         .into_iter()
-        .filter(|&ty| !col_ref_choices(schema, Some(ty)).is_empty())
+        .filter(|&ty| !stamps.is_empty() || !col_ref_choices(schema, Some(ty)).is_empty())
         .map(|ty| (2, leaf_pair(schema, ty)))
         .collect()
 }

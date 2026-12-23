@@ -1,0 +1,16 @@
+[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "customer_id", type = "int" },
+  { name = "quantity", type = "int" },
+  { name = "returned", type = "int" },
+  { name = "unit_price", type = "numeric(10,2)" },
+]
+
+[[tables]]
+name = "customers"
+columns = [
+  { name = "customer_id", type = "int" },
+  { name = "quantity", type = "int" },
+]

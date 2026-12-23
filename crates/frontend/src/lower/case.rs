@@ -52,7 +52,7 @@ impl Lowerer<'_> {
         if self.operand_type(&operand, scope, sql_type).is_some() {
             return Ok(operand);
         }
-        self.converted(Conditional::Case, (operand, expr.span()), SqlType::Text, scope)
+        self.converted_choice(Conditional::Case, (operand, expr.span()), SqlType::Text, scope)
             .map(Operand::typed)
     }
 
@@ -90,15 +90,16 @@ impl Lowerer<'_> {
     ) -> Result<ScalarExpression> {
         let span = func.span();
         self.require(Extension::ConditionalValues, "NULLIF as a value", span)?;
-        self.reject_call_modifiers(func, "NULLIF FILTER clause")?;
+        self.reject_call_modifiers(func, Some("NULLIF FILTER clause"))?;
         let [first, second] = self.binary_arguments(func, "NULLIF")?;
         let [value, other] = [self.lower_operand(first, cx)?, self.lower_operand(second, cx)?];
         let grouped = self.grouped_scope(cx, span)?;
         let scope = grouped.as_ref().unwrap_or(cx.scope);
         let types = [&value, &other].map(|operand| self.operand_type(operand, scope, sql_type));
         self.reject_opaque(types, "NULLIF on an opaque column", span)?;
-        let convert =
-            |value, ty| self.converted(Conditional::NullIf, (value, first.span()), ty, scope);
+        let convert = |value, ty| {
+            self.converted_choice(Conditional::NullIf, (value, first.span()), ty, scope)
+        };
         let ty = types.into_iter().flatten().next().unwrap_or(SqlType::Text);
         let value = Operand::typed(convert(value, ty)?);
         let condition =
@@ -113,7 +114,7 @@ impl Lowerer<'_> {
     }
 
     /// The label `PostgreSQL` gives an unaliased column, `COALESCE`, `NULLIF` or `CASE`.
-    pub(super) fn implicit_label(&self, expr: &Expr) -> Result<Option<ColumnName>> {
+    pub(super) fn conditional_label(&self, expr: &Expr) -> Result<Option<ColumnName>> {
         if let Some(column) = self.column_ref(expr)? {
             return Ok(Some(column.column));
         }
@@ -153,6 +154,6 @@ impl Lowerer<'_> {
             let name = self.single_ident(&func.name, "qualified function name")?;
             return Ok(Some(ColumnName::new(self.dialect.normalize(name))));
         }
-        self.implicit_label(expr)
+        self.conditional_label(expr)
     }
 }

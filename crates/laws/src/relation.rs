@@ -248,7 +248,7 @@ fn constant_number(expr: &ScalarExpression) -> Option<ScalarExpression> {
         ScalarExpression::Literal(_) | ScalarExpression::Parameter(_) => Some(expr.clone()),
         ScalarExpression::Unary { op, expr } => {
             let inner = constant_number(expr)?;
-            Some(if null(&inner) { inner } else { ScalarExpression::unary(*op, inner) })
+            Some(if null(&inner) { inner } else { ScalarExpression::unary(op.clone(), inner) })
         }
         ScalarExpression::Binary { op: BinaryOp::Coalesce, left, right } => {
             let first = constant_number(left)?;
@@ -299,7 +299,12 @@ fn folded_values(expr: &ScalarExpression) -> FoldedValues {
                     number: left.number || (left.null && right.number),
                 };
             }
-            FoldedValues { null: left.null || right.null, number: left.number && right.number }
+            // SQL: CASE without ELSE is NULL when a constant condition is not TRUE.
+            let skipped = *op == BinaryOp::When && left.number;
+            FoldedValues {
+                null: skipped || left.null || right.null,
+                number: left.number && right.number,
+            }
         }
         ScalarExpression::Case { branches, otherwise } => match chosen(branches, otherwise) {
             Chosen::Value(value) => folded_values(value),
@@ -388,7 +393,9 @@ fn fold(expr: &ScalarExpression) -> Folded {
         ) => Folded::Unclear { nullable: false },
         ScalarExpression::Literal(_) => Folded::constant(expr.clone()),
         ScalarExpression::Unary { op, expr } => match fold(expr) {
-            Folded::Constant { expr, .. } => Folded::constant(ScalarExpression::unary(*op, expr)),
+            Folded::Constant { expr, .. } => {
+                Folded::constant(ScalarExpression::unary(op.clone(), expr))
+            }
             kept @ (Folded::PerRow | Folded::Unclear { .. }) => kept,
         },
         ScalarExpression::Binary { op: BinaryOp::Coalesce, left, right } => {
@@ -761,6 +768,11 @@ mod tests {
             (plus(a(), coalesce(input(true), column("b"))), ProjectedNumber::PerRow),
             (plus(a(), input(true)), ProjectedNumber::NullOrRow),
             (a(), ProjectedNumber::PerRow),
+            (binary(BinaryOp::When, always().into_expression(), a()), ProjectedNumber::NullOrRow),
+            (
+                binary(BinaryOp::When, is_null(a()).into_expression(), int(1)),
+                ProjectedNumber::PerRow,
+            ),
         ] {
             let text = expr.to_string();
             assert_eq!(classified(expr), expected, "{text}");

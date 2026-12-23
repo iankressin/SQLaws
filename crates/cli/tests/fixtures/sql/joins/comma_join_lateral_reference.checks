@@ -1,0 +1,2 @@
+-- check: joins.toml => error: LATERAL
+--   text: o.order_id

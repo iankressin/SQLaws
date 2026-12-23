@@ -1,0 +1,2 @@
+-- check: schema_set_operations.toml => error: unsupported SQL construct: INTERSECT ALL
+--   text: tests/fixtures/intersect_all.sql:2:

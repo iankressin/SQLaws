@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use sqlws_ir::{Date, SqlType, Timestamp};
 
 use super::{
-    DateOrder, SessionSettings, SessionTimeZone, TemporalError, UtcOffset, parse_date,
-    parse_timestamp, parse_timestamptz,
+    DateOrder, Interval, IntervalError, IntervalParts, SessionSettings, SessionTimeZone,
+    TemporalError, TimeUnit, UtcOffset, parse_date, parse_timestamp, parse_timestamptz,
 };
 use crate::tsv;
 
@@ -118,6 +118,7 @@ fn error_kind(error: &TemporalError, ty: SqlType, input: &str) -> &'static str {
             );
             ("clock", Some(reported), message)
         }
+        TemporalError::Interval(_) => panic!("{ty} input reported as an interval"),
     };
     assert_eq!(error.to_string(), message, "message for {input:?} as {ty}");
     if let Some(reported) = reported {
@@ -202,6 +203,60 @@ fn named_session_zones_resolve_gaps_and_overlaps_like_postgres() {
 fn zone_errors_name_the_zone() {
     for input in ["2026-11-01 10:00 Mars/Olympus", "2026-11-01 10:00 UTC+168"] {
         assert_eq!(observe(input, &SessionSettings::default()), ["named"; 3], "{input}");
+    }
+}
+
+fn observe_interval(input: &str, field: Option<TimeUnit>) -> String {
+    match Interval::parse(input, field) {
+        Ok(Interval { months, days, micros }) => format!("{months} {days} {micros}"),
+        Err(IntervalError::InvalidSyntax { .. }) => "syntax".to_owned(),
+        Err(IntervalError::OutOfRange { .. }) => "range".to_owned(),
+        Err(error) => error.to_string(),
+    }
+}
+
+#[test]
+fn matches_postgres_16_for_every_recorded_interval() {
+    let table = include_str!("pg16_interval_cases.tsv");
+    tsv::assert_no_mismatches(&tsv::rows(table, ["input", "interval"]), |[input, expected]| {
+        let observed = observe_interval(&tsv::unescape(input), None);
+        (observed != *expected)
+            .then(|| format!("{input:?}: expected {expected:?}, got {observed:?}"))
+    });
+}
+
+#[test]
+fn a_named_interval_field_counts_bare_numbers_and_drops_smaller_parts() {
+    let cases = [
+        (TimeUnit::Year, "1", "12 0 0"),
+        (TimeUnit::Year, "-14 months", "-12 0 0"),
+        (TimeUnit::Month, "1-2 3 4:05", "14 0 0"),
+        (TimeUnit::Day, "1 2:03", "0 1 0"),
+        (TimeUnit::Hour, "1 day 90 minutes", "0 1 3600000000"),
+        (TimeUnit::Minute, "-90.5", "0 0 -5400000000"),
+        (TimeUnit::Second, "1.5", "0 0 1500000"),
+    ];
+    for (field, input, expected) in cases {
+        assert_eq!(observe_interval(input, Some(field)), expected, "{input:?} {field:?}");
+    }
+    let iso = "ISO 8601 interval input \"P1DT2H\" is not supported";
+    assert_eq!(observe_interval("P1DT2H", None), iso);
+}
+
+#[test]
+fn interval_parts_add_up_unless_they_overflow() {
+    let interval = |months, days, micros| Some(Interval { months, days, micros });
+    let cases = [
+        ([1, 2, 3, 4, 5, 6], 7.5, interval(14, 25, 18_367_500_000)),
+        ([0, 0, 0, 0, -1, 30], -0.000_001_5, interval(0, 0, -1_800_000_002)),
+        ([i32::MAX, 0, 0, 0, 0, 0], 0.0, None),
+        ([0, 0, i32::MAX, 0, 0, 0], 0.0, None),
+        ([0; 6], 1e13, None),
+        ([0; 6], f64::NAN, None),
+    ];
+    for (whole, seconds, expected) in cases {
+        let parts = IntervalParts { whole, seconds };
+        assert_eq!(Interval::from_parts(parts), expected, "{parts:?}");
     }
 }
 

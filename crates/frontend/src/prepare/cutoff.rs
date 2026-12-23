@@ -32,7 +32,7 @@ pub(super) fn check(
             let diagnostic = FrontendError::InsufficientCutoffBound {
                 law: law.call.law().clone(),
                 reference: path.map(str::to_owned),
-                limit: limit.count,
+                cutoff: limit.into(),
                 bound,
                 required: next,
                 span,

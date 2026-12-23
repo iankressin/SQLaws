@@ -91,7 +91,7 @@ impl Lowerer<'_> {
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
         let span = func.span();
-        self.reject_call_modifiers(func, "COALESCE FILTER clause")?;
+        self.reject_call_modifiers(func, Some("COALESCE FILTER clause"))?;
         let arguments = self.coalesce_arguments(func)?;
         if arguments.len() > 2 {
             let construct = "COALESCE with more than two arguments";
@@ -118,7 +118,10 @@ impl Lowerer<'_> {
         span: Span,
     ) -> Result<Vec<ScalarExpression>> {
         let target = self.common_type(construct, &choices, scope, span)?;
-        choices.into_iter().map(|choice| self.converted(construct, choice, target, scope)).collect()
+        choices
+            .into_iter()
+            .map(|choice| self.converted_choice(construct, choice, target, scope))
+            .collect()
     }
 
     fn common_type(
@@ -148,7 +151,7 @@ impl Lowerer<'_> {
         })
     }
 
-    pub(super) fn converted(
+    pub(super) fn converted_choice(
         &self,
         construct: Conditional,
         (operand, span): Choice,
