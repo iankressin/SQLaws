@@ -205,6 +205,13 @@ fn read_columns(param: &Param, example: &Example) -> Vec<TableColumn> {
         Param::TableColumn { table, schema, column } => {
             table_column(call, table, schema, column).into_iter().collect()
         }
+        Param::Inputs { first, rest } => {
+            let mut columns = read_columns(first, example);
+            if let Some(Value::Inputs(more)) = call.get(rest) {
+                columns.extend(more.iter().filter_map(input_column));
+            }
+            columns
+        }
         Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
             [*left, *right].iter().flat_map(|side| read_columns(side, example)).collect()
         }
@@ -229,7 +236,8 @@ fn subject_columns(value: Option<&Value>) -> Vec<ColumnName> {
             | Value::Table(_)
             | Value::Schema(_)
             | Value::Flag(_)
-            | Value::Pairs(_),
+            | Value::Pairs(_)
+            | Value::Inputs(_),
         ) => Vec::new(),
     }
 }
@@ -246,6 +254,11 @@ fn table_column(call: &Call, table: &str, schema: &str, column: &str) -> Option<
         SchemaName::public()
     };
     Some((TableName::new(schema, table.clone()), column.clone()))
+}
+
+fn input_column(input: &Input) -> Option<TableColumn> {
+    let schema = input.table.schema.clone().unwrap_or_else(SchemaName::public);
+    Some((TableName::new(schema, input.table.name.clone()), input.column.clone()?))
 }
 
 fn has_a_null(example: &Example, table: &TableName, column: &ColumnName) -> bool {

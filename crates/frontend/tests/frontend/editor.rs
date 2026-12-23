@@ -47,6 +47,11 @@ fn arguments_keep_source_order_during_edits_and_flag_words_in_column_positions_a
                     Option nulls_distinct, Operator =, Boolean true";
     assert_eq!(tokens(sql, &scan_directives(sql)[0]), expected);
 
+    let sql = "-- @law preserves_sum(orders.amount +\n-- web.\"a+b\" -> n)";
+    let expected = "Directive @law, LawName preserves_sum, Identifier orders, Identifier amount, \
+                    Operator +, Identifier web, Identifier \"a+b\", Operator ->, Identifier n";
+    assert_eq!(tokens(sql, &scan_directives(sql)[0]), expected);
+
     let sql = "-- @law preserves_count(orders, by = true)";
     assert!(parse_sql_directives(sql).is_ok());
     assert!(tokens(sql, &scan_directives(sql)[0]).ends_with(", Identifier true"));

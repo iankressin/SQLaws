@@ -39,15 +39,30 @@ impl Forms {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Param {
-    Table { table: &'static str, schema: &'static str },
-    TableColumn { table: &'static str, schema: &'static str, column: &'static str },
+    Table {
+        table: &'static str,
+        schema: &'static str,
+    },
+    TableColumn {
+        table: &'static str,
+        schema: &'static str,
+        column: &'static str,
+    },
     Column(&'static str),
     Columns(&'static str),
     Output(&'static str),
     Reference(&'static str),
-    Keyword { field: &'static str, choices: &'static [&'static str] },
+    Keyword {
+        field: &'static str,
+        choices: &'static [&'static str],
+    },
     Flag(&'static str),
     KeyMap(&'static str),
+    /// Inputs joined by `+`. `first` declares the first input, and the field `rest` holds the others.
+    Inputs {
+        first: &'static Param,
+        rest: &'static str,
+    },
     Arrow(&'static Param, &'static Param),
     OptionalArrow(&'static Param, &'static Param),
 }
@@ -63,6 +78,7 @@ impl Param {
             Self::Output(_) => format!("{} = N or name [type], ...", OutputContract::WIDTH_KEY),
             Self::Flag(name) => format!("{name} = true"),
             Self::KeyMap(name) => format!("{name} = (a -> b)"),
+            Self::Inputs { first, .. } => format!("{}[ + ...]", first.syntax()),
             Self::Arrow(from, to) => format!("{} -> {}", from.syntax(), to.syntax()),
             Self::OptionalArrow(from, to) => format!("{}[ -> {}]", from.syntax(), to.syntax()),
         }
@@ -80,6 +96,7 @@ impl Param {
             | Self::TableColumn { .. }
             | Self::Flag(_)
             | Self::KeyMap(_)
+            | Self::Inputs { .. }
             | Self::Arrow(..)
             | Self::OptionalArrow(..) => self.syntax(),
         }
@@ -98,6 +115,7 @@ impl Param {
             | Self::KeyMap(name) => {
                 vec![name]
             }
+            Self::Inputs { first, rest } => [first.fields(), vec![rest]].concat(),
             Self::Arrow(from, to) | Self::OptionalArrow(from, to) => {
                 [from.fields(), to.fields()].concat()
             }
@@ -167,6 +185,22 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
+    const ADDED: Params = Params {
+        positional: &[Param::Arrow(
+            &Param::Inputs {
+                first: &Param::TableColumn {
+                    table: "input_table",
+                    schema: "input_schema",
+                    column: "input_column",
+                },
+                rest: "more_inputs",
+            },
+            &Param::Column("output_column"),
+        )],
+        options: &[],
+        subject: SubjectFields::OUTPUT,
+    };
+
     #[test]
     fn syntax_prints_each_kind() {
         let preserves_sum = Params { options: &[], ..law_params("preserves_sum") };
@@ -189,6 +223,10 @@ mod tests {
         assert_eq!(
             OPTIONAL_ARROW.fields(Form::Axiom),
             ["input_table", "input_schema", "output_column", "filtered", "table", "schema"]
+        );
+        assert_eq!(
+            ADDED.syntax("law"),
+            "law([input_schema.]input_table.input_column[ + ...] -> output_column)"
         );
         let no_overlap = law_params("no_overlap");
         assert_eq!(no_overlap.fields(Form::Axiom), ["start", "end", "by", "table", "schema"]);
@@ -216,6 +254,10 @@ mod tests {
         assert_eq!(
             TABLE_AND_KEY_MAP.fields(Form::Law),
             ["other_table", "other_schema", "by", "filtered"]
+        );
+        assert_eq!(
+            ADDED.fields(Form::Law),
+            ["input_table", "input_schema", "input_column", "more_inputs", "output_column"]
         );
     }
 

@@ -131,6 +131,7 @@ pub(crate) fn sets(call: &Call, param: &Param) -> bool {
         Param::TableColumn { table, column, .. } => {
             call.get(table).is_some() && call.get(column).is_some()
         }
+        Param::Inputs { first, .. } => sets(call, first),
         Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
             sets(call, left) && sets(call, right)
         }
@@ -148,6 +149,7 @@ pub(crate) const fn option_field(param: &Param) -> Option<&'static str> {
         | Param::KeyMap(field) => Some(field),
         Param::Table { .. }
         | Param::TableColumn { .. }
+        | Param::Inputs { .. }
         | Param::Arrow(..)
         | Param::OptionalArrow(..) => None,
     }

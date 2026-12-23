@@ -7,7 +7,7 @@ use sqlws_frontend::{
 use sqlws_ir::{
     ColumnName, ColumnRef, ColumnType, IrError, NumericTypmod, Piece, SqlType, VerificationBound,
 };
-use sqlws_laws::{Call, OutputContract, Value};
+use sqlws_laws::{Call, Input, OutputContract, Value};
 
 use crate::common::{
     cases, described_ir_error, ir_source, join_wrapped_cells, parse_schema, rows, span_slice,
@@ -39,7 +39,15 @@ fn rendered_value(value: &Value) -> String {
         Value::Keyword(word) => (*word).to_owned(),
         Value::Flag(flag) => format!("Flag({flag})"),
         Value::Pairs(pairs) => format!("Pairs({})", joined(pairs.iter().map(pair))),
+        Value::Inputs(inputs) => format!("Inputs({})", joined(inputs.iter().map(rendered_input))),
     }
+}
+
+fn rendered_input(input: &Input) -> String {
+    let schema = input.table.schema.as_ref().map(|schema| quoted(schema.as_str()));
+    let column = input.column.as_ref().map(|column| quoted(column.as_str()));
+    let parts = [schema, Some(quoted(input.table.name.as_str())), column];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(".")
 }
 
 fn joined(items: impl Iterator<Item = String>) -> String {

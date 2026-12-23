@@ -6,6 +6,13 @@ use crate::host::TableRef;
 use crate::law::LawError;
 use crate::output::OutputContract;
 
+/// An input after the first of a law that adds several. `column` is set when the law sums a column.
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Input {
+    pub table: TableRef,
+    pub column: Option<ColumnName>,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Value {
     Table(RelationName),
@@ -17,6 +24,7 @@ pub enum Value {
     Keyword(&'static str),
     Flag(bool),
     Pairs(Vec<(ColumnName, ColumnName)>),
+    Inputs(Vec<Input>),
 }
 
 impl Value {
@@ -178,6 +186,13 @@ impl<'a> Args<'a> {
         Ok(pairs.unwrap_or_default())
     }
 
+    pub(crate) fn inputs(&mut self, field: &'static str) -> Result<Vec<Input>, LawError> {
+        let inputs = self.read(field, "a list of inputs", |value| {
+            if let Value::Inputs(inputs) = value { Some(inputs.clone()) } else { None }
+        })?;
+        Ok(inputs.unwrap_or_default())
+    }
+
     pub(crate) fn table(
         &mut self,
         table: &'static str,
@@ -258,5 +273,9 @@ mod tests {
         assert_reads_optional("by", columns, "a column list", |args| args.optional_columns("by"));
         let pairs = (Value::pairs(&[("a", "x")]), vec![(name("a"), name("x"))], Vec::new());
         assert_reads_optional("by", pairs, "a key map", |args| args.key_map("by"));
+        let web = TableRef { schema: None, name: RelationName::new("web") };
+        let web = vec![Input { table: web, column: Some(name("amount")) }];
+        let inputs = (Value::Inputs(web.clone()), web, Vec::new());
+        assert_reads_optional("more", inputs, "a list of inputs", |args| args.inputs("more"));
     }
 }

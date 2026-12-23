@@ -176,7 +176,7 @@ fn argument_token(
         return Some((kind, word.len()));
     }
     match first {
-        '=' => Some((DirectiveTokenKind::Operator, 1)),
+        '=' | '+' => Some((DirectiveTokenKind::Operator, 1)),
         '-' if text.starts_with("->") => Some((DirectiveTokenKind::Operator, 2)),
         '-' | '0'..='9' => {
             let sign = usize::from(first == '-');
