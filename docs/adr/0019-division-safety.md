@@ -18,10 +18,10 @@ For a percentage with a filtered or scaled COUNT numerator, check whether a zero
 
 A FILTER or a single CASE branch with a NULL fallback can only remove counted values. DISTINCT also preserves an empty count. A finite literal times zero is zero. Validate the factors, predicates and count arguments before using the ordinary count in the division probe. Decline arithmetic inside predicates removed by this reduction. For example, PostgreSQL can evaluate a constant addition and raise an overflow before the division. For a zero divisor, the reduced count and the original numerator agree. The reduced projection is private to the zero-divisor check because it can differ from the actual numerator at a nonzero divisor.
 
-Count division tokens in the parsed statement and require one inspected site for each token. Comments and quoted strings do not create sites. Decline a proof when a division is nested, conditional, in a filter or aggregate argument, or combined with a CTE, DISTINCT, ordering or a limit. Such queries can alter which expressions PostgreSQL evaluates. A query with no divisions keeps ordinary lowering.
+Count division tokens in the parsed statement and require one inspected site for each token. Comments and quoted strings do not create sites. Decline a proof when a division is conditional, or in a join condition, a subquery or an aggregate argument. PostgreSQL may not evaluate it there. [Values of divisions and remainders](draft-division-values.md) covers remainders, filters, CTEs, DISTINCT, ordering and limits. A query with no divisions keeps ordinary lowering.
 
 ## Consequences
 
-The check is bounded by the schema, axioms and requested row count. It covers zero-divisor errors only. It does not prove overflow safety, quotient precision, or any policy for replacing NULL. A statement with division cannot also supply its operand columns to a law that expects the original query result.
+The check is bounded by the schema, axioms and requested row count. It covers zero-divisor errors only. It does not prove overflow safety, quotient precision, or any policy for replacing NULL. Each division reads its operands from a separate plan, so the query keeps its original columns for other laws.
 
 For a failure, report the original expression, input tables and a single row of operands from the failing probe. This works even when the query result would have been empty. The CLI and editor identify those values as division operands. The JSON report carries `division.inputs`, `division.operands` and the witness.

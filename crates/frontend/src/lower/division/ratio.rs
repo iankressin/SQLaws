@@ -1,59 +1,62 @@
 use sqlparser::ast::{
     BinaryOperator, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, Spanned,
-    TableWithJoins,
 };
 use sqlws_ir::{BinaryOp, Literal, Numeric, ScalarExpression, UnaryOp, validate_predicate};
 
 use super::super::aggregate::counted_column;
+use super::super::expr::ExprCx;
 use super::super::rewrite::unwrap_nested;
 use super::super::{Lowerer, Result};
-use super::bare_null;
+use super::{Widened, bare_null};
 
 impl Lowerer<'_> {
+    /// The unfiltered count to check in place of a filtered or scaled one, and whether the scaled
+    /// count is numeric.
     pub(super) fn ratio_count(
         &self,
-        left: &Expr,
-        denominator: &Expr,
-        from: &[TableWithJoins],
-    ) -> Result<Option<Expr>> {
-        let left = self.widened_operand(left)?;
-        let scaled = self.scaled_count(left)?;
-        let Expr::Function(numerator) = scaled.unwrap_or(left) else { return Ok(None) };
+        left: Widened<'_>,
+        denominator: Widened<'_>,
+        cx: &ExprCx<'_>,
+    ) -> Result<Option<(Expr, bool)>> {
+        let scaled = self.scaled_count(left.expr)?;
+        let Widened { expr, numeric } = scaled.unwrap_or(left);
+        let Expr::Function(numerator) = expr else { return Ok(None) };
         let mut count = numerator.clone();
         let filter = count.filter.take();
         let condition = count_condition(&mut count);
         if scaled.is_none() && filter.is_none() && condition.is_none() {
             return Ok(None);
         }
-        let Expr::Function(total) = self.widened_operand(denominator)? else {
+        let Expr::Function(total) = denominator.expr else {
             return Err(self.unsupported(
                 "filtered or scaled numerator without a count divisor",
-                denominator.span(),
+                denominator.expr.span(),
             ));
         };
-        let (input, names) = self.lower_from(from, left.span())?;
-        let schema = self.plan_schema(&input, left.span())?;
+        let (schema, names) = (cx.scope, cx.names.scope());
         for predicate in filter.as_deref().into_iter().chain(condition.as_ref()) {
-            let value = self.lower_local_expr(predicate, &schema, &names, None)?;
-            validate_predicate(&schema, &value).map_err(|e| self.ir_error(e, predicate.span()))?;
+            let value = self.refusing("a count ratio predicate", || {
+                self.lower_local_expr(predicate, schema, names, None)
+            })?;
+            validate_predicate(schema, &value).map_err(|e| self.ir_error(e, predicate.span()))?;
             if value.nodes().into_iter().any(arithmetic) {
                 return Err(
                     self.unsupported("arithmetic in a count ratio predicate", predicate.span())
                 );
             }
         }
-        let part = counted_column(self, &count, &names, &schema)?;
-        let all = counted_column(self, total, &names, &schema)?;
+        let part = counted_column(self, &count, names, schema)?;
+        let all = counted_column(self, total, names, schema)?;
         // SQL: at a zero divisor the counted set must be empty. A FILTER, a CASE
         // returning NULL and a finite factor then leave the numerator at zero.
         if all.is_some_and(|column| column.nullable) && part != all {
             return Err(self
                 .unsupported("count divisor can be zero with a nonzero numerator", total.span()));
         }
-        Ok(Some(Expr::Function(count)))
+        Ok(Some((Expr::Function(count), numeric)))
     }
 
-    fn scaled_count<'e>(&self, expr: &'e Expr) -> Result<Option<&'e Expr>> {
+    fn scaled_count<'e>(&self, expr: &'e Expr) -> Result<Option<Widened<'e>>> {
         let Expr::BinaryOp { op: BinaryOperator::Multiply, left, right } = expr else {
             return Ok(None);
         };
@@ -62,13 +65,20 @@ impl Lowerer<'_> {
         else {
             return Ok(None);
         };
-        if matches!(
-            self.lower_literal(factor)?,
-            Literal::Int(_) | Literal::Numeric(Numeric::Finite(_))
-        ) {
-            return self.widened_operand(counted).map(Some);
-        }
-        Ok(None)
+        let numeric = match self.lower_literal(factor)? {
+            Literal::Int(_) => false,
+            Literal::Numeric(Numeric::Finite(_)) => true,
+            Literal::Numeric(_)
+            | Literal::Null
+            | Literal::TypedNull(_)
+            | Literal::Text(_)
+            | Literal::Bool(_)
+            | Literal::Date(_)
+            | Literal::Timestamp(_)
+            | Literal::TimestampTz(_) => return Ok(None),
+        };
+        let counted = self.widened(counted)?;
+        Ok(Some(Widened { numeric: numeric || counted.numeric, ..counted }))
     }
 }
 

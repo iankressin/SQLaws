@@ -4,7 +4,9 @@ use std::fmt::{self, Debug, Display};
 use serde::de::DeserializeOwned;
 use serde::de::value::{Error, StrDeserializer};
 use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
-use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
+use sqlws_ir::BinaryOp::{
+    Add, And, Div, Gt, Gte, ILike, Like, Lt, Lte, Neq, NullIf, Or, Rem, Sub, TextBefore,
+};
 use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{
@@ -17,10 +19,10 @@ use sqlws_ir::{
     ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal,
     InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message, NullPlacement,
     Numeric as NumericValue, NumericTypmod, OrderKey, OrderedLimit, OutputColumn, OutputSchema,
-    Piece, Probe, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SchemaName,
-    SortDirection, SqlDialect, SqlType, TableName, TableQualifier, TableSchema,
-    Timestamp as TimestampValue, TypeContext, VerificationBound, VerificationSpec,
-    validate_catalog, validate_claim, validate_plan, validate_spec,
+    Piece, Prerequisite, Probe, ProjectionItem, Quotient, RelationName, RelationalExpression,
+    ScalarExpression, SchemaName, SortDirection, SqlDialect, SqlType, StatementErrors, TableName,
+    TableQualifier, TableSchema, Timestamp as TimestampValue, TypeContext, VerificationBound,
+    VerificationSpec, validate_catalog, validate_claim, validate_plan, validate_spec,
 };
 
 type Plan = RelationalExpression;
@@ -361,6 +363,7 @@ fn claim(text: &str, probes: Vec<Probe>) -> Claim {
         label: ClaimLabel { law, text: text.to_owned(), part_of: None, on: None },
         prerequisite: None,
         probes,
+        errors: None,
     }
 }
 
@@ -386,6 +389,87 @@ fn validates_every_probe_and_every_piece_against_the_columns_it_returns() {
         (vec![null_amount(vec![]), null_amount(vec![value("ghost")])], unknown_ghost),
     ] {
         assert_eq!(validate_claim(&catalog, &claim("not_null(amount)", probes)), expected);
+    }
+}
+
+#[test]
+fn validates_the_plans_of_statement_errors_and_keeps_them_out_of_axioms() {
+    let catalog = catalog([("orders", vec![def("id", Int, false)])]);
+    let probe = |table| Probe { rows: scan(table), says: Message(Vec::new()) };
+    let check = |probes| Some(Prerequisite { reason: "division by zero".into(), probes });
+    let with = |rows, unfinished| Claim {
+        errors: Some(StatementErrors { rows, unfinished }),
+        ..claim("same_as(a)", vec![probe("orders")])
+    };
+    let ghost = || Err(IrError::UnknownTable(qualifier("public.ghost")));
+    for (claim, expected) in [
+        (with(vec![scan("orders")], None), Ok(())),
+        (with(vec![scan("orders"), scan("ghost")], None), ghost()),
+        (with(Vec::new(), check(vec![probe("ghost")])), ghost()),
+        (
+            with(Vec::new(), check(Vec::new())),
+            Err(IrError::ClaimWithoutProbes { claim: "same_as(a)".into() }),
+        ),
+    ] {
+        assert_eq!(validate_claim(&catalog, &claim), expected);
+    }
+    let law = with(vec![scan("orders")], check(vec![probe("orders")]));
+    assert_eq!(law.plans().count(), 3);
+    let spec = VerificationSpec {
+        catalog,
+        axioms: vec![law],
+        laws: Vec::new(),
+        max_bound: VerificationBound::new(1).unwrap(),
+    };
+    let conditional = Err(IrError::ConditionalAxiom { claim: "same_as(a)".into() });
+    assert_eq!(validate_spec(&spec), conditional);
+}
+
+#[test]
+fn division_and_null_if_type_their_operands_like_postgresql() {
+    let numeric = |scale| Div(Quotient::Numeric { scale });
+    let whole = Div(Quotient::Integer);
+    let dec = || lit(Literal::Numeric(NumericValue::zero()));
+    let rows = [
+        (bin(whole, col("id"), int(2)), "quotient", Int, false),
+        (bin(Rem, col("discount"), int(2)), "remainder", Int, true),
+        (bin(numeric(2), col("id"), dec()), "ratio", Numeric, false),
+        (bin(numeric(1000), dec(), null()), "null_ratio", Numeric, true),
+        (bin(NullIf, col("id"), int(0)), "guarded", Int, true),
+        (bin(NullIf, col("id"), dec()), "widened", Numeric, true),
+        (bin(NullIf, null(), int(0)), "null_guarded", Int, true),
+    ];
+    assert_projection(&sample_catalog(), scan("orders"), rows);
+    for (expr, error) in [
+        (
+            bin(whole, col("id"), dec()),
+            "type mismatch in arithmetic operand: expected INT, found NUMERIC",
+        ),
+        (
+            bin(Rem, dec(), int(2)),
+            "type mismatch in arithmetic operand: expected INT, found NUMERIC",
+        ),
+        (
+            bin(numeric(0), col("id"), int(2)),
+            "type mismatch in arithmetic operand: expected NUMERIC, found INT",
+        ),
+        (bin(numeric(1001), dec(), dec()), "a numeric quotient cannot keep 1001 decimal places"),
+        (
+            bin(NullIf, col("id"), col("note")),
+            "type mismatch in equality comparison: expected INT, found TEXT",
+        ),
+    ] {
+        let shown = expr.to_string();
+        let plan = project(scan("orders"), [(expr, "x")]);
+        let actual = validate_plan(&sample_catalog(), &plan).unwrap_err().to_string();
+        assert_eq!(actual, error, "{shown}");
+    }
+    for (expr, text) in [
+        (bin(whole, int(-7), bin(NullIf, col("id"), int(0))), "-7 / (NULLIF(id, 0))"),
+        (bin(Rem, bin(Add, col("id"), int(1)), int(-2)), "(id + 1) % -2"),
+        (bin(numeric(2), dec(), col("id")), "NUMERIC '0' / id"),
+    ] {
+        assert_eq!(expr.to_string(), text);
     }
 }
 

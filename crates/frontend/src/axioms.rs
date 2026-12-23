@@ -153,8 +153,7 @@ pub(crate) fn bind_axioms(
     let host = SessionHost {
         catalog: schema.catalog(),
         session: schema.session(),
-        zero_divisors: None,
-        output: None,
+        statement: None,
         references: None,
     };
     let mut claims = Vec::with_capacity(calls.len());

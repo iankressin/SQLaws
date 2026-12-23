@@ -1,9 +1,5 @@
-use super::{Average, GroupView, Source, divide, leading_cutoff, pow10_int, rounded_multiple};
+use super::{Average, GroupView, Source, divide};
 use crate::test_support::*;
-
-fn simplifies_equal(actual: &Real, expected: &Real) -> bool {
-    actual.eq(expected).simplify().as_bool() == Some(true)
-}
 
 fn assert_mean(source: Source, rows: &[SymRow], members: &[bool], expected: Option<&str>) {
     let average = Average { column: 0, source };
@@ -12,17 +8,6 @@ fn assert_mean(source: Source, rows: &[SymRow], members: &[bool], expected: Opti
     let members = members.iter().map(|&member| Bool::from_bool(member)).collect();
     let mean = average.mean(&GroupView::new(&schema, rows, members)).unwrap();
     assert_same_val(&SymVal::Numeric(mean), &numeric_val(expected));
-}
-
-fn assert_rounding(count: u64, places: u32) {
-    let factor = pow10_int(places);
-    for units in 0..=count {
-        let n = Int::from_u64(units).to_real();
-        let quotient = &n * factor.to_real() / Int::from_u64(count).to_real();
-        let expected = (quotient + Real::from_rational(1, 2)).to_int().to_real();
-        assert!(simplifies_equal(&rounded_multiple(&n, &factor, count), &expected));
-        assert!(simplifies_equal(&rounded_multiple(&(-n), &factor, count), &-expected));
-    }
 }
 
 #[test]
@@ -43,7 +28,7 @@ fn average_division_rounding_and_count_cutoffs_match_postgresql() {
         ("3999999999998", 3, 0, "1333333333332.66666667"),
     ] {
         let typmod = (scale != 0).then(|| NumericTypmod::new(40, scale).unwrap());
-        let actual = divide(&numeric_sym(sum).finite, &Int::from_u64(count), 5, typmod);
+        let actual = divide(&numeric_sym(sum).finite, &Int::from_u64(count), 5, typmod).unwrap();
         let equal = simplifies_equal(&actual, &numeric_sym(expected).finite);
         assert!(equal, "sum {sum}, count {count}, scale {scale}");
     }
@@ -57,25 +42,10 @@ fn average_division_rounding_and_count_cutoffs_match_postgresql() {
         let total = numeric_sym(sum).finite;
         let count = Int::from_u64(3);
         let narrow = Some(NumericTypmod::new(precision, scale).unwrap());
-        let expected = divide(&total, &count, 3, Some(NumericTypmod::new(1000, scale).unwrap()));
-        assert!(simplifies_equal(&divide(&total, &count, 3, narrow), &expected));
-    }
-    for count in [1, 2, 3, 4, 5, 6, 7, 11] {
-        for places in [0, 1, 2, 20] {
-            assert_rounding(count, places);
-        }
-    }
-    for (count, threshold) in [
-        (1, 2),
-        (9999, 10000),
-        (10000, 20000),
-        (10001, 20000),
-        (19999, 20000),
-        (20000, 30000),
-        (100_000_000, 200_000_000),
-    ] {
-        let (cutoff, _) = leading_cutoff(count);
-        assert!(simplifies_equal(&cutoff, &Int::from_u64(threshold).to_real()));
+        let wide = Some(NumericTypmod::new(1000, scale).unwrap());
+        let [actual, expected] =
+            [narrow, wide].map(|typmod| divide(&total, &count, 3, typmod).unwrap());
+        assert!(simplifies_equal(&actual, &expected));
     }
 }
 
@@ -86,10 +56,10 @@ fn average_skips_nulls_nonmembers_and_null_keys_and_rounds_to_the_declared_scale
     assert_mean(Source::Integer, &rows, &[false, true, false, false], None);
     let rows = [None, Some("5")].map(|n| sym_row(true, vec![numeric_val(n)]));
     assert_mean(Source::GroupingKey, &rows, &[true, false], None);
-    let decimal = |digits, scale| Source::Decimal(NumericTypmod::new(digits, scale).unwrap());
+    let fixed = |digits, scale| Source::Decimal(NumericTypmod::new(digits, scale).unwrap());
     let rows = ["-1000", "0", "0"].map(|n| sym_row(true, vec![numeric_val(Some(n))]));
-    assert_mean(decimal(2, -3), &rows, &[true; 3], Some("-333.3333333333333333"));
-    let cents = decimal(22, 2);
+    assert_mean(fixed(2, -3), &rows, &[true; 3], Some("-333.3333333333333333"));
+    let cents = fixed(22, 2);
     let rows = [Some("100000000000000000.00"), Some("100000000000000000.01"), None, Some("NaN")]
         .map(|v| sym_row(true, vec![numeric_val(v)]));
     for (mask, expected) in [

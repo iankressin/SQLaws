@@ -1,4 +1,8 @@
-use sqlws_ir::{BinaryOp, Literal, OutputSchema, ScalarExpression, SortDirection, UnaryOp};
+mod division;
+
+use sqlws_ir::{
+    BinaryOp, Literal, OutputSchema, Quotient, ScalarExpression, SortDirection, UnaryOp,
+};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
@@ -8,27 +12,42 @@ use crate::sym::{
 use crate::text_domain::TextDomain;
 use crate::z3_ops::z3_or;
 
+pub(crate) use division::Divisors;
+use division::{Divisions, Whole};
+
+/// What an expression reads besides the values of its row.
+pub(crate) struct ScalarDomain<'a> {
+    text: &'a TextDomain,
+    pub(crate) divisions: Divisions<'a>,
+}
+
+impl<'a> ScalarDomain<'a> {
+    pub(crate) fn new(text: &'a TextDomain, divisors: &'a Divisors) -> Self {
+        Self { text, divisions: Divisions::new(divisors) }
+    }
+}
+
 pub(crate) fn eval_scalar(
     expr: &ScalarExpression,
     schema: &OutputSchema,
     vals: &[SymVal],
-    text_domain: &TextDomain,
+    domain: &ScalarDomain<'_>,
 ) -> Result<Option<SymVal>> {
     match expr {
         ScalarExpression::Column(col_ref) => {
             Ok(Some(val_at(vals, schema.position(col_ref)?)?.clone()))
         }
-        ScalarExpression::Literal(lit) => eval_literal(lit, text_domain),
+        ScalarExpression::Literal(lit) => eval_literal(lit, domain.text),
         ScalarExpression::Parameter(parameter) => {
             Ok(Some(crate::encode::parameter_value(*parameter)))
         }
         ScalarExpression::Unary { op, expr: inner } => {
-            eval_unary(*op, eval_scalar(inner, schema, vals, text_domain)?.as_ref())
+            eval_unary(*op, eval_scalar(inner, schema, vals, domain)?.as_ref())
         }
         ScalarExpression::Binary { op, left, right } => {
-            let left_val = eval_scalar(left, schema, vals, text_domain)?;
-            let right_val = eval_scalar(right, schema, vals, text_domain)?;
-            eval_binary(*op, left_val.as_ref(), right_val.as_ref(), text_domain)
+            let left_val = eval_scalar(left, schema, vals, domain)?;
+            let right_val = eval_scalar(right, schema, vals, domain)?;
+            eval_binary(*op, left_val.as_ref(), right_val.as_ref(), domain)
         }
     }
 }
@@ -38,9 +57,9 @@ pub(crate) fn eval_predicate(
     expr: &ScalarExpression,
     schema: &OutputSchema,
     vals: &[SymVal],
-    text_domain: &TextDomain,
+    domain: &ScalarDomain<'_>,
 ) -> Result<Bool> {
-    let Some(val) = eval_scalar(expr, schema, vals, text_domain)? else {
+    let Some(val) = eval_scalar(expr, schema, vals, domain)? else {
         return Ok(Bool::from_bool(false));
     };
     Ok(val.as_bool()?.is_true())
@@ -96,7 +115,7 @@ fn eval_binary(
     op: BinaryOp,
     l: Option<&SymVal>,
     r: Option<&SymVal>,
-    domain: &TextDomain,
+    domain: &ScalarDomain<'_>,
 ) -> Result<Option<SymVal>> {
     Ok(Some(match op {
         BinaryOp::And => SymVal::Bool(coerce_bool(l)?.kleene_and(&coerce_bool(r)?)),
@@ -110,10 +129,18 @@ fn eval_binary(
         BinaryOp::TextBefore => {
             SymVal::Bool(eval_int_binary(l, r, SymVal::as_text, SymBool::null, |a, b| a.lt(b))?)
         }
-        BinaryOp::Like | BinaryOp::ILike => SymVal::Bool(eval_pattern(op, l, r, domain)?),
+        BinaryOp::Like | BinaryOp::ILike => SymVal::Bool(eval_pattern(op, l, r, domain.text)?),
         BinaryOp::Add => eval_arithmetic(l, r, Arithmetic::Add)?,
         BinaryOp::Sub => eval_arithmetic(l, r, Arithmetic::Sub)?,
         BinaryOp::Coalesce => eval_coalesce(l, r)?,
+        BinaryOp::Div(Quotient::Integer) => {
+            eval_whole_division(l, r, Whole::Quotient, &domain.divisions)?
+        }
+        BinaryOp::Rem => eval_whole_division(l, r, Whole::Remainder, &domain.divisions)?,
+        BinaryOp::Div(Quotient::Numeric { scale }) => {
+            eval_numeric_division(l, r, scale, &domain.divisions)?
+        }
+        BinaryOp::NullIf => return eval_null_if(l, r),
     }))
 }
 
@@ -145,6 +172,39 @@ fn eval_coalesce(first: Option<&SymVal>, fallback: Option<&SymVal>) -> Result<Sy
             SymVal::Opaque(SymInt::ite(take, new, old))
         }
     })
+}
+
+// SQL: NULLIF returns its first operand, or NULL if `=` is true for both.
+fn eval_null_if(value: Option<&SymVal>, guard: Option<&SymVal>) -> Result<Option<SymVal>> {
+    let Some(value) = value else { return Ok(guard.map(|v| SymVal::null_of_type(v.sql_type()))) };
+    let Some(guard) = guard else { return Ok(Some(value.clone())) };
+    let value =
+        if guard.is_numeric() { SymVal::Numeric(value.to_numeric()?) } else { value.clone() };
+    let equal = eval_eq(Some(&value), Some(guard))?.is_true();
+    SymVal::ite(&equal, &SymVal::null_of_type(value.sql_type()), &value).map(Some)
+}
+
+fn eval_whole_division(
+    left: Option<&SymVal>,
+    right: Option<&SymVal>,
+    op: Whole,
+    divisions: &Divisions<'_>,
+) -> Result<SymVal> {
+    let (Some(left), Some(right)) = (left, right) else { return Ok(SymVal::Int(SymInt::null())) };
+    divisions.integers(op, left.as_int()?, right.as_int()?).map(SymVal::Int)
+}
+
+fn eval_numeric_division(
+    left: Option<&SymVal>,
+    right: Option<&SymVal>,
+    scale: u16,
+    divisions: &Divisions<'_>,
+) -> Result<SymVal> {
+    let value = match NumericOperands::detect(left, right)? {
+        Some(NumericOperands::Pair(left, right)) => divisions.numerics(scale, &left, &right)?,
+        Some(NumericOperands::UntypedNull) | None => SymNumeric::null(),
+    };
+    Ok(SymVal::Numeric(value))
 }
 
 fn eval_pattern(
@@ -353,7 +413,8 @@ mod coalesce_tests {
 
     #[test]
     fn symbolic_null_flag_selects_the_fallback_independently_of_the_payload() {
-        let domain = TextDomain::from_plans([]);
+        let text = TextDomain::from_plans([]);
+        let domain = ScalarDomain::new(&text, &EXACT);
         let first = SymVal::Int(SymInt {
             is_null: Bool::new_const("x_null"),
             val: Int::new_const("x_val"),

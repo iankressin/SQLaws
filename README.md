@@ -227,7 +227,32 @@ FROM players;
 
 The numerator may use a numeric literal as a factor, a count filter, or `COUNT(CASE WHEN condition THEN column END)`. Use predicates without arithmetic in this form. The unfiltered denominator must count all rows, a non-NULL column, or the same column. For example, `COUNT(score)` can be zero even when `COUNT(games)` is positive, so the checker declines a scaled ratio of those unrelated nullable columns.
 
-Use this law by itself on a query with division. Each `/` must be the outermost operation of a SELECT item. The checker supports integer and numeric operands, filters, joins and grouping. A statement without division can combine this law with others. See the [division rules](docs/adr/0019-division-safety.md) for evaluation order, NULLs and special numeric values.
+The law also covers the divisor of an integer `%`. The query can use CTEs, `DISTINCT`, `ORDER BY` and `LIMIT`, and you can check other laws on the same query.
+
+```sql
+-- @law safe_division()
+-- @law unique(team_id)
+-- @law returns(team_id integer, rate numeric)
+WITH totals AS (
+  SELECT team_id, SUM(amount) AS amount, SUM(games) AS games FROM players GROUP BY team_id
+)
+SELECT team_id, amount / NULLIF(games, 0) AS rate FROM totals;
+```
+
+**PASS** for all three.
+
+The other laws describe the result of a query that finishes. A query that divides by zero has no result, so `unique` can pass on a query that fails for some inputs. Add `safe_division()` to find those inputs.
+
+A `WHERE` clause can divide before its other conditions remove a row, because PostgreSQL may test them in any order.
+
+```sql
+-- @law safe_division()
+SELECT player_id FROM players WHERE games > 0 AND score / games > 1;
+```
+
+**FAIL** for a player with zero games. Compare `score / NULLIF(games, 0)` instead.
+
+See [division and remainders](#division-and-remainders) for the value of a quotient and the queries sqlws rejects. The [division rules](docs/adr/0019-division-safety.md) cover evaluation order, NULLs and special numeric values.
 
 ### `unique`
 
@@ -794,7 +819,7 @@ Put at least one `-- @law` above the statement. A law can span consecutive `--` 
 | `-- @law same_as("query.sql")` | Compares rows and copy counts with a reference query on the same inputs. Matches NULLs by position and ignores labels and display order. A tie that changes either result is inconclusive. |
 | `-- @law deterministic()` | Checks that every legal choice at a LIMIT cutoff produces the same visible rows and copy counts. Ignores display order. |
 | `-- @law on_empty(zero or null or no_rows)` | Checks the result when every source table is empty. `zero` and `null` require one row and one column. `no_rows` accepts any width. Uses mathematical integers and does not check overflow. |
-| `-- @law safe_division()` | Checks that evaluated integer and numeric divisions cannot raise a division-by-zero error. A NULL operand skips the division. Does not check overflow or the value of a quotient. |
+| `-- @law safe_division()` | Checks that no evaluated `/` or `%` can raise a division-by-zero error. A NULL operand skips the division. Checks a CTE's divisions if the query reads the CTE. Does not check overflow or the value of a quotient. |
 <!-- laws:end -->
 
 </details>
@@ -841,11 +866,11 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted except when a `NOT MATERIALIZED` CTE depends on a limit | `WITH RECURSIVE`, CTE column lists `name(a, b)`, a CTE name declared twice in one `WITH` |
 | `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `NATURAL JOIN`, subqueries in `FROM` |
 | `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias`, `OFFSET 0` or an offset parameter fixed at zero | Other offsets, `FETCH`, `HAVING`, `WINDOW`/`OVER`, `QUALIFY`, `DISTINCT ON` |
-| `ORDER BY` on columns, aliases, output positions and supported aggregates, with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Laws check the rows and their multiplicities, independent of display order. | Opaque sort keys, custom ordering operators, hidden sort keys with `SELECT DISTINCT` |
+| `ORDER BY` on columns, aliases, output positions, supported aggregates and divisions, with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Laws check the rows and their multiplicities, independent of display order. | Opaque sort keys, custom ordering operators, hidden sort keys with `SELECT DISTINCT` |
 | `ORDER BY ... LIMIT n` with an integer literal from 0 through 9223372036854775807 and integer, numeric, boolean, date, timestamp (including `timestamptz`) or [collated text](#text-ordering) keys | Unordered limits, text keys without a known collation, opaque keys with limits, `NOT MATERIALIZED` CTEs that depend on `LIMIT` |
 | `GROUP BY` on plain column references, `COUNT(*)`, `COUNT(col)`, `COUNT(ALL col)`, `COUNT(DISTINCT col)` on non-opaque columns, `SUM(col)` on `int` or `numeric`, `AVG([ALL] col)` on `int` or `numeric(p,s)`, `MIN(col)` and `MAX(col)` on ordered numeric, temporal or [text](#text-ordering) columns | `GROUP BY` expressions, `FILTER`, distinct counts on opaque columns, `SUM(DISTINCT col)`, `AVG(DISTINCT col)`, nested aggregates, `MIN` and `MAX` on booleans, opaque types or text without a known collation, other non-aggregate functions, qualified function names (`pg_catalog.sum`) |
-| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering). Binary `COALESCE` with compatible arguments, including aggregate defaults | `*`, division in value expressions, `%`, `CASE`, `COALESCE` with more than two arguments, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
-| Zero-divisor checks on top-level SELECT divisions, with optional `NULLIF` guards | Quotient values, divisions in predicates or nested expressions, and division with `WITH`, `DISTINCT`, `ORDER BY` or `LIMIT` |
+| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering). Binary `COALESCE` with compatible arguments, including aggregate defaults | `*`, `CASE`, `COALESCE` with more than two arguments, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
+| `a / b` on `int` and `numeric`, `a % b` on `int`, and `NULLIF` as a divisor, with [PostgreSQL's rounding](#division-and-remainders). These work in SELECT items, arithmetic, the first `COALESCE` argument, `WHERE` and `ORDER BY`. | `%` on `numeric`, `NULLIF` elsewhere, reading a [quotient without a known value](#division-and-remainders), and division in join conditions, subqueries, aggregate arguments, `CASE`, later `COALESCE` arguments or under `OR` |
 | `[NOT] LIKE` and `[NOT] ILIKE` with [literal patterns](#text-patterns) and the builtin C.UTF-8 setting | Non-ASCII ILIKE patterns, pattern expressions, explicit `ESCAPE`, `ANY` |
 | `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists and opaque operands in `IN` |
 | `[NOT] EXISTS (SELECT ...)` and `col [NOT] IN (SELECT [DISTINCT] col ...)` as top-level `WHERE` conditions joined by `AND`. Inner filters and selected columns may refer to the outer query. | Subqueries under `OR`, correlations in an inner `ON`, nested predicates, aggregates, grouping, ordering and limits inside these subqueries |
@@ -986,7 +1011,37 @@ A `NULL` or omitted bound is unbounded on that side, an empty range matches no r
 
 **Counterexample rendering.** Cells print in canonical form without trailing zeros: `12.5`, `-0.001`, `NaN`, `Infinity`, `-Infinity`. Display scale is not modelled. JSON output carries the exact text, `{"Numeric": "12.5"}`.
 
-**Not supported.** `*`, `/`, `%`, `round`, `trunc`, `abs`, and other numeric functions; `real`, `double precision`, and `money`; display scale; casts of columns to other types (a bare `::numeric` on a `numeric` column is a no-op; a cast with a typmod exits `2`); `numrange`; and foreign keys between `int` and `numeric` columns (leaving such an axiom out of `schema.toml` only widens the set of databases a proof covers).
+**Not supported.** `*`, `%` on `numeric`, `round`, `trunc`, `abs`, and other numeric functions; `real`, `double precision`, and `money`; display scale; casts of columns to other types (a bare `::numeric` on a `numeric` column is a no-op; a cast with a typmod exits `2`); `numrange`; and foreign keys between `int` and `numeric` columns (leaving such an axiom out of `schema.toml` only widens the set of databases a proof covers).
+
+### Division and remainders
+
+| Expression | Result |
+| :--- | :--- |
+| `int / int` | Drops the fraction. `-7 / 2` is `-3`. |
+| `int % int` | Takes the sign of the dividend. `-7 % 2` is `-1`. |
+| `/` with a `numeric` operand | Rounds as PostgreSQL does. `2 / 3.0` is `0.66666666666666666667`. |
+| A NULL operand | NULL, even over zero |
+| A zero divisor | Stops the query with an error, except that `NaN / 0` is `NaN` |
+
+**Rounding.** PostgreSQL chooses the number of decimal places from both operands, and counts their trailing zeros. sqlws rounds the same way when it knows how many places each operand has. It knows this for `int`, `numeric(p)` and `numeric(p,s)` columns and for constants. It follows the places through `+`, `-`, `SUM`, `MIN` and `MAX`.
+
+**Quotients without a known value.** sqlws gives a quotient no value in these cases.
+
+* An operand is an unconstrained `numeric`, an `AVG`, another numeric quotient, or a `COALESCE` whose arguments have different scales.
+* A `SUM` of an `int` column is an operand and no operand is certain to be `numeric`. The sum of a `bigint` column is `numeric`, so the column's width decides how PostgreSQL divides.
+* The numerator is a scaled or filtered count.
+
+Laws that do not read the quotient still run. A law or an expression that reads it exits `2`, names the quotient and gives the reason. A counterexample leaves the column out.
+
+**Rejected queries.** sqlws exits `2` when it cannot tell which rows PostgreSQL divides.
+
+* A division in a join condition, a subquery, an aggregate argument, a `CASE`, a later `COALESCE` argument or a condition under `OR`.
+* A `WHERE` that divides by the result of a `GROUP BY`, `DISTINCT`, `LIMIT` or the optional side of a `LEFT JOIN`.
+* A CTE that divides and drops rows, on the optional side of a `LEFT JOIN`, if it also uses `COALESCE` or `NULLIF`. PostgreSQL can divide before the CTE drops the rows. Write the divisor as `NULLIF(divisor, 0)` and sqlws accepts the query.
+
+**Inconclusive checks.** A check can also exit `2` because a violation depends on a quotient that sqlws could not find, or on inputs that stop the query with an error. A guard such as `NULLIF(divisor, 0)` usually settles it. sqlws never reports PASS for a check it could not settle.
+
+`safe_division()` checks each division in a CTE that the query reads, even if nothing reads that column. PostgreSQL may skip such a column, so sqlws can report an error that some plans avoid. No check covers integer overflow.
 
 </details>
 

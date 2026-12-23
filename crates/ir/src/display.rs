@@ -15,11 +15,11 @@ use crate::schema::SqlType;
 use crate::temporal::{Date, Timestamp};
 
 macro_rules! display_keywords {
-    ($ty:ty { $($variant:ident => $keyword:literal),+ $(,)? }) => {
+    ($ty:ty { $($variant:ident $(($field:tt))? => $keyword:literal),+ $(,)? }) => {
         impl fmt::Display for $ty {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(match self {
-                    $(Self::$variant => $keyword,)+
+                    $(Self::$variant $(($field))? => $keyword,)+
                 })
             }
         }
@@ -50,7 +50,8 @@ display_keywords!(UnaryOp {
 display_keywords!(BinaryOp {
     Eq => "=", Neq => "!=", Lt => "<", Lte => "<=", Gt => ">", Gte => ">=",
     TextBefore => "<", Like => "LIKE", ILike => "ILIKE",
-    And => "AND", Or => "OR", Add => "+", Sub => "-", Coalesce => "COALESCE",
+    And => "AND", Or => "OR", Add => "+", Sub => "-", Div(_) => "/", Rem => "%",
+    Coalesce => "COALESCE", NullIf => "NULLIF",
 });
 display_keywords!(SortDirection { Asc => "ASC", Desc => "DESC" });
 display_keywords!(NullPlacement { First => "NULLS FIRST", Last => "NULLS LAST" });
@@ -108,6 +109,14 @@ pub trait SqlDialect {
         write!(f, "{literal}")
     }
 
+    /// Writes an operator between its operands.
+    ///
+    /// # Errors
+    /// Returns any error from the formatter.
+    fn operator(&self, op: BinaryOp, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{op}")
+    }
+
     /// The escape clause written after `LIKE` and `ILIKE` patterns, such as ` ESCAPE '\'`.
     fn pattern_escape(&self) -> &'static str {
         ""
@@ -148,7 +157,11 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
             ScalarExpression::Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
                 write!(f, "{} {op}", Operand(expr, dialect))
             }
-            ScalarExpression::Binary { op: op @ BinaryOp::Coalesce, left, right } => {
+            ScalarExpression::Binary {
+                op: op @ (BinaryOp::Coalesce | BinaryOp::NullIf),
+                left,
+                right,
+            } => {
                 write!(
                     f,
                     "{op}({}, {})",
@@ -157,7 +170,9 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
                 )
             }
             ScalarExpression::Binary { op, left, right } => {
-                write!(f, "{} {op} {}", Operand(left, dialect), Operand(right, dialect))?;
+                write!(f, "{} ", Operand(left, dialect))?;
+                dialect.operator(*op, f)?;
+                write!(f, " {}", Operand(right, dialect))?;
                 let escape =
                     if op.pattern_case().is_some() { dialect.pattern_escape() } else { "" };
                 f.write_str(escape)

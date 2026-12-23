@@ -43,7 +43,7 @@ fn output_columns(qualifier: Option<&str>, columns: &[(&str, SqlType)]) -> Vec<O
 }
 
 fn encode(plan: &RelationalExpression, inputs: &SymInputs) -> Result<SymTable, SolverError> {
-    encode_rel(plan, inputs, &TextDomain::from_plans([plan]))
+    encode_rel(plan, inputs, &ScalarDomain::new(&TextDomain::from_plans([plan]), &EXACT))
 }
 
 fn assert_same_visible_rows(actual: &SymTable, ordinary: &SymTable) {
@@ -428,7 +428,8 @@ fn key(name: &str, direction: SortDirection, nulls: NullPlacement) -> OrderKey {
 
 fn limit(table: SymTable, keys: Vec<OrderKey>, count: u64) -> SymTable {
     let limit = OrderedLimit { id: LimitId(4), count, keys };
-    encode_limit(table, &limit, &TextDomain::from_plans([])).unwrap()
+    let text = TextDomain::from_plans([]);
+    encode_limit(table, &limit, &ScalarDomain::new(&text, &EXACT)).unwrap()
 }
 
 fn x_table<const N: usize>(ty: SqlType, rows: [(bool, SymVal); N]) -> SymTable {

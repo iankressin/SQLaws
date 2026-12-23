@@ -11,6 +11,7 @@ pub struct World<'a> {
     comparison: Option<&'a TableInstance>,
     tables: &'a BTreeMap<TableName, TableInstance>,
     parameters: Option<&'a ParameterValues>,
+    operands: &'a [TableInstance],
 }
 
 impl<'a> World<'a> {
@@ -19,7 +20,7 @@ impl<'a> World<'a> {
         subject: &'a TableInstance,
         tables: &'a BTreeMap<TableName, TableInstance>,
     ) -> Self {
-        Self { subject, comparison: None, tables, parameters: None }
+        Self { subject, comparison: None, tables, parameters: None, operands: &[] }
     }
 
     #[must_use]
@@ -36,6 +37,17 @@ impl<'a> World<'a> {
     pub const fn with_comparison(mut self, comparison: &'a TableInstance) -> Self {
         self.comparison = Some(comparison);
         self
+    }
+
+    /// Supplies the operand rows of each division, in the order of the query's divisions.
+    #[must_use]
+    pub const fn with_operands(mut self, operands: &'a [TableInstance]) -> Self {
+        self.operands = operands;
+        self
+    }
+
+    pub(crate) fn operands(&self, division: usize) -> Result<&'a TableInstance, WorldError> {
+        self.operands.get(division).ok_or(WorldError::MissingOperands(division))
     }
 
     /// # Errors
@@ -64,6 +76,10 @@ pub enum WorldError {
     InvalidParameter(std::num::NonZeroUsize),
     #[error("the world needs the second query result for comparison")]
     MissingComparison,
+    #[error("the world needs the operand rows of division {0}")]
+    MissingOperands(usize),
+    #[error("division by zero")]
+    DivisionByZero,
     #[error("the world holds no table `{0}`")]
     MissingTable(TableName),
     #[error("the rows hold no column `{0}`")]

@@ -69,6 +69,9 @@ fn write_rows(f: &mut fmt::Formatter<'_>, table: &TableInstance) -> fmt::Result 
     let count = table.rows.len();
     let unit = if count == 1 { "row" } else { "rows" };
     write!(f, " ({count} {unit})")?;
+    if table.columns.is_empty() {
+        return Ok(());
+    }
     for row in &table.rows {
         write!(f, "\n    ")?;
         for (index, (column, value)) in table.columns.iter().zip(&row.cells).enumerate() {
@@ -242,5 +245,15 @@ mod tests {
             let text = printed(law, ReportOutcome::Violated(evidence));
             assert_eq!(text, format!("FAIL  {law}(){expected}"));
         }
+    }
+
+    #[test]
+    fn a_table_without_columns_prints_its_row_count() {
+        let output = TableInstance { columns: Vec::new(), rows: vec![Row { cells: Vec::new() }] };
+        let counterexample =
+            Counterexample { inputs: BTreeMap::new(), parameters: ParameterValues::new(), output };
+        let evidence = ReportViolation::Rows { counterexample, witness: witness(0, Vec::new()) };
+        let text = printed("unique", ReportOutcome::Violated(evidence));
+        assert_eq!(text, "FAIL  unique()\n  the reason\n  Query output (1 row)");
     }
 }

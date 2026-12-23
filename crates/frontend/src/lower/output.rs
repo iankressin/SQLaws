@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use sqlparser::ast::{Expr, Query, SelectItem};
+use sqlparser::ast::{Expr, SelectItem};
 use sqlws_ir::{ColumnName, Literal, ProjectionItem, RelationalExpression, ScalarExpression};
 
 use super::aggregate::SelectAggregates;
@@ -14,7 +14,7 @@ use super::parse::parse_query;
 use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
 use super::select::BoundProjection;
-use super::{LoweredQuery, Lowerer, Result};
+use super::{LoweredStatement, Lowerer, Result};
 use crate::SchemaSpec;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,27 +27,22 @@ pub(crate) fn describe_sql(
     sql: &str,
     schema: &SchemaSpec,
     parameters: &Parameters,
-) -> Result<LoweredQuery> {
+) -> Result<LoweredStatement> {
     let query = parse_query(sql, schema.dialect())?;
-    let lowerer = Lowerer::for_rows(sql, schema, parameters);
-    let result = lowerer.lower_query(&query);
-    if lowerer.dialect.supports(crate::dialects::Extension::DescribeCasts) {
-        result.or_else(|_| lowerer.describe_query(&query))
-    } else {
-        result
+    let lower = |mode| Lowerer::for_rows(sql, schema, parameters).lower_statement(&query, mode);
+    let result = lower(ProjectionMode::Values);
+    if result.is_ok() || !schema.dialect().supports(crate::dialects::Extension::DescribeCasts) {
+        return result;
     }
+    let mut described = lower(ProjectionMode::Descriptor)?;
+    described.query.plan = RelationalExpression::Filter {
+        input: Box::new(described.query.plan),
+        predicate: ScalarExpression::Literal(Literal::Bool(false)),
+    };
+    Ok(described)
 }
 
 impl Lowerer<'_> {
-    fn describe_query(&self, query: &Query) -> Result<LoweredQuery> {
-        let mut lowered = self.lower_projection(query, ProjectionMode::Descriptor)?.exposed();
-        lowered.plan = RelationalExpression::Filter {
-            input: Box::new(lowered.plan),
-            predicate: ScalarExpression::Literal(Literal::Bool(false)),
-        };
-        Ok(lowered)
-    }
-
     pub(super) fn describe_item(
         &self,
         item: &SelectItem,
@@ -93,7 +88,33 @@ impl Lowerer<'_> {
     }
 }
 
-pub(super) fn disambiguate_repeated_labels(items: &mut [ProjectionItem]) -> Vec<ColumnName> {
+/// Renames the items that the plan cannot name as the query does, and returns the query's names.
+pub(super) fn plan_labels(
+    items: &mut [ProjectionItem],
+    types: &[ProjectionType],
+    mode: ProjectionMode,
+) -> Vec<ColumnName> {
+    if mode == ProjectionMode::Descriptor {
+        let labels = disambiguate_repeated_labels(items);
+        if !labels.is_empty() {
+            return labels;
+        }
+    }
+    let labels: Vec<_> = items.iter().map(|item| item.alias.clone()).collect();
+    let known: BTreeSet<_> = labels
+        .iter()
+        .zip(types)
+        .filter_map(|(label, ty)| ty.source.unknown().is_none().then_some(label))
+        .collect();
+    for (index, (item, ty)) in items.iter_mut().zip(types).enumerate() {
+        if ty.source.unknown().is_some() && !known.contains(&item.alias) {
+            item.alias = ColumnName::new(format!("__sqlws_unread_{index}"));
+        }
+    }
+    labels
+}
+
+fn disambiguate_repeated_labels(items: &mut [ProjectionItem]) -> Vec<ColumnName> {
     let mut seen = BTreeSet::new();
     if items.iter().all(|item| seen.insert(&item.alias)) {
         return Vec::new();

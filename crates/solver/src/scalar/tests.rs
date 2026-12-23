@@ -16,11 +16,13 @@ impl Env {
     }
 
     fn eval(&self, expr: &Expr) -> Result<Option<SymVal>, SolverError> {
-        super::eval_scalar(expr, &self.schema, &self.vals, &self.domain)
+        let domain = ScalarDomain::new(&self.domain, &EXACT);
+        super::eval_scalar(expr, &self.schema, &self.vals, &domain)
     }
 
     fn predicate(&self, expr: &Expr) -> Result<Bool, SolverError> {
-        super::eval_predicate(expr, &self.schema, &self.vals, &self.domain)
+        let domain = ScalarDomain::new(&self.domain, &EXACT);
+        super::eval_predicate(expr, &self.schema, &self.vals, &domain)
     }
 
     fn type_of(&self, expr: &Expr) -> Result<Option<SqlType>, IrError> {

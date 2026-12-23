@@ -18,6 +18,7 @@ fn pin_table(table: &TableName, instance: Option<&TableInstance>) -> Claim {
         prerequisite: None,
         label: label("pinned", format!("pinned({table})"), Some(table.clone())),
         probes,
+        errors: None,
     }
 }
 

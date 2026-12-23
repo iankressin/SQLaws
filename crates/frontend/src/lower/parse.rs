@@ -2,7 +2,7 @@ use sqlparser::ast::{
     Expr, Ident, ObjectName, ObjectNamePart, Query, Spanned, Statement, Value, ValueWithSpan,
 };
 use sqlparser::parser::Parser;
-use sqlparser::tokenizer::{Span, Token, Tokenizer};
+use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer};
 use sqlws_ir::{ColumnName, ColumnRef, RelationName, SchemaName, TableQualifier};
 
 use crate::Dialect;
@@ -29,14 +29,13 @@ impl Dialect {
     }
 }
 
-pub(super) fn parse_query(sql: &str, dialect: Dialect) -> Result<Box<Query>> {
-    parse_query_with_divisions(sql, dialect).map(|(query, _)| query)
+pub(super) struct ParsedQuery {
+    pub(super) query: Box<Query>,
+    /// The number of `/` and `%` operators in the text.
+    pub(super) divisions: usize,
 }
 
-pub(super) fn parse_query_with_divisions(
-    sql: &str,
-    dialect: Dialect,
-) -> Result<(Box<Query>, usize)> {
+pub(super) fn parse_query(sql: &str, dialect: Dialect) -> Result<ParsedQuery> {
     if let Some(offset) = sql.find('\0') {
         return Err(unsupported_at("NUL byte in SQL input", Some(TextSpan { offset, len: 1 })));
     }
@@ -44,7 +43,8 @@ pub(super) fn parse_query_with_divisions(
         .tokenize_with_location()
         .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
     let tokens = dialect.tokens(sql, tokens)?;
-    let divisions = tokens.iter().filter(|token| token.token == Token::Div).count();
+    let divides = |token: &&TokenWithSpan| matches!(token.token, Token::Div | Token::Mod);
+    let divisions = tokens.iter().filter(divides).count();
     let mut statements = Parser::new(dialect.parser())
         .with_tokens_with_locations(tokens)
         .parse_statements()
@@ -58,7 +58,7 @@ pub(super) fn parse_query_with_divisions(
         let span = from_sqlparser_span(sql, statement.span());
         return Err(unsupported_at("non-SELECT statement", span));
     };
-    Ok((query, divisions))
+    Ok(ParsedQuery { query, divisions })
 }
 
 pub(super) fn single_quoted(expr: &Expr) -> Option<(&str, Span)> {

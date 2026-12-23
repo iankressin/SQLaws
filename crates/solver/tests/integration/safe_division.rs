@@ -5,8 +5,9 @@ fn safe_division() -> Call {
     Call::new(LawName::new("safe_division"))
 }
 
-fn division(guard: Option<&str>) -> ZeroDivisorSite {
+fn division(rows: &RelationalExpression, guard: Option<&str>) -> ZeroDivisorSite {
     ZeroDivisorSite {
+        rows: rows.clone(),
         expression: guard.map_or_else(|| "n / d".to_owned(), |g| format!("n / NULLIF(d, {g})")),
         numerator: ColumnName::new("n"),
         denominator: ColumnName::new("d"),
@@ -18,11 +19,9 @@ fn division(guard: Option<&str>) -> ZeroDivisorSite {
 fn projected_divisions_match_a_direct_check_on_sampled_rows() {
     let catalog = tables(&[("t", "n int, d int, g int")]);
     let plan = project_columns(scan("t", None), &["n", "d", "g"]);
+    let sites = [division(&plan, Some("g"))];
     let subject = Relation::from_plan(&catalog, plan).unwrap();
-    let host = QueryHost {
-        tables: CatalogHost { catalog: &catalog },
-        zero_divisors: &[division(Some("g"))],
-    };
+    let host = QueryHost { tables: CatalogHost { catalog: &catalog }, zero_divisors: &sites };
     let site = Site { subject: &subject, host: &host, form: Form::Law };
     let verdict = |dataset: Dataset| {
         let output = &dataset[&TableName::public("t")];
@@ -30,7 +29,8 @@ fn projected_divisions_match_a_direct_check_on_sampled_rows() {
             matches!(row.cells.as_slice(), [n, CellValue::Int(0), g]
                 if !n.is_null() && g != &CellValue::Int(0))
         });
-        let result = holds(&safe_division(), &site, &World::new(output, &dataset)).unwrap();
+        let world = World::new(output, &dataset).with_operands(std::slice::from_ref(output));
+        let result = holds(&safe_division(), &site, &world).unwrap();
         assert_eq!(result, !fails, "{dataset:?}");
         result
     };
@@ -50,7 +50,9 @@ fn check(
     let host = QueryHost { tables: CatalogHost { catalog: &data.catalog }, zero_divisors };
     let subject = Relation::from_plan(&data.catalog, plan.clone()).unwrap();
     let site = Site { subject: &subject, host: &host, form: Form::Law };
-    let verdict = holds(&safe_division(), &site, &World::new(output, &data.tables));
+    let operands = vec![output.clone(); zero_divisors.len()];
+    let world = World::new(output, &data.tables).with_operands(&operands);
+    let verdict = holds(&safe_division(), &site, &world);
     let expected = (Ok(failure.is_none()), failure);
     let claims = bind(&safe_division(), &site).unwrap();
     let [claim] = claims.as_slice() else { panic!("expected one claim: {claims:?}") };
@@ -84,7 +86,7 @@ fn projected_operands_obey_null_nan_infinity_and_nullif_semantics() {
         let output = &data.tables[&TableName::public("t")];
         let names: Vec<_> = output.columns.iter().map(ColumnName::as_str).collect();
         let plan = project_columns(scan("t", None), &names);
-        let site = division(names.get(2).copied());
+        let site = division(&plan, names.get(2).copied());
         let failure = offending.map(|index| Witness { probe: 0, row: output.rows[index].clone() });
         check(&data, &plan, &[site], output, failure);
     }
@@ -96,7 +98,13 @@ fn a_guarded_division_does_not_protect_another_site() {
     let output = &data.tables[&TableName::public("t")];
     let plan = project_columns(scan("t", None), &["n", "d", "g"]);
     let failure = Witness { probe: 1, row: row([CellValue::Int(7), CellValue::Int(0)]) };
-    check(&data, &plan, &[division(Some("g")), division(None)], output, Some(failure));
+    check(
+        &data,
+        &plan,
+        &[division(&plan, Some("g")), division(&plan, None)],
+        output,
+        Some(failure),
+    );
 }
 
 #[test]
@@ -109,7 +117,7 @@ fn constant_operands_can_fail_even_when_the_projection_is_empty() {
             probe: 0,
             row: row([CellValue::Int(7), CellValue::Int(0), CellValue::Int(i128::from(guard))]),
         });
-        check(&data, &plan, &[division(Some("g"))], &rows("n d g", ""), failure);
+        check(&data, &plan, &[division(&plan, Some("g"))], &rows("n d g", ""), failure);
     }
 }
 
@@ -121,6 +129,6 @@ fn only_the_global_count_produces_a_zero_denominator_on_empty_input() {
         let plan = project(counted, vec![(int_lit(1), "n"), (ucol("c"), "d")]);
         let output = rows("n d", output);
         let failure = output.rows.first().map(|row| Witness { probe: 0, row: row.clone() });
-        check(&data, &plan, &[division(None)], &output, failure);
+        check(&data, &plan, &[division(&plan, None)], &output, failure);
     }
 }

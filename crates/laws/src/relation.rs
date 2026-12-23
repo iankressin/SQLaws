@@ -32,6 +32,10 @@ impl<'c> Relation<'c> {
         Ok(Self { catalog, plan, columns, table: Some(table.clone()) })
     }
 
+    pub(crate) fn beside(&self, plan: RelationalExpression) -> Result<Self, IrError> {
+        Self::from_plan(self.catalog, plan)
+    }
+
     /// # Errors
     /// Returns [`IrError`] when `plan` fails validation.
     pub fn from_plan(catalog: &'c Catalog, plan: RelationalExpression) -> Result<Self, IrError> {

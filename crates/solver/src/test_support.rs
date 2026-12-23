@@ -8,6 +8,7 @@ pub(crate) use z3::{SatResult, Solver};
 pub(crate) use crate::domain::{DecimalRefinement, InputDomain};
 pub(crate) use crate::error::SolverError;
 use crate::extract::Extractor;
+pub(crate) use crate::scalar::{Divisors, ScalarDomain};
 pub(crate) use crate::sym::{
     NumericKind, SymBool, SymInputs, SymInt, SymNumeric, SymNumericVal, SymRow, SymTable, SymVal,
     numeric_literal_val,
@@ -17,6 +18,8 @@ pub(crate) use crate::z3_ops::{pow10_int, real_zero};
 
 mod builders;
 pub(crate) use builders::*;
+
+pub(crate) static EXACT: Divisors = Divisors::Listed(Vec::new());
 
 fn empty_model() -> Model {
     let solver = Solver::new();
@@ -98,6 +101,10 @@ pub(crate) fn numeric_sym(text: &str) -> SymNumericVal {
 pub(crate) fn numeric_val(text: Option<&str>) -> SymVal {
     let value = text.map_or_else(SymNumeric::null, |text| SymNumeric::non_null(numeric_sym(text)));
     SymVal::Numeric(value)
+}
+
+pub(crate) fn simplifies_equal(actual: &Real, expected: &Real) -> bool {
+    actual.eq(expected).simplify().as_bool() == Some(true)
 }
 
 pub(crate) fn assert_numeric_eq(actual: &SymNumericVal, expected: &str) {

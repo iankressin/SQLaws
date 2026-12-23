@@ -4,6 +4,7 @@ mod aggregations;
 mod claims;
 mod core_solver;
 mod deterministic;
+mod division;
 mod finite;
 mod fuzz;
 mod fuzz_oracle;

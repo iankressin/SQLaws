@@ -252,6 +252,8 @@ fn presto_refuses_unmodeled_results_rounding_and_coercions() {
         "TIMESTAMP '2024-12-31 23:59:59'",
         "id + 1",
         "id / price",
+        "id / 2",
+        "id % 2",
         "SUM(id)",
         "AVG(price)",
         "SUM(amount)",

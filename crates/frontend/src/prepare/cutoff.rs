@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::{RelationalExpression as Plan, VerificationBound};
 
-use super::DeclaredLaw;
+use super::{DeclaredLaw, LoweredStatement};
 use crate::error::FrontendError;
 use crate::span::TextSpan;
 
 pub(super) fn check(
     laws: &[DeclaredLaw<'_>],
     query: &Plan,
-    references: &BTreeMap<String, Plan>,
+    references: &BTreeMap<String, LoweredStatement>,
     bound: VerificationBound,
     statement: TextSpan,
 ) -> Result<(), FrontendError> {
@@ -17,7 +17,7 @@ pub(super) fn check(
     let comparisons = laws.iter().flat_map(|&law| {
         law.call
             .references()
-            .filter_map(move |path| references.get(path).map(|plan| (law, Some(path), plan)))
+            .filter_map(move |path| Some((law, Some(path), &references.get(path)?.query.plan)))
     });
     let mut required = bound;
     let mut error = None;

@@ -1,8 +1,11 @@
-use sqlws_ir::{ColumnName, IrError, LawName, Prerequisite, Probe, Row, SqlType, TableName};
+use sqlws_ir::{
+    ColumnName, IrError, LawName, Prerequisite, Probe, Row, SqlType, StatementErrors, TableName,
+};
 
 use crate::call::{Args, Call};
+use crate::division::Raising;
 use crate::example::{Example, QueryCase};
-use crate::host::{HostError, TableRef};
+use crate::host::{HostError, TableRef, UnreadableColumn};
 use crate::params::{Form, Params};
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
@@ -46,6 +49,14 @@ pub(crate) trait Law: Sized {
         Ok(None)
     }
     fn probes(&self, site: &Site<'_>) -> Result<Vec<Probe>, LawError>;
+    /// Inputs on which a statement the law reads raises an error instead of returning rows.
+    fn errors(&self, site: &Site<'_>) -> Result<Option<StatementErrors>, LawError> {
+        Ok(Raising::errors([Raising::of_query(site)?], None))
+    }
+    /// Whether the law reads the value of every output column.
+    fn reads_every_column(&self) -> bool {
+        false
+    }
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError>;
     fn candidates(site: &Site<'_>) -> Vec<Call>;
     fn examples() -> Vec<Example>;
@@ -113,12 +124,17 @@ pub enum LawError {
         end: ColumnName,
         end_type: SqlType,
     },
-    #[error("{operation} in `{expression}` requires integer or numeric operands, found {actual}")]
-    OperandType { operation: &'static str, expression: String, actual: SqlType },
+    #[error("division in `{expression}` requires integer or numeric operands, found {actual}")]
+    OperandType { expression: String, actual: SqlType },
     #[error(
         "a symbolic parameter determines whether PostgreSQL can evaluate `{expression}` before reading rows. Fix the parameter value to check this expression"
     )]
     ParameterDependentEvaluation { expression: String },
+    #[error(
+        "`{law}` reads `{}`, and sqlws does not know the value of `{}` because {}",
+        column.name, column.expression, column.reason
+    )]
+    UnreadableColumn { law: LawName, column: Box<UnreadableColumn> },
     #[error("reference has {reference} columns, query has {query}")]
     ReferenceWidth { reference: usize, query: usize },
     #[error("cannot compare column {position} of type {query} with reference type {reference}")]

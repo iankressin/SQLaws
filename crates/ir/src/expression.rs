@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::names::{ColumnName, ColumnRef};
 use crate::numeric::Numeric;
+use crate::relational::RelationalExpression;
 use crate::schema::SqlType;
 use crate::temporal::{Date, Timestamp};
 
@@ -96,7 +97,21 @@ pub enum BinaryOp {
     Or,
     Add,
     Sub,
+    /// Has no value for a zero divisor. A [`Claim`](crate::Claim) lists the rows that raise.
+    Div(Quotient),
+    /// The integer remainder, with the sign of the dividend.
+    Rem,
     Coalesce,
+    NullIf,
+}
+
+/// How a division turns the exact quotient into its result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum Quotient {
+    /// Drops the fraction of the quotient of two integers.
+    Integer,
+    /// Rounds as `PostgreSQL` does when the larger display scale of the operands is `scale`.
+    Numeric { scale: u16 },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -202,6 +217,8 @@ impl ScalarExpression {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ZeroDivisorSite {
     pub expression: String,
+    /// One row of operands for each evaluation of the division.
+    pub rows: RelationalExpression,
     pub numerator: ColumnName,
     pub denominator: ColumnName,
     pub null_if: Option<ColumnName>,

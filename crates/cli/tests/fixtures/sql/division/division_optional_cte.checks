@@ -1,0 +1,2 @@
+-- check: division.toml => error: `12 / o.quantity` in a CTE on the optional side of a LEFT
+--   text: NULLIF(divisor, 0)

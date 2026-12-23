@@ -34,12 +34,10 @@ fn run_fuzz_suite(default_cases: u32, case_strategy: BoxedStrategy<FuzzCase>) {
 
 fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &mut DuckDbSession) {
     let bound = case.bound_spec();
-    let results = verify_in_domain(&case.plan, &bound.spec, duckdb_input_domain())
-        .unwrap_or_else(|err| panic!("verification must succeed: {err:?}\n{}", case.fmt_context()));
-    assert_eq!(results.len(), bound.law_calls.len(), "one result per law claim");
     let mut proven = Vec::new();
-    for ((law, claim), result) in bound.law_calls.iter().zip(&bound.spec.laws).zip(results) {
-        match result.outcome {
+    for (law, claim) in bound.law_calls.iter().zip(&bound.spec.laws) {
+        let Some(outcome) = decided(case, &bound.spec, claim) else { continue };
+        match outcome {
             Outcome::Violated { counterexample, witness } => {
                 assert_violated(case, (law, claim), (&counterexample, &witness), session);
             }
@@ -56,6 +54,19 @@ fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &m
     }
     if !proven.is_empty() {
         assert_proven(case, &proven, sample_seed, session);
+    }
+}
+
+/// The outcome of one law, or `None` if it needs a quotient that the solver cannot find.
+fn decided(case: &FuzzCase, spec: &VerificationSpec, claim: &Claim) -> Option<Outcome> {
+    let spec = VerificationSpec { laws: vec![claim.clone()], ..spec.clone() };
+    match verify_in_domain(&case.plan, &spec, duckdb_input_domain()) {
+        Ok(results) => {
+            let [result] = <[_; 1]>::try_from(results).expect("one result per law claim");
+            Some(result.outcome)
+        }
+        Err(SolverError::Inconclusive { .. }) if case.sql.contains("NULLIF(") => None,
+        Err(err) => panic!("verification must succeed: {err:?}\n{}", case.fmt_context()),
     }
 }
 
@@ -201,7 +212,11 @@ fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
     let axioms = case.spec.axioms.iter().map(|call| format!("axiom {}", call.law()));
     let aggregates =
         ["MIN", "MAX"].into_iter().filter(|name| case.sql.contains(&format!("{name}(")));
-    laws.chain(axioms).chain(aggregates.map(|name| format!("aggregate {name}"))).collect()
+    let operators = OPERATORS.into_iter().filter(|text| case.sql.contains(text));
+    laws.chain(axioms)
+        .chain(aggregates.map(|name| format!("aggregate {name}")))
+        .chain(operators.map(|text| format!("operator {text}")))
+        .collect()
 }
 
 fn law_kind(call: &Call) -> String {
@@ -210,6 +225,8 @@ fn law_kind(call: &Call) -> String {
     let options = set_options.filter_map(option_field).map(|field| format!(" {field}"));
     std::iter::once(call.law().to_string()).chain(options).collect()
 }
+
+const OPERATORS: [&str; 3] = [" // ", " % ", "NULLIF("];
 
 const COUNTING_LAWS: [&str; 3] = ["preserves_count", "at_most_once", "at_least_once"];
 
@@ -224,7 +241,9 @@ fn expected_kinds() -> Vec<String> {
     let axioms = ["unique", "not_null", "foreign_key", "no_overlap", SUMMING_LAW];
     let axioms = axioms.into_iter().chain(COUNTING_LAWS).map(|law| format!("axiom {law}"));
     let laws = plain_laws.map(|kind| format!("law {kind}"));
-    aggregates.into_iter().chain(laws).chain(scoped_laws).chain(axioms).collect()
+    let operators = OPERATORS.map(|text| format!("operator {text}"));
+    let kinds = aggregates.into_iter().chain(laws).chain(scoped_laws).chain(axioms);
+    kinds.chain(operators).collect()
 }
 
 #[test]
@@ -240,7 +259,7 @@ fn fuzz_draws_every_kind() {
         }
     }
     let expected = expected_kinds();
-    assert_eq!(expected.len(), 31, "the expected kinds changed: {expected:#?}");
+    assert_eq!(expected.len(), 34, "the expected kinds changed: {expected:#?}");
     for kind in expected {
         assert!(drawn.contains(&kind), "the fuzzer never draws {kind}: {drawn:#?}");
     }

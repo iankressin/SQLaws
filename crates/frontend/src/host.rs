@@ -1,22 +1,33 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{Catalog, OutputSchema, RelationalExpression, ZeroDivisorSite};
-use sqlws_laws::{Host, HostError, Relation, TableRef};
+use sqlws_ir::{Catalog, OutputSchema, ZeroDivisorSite};
+use sqlws_laws::{Host, HostError, Relation, TableRef, UnreadableColumn};
 
+use crate::lower::LoweredStatement;
 use crate::temporal::SessionSettings;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SessionHost<'c> {
     pub(crate) catalog: &'c Catalog,
-    pub(crate) zero_divisors: Option<&'c [ZeroDivisorSite]>,
-    pub(crate) output: Option<&'c OutputSchema>,
-    pub(crate) references: Option<&'c BTreeMap<String, RelationalExpression>>,
+    pub(crate) statement: Option<&'c LoweredStatement>,
+    pub(crate) references: Option<&'c BTreeMap<String, LoweredStatement>>,
     pub(crate) session: &'c SessionSettings,
+}
+
+impl SessionHost<'_> {
+    fn lowered_reference(&self, name: &str) -> Result<&LoweredStatement, HostError> {
+        let statement = self.references.and_then(|references| references.get(name));
+        statement.ok_or_else(|| HostError::UnknownReference(name.to_owned()))
+    }
 }
 
 impl Host for SessionHost<'_> {
     fn zero_divisors(&self) -> Result<&[ZeroDivisorSite], HostError> {
-        self.zero_divisors.ok_or(HostError::MissingOperands)
+        self.statement.map(|query| &*query.divisions).ok_or(HostError::MissingOperands)
+    }
+
+    fn unreadable_columns(&self) -> &[UnreadableColumn] {
+        self.statement.map_or(&[], |query| &query.unreadable)
     }
 
     fn reference_names(&self) -> Vec<String> {
@@ -24,18 +35,19 @@ impl Host for SessionHost<'_> {
     }
 
     fn reference(&self, name: &str) -> Result<Relation<'_>, HostError> {
-        let plan = self
-            .references
-            .and_then(|r| r.get(name))
-            .ok_or_else(|| HostError::UnknownReference(name.to_owned()))?;
-        Ok(Relation::from_plan(self.catalog, plan.clone())?)
+        let plan = self.lowered_reference(name)?.query.plan.clone();
+        Ok(Relation::from_plan(self.catalog, plan)?)
+    }
+
+    fn reference_zero_divisors(&self, name: &str) -> Result<&[ZeroDivisorSite], HostError> {
+        self.lowered_reference(name).map(|statement| &*statement.divisions)
     }
 
     fn query_output<'a>(
         &'a self,
         _subject: &'a Relation<'_>,
     ) -> Result<&'a OutputSchema, HostError> {
-        self.output.ok_or(HostError::MissingOutput)
+        self.statement.map(|query| &query.query.output_schema).ok_or(HostError::MissingOutput)
     }
 
     fn relation(&self, name: &TableRef) -> Result<Relation<'_>, HostError> {
@@ -64,9 +76,8 @@ search_path = ["nope"]
         .expect("valid catalog");
         let host = SessionHost {
             catalog: schema.catalog(),
-            zero_divisors: None,
+            statement: None,
             session: schema.session(),
-            output: None,
             references: None,
         };
         for schema in [None, Some(SchemaName::new("billing"))] {

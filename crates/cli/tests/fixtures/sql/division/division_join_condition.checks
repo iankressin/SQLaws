@@ -1,0 +1,1 @@
+-- check: division.toml => error: unsupported SQL construct: `/` in a join condition

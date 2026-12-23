@@ -95,7 +95,7 @@ mod tests {
         let says = Message(vec![text("a = "), value, text(": "), count, text(" rows")]);
         let law = LawName::new("unique");
         let label = ClaimLabel { law, text: String::from("unique(a)"), part_of: None, on: None };
-        Claim { label, prerequisite: None, probes: vec![Probe { rows, says }] }
+        Claim { label, prerequisite: None, probes: vec![Probe { rows, says }], errors: None }
     }
 
     #[test]

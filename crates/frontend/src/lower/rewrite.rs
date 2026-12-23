@@ -49,7 +49,7 @@ impl Lowerer<'_> {
         let mut operands = [
             self.lower_operand(operand, cx)?,
             self.lower_operand(low, cx)?,
-            self.lower_operand(high, cx)?,
+            self.refusing("the upper bound of BETWEEN", || self.lower_operand(high, cx))?,
         ];
         let grouped = self.comparison_scope(cx, span)?;
         let scope = grouped.as_ref().unwrap_or(cx.scope);

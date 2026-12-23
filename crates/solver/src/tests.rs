@@ -8,7 +8,7 @@ fn claim(text: &str, table: &str, predicate: ScalarExpression) -> Claim {
     let says = Message(vec![Piece::Text(text.to_owned())]);
     let label =
         ClaimLabel { law: LawName::new(text), text: text.to_owned(), part_of: None, on: None };
-    Claim { label, prerequisite: None, probes: vec![Probe { rows, says }] }
+    Claim { label, prerequisite: None, probes: vec![Probe { rows, says }], errors: None }
 }
 
 fn spec(axioms: Vec<Claim>, laws: Vec<Claim>) -> VerificationSpec {

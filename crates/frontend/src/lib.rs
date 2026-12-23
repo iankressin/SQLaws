@@ -37,7 +37,7 @@ pub use reference::sql_reference_table;
 pub use reference_file::load_reference;
 pub use schema::{SchemaSpec, parse_schema_toml};
 pub use span::{TextSpan, diagnostic_span};
-pub use sqlws_laws::{Evidence, accepts_operands};
+pub use sqlws_laws::{Evidence, UnreadableColumn, accepts_operands};
 pub use temporal::{
     DateOrder, SessionSettings, SessionTimeZone, TemporalError, TextCollation, UtcOffset,
 };

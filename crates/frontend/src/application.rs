@@ -65,9 +65,9 @@ impl<'a> ApplicationQuery<'a> {
         self.0.parameters()
     }
 
-    #[doc = "The selected fields, unless the verifier needs only operand evidence."]
+    #[doc = "The selected fields."]
     #[must_use]
-    pub fn output_schema(&self) -> Option<&OutputSchema> {
+    pub const fn output_schema(&self) -> &OutputSchema {
         self.0.output_schema()
     }
 

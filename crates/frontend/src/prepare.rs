@@ -1,17 +1,15 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use sqlws_ir::{
-    Claim, OutputSchema, RelationalExpression, VerificationBound, VerificationSpec, ZeroDivisorSite,
-};
-use sqlws_laws::{Call, Form, QueryInput, Relation, Site, bind, query_input};
+use sqlws_ir::{Claim, OutputSchema, RelationalExpression, VerificationBound, VerificationSpec};
+use sqlws_laws::{Call, Form, QueryInput, Relation, Site, UnreadableColumn, bind, query_input};
 
 use crate::directives::{QueryDirectives, SpannedLaw};
 use crate::error::{FrontendError, law_error};
 use crate::host::SessionHost;
 use crate::lower::{
-    LoweredQuery, Parameters, ProjectionUse, ResolvedParameter, describe_sql, lower_checked_sql,
-    lower_sql, lower_zero_divisors,
+    LoweredQuery, LoweredStatement, Parameters, ResolvedParameter, describe_sql, lower_checked_sql,
+    lower_divisions, lower_sql,
 };
 use crate::schema::SchemaSpec;
 use crate::span::TextSpan;
@@ -23,6 +21,8 @@ mod scope;
 pub struct PreparedQuery {
     pub plan: RelationalExpression,
     pub output_schema: OutputSchema,
+    /// The output columns without a value in `plan`.
+    pub unreadable: Vec<UnreadableColumn>,
     pub spec: VerificationSpec,
 }
 
@@ -82,10 +82,9 @@ pub(crate) struct LawInputs<'a> {
     schema: &'a SchemaSpec,
     laws: Vec<DeclaredLaw<'a>>,
     cutoff_laws: Vec<DeclaredLaw<'a>>,
-    query: LoweredQuery,
-    zero_divisors: Option<Vec<ZeroDivisorSite>>,
+    statement: LoweredStatement,
     parameters: Vec<ResolvedParameter>,
-    statement: TextSpan,
+    text: TextSpan,
 }
 
 impl<'a> LawInputs<'a> {
@@ -108,20 +107,17 @@ impl<'a> LawInputs<'a> {
             needs.push(need);
         }
         let lower = |parameters: &Parameters| lower_inputs(sql, schema, &needs, parameters);
-        let ((query, zero_divisors), parameters) = parameters.resolve(sql, schema, lower)?;
-        let statement = TextSpan { offset: 0, len: sql.len() };
-        Ok(Self { schema, laws, cutoff_laws, query, zero_divisors, parameters, statement })
+        let (statement, parameters) = parameters.resolve(sql, schema, lower)?;
+        let text = TextSpan { offset: 0, len: sql.len() };
+        Ok(Self { schema, laws, cutoff_laws, statement, parameters, text })
     }
 
     pub(crate) fn parameters(&self) -> &[ResolvedParameter] {
         &self.parameters
     }
 
-    pub(crate) fn output_schema(&self) -> Option<&OutputSchema> {
-        if self.zero_divisors.as_ref().is_some_and(|sites| !sites.is_empty()) {
-            return None;
-        }
-        Some(&self.query.output_schema)
+    pub(crate) const fn output_schema(&self) -> &OutputSchema {
+        &self.statement.query.output_schema
     }
 
     pub(crate) fn bind(
@@ -129,15 +125,16 @@ impl<'a> LawInputs<'a> {
         bound: Option<VerificationBound>,
         load: impl FnMut(&str) -> io::Result<String>,
     ) -> Result<PreparedQuery, FrontendError> {
-        let Self { schema, laws, cutoff_laws, query, zero_divisors, statement, .. } = self;
+        let Self { schema, laws, cutoff_laws, statement, text, .. } = self;
         let max_bound = bound.unwrap_or_else(|| schema.default_max_bound());
-        let references = load_references(&laws, schema, statement, load)?;
-        let laws = bind_laws(&laws, &query, schema, &references, zero_divisors.as_deref())?;
-        cutoff::check(&cutoff_laws, &query.plan, &references, max_bound, statement)?;
+        let references = load_references(&laws, schema, text, load)?;
+        let laws = bind_laws(&laws, &statement, schema, &references)?;
+        cutoff::check(&cutoff_laws, &statement.query.plan, &references, max_bound, text)?;
+        let LoweredStatement { query, unreadable, .. } = statement;
         let LoweredQuery { plan, output_schema } = query;
         let (catalog, axioms) = scope::inputs(&plan, &laws, schema.catalog(), schema.axioms());
         let spec = VerificationSpec { catalog, axioms, laws, max_bound };
-        Ok(PreparedQuery { plan, output_schema, spec })
+        Ok(PreparedQuery { plan, output_schema, unreadable, spec })
     }
 }
 
@@ -146,35 +143,25 @@ fn lower_inputs(
     schema: &SchemaSpec,
     needs: &[QueryInput],
     parameters: &Parameters,
-) -> Result<(LoweredQuery, Option<Vec<ZeroDivisorSite>>), FrontendError> {
-    use QueryInput::{CheckedRows, CutoffRows, Descriptor, Rows, ZeroDivisors};
-    let mut projection = ProjectionUse::Operands;
-    for need in needs {
-        match need {
-            Rows | CheckedRows | CutoffRows | Descriptor => projection = ProjectionUse::Original,
-            ZeroDivisors => {}
-        }
-    }
+) -> Result<LoweredStatement, FrontendError> {
+    use QueryInput::{CheckedRows, CutoffRows, Rows, ZeroDivisors};
     if needs.contains(&ZeroDivisors) {
-        let (query, sites) = lower_zero_divisors(sql, schema, projection, parameters)?;
-        return Ok((query, Some(sites)));
-    }
-    let query = if needs.contains(&CheckedRows) || needs.contains(&CutoffRows) {
-        lower_checked_sql(sql, schema, parameters)?
+        lower_divisions(sql, schema, parameters)
+    } else if needs.contains(&CheckedRows) || needs.contains(&CutoffRows) {
+        lower_checked_sql(sql, schema, parameters)
     } else if needs.contains(&Rows) {
-        lower_sql(sql, schema, parameters)?
+        lower_sql(sql, schema, parameters)
     } else {
-        describe_sql(sql, schema, parameters)?
-    };
-    Ok((query, None))
+        describe_sql(sql, schema, parameters)
+    }
 }
 
 fn load_references(
     laws: &[DeclaredLaw<'_>],
     schema: &SchemaSpec,
-    statement: TextSpan,
+    text: TextSpan,
     mut load: impl FnMut(&str) -> io::Result<String>,
-) -> Result<BTreeMap<String, RelationalExpression>, FrontendError> {
+) -> Result<BTreeMap<String, LoweredStatement>, FrontendError> {
     let mut references = BTreeMap::new();
     for DeclaredLaw { call, span } in laws {
         for path in call.references() {
@@ -184,12 +171,13 @@ fn load_references(
             let invalid = |reason| FrontendError::ReferenceQuery {
                 path: path.to_owned(),
                 reason,
-                span: span.unwrap_or(statement),
+                span: span.unwrap_or(text),
             };
             let sql = load(path).map_err(|error| invalid(error.to_string()))?;
             let query = lower_checked_sql(&sql, schema, &Parameters::default())
+                .and_then(|query| query.require_values().map(|()| query))
                 .map_err(|error| invalid(error.to_string()))?;
-            references.insert(path.to_owned(), query.plan);
+            references.insert(path.to_owned(), query);
         }
     }
     Ok(references)
@@ -197,19 +185,17 @@ fn load_references(
 
 fn bind_laws(
     laws: &[DeclaredLaw<'_>],
-    query: &LoweredQuery,
+    statement: &LoweredStatement,
     schema: &SchemaSpec,
-    references: &BTreeMap<String, RelationalExpression>,
-    zero_divisors: Option<&[ZeroDivisorSite]>,
+    references: &BTreeMap<String, LoweredStatement>,
 ) -> Result<Vec<Claim>, FrontendError> {
     let catalog = schema.catalog();
-    let subject = Relation::from_plan(catalog, query.plan.clone())
+    let subject = Relation::from_plan(catalog, statement.query.plan.clone())
         .map_err(|source| FrontendError::Ir { source, span: None })?;
     let host = SessionHost {
         catalog,
-        zero_divisors,
+        statement: Some(statement),
         session: schema.session(),
-        output: Some(&query.output_schema),
         references: Some(references),
     };
     let site = Site { subject: &subject, host: &host, form: Form::Law };
@@ -264,20 +250,23 @@ mod tests {
     }
 
     #[test]
-    fn operands_cannot_replace_the_original_projection() {
+    fn a_division_keeps_the_query_columns_beside_its_operands_for_every_law() {
         let schema = schema();
         let parameters = Parameters::default();
         let pairs = [Descriptor, Rows, CheckedRows, CutoffRows]
             .into_iter()
-            .flat_map(|input| [[input, ZeroDivisors], [ZeroDivisors, input]]);
+            .flat_map(|input| [[input, ZeroDivisors], [ZeroDivisors, input], [input, input]]);
         for pair in pairs {
-            for sql in ["SELECT n / 0 AS q FROM t", "SELECT DISTINCT n / 0 AS q FROM t"] {
-                let error = lower_inputs(sql, &schema, &pair, &parameters).unwrap_err();
-                assert!(error.to_string().contains("division with other laws"));
+            for (sql, width, divisions) in [
+                ("SELECT n FROM t", 1, 0),
+                ("SELECT n / 0 AS q FROM t", 1, 1),
+                ("SELECT DISTINCT n, n / 0 AS q FROM t", 2, 1),
+            ] {
+                let lowered = lower_inputs(sql, &schema, &pair, &parameters).unwrap();
+                assert_eq!(lowered.query.output_schema.columns.len(), width, "{pair:?} {sql}");
+                assert_eq!(lowered.divisions.len(), divisions, "{pair:?} {sql}");
+                assert!(lowered.unreadable.is_empty(), "{pair:?} {sql}");
             }
-            let (_, operands) =
-                lower_inputs("SELECT n FROM t", &schema, &pair, &parameters).unwrap();
-            assert_eq!(operands, Some(Vec::new()));
         }
     }
 

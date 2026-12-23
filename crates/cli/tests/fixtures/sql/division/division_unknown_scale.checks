@@ -1,0 +1,3 @@
+-- check: division.toml => error: `not_null` reads `share`, and sqlws does not know the value of
+--   text: AVG(unit_price) / 2
+--   text: PostgreSQL rounds by it

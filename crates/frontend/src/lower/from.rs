@@ -10,6 +10,7 @@ use sqlws_ir::{
     ScalarExpression, SqlType, TableQualifier, TypeContext,
 };
 
+use super::integer::{ColumnSource, CteDefinition};
 use super::output::ProjectionMode;
 use super::parse::QualifiedNameRole;
 use super::rewrite::fold;
@@ -63,9 +64,9 @@ impl Lowerer<'_> {
                 return Err(self.unsupported("CTE FROM clause", from.span));
             }
             // SQL: a non-recursive CTE sees outer CTEs and earlier siblings, never itself or later ones.
-            let definition = scope.lower_projection(query, mode)?;
+            let definition = scope.isolated(|lowerer| lowerer.lower_projection(query, mode))?;
             // PostgreSQL: inlining a CTE can duplicate even an earlier CTE's choice of tied rows.
-            if contains_limit(&definition.query.plan)
+            if contains_limit(&definition.projection.query.plan)
                 && (matches!(materialized, Some(CteAsMaterialized::NotMaterialized))
                     || !self.dialect.supports(Extension::MaterializedCte))
             {
@@ -115,12 +116,16 @@ impl Lowerer<'_> {
                 let source = IrError::DuplicateTableScope(right_table.scope_name);
                 return Err(self.ir_error(source, scope_span));
             }
+            if kind == JoinKind::Left {
+                self.check_optional_side(&right, scope_span)?;
+            }
             let (on, next_scope) = match condition {
                 JoinCondition::On(on_expr) => {
                     self.expect_type(on_expr, SqlType::Bool)?;
                     let combined = from_scope.extend_on(right_table);
                     let scope = self.join_scope(&plan, &right);
-                    (self.lower_local_expr(on_expr, &scope, &combined, None)?, combined)
+                    let on = || self.lower_local_expr(on_expr, &scope, &combined, None);
+                    (self.refusing_quotients("a join condition", on)?, combined)
                 }
                 JoinCondition::Using(using) => {
                     self.require(Extension::JoinUsing, "JOIN USING", using.span)?;
@@ -193,6 +198,9 @@ impl Lowerer<'_> {
             };
             return Err(self.ir_error(source, span));
         }
+        self.refusing_quotients("JOIN USING", || {
+            [left, right].into_iter().try_for_each(|column| self.check_read(column, span))
+        })?;
         let [left_column, right_column] =
             [left, right].map(|bound| ScalarExpression::Column(bound.target.clone()));
         let eq = ScalarExpression::binary(BinaryOp::Eq, left_column, right_column);
@@ -201,18 +209,13 @@ impl Lowerer<'_> {
         let typmod = left.ty.typmod.filter(|m| Some(*m) == right.ty.typmod);
         let prefer_right =
             kind == JoinKind::Inner && left.ty.typmod.is_some() && right.ty.typmod.is_none();
-        let source = if prefer_right { right } else { left };
+        let target = if prefer_right { right } else { left }.target.clone();
+        let source = ColumnSource {
+            number: left.source.number.either(right.source.number),
+            ..ColumnSource::default()
+        };
         let ty = ColumnType { typmod, ..left.ty };
-        Ok((
-            BoundColumn {
-                name,
-                target: source.target.clone(),
-                ty,
-                merged: true,
-                integer: left.integer.max(right.integer),
-            },
-            eq,
-        ))
+        Ok((BoundColumn { name, target, ty, merged: true, source }, eq))
     }
 
     fn join_kind_and_constraint<'j>(
@@ -308,8 +311,9 @@ impl Lowerer<'_> {
         // PostgreSQL: an unqualified FROM name binds to an in-scope CTE before searching `search_path`;
         // a schema-qualified `s.t` bypasses CTEs and reads the base table directly.
         if qualifier.schema().is_none()
-            && let Some(cte) = self.ctes.get(qualifier.name())
+            && let Some(CteDefinition { projection: cte, sites }) = self.ctes.get(qualifier.name())
         {
+            self.evaluate(sites);
             let scope_rel = alias_name.unwrap_or_else(|| qualifier.name().clone());
             let plan = RelationalExpression::Rename {
                 input: Box::new(cte.query.plan.clone()),
@@ -322,7 +326,7 @@ impl Lowerer<'_> {
                 column.name = label.clone();
             }
             for (column, ty) in scope.columns.iter_mut().zip(&cte.types) {
-                column.integer = ty.integer;
+                column.source = ty.source.clone();
             }
             return Ok((plan, scope));
         }

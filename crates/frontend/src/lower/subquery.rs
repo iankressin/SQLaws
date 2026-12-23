@@ -83,7 +83,9 @@ impl Lowerer<'_> {
                 "predicate subquery",
                 predicate.span(),
             )?;
-            return Ok((self.lower_subquery(input, from, &test)?, None));
+            let joined =
+                self.refusing_quotients("a subquery", || self.lower_subquery(input, from, &test))?;
+            return Ok((joined, None));
         }
         if let Some(test) = self.scalar_comparison(predicate)? {
             self.require(
@@ -91,10 +93,15 @@ impl Lowerer<'_> {
                 "scalar subquery",
                 predicate.span(),
             )?;
-            return Ok((self.lower_scalar_comparison(input, from, &test)?, None));
+            let joined = self.refusing_quotients("a scalar subquery comparison", || {
+                self.lower_scalar_comparison(input, from, &test)
+            })?;
+            return Ok((joined, None));
         }
         self.expect_type(predicate, SqlType::Bool)?;
-        Ok((input, Some(self.lower_local_expr(predicate, schema, from, None)?)))
+        let condition = self.lower_local_expr(predicate, schema, from, None)?;
+        self.evaluate_filter(&condition, &input, predicate.span())?;
+        Ok((input, Some(condition)))
     }
 
     fn scalar_comparison<'a>(&self, expr: &'a Expr) -> Result<Option<ScalarComparison<'a>>> {
@@ -104,9 +111,9 @@ impl Lowerer<'_> {
         let right = unwrap_nested(right);
         let comparison = || match binary_operator(op) {
             Some(OperatorKind::Comparison(comparison)) => Ok(comparison),
-            Some(OperatorKind::Arithmetic(_) | OperatorKind::Logical(_)) => {
-                Err(self.unsupported("scalar subquery outside comparison", expr.span()))
-            }
+            Some(
+                OperatorKind::Arithmetic(_) | OperatorKind::Logical(_) | OperatorKind::Division(_),
+            ) => Err(self.unsupported("scalar subquery outside comparison", expr.span())),
             Some(OperatorKind::Containment { .. }) | None => {
                 Err(self.unsupported_operator(op, expr.span()))
             }
@@ -163,7 +170,7 @@ impl Lowerer<'_> {
             let alias = self.single_ident(&func.name, "qualified function name")?.clone();
             *item = SelectItem::ExprWithAlias { expr: expr.clone(), alias };
         }
-        self.lower_query(&inner)
+        self.within("a scalar subquery", || self.lower_query(&inner))
     }
 
     fn lower_subquery(

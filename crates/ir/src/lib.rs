@@ -19,10 +19,12 @@ pub mod temporal;
 pub mod validate;
 
 pub use aggregate::{AggArg, AggFunc, AggOp, AggResult, AggregateExpression};
-pub use claim::{Claim, ClaimLabel, Message, Piece, Prerequisite, Probe};
+pub use claim::{Claim, ClaimLabel, Message, Piece, Prerequisite, Probe, StatementErrors};
 pub use display::{InDialect, Postgres, SqlDialect};
 pub use error::{IrError, TypeContext};
-pub use expression::{BinaryOp, Literal, Parameter, ScalarExpression, UnaryOp, ZeroDivisorSite};
+pub use expression::{
+    BinaryOp, Literal, Parameter, Quotient, ScalarExpression, UnaryOp, ZeroDivisorSite,
+};
 pub use law::{VerificationBound, VerificationSpec};
 pub use names::{
     ColumnName, ColumnRef, LawName, RelationName, SchemaName, TableName, TableQualifier,
