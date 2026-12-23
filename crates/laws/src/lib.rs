@@ -2,6 +2,7 @@
 
 mod call;
 mod counts;
+mod division;
 mod example;
 mod host;
 mod label;
@@ -24,7 +25,7 @@ pub mod calls {
     };
 }
 pub use example::{Example, ExampleTable, QueryCase};
-pub use host::{Host, HostError, TableRef};
+pub use host::{Host, HostError, TableRef, UnreadableColumn};
 pub use law::{DuckDb, Evidence, FilterRefusal, LawDoc, LawError, QueryInput};
 pub use laws::{
     accepts_operands, as_axiom, axiom_subject, bind, candidates, doc, duckdb, evidence, examples,

@@ -1,8 +1,11 @@
 use std::collections::BTreeSet;
 
-use sqlws_ir::{CellValue, ColumnName, Message, Numeric, Piece, Probe, TableName};
+use sqlws_ir::{
+    CellValue, ColumnName, Message, Numeric, Piece, Prerequisite, Probe, StatementErrors, TableName,
+};
 
 use crate::call::{Args, Call, Value};
+use crate::division::{Raising, open_probe};
 use crate::example::{Example, int_table};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
@@ -93,6 +96,25 @@ impl Law for OnEmpty {
         let mismatch =
             self.probe(rows, vec![Piece::Text(detail), Piece::Value(column.name.clone())])?;
         Ok(vec![self.row_count(result, 1)?, mismatch])
+    }
+
+    fn errors(&self, site: &Site<'_>) -> Result<Option<StatementErrors>, LawError> {
+        let raising = Raising::of_query(site)?;
+        let probes = raising.rows().iter().map(|rows| {
+            let rows = self.inputs.iter().try_fold(rows.clone(), Relation::when_empty)?;
+            Ok(open_probe(rows))
+        });
+        let unfinished = Prerequisite {
+            reason:
+                "a division by zero stops the query on empty input. Guard the divisor with NULLIF"
+                    .to_owned(),
+            probes: probes.collect::<Result<_, LawError>>()?,
+        };
+        Ok(Raising::errors([raising], Some(unfinished)))
+    }
+
+    fn reads_every_column(&self) -> bool {
+        self.expected != EmptyResult::NoRows
     }
 
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError> {

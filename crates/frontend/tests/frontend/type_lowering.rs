@@ -932,22 +932,11 @@ fn safe_division_rejects_uninspected_or_unsupported_divisions() {
     for query in [
         "SELECT 1 / 2foo FROM players",
         "SELECT 1 / 2AS rate FROM players",
-        "SELECT (score / games) / 2 AS rate FROM players",
-        "SELECT score / (games / 2) AS rate FROM players",
-        "SELECT score / NULLIF(games, score / 2) AS rate FROM players",
-        "SELECT COALESCE(score / games, 0) AS rate FROM players",
         "SELECT CASE WHEN games > 0 THEN score / games ELSE 0 END AS rate FROM players",
         "SELECT SUM(score / games) AS rate FROM players",
-        "SELECT score FROM players WHERE score / games > 0",
         "SELECT score / games AS rate FROM players WHERE amount / games > 0",
         "SELECT p.score FROM players p JOIN players q ON p.score / q.games > 0",
-        "SELECT score FROM players ORDER BY score / games",
-        "SELECT score / games AS rate FROM players ORDER BY player_id LIMIT 1",
-        "SELECT DISTINCT score / games AS rate FROM players",
         "SELECT score FROM players WHERE EXISTS (SELECT score / games AS rate FROM players)",
-        "WITH p AS (SELECT score / games AS rate FROM players) SELECT rate FROM p",
-        "WITH unused AS (SELECT score / games AS rate FROM players) SELECT score FROM players",
-        "WITH p AS (SELECT score, games FROM players) SELECT score / games AS rate FROM p",
         "SELECT (score / games)::numeric AS rate FROM players",
         "SELECT amount::int / games AS rate FROM players",
         "SELECT score / amount::numeric(12, 2) AS rate FROM players",
@@ -1031,7 +1020,8 @@ fn division_operands_cannot_stand_in_for_the_quotient_in_value_laws() {
         "-- @law unique(rate)\n-- @law safe_division()",
         "-- @law safe_division()\n-- @law on_empty(null)",
     ] {
-        let sql = format!("{laws}\nSELECT score / NULLIF(games, 0) AS rate FROM players");
-        assert!(prepare_query(&sql, &schema, None).is_err(), "{sql}");
+        let sql = format!("{laws}\nSELECT amount / NULLIF(games, 0) AS rate FROM players");
+        let error = prepare_query(&sql, &schema, None).unwrap_err().to_string();
+        assert!(error.contains("the value of `amount / NULLIF(games, 0)`"), "{sql}: {error}");
     }
 }

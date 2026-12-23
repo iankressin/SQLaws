@@ -72,6 +72,7 @@ impl Lowerer<'_> {
             }
             Expr::Cast { .. } | Expr::TypedString(_) => self.lower_typed_constant(expr, cx),
             Expr::Function(func) => self.lower_function_expr(func, span, cx),
+            Expr::Case { .. } => Err(self.unsupported("CASE expression", span)),
             _ => Err(self.unsupported("unsupported expression", span)),
         }
     }
@@ -201,7 +202,13 @@ impl Lowerer<'_> {
             OperatorKind::Logical(op) => {
                 self.expect_type(left, SqlType::Bool)?;
                 self.expect_type(right, SqlType::Bool)?;
-                self.lower_operator(op, [left, right], cx)
+                self.refusing("a condition under AND or OR", || {
+                    self.lower_operator(op, [left, right], cx)
+                })
+            }
+            OperatorKind::Division(op) => {
+                let quotient = self.lower_division(op, [left, right], span, cx)?;
+                quotient.value.map_err(|unknown| self.unknown_quotient(&unknown, span))
             }
         }
     }

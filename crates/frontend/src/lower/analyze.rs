@@ -4,8 +4,8 @@ use std::fmt::Display;
 use sqlparser::ast::{Expr, Spanned};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    BinaryOp, ColumnRef, ColumnType, IrError, OutputSchema, RelationalExpression, ScalarExpression,
-    SqlType, UnaryOp, expression_type, validate_plan,
+    BinaryOp, ColumnRef, ColumnType, IrError, OutputSchema, Quotient, RelationalExpression,
+    ScalarExpression, SqlType, UnaryOp, expression_type, validate_plan,
 };
 
 use crate::temporal::TextCollation;
@@ -34,6 +34,13 @@ impl<'s> Names<'s> {
         }
     }
 
+    fn bound(self, column: &ColumnRef) -> Option<&'s BoundColumn> {
+        if let Self::Correlated { inner, outer, .. } = self {
+            return inner.lookup(column).ok()?.or_else(|| outer.lookup(column).ok()?);
+        }
+        self.scope().lookup(column).ok()?
+    }
+
     fn resolve(self, column: ColumnRef) -> Result<ColumnRef, IrError> {
         let Self::Correlated { inner, outer, targets } = self else {
             return self.scope().resolve_ref(column);
@@ -59,6 +66,15 @@ impl Lowerer<'_> {
         expr: &Expr,
         names: Names<'_>,
     ) -> Result<Option<ColumnBinding>> {
+        let Some(binding) = self.bind_name(expr, names)? else { return Ok(None) };
+        if let Some(column) = names.bound(&binding.reference) {
+            self.check_read(column, binding.span)?;
+        }
+        Ok(Some(binding))
+    }
+
+    /// Finds the column without reading it.
+    pub(super) fn bind_name(&self, expr: &Expr, names: Names<'_>) -> Result<Option<ColumnBinding>> {
         let Some(reference) = self.column_ref(expr)? else { return Ok(None) };
         let span = expr.span();
         if let Expr::CompoundIdentifier(parts) = expr
@@ -174,9 +190,11 @@ pub(super) fn operator_type(scope: &OutputSchema, expr: &ScalarExpression) -> Op
             | BinaryOp::ILike
             | BinaryOp::And
             | BinaryOp::Or => SqlType::Bool,
-            BinaryOp::Add | BinaryOp::Sub => {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::NullIf => {
                 arithmetic_type(&[operator_type(scope, left), operator_type(scope, right)])
             }
+            BinaryOp::Div(Quotient::Integer) | BinaryOp::Rem => SqlType::Int,
+            BinaryOp::Div(Quotient::Numeric { .. }) => SqlType::Numeric,
             BinaryOp::Coalesce => {
                 return operator_type(scope, left).or_else(|| operator_type(scope, right));
             }

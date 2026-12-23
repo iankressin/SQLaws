@@ -1,7 +1,8 @@
 use std::fmt;
 
 use sqlws_ir::{
-    IrError, OutputSchema, RelationName, SchemaName, TableName, TableQualifier, ZeroDivisorSite,
+    ColumnName, IrError, OutputSchema, RelationName, SchemaName, TableName, TableQualifier,
+    ZeroDivisorSite,
 };
 
 use crate::relation::Relation;
@@ -47,11 +48,27 @@ pub enum HostError {
     Ir(#[from] IrError),
 }
 
+/// An output column whose quotient sqlws cannot compute. The plan has a NULL in its place.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct UnreadableColumn {
+    /// The name in the plan.
+    pub column: ColumnName,
+    /// The name in the query.
+    pub name: ColumnName,
+    pub expression: String,
+    pub reason: String,
+}
+
 pub trait Host: fmt::Debug {
     /// # Errors
     /// Returns an error when the query was not inspected for division operands.
     fn zero_divisors(&self) -> Result<&[ZeroDivisorSite], HostError> {
         Err(HostError::MissingOperands)
+    }
+
+    /// The output columns of the query whose value its plan omits.
+    fn unreadable_columns(&self) -> &[UnreadableColumn] {
+        &[]
     }
 
     fn reference_names(&self) -> Vec<String> {
@@ -62,6 +79,12 @@ pub trait Host: fmt::Debug {
     /// Returns an error if the reference is missing or its plan is invalid.
     fn reference(&self, name: &str) -> Result<Relation<'_>, HostError> {
         Err(HostError::UnknownReference(name.to_owned()))
+    }
+
+    /// # Errors
+    /// Returns an error when the reference was not inspected for division operands.
+    fn reference_zero_divisors(&self, _name: &str) -> Result<&[ZeroDivisorSite], HostError> {
+        Err(HostError::MissingOperands)
     }
 
     /// # Errors

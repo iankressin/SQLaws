@@ -265,7 +265,9 @@ fn division_operands_take_a_declared_cast_or_coalesced_type() {
         let query = ApplicationQuery::parse_with_params(&sql, &schema, &laws, &specs)
             .unwrap_or_else(|err| panic!("`{sql}`: {err:?}"));
         assert_eq!(types(query.parameters()), [(1, ty)], "`{sql}`");
-        assert_eq!(query.output_schema(), None, "`{sql}`");
+        let columns = &query.output_schema().columns;
+        assert_eq!(columns.len(), 1, "`{sql}`");
+        assert_eq!(columns[0].name.as_str(), "ratio", "`{sql}`");
     }
     let sql = "SELECT price / $1 AS ratio FROM orders";
     assert_refused_for(&laws[0], sql, &[], UNTYPED, Some("$1"));
@@ -350,7 +352,7 @@ fn a_fixed_value_does_not_set_the_integer_width_of_its_parameter() {
             let specs = std::slice::from_ref(&spec);
             let query = ApplicationQuery::parse_with_params(&sql, &schema, &laws, specs)
                 .unwrap_or_else(|err| panic!("`{sql}`: {err:?}"));
-            let output = query.output_schema().expect("a row query keeps its fields");
+            let output = query.output_schema();
             assert_eq!(output.columns[0].ty.sql, expected, "`{projected}` with {spec:?}");
         }
     }

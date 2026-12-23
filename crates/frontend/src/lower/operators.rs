@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::fmt;
 
 use sqlparser::ast::{BinaryOperator, Expr, UnaryOperator};
 use sqlparser::tokenizer::Span;
@@ -31,10 +32,26 @@ pub(super) enum OperatorKind {
     Comparison(ComparisonOp),
     Arithmetic(BinaryOp),
     Logical(BinaryOp),
+    Division(DivisionOp),
     Containment { element: Side },
 }
 
-const BINARY_OPERATORS: [(BinaryOperator, OperatorKind); 12] = [
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DivisionOp {
+    Quotient,
+    Remainder,
+}
+
+impl fmt::Display for DivisionOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Quotient => "/",
+            Self::Remainder => "%",
+        })
+    }
+}
+
+const BINARY_OPERATORS: [(BinaryOperator, OperatorKind); 14] = [
     (BinaryOperator::Eq, OperatorKind::Comparison(ComparisonOp::Eq)),
     (BinaryOperator::NotEq, OperatorKind::Comparison(ComparisonOp::Neq)),
     (BinaryOperator::Lt, OperatorKind::Comparison(ComparisonOp::Lt)),
@@ -45,6 +62,8 @@ const BINARY_OPERATORS: [(BinaryOperator, OperatorKind); 12] = [
     (BinaryOperator::Or, OperatorKind::Logical(BinaryOp::Or)),
     (BinaryOperator::Plus, OperatorKind::Arithmetic(BinaryOp::Add)),
     (BinaryOperator::Minus, OperatorKind::Arithmetic(BinaryOp::Sub)),
+    (BinaryOperator::Divide, OperatorKind::Division(DivisionOp::Quotient)),
+    (BinaryOperator::Modulo, OperatorKind::Division(DivisionOp::Remainder)),
     (BinaryOperator::ArrowAt, OperatorKind::Containment { element: Side::Left }),
     (BinaryOperator::AtArrow, OperatorKind::Containment { element: Side::Right }),
 ];
@@ -56,6 +75,7 @@ impl OperatorKind {
     pub(super) fn available(self, dialect: crate::Dialect) -> bool {
         match self {
             Self::Arithmetic(_) => dialect.supports(Extension::Arithmetic),
+            Self::Division(_) => dialect.supports(Extension::DivisionChecks),
             Self::Containment { .. } => dialect.supports(Extension::Ranges),
             Self::Logical(_) | Self::Comparison(_) => true,
         }

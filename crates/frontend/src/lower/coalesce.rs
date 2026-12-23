@@ -52,7 +52,8 @@ impl Lowerer<'_> {
         self.reject_call_modifiers(func, "COALESCE FILTER clause")?;
         let [first, second] = self.coalesce_arguments(func)?;
         let left = self.lower_operand(first, cx)?;
-        let right = self.lower_operand(second, cx)?;
+        let right =
+            self.refusing("a later COALESCE argument", || self.lower_operand(second, cx))?;
         let grouped = self.grouped_scope(cx, func.span())?;
         let scope = grouped.as_ref().unwrap_or(cx.scope);
         let types = [&left, &right].map(|operand| self.operand_type(operand, scope, sql_type));

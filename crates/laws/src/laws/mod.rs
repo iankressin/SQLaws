@@ -13,19 +13,26 @@ mod safe_division;
 mod same_as;
 mod unique;
 
-use sqlws_ir::{Claim, ColumnName, LawName, Prerequisite, Probe, Row, TableName};
+use sqlws_ir::{
+    Claim, ColumnName, IrError, LawName, Prerequisite, Probe, Row, StatementErrors, TableName,
+};
 
 use crate::call::{Args, Call, Value};
 use crate::counts::{Comparison, Count};
 use crate::example::{Example, QueryCase};
-use crate::host::TableRef;
+use crate::host::{TableRef, UnreadableColumn};
 use crate::label::label;
 use crate::law::{DuckDb, Evidence, Law, LawDoc, LawError, QueryInput};
 use crate::params::{Form, Forms, Params};
 use crate::shared::world::World;
 use crate::site::Site;
 
-type Checks = (Option<Prerequisite>, Vec<Probe>);
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Checks {
+    prerequisite: Option<Prerequisite>,
+    probes: Vec<Probe>,
+    errors: Option<StatementErrors>,
+}
 
 pub use finite::check_finite as finite;
 pub use foreign_key::foreign_key;
@@ -77,7 +84,17 @@ impl LawDef {
             accepts_operands: L::accepts_operands,
             probes: |args, site| {
                 let law = L::bind(args, site)?;
-                Ok((law.prerequisite(site)?, law.probes(site)?))
+                if law.reads_every_column()
+                    && let Some(column) = site.host.unreadable_columns().first()
+                {
+                    return Err(unreadable(L::name(), column));
+                }
+                let reads_rows = site.form == Form::Law && L::EVIDENCE == Evidence::Rows;
+                Ok(Checks {
+                    prerequisite: law.prerequisite(site)?,
+                    probes: law.probes(site)?,
+                    errors: if reads_rows { law.errors(site)? } else { None },
+                })
             },
             holds: |args, site, world| Ok(L::bind(args, site)?.holds(world)?),
             candidates: L::candidates,
@@ -186,9 +203,28 @@ pub fn as_axiom(call: &Call, table: &TableName) -> Result<Call, LawError> {
 /// Returns [`LawError`] when the call does not fit the law's parameters or its site.
 pub fn bind(call: &Call, site: &Site<'_>) -> Result<Vec<Claim>, LawError> {
     let def = entry(call.law())?;
-    let (prerequisite, probes) = bound(def, call, site, |args| (def.probes)(args, site))?;
+    let checks = bound(def, call, site, |args| (def.probes)(args, site));
+    let Checks { prerequisite, probes, errors } =
+        checks.map_err(|error| unreadable_read(error, call.law(), site))?;
     let label = label(&def.params, call, site)?;
-    Ok(vec![Claim { label, prerequisite, probes }])
+    Ok(vec![Claim { label, prerequisite, probes, errors }])
+}
+
+/// Names the quotient behind a column that the plan lacks because it has no value for it.
+fn unreadable_read(error: LawError, law: &LawName, site: &Site<'_>) -> LawError {
+    let LawError::Ir(IrError::UnknownColumn(missing)) = &error else { return error };
+    if missing.table.is_some() || site.form == Form::Axiom {
+        return error;
+    }
+    let mut columns = site.host.unreadable_columns().iter();
+    match columns.find(|column| column.name == missing.column) {
+        Some(column) => unreadable(law.clone(), column),
+        None => error,
+    }
+}
+
+fn unreadable(law: LawName, column: &UnreadableColumn) -> LawError {
+    LawError::UnreadableColumn { law, column: Box::new(column.clone()) }
 }
 
 /// # Errors
@@ -223,7 +259,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use sqlws_ir::{
-        ClaimLabel, ColumnRef, IrError, JoinKind, RelationName, SchemaName, SqlType, TypeContext,
+        ClaimLabel, ColumnRef, JoinKind, RelationName, SchemaName, SqlType, TypeContext,
         validate_claim,
     };
 

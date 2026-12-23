@@ -9,8 +9,11 @@ use sqlws_ir::{
 };
 
 use super::aggregate::SelectAggregates;
-use super::analyze::sql_type;
+use super::analyze::{Names, sql_type};
+use super::division::division_operator;
+use super::expr::ExprCx;
 use super::integer::ProjectionType;
+use super::operators::{DivisionOp, OperatorKind};
 use super::parameters::ParameterUse;
 use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
@@ -42,7 +45,9 @@ impl OrderScope<'_> {
             let ScalarExpression::Column(target) = &self.items.get(index)?.expr else {
                 return None;
             };
-            Some((self.input.position(target).ok()?, self.modifiers.get(index)?))
+            let ty = self.modifiers.get(index)?;
+            let position = self.input.position(target).ok()?;
+            Some((position, ty.typmod, ty.source.number.integer))
         };
         if column(first).is_some_and(|source| Some(source) == column(other)) {
             return true;
@@ -205,8 +210,8 @@ impl Lowerer<'_> {
         if let Expr::Value(ValueWithSpan { value: Value::Number(position, false), .. }) = expr {
             let invalid = || self.unsupported("invalid ORDER BY position", span);
             let index = position.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-            let item = index.and_then(|index| scope.items.get(index)).ok_or_else(invalid)?;
-            return Ok(item.expr.clone());
+            let index = index.ok_or_else(invalid)?;
+            return self.selected_key(index, scope, span)?.ok_or_else(invalid);
         }
         if let Expr::Identifier(name) = expr {
             if self.dialect.reserved(name) {
@@ -221,9 +226,13 @@ impl Lowerer<'_> {
             {
                 return Err(self.unsupported("ambiguous ORDER BY alias", span));
             }
-            if let Some((_, item)) = projected {
-                return Ok(item.expr.clone());
+            if let Some((index, _)) = projected {
+                let missing = || self.unsupported("ORDER BY alias outside the SELECT list", span);
+                return self.selected_key(index, scope, span)?.ok_or_else(missing);
             }
+        }
+        if let (Some(op), Expr::BinaryOp { left, right, .. }) = (division_operator(expr), expr) {
+            return self.quotient_key(op, [left, right], scope, aggs);
         }
         if let Expr::Function(func) = expr {
             let key = aggs.order_aggregate(self, func, scope.from, scope.input)?;
@@ -250,6 +259,55 @@ impl Lowerer<'_> {
         selected
             .map(|(item, _)| item.expr.clone())
             .ok_or_else(|| self.unsupported("ORDER BY key missing from SELECT DISTINCT", span))
+    }
+
+    fn selected_key(
+        &self,
+        index: usize,
+        scope: &OrderScope<'_>,
+        span: Span,
+    ) -> Result<Option<ScalarExpression>> {
+        if let Some(quotient) = scope.modifiers.get(index).and_then(|ty| ty.source.unknown()) {
+            return Err(self.unknown_quotient(quotient, span));
+        }
+        Ok(scope.items.get(index).map(|item| item.expr.clone()))
+    }
+
+    fn quotient_key(
+        &self,
+        op: DivisionOp,
+        [left, right]: [&Expr; 2],
+        scope: &OrderScope<'_>,
+        aggs: &mut SelectAggregates,
+    ) -> Result<ScalarExpression> {
+        let span = left.span().union(&right.span());
+        if !OperatorKind::Division(op).available(self.dialect) {
+            return Err(self.unsupported("ORDER BY expression", span));
+        }
+        let start = aggs.len();
+        let mut cx =
+            ExprCx { scope: scope.input, names: Names::Local(scope.from), aggs: Some(aggs) };
+        let division = self.lower_division(op, [left, right], span, &mut cx)?;
+        let selected = scope.projection.iter().position(|item| {
+            let (SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. }) = item
+            else {
+                return false;
+            };
+            let Expr::BinaryOp { left: first, right: second, .. } = unwrap_nested(expr) else {
+                return false;
+            };
+            division_operator(expr) == Some(op) && [&**first, &**second] == [left, right]
+        });
+        // SQL: the sort key is the selected quotient, so its aggregates are not new.
+        if let Some(index) = selected.filter(|_| scope.items.len() == scope.projection.len()) {
+            aggs.keep_for_operands(start);
+            let invalid = || self.unsupported("ORDER BY expression", span);
+            return self.selected_key(index, scope, span)?.ok_or_else(invalid);
+        }
+        if scope.distinct {
+            return Err(self.unsupported("ORDER BY key missing from SELECT DISTINCT", span));
+        }
+        division.value.map_err(|quotient| self.unknown_quotient(&quotient, span))
     }
 
     pub(super) fn validate_sort_keys(

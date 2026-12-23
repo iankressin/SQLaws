@@ -9,6 +9,7 @@ mod engine;
 mod error;
 mod extract;
 mod relational;
+mod rounding;
 mod scalar;
 mod sym;
 mod text_domain;

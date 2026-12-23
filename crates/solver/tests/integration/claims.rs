@@ -7,7 +7,7 @@ fn orders() -> RelationalExpression {
 fn claim(text: &str, probes: Vec<Probe>) -> Claim {
     let label =
         ClaimLabel { law: LawName::new("test"), text: text.to_owned(), part_of: None, on: None };
-    Claim { label, prerequisite: None, probes }
+    Claim { label, prerequisite: None, probes, errors: None }
 }
 
 fn probe(rows: RelationalExpression) -> Probe {

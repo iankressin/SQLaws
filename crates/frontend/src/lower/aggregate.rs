@@ -12,7 +12,7 @@ use sqlws_ir::{
 
 use super::analyze::{ColumnBinding, Names};
 use super::functions::{Duplicates, aggregate_named, supported_aggregates};
-use super::integer::{IntegerResult, ProjectionType};
+use super::integer::{ColumnSource, NumberForm, ProjectionType};
 use super::rewrite::unwrap_nested;
 use super::scope::{ColumnForm, FromScope};
 use super::select::Clause;
@@ -23,18 +23,29 @@ pub(super) const GROUPING_CLAUSES: &[Clause<Select>] =
 
 // PostgreSQL: SELECT DISTINCT matches ORDER BY before eliminating duplicate-insensitive
 // modifiers and numeric relabels introduced by JOIN USING.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 struct ArgumentForm {
     distinct: bool,
     column: ColumnForm,
-    integer: IntegerResult,
+    number: NumberForm,
     modifier: Option<sqlws_ir::NumericTypmod>,
+}
+
+impl ArgumentForm {
+    fn matches(&self, other: &Self) -> bool {
+        self.distinct == other.distinct
+            && self.column == other.column
+            && self.number.integer == other.number.integer
+            && self.modifier == other.modifier
+    }
 }
 
 #[derive(Debug)]
 struct BoundAggregate {
     expression: AggregateExpression,
     form: ArgumentForm,
+    /// Only a division check reads it, because the query has no value for the quotient.
+    operand_only: bool,
 }
 
 #[derive(Debug, Default)]
@@ -85,6 +96,44 @@ impl SelectAggregates {
         !self.group_by.is_empty() || !self.aggregates.is_empty()
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.aggregates.len()
+    }
+
+    /// Leaves the aggregates added since `start` out of the query.
+    pub(super) fn keep_for_operands(&mut self, start: usize) {
+        self.aggregates.iter_mut().skip(start).for_each(|agg| agg.operand_only = true);
+    }
+
+    /// The grouped rows with only the aggregates that `reads` accepts.
+    fn group(
+        &self,
+        input: RelationalExpression,
+        reads: impl Fn(&BoundAggregate) -> bool,
+    ) -> RelationalExpression {
+        let mut aggregates: Vec<_> = self.aggregates.iter().filter(|agg| reads(agg)).collect();
+        // SQL: the global group needs an aggregate to emit its row.
+        if self.group_by.is_empty() && aggregates.is_empty() {
+            aggregates.extend(self.aggregates.first());
+        }
+        RelationalExpression::Aggregate {
+            input: Box::new(input),
+            group_by: self.group_by.clone(),
+            aggregates: aggregates.into_iter().map(|agg| agg.expression.clone()).collect(),
+        }
+    }
+
+    /// The rows after grouping, with the aggregates that `columns` name.
+    pub(super) fn operand_rows(
+        &self,
+        input: RelationalExpression,
+        columns: &[&ColumnRef],
+    ) -> RelationalExpression {
+        self.group(input, |agg| {
+            columns.iter().any(|c| c.table.is_none() && c.column == agg.expression.alias)
+        })
+    }
+
     pub(super) fn output_schema(&self, input: &OutputSchema) -> Result<OutputSchema, IrError> {
         let aggregates: Vec<_> = self.aggregates.iter().map(|agg| agg.expression.clone()).collect();
         let mut output = aggregate_schema(input, &self.group_by, &aggregates)?;
@@ -103,9 +152,10 @@ impl SelectAggregates {
             return None;
         }
         self.aggregates.iter().find(|agg| agg.expression.alias == column.column).map(|agg| {
+            let number = agg.form.number.aggregated(agg.expression.op.func);
             ProjectionType {
-                integer: agg.form.integer.aggregated(agg.expression.op.func),
                 typmod: agg.form.modifier,
+                source: ColumnSource { number, ..ColumnSource::default() },
             }
         })
     }
@@ -134,11 +184,11 @@ impl SelectAggregates {
     ) -> Result<ScalarExpression> {
         let (op, form) = lower_aggregate_call(lowerer, func, from_scope)?;
         let resolved = resolved_op(&op, input);
-        let existing = self
-            .aggregates
-            .iter()
-            .find(|agg| agg.form == form && resolved_op(&agg.expression.op, input) == resolved);
+        let existing = self.aggregates.iter_mut().find(|agg| {
+            agg.form.matches(&form) && resolved_op(&agg.expression.op, input) == resolved
+        });
         let Some(agg) = existing else { return Ok(self.add_aggregate(op, form, None)) };
+        agg.operand_only = false;
         Ok(ScalarExpression::Column(ColumnRef::unqualified(agg.expression.alias.clone())))
     }
 
@@ -153,36 +203,32 @@ impl SelectAggregates {
             Some(_) | None => self.synthetic_name(),
         };
         let expression = AggregateExpression { op, alias: output_name.clone() };
-        self.aggregates.push(BoundAggregate { expression, form });
+        self.aggregates.push(BoundAggregate { expression, form, operand_only: false });
         ScalarExpression::Column(ColumnRef::unqualified(output_name))
     }
 
     pub(super) fn finish(
-        self,
+        &self,
         lowerer: &Lowerer<'_>,
         input: RelationalExpression,
         select_span: Span,
     ) -> Result<RelationalExpression> {
-        let pre_agg_schema = match self.pre_agg_schema {
+        let pre_agg_schema = match &self.pre_agg_schema {
             Some(schema) => schema,
-            None => lowerer.plan_schema(&input, select_span)?,
+            None => &lowerer.plan_schema(&input, select_span)?,
         };
-        for ColumnBinding { target, form, span, .. } in self.bare_columns {
+        for ColumnBinding { target, form, span, .. } in &self.bare_columns {
             let resolved =
-                pre_agg_schema.resolve(&target).map_err(|source| lowerer.ir_error(source, span))?;
+                pre_agg_schema.resolve(target).map_err(|source| lowerer.ir_error(source, *span))?;
             // PostgreSQL: A grouped column permits a relabel of that column. Grouping by the
             // relabeled expression alone does not group the original column.
             let grouped = self.grouped_columns.get(resolved);
-            if !grouped.is_some_and(|key| *key == ColumnForm::Direct || *key == form) {
+            if !grouped.is_some_and(|key| *key == ColumnForm::Direct || key == form) {
                 let construct = format!("ungrouped column `{}` in aggregate query", target.column);
-                return Err(lowerer.unsupported(construct, span));
+                return Err(lowerer.unsupported(construct, *span));
             }
         }
-        Ok(RelationalExpression::Aggregate {
-            input: Box::new(input),
-            group_by: self.group_by,
-            aggregates: self.aggregates.into_iter().map(|agg| agg.expression).collect(),
-        })
+        Ok(self.group(input, |agg| !agg.operand_only))
     }
 
     fn synthetic_name(&mut self) -> ColumnName {
@@ -260,10 +306,10 @@ fn aggregate_argument(
     from_scope: &FromScope,
 ) -> Result<(AggArg, ArgumentForm)> {
     let name = func.name();
-    let form = |column, integer: IntegerResult, modifier| ArgumentForm {
+    let form = |column, number: NumberForm, modifier| ArgumentForm {
         distinct: argument.treatment == Some(DuplicateTreatment::Distinct),
         column,
-        integer,
+        number,
         modifier,
     };
     let problem = match argument.expr {
@@ -286,10 +332,13 @@ fn aggregate_argument(
             } else {
                 None
             };
-            return Ok((AggArg::Column(column.target), form(column.form, bound.integer, modifier)));
+            return Ok((
+                AggArg::Column(column.target),
+                form(column.form, bound.source.number, modifier),
+            ));
         }
         FunctionArgExpr::Wildcard if func.accepts_star() => {
-            return Ok((AggArg::Star, form(ColumnForm::Direct, IntegerResult::Integer, None)));
+            return Ok((AggArg::Star, form(ColumnForm::Direct, NumberForm::COLUMN, None)));
         }
         FunctionArgExpr::QualifiedWildcard(_) if func.accepts_star() => "qualified wildcard in",
         FunctionArgExpr::WildcardWithOptions(_) if func.accepts_star() => "wildcard modifier in",

@@ -25,7 +25,10 @@ impl BinaryOp {
             | Self::Or
             | Self::Add
             | Self::Sub
-            | Self::Coalesce => None,
+            | Self::Div(_)
+            | Self::Rem
+            | Self::Coalesce
+            | Self::NullIf => None,
         }
     }
 }

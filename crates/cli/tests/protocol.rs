@@ -139,8 +139,12 @@ fn descriptor_and_operand_evidence_retain_their_shapes_and_exact_values() {
     assert!(violation.get("counterexample").is_none());
 
     input["queries"][1]["projection"] = json!([{"field":"ratio","column":"ratio"}]);
+    let projected = exchange(&input.to_string(), ExitStatus::Pass);
+    assert_eq!(projected["reports"][1]["results"][0]["outcome"]["Violated"], *violation);
+
+    input["queries"][1]["projection"] = json!([{"field":"ratio","column":"id"}]);
     let refused = exchange(&input.to_string(), ExitStatus::Error);
-    assert!(refused["error"]["message"].as_str().unwrap().contains("only operands"));
+    assert!(refused["error"]["message"].as_str().unwrap().contains("`id`"), "{refused}");
     assert!(refused.get("reports").is_none());
 }
 

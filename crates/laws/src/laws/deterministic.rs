@@ -1,6 +1,7 @@
-use sqlws_ir::{Message, Probe};
+use sqlws_ir::{Message, Prerequisite, Probe};
 
 use crate::call::{Args, Call};
+use crate::division::Raising;
 use crate::example::{Example, QueryCase, int_table};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Params, SubjectFields};
@@ -25,6 +26,19 @@ impl Law for Deterministic {
 
     fn bind(_args: &mut Args<'_>, site: &Site<'_>) -> Result<Self, LawError> {
         Ok(if bag::needs_comparison(site.subject) { Self::CompareChoices } else { Self::SingleBag })
+    }
+
+    fn prerequisite(&self, site: &Site<'_>) -> Result<Option<Prerequisite>, LawError> {
+        let probes = Raising::of_query(site)?.ties()?;
+        Ok((!probes.is_empty()).then(|| Prerequisite {
+            reason: "a LIMIT tie can decide whether a division by zero occurs. Add a tiebreaker to ORDER BY"
+                .to_owned(),
+            probes,
+        }))
+    }
+
+    fn reads_every_column(&self) -> bool {
+        matches!(self, Self::CompareChoices)
     }
 
     fn probes(&self, site: &Site<'_>) -> Result<Vec<Probe>, LawError> {

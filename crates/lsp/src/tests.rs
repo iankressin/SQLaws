@@ -913,6 +913,32 @@ fn safe_division_shows_constant_numeric_operands_with_an_empty_input() {
 }
 
 #[test]
+fn an_output_without_readable_columns_shows_its_row_count_in_the_editor() {
+    let sql =
+        "-- @law preserves_count(orders)\nSELECT SUM(order_id) / COUNT(*) AS mean FROM orders";
+    let (_project, mut session, uri) = checking_project("unread quotient", sql);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let mut report = proofs(&job);
+    let result = &mut report["files"][0]["results"][0];
+    result["outcome"] = json!({"Violated": {
+        "counterexample": {
+            "inputs": {"public.orders": {"columns": ["order_id"], "rows": []}},
+            "output": {"columns": [], "rows": [{"cells": []}]}
+        },
+        "witness": {"probe": 0, "row": {"cells": []}}
+    }});
+    result["violation"] = json!("1 row, 0 in public.orders");
+    let file = decode(&output(1, &report), &job).unwrap();
+    session.finish(&job, Ok(file), Instant::now()).unwrap();
+    let doc = &session.documents[&uri];
+    let verdict = crate::results::verdict(doc, job.input.sites[0].span.offset).unwrap();
+    assert!(
+        verdict.ends_with("public.orders\norder_id\n(empty)\n\nQuery output\n(1 row)"),
+        "{verdict}"
+    );
+}
+
+#[test]
 fn division_evidence_requires_the_right_law_and_one_matching_witness_row() {
     let (_project, mut session, uri) = checking_project("division shape", DIVISION_SQL);
     let (job, _cancel) = start_check(&mut session, &uri);

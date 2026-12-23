@@ -1,0 +1,1 @@
+-- check: division.toml => error: unsupported SQL construct: `/` in a condition under AND or OR

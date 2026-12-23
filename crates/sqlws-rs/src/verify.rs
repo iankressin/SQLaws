@@ -1,10 +1,11 @@
 use sqlws_frontend::{
     Evidence, FrontendError, IntegerInputs, NumericInputs, PreparedQuery, SchemaSpec,
-    ValueRequirements, accepts_operands, evidence_for, prepare_query, prepare_query_with_loader,
+    UnreadableColumn, ValueRequirements, accepts_operands, evidence_for, prepare_query,
+    prepare_query_with_loader,
 };
 use sqlws_ir::{
     Catalog, Claim, ClaimResult, OperandEvidence, Outcome, OutputSchema, Parameter, ReportOutcome,
-    ReportViolation, TableInstance, VerificationBound,
+    ReportViolation, Row, TableInstance, VerificationBound,
 };
 use sqlws_solver::{InputDomain, InputDomainError, SolverError};
 
@@ -74,23 +75,54 @@ pub(crate) fn solve(
     if let NumericInputs::FiniteDecimal { max_precision } = requirements.numeric {
         domain = domain.with_bounded_numeric(max_precision, 0)?;
     }
-    let output_schema = std::mem::take(&mut prepared.output_schema);
+    let output = Output {
+        schema: std::mem::take(&mut prepared.output_schema),
+        unreadable: std::mem::take(&mut prepared.unreadable),
+    };
     let (plan, specs) = prepared.into_scoped_specs();
     let mut results = Vec::new();
     for spec in specs {
         let verified = sqlws_solver::verify_with_parameters(&plan, &spec, domain, parameters)?;
         for (claim, result) in spec.laws.iter().zip(verified) {
-            results.push(report_result(&spec.catalog, claim, result, &output_schema)?);
+            results.push(report_result(&spec.catalog, claim, result, &output)?);
         }
     }
     Ok(results)
+}
+
+/// The columns of a query as its user sees them.
+#[derive(Debug, Default)]
+struct Output {
+    schema: OutputSchema,
+    unreadable: Vec<UnreadableColumn>,
+}
+
+impl Output {
+    /// The rows with the names of the query, without the columns whose value is unknown.
+    fn visible(&self, rows: TableInstance) -> TableInstance {
+        let known: Vec<bool> = rows
+            .columns
+            .iter()
+            .map(|name| self.unreadable.iter().all(|unread| unread.column != *name))
+            .collect();
+        let names = self.schema.columns.iter().map(|column| column.name.clone());
+        let cells = |row: Row| Row { cells: select(row.cells, &known) };
+        TableInstance {
+            columns: select(names, &known),
+            rows: rows.rows.into_iter().map(cells).collect(),
+        }
+    }
+}
+
+fn select<T>(values: impl IntoIterator<Item = T>, known: &[bool]) -> Vec<T> {
+    values.into_iter().zip(known).filter_map(|(value, known)| known.then_some(value)).collect()
 }
 
 fn report_result(
     catalog: &Catalog,
     claim: &Claim,
     result: ClaimResult,
-    output: &OutputSchema,
+    output: &Output,
 ) -> Result<ReportedResult, ViolationError> {
     let (outcome, violation) = match result.outcome {
         Outcome::Proven { bound, uses } => (ReportOutcome::Proven { bound, uses }, None),
@@ -99,7 +131,7 @@ fn report_result(
             let format = evidence_for(&claim.label)
                 .map_err(|source| ViolationError::UnknownEvidence(source.to_string()))?;
             let evidence = match format {
-                Evidence::Schema => ReportViolation::Schema { schema: output.clone() },
+                Evidence::Schema => ReportViolation::Schema { schema: output.schema.clone() },
                 Evidence::Operands { key, .. } => {
                     let operands = TableInstance {
                         columns: columns.into_iter().map(|column| column.name).collect(),
@@ -116,8 +148,7 @@ fn report_result(
                     ReportViolation::Operands { key: key.to_owned(), data, witness }
                 }
                 Evidence::Rows => {
-                    counterexample.output.columns =
-                        output.columns.iter().map(|column| column.name.clone()).collect();
+                    counterexample.output = output.visible(counterexample.output);
                     ReportViolation::Rows { counterexample, witness }
                 }
             };
@@ -137,12 +168,12 @@ mod tests {
         NumericInputs, SchemaSpec, ValueRequirements, parse_schema_toml, prepare_query_with_loader,
     };
     use sqlws_ir::{
-        CellValue, ClaimResult, ColumnName, Counterexample, Outcome, OutputSchema, ParameterValues,
+        CellValue, ClaimResult, ColumnName, Counterexample, Outcome, ParameterValues,
         ReportOutcome, ReportViolation, Row, SqlType, TableInstance, TableName, VerificationBound,
     };
     use sqlws_solver::InputDomainError;
 
-    use super::{AnnotatedQuery, SolveError, report_result, solve};
+    use super::{AnnotatedQuery, Output, SolveError, report_result, solve};
     use crate::tests::{law_claims, witness};
     use crate::{ReportedResult, ViolationError};
 
@@ -274,6 +305,26 @@ columns = [{ name = "a", type = "int", nullable = true }]
     }
 
     #[test]
+    fn counterexamples_omit_a_quotient_whose_value_is_unknown() {
+        for (laws, query, columns, cells) in [
+            (
+                "not_null(total)",
+                "SELECT SUM(a) / COUNT(*) AS mean, SUM(a) AS total FROM t",
+                vec![ColumnName::new("total")],
+                vec![CellValue::Null],
+            ),
+            ("preserves_count(t)", "SELECT SUM(a) / COUNT(*) AS mean FROM t", vec![], vec![]),
+        ] {
+            let evidence = reported_violation(laws, query);
+            let ReportViolation::Rows { counterexample, .. } = evidence else {
+                panic!("expected rows, got: {evidence:?}")
+            };
+            let rows = vec![Row { cells }];
+            assert_eq!(counterexample.output, TableInstance { columns, rows }, "{query}");
+        }
+    }
+
+    #[test]
     fn operand_evidence_keeps_exact_parameters_and_rejects_harmless_operands() {
         let (catalog, claims) = law_claims("-- @law safe_division()\nSELECT 1 / a AS q FROM t");
         let [claim] = claims.as_slice() else { panic!("expected one law claim, got: {claims:?}") };
@@ -287,7 +338,7 @@ columns = [{ name = "a", type = "int", nullable = true }]
             let witness = witness(0, vec![CellValue::Int(1), CellValue::Int(denominator)]);
             let outcome = Outcome::Violated { counterexample, witness };
             let result = ClaimResult { label: claim.label.clone(), outcome };
-            report_result(&catalog, claim, result, &OutputSchema::default())
+            report_result(&catalog, claim, result, &Output::default())
         };
         let outcome = report(0).unwrap().outcome;
         let ReportOutcome::Violated(ReportViolation::Operands { data, .. }) = outcome else {
@@ -317,7 +368,7 @@ columns = [{ name = "a", type = "int", nullable = true }]
                 }
             };
             let expected = expected.map(|violation| ReportedResult { label, outcome, violation });
-            assert_eq!(report_result(&catalog, claim, result, &OutputSchema::default()), expected);
+            assert_eq!(report_result(&catalog, claim, result, &Output::default()), expected);
         }
     }
 }

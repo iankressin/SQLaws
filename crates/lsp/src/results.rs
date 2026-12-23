@@ -107,6 +107,11 @@ fn evidence_text(
 }
 
 fn table_text(heading: &str, table: &TableInstance) -> String {
+    if table.columns.is_empty() && !table.rows.is_empty() {
+        let count = table.rows.len();
+        let unit = if count == 1 { "row" } else { "rows" };
+        return format!("{heading}\n({count} {unit})");
+    }
     let columns = table.columns.iter().map(|column| escape_controls(column.as_str()));
     let mut lines = vec![heading.to_owned(), columns.collect::<Vec<_>>().join("\t")];
     if table.rows.is_empty() {

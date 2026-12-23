@@ -79,6 +79,9 @@ pub enum IrError {
     #[error("claim `{claim}` has no probes")]
     ClaimWithoutProbes { claim: String },
 
-    #[error("axiom `{claim}` cannot have a prerequisite")]
+    #[error("a numeric quotient cannot keep {scale} decimal places")]
+    QuotientScale { scale: u16 },
+
+    #[error("axiom `{claim}` cannot have a prerequisite or statement errors")]
     ConditionalAxiom { claim: String },
 }

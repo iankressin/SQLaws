@@ -133,7 +133,8 @@ fn query_verdict(law: &LawName, case: &QueryCase) -> bool {
         QueryHost { tables: CatalogHost { catalog: &catalog }, zero_divisors: &case.zero_divisors };
     let subject = example.site_subject(&catalog).unwrap();
     let site = Site { host: &host, subject: &subject, form: Form::Law };
-    let mut world = World::new(&dataset[&example.subject], &dataset);
+    let operands = vec![dataset[&example.subject].clone(); case.zero_divisors.len()];
+    let mut world = World::new(&dataset[&example.subject], &dataset).with_operands(&operands);
     if let Some(peer) = &case.comparison {
         world = world.with_comparison(peer);
     }

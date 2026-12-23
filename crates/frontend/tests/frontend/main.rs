@@ -3,6 +3,7 @@
 mod common;
 mod dialects;
 mod directives;
+mod divisions;
 mod editor;
 mod join_using;
 mod lower_snapshots;

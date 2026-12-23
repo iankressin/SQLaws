@@ -1,10 +1,11 @@
 use std::cmp::Ordering;
 
 use sqlws_ir::{
-    BinaryOp, CellValue, ColumnName, ColumnRef, Numeric, ParameterValues, Row, ScalarExpression,
-    SqlType, TextPattern, UnaryOp,
+    BinaryOp, CellValue, ColumnName, ColumnRef, Numeric, ParameterValues, Quotient, Row,
+    ScalarExpression, SqlType, TextPattern, UnaryOp,
 };
 
+use crate::shared::quotient::rounded_quotient;
 use crate::shared::world::{Total, WorldError};
 
 // SQL: WHERE keeps a row only when its condition is TRUE; FALSE and UNKNOWN (NULL) drop it.
@@ -100,7 +101,11 @@ fn binary(
         BinaryOp::Like | BinaryOp::ILike => like(op, &left, &right),
         BinaryOp::Add => arithmetic(&left, &right, i128::checked_add, numeric_sum),
         BinaryOp::Sub => arithmetic(&left, &right, i128::checked_sub, numeric_difference),
+        BinaryOp::Div(Quotient::Integer) => integer_division(&left, &right, i128::checked_div),
+        BinaryOp::Div(Quotient::Numeric { scale }) => numeric_division(&left, &right, scale),
+        BinaryOp::Rem => integer_division(&left, &right, i128::checked_rem),
         BinaryOp::Coalesce => Ok(right),
+        BinaryOp::NullIf => null_if(left, &right),
     }
 }
 
@@ -288,11 +293,60 @@ fn arithmetic(
     if let (CellValue::Int(left_units), CellValue::Int(right_units)) = (left, right) {
         return ints(*left_units, *right_units).map(CellValue::Int).ok_or(WorldError::Overflow);
     }
+    let (left_number, right_number) = arithmetic_operands(left, right)?;
+    numerics(&left_number, &right_number).map(CellValue::Numeric)
+}
+
+fn arithmetic_operands(
+    left: &CellValue,
+    right: &CellValue,
+) -> Result<(Numeric, Numeric), WorldError> {
     let (Some(left_number), Some(right_number)) = (promoted(left), promoted(right)) else {
         let value = if promoted(left).is_some() { right } else { left };
         return Err(WorldError::NotArithmetic { value: value.clone() });
     };
-    numerics(&left_number, &right_number).map(CellValue::Numeric)
+    Ok((left_number, right_number))
+}
+
+// SQL: division and remainder are NULL when an operand is NULL, even over a zero divisor.
+// PostgreSQL: integer division truncates toward zero, and % takes the sign of the dividend.
+fn integer_division(
+    left: &CellValue,
+    right: &CellValue,
+    divide: fn(i128, i128) -> Option<i128>,
+) -> Result<CellValue, WorldError> {
+    if left.is_null() || right.is_null() {
+        return Ok(CellValue::Null);
+    }
+    let (CellValue::Int(dividend), CellValue::Int(divisor)) = (left, right) else {
+        let value = if left.sql_type() == Some(SqlType::Int) { right } else { left };
+        return Err(WorldError::NotArithmetic { value: value.clone() });
+    };
+    if *divisor == 0 {
+        return Err(WorldError::DivisionByZero);
+    }
+    divide(*dividend, *divisor).map(CellValue::Int).ok_or(WorldError::Overflow)
+}
+
+fn numeric_division(
+    left: &CellValue,
+    right: &CellValue,
+    scale: u16,
+) -> Result<CellValue, WorldError> {
+    if left.is_null() || right.is_null() {
+        return Ok(CellValue::Null);
+    }
+    let (dividend, divisor) = arithmetic_operands(left, right)?;
+    rounded_quotient(&dividend, &divisor, scale).map(CellValue::Numeric)
+}
+
+// PostgreSQL: NULLIF returns its first operand as `=` reads it, or NULL if the two are equal.
+fn null_if(left: CellValue, right: &CellValue) -> Result<CellValue, WorldError> {
+    if equals(&left, right)? == Some(true) {
+        return Ok(CellValue::Null);
+    }
+    let widened = promoted(&left).filter(|_| right.sql_type() == Some(SqlType::Numeric));
+    Ok(widened.map_or(left, CellValue::Numeric))
 }
 
 // PostgreSQL: numeric a - b equals a + (-b), so Infinity - Infinity is NaN.
@@ -324,14 +378,14 @@ fn numeric_sum(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::BinaryOp::{Add, And, Coalesce, Gte, Lte, Or, Sub, TextBefore};
+    use sqlws_ir::BinaryOp::{Add, And, Coalesce, Div, Gte, Lte, NullIf, Or, Rem, Sub, TextBefore};
     use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
     use sqlws_ir::{
-        CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, Row, ScalarExpression,
-        TableName, Timestamp,
+        CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, Quotient, Row,
+        ScalarExpression, TableName, Timestamp,
     };
 
-    use super::{passes, strictly_less};
+    use super::{evaluate, passes, strictly_less};
     use crate::shared::logic::{eq, gt, int, lt, neq};
     use crate::shared::world::WorldError;
     use crate::testing::{binary, column, unary};
@@ -393,6 +447,46 @@ mod tests {
             let verdict = passes(&condition, &[], &Row::default(), params.as_ref());
             assert_eq!(verdict, expected, "{condition} with {params:?}");
         }
+    }
+
+    #[test]
+    fn division_remainder_and_null_if_follow_postgresql() {
+        let whole = Div(Quotient::Integer);
+        let evaluated = |op, left: CellValue, right: CellValue| {
+            let row = Row { cells: vec![left, right] };
+            let columns = ["a", "b"].map(ColumnName::new);
+            evaluate(&binary(op, column("a"), column("b")), &columns, &row, None)
+        };
+        for (left, right, quotient, remainder) in
+            [(7, 2, 3, 1), (-7, 2, -3, -1), (7, -2, -3, 1), (-7, -2, 3, -1), (0, 5, 0, 0)]
+        {
+            let operands = || (CellValue::Int(left), CellValue::Int(right));
+            let (a, b) = operands();
+            assert_eq!(evaluated(whole, a, b), Ok(CellValue::Int(quotient)));
+            let (a, b) = operands();
+            assert_eq!(evaluated(Rem, a, b), Ok(CellValue::Int(remainder)));
+        }
+        let (zero, one, dec) =
+            (CellValue::Int(0), CellValue::Int(1), |text| CellValue::Numeric(numeric(text)));
+        let ratio = Div(Quotient::Numeric { scale: 0 });
+        for op in [whole, Rem, ratio] {
+            for (left, right) in [(CellValue::Null, zero.clone()), (one.clone(), CellValue::Null)] {
+                assert_eq!(evaluated(op, left, right), Ok(CellValue::Null), "{op:?}");
+            }
+            let raised = evaluated(op, one.clone(), zero.clone());
+            assert_eq!(raised, Err(WorldError::DivisionByZero), "{op:?}");
+        }
+        for (left, right, expected) in [
+            (one.clone(), zero.clone(), one.clone()),
+            (zero.clone(), zero.clone(), CellValue::Null),
+            (one.clone(), CellValue::Null, one.clone()),
+            (CellValue::Null, CellValue::Null, CellValue::Null),
+            (one.clone(), dec("0"), dec("1")),
+            (dec("0"), zero, CellValue::Null),
+        ] {
+            assert_eq!(evaluated(NullIf, left, right), Ok(expected));
+        }
+        assert_eq!(evaluated(ratio, one, CellValue::Int(4)), Ok(dec("0.25")));
     }
 
     impl OnRow<'_> {

@@ -698,7 +698,7 @@ columns = ['uid']
         let query = |sql: &str| ApplicationQuery::parse_with_params(sql, &schema, &laws, &params);
         let app = query("SELECT ? AS x FROM orders").unwrap();
         assert_eq!(
-            app.output_schema().unwrap().columns[0].ty.typmod,
+            app.output_schema().columns[0].ty.typmod,
             Some(NumericTypmod::new(2, 2).unwrap())
         );
         for expr in ["99999. = ?", "? = 99999.", "0. IN (99999., ?)", "0. BETWEEN ? AND 99999."] {

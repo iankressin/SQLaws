@@ -4,9 +4,10 @@ use std::num::NonZeroUsize;
 use crate::aggregate::{AggResult, AggregateExpression};
 use crate::claim::{Claim, Piece, Probe};
 use crate::error::{IrError, TypeContext};
-use crate::expression::{BinaryOp, Literal, Parameter, ScalarExpression, UnaryOp};
+use crate::expression::{BinaryOp, Literal, Parameter, Quotient, ScalarExpression, UnaryOp};
 use crate::law::VerificationSpec;
 use crate::names::{ColumnName, ColumnRef, RelationName, TableName, TableQualifier};
+use crate::numeric::MAX_SCALE;
 use crate::pattern::TextPattern;
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
 use crate::schema::{Catalog, ColumnType, OutputColumn, OutputSchema, SqlType, TableSchema};
@@ -30,7 +31,7 @@ pub fn validate_spec(spec: &VerificationSpec) -> Result<(), IrError> {
 pub fn validate_assumptions(spec: &VerificationSpec) -> Result<(), IrError> {
     validate_catalog(&spec.catalog)?;
     for axiom in &spec.axioms {
-        if axiom.prerequisite.is_some() {
+        if axiom.prerequisite.is_some() || axiom.errors.is_some() {
             return Err(IrError::ConditionalAxiom { claim: axiom.label.text.clone() });
         }
         validate_claim(&spec.catalog, axiom)?;
@@ -58,10 +59,17 @@ pub fn collect_parameters<'a>(
 /// or [`IrError::AmbiguousColumn`] for the first message piece that names no single column the
 /// probe returns.
 pub fn validate_claim(catalog: &Catalog, claim: &Claim) -> Result<(), IrError> {
-    if claim.probes.is_empty() || claim.prerequisite.as_ref().is_some_and(|p| p.probes.is_empty()) {
+    let raising = claim.errors.as_ref();
+    let unfinished = raising.and_then(|errors| errors.unfinished.as_ref());
+    let mut checks = claim.prerequisite.iter().chain(unfinished);
+    if claim.probes.is_empty() || checks.any(|check| check.probes.is_empty()) {
         return Err(IrError::ClaimWithoutProbes { claim: claim.label.text.clone() });
     }
-    claim.all_probes().try_for_each(|probe| validate_probe(catalog, probe))
+    claim.all_probes().try_for_each(|probe| validate_probe(catalog, probe))?;
+    raising.iter().flat_map(|errors| &errors.rows).try_for_each(|rows| {
+        validate_plan(catalog, rows)?;
+        Ok(())
+    })
 }
 
 fn validate_probe(catalog: &Catalog, probe: &Probe) -> Result<(), IrError> {
@@ -354,6 +362,10 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
     let promoted = promotes_to_numeric(left.sql(), right.sql());
     let (operand_ty, result_ty, context) = match op {
         BinaryOp::Coalesce => return typecheck_coalesce(left, right),
+        BinaryOp::NullIf => return typecheck_null_if(left, right),
+        BinaryOp::Div(Quotient::Numeric { scale }) if scale > MAX_SCALE.unsigned_abs() => {
+            return Err(IrError::QuotientScale { scale });
+        }
         BinaryOp::Eq
         | BinaryOp::Neq
         | BinaryOp::Lt
@@ -364,7 +376,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
         {
             return Ok(Typed::known(SqlType::Bool, nullable));
         }
-        BinaryOp::Add | BinaryOp::Sub if promoted => {
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Div(Quotient::Numeric { .. }) if promoted => {
             return Ok(Typed::known(SqlType::Numeric, nullable));
         }
         BinaryOp::Eq | BinaryOp::Neq => {
@@ -385,6 +397,12 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
             let ty = arithmetic_operand_type(&[left.sql(), right.sql()]);
             (Some(ty), ty, TypeContext::ArithmeticOperand)
         }
+        BinaryOp::Div(Quotient::Numeric { .. }) => {
+            (Some(SqlType::Numeric), SqlType::Numeric, TypeContext::ArithmeticOperand)
+        }
+        BinaryOp::Div(Quotient::Integer) | BinaryOp::Rem => {
+            (Some(SqlType::Int), SqlType::Int, TypeContext::ArithmeticOperand)
+        }
         BinaryOp::And | BinaryOp::Or => {
             (Some(SqlType::Bool), SqlType::Bool, TypeContext::LogicalOperand)
         }
@@ -402,6 +420,18 @@ fn typecheck_coalesce(left: Typed, right: Typed) -> Result<Typed, IrError> {
         ty.typmod = None;
     }
     Ok(Typed::known(ty, left.nullable && right.nullable))
+}
+
+// PostgreSQL: NULLIF returns its first operand as `=` reads it, so an int compared with a
+// numeric becomes a numeric. A numeric first operand keeps its precision and scale.
+fn typecheck_null_if(left: Typed, right: Typed) -> Result<Typed, IrError> {
+    if promotes_to_numeric(left.sql(), right.sql()) {
+        let numeric = left.ty.filter(|ty| ty.sql == SqlType::Numeric);
+        return Ok(Typed::known(numeric.unwrap_or_else(|| SqlType::Numeric.into()), true));
+    }
+    require_operand_type(right, left.sql(), TypeContext::EqualityComparison)?;
+    let ty = left.ty.or(right.ty).unwrap_or_else(|| SqlType::Text.into());
+    Ok(Typed::known(ty, true))
 }
 
 // PostgreSQL: implicitly casts an int operand to numeric when the other operand is numeric.

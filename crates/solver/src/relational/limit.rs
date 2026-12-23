@@ -2,9 +2,8 @@ use sqlws_ir::{NullPlacement, OrderKey, OrderedLimit};
 use z3::ast::{Bool, Int};
 
 use crate::error::Result;
-use crate::scalar::sorts_before;
+use crate::scalar::{ScalarDomain, sorts_before};
 use crate::sym::{SymTable, SymVal};
-use crate::text_domain::TextDomain;
 
 use super::{count_true, project_item};
 
@@ -18,7 +17,7 @@ struct Candidate {
 pub(super) fn encode_limit(
     mut table: SymTable,
     limit: &OrderedLimit,
-    domain: &TextDomain,
+    domain: &ScalarDomain<'_>,
 ) -> Result<SymTable> {
     if usize::try_from(limit.count).is_ok_and(|n| n >= table.rows.len()) {
         return Ok(table);
@@ -43,7 +42,7 @@ pub(super) fn encode_limit(
 fn candidates(
     table: &SymTable,
     limit: &OrderedLimit,
-    domain: &TextDomain,
+    domain: &ScalarDomain<'_>,
 ) -> Result<Vec<Candidate>> {
     table
         .rows

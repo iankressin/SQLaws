@@ -154,7 +154,7 @@ fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> 
 fn write_table(title: &str, instance: &TableInstance, out: &mut dyn Write) -> io::Result<()> {
     let count = instance.rows.len();
     writeln!(out, "  {title} ({count} {})", row_word(count))?;
-    if count == 0 {
+    if count == 0 || instance.columns.is_empty() {
         return Ok(());
     }
     let rows = instance.rows.iter().map(|row| row_cells(row, instance.columns.len()));

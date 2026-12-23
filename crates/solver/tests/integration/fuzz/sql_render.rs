@@ -296,6 +296,15 @@ impl SqlDialect for DuckDb<'_> {
         f.write_str(&render_literal(literal))
     }
 
+    // DuckDB: `/` between integers gives a DOUBLE. `//` drops the fraction, as PostgreSQL does.
+    fn operator(&self, op: BinaryOp, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if op == BinaryOp::Div(Quotient::Integer) {
+            return f.write_str("//");
+        }
+        // DuckDB: numeric division gives a DOUBLE, not a decimal rounded as in PostgreSQL.
+        if matches!(op, BinaryOp::Div(_)) { Err(std::fmt::Error) } else { write!(f, "{op}") }
+    }
+
     fn pattern_escape(&self) -> &'static str {
         " ESCAPE '\\'"
     }

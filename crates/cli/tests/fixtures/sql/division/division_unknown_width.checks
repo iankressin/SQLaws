@@ -1,0 +1,2 @@
+-- check: division.toml => error: `unique` reads `mean`, and sqlws does not know the value of
+--   text: integer or bigint

@@ -43,8 +43,6 @@ pub enum CheckError {
     DuplicateName(String),
     #[error("conflicting overrides for parameter ${0}")]
     ConflictingOverride(std::num::NonZeroUsize),
-    #[error("cannot check a projection when the selected laws examine only operands")]
-    NoOutput,
     #[error(
         "result field `{field}` expects SQL column `{column}`, available columns: {available:?}"
     )]
@@ -403,11 +401,7 @@ impl<A, I> Verifier<A, I> {
             &case.statement.parameters,
         )?;
         if !case.projection.is_empty() {
-            validate_projection(
-                self.schema.dialect(),
-                &case.projection,
-                query.output_schema().ok_or(CheckError::NoOutput)?,
-            )?;
+            validate_projection(self.schema.dialect(), &case.projection, query.output_schema())?;
         }
         let symbolic: Vec<_> = query
             .parameters()

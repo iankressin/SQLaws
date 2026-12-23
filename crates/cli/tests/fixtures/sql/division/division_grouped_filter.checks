@@ -1,0 +1,1 @@
+-- check: division.toml => error: filter on `12 / n`, which reads a result of GROUP BY

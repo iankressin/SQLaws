@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use super::integer::IntegerResult;
+use super::integer::{ColumnSource, Reading};
 
 use sqlws_ir::{
-    ColumnName, ColumnRef, ColumnType, IrError, OutputColumn, OutputSchema, RelationName,
-    TableQualifier,
+    BinaryOp, ColumnName, ColumnRef, ColumnType, IrError, OutputColumn, OutputSchema, RelationName,
+    ScalarExpression, TableQualifier,
 };
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -41,7 +41,7 @@ pub(super) struct BoundColumn {
     pub(super) target: ColumnRef,
     pub(super) ty: ColumnType,
     pub(super) merged: bool,
-    pub(super) integer: IntegerResult,
+    pub(super) source: ColumnSource,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -77,7 +77,7 @@ impl TableScope {
                 target,
                 ty: col.ty,
                 merged: false,
-                integer: IntegerResult::Integer,
+                source: ColumnSource::stored(col.ty),
             }
         };
         let columns = schema.columns.iter().map(bind).collect();
@@ -113,6 +113,39 @@ impl FromScope {
 
     pub(super) fn visible(&self) -> &[BoundColumn] {
         &self.visible
+    }
+
+    fn sources(&self, column: &ColumnRef) -> impl Iterator<Item = &ColumnSource> {
+        let columns = self.visible.iter().chain(self.tables.iter().flat_map(|t| &t.columns));
+        let reads = |bound: &&BoundColumn| {
+            bound.target == *column || (column.table.is_none() && bound.name == column.column)
+        };
+        columns.filter(reads).map(|bound| &bound.source)
+    }
+
+    // PostgreSQL: folds a value that reads no row, and COALESCE with such a first argument.
+    pub(super) fn is_constant(&self, expr: &ScalarExpression) -> bool {
+        if let ScalarExpression::Column(column) = expr {
+            return self.sources(column).any(|source| source.constant);
+        }
+        let operands = expr.children();
+        let coalesce = matches!(expr, ScalarExpression::Binary { op: BinaryOp::Coalesce, .. });
+        let folded = if coalesce { 1 } else { operands.len() };
+        operands.into_iter().take(folded).all(|operand| self.is_constant(operand))
+    }
+
+    pub(super) fn reads_constant_column(&self, expr: &ScalarExpression) -> bool {
+        let mut sources = expr.columns().into_iter().flat_map(|column| self.sources(column));
+        sources.any(|source| source.constant)
+    }
+
+    pub(super) fn reads_quotient(&self, expr: &ScalarExpression) -> bool {
+        let divides = |node: &&ScalarExpression| {
+            matches!(node, ScalarExpression::Binary { op: BinaryOp::Div(_) | BinaryOp::Rem, .. })
+        };
+        let mut sources = expr.columns().into_iter().flat_map(|column| self.sources(column));
+        expr.nodes().iter().any(divides)
+            || sources.any(|source| source.reading == Reading::Quotient)
     }
 
     // PostgreSQL: In a subquery a matching table name hides the outer table even if the column is missing.
@@ -267,7 +300,7 @@ mod tests {
             target: q(t, c),
             ty: SqlType::Int.into(),
             merged: false,
-            integer: super::IntegerResult::Integer,
+            source: super::ColumnSource::stored(SqlType::Int.into()),
         };
         let table = |name: &str, columns: Vec<BoundColumn>| TableScope {
             origin: ScopeOrigin::Table { hidden: &[], written_parts: 1 },

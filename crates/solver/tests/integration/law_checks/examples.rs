@@ -136,8 +136,8 @@ pub(super) fn check_solver(claim: &Claim, example: &Example) {
     assert!(proven, "{name}: the solver must prove {law}: {outcome:#?}");
     let rows = count_rows(scan_table(&example.subject));
     let label = label("count", format!("count({})", example.subject), None);
-    let counted =
-        Claim { label, prerequisite: None, probes: vec![Probe { rows, says: Message(vec![]) }] };
+    let probes = vec![Probe { rows, says: Message(vec![]) }];
+    let counted = Claim { label, prerequisite: None, probes, errors: None };
     let counted = claim_outcome(&plan, &catalog, &axioms, &counted, max_bound);
     assert_inputs_are_the_dataset(counted, &dataset, example);
 }

@@ -1,11 +1,11 @@
 use sqlparser::ast::{
-    Distinct, Expr, GroupByExpr, OrderBy, Query, Select, SelectFlavor, SelectItem,
+    Distinct, Expr, GroupByExpr, Ident, OrderBy, Query, Select, SelectFlavor, SelectItem,
     SelectItemQualifiedWildcardKind, SetExpr, Spanned, WildcardAdditionalOptions,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    Catalog, ColumnName, IrError, OutputSchema, ProjectionItem, RelationalExpression,
-    ScalarExpression, validate_plan,
+    Catalog, ColumnName, IrError, Literal, OutputSchema, ProjectionItem, RelationalExpression,
+    ScalarExpression, SqlType, validate_plan,
 };
 
 use crate::error::FrontendError;
@@ -13,15 +13,19 @@ use crate::schema::SchemaSpec;
 use crate::temporal::SessionSettings;
 
 use super::aggregate::{self, SelectAggregates};
+use super::analyze::Names;
 use super::coalesce::is_coalesce;
+use super::division::division_operator;
+use super::expr::ExprCx;
 use super::integer::{Projection, ProjectionType};
+use super::operators::OperatorKind;
 use super::order::{self, LimitCount, OrderScope};
-use super::output::{ProjectionMode, disambiguate_repeated_labels};
+use super::output::{ProjectionMode, plan_labels};
 use super::parameters::Parameters;
 use super::parse::{QualifiedNameRole, parse_query};
 use super::rewrite::unwrap_nested;
 use super::scope::{BoundColumn, FromScope};
-use super::{Lowerer, Result, from, subquery};
+use super::{Lowerer, Result, from, lower_checked_sql, subquery};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LoweredQuery {
@@ -84,7 +88,9 @@ pub fn parse_and_lower_sql(
     session: &SessionSettings,
 ) -> Result<LoweredQuery, FrontendError> {
     let query = parse_query(sql, crate::Dialect::default())?;
-    Lowerer::new(sql, catalog, session, &Parameters::default()).lower_query(&query)
+    let parameters = Parameters::default();
+    let lowerer = Lowerer::new(sql, catalog, session, &parameters);
+    lowerer.lower_statement(&query, ProjectionMode::Values)?.complete()
 }
 
 impl SchemaSpec {
@@ -93,26 +99,8 @@ impl SchemaSpec {
     /// # Errors
     /// Returns a frontend error for unsupported SQL or invalid bindings.
     pub fn lower_sql(&self, sql: &str) -> Result<LoweredQuery> {
-        lower_checked_sql(sql, self, &Parameters::default())
+        lower_checked_sql(sql, self, &Parameters::default())?.complete()
     }
-}
-
-pub(crate) fn lower_sql(
-    sql: &str,
-    schema: &SchemaSpec,
-    parameters: &Parameters,
-) -> Result<LoweredQuery> {
-    let query = parse_query(sql, schema.dialect())?;
-    Lowerer::for_rows(sql, schema, parameters).lower_query(&query)
-}
-
-pub(crate) fn lower_checked_sql(
-    sql: &str,
-    schema: &SchemaSpec,
-    parameters: &Parameters,
-) -> Result<LoweredQuery> {
-    let query = parse_query(sql, schema.dialect())?;
-    Lowerer::from_schema(sql, schema, parameters).lower_query(&query)
 }
 
 pub(super) type BoundProjection = (ProjectionItem, ProjectionType);
@@ -151,8 +139,16 @@ impl Lowerer<'_> {
         self.reject_clauses(at, clauses.map(|(construct, span)| (span(node, at), *construct)))
     }
 
+    /// Lowers a query inside another one, which reads every column.
     pub(super) fn lower_query(&self, query: &Query) -> Result<LoweredQuery> {
-        self.lower_projection(query, ProjectionMode::Values).map(Projection::exposed)
+        let projection = self.lower_projection(query, ProjectionMode::Values)?;
+        self.require_known(&projection.types, query.span())?;
+        Ok(projection.exposed())
+    }
+
+    fn require_known(&self, types: &[ProjectionType], span: Span) -> Result<()> {
+        let unknown = types.iter().find_map(|ty| ty.source.unknown());
+        unknown.map_or(Ok(()), |quotient| Err(self.unknown_quotient(quotient, span)))
     }
 
     pub(super) fn lower_projection(
@@ -212,6 +208,9 @@ impl Lowerer<'_> {
         let pending = select.projection.iter().map(lower_item).collect::<Result<_>>()?;
         let (mut items, modifiers) =
             self.expand_wildcards(pending, (!aggs.is_aggregate()).then_some(&from_scope))?;
+        if select_distinct {
+            self.require_known(&modifiers, select_span)?;
+        }
         let order_scope = OrderScope {
             projection: &select.projection,
             items: &items,
@@ -221,6 +220,7 @@ impl Lowerer<'_> {
             distinct: select_distinct,
         };
         let keys = self.lower_order_by(order, &order_scope, &mut aggs)?;
+        self.evaluate_selected(&input, &aggs);
         if aggs.is_aggregate() {
             input = aggs.finish(self, input, select_span)?;
         }
@@ -228,11 +228,7 @@ impl Lowerer<'_> {
             let rows = self.plan_schema(&input, select_span)?;
             self.validate_sort_keys(&keys, &rows, limit)?;
         }
-        let labels = if mode == ProjectionMode::Descriptor {
-            disambiguate_repeated_labels(&mut items)
-        } else {
-            Vec::new()
-        };
+        let labels = plan_labels(&mut items, &modifiers, mode);
         let limit =
             limit.map(|count| self.bind_limit(count, keys, &items, select_distinct)).transpose()?;
         let plan = order::project(input, items, select_distinct, limit);
@@ -291,6 +287,9 @@ impl Lowerer<'_> {
         from_scope: &FromScope,
         aggs: &mut SelectAggregates,
     ) -> Result<PendingItem<'p>> {
+        if let Some(item) = self.lower_quotient_item(item, scope, from_scope, aggs)? {
+            return Ok(PendingItem::Projection(item));
+        }
         let (expr, alias, lowered) = match item {
             SelectItem::UnnamedExpr(expr) => {
                 let lowered = self.lower_local_expr(expr, scope, from_scope, Some(aggs))?;
@@ -310,14 +309,7 @@ impl Lowerer<'_> {
                 (expr, alias, lowered)
             }
             SelectItem::ExprWithAlias { expr, alias } => {
-                if self.dialect.reserved(alias) {
-                    self.require(
-                        crate::dialects::Extension::ReservedColumnAliases,
-                        "unquoted reserved word in column alias",
-                        alias.span,
-                    )?;
-                }
-                let alias = ColumnName::new(self.dialect.normalize(alias));
+                let alias = self.column_alias(alias)?;
                 let lowered = if let Expr::Function(func) = unwrap_nested(expr)
                     && !is_coalesce(func)
                 {
@@ -337,7 +329,7 @@ impl Lowerer<'_> {
                 return Ok(PendingItem::Wildcard { item, options, qualifier: Some(kind) });
             }
         };
-        if matches!(lowered, ScalarExpression::Literal(sqlws_ir::Literal::Null)) {
+        if matches!(lowered, ScalarExpression::Literal(Literal::Null)) {
             self.require(
                 crate::dialects::Extension::UnknownAsText,
                 "projection with unknown type",
@@ -346,6 +338,56 @@ impl Lowerer<'_> {
         }
         let modifier = self.projected_type(expr, &lowered, from_scope, aggs)?;
         Ok(PendingItem::Projection((ProjectionItem { expr: lowered, alias }, modifier)))
+    }
+
+    /// A top-level quotient, or a column with one that sqlws cannot compute.
+    fn lower_quotient_item(
+        &self,
+        item: &SelectItem,
+        scope: &OutputSchema,
+        from_scope: &FromScope,
+        aggs: &mut SelectAggregates,
+    ) -> Result<Option<BoundProjection>> {
+        let (expr, alias) = match item {
+            SelectItem::UnnamedExpr(expr) => (unwrap_nested(expr), None),
+            SelectItem::ExprWithAlias { expr, alias } => (unwrap_nested(expr), Some(alias)),
+            SelectItem::ExprWithAliases { .. }
+            | SelectItem::Wildcard(_)
+            | SelectItem::QualifiedWildcard(..) => return Ok(None),
+        };
+        if let Some(column) = self.bind_name(expr, Names::Local(from_scope))? {
+            let bound = self.bound_column(&column, from_scope)?;
+            if bound.source.unknown().is_none() {
+                return Ok(None);
+            }
+            let alias = alias.map(|alias| self.column_alias(alias)).transpose()?;
+            let alias = alias.unwrap_or_else(|| column.reference.column.clone());
+            let item = unknown_item(bound.ty.sql, alias);
+            let ty = ProjectionType::column(bound);
+            aggs.record_column(column);
+            return Ok(Some((item, ty)));
+        }
+        let (Some(op), Expr::BinaryOp { left, right, .. }) = (division_operator(expr), expr) else {
+            return Ok(None);
+        };
+        if !OperatorKind::Division(op).available(self.dialect) {
+            return Ok(None);
+        }
+        let mut cx = ExprCx { scope, names: Names::Local(from_scope), aggs: Some(aggs) };
+        let division = self.lower_division(op, [left, right], expr.span(), &mut cx)?;
+        let alias = alias.map(|alias| self.column_alias(alias)).transpose()?;
+        Ok(Some(division.into_item(alias)))
+    }
+
+    fn column_alias(&self, alias: &Ident) -> Result<ColumnName> {
+        if self.dialect.reserved(alias) {
+            self.require(
+                crate::dialects::Extension::ReservedColumnAliases,
+                "unquoted reserved word in column alias",
+                alias.span,
+            )?;
+        }
+        Ok(ColumnName::new(self.dialect.normalize(alias)))
     }
 
     /// The projection with each wildcard expanded in `row_scope`. An aggregate query has no row
@@ -393,11 +435,21 @@ impl Lowerer<'_> {
             }
         };
         let project = |col: &BoundColumn| {
-            let expr = ScalarExpression::Column(col.target.clone());
-            (ProjectionItem { expr, alias: col.name.clone() }, ProjectionType::column(col))
+            let item = if col.source.unknown().is_some() {
+                unknown_item(col.ty.sql, col.name.clone())
+            } else {
+                let expr = ScalarExpression::Column(col.target.clone());
+                ProjectionItem { expr, alias: col.name.clone() }
+            };
+            (item, ProjectionType::column(col))
         };
         Ok(columns.iter().map(project).collect())
     }
+}
+
+/// An item with the type of a quotient that sqlws cannot compute, and no value.
+pub(super) fn unknown_item(ty: SqlType, alias: ColumnName) -> ProjectionItem {
+    ProjectionItem { expr: ScalarExpression::Literal(Literal::TypedNull(ty)), alias }
 }
 
 #[cfg(test)]
@@ -419,7 +471,7 @@ mod tests {
             settings: _,
             format_clause: _,
             pipe_operators: _,
-        } = *parse_query("SELECT a FROM t", crate::Dialect::default()).expect("query parses");
+        } = *parse_query("SELECT a FROM t", crate::Dialect::default()).expect("query parses").query;
         let SetExpr::Select(select) = *body else { panic!("expected a SELECT body") };
         let Select {
             select_token: _,

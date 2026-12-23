@@ -22,10 +22,13 @@ mod range;
 mod rewrite;
 mod scope;
 mod select;
+mod statement;
 mod subquery;
 mod temporal;
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use sqlparser::ast::{Function, Spanned};
 use sqlparser::tokenizer::Span;
@@ -40,7 +43,6 @@ use crate::span::{TextSpan, from_sqlparser_span};
 use crate::temporal::{SessionSettings, TemporalError};
 
 pub use self::cast_type::CastType;
-pub(crate) use self::division::{ProjectionUse, lower_zero_divisors};
 pub(crate) use self::operators::is_bare_comparison;
 pub(crate) use self::output::describe_sql;
 pub(crate) use self::parameters::Parameters;
@@ -49,7 +51,7 @@ pub use self::parse::check_sql_syntax;
 pub use self::range::{MalformedRangeDetail, RangeError, RangeType};
 pub use self::scope::{JoinSide, JoinUsingError};
 pub use self::select::{LoweredQuery, parse_and_lower_sql};
-pub(crate) use self::select::{lower_checked_sql, lower_sql};
+pub(crate) use self::statement::{LoweredStatement, lower_checked_sql, lower_divisions, lower_sql};
 
 type Result<T, E = FrontendError> = std::result::Result<T, E>;
 
@@ -68,8 +70,11 @@ pub(super) struct Lowerer<'a> {
     pub(super) catalog: &'a Catalog,
     session: &'a SessionSettings,
     opaque_nulls: OpaqueNulls,
-    ctes: BTreeMap<RelationName, integer::Projection>,
+    ctes: BTreeMap<RelationName, integer::CteDefinition>,
     parameters: &'a Parameters,
+    divisions: Rc<RefCell<BTreeMap<Span, division::Division>>>,
+    evaluated: Rc<RefCell<division::Evaluated>>,
+    refused: Cell<Option<division::Refusal>>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -88,6 +93,9 @@ impl<'a> Lowerer<'a> {
             opaque_nulls: OpaqueNulls::Scalar,
             ctes: BTreeMap::new(),
             parameters,
+            divisions: Rc::default(),
+            evaluated: Rc::default(),
+            refused: Cell::default(),
         }
     }
 

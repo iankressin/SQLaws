@@ -97,8 +97,19 @@ pub(super) fn int_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrateg
     let child = int_expr_strategy(schema, depth - 1);
     let neg = child.clone().prop_map(|expr| unary(UnaryOp::Neg, expr));
     let plus = (child.clone(), child.clone()).prop_map(|(left, right)| add(left, right));
-    let minus = (child.clone(), child).prop_map(|(left, right)| sub(left, right));
-    prop_oneof![4 => leaf, 1 => neg, 1 => plus, 1 => minus].boxed()
+    let minus = (child.clone(), child.clone()).prop_map(|(left, right)| sub(left, right));
+    let divided = division_strategy(child);
+    prop_oneof![8 => leaf, 2 => neg, 2 => plus, 2 => minus, 1 => divided].boxed()
+}
+
+/// A quotient or remainder that never raises, because no divisor is zero.
+fn division_strategy(operand: ExprStrategy) -> ExprStrategy {
+    let divisor = prop_oneof![
+        3 => select(vec![-3_i64, -2, -1, 1, 2, 3]).prop_map(int_lit),
+        1 => operand.clone().prop_map(|expr| bin(BinaryOp::NullIf, expr, int_lit(0))),
+    ];
+    let op = prop_oneof![Just(BinaryOp::Div(Quotient::Integer)), Just(BinaryOp::Rem)];
+    (op, operand, divisor).prop_map(|(op, left, right)| bin(op, left, right)).boxed()
 }
 
 pub(super) fn numeric_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrategy {

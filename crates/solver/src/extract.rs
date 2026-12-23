@@ -5,8 +5,8 @@ use sqlws_ir::{
     Catalog, CellValue, ColumnName, Counterexample, Date, Decimal, Numeric, NumericParseError,
     OutputColumn, OutputSchema, Row, SqlType, TableInstance, Timestamp, Witness,
 };
-use z3::Model;
 use z3::ast::{Ast, Bool, Int, Real};
+use z3::{AstKind, Model};
 
 use crate::domain::DecimalRefinement;
 use crate::engine::Encoded;
@@ -176,8 +176,29 @@ enum SmtReal {
     Fraction { denominator: String },
 }
 
+/// The value of an expression that reads no variable.
+pub(crate) fn constant_decimal(value: &Real) -> Result<Option<Decimal>> {
+    let value = value.simplify();
+    if value.kind() == AstKind::Numeral { storable(&value) } else { Ok(None) }
+}
+
+/// The value of `ast` in `model` if `PostgreSQL` can store it.
+pub(crate) fn model_decimal(model: &Model, ast: &Real) -> Result<Option<Decimal>> {
+    storable(&evaluate(model, ast, "divisor")?)
+}
+
+fn storable(value: &Real) -> Result<Option<Decimal>> {
+    Ok(match read_decimal(value)? {
+        DecimalReading::Exact(decimal) => Some(decimal),
+        DecimalReading::NotStorable(_) => None,
+    })
+}
+
 fn eval_decimal(model: &Model, ast: &Real, symbol: &str) -> Result<DecimalReading> {
-    let evaluated = evaluate(model, ast, symbol)?;
+    read_decimal(&evaluate(model, ast, symbol)?)
+}
+
+fn read_decimal(evaluated: &Real) -> Result<DecimalReading> {
     let raw = evaluated.to_string();
     let plain = match parse_smt_real(&raw)? {
         SmtReal::Plain(plain) => plain,

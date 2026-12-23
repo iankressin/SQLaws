@@ -1,6 +1,7 @@
-use sqlws_ir::{Prerequisite, Probe, SqlType, TableName};
+use sqlws_ir::{Prerequisite, Probe, SqlType, StatementErrors, TableName};
 
 use crate::call::{Args, Call, Value};
+use crate::division::Raising;
 use crate::example::{Example, int_table};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
@@ -38,6 +39,9 @@ impl Law for SameAs {
         let reference = site.host.reference(&self.path)?;
         let mut probes = bag::alternatives(site.subject)?;
         probes.extend(bag::alternatives(&reference)?);
+        for statement in self.raising(site, &reference)? {
+            probes.extend(statement.ties()?);
+        }
         Ok((!probes.is_empty()).then(|| Prerequisite {
             reason:
                 "a LIMIT tie can change the query or reference result. Add a tiebreaker to ORDER BY"
@@ -49,6 +53,22 @@ impl Law for SameAs {
     fn probes(&self, site: &Site<'_>) -> Result<Vec<Probe>, LawError> {
         let reference = site.host.reference(&self.path)?;
         Ok(bag::differences(site.subject, &reference, ["query", "reference"])?)
+    }
+
+    fn errors(&self, site: &Site<'_>) -> Result<Option<StatementErrors>, LawError> {
+        let reference = site.host.reference(&self.path)?;
+        let [query, reference] = self.raising(site, &reference)?;
+        let mut probes = query.alone(&reference)?;
+        probes.extend(reference.alone(&query)?);
+        let unfinished = Prerequisite {
+            reason: "a division by zero can stop the query or the reference while the other returns a result. Guard the divisor with NULLIF".to_owned(),
+            probes,
+        };
+        Ok(Raising::errors([query, reference], Some(unfinished)))
+    }
+
+    fn reads_every_column(&self) -> bool {
+        true
     }
 
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError> {
@@ -82,6 +102,17 @@ impl Law for SameAs {
             example("changed_value", &[null, value], &[value, value], false),
             example("only_in_query", &[value], &[], false),
         ]
+    }
+}
+
+impl SameAs {
+    /// The errors of the query and those of the reference.
+    fn raising<'c>(
+        &self,
+        site: &Site<'c>,
+        reference: &Relation<'c>,
+    ) -> Result<[Raising<'c>; 2], LawError> {
+        Ok([Raising::of_query(site)?, Raising::of_reference(site, &self.path, reference)?])
     }
 }
 
