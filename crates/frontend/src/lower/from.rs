@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlparser::ast::{
     Cte, CteAsMaterialized, Expr, Ident, Join, JoinConstraint, JoinOperator, ObjectName, Query,
@@ -6,8 +6,9 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    BinaryOp, ColumnName, ColumnType, IrError, JoinKind, RelationName, RelationalExpression,
-    ScalarExpression, SqlType, TableQualifier, TypeContext,
+    BinaryOp, ColumnName, ColumnRef, ColumnType, IrError, JoinKind, Literal, OutputSchema,
+    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableQualifier,
+    TypeContext,
 };
 
 use super::integer::Projection;
@@ -15,7 +16,7 @@ use super::output::{OutputNames, ProjectionMode};
 use super::parse::QualifiedNameRole;
 use super::rewrite::fold;
 use super::scope::{
-    BoundColumn, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
+    BoundColumn, ColumnForm, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
     resolve_unique_column,
 };
 use super::select::Clause;
@@ -34,8 +35,36 @@ struct UsingClause<'j> {
 }
 
 enum JoinCondition<'j> {
+    Always,
     On(&'j Expr),
     Using(UsingClause<'j>),
+    Natural(Span),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum JoinForm {
+    Inner,
+    Left,
+    Right,
+    Full,
+}
+
+impl JoinForm {
+    fn plan(
+        self,
+        left: RelationalExpression,
+        right: RelationalExpression,
+        on: ScalarExpression,
+    ) -> RelationalExpression {
+        match self {
+            Self::Inner => join_plan(JoinKind::Inner, left, right, on),
+            Self::Left => join_plan(JoinKind::Left, left, right, on),
+            // SQL: RIGHT JOIN is the LEFT JOIN of the swapped sides. Only the column order differs,
+            // and that comes from the FROM scope.
+            Self::Right => join_plan(JoinKind::Left, right, left, on),
+            Self::Full => join_plan(JoinKind::Full, left, right, on),
+        }
+    }
 }
 
 struct RelationAlias {
@@ -110,106 +139,240 @@ impl Lowerer<'_> {
         select_span: Span,
         mode: ProjectionMode,
     ) -> Result<(RelationalExpression, FromScope)> {
-        let table_with_joins = match from {
-            [] => return Err(self.unsupported("SELECT without FROM", select_span)),
-            [single] => single,
-            [_, second, ..] => {
-                let construct = "comma-separated FROM (implicit cross join)";
-                return Err(self.unsupported(construct, second.span()));
-            }
+        let Some((first, rest)) = from.split_first() else {
+            return Err(self.unsupported("SELECT without FROM", select_span));
         };
-        self.lower_join_chain(table_with_joins, mode)
+        if let Some(second) = rest.first()
+            && !self.dialect.supports(Extension::JoinForms)
+        {
+            let construct = "comma-separated FROM (implicit cross join)";
+            return Err(self.unsupported(construct, second.span()));
+        }
+        let (mut plan, mut from_scope) =
+            self.lower_join_chain(first, &FromScope::default(), mode)?;
+        for item in rest {
+            // SQL: JOIN binds tighter than a comma, so ON and USING see only their own item.
+            let (right, right_scope) = self.lower_join_chain(item, &from_scope, mode)?;
+            if from_scope.ranking().or(right_scope.ranking()).is_some() {
+                let construct = "comma-separated FROM with a row_number() column";
+                return Err(self.unsupported(construct, item.span()));
+            }
+            plan = join_plan(JoinKind::Inner, plan, right, always());
+            from_scope = from_scope.extend_list(right_scope);
+        }
+        Ok((plan, from_scope))
     }
 
     fn lower_join_chain(
         &self,
         table_with_joins: &TableWithJoins,
+        earlier: &FromScope,
         mode: ProjectionMode,
     ) -> Result<(RelationalExpression, FromScope)> {
         let first = &table_with_joins.relation;
         let (mut plan, mut from_scope) =
             if let TableFactor::NestedJoin { table_with_joins: nested, alias: None } = first {
-                self.lower_join_chain(nested, mode)?
+                self.lower_join_chain(nested, earlier, mode)?
             } else {
-                let first = self.lower_table_factor(first, None, mode)?;
+                let first = self.lower_table_factor(first, &[earlier], mode)?;
+                self.require_new_scope(&first.table.scope_name, [earlier], first.span)?;
                 (first.plan, FromScope::from_table(first.table))
             };
         for join in &table_with_joins.joins {
-            let (kind, condition) = self.join_kind_and_constraint(join)?;
+            let (form, condition) = self.join_form_and_condition(join)?;
             let FromItem { plan: right, table: right_table, span } =
-                self.lower_table_factor(&join.relation, Some(&from_scope), mode)?;
+                self.lower_table_factor(&join.relation, &[earlier, &from_scope], mode)?;
             if from_scope.ranking().or(right_table.ranking.as_ref()).is_some() {
                 let construct = "JOIN on a query with a row_number() column";
                 return Err(self.unsupported(construct, join.span()));
             }
-            if from_scope.has_scope(&right_table.scope_name) {
-                let source = IrError::DuplicateTableScope(right_table.scope_name);
-                return Err(self.ir_error(source, span));
-            }
+            self.require_new_scope(&right_table.scope_name, [earlier, &from_scope], span)?;
             let (on, next_scope) = match condition {
+                JoinCondition::Always => (always(), from_scope.extend_on(right_table)),
                 JoinCondition::On(on_expr) => {
-                    self.expect_type(on_expr, SqlType::Bool)?;
                     let combined = from_scope.extend_on(right_table);
-                    let scope = self.join_scope(&plan, &right);
-                    (self.lower_local_expr(on_expr, &scope, &combined, None)?, combined)
+                    (self.lower_join_on(on_expr, form, (&plan, &right), &combined)?, combined)
                 }
                 JoinCondition::Using(using) => {
                     self.require(Extension::JoinUsing, "JOIN USING", using.span)?;
-                    self.lower_join_using(from_scope, right_table, using, kind)?
+                    self.lower_join_using((from_scope, right_table), form, using, earlier)?
+                }
+                JoinCondition::Natural(span) => {
+                    let shared = from_scope.shared_names(&right_table).into_iter();
+                    let names = shared.map(|name| Ok((name, span)));
+                    self.merge_columns((from_scope, right_table), form, names, None)?
                 }
             };
             from_scope = next_scope;
-            plan = join_plan(kind, plan, right, on);
+            plan = form.plan(plan, right, on);
         }
         Ok((plan, from_scope))
     }
 
+    fn lower_join_on(
+        &self,
+        on_expr: &Expr,
+        form: JoinForm,
+        (left, right): (&RelationalExpression, &RelationalExpression),
+        combined: &FromScope,
+    ) -> Result<ScalarExpression> {
+        self.expect_type(on_expr, SqlType::Bool)?;
+        let scope = self.join_scope(left, right);
+        let on = self.lower_local_expr(on_expr, &scope, combined, None)?;
+        if form == JoinForm::Full {
+            let left_width = self.static_scope(left).columns.len();
+            self.require_full_join_equality(&on, &scope, left_width, on_expr.span())?;
+        }
+        Ok(on)
+    }
+
+    // PostgreSQL: runs a FULL JOIN only as a merge or hash join, so its condition has to be a
+    // constant or equate a value of the left side with a value of the right side.
+    fn require_full_join_equality(
+        &self,
+        on: &ScalarExpression,
+        scope: &OutputSchema,
+        left_width: usize,
+        span: Span,
+    ) -> Result<()> {
+        if on.columns().into_iter().any(|column| scope.position(column).is_err()) {
+            return Ok(());
+        }
+        let side = |expr: &ScalarExpression| {
+            let position = |column| scope.position(column).ok();
+            let mut lefts =
+                expr.columns().into_iter().filter_map(position).map(|index| index < left_width);
+            let first = lefts.next()?;
+            lefts.all(|left| left == first).then_some(first)
+        };
+        let equates_sides = |conjunct: &ScalarExpression| {
+            let ScalarExpression::Binary { op: BinaryOp::Eq, left, right } = conjunct else {
+                return false;
+            };
+            side(left).zip(side(right)).is_some_and(|(left, right)| left != right)
+        };
+        let constant = !on.nodes().into_iter().any(|node| {
+            matches!(node, ScalarExpression::Column(_) | ScalarExpression::Parameter(_))
+        });
+        if constant || on.conjuncts().into_iter().any(equates_sides) {
+            return Ok(());
+        }
+        Err(self.unsupported("FULL JOIN condition without an equality between its two sides", span))
+    }
+
+    /// Projects each merged column that needs a computation, and every input column, under a
+    /// plain name of its own. The scope is unchanged if it has no such merged column.
+    // PostgreSQL: GROUP BY, DISTINCT and ORDER BY treat the merged column of a FULL JOIN as one
+    // column, distinct from both inputs and from a COALESCE over them.
+    pub(super) fn project_computed(
+        &self,
+        input: RelationalExpression,
+        scope: FromScope,
+        span: Span,
+    ) -> Result<(RelationalExpression, FromScope)> {
+        let (plan, targets) = self.computed_projection(input, &scope, span)?;
+        Ok((plan, scope.retarget(&targets)))
+    }
+
+    /// The projection of [`Self::project_computed`], with the name that each projected
+    /// expression has above it. The plan is unchanged, and the map empty, if the scope has no
+    /// merged column that needs a computation.
+    pub(super) fn computed_projection(
+        &self,
+        input: RelationalExpression,
+        scope: &FromScope,
+        span: Span,
+    ) -> Result<(RelationalExpression, BTreeMap<ScalarExpression, ColumnRef>)> {
+        let mut targets = BTreeMap::new();
+        let computed = scope.computed();
+        if computed.is_empty() {
+            return Ok((input, targets));
+        }
+        let schema = self.plan_schema(&input, span)?;
+        let sources = schema.columns.into_iter().map(|column| {
+            let source = ColumnRef { table: column.qualifier, column: column.name };
+            (ColumnName::new(source.to_string()), ScalarExpression::Column(source))
+        });
+        let mut items: Vec<ProjectionItem> = Vec::new();
+        for (mut alias, expr) in computed.into_iter().chain(sources) {
+            while items.iter().any(|item| item.alias == alias) {
+                alias = ColumnName::new(format!("{alias}_"));
+            }
+            targets.insert(expr.clone(), ColumnRef::unqualified(alias.clone()));
+            items.push(ProjectionItem { expr, alias });
+        }
+        let plan = RelationalExpression::Project { input: Box::new(input), items };
+        Ok((plan, targets))
+    }
+
+    fn require_new_scope<const N: usize>(
+        &self,
+        name: &TableQualifier,
+        scopes: [&FromScope; N],
+        span: Span,
+    ) -> Result<()> {
+        if scopes.iter().any(|scope| scope.has_scope(name)) {
+            return Err(self.ir_error(IrError::DuplicateTableScope(name.clone()), span));
+        }
+        Ok(())
+    }
+
     fn lower_join_using(
         &self,
-        left_scope: FromScope,
-        right_table: TableScope,
+        (left_scope, right_table): (FromScope, TableScope),
+        form: JoinForm,
         using: UsingClause<'_>,
-        kind: JoinKind,
+        earlier: &FromScope,
     ) -> Result<(ScalarExpression, FromScope)> {
         if let Some(ident) = using.alias {
             self.check_alias_name(ident)?;
             let qualifier = TableQualifier::unqualified(self.relation_name(ident));
-            let taken = left_scope.has_scope(&qualifier)
-                || right_table.scope_name.conflicts_with(&qualifier);
-            if taken {
+            self.require_new_scope(&qualifier, [earlier, &left_scope], ident.span)?;
+            if right_table.scope_name.conflicts_with(&qualifier) {
                 return Err(self.ir_error(IrError::DuplicateTableScope(qualifier), ident.span));
             }
         }
-        let mut seen = BTreeSet::new();
-        let mut merged = Vec::with_capacity(using.cols.len());
-        let mut equalities = Vec::with_capacity(using.cols.len());
-        for col in using.cols {
+        if using.cols.is_empty() {
+            return Err(self.unsupported("empty JOIN USING column list", using.span));
+        }
+        let names = using.cols.iter().map(|col| {
             let ident = self.single_ident(col, "qualified column name in JOIN USING")?;
-            let name = ColumnName::new(self.dialect.normalize(ident));
+            Ok((ColumnName::new(self.dialect.normalize(ident)), ident.span))
+        });
+        let alias = using.alias.map(|alias| self.relation_name(alias));
+        self.merge_columns((left_scope, right_table), form, names, alias)
+    }
+
+    fn merge_columns(
+        &self,
+        (left_scope, right_table): (FromScope, TableScope),
+        form: JoinForm,
+        names: impl Iterator<Item = Result<(ColumnName, Span)>>,
+        alias: Option<RelationName>,
+    ) -> Result<(ScalarExpression, FromScope)> {
+        let mut seen = BTreeSet::new();
+        let mut merged = Vec::new();
+        let mut equalities = Vec::new();
+        for entry in names {
+            let (name, span) = entry?;
             if !seen.insert(name.clone()) {
-                let source = JoinUsingError::DuplicateColumn(name);
-                return Err(self.join_using_error(source, ident.span));
+                return Err(self.join_using_error(JoinUsingError::DuplicateColumn(name), span));
             }
             let (bound, eq) =
-                self.lower_using_column(&left_scope, &right_table, kind, (name, ident.span))?;
+                self.lower_using_column(&left_scope, &right_table, form, (name, span))?;
             equalities.push(eq);
             merged.push(bound);
         }
-        let on = fold(BinaryOp::And, equalities)
-            .ok_or_else(|| self.unsupported("empty JOIN USING column list", using.span))?;
-        let next_scope = left_scope.extend_using(
-            right_table,
-            merged,
-            using.alias.map(|alias| self.relation_name(alias)),
-        );
-        Ok((on, next_scope))
+        // PostgreSQL: NATURAL JOIN without a shared column name matches every pair of rows.
+        let on = fold(BinaryOp::And, equalities).unwrap_or_else(always);
+        Ok((on, left_scope.extend_using(right_table, merged, alias)))
     }
 
     fn lower_using_column(
         &self,
         left_scope: &FromScope,
         right_table: &TableScope,
-        kind: JoinKind,
+        form: JoinForm,
         (name, span): (ColumnName, Span),
     ) -> Result<(BoundColumn, ScalarExpression)> {
         let left = resolve_unique_column(left_scope.visible(), &name, JoinSide::Left)
@@ -224,54 +387,79 @@ impl Lowerer<'_> {
             };
             return Err(self.ir_error(source, span));
         }
-        let [left_column, right_column] =
-            [left, right].map(|bound| ScalarExpression::Column(bound.target.clone()));
-        let eq = ScalarExpression::binary(BinaryOp::Eq, left_column, right_column);
-        // PostgreSQL: prefers an unmodified input for INNER JOIN USING. Equal numerics
-        // can have different display scales, which changes the rounding of AVG.
+        let [left_target, right_target] = [left, right].map(|bound| bound.target.clone());
         let typmod = left.ty.typmod.filter(|m| Some(*m) == right.ty.typmod);
-        let prefer_right =
-            kind == JoinKind::Inner && left.ty.typmod.is_some() && right.ty.typmod.is_none();
-        let source = if prefer_right { right } else { left };
+        let bind = |source: &BoundColumn| {
+            let direct = source.ty.typmod == typmod && source.form() == ColumnForm::Direct;
+            let form = if direct { ColumnForm::Direct } else { ColumnForm::Relabeled };
+            (source.target.clone(), form)
+        };
+        let (target, merged) = match form {
+            // PostgreSQL: prefers an unmodified input for INNER JOIN USING. Equal numerics
+            // can have different display scales, which changes the rounding of AVG.
+            JoinForm::Inner if left.ty.typmod.is_some() && right.ty.typmod.is_none() => bind(right),
+            JoinForm::Inner | JoinForm::Left => bind(left),
+            // SQL: an unmatched right row has a key on the right side only.
+            JoinForm::Right => bind(right),
+            // SQL: an unmatched row of a FULL JOIN has a key on its own side only.
+            JoinForm::Full => {
+                let [left, right] = [left_target.clone(), right_target.clone()];
+                let key = ScalarExpression::binary(BinaryOp::Coalesce, left, right);
+                (key, ColumnForm::Direct)
+            }
+        };
+        let eq = ScalarExpression::binary(BinaryOp::Eq, left_target, right_target);
         let ty = ColumnType { typmod, ..left.ty };
         Ok((
             BoundColumn {
                 name,
-                target: source.target.clone(),
+                target,
                 ty,
-                merged: true,
+                merged: Some(merged),
                 integer: left.integer.max(right.integer),
             },
             eq,
         ))
     }
 
-    fn join_kind_and_constraint<'j>(
-        &self,
-        join: &'j Join,
-    ) -> Result<(JoinKind, JoinCondition<'j>)> {
+    fn join_form_and_condition<'j>(&self, join: &'j Join) -> Result<(JoinForm, JoinCondition<'j>)> {
         let join_span = join.span();
         if join.global {
             return Err(self.unsupported("GLOBAL JOIN", join_span));
         }
+        let extended = self.dialect.supports(Extension::JoinForms);
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
-        let (kind, constraint) = match &join.join_operator {
+        let (form, constraint) = match &join.join_operator {
             JoinOperator::Join(constraint) | JoinOperator::Inner(constraint) => {
-                (JoinKind::Inner, constraint)
+                (JoinForm::Inner, constraint)
             }
             JoinOperator::Left(constraint) | JoinOperator::LeftOuter(constraint) => {
-                (JoinKind::Left, constraint)
+                (JoinForm::Left, constraint)
+            }
+            JoinOperator::Right(constraint) | JoinOperator::RightOuter(constraint) if extended => {
+                (JoinForm::Right, constraint)
+            }
+            JoinOperator::FullOuter(constraint) if extended => (JoinForm::Full, constraint),
+            JoinOperator::CrossJoin(JoinConstraint::None) if extended => {
+                return Ok((JoinForm::Inner, JoinCondition::Always));
             }
             _ => {
-                let construct =
-                    "unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported)";
+                let supported = if extended {
+                    "only INNER, LEFT, RIGHT, FULL and CROSS joins are supported"
+                } else {
+                    "only INNER JOIN and LEFT JOIN are supported"
+                };
+                let construct = format!("unsupported JOIN type ({supported})");
                 return Err(self.unsupported_or(construct, join.join_operator.span(), join_span));
             }
         };
         let (cols, alias) = match constraint {
-            JoinConstraint::On(expr) => return Ok((kind, JoinCondition::On(expr))),
+            JoinConstraint::On(expr) => return Ok((form, JoinCondition::On(expr))),
             JoinConstraint::Using(cols) => (cols, None),
             JoinConstraint::UsingAlias(cols, alias) => (cols, Some(alias)),
+            JoinConstraint::Natural if extended => {
+                return Ok((form, JoinCondition::Natural(join_span)));
+            }
             JoinConstraint::Natural => {
                 return Err(self.unsupported_or("NATURAL JOIN", constraint.span(), join_span));
             }
@@ -279,13 +467,13 @@ impl Lowerer<'_> {
                 return Err(self.unsupported("JOIN without ON or USING clause", join_span));
             }
         };
-        Ok((kind, JoinCondition::Using(UsingClause { cols, alias, span: constraint.span() })))
+        Ok((form, JoinCondition::Using(UsingClause { cols, alias, span: constraint.span() })))
     }
 
     fn lower_table_factor(
         &self,
         factor: &TableFactor,
-        siblings: Option<&FromScope>,
+        siblings: &[&FromScope],
         mode: ProjectionMode,
     ) -> Result<FromItem> {
         let factor_span = factor.span();
@@ -344,13 +532,13 @@ impl Lowerer<'_> {
         &self,
         query: &Query,
         alias: Option<&TableAlias>,
-        siblings: Option<&FromScope>,
+        siblings: &[&FromScope],
         mode: ProjectionMode,
     ) -> Result<FromItem> {
         let alias = alias.map(|alias| self.lower_table_alias(alias)).transpose()?;
         let listed = alias.as_ref().map_or(0, |alias| alias.columns.len());
         let mut body = self.clone();
-        body.siblings.extend(siblings.cloned());
+        body.siblings.extend(siblings.iter().map(|&scope| scope.clone()));
         let rows = body.lower_projection(query, OutputNames { mode, listed })?;
         let Some(alias) = alias else {
             let span = query.span();
@@ -498,6 +686,10 @@ pub(super) fn join_plan(
     on: ScalarExpression,
 ) -> RelationalExpression {
     RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on }
+}
+
+const fn always() -> ScalarExpression {
+    ScalarExpression::Literal(Literal::Bool(true))
 }
 
 pub(super) fn contains_limit(plan: &RelationalExpression) -> bool {

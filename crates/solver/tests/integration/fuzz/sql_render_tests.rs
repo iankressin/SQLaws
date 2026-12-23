@@ -242,6 +242,29 @@ fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
 }
 
 #[test]
+fn render_sql_full_joins_keep_unmatched_rows_of_both_sides() {
+    let db = db(&[
+        ("t0", "k int, x int not null", "1 10; 1 11; 2 12; NULL 13"),
+        ("t1", "k int, y int not null", "1 20; 1 21; 3 22; NULL 23"),
+    ]);
+    let full = |on| {
+        let joined = join(JoinKind::Full, scan("t0", Some("a")), scan("t1", Some("b")), on);
+        project(joined, vec![(qcol("a", "x"), "x"), (qcol("b", "y"), "y")])
+    };
+    let plan = full(eq(qcol("a", "k"), qcol("b", "k")));
+    let expected = concat!(
+        r#"SELECT "a"."x" AS "x", "b"."y" AS "y" FROM "public"."t0" AS "a" "#,
+        r#"FULL JOIN "public"."t1" AS "b" ON ("a"."k" = "b"."k")"#,
+    );
+    db.assert_renders(&plan, expected);
+    let unmatched = "12 NULL; 13 NULL; NULL 22; NULL 23";
+    db.assert_replays(&plan, "x y", &format!("10 20; 10 21; 11 20; 11 21; {unmatched}"));
+    let disjoint = "10 NULL; 11 NULL; 12 NULL; 13 NULL; NULL 20; NULL 21; NULL 22; NULL 23";
+    db.assert_replays(&full(bool_lit(false)), "x y", disjoint);
+    db.emptied().assert_replays(&plan, "x y", "");
+}
+
+#[test]
 fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
     let stamps = timestamp_pool();
     let dates = date_pool().into_iter().map(|at| (Literal::Date(at), CellValue::Date(at)));

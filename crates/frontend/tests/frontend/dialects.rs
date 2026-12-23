@@ -147,6 +147,22 @@ SELECT id FROM offers ORDER BY store.sales.offers.id LIMIT 1 | store.sales.offer
 }
 
 #[test]
+fn presto_keeps_rejecting_join_forms_outside_its_supported_subset() {
+    let schema = presto();
+    for [sql, construct, spanned] in rows("
+SELECT a.id FROM offers a CROSS JOIN offers b | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | offers b
+SELECT a.id FROM offers a RIGHT JOIN offers b ON a.id = b.id | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | a.id = b.id
+SELECT a.id FROM offers a FULL JOIN offers b ON a.id = b.id | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | a.id = b.id
+SELECT a.id FROM offers a, offers b | comma-separated FROM (implicit cross join) | offers b
+SELECT a.id FROM offers a NATURAL JOIN offers b | NATURAL JOIN | offers b
+SELECT a.id FROM offers a JOIN offers b USING (id) | JOIN USING in presto | id
+") {
+        let error = schema.lower_sql(sql).expect_err(sql);
+        assert_unsupported(sql, &error, construct, spanned);
+    }
+}
+
+#[test]
 fn presto_scalars_and_aggregates_preserve_types_and_nullability() {
     assert_columns("
 SELECT 'a''b' AS s, COALESCE(price, 0) AS x, label = 'a' AS eq, price IS NULL AS missing FROM offers

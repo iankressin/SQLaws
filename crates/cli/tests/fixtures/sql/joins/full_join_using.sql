@@ -1,0 +1,11 @@
+-- check: joins.toml => Proven, Proven, Violated, Violated
+--   counterexample 2: column(/inputs/public.orders, order_id) = ["Null"]
+--   counterexample 2: column(/inputs/public.payments, order_id) = ["Null"]
+--   counterexample 2: len(/output/rows) = 2
+--   counterexample 3: len(/inputs/public.orders/rows) = 0
+--   counterexample 3: column(/output, order_id) = [{"Int": 0}]
+-- @law returns(order_id integer, quantity integer, payment_id integer)
+-- @law same_as("full_join_using.pgsql")
+-- @law not_null(order_id)
+-- @law same_as("full_join_using_left_key.pgsql")
+SELECT * FROM orders FULL JOIN payments USING (order_id)

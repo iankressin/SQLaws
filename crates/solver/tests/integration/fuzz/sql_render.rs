@@ -214,6 +214,7 @@ fn join_keyword(kind: JoinKind) -> &'static str {
     match kind {
         JoinKind::Inner => "INNER JOIN",
         JoinKind::Left => "LEFT JOIN",
+        JoinKind::Full => "FULL JOIN",
         JoinKind::Semi => "SEMI JOIN",
         JoinKind::Anti => "ANTI JOIN",
     }

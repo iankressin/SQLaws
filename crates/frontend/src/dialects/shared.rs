@@ -35,6 +35,7 @@ pub(crate) enum Extension {
     ZeroOffset,
     ParameterLimit,
     JoinUsing,
+    JoinForms,
     MaterializedCte,
     DerivedTables,
     ColumnAliasLists,

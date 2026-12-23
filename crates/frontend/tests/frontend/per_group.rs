@@ -329,6 +329,14 @@ RANKED, f AS (SELECT a FROM w WHERE rn = 1), g AS (SELECT a FROM w WHERE rn <= 2
 RANKED SELECT w.a FROM w JOIN r ON r.id = w.a WHERE rn = 1 | JOIN on a query with a row_number() column | r ON r.id = w.a
 RANKED SELECT w.a FROM r JOIN w ON r.id = w.a AND rn = 1
   => JOIN on a query with a row_number() column | w ON r.id = w.a AND rn = 1
+RANKED SELECT w.a FROM w RIGHT JOIN r ON r.id = w.a WHERE rn = 1
+  => JOIN on a query with a row_number() column | r ON r.id = w.a
+RANKED SELECT w.a FROM r FULL JOIN w ON r.id = w.a WHERE rn = 1
+  => JOIN on a query with a row_number() column | w ON r.id = w.a
+RANKED SELECT a FROM w NATURAL JOIN r WHERE rn = 1 | JOIN on a query with a row_number() column | r
+RANKED SELECT a FROM w CROSS JOIN r WHERE rn = 1 | JOIN on a query with a row_number() column | r
+RANKED SELECT a FROM w, r WHERE rn = 1 | comma-separated FROM with a row_number() column | r
+RANKED SELECT a FROM r, w WHERE rn = 1 | comma-separated FROM with a row_number() column | w
 RANKED SELECT id FROM r WHERE id IN (SELECT a FROM w WHERE rn = 1)
   => row_number() column in EXISTS or IN | SELECT a FROM w WHERE rn = 1
 RANKED SELECT id, (SELECT COUNT(*) FROM w WHERE w.a = r.id AND rn = 1) AS n FROM r

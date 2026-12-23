@@ -167,7 +167,7 @@ impl Lowerer<'_> {
         }
         let column = self.bind_column(operand, cx.names)?;
         let (value, source) = if let Some(column) = &column {
-            let source = cx.scope.resolve(&column.target).map(|source| Some(source.ty));
+            let source = expression_type(cx.scope, &column.target);
             (cx.read_column(column.clone()), source)
         } else {
             let value = self.lower_expr(operand, cx)?;

@@ -53,21 +53,24 @@ impl<'s> Names<'s> {
         }
     }
 
-    fn resolve(self, column: ColumnRef) -> Result<ColumnRef, IrError> {
+    fn resolve(self, column: ColumnRef) -> Result<ScalarExpression, IrError> {
         let Self::Correlated { inner, outer, targets } = self else {
             return self.scope().resolve_ref(column);
         };
         let Some(bound) = inner.lookup(&column)? else {
             return Ok(outer.bound(&column)?.target.clone());
         };
-        targets.get(&bound.target).cloned().ok_or(IrError::UnknownColumn(column))
+        bound.target.try_map_columns(&mut |source| {
+            let target = targets.get(source).cloned().map(ScalarExpression::Column);
+            target.ok_or_else(|| IrError::UnknownColumn(column.clone()))
+        })
     }
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct ColumnBinding {
     pub(super) reference: ColumnRef,
-    pub(super) target: ColumnRef,
+    pub(super) target: ScalarExpression,
     pub(super) form: ColumnForm,
     pub(super) span: Span,
 }
@@ -154,6 +157,14 @@ impl Lowerer<'_> {
     ) -> Result<ColumnBinding> {
         let column = self.bind_column(expr, Names::Local(scope))?;
         column.ok_or_else(|| self.unsupported(construct, expr.span()))
+    }
+
+    pub(super) fn plain_column(&self, column: &ColumnBinding) -> Result<ColumnRef> {
+        let ScalarExpression::Column(target) = &column.target else {
+            let construct = format!("computed column `{}` as a plain column", column.reference);
+            return Err(self.unsupported(construct, column.span));
+        };
+        Ok(target.clone())
     }
 
     pub(super) fn declared_type(

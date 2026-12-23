@@ -1,0 +1,19 @@
+-- check: joins.toml => Proven, Proven, Proven, Violated, Violated, Violated, Violated, Violated
+--   counterexample 3: /inputs/public.payments/rows/0/cells/1 = {"Int": 0}
+--   counterexample 3: column(/output, order_id) = ["Null", "Null"]
+--   counterexample 4: len(/inputs/public.orders/rows) = 1
+--   counterexample 4: len(/inputs/public.payments/rows) = 0
+--   counterexample 4: column(/output, payment_id) = ["Null"]
+--   counterexample 6: len(/inputs/public.orders/rows) = 0
+--   counterexample 6: len(/output/rows) = 1
+--   counterexample 7: len(/inputs/public.payments/rows) = 0
+--   counterexample 7: len(/output/rows) = 1
+-- @law same_as("full_join_mirrored.pgsql")
+-- @law returns(columns = 2)
+-- @law on_empty(no_rows)
+-- @law not_null(order_id)
+-- @law not_null(payment_id)
+-- @law unique(order_id, payment_id)
+-- @law same_as("full_join_left.pgsql")
+-- @law same_as("right_join_mirrored.pgsql")
+SELECT o.order_id, p.payment_id FROM orders o FULL JOIN payments p ON p.order_id = o.order_id

@@ -367,9 +367,9 @@ impl Lowerer<'_> {
         }
         let column = self.require_column(expr, scope.from, &format!("{clause} expression"))?;
         let modifier = self.declared_type(&column, scope.from)?.and_then(|ty| ty.typmod);
-        let resolved =
-            scope.input.resolve(&column.target).map_err(|err| self.ir_error(err, span))?;
-        let expr = ScalarExpression::Column(column.target.clone());
+        let target = self.plain_column(&column)?;
+        let resolved = scope.input.resolve(&target).map_err(|err| self.ir_error(err, span))?;
+        let expr = ScalarExpression::Column(target);
         aggs.record_column(column);
         let mut items = scope.items.iter().zip(scope.modifiers).enumerate();
         let selected = items.find(|(_, (item, claimed))| {

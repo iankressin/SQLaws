@@ -4,6 +4,8 @@ mod common;
 mod dialects;
 mod directives;
 mod editor;
+mod full_join;
+mod join_forms;
 mod join_using;
 mod lower_snapshots;
 mod multipart;

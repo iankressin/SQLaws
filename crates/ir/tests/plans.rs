@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use serde::de::value::{Error, StrDeserializer};
 use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
 use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Mul, Neq, Or, Sub, TextBefore};
-use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
+use sqlws_ir::JoinKind::{Anti, Full, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{
     ArithmeticOperand, EqualityComparison, LogicalOperand, OrderingComparison,
@@ -272,14 +272,19 @@ fn join_kinds_decide_the_returned_columns_and_their_nullability() {
         let on = eq(col("orders.customer_id"), col(&format!("customers.{right_key}")));
         validate_plan(&catalog, &join(kind, scan("orders"), scan("customers"), on))
     };
-    for (kind, nullable) in [(Left, true), (Inner, false)] {
-        let right_columns = joined(kind, "id").map(|schema| schema.columns[6..].to_vec());
-        let expected = vec![
-            out("public.customers.id", Int, nullable),
-            out("public.customers.name", Text, nullable),
+    let orders = validate_plan(&catalog, &scan("orders")).unwrap().columns;
+    for (kind, pad_left, pad_right) in
+        [(Full, true, true), (Left, false, true), (Inner, false, false)]
+    {
+        let pad =
+            |col: &OutputColumn| OutputColumn { nullable: col.nullable || pad_left, ..col.clone() };
+        let mut expected: Vec<_> = orders.iter().map(pad).collect();
+        expected.extend([
+            out("public.customers.id", Int, pad_right),
+            out("public.customers.name", Text, pad_right),
             out("public.customers.tier", Text, true),
-        ];
-        assert_eq!(right_columns, Ok(expected));
+        ]);
+        assert_eq!(joined(kind, "id").map(|schema| schema.columns), Ok(expected), "{kind}");
     }
     for kind in [Semi, Anti] {
         assert_eq!(joined(kind, "id"), validate_plan(&catalog, &scan("orders")));
@@ -940,6 +945,10 @@ mod traversal {
             (join_on_a_eq_b(Inner, one.clone(), limit(scan("b"), 0)), Some(0)),
             (join_on_a_eq_b(Left, one.clone(), limit(scan("b"), 0)), Some(1)),
             (join_on_a_eq_b(Inner, one.clone(), scan("b")), None),
+            (join_on_a_eq_b(Full, one.clone(), one.clone()), Some(2)),
+            (join_on_a_eq_b(Full, one.clone(), limit(scan("b"), 0)), Some(1)),
+            (join_on_a_eq_b(Full, limit(scan("a"), 3), limit(scan("b"), 4)), Some(12)),
+            (join_on_a_eq_b(Full, one.clone(), scan("b")), None),
             (join_on_a_eq_b(Semi, one.clone(), scan("b")), Some(1)),
             (join_on_a_eq_b(Anti, scan("a"), one.clone()), None),
             (per_group(scan("a"), 2), None),
@@ -968,6 +977,7 @@ mod traversal {
             (limit(scan("a"), 5), 3, Some(5)),
             (joined(Inner), 9, None),
             (joined(Left), 9, None),
+            (joined(Full), 9, None),
             (joined(Semi), 3, None),
             (joined(Anti), 3, None),
             (join_on_a_eq_b(Semi, scan("a"), empty()), 0, Some(0)),
@@ -976,6 +986,9 @@ mod traversal {
             (join_on_a_eq_b(Inner, empty(), scan("a")), 0, Some(0)),
             (join_on_a_eq_b(Left, empty(), scan("a")), 0, Some(0)),
             (join_on_a_eq_b(Left, scan("a"), empty()), 3, None),
+            (join_on_a_eq_b(Full, scan("a"), empty()), 3, None),
+            (join_on_a_eq_b(Full, empty(), scan("a")), 3, None),
+            (join_on_a_eq_b(Full, limit(scan("a"), 1), scan("b")), 4, None),
             (join_on_a_eq_b(Inner, limit(scan("a"), 2), scan("b")), 6, None),
             (per_group(scan("a"), 2), 3, None),
             (per_group(scan("a"), 0), 0, Some(0)),
@@ -995,6 +1008,8 @@ mod traversal {
         for _ in 0..3 {
             plan = join_on_a_eq_b(Inner, plan.clone(), plan);
         }
+        let full = join_on_a_eq_b(Full, plan.clone(), plan.clone());
+        assert_eq!(full.max_rows_at(bound), u128::MAX);
         assert_eq!(plan.max_rows_at(bound), u128::MAX);
         assert_eq!(plan.max_rows(), None);
         let capped = limit(plan, u64::MAX);
@@ -1106,7 +1121,7 @@ mod display {
         let types = [Int, Bool, Text, Date, Timestamp, TimestampTz, Numeric, Opaque];
         let type_names = "INT | BOOL | TEXT | DATE | TIMESTAMP | TIMESTAMPTZ | NUMERIC | OPAQUE";
         assert_eq!(joined(&types), type_names);
-        assert_eq!(joined(&[Inner, Left]), "INNER | LEFT");
+        assert_eq!(joined(&[Inner, Left, Full]), "INNER | LEFT | FULL");
         let cents = NumericTypmod::new(10, 2).expect("valid");
         let unary = [Not, Neg, IsNull, IsNotNull, CastToInt, CastToNumeric(cents)];
         let unary_names = "NOT | - | IS NULL | IS NOT NULL | ::INT | ::numeric(10,2)";

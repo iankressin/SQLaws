@@ -110,8 +110,9 @@ impl Lowerer<'_> {
         let mut column = |expr| {
             let construct = "row_number() key other than a column";
             let column = self.require_column(unwrap_nested(expr), scope.from, construct)?;
+            let target = self.plain_column(&column)?;
             aggs.record_column(column.clone());
-            Ok((column.target, column.span))
+            Ok((target, column.span))
         };
         let partition = rank.partition.iter().map(&mut column).collect::<Result<_>>()?;
         let mut keys = Vec::with_capacity(rank.order.len());

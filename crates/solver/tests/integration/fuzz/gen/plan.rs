@@ -68,7 +68,7 @@ fn filtered_join_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
     let catalog = setup.catalog.clone();
     let left = PlanState::from_plan(catalog.clone(), scan("t0", Some("a")));
     let right = PlanState::from_plan(catalog.clone(), scan(setup.right_table, Some("b")));
-    prop_oneof![Just(JoinKind::Inner), Just(JoinKind::Left)]
+    prop_oneof![Just(JoinKind::Inner), Just(JoinKind::Left), Just(JoinKind::Full)]
         .prop_flat_map(move |kind| {
             let (left_plan, right_plan) = (left.plan.clone(), right.plan.clone());
             let join_on = move |on| join(kind, left_plan.clone(), right_plan.clone(), on);

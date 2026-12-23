@@ -199,15 +199,17 @@ pub fn join_schema(
     }
     let left_output = match kind {
         JoinKind::Semi | JoinKind::Anti => Some(left.clone()),
-        JoinKind::Inner | JoinKind::Left => None,
+        JoinKind::Inner | JoinKind::Left | JoinKind::Full => None,
     };
     // SQL: LEFT JOIN emits NULL-padded right columns when no right row satisfies the ON predicate.
-    let null_padded = kind == JoinKind::Left;
-    let pad = |col: OutputColumn| OutputColumn { nullable: col.nullable || null_padded, ..col };
-    let right_columns = right.columns.into_iter().map(pad);
+    // SQL: FULL JOIN also emits NULL-padded left columns for each unmatched right row.
+    let pad_left = kind == JoinKind::Full;
+    let pad_right = matches!(kind, JoinKind::Left | JoinKind::Full);
+    let pad = |col: OutputColumn, padded| OutputColumn { nullable: col.nullable || padded, ..col };
+    let left_columns = left.columns.into_iter().map(|col| pad(col, pad_left));
+    let right_columns = right.columns.into_iter().map(|col| pad(col, pad_right));
     let scopes = left_qualifiers.into_iter().chain(right_qualifiers).collect();
-    let combined =
-        OutputSchema::with_scopes(left.columns.into_iter().chain(right_columns).collect(), scopes);
+    let combined = OutputSchema::with_scopes(left_columns.chain(right_columns).collect(), scopes);
     validate_predicate(&combined, on)?;
     Ok(left_output.unwrap_or(combined))
 }

@@ -73,15 +73,16 @@ impl SelectAggregates {
             .collect::<Result<_>>()?;
         let pre_agg_schema = lowerer.plan_schema(input, select.span())?;
         for key in keys {
+            let target = lowerer.plain_column(&key)?;
             let resolved = pre_agg_schema
-                .resolve(&key.target)
+                .resolve(&target)
                 .map_err(|source| lowerer.ir_error(source, key.span))?;
             if aggs.grouped_columns.insert(resolved.clone(), key.form).is_some() {
                 let source = IrError::DuplicateColumnName(key.reference.column);
                 return Err(lowerer.ir_error(source, key.span));
             }
             aggs.used_output_names.insert(resolved.name.clone());
-            aggs.group_by.push(key.target);
+            aggs.group_by.push(target);
         }
         aggs.pre_agg_schema = Some(pre_agg_schema);
         Ok(aggs)
@@ -225,8 +226,9 @@ impl SelectAggregates {
         column: &ColumnBinding,
         input: &OutputSchema,
     ) -> Result<()> {
-        let ColumnBinding { reference, target, form, span } = column;
-        let resolved = input.resolve(target).map_err(|source| lowerer.ir_error(source, *span))?;
+        let target = lowerer.plain_column(column)?;
+        let ColumnBinding { reference, form, span, .. } = column;
+        let resolved = input.resolve(&target).map_err(|source| lowerer.ir_error(source, *span))?;
         // PostgreSQL: A grouped column permits a relabel of that column. Grouping by the
         // relabeled expression alone does not group the original column.
         let grouped = self.grouped_columns.get(resolved);
@@ -301,7 +303,10 @@ fn lower_aggregate_call(
             return Err(lowerer.unsupported("aggregate DISTINCT/ALL modifier", func_span));
         }
     };
-    let arg = column.as_ref().map_or(AggArg::Star, |key| AggArg::Column(key.target.clone()));
+    let arg = match &column {
+        Some(key) => AggArg::Column(lowerer.plain_column(key)?),
+        None => AggArg::Star,
+    };
     Ok(AggregateCall { op: AggOp { func: agg_func, arg, distinct }, argument: column, form })
 }
 

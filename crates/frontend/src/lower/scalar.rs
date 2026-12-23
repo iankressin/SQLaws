@@ -130,10 +130,45 @@ impl Lowerer<'_> {
             None => self.single_row(&mut below, &above, span)?,
         };
         let plan = attach(plan, below);
-        let scope = above.iter().fold(self.static_scope(&plan), |scope, join| {
-            combined_scope(scope, self.static_scope(&join.right))
-        });
+        let scope = self.rows_scope(&plan, &above);
         Ok(SelectRows { plan, from, scope, reads, above: AboveAggregate(above), filters: terms })
+    }
+
+    /// Applies the `WHERE` terms that still apply to `rows`, then projects the merged columns
+    /// that need a computation, so that grouping and the select list read them as columns.
+    pub(super) fn filter_rows<'q>(
+        &self,
+        rows: SelectRows<'q>,
+        span: Span,
+    ) -> Result<SelectRows<'q>> {
+        let SelectRows { plan, from, scope, reads, above, filters } = rows;
+        let plan = self.lower_filters(plan, &filters, &scope, &from)?;
+        let (plan, targets) = self.computed_projection(plan, &from, span)?;
+        if targets.is_empty() {
+            return Ok(SelectRows { plan, from, scope, reads, above, filters: Vec::new() });
+        }
+        let scope = self.rows_scope(&plan, &above.0);
+        let read = |column: ColumnRef| {
+            targets.get(&ScalarExpression::Column(column.clone())).cloned().unwrap_or(column)
+        };
+        let key = |key: ColumnBinding| match targets.get(&key.target) {
+            Some(target) => {
+                ColumnBinding { target: ScalarExpression::Column(target.clone()), ..key }
+            }
+            None => key,
+        };
+        let reads = ScalarReads {
+            columns: reads.columns.into_iter().map(read).collect(),
+            outer_keys: reads.outer_keys.into_iter().map(key).collect(),
+        };
+        let from = from.retarget(&targets);
+        Ok(SelectRows { plan, from, scope, reads, above, filters: Vec::new() })
+    }
+
+    fn rows_scope(&self, plan: &RelationalExpression, above: &[ScalarJoin]) -> OutputSchema {
+        above.iter().fold(self.static_scope(plan), |scope, join| {
+            combined_scope(scope, self.static_scope(&join.right))
+        })
     }
 
     pub(super) fn scalar_value<'s>(
@@ -247,6 +282,7 @@ impl Lowerer<'_> {
         }
         let (input, inner) =
             self.lower_from(&select.from, select.span(), ProjectionMode::Values)?;
+        let (input, inner) = self.project_computed(input, inner, select.span())?;
         let mut correlation = Correlation {
             query,
             select,
@@ -262,8 +298,9 @@ impl Lowerer<'_> {
                 correlation.filters.push(term);
                 continue;
             };
-            if !correlation.keys.contains(&key.target) {
-                correlation.keys.push(key.target);
+            let key = self.plain_column(&key)?;
+            if !correlation.keys.contains(&key) {
+                correlation.keys.push(key);
             }
             correlation.outer_keys.push(outer_key);
             correlation.equalities.push(term);

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::fmt;
 
 use sqlparser::ast::{Query, Spanned};
@@ -10,7 +11,7 @@ use super::scalar::ScalarValue;
 
 use sqlws_ir::{
     ColumnName, ColumnRef, ColumnType, IrError, OutputColumn, OutputSchema, RelationName,
-    TableQualifier,
+    ScalarExpression, TableQualifier,
 };
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -43,10 +44,16 @@ pub enum JoinUsingError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct BoundColumn {
     pub(super) name: ColumnName,
-    pub(super) target: ColumnRef,
+    pub(super) target: ScalarExpression,
     pub(super) ty: ColumnType,
-    pub(super) merged: bool,
+    pub(super) merged: Option<ColumnForm>,
     pub(super) integer: IntegerResult,
+}
+
+impl BoundColumn {
+    pub(super) fn form(&self) -> ColumnForm {
+        self.merged.unwrap_or(ColumnForm::Direct)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,17 +85,22 @@ impl TableScope {
         origin: ScopeOrigin,
     ) -> Self {
         let bind = |col: &OutputColumn| {
-            let target = ColumnRef::qualified(scope_name.clone(), col.name.clone());
+            let source = ColumnRef::qualified(scope_name.clone(), col.name.clone());
             BoundColumn {
                 name: col.name.clone(),
-                target,
+                target: ScalarExpression::Column(source),
                 ty: col.ty,
-                merged: false,
+                merged: None,
                 integer: IntegerResult::Integer,
             }
         };
         let columns = schema.columns.iter().map(bind).collect();
         Self { origin, scope_name, columns, ranking: None }
+    }
+
+    fn renames(&self, column: &BoundColumn) -> bool {
+        let ScalarExpression::Column(target) = &column.target else { return true };
+        target.column != column.name || target.table.as_ref() != Some(&self.scope_name)
     }
 }
 
@@ -96,28 +108,21 @@ impl TableScope {
 pub(super) struct FromScope {
     visible: Vec<BoundColumn>,
     tables: Vec<TableScope>,
+    hidden: &'static [&'static str],
     scalars: BTreeMap<Span, ScalarValue>,
 }
 
 impl FromScope {
     pub(super) fn column_form(&self, name: &ColumnRef) -> ColumnForm {
-        if let Ok(column) = self.bound(name)
-            && column.merged
-            && let Some(source) = self.source(&column.target)
-            && column.ty.typmod != source.ty.typmod
-        {
-            return ColumnForm::Relabeled;
-        }
-        ColumnForm::Direct
-    }
-
-    fn source(&self, target: &ColumnRef) -> Option<&BoundColumn> {
-        let mut columns = self.tables.iter().flat_map(|table| &table.columns);
-        columns.find(|column| !column.merged && column.target == *target)
+        self.bound(name).map_or(ColumnForm::Direct, BoundColumn::form)
     }
 
     pub(super) fn from_table(table: TableScope) -> Self {
-        Self::default().extend_on(table)
+        let hidden = match table.origin {
+            ScopeOrigin::Table { hidden, .. } => hidden,
+            ScopeOrigin::Query | ScopeOrigin::UnnamedQuery | ScopeOrigin::UsingAlias => &[],
+        };
+        Self { hidden, ..Self::default().extend_on(table) }
     }
 
     pub(super) const fn is_empty(&self) -> bool {
@@ -196,8 +201,7 @@ impl FromScope {
     // PostgreSQL: A single base relation exposes hidden system columns before the search reaches
     // outer scopes. A CTE, a subquery or the result of a join has no implicit system columns.
     fn has_system_column(&self, name: &ColumnName) -> bool {
-        matches!(self.tables.as_slice(),
-            [TableScope { origin: ScopeOrigin::Table { hidden, .. }, .. }] if hidden.contains(&name.as_str()))
+        self.hidden.contains(&name.as_str())
     }
 
     pub(super) fn bound(&self, column: &ColumnRef) -> Result<&BoundColumn, IrError> {
@@ -236,7 +240,25 @@ impl FromScope {
     pub(super) fn extend_on(mut self, right: TableScope) -> Self {
         self.visible.extend(right.columns.iter().cloned());
         self.tables.push(right);
+        self.hidden = &[];
         self
+    }
+
+    // PostgreSQL: Unlike a join, a comma-separated FROM list keeps the hidden system columns of
+    // each item that is a single base relation.
+    pub(super) fn extend_list(mut self, item: Self) -> Self {
+        self.visible.extend(item.visible);
+        self.tables.extend(item.tables);
+        if self.hidden.is_empty() {
+            self.hidden = item.hidden;
+        }
+        self
+    }
+
+    // SQL: NATURAL JOIN merges every column name that both sides show, in the order of the left side.
+    pub(super) fn shared_names(&self, right: &TableScope) -> Vec<ColumnName> {
+        let shared = |col: &&BoundColumn| right.columns.iter().any(|other| other.name == col.name);
+        self.visible.iter().filter(shared).map(|col| col.name.clone()).collect()
     }
 
     // SQL: JOIN USING emits merged columns in USING order, then remaining left visible columns,
@@ -258,31 +280,67 @@ impl FromScope {
             let origin = ScopeOrigin::UsingAlias;
             self.tables.push(TableScope { origin, scope_name, columns: merged, ranking: None });
         }
+        self.hidden = &[];
         self
     }
 
-    pub(super) fn resolve_ref(&self, col_ref: ColumnRef) -> Result<ColumnRef, IrError> {
+    /// The merged columns that no single input column holds, each under its first name.
+    pub(super) fn computed(&self) -> Vec<(ColumnName, ScalarExpression)> {
+        let mut computed: Vec<(ColumnName, ScalarExpression)> = Vec::new();
+        for column in self.visible.iter().chain(self.tables.iter().flat_map(|t| &t.columns)) {
+            if !matches!(column.target, ScalarExpression::Column(_))
+                && computed.iter().all(|(_, target)| *target != column.target)
+            {
+                computed.push((column.name.clone(), column.target.clone()));
+            }
+        }
+        computed
+    }
+
+    pub(super) fn retarget(mut self, targets: &BTreeMap<ScalarExpression, ColumnRef>) -> Self {
+        let columns = self.tables.iter_mut().flat_map(|table| &mut table.columns);
+        for column in self.visible.iter_mut().chain(columns) {
+            if let Some(target) = targets.get(&column.target) {
+                column.target = ScalarExpression::Column(target.clone());
+            }
+        }
+        for value in self.scalars.values_mut() {
+            let Ok(expr) = value.expr.try_map_columns(&mut |column| {
+                let column =
+                    targets.get(&ScalarExpression::Column(column.clone())).unwrap_or(column);
+                Ok::<_, Infallible>(ScalarExpression::Column(column.clone()))
+            });
+            value.expr = expr;
+        }
+        self
+    }
+
+    pub(super) fn resolve_ref(&self, col_ref: ColumnRef) -> Result<ScalarExpression, IrError> {
         if self.has_hidden_columns()
-            || self.tables.iter().any(|table| {
-                table.origin == ScopeOrigin::UnnamedQuery
-                    || table.columns.iter().any(|col| col.name != col.target.column)
-            })
+            || self.tables.iter().filter(|table| table.origin != ScopeOrigin::UsingAlias).any(
+                |table| {
+                    table.origin == ScopeOrigin::UnnamedQuery
+                        || table.columns.iter().any(|col| table.renames(col))
+                },
+            )
         {
             return Ok(self.bound(&col_ref)?.target.clone());
         }
         let Some(qualifier) = &col_ref.table else {
             let mut matches = self.visible.iter().filter(|col| col.name == col_ref.column);
             if let Some(first) = matches.next()
-                && first.merged
+                && first.merged.is_some()
                 && matches.next().is_none()
             {
                 return Ok(first.target.clone());
             }
-            return Ok(col_ref);
+            return Ok(ScalarExpression::Column(col_ref));
         };
-        let Some(scope) = self.table(qualifier)? else { return Ok(col_ref) };
+        let Some(scope) = self.table(qualifier)? else {
+            return Ok(ScalarExpression::Column(col_ref));
+        };
         if scope.origin != ScopeOrigin::UsingAlias {
-            return Ok(col_ref);
+            return Ok(ScalarExpression::Column(col_ref));
         }
         scope
             .columns
@@ -310,10 +368,12 @@ pub(super) fn resolve_unique_column<'a>(
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{ColumnName, ColumnRef, IrError, RelationName, SqlType, TableName};
+    use sqlws_ir::{
+        ColumnName, ColumnRef, IrError, RelationName, ScalarExpression, SqlType, TableQualifier,
+    };
 
     use super::{
-        BoundColumn, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
+        BoundColumn, ColumnForm, FromScope, JoinSide, JoinUsingError, ScopeOrigin, TableScope,
         resolve_unique_column,
     };
 
@@ -323,20 +383,20 @@ mod tests {
         let u = |c: &str| ColumnRef::unqualified(ColumnName::new(c));
         let col = |t: &str, c: &str| BoundColumn {
             name: ColumnName::new(c),
-            target: q(t, c),
+            target: ScalarExpression::Column(q(t, c)),
             ty: SqlType::Int.into(),
-            merged: false,
+            merged: None,
             integer: super::IntegerResult::Integer,
         };
         let table = |name: &str, columns: Vec<BoundColumn>| TableScope {
             origin: ScopeOrigin::Table { hidden: &[], written_parts: 1 },
-            scope_name: TableName::public(name).qualifier(),
+            scope_name: TableQualifier::unqualified(RelationName::new(name)),
             columns,
             ranking: None,
         };
         let left = table("a", vec![col("a", "x"), col("a", "a_only")]);
         let right = table("b", vec![col("b", "x"), col("b", "b_only")]);
-        let merged = vec![BoundColumn { merged: true, ..col("a", "x") }];
+        let merged = vec![BoundColumn { merged: Some(ColumnForm::Direct), ..col("a", "x") }];
         let scope =
             FromScope::from_table(left).extend_using(right, merged, Some(RelationName::new("j")));
         let resolved = [
@@ -347,12 +407,13 @@ mod tests {
             (q("j", "a_only"), Err(IrError::UnknownColumn(q("j", "a_only")))),
         ];
         for (column, expected) in resolved {
+            let expected = expected.map(ScalarExpression::Column);
             assert_eq!(scope.resolve_ref(column.clone()), expected, "{column:?}");
         }
 
         let after_on = scope.extend_on(table("c", vec![col("c", "x")]));
-        assert_eq!(after_on.resolve_ref(u("x")), Ok(u("x")));
-        assert_eq!(after_on.resolve_ref(q("j", "x")), Ok(q("a", "x")));
+        assert_eq!(after_on.resolve_ref(u("x")), Ok(ScalarExpression::Column(u("x"))));
+        assert_eq!(after_on.resolve_ref(q("j", "x")), Ok(ScalarExpression::Column(q("a", "x"))));
         let x = ColumnName::new("x");
         let ambiguous = JoinUsingError::AmbiguousColumn { column: x.clone(), side: JoinSide::Left };
         assert_eq!(resolve_unique_column(after_on.visible(), &x, JoinSide::Left), Err(ambiguous));

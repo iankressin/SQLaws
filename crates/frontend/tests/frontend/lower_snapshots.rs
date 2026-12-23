@@ -568,7 +568,6 @@ SELECT note FROM orders WHERE note <= 'z' | text ordering without a confirmed [s
 SELECT note FROM orders ORDER BY note LIMIT 1 | text ordering without a confirmed [session].text_collation | note
 WITH r AS (SELECT order_id FROM orders ORDER BY random()) SELECT order_id FROM r | function `random` (only COUNT, SUM, AVG, MIN and MAX are supported) | random
 WITH r AS (SELECT order_id FROM orders UNION SELECT order_id FROM payments) SELECT order_id FROM r | set operation (UNION/INTERSECT/EXCEPT) | SELECT order_id FROM orders UNION SELECT order_id FROM payments
-WITH r AS (SELECT o.order_id FROM orders o, payments p) SELECT order_id FROM r | comma-separated FROM (implicit cross join) | payments p
 SELECT order_id, (SELECT amount FROM payments) AS a FROM orders | scalar subquery could return more than one row | SELECT amount FROM payments
 SELECT order_id, (SELECT order_id, amount FROM payments ORDER BY amount LIMIT 1) AS a FROM orders | multi-column scalar subquery | SELECT order_id, amount FROM payments ORDER BY amount LIMIT 1
 SELECT o.order_id FROM orders o JOIN payments p ON o.order_id = (SELECT MIN(order_id) FROM payments) | scalar subquery in this position (only SELECT items and top-level WHERE expressions, outside casts and aggregate arguments, are supported) | SELECT MIN(order_id) FROM payments
@@ -595,11 +594,7 @@ WITH r AS (SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id 
 SELECT order_id FROM orders LIMIT 5 | unsupported
 SELECT order_id FROM orders UNION SELECT order_id FROM payments | unsupported
 DELETE FROM orders WHERE order_id = 1 | unsupported
-SELECT o.order_id, p.payment_id FROM orders o RIGHT JOIN payments p ON o.order_id = p.order_id | unsupported
-SELECT o.order_id, p.payment_id FROM orders o FULL OUTER JOIN payments p ON o.order_id = p.order_id | unsupported
-SELECT o.order_id, p.payment_id FROM orders o CROSS JOIN payments p | unsupported
-SELECT o.order_id, p.payment_id FROM orders o NATURAL JOIN payments p | unsupported
-SELECT o.order_id, p.payment_id FROM orders o, payments p | unsupported
+SELECT o.order_id, p.payment_id FROM orders o FULL OUTER JOIN payments p ON o.order_id > p.order_id | unsupported
 SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY order_id | unsupported
 SELECT order_id, COUNT(*) AS cnt FROM orders | unsupported
 SELECT SUM(COUNT(amount)) AS nested FROM orders | unsupported

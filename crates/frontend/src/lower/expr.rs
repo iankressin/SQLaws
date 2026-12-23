@@ -33,7 +33,7 @@ impl ExprCx<'_> {
         if let Aggregates::Select(aggs) | Aggregates::Having(aggs) = &mut self.aggs {
             aggs.record_column(column.clone());
         }
-        ScalarExpression::Column(column.target)
+        column.target
     }
 
     pub(super) const fn in_having(&self) -> bool {
