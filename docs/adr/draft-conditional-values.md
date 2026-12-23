@@ -33,4 +33,4 @@ Only the PostgreSQL dialect accepts these forms. Other dialects name the constru
 
 Every exhaustive match on scalar expressions handles `Case`. The policy check still lists the files that may contain one. The solver's fuzz tests generate `CASE` and compare the results with DuckDB.
 
-A `CASE` in an aggregate argument is still rejected, except for the `COUNT` forms ADR 0019 describes. That ADR also covers division inside `CASE`.
+A `CASE` can be an aggregate argument, a `FILTER` condition, a `GROUP BY` key or part of `HAVING`, like any other expression. ADR 0019 covers division inside `CASE`.
