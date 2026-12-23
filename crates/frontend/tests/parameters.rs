@@ -197,6 +197,29 @@ fn undeclared_parameters_take_the_type_their_context_expects() {
 }
 
 #[test]
+fn having_types_a_parameter_from_the_aggregate_it_is_compared_with() {
+    let cases: [(&str, &str, &[SqlType]); 8] = [
+        ("COUNT(*) > $1", "__agg_0 > $1", &[INT]),
+        ("$1 <= SUM(price)", "$1 <= __agg_0", &[NUMERIC]),
+        ("MAX(day) = $1", "price = $1", &[SqlType::Date]),
+        ("MIN(day) BETWEEN $1 AND $2", "(__agg_0 >= $1) AND (__agg_0 <= $2)", &[SqlType::Date; 2]),
+        ("COUNT(*) IN ($1, $2)", "(__agg_0 = $1) OR (__agg_0 = $2)", &[INT, INT]),
+        ("COUNT(*) - $1 > 0", "(__agg_0 - $1) > 0", &[INT]),
+        ("COALESCE(MAX(email), $1) = 'a'", "(COALESCE(__agg_0, $1)) = 'a'", &[TEXT]),
+        ("$1", "$1", &[BOOL]),
+    ];
+    for (condition, expected, expected_types) in cases {
+        let sql =
+            format!("SELECT id, MAX(day) AS price FROM orders GROUP BY id HAVING {condition}");
+        let Lowered { plan, parameters } =
+            lower(&sql, &[]).unwrap_or_else(|err| panic!("`{sql}` should lower, got {err:?}"));
+        assert_eq!(predicate(&plan).to_string(), expected, "`{condition}`");
+        let actual: Vec<_> = parameters.iter().map(|p| p.parameter.ty).collect();
+        assert_eq!(actual, expected_types, "`{condition}`");
+    }
+}
+
+#[test]
 fn a_null_test_takes_its_type_from_a_later_use() {
     for condition in ["$1 IS NULL OR store_id = $1", "store_id = $1 OR $1 IS NULL"] {
         let Lowered { plan, parameters } = lower_where(condition, &[]);

@@ -9,8 +9,8 @@ use sqlws_ir::{
 };
 
 use crate::common::{
-    columns, described_ir_error, ir_source, join_wrapped_cells, parse_schema, rows, schema_toml,
-    span_text,
+    assert_unsupported, columns, described_ir_error, ir_source, join_wrapped_cells, parse_schema,
+    rows, schema_toml, span_text,
 };
 
 const SESSION: &str = "[session]\ndialect = 'presto'\ncatalog = 'store'\nschema = 'sales'";
@@ -270,6 +270,20 @@ fn presto_refuses_unmodeled_results_rounding_and_coercions() {
         let sql = format!("SELECT {expression} AS x FROM offers");
         let error = schema.lower_sql(&sql).expect_err(&sql);
         span_text(&sql, &error);
+    }
+}
+
+#[test]
+fn presto_rejects_having_in_grouped_and_global_queries() {
+    let schema = presto();
+    for [sql, spanned] in rows(
+        "
+SELECT price FROM offers GROUP BY price HAVING COUNT(*) > 1 | COUNT(*) > 1
+SELECT COUNT(*) AS n FROM offers HAVING MAX(amount) > 1.00 | MAX(amount) > 1.00
+",
+    ) {
+        let error = schema.lower_sql(sql).expect_err(sql);
+        assert_unsupported(sql, &error, "HAVING in presto", spanned);
     }
 }
 

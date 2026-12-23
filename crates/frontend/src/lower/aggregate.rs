@@ -16,11 +16,7 @@ use super::integer::{IntegerResult, ProjectionType};
 use super::rewrite::unwrap_nested;
 use super::scalar::ScalarReads;
 use super::scope::{ColumnForm, FromScope};
-use super::select::Clause;
 use super::{Lowerer, Result};
-
-pub(super) const GROUPING_CLAUSES: &[Clause<Select>] =
-    &[("HAVING", |select, _| select.having.as_ref().map(Spanned::span))];
 
 // PostgreSQL: SELECT DISTINCT matches ORDER BY before eliminating duplicate-insensitive
 // modifiers and numeric relabels introduced by JOIN USING.
@@ -53,6 +49,7 @@ pub(super) struct SelectAggregates {
     grouped_columns: BTreeMap<OutputColumn, ColumnForm>,
     aggregates: Vec<BoundAggregate>,
     used_output_names: BTreeSet<ColumnName>,
+    has_having: bool,
     bare_columns: Vec<ColumnBinding>,
     next_synthetic_id: usize,
 }
@@ -61,11 +58,11 @@ impl SelectAggregates {
     pub(super) fn new(
         lowerer: &Lowerer<'_>,
         input: &RelationalExpression,
+        select: &Select,
         group_by: &[Expr],
         from_scope: &FromScope,
-        select_span: Span,
     ) -> Result<Self> {
-        let mut aggs = Self::default();
+        let mut aggs = Self { has_having: select.having.is_some(), ..Self::default() };
         if group_by.is_empty() {
             return Ok(aggs);
         }
@@ -74,7 +71,7 @@ impl SelectAggregates {
             .iter()
             .map(|expr| lowerer.require_column(expr, from_scope, construct))
             .collect::<Result<_>>()?;
-        let pre_agg_schema = lowerer.plan_schema(input, select_span)?;
+        let pre_agg_schema = lowerer.plan_schema(input, select.span())?;
         for key in keys {
             let resolved = pre_agg_schema
                 .resolve(&key.target)
@@ -108,13 +105,21 @@ impl SelectAggregates {
     }
 
     pub(super) fn is_aggregate(&self) -> bool {
-        !self.group_by.is_empty() || !self.aggregates.is_empty()
+        self.has_having || !self.group_by.is_empty() || !self.aggregates.is_empty()
+    }
+
+    fn planned(&self) -> Vec<AggregateExpression> {
+        // SQL: HAVING without GROUP BY makes the whole input one group, even with no aggregate.
+        if self.group_by.is_empty() && self.aggregates.is_empty() {
+            let alias = ColumnName::new("__agg_0");
+            return vec![AggregateExpression { op: AggOp::count_star(), alias }];
+        }
+        self.expressions().cloned().collect()
     }
 
     pub(super) fn output_schema(&self, input: &OutputSchema) -> Result<OutputSchema, IrError> {
-        let aggregates: Vec<_> = self.expressions().cloned().collect();
         let keys = [self.group_by.as_slice(), &self.scalars].concat();
-        let mut output = aggregate_schema(input, &keys, &aggregates)
+        let mut output = aggregate_schema(input, &keys, &self.planned())
             .map_err(|source| self.name_as_written(source))?;
         for (column, aggregate) in output.columns.iter_mut().skip(keys.len()).zip(&self.aggregates)
         {
@@ -200,30 +205,36 @@ impl SelectAggregates {
             Some(schema) => schema,
             None => lowerer.plan_schema(&input, select_span)?,
         };
-        for ColumnBinding { reference, target, form, span } in &self.bare_columns {
-            let resolved =
-                pre_agg_schema.resolve(target).map_err(|source| lowerer.ir_error(source, *span))?;
-            // PostgreSQL: A grouped column permits a relabel of that column. Grouping by the
-            // relabeled expression alone does not group the original column.
-            let grouped = self.grouped_columns.get(resolved);
-            if !grouped.is_some_and(|key| *key == ColumnForm::Direct || key == form) {
-                let construct =
-                    format!("ungrouped column `{}` in aggregate query", reference.column);
-                return Err(lowerer.unsupported(construct, *span));
-            }
+        for column in &self.bare_columns {
+            self.require_grouped(lowerer, column, &pre_agg_schema)?;
         }
         if self.group_by.is_empty() {
             self.scalars.clear();
         }
         self.output_schema(&pre_agg_schema)
             .map_err(|source| lowerer.ir_error(source, select_span))?;
+        let aggregates = self.planned();
         let mut group_by = self.group_by;
         group_by.extend(self.scalars);
-        Ok(RelationalExpression::Aggregate {
-            input: Box::new(input),
-            group_by,
-            aggregates: self.aggregates.into_iter().map(|agg| agg.expression).collect(),
-        })
+        Ok(RelationalExpression::Aggregate { input: Box::new(input), group_by, aggregates })
+    }
+
+    pub(super) fn require_grouped(
+        &self,
+        lowerer: &Lowerer<'_>,
+        column: &ColumnBinding,
+        input: &OutputSchema,
+    ) -> Result<()> {
+        let ColumnBinding { reference, target, form, span } = column;
+        let resolved = input.resolve(target).map_err(|source| lowerer.ir_error(source, *span))?;
+        // PostgreSQL: A grouped column permits a relabel of that column. Grouping by the
+        // relabeled expression alone does not group the original column.
+        let grouped = self.grouped_columns.get(resolved);
+        if !grouped.is_some_and(|key| *key == ColumnForm::Direct || key == form) {
+            let construct = format!("ungrouped column `{}` in aggregate query", reference.column);
+            return Err(lowerer.unsupported(construct, *span));
+        }
+        Ok(())
     }
 
     fn synthetic_name(&mut self) -> ColumnName {

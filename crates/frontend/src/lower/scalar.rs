@@ -14,7 +14,7 @@ use sqlws_ir::{
 use super::aggregate::SelectAggregates;
 use super::analyze::{ColumnBinding, Names, combined_scope};
 use super::coalesce::is_coalesce;
-use super::expr::ExprCx;
+use super::expr::{Aggregates, ExprCx};
 use super::from::{contains_limit, join_plan};
 use super::functions::aggregate_named;
 use super::integer::{Projection, ProjectionType};
@@ -103,7 +103,7 @@ impl Lowerer<'_> {
         }
         let listed: Vec<_> = select_exprs(select).flat_map(subqueries).collect();
         let grouped = !self.group_by_exprs(select, span)?.is_empty();
-        let global = !grouped && self.calls_aggregate(select, order);
+        let global = !grouped && (select.having.is_some() || self.calls_aggregate(select, order));
         if global
             && select.selection.is_some()
             && let Some(query) = listed.first()
@@ -326,7 +326,7 @@ impl Lowerer<'_> {
 
         let scope = combined_scope(rows.clone(), self.static_scope(&right));
         let names = Names::Correlated { inner: &inner, outer, targets: &targets };
-        let mut cx = ExprCx { scope: &scope, names, aggs: None };
+        let mut cx = ExprCx { scope: &scope, names, aggs: Aggregates::Rejected };
         let equalities: Vec<_> = equalities
             .into_iter()
             .map(|term| self.lower_expr(term, &mut cx))
@@ -347,6 +347,9 @@ impl Lowerer<'_> {
         if !self.group_by_exprs(select, span)?.is_empty() || self.is_distinct(select, span)? {
             let construct = "GROUP BY or DISTINCT in a correlated scalar subquery";
             return Err(self.unsupported(construct, span));
+        }
+        if let Some(having) = &select.having {
+            return Err(self.unsupported("HAVING in a correlated scalar subquery", having.span()));
         }
         if contains_limit(input) {
             return Err(self.unsupported("correlated scalar subquery depending on LIMIT", span));

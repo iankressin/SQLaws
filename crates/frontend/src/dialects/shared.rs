@@ -40,6 +40,7 @@ pub(crate) enum Extension {
     ColumnAliasLists,
     Subqueries,
     SelectWithoutFrom,
+    Having,
     Arithmetic,
     DivisionChecks,
     Temporal,

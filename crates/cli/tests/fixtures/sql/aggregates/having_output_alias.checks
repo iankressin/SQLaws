@@ -1,0 +1,3 @@
+-- check: having.toml => error: unknown column
+--   text: units
+--   text: tests/fixtures/having_output_alias.sql:5:8
