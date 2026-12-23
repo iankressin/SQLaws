@@ -1,0 +1,2 @@
+-- check: derived_tables.toml => error: LATERAL
+--   text: c.customer_id

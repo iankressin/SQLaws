@@ -1,0 +1,7 @@
+tables = [
+  { name = "orders", columns = [
+    { name = "order_id", type = "int" },
+    { name = "quantity", type = "int" },
+    { name = "unit_price", type = "numeric(10,2)" },
+  ] },
+]

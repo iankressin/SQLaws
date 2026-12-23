@@ -35,8 +35,13 @@ pub(crate) enum Extension {
     ZeroOffset,
     ParameterLimit,
     JoinUsing,
+    JoinForms,
     MaterializedCte,
+    DerivedTables,
+    ColumnAliasLists,
     Subqueries,
+    SelectWithoutFrom,
+    Having,
     Arithmetic,
     DivisionChecks,
     Temporal,
@@ -53,6 +58,7 @@ pub(crate) enum Extension {
     ReservedColumnAliases,
     DescribeCasts,
     EraseExtremaModifier,
+    PerGroupLimit,
     RowExpressions,
 }
 

@@ -1,0 +1,2 @@
+-- check: having.toml => error: HAVING in a correlated scalar subquery
+--   text: tests/fixtures/having_correlated_scalar.sql:3:77

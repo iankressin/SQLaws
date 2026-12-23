@@ -1,0 +1,1 @@
+-- check: distinct_on.toml => error: row_number() outside a top-level rank filter

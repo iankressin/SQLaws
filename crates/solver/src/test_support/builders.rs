@@ -95,7 +95,7 @@ macro_rules! binary_operators {
 }
 
 binary_operators!(and => And, or => Or, eq => Eq, neq => Neq, gt => Gt, gte => Gte, lt => Lt,
-    lte => Lte, add => Add, sub => Sub);
+    lte => Lte, add => Add, sub => Sub, mul => Mul);
 
 pub(crate) fn filter(
     input: RelationalExpression,

@@ -8,12 +8,12 @@ use sqlws_ir::{
 };
 
 use super::super::analyze::Names;
+use super::super::expr::Aggregates;
 use super::super::expr::ExprCx;
 use super::super::functions::calls_aggregate;
 use super::super::integer::ProjectionType;
 use super::super::scope::{ColumnForm, FromScope};
 use super::super::{Lowerer, Result};
-use super::Aggregates;
 use crate::error::FrontendError;
 
 /// The clause whose expression `PostgreSQL` evaluates for each row an aggregate query reads.

@@ -95,6 +95,10 @@ pub(crate) fn numeric_sym(text: &str) -> SymNumericVal {
     numeric_literal_val(&numeric(text)).expect("numeric literal encodes")
 }
 
+pub(crate) fn finite_sym(value: Real) -> SymNumericVal {
+    SymNumericVal::finite(value, None)
+}
+
 pub(crate) fn numeric_val(text: Option<&str>) -> SymVal {
     let value = text.map_or_else(SymNumeric::null, |text| SymNumeric::non_null(numeric_sym(text)));
     SymVal::Numeric(value)

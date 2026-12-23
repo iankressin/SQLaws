@@ -1,9 +1,8 @@
 use sqlparser::ast::{CastKind, DataType, Expr, Spanned, TypedString, ValueWithSpan};
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{Literal, Numeric, ScalarExpression, SqlType, UnaryOp};
+use sqlws_ir::{BinaryOp, Literal, Numeric, ScalarExpression, SqlType, UnaryOp, expression_type};
 
-use super::analyze::ColumnBinding;
-use super::cast_type::{CastTarget, CastType, ExplicitCast};
+use super::cast_type::{CastTarget, CastType, Conversion, ExplicitCast};
 use super::decimal::numeric_value;
 use super::expr::ExprCx;
 use super::functions::range_type_named;
@@ -147,7 +146,7 @@ impl Lowerer<'_> {
             return Ok(ScalarExpression::Literal(Literal::Numeric(number)));
         }
         let grouped = self.grouped_scope(cx, span)?;
-        if sqlws_ir::expression_type(grouped.as_ref().unwrap_or(cx.scope), &value).ok().flatten()
+        if expression_type(grouped.as_ref().unwrap_or(cx.scope), &value).ok().flatten()
             == Some(column_type)
         {
             return Ok(value);
@@ -166,24 +165,40 @@ impl Lowerer<'_> {
         if let Some((text, text_span)) = single_quoted(operand) {
             return self.text_constant(target, text, text_span, span);
         }
-        if let Some(column) = self.bind_column(operand, cx.names)? {
-            return self.cast_column(column, target, cx);
-        }
-        let literal = match self.lower_expr(operand, cx)? {
-            ScalarExpression::Literal(literal) => Some(literal),
-            ScalarExpression::Unary { op: UnaryOp::Neg, expr } => {
-                negated_integer(&expr).filter(|_| target.ty == CastType::Numeric)
+        let column = self.bind_column(operand, cx.names)?;
+        let (value, source) = if let Some(column) = &column {
+            let source = expression_type(cx.scope, &column.target);
+            (cx.read_column(column.clone()), source)
+        } else {
+            let value = self.lower_expr(operand, cx)?;
+            if let Some(literal) = constant_operand(&value, target) {
+                return self.cast_literal(&literal, target, span);
             }
-            ScalarExpression::Unary { .. }
-            | ScalarExpression::Binary { .. }
-            | ScalarExpression::Parameter(_)
-            | ScalarExpression::Column(_) => None,
+            let grouped = self.grouped_scope(cx, span)?;
+            let source = expression_type(grouped.as_ref().unwrap_or(cx.scope), &value);
+            (value, source)
         };
-        let Some(literal) = literal else {
-            let construct = format!("cast of a non-constant expression to {}", target.ty);
-            return Err(self.unsupported(construct, operand.span()));
-        };
-        self.cast_literal(&literal, target, span)
+        // SQL: an ungrouped or ill-typed operand has no type to cast from, and it makes the whole
+        // query invalid. Plan validation reports that cause.
+        let Ok(source) = source else { return Ok(value) };
+        if column.is_some() && source.is_some_and(|source| target.keeps_temporal(source.sql)) {
+            return Ok(value);
+        }
+        match source.and_then(|source| target.conversion_from(source)) {
+            Some(Conversion::Unchanged) => Ok(value),
+            Some(Conversion::Widened) => Ok(widened(value)),
+            Some(Conversion::Rounded(op)) => Ok(ScalarExpression::unary(op, value)),
+            Some(Conversion::WidenedThenRounded(op)) => {
+                Ok(ScalarExpression::unary(op, widened(value)))
+            }
+            None => {
+                let (source, span) = column.map_or_else(
+                    || (String::from("a non-constant expression"), operand.span()),
+                    |column| (format!("column `{}`", column.reference), column.span),
+                );
+                Err(self.unsupported(format!("cast of {source} to {}", target.ty), span))
+            }
+        }
     }
 
     // PostgreSQL: a cast sets an undeclared parameter's type. Only the modifier,
@@ -216,22 +231,6 @@ impl Lowerer<'_> {
             return Ok(value);
         }
         self.cast_literal(literal, target, constant.span)
-    }
-
-    fn cast_column(
-        &self,
-        column: ColumnBinding,
-        target: CastTarget,
-        cx: &mut ExprCx<'_>,
-    ) -> Result<ScalarExpression> {
-        let source_type = cx.scope.resolve(&column.target).ok().map(|source| source.ty.sql);
-        let is_noop = target.is_identity_on_own_type()
-            && source_type.is_none_or(|ty| ty == target.ty.sql_type());
-        if !is_noop {
-            let construct = format!("cast of column `{}` to {}", column.reference, target.ty);
-            return Err(self.unsupported(construct, column.span));
-        }
-        Ok(cx.read_column(column))
     }
 
     fn cast_literal(
@@ -360,6 +359,26 @@ impl Lowerer<'_> {
         });
         converted.map(TemporalValue::expr).map_err(|source| self.temporal_error(source, span))
     }
+}
+
+fn constant_operand(value: &ScalarExpression, target: CastTarget) -> Option<Literal> {
+    match value {
+        ScalarExpression::Literal(literal) => Some(literal.clone()),
+        ScalarExpression::Unary { op: UnaryOp::Neg, expr } => {
+            negated_integer(expr).filter(|_| target.ty == CastType::Numeric)
+        }
+        ScalarExpression::Unary { .. }
+        | ScalarExpression::Binary { .. }
+        | ScalarExpression::Parameter(_)
+        | ScalarExpression::Column(_) => None,
+    }
+}
+
+// PostgreSQL: converts an integer to numeric exactly, as it does for the integer operand of
+// `integer + numeric`, so adding a numeric zero changes the type, keeps the value and keeps NULL.
+fn widened(value: ScalarExpression) -> ScalarExpression {
+    let zero = ScalarExpression::Literal(Literal::Numeric(Numeric::zero()));
+    ScalarExpression::binary(BinaryOp::Add, value, zero)
 }
 
 // PostgreSQL: folds unary minus chains applied to an integer constant into the constant, so

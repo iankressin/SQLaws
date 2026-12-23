@@ -30,6 +30,7 @@ fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
             (is_null(col("x")), "in"),
             (is_not_null(col("x")), "inn"),
             (add(col("x"), col("y")), "sum_xy"),
+            (mul(col("x"), add(col("y"), int_lit(-2))), "product"),
         ],
     );
     let expected = concat!(
@@ -39,7 +40,8 @@ fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
         r#"CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
         r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "tn", "#,
         r#"NOT "t""1"."f" AS "un", -"t""1"."x" AS "ug", "t""1"."x" IS NULL AS "in", "#,
-        r#""t""1"."x" IS NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy" "#,
+        r#""t""1"."x" IS NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy", "#,
+        r#""t""1"."x" * ("t""1"."y" + -2) AS "product" "#,
         r#"FROM "public"."a""b" AS "t""1""#,
     );
     db(&[("a\"b", "f bool, x int, y int", "")]).assert_renders(&plan, expected);
@@ -63,6 +65,22 @@ fn coalesce_renders_as_a_function_and_preserves_duplicates_and_empty_sums() {
     let totals = project(sum, vec![(total, "total")]);
     db.assert_replays(&totals, "total", "4");
     db.emptied().assert_replays(&totals, "total", "0");
+}
+
+#[test]
+fn rounding_casts_render_and_replay_with_ties_nulls_duplicates_and_no_rows() {
+    let db = db(&[("t", "x numeric(4,2)", "2.5; -2.5; 2.25; -2.25; 3.0; NULL; NULL")]);
+    let tenths = NumericTypmod::new(38, 1).expect("a valid typmod");
+    let items = vec![
+        (unary(UnaryOp::CastToInt, ucol("x")), "whole"),
+        (unary(UnaryOp::CastToNumeric(tenths), ucol("x")), "tenths"),
+    ];
+    let plan = project(scan("t", None), items);
+    let casts = r#"CAST("x" AS HUGEINT) AS "whole", CAST("x" AS numeric(38,1)) AS "tenths""#;
+    db.assert_renders(&plan, &format!(r#"SELECT {casts} FROM "public"."t""#));
+    let rounded = "3 2.5; -3 -2.5; 2 2.3; -2 -2.3; 3 3.0; NULL NULL; NULL NULL";
+    db.assert_replays(&plan, "whole tenths", rounded);
+    db.emptied().assert_replays(&plan, "whole tenths", "");
 }
 
 #[test]
@@ -221,6 +239,29 @@ fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
     );
     db.assert_renders(&plan, expected);
     db.assert_replays(&plan, "id total", "10 10; 20 7; 30 NULL");
+}
+
+#[test]
+fn render_sql_full_joins_keep_unmatched_rows_of_both_sides() {
+    let db = db(&[
+        ("t0", "k int, x int not null", "1 10; 1 11; 2 12; NULL 13"),
+        ("t1", "k int, y int not null", "1 20; 1 21; 3 22; NULL 23"),
+    ]);
+    let full = |on| {
+        let joined = join(JoinKind::Full, scan("t0", Some("a")), scan("t1", Some("b")), on);
+        project(joined, vec![(qcol("a", "x"), "x"), (qcol("b", "y"), "y")])
+    };
+    let plan = full(eq(qcol("a", "k"), qcol("b", "k")));
+    let expected = concat!(
+        r#"SELECT "a"."x" AS "x", "b"."y" AS "y" FROM "public"."t0" AS "a" "#,
+        r#"FULL JOIN "public"."t1" AS "b" ON ("a"."k" = "b"."k")"#,
+    );
+    db.assert_renders(&plan, expected);
+    let unmatched = "12 NULL; 13 NULL; NULL 22; NULL 23";
+    db.assert_replays(&plan, "x y", &format!("10 20; 10 21; 11 20; 11 21; {unmatched}"));
+    let disjoint = "10 NULL; 11 NULL; 12 NULL; 13 NULL; NULL 20; NULL 21; NULL 22; NULL 23";
+    db.assert_replays(&full(bool_lit(false)), "x y", disjoint);
+    db.emptied().assert_replays(&plan, "x y", "");
 }
 
 #[test]
@@ -406,10 +447,29 @@ fn duckdb_evaluates_rendered_mixed_int_numeric_arithmetic_and_sums_exactly() {
 fn renders_ordered_limit_with_hidden_qualified_key_and_explicit_nulls() {
     let (direction, nulls) = (SortDirection::Desc, NullPlacement::First);
     let key = OrderKey { expr: qcol("a", "k"), direction, nulls };
-    let limit = OrderedLimit { id: LimitId(1), count: 1, keys: vec![key] };
-    let limited = RelationalExpression::Limit { input: Box::new(scan("t", Some("a"))), limit };
-    let plan = project(limited, vec![(qcol("a", "x"), "x")]);
-    db(&[("t", "x int not null, k int", "1 9; 2 NULL")]).assert_replays(&plan, "x", "2");
+    let top = |partition, count| {
+        let limit = OrderedLimit { id: LimitId(1), partition, count, keys: vec![key.clone()] };
+        let limited = RelationalExpression::Limit { input: Box::new(scan("t", Some("a"))), limit };
+        project(limited, vec![(qcol("a", "x"), "x")])
+    };
+    db(&[("t", "x int not null, k int", "1 9; 2 NULL")]).assert_replays(&top(vec![], 1), "x", "2");
+
+    let teams = db(&[(
+        "t",
+        "g int, x int not null, k int",
+        "NULL 1 9; NULL 2 NULL; NULL 3 8; 1 4 5; 1 5 6; 1 6 4; 2 7 1",
+    )]);
+    for (count, expected) in [(0, ""), (1, "2; 5; 7"), (2, "1; 2; 4; 5; 7"), (9, "1;2;3;4;5;6;7")] {
+        teams.assert_replays(&top(vec![qcol("a", "g")], count), "x", expected);
+    }
+    teams.emptied().assert_replays(&top(vec![qcol("a", "g")], 1), "x", "");
+}
+
+#[test]
+fn renders_a_cutoff_per_group_without_sort_keys() {
+    let limit = OrderedLimit { id: LimitId(1), partition: vec![ucol("x")], count: 1, keys: vec![] };
+    let plan = RelationalExpression::Limit { input: Box::new(scan("t", None)), limit };
+    db(&[("t", "x int", "1; 1; NULL; NULL; 2")]).assert_replays(&plan, "x", "1; NULL; 2");
 }
 
 #[test]

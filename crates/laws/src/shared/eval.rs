@@ -75,6 +75,11 @@ fn unary(op: UnaryOp, value: CellValue) -> Result<CellValue, WorldError> {
         // SQL: three-valued logic: NOT NULL is NULL.
         UnaryOp::Not => Ok(truth_cell(truth(value)?.map(|known| !known))),
         UnaryOp::Neg => negate(value),
+        UnaryOp::CastToInt => cast(value, rounded_to_int),
+        UnaryOp::CastToNumeric(typmod) => cast(value, |number| {
+            let rounded = number.apply_typmod(typmod).map(CellValue::Numeric);
+            rounded.map_err(|_| WorldError::CastRaises { value: number.clone() })
+        }),
     }
 }
 
@@ -104,6 +109,7 @@ fn binary(
         BinaryOp::Like | BinaryOp::ILike => like(op, &left, &right),
         BinaryOp::Add => arithmetic(&left, &right, i128::checked_add, numeric_sum),
         BinaryOp::Sub => arithmetic(&left, &right, i128::checked_sub, numeric_difference),
+        BinaryOp::Mul => arithmetic(&left, &right, i128::checked_mul, numeric_product),
         BinaryOp::Coalesce | BinaryOp::When => Ok(right),
     }
 }
@@ -279,6 +285,29 @@ fn negate(value: CellValue) -> Result<CellValue, WorldError> {
     }
 }
 
+fn cast(
+    value: CellValue,
+    convert: impl FnOnce(&Numeric) -> Result<CellValue, WorldError>,
+) -> Result<CellValue, WorldError> {
+    // SQL: a cast of NULL is NULL.
+    if value.is_null() {
+        return Ok(CellValue::Null);
+    }
+    let CellValue::Numeric(number) = &value else {
+        return Err(WorldError::NotArithmetic { value });
+    };
+    convert(number)
+}
+
+// PostgreSQL: integers hold no NaN or infinity, so casting one raises an error.
+fn rounded_to_int(number: &Numeric) -> Result<CellValue, WorldError> {
+    let Numeric::Finite(decimal) = number else {
+        return Err(WorldError::CastRaises { value: number.clone() });
+    };
+    let rounded = decimal.round_to_scale(0).ok().and_then(|whole| whole.to_i128_if_integer());
+    rounded.map(CellValue::Int).ok_or(WorldError::Overflow)
+}
+
 // SQL: arithmetic is NULL when an operand is NULL; int with numeric computes in numeric.
 fn arithmetic(
     left: &CellValue,
@@ -326,13 +355,27 @@ fn numeric_sum(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
     }
 }
 
+// PostgreSQL: numeric multiplication is NaN when an operand is NaN or an infinity meets zero,
+// an infinity with the sign of the product when an operand is one, and the product otherwise.
+fn numeric_product(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
+    if let (Numeric::Finite(left), Numeric::Finite(right)) = (left, right) {
+        let product = Total::of_decimal(left)?.times(Total::of_decimal(right)?)?;
+        return Ok(Numeric::Finite(product.to_decimal()?));
+    }
+    let signs = [left, right].map(|number| number.cmp(&Numeric::zero()));
+    if [left, right].contains(&&Numeric::NaN) || signs.contains(&Ordering::Equal) {
+        return Ok(Numeric::NaN);
+    }
+    Ok(if signs[0] == signs[1] { Numeric::Infinity } else { Numeric::NegInfinity })
+}
+
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::BinaryOp::{Add, And, Coalesce, Gte, Lte, Or, Sub, TextBefore, When};
-    use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
+    use sqlws_ir::BinaryOp::{Add, And, Coalesce, Gte, Lte, Mul, Or, Sub, TextBefore, When};
+    use sqlws_ir::UnaryOp::{CastToInt, CastToNumeric, IsNotNull, IsNull, Neg, Not};
     use sqlws_ir::{
-        CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, Row, ScalarExpression,
-        TableName, Timestamp,
+        CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, NumericTypmod, Row,
+        ScalarExpression, TableName, Timestamp,
     };
 
     use super::{passes, strictly_less};
@@ -515,6 +558,8 @@ mod tests {
             (unary(IsNull, a()), Ok(true)),
             (unary(IsNotNull, a()), Ok(false)),
             (unary(IsNull, binary(Add, a(), int(1))), Ok(true)),
+            (unary(IsNull, binary(Mul, a(), int(0))), Ok(true)),
+            (unary(IsNull, binary(Mul, number("NaN"), a())), Ok(true)),
             (not(lt(a(), int(1))), Ok(false)),
             (not(neq(a(), int(1))), Ok(false)),
             (unary(IsNull, unary(Neg, a())), Ok(true)),
@@ -555,6 +600,82 @@ mod tests {
         OnRow(&[("a", CellValue::Int(i128::MIN))]).check([
             (eq(minus_a(), int(0)), overflow.clone()),
             (lt(binary(Sub, column("a"), int(1)), int(0)), overflow),
+        ]);
+    }
+
+    #[test]
+    fn products_follow_postgres_for_every_kind_sign_and_type_pair() {
+        let values = ["-Infinity", "-2.5", "0", "2.5", "Infinity", "NaN"];
+        let products = [
+            ["Infinity", "Infinity", "NaN", "-Infinity", "-Infinity", "NaN"],
+            ["Infinity", "6.25", "0", "-6.25", "-Infinity", "NaN"],
+            ["NaN", "0", "0", "0", "NaN", "NaN"],
+            ["-Infinity", "-6.25", "0", "6.25", "Infinity", "NaN"],
+            ["-Infinity", "-Infinity", "NaN", "Infinity", "Infinity", "NaN"],
+            ["NaN", "NaN", "NaN", "NaN", "NaN", "NaN"],
+        ];
+        for (left, row) in values.into_iter().zip(products) {
+            OnRow(&[]).check(values.into_iter().zip(row).map(|(right, product)| {
+                (eq(binary(Mul, number(left), number(right)), number(product)), Ok(true))
+            }));
+        }
+        OnRow(&[]).check([
+            (eq(binary(Mul, int(-3), int(4)), int(-12)), Ok(true)),
+            (eq(binary(Mul, int(3), number("1.25")), number("3.75")), Ok(true)),
+            (eq(binary(Mul, number("-Infinity"), int(-2)), number("Infinity")), Ok(true)),
+            (eq(binary(Mul, int(0), number("Infinity")), number("NaN")), Ok(true)),
+        ]);
+        let doubled = eq(binary(Mul, column("a"), int(2)), int(0));
+        for largest in
+            [CellValue::Int(i128::MAX), CellValue::Numeric(Numeric::from_i128(i128::MAX))]
+        {
+            OnRow(&[("a", largest)]).check([(doubled.clone(), Err(WorldError::Overflow))]);
+        }
+    }
+
+    #[test]
+    fn casts_round_half_away_from_zero_and_reject_values_the_type_cannot_hold() {
+        let fixed = |precision, scale| {
+            CastToNumeric(NumericTypmod::new(precision, scale).expect("a valid typmod"))
+        };
+        let results = [
+            (CastToInt, "2.5", "3"),
+            (CastToInt, "-2.5", "-3"),
+            (CastToInt, "2.4", "2"),
+            (CastToInt, "-0.4", "0"),
+            (fixed(3, 2), "1.005", "1.01"),
+            (fixed(3, 2), "-1.005", "-1.01"),
+            (fixed(3, 2), "9.994", "9.99"),
+            (fixed(3, 2), "NaN", "NaN"),
+            (fixed(2, -3), "12500", "13000"),
+            (fixed(2, -3), "499", "0"),
+        ];
+        OnRow(&[]).check(results.map(|(cast, operand, expected)| {
+            (eq(unary(cast, number(operand)), number(expected)), Ok(true))
+        }));
+        let raising = [
+            (CastToInt, "NaN"),
+            (CastToInt, "Infinity"),
+            (CastToInt, "-Infinity"),
+            (fixed(3, 2), "9.995"),
+            (fixed(3, 2), "-9.995"),
+            (fixed(3, 2), "Infinity"),
+            (fixed(3, 2), "-Infinity"),
+            (fixed(2, -3), "99500"),
+        ];
+        OnRow(&[]).check(raising.map(|(cast, operand)| {
+            let error = WorldError::CastRaises { value: numeric(operand) };
+            (unary(IsNull, unary(cast, number(operand))), Err(error))
+        }));
+        let too_wide = number(&"9".repeat(40));
+        OnRow(&[("missing", CellValue::Null)]).check([
+            (unary(IsNull, unary(CastToInt, column("missing"))), Ok(true)),
+            (unary(IsNull, unary(fixed(3, 2), column("missing"))), Ok(true)),
+            (unary(IsNull, unary(CastToInt, too_wide)), Err(WorldError::Overflow)),
+            (
+                unary(IsNull, unary(CastToInt, text("1"))),
+                Err(WorldError::NotArithmetic { value: text_cell("1") }),
+            ),
         ]);
     }
 

@@ -10,7 +10,7 @@ use sqlws_frontend::application::{
     SchemaInput, Value, prepare, prepare_with_loader,
 };
 use sqlws_frontend::{
-    FrontendError, NumericError, PreparedQuery, SchemaSpec, TextSpan, directive_laws,
+    Cutoff, FrontendError, NumericError, PreparedQuery, SchemaSpec, TextSpan, directive_laws,
     parse_schema_toml, prepare_query_with_loader,
 };
 use sqlws_ir::{
@@ -293,7 +293,7 @@ fn separate_laws_check_cutoffs_at_bind_time_on_both_sides() {
             let expected = FrontendError::InsufficientCutoffBound {
                 law: LawName::new("same_as"),
                 reference: path.map(str::to_owned),
-                limit: 3,
+                cutoff: Cutoff::Limit(3),
                 bound: bound.unwrap_or_else(|| schema.default_max_bound()),
                 required: VerificationBound::new(4),
                 span: TextSpan { offset: 0, len: sql.len() },

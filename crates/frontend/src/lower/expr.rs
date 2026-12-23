@@ -4,15 +4,28 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlType, UnaryOp};
 
-use super::aggregate::{Aggregates, SelectAggregates};
+use super::aggregate::{RowClause, SelectAggregates};
 use super::analyze::{ColumnBinding, Names, sql_type};
 use super::coalesce::is_coalesce;
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
 use super::rewrite::{negated_if, unwrap_nested};
-use super::scope::FromScope;
+use super::scope::{ColumnForm, FromScope};
 use super::{Lowerer, Result, is_bare_comparison};
 use crate::dialects::Extension;
 use crate::schema::OpaqueNulls;
+
+/// The aggregates an expression may call. HAVING runs after grouping, so it reads only grouping
+/// columns, shares the aggregates of the SELECT list and types its operands by the grouped output.
+pub(super) enum Aggregates<'c> {
+    Rejected,
+    Select(&'c mut SelectAggregates),
+    Having(&'c mut SelectAggregates),
+    /// The expression feeds an aggregate or a grouping key, and records the form of each column.
+    Above {
+        clause: RowClause,
+        forms: &'c mut Vec<ColumnForm>,
+    },
+}
 
 pub(super) struct ExprCx<'c> {
     pub(super) scope: &'c OutputSchema,
@@ -23,11 +36,17 @@ pub(super) struct ExprCx<'c> {
 impl ExprCx<'_> {
     pub(super) fn read_column(&mut self, column: ColumnBinding) -> ScalarExpression {
         match &mut self.aggs {
-            Aggregates::Unavailable => {}
-            Aggregates::Select(aggs) => aggs.record_column(column.clone()),
+            Aggregates::Rejected => {}
+            Aggregates::Select(aggs) | Aggregates::Having(aggs) => {
+                aggs.record_column(column.clone());
+            }
             Aggregates::Above { forms, .. } => forms.push(column.form),
         }
-        ScalarExpression::Column(column.target)
+        column.target
+    }
+
+    pub(super) const fn in_having(&self) -> bool {
+        matches!(self.aggs, Aggregates::Having(_))
     }
 }
 
@@ -39,17 +58,20 @@ impl Lowerer<'_> {
         from_scope: &FromScope,
         aggs: Option<&mut SelectAggregates>,
     ) -> Result<ScalarExpression> {
-        let aggs = aggs.map_or(Aggregates::Unavailable, Aggregates::Select);
+        let aggs = aggs.map_or(Aggregates::Rejected, Aggregates::Select);
         self.lower_expr(expr, &mut ExprCx { scope, names: Names::Local(from_scope), aggs })
     }
 
     pub(super) fn lower_expr(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<ScalarExpression> {
         let expr = unwrap_nested(expr);
         if let Some(column) = self.bind_column(expr, cx.names)? {
+            if let Aggregates::Having(aggs) = &cx.aggs {
+                aggs.require_grouped(self, &column, cx.scope)?;
+            }
             return Ok(cx.read_column(column));
         }
         // PostgreSQL: matches an expression with the grouping keys before its operands.
-        if let Aggregates::Select(aggs) = &cx.aggs
+        if let Aggregates::Select(aggs) | Aggregates::Having(aggs) = &cx.aggs
             && aggs.groups_expressions()
             && let Some(key) = aggs.grouping_key(self, expr, cx.names.scope())
         {
@@ -82,6 +104,9 @@ impl Lowerer<'_> {
             }
             Expr::Cast { .. } | Expr::TypedString(_) => self.lower_typed_constant(expr, cx),
             Expr::Function(func) => self.lower_function_expr(func, span, cx),
+            Expr::Subquery(query) => {
+                self.scalar_value(query, cx.names.scope()).map(|value| value.expr.clone())
+            }
             _ => Err(self.unsupported("unsupported expression", span)),
         }
     }
@@ -92,11 +117,22 @@ impl Lowerer<'_> {
         span: Span,
     ) -> Result<Option<OutputSchema>> {
         match &cx.aggs {
-            Aggregates::Select(aggs) if aggs.is_aggregate() => {
+            Aggregates::Select(aggs) | Aggregates::Having(aggs) if aggs.is_aggregate() => {
                 aggs.output_schema(self, span).map(Some)
             }
-            Aggregates::Unavailable | Aggregates::Select(_) | Aggregates::Above { .. } => Ok(None),
+            Aggregates::Rejected
+            | Aggregates::Select(_)
+            | Aggregates::Having(_)
+            | Aggregates::Above { .. } => Ok(None),
         }
+    }
+
+    pub(super) fn operand_scope(
+        &self,
+        cx: &ExprCx<'_>,
+        span: Span,
+    ) -> Result<Option<OutputSchema>> {
+        if cx.in_having() { self.grouped_scope(cx, span) } else { Ok(None) }
     }
 
     pub(super) fn comparison_scope(
@@ -107,7 +143,7 @@ impl Lowerer<'_> {
         if self.dialect.max_decimal_precision().is_some() {
             self.grouped_scope(cx, span)
         } else {
-            Ok(None)
+            self.operand_scope(cx, span)
         }
     }
 
@@ -194,6 +230,12 @@ impl Lowerer<'_> {
                     return Err(self.unsupported("unparenthesized chained comparison", span));
                 }
                 let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
+                if [left, right].iter().any(|side| matches!(unwrap_nested(side), Expr::Subquery(_)))
+                {
+                    let types =
+                        operands.each_ref().map(|v| self.operand_type(v, cx.scope, sql_type));
+                    self.reject_opaque(types, "opaque scalar comparison operand", span)?;
+                }
                 let grouped = self.comparison_scope(cx, span)?;
                 self.lower_comparison(
                     comparison,
@@ -207,11 +249,11 @@ impl Lowerer<'_> {
             {
                 Err(self.unsupported(format!("ambiguous `{op}` on two untyped literals"), span))
             }
-            OperatorKind::Arithmetic(op) => self.lower_operator(op, [left, right], cx),
+            OperatorKind::Arithmetic(op) => self.lower_operator(op, [left, right], span, cx),
             OperatorKind::Logical(op) => {
                 self.expect_type(left, SqlType::Bool)?;
                 self.expect_type(right, SqlType::Bool)?;
-                self.lower_operator(op, [left, right], cx)
+                self.lower_operator(op, [left, right], span, cx)
             }
         }
     }
@@ -220,11 +262,14 @@ impl Lowerer<'_> {
         &self,
         op: BinaryOp,
         [left, right]: [&Expr; 2],
+        span: Span,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
         let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
+        let grouped = self.operand_scope(cx, span)?;
+        let scope = grouped.as_ref().unwrap_or(cx.scope);
         let [left, right] =
-            self.resolve_operands(operands, cx.scope, Self::resolve_arithmetic_operand)?;
+            self.resolve_operands(operands, scope, Self::resolve_arithmetic_operand)?;
         Ok(ScalarExpression::binary(op, left, right))
     }
 
@@ -240,11 +285,15 @@ impl Lowerer<'_> {
         self.reject_clock_function(func, span)?;
         match &mut cx.aggs {
             Aggregates::Select(aggs) => aggs.aggregate(self, func, None, cx.names.scope()),
+            Aggregates::Having(aggs) => {
+                let column = aggs.order_aggregate(self, func, cx.names.scope())?;
+                Ok(ScalarExpression::Column(column))
+            }
             Aggregates::Above { clause, .. } => Err(self.unsupported_row_function(func, *clause)),
-            Aggregates::Unavailable if func.over.is_some() => {
+            Aggregates::Rejected if func.over.is_some() => {
                 Err(self.unsupported("window function (OVER)", span))
             }
-            Aggregates::Unavailable => {
+            Aggregates::Rejected => {
                 Err(self.unsupported(format!("function `{}` outside SELECT", func.name), span))
             }
         }

@@ -214,6 +214,7 @@ fn join_keyword(kind: JoinKind) -> &'static str {
     match kind {
         JoinKind::Inner => "INNER JOIN",
         JoinKind::Left => "LEFT JOIN",
+        JoinKind::Full => "FULL JOIN",
         JoinKind::Semi => "SEMI JOIN",
         JoinKind::Anti => "ANTI JOIN",
     }
@@ -265,6 +266,19 @@ fn column_scope_for_source<'a>(source: &Rel, rewrites: &'a Rewrites) -> ColumnSc
 }
 
 fn render_limit(limit: &OrderedLimit, scope: ColumnScope<'_>) -> String {
+    let order = render_order(limit, scope);
+    if limit.partition.is_empty() {
+        return format!("{order} LIMIT {}", limit.count);
+    }
+    let partition = comma_separated(limit.partition.iter().map(|key| render_scalar(key, scope)));
+    let window = format!("PARTITION BY {partition}{order}");
+    format!(" QUALIFY row_number() OVER ({window}) <= {}", limit.count)
+}
+
+fn render_order(limit: &OrderedLimit, scope: ColumnScope<'_>) -> String {
+    if limit.keys.is_empty() {
+        return String::new();
+    }
     let keys = comma_separated(limit.keys.iter().map(|key| {
         let mut expr = render_scalar(&key.expr, scope);
         if matches!(key.expr, ScalarExpression::Literal(_)) {
@@ -272,7 +286,7 @@ fn render_limit(limit: &OrderedLimit, scope: ColumnScope<'_>) -> String {
         }
         format!("{expr} {} {}", key.direction, key.nulls)
     }));
-    format!(" ORDER BY {keys} LIMIT {}", limit.count)
+    format!(" ORDER BY {keys}")
 }
 
 fn render_where_clause(predicates: &[&ScalarExpression], scope: ColumnScope<'_>) -> String {
@@ -302,7 +316,9 @@ impl SqlDialect for DuckDb<'_> {
 }
 
 fn render_scalar(expr: &ScalarExpression, scope: ColumnScope<'_>) -> String {
-    InDialect(expr, &DuckDb { scope }).to_string()
+    let sql = InDialect(expr, &DuckDb { scope }).to_string();
+    // DuckDB: INT has 32 bits, and the oracle stores integers as HUGEINT.
+    sql.replace(" AS INT)", " AS HUGEINT)")
 }
 
 fn render_column_ref(col_ref: &ColumnRef, scope: ColumnScope<'_>) -> String {

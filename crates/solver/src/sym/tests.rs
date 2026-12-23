@@ -1,7 +1,7 @@
 use crate::test_support::TriBool::{False, True, Unknown};
 use crate::test_support::*;
 
-use super::{NumericKind, SymBool, SymInt, SymTable, SymVal, sum_numerics};
+use super::{NumericKind, SymBool, SymInt, SymTable, SymVal, rounding_limit_domain, sum_numerics};
 
 fn assert_zero_payload(null: &SymVal) {
     match null {
@@ -224,6 +224,60 @@ fn equality_negation_addition_and_subtraction_follow_postgresql_special_value_ru
         assert_numeric_eq(&left.add(&right), sum);
         assert_numeric_eq(&left.sub(&right), difference);
     }
+}
+
+#[test]
+fn multiplication_follows_postgresql_for_every_pair_of_kinds_signs_and_zero() {
+    let values = ["-Infinity", "-2.5", "0", "2.5", "Infinity", "NaN"];
+    let products = [
+        ["Infinity", "Infinity", "NaN", "-Infinity", "-Infinity", "NaN"],
+        ["Infinity", "6.25", "0", "-6.25", "-Infinity", "NaN"],
+        ["NaN", "0", "0", "0", "NaN", "NaN"],
+        ["-Infinity", "-6.25", "0", "6.25", "Infinity", "NaN"],
+        ["-Infinity", "-Infinity", "NaN", "Infinity", "Infinity", "NaN"],
+        ["NaN", "NaN", "NaN", "NaN", "NaN", "NaN"],
+    ];
+    for (left, row) in values.into_iter().zip(products) {
+        for (right, product) in values.into_iter().zip(row) {
+            let actual = numeric_sym(left).mul(&numeric_sym(right)).expect("short product");
+            assert_numeric_eq(&actual, product);
+        }
+    }
+}
+
+#[test]
+fn only_products_beyond_postgresql_scale_round_and_never_past_zero() {
+    let tiny = |digits: usize| format!("0.{}1", "0".repeat(digits - 1));
+    let free = || finite_sym(Real::new_const("free"));
+    let product = |left: &SymNumericVal, right: &SymNumericVal| left.mul(right).expect("product");
+    for (left, right, exact) in [
+        (numeric_sym(&tiny(8_000)), numeric_sym(&tiny(8_383)), true),
+        (free(), numeric_sym("12"), true),
+        (product(&free(), &free()), numeric_sym("10"), true),
+        (free().add(&numeric_sym("1.5")), numeric_sym("2"), true),
+        (free(), numeric_sym("1.5"), false),
+        (numeric_sym("1.5").negate(), free(), false),
+        (free(), free(), false),
+    ] {
+        let unrounded = Real::mul(&[&left.finite, &right.finite]);
+        let digits = (left.digits, right.digits);
+        assert_eq!(product(&left, &right).finite == unrounded, exact, "{digits:?}");
+    }
+    let too_fine = numeric_sym(&tiny(16_383)).mul(&numeric_sym("0.1"));
+    assert!(matches!(too_fine, Err(SolverError::Inconclusive { .. })));
+
+    let squared = product(&free(), &free()).finite;
+    let opposite = product(&free().negate(), &free()).finite;
+    let (free, zero) = (free().finite, real_zero());
+    for impossible in [
+        squared.lt(&zero),
+        Bool::and(&[&free.eq(&zero), &squared.eq(&zero).not()]),
+        opposite.eq(squared.unary_minus()).not(),
+    ] {
+        assert_unsat([rounding_limit_domain(), impossible]);
+    }
+    let vanishes = Bool::and(&[&free.eq(&zero).not(), &squared.eq(&zero)]);
+    assert_eq!(check(&[rounding_limit_domain()], [vanishes]), SatResult::Sat);
 }
 
 type SumRow<'a> = (bool, Option<&'a str>);
