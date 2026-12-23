@@ -5,9 +5,10 @@ use sqlparser::ast::{Expr, Spanned};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
     BinaryOp, ColumnRef, ColumnType, IrError, OutputSchema, RelationalExpression, ScalarExpression,
-    SqlType, UnaryOp, expression_type, validate_plan,
+    SqlType, TableQualifier, UnaryOp, expression_type, validate_plan,
 };
 
+use crate::error::FrontendError;
 use crate::temporal::TextCollation;
 
 use super::scope::{BoundColumn, ColumnForm, FromScope};
@@ -31,6 +32,14 @@ impl<'s> Names<'s> {
     pub(super) const fn scope(self) -> &'s FromScope {
         match self {
             Self::Local(scope) | Self::Correlated { inner: scope, .. } => scope,
+        }
+    }
+
+    fn finds(self, column: &ColumnRef) -> bool {
+        let finds = |scope: &FromScope| !matches!(scope.lookup(column), Ok(None));
+        match self {
+            Self::Local(scope) => finds(scope),
+            Self::Correlated { inner, outer, .. } => finds(inner) || finds(outer),
         }
     }
 
@@ -66,10 +75,48 @@ impl Lowerer<'_> {
         {
             self.check_qualifier(names.scope(), table, parts.len() - 1, span)?;
         }
+        self.reject_sibling_column(&reference, names, span)?;
         let form = names.scope().column_form(&reference);
         let target =
             names.resolve(reference.clone()).map_err(|source| self.ir_error(source, span))?;
         Ok(Some(ColumnBinding { reference, target, form, span }))
+    }
+
+    // PostgreSQL: a subquery in FROM sees earlier FROM items only when it is marked LATERAL.
+    fn reject_sibling_column(
+        &self,
+        column: &ColumnRef,
+        names: Names<'_>,
+        span: Span,
+    ) -> Result<()> {
+        let reads = |sibling: &FromScope| {
+            matches!(sibling.lookup(column), Ok(Some(_)) | Err(IrError::AmbiguousColumn(_)))
+        };
+        if self.siblings.iter().any(reads) && !names.finds(column) {
+            return Err(self.requires_lateral(column, span));
+        }
+        Ok(())
+    }
+
+    pub(super) fn wildcard_error(
+        &self,
+        source: IrError,
+        qualifier: &TableQualifier,
+        span: Span,
+    ) -> FrontendError {
+        let mut siblings = self.siblings.iter();
+        if matches!(source, IrError::UnknownTable(_))
+            && siblings.any(|sibling| sibling.qualified(qualifier).is_ok())
+        {
+            return self.requires_lateral(qualifier, span);
+        }
+        self.ir_error(source, span)
+    }
+
+    fn requires_lateral(&self, reference: impl Display, span: Span) -> FrontendError {
+        let construct =
+            format!("reference to `{reference}` from a subquery in FROM (requires LATERAL)");
+        self.unsupported(construct, span)
     }
 
     pub(super) fn require_column(

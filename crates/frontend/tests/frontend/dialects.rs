@@ -300,6 +300,23 @@ fn presto_rejects_foreign_syntax_and_requires_aliases_for_computed_outputs() {
 }
 
 #[test]
+fn presto_rejects_from_subqueries_and_column_alias_lists() {
+    let schema = presto();
+    for [sql, construct, spanned] in rows(
+        "
+SELECT t.id FROM (SELECT id FROM offers) t | subquery in FROM in presto | SELECT id FROM offers
+SELECT o.id FROM offers o JOIN (SELECT id FROM offers) t ON o.id = t.id | subquery in FROM in presto | SELECT id FROM offers
+SELECT a FROM offers AS o (a) | column alias list in presto | o (a
+WITH t (a) AS (SELECT id FROM offers) SELECT a FROM t | column alias list in presto | t (a
+",
+    ) {
+        let error = schema.lower_sql(sql).expect_err(sql);
+        assert_eq!(error.to_string(), format!("unsupported SQL construct: {construct}"), "{sql}");
+        assert_eq!(span_text(sql, &error), spanned, "{sql}");
+    }
+}
+
+#[test]
 fn presto_token_errors_preserve_original_byte_offsets() {
     let schema = presto();
     let sql = "SELECT price FROM offers WHERE price IS NOT NULL -- note\r OR TRUE";
