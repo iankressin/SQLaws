@@ -6,7 +6,7 @@ pub use sqlws_laws::{Call, TableRef, Value, calls};
 
 pub use crate::axioms::{AxiomCall, LawCall};
 use crate::directives::QueryDirectives;
-use crate::error::FrontendError;
+use crate::error::{BoundSource, FrontendError};
 use crate::lower::Parameters;
 pub use crate::lower::{ParameterSpec, ResolvedParameter};
 use crate::prepare::{DeclaredLaw, LawInputs, PreparedQuery, without_references};
@@ -82,7 +82,7 @@ impl<'a> ApplicationQuery<'a> {
         bound: Option<VerificationBound>,
         load: impl FnMut(&str) -> io::Result<String>,
     ) -> Result<PreparedQuery, FrontendError> {
-        self.0.bind(bound, load)
+        self.0.bind(bound, BoundSource::Application, load)
     }
 }
 

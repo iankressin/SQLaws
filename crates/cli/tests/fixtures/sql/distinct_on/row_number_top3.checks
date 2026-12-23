@@ -1,5 +1,6 @@
--- check: distinct_on.toml => error: --bound 4
+-- check: distinct_on.toml => error: Add `-- @bound 4` to the query file, or pass `--bound 4` for this run.
 --   text: deterministic
 --   text: bound 3
--- check: distinct_on.toml --bound 3 => error: --bound 4
+-- check: distinct_on.toml --bound 3 => error: Set the bound to at least 4 (`--bound 4`).
+--   no text: Add `-- @bound
 -- check: distinct_on.toml --bound 4 => Proven

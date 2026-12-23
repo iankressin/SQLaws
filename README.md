@@ -711,7 +711,7 @@ Use `--bound N` to set the maximum rows per table for this run. The CLI flag tak
 | `1` | At least one law failed. The report shows the mismatch or a counterexample. |
 | `2` | The check could not finish. Possible causes include an insufficient bound for a cutoff, an inconclusive comparison, invalid input, unsupported SQL, a file error or a solver error. |
 
-For an insufficient bound, `sqlws check` leaves stdout empty and reports the law, the affected query or reference, the cutoff and a suggested `--bound` on stderr. If the required bound exceeds the platform maximum, the message gives that maximum. sqlws never raises the bound automatically. Remove a lower CLI override if you want the file’s `-- @bound` to take effect.
+For an insufficient bound, `sqlws check` leaves stdout empty. On stderr it reports the law, the affected query or reference, the cutoff and a sufficient bound. The message suggests a `-- @bound` line for the checked file or `--bound` for one run. If you passed `--bound`, it suggests only the flag. If the required bound exceeds the platform maximum, the message gives that maximum. sqlws never raises the bound automatically. Remove a lower CLI override if you want the file’s `-- @bound` to take effect.
 
 ### Application commands
 
