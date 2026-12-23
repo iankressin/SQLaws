@@ -103,6 +103,12 @@ fn query_where(plan: &RelationalExpression) -> Option<(&RelationalExpression, &S
         | RelationalExpression::Distinct { input }
         | RelationalExpression::Project { input, .. }
         | RelationalExpression::Aggregate { input, .. } => query_where(input),
+        // SQL: HAVING drops groups, not input rows.
+        RelationalExpression::Filter { input, .. }
+            if matches!(input.as_ref(), RelationalExpression::Aggregate { .. }) =>
+        {
+            query_where(input)
+        }
         RelationalExpression::Filter { input, predicate } => Some((input, predicate)),
         // SQL: each input of UNION ALL has its own WHERE, so no condition holds for every row.
         RelationalExpression::UnionAll { .. }
@@ -202,6 +208,14 @@ mod tests {
     }
 
     fn status_counts(input: RelationalExpression, scope: Option<&str>) -> RelationalExpression {
+        status_counts_having(input, scope, None)
+    }
+
+    fn status_counts_having(
+        input: RelationalExpression,
+        scope: Option<&str>,
+        having: Option<ScalarExpression>,
+    ) -> RelationalExpression {
         let status = ColumnName::new("status");
         let status = match scope {
             Some(alias) => ColumnRef::qualified(RelationName::new(alias), status),
@@ -213,7 +227,11 @@ mod tests {
             group_by: vec![status.clone()],
             aggregates: vec![count],
         };
-        project(counted, &[(ScalarExpression::Column(status), "status"), (column("n"), "n")])
+        let groups = match having {
+            Some(predicate) => filter(counted, predicate),
+            None => counted,
+        };
+        project(groups, &[(ScalarExpression::Column(status), "status"), (column("n"), "n")])
     }
 
     fn where_status_is_one() -> RelationalExpression {
@@ -295,6 +313,34 @@ mod tests {
             if expected.is_empty() {
                 assert_eq!(rows.table(), Some(&TableName::public("transactions")));
             }
+            assert_eq!(rows.into_plan(), input_filtered_by(expected));
+        }
+    }
+
+    #[test]
+    fn having_keeps_no_condition_and_leaves_where_in_place() {
+        let where_positive = || filter(scan("transactions", None), gt(column("status"), int(0)));
+        let repeated = || gt(column("n"), int(1));
+        let status_is_one = || eq(column("status"), int(1));
+        let positive = || vec![gt(input_column("status"), int(0))];
+        let grouped = |input, having| status_counts_having(input, None, Some(having));
+        let renamed = RelationalExpression::Rename {
+            input: Box::new(grouped(where_positive(), repeated())),
+            alias: RelationName::new("transactions"),
+        };
+        let from_cte = project(filter(renamed, status_is_one()), &[(column("n"), "n")]);
+        let catalog = catalog();
+        let cases = [
+            (grouped(where_positive(), repeated()), positive()),
+            (grouped(where_positive(), status_is_one()), positive()),
+            (grouped(scan("transactions", None), repeated()), vec![]),
+            (grouped(scan("transactions", None), status_is_one()), vec![]),
+            (from_cte, vec![]),
+        ];
+
+        for (query, expected) in cases {
+            let filtered = bind(query, Form::Law, true).unwrap();
+            let rows = filtered.apply(table_relation(&catalog, "transactions")).unwrap();
             assert_eq!(rows.into_plan(), input_filtered_by(expected));
         }
     }

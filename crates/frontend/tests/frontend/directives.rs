@@ -1266,6 +1266,9 @@ fn returns_keeps_integer_width_through_nested_arithmetic_before_sum() {
         ("-(-2147483648) + team_id", SqlType::Numeric),
         ("-(NULL::integer)", SqlType::Int),
         ("(NULL::bigint)::int + team_id", SqlType::Int),
+        ("team_id * 2", SqlType::Int),
+        ("2147483648 * team_id", SqlType::Numeric),
+        ("team_id * (1 + -(NULL::int8))", SqlType::Numeric),
     ] {
         let query =
             format!("WITH c AS (SELECT {expr} AS n FROM players) SELECT SUM(n) AS s FROM c");

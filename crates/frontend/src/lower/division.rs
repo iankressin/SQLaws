@@ -2,7 +2,7 @@ mod ratio;
 
 use sqlparser::ast::{
     BinaryOperator, CastKind, DataType, Expr, Ident, ObjectNamePart, Query, SelectItem, SetExpr,
-    Spanned, TableWithJoins, Value, ValueWithSpan,
+    Spanned, TableFactor, TableWithJoins, Value, ValueWithSpan,
 };
 use sqlws_ir::{ColumnName, ZeroDivisorSite};
 
@@ -56,6 +56,9 @@ impl Lowerer<'_> {
         {
             let unsupported = "division with WITH, ORDER BY, LIMIT or DISTINCT";
             return Err(self.unsupported(unsupported, span));
+        }
+        if select.from.iter().any(reads_subquery) {
+            return Err(self.unsupported("division over a subquery in FROM", span));
         }
         let mut divisions = Vec::new();
         let output = &mut select.projection;
@@ -116,7 +119,7 @@ impl Lowerer<'_> {
         {
             return Ok((expr, None));
         }
-        self.reject_call_modifiers(func, "NULLIF FILTER clause")?;
+        self.reject_call_modifiers(func, Some("NULLIF FILTER clause"))?;
         let [value, guard] = self.binary_arguments(func, "NULLIF")?;
         Ok((value, Some(guard)))
     }
@@ -137,6 +140,15 @@ impl Lowerer<'_> {
         }
         Ok(inner)
     }
+}
+
+fn reads_subquery(tables: &TableWithJoins) -> bool {
+    let joined = tables.joins.iter().map(|join| &join.relation);
+    std::iter::once(&tables.relation).chain(joined).any(|factor| {
+        matches!(factor, TableFactor::Derived { .. })
+            || matches!(factor, TableFactor::NestedJoin { table_with_joins, .. }
+                if reads_subquery(table_with_joins))
+    })
 }
 
 fn bare_null(expr: &Expr) -> bool {

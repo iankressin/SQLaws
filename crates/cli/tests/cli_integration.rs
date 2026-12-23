@@ -80,7 +80,7 @@ impl FixtureProject {
     }
 
     fn stage(&self) -> Vec<String> {
-        let sources = ["sql", "checks", "toml"]
+        let sources = ["sql", "pgsql", "checks", "toml"]
             .into_iter()
             .flat_map(|extension| fixture_files(Path::new(FIXTURES), extension));
         let mut queries = Vec::new();
@@ -902,7 +902,14 @@ fn same_as_uses_the_query_directory_and_cwd_for_stdin_and_inline_queries() {
 #[test]
 fn same_as_inconclusive_on_a_tie_in_either_statement_or_an_unusable_reference() {
     let root = Path::new(FIXTURES).join("laws/same_as");
+    let tied =
+        "SELECT DISTINCT ON (team_id) team_id, player_id FROM players ORDER BY team_id, score";
+    let tied_rank = "WITH ranked AS (SELECT team_id, player_id, row_number() OVER \
+                     (PARTITION BY team_id ORDER BY score DESC NULLS LAST) AS rn FROM players) \
+                     SELECT team_id, player_id FROM ranked WHERE rn = 1";
     for (file, query, expected) in [
+        ("pass/best_per_team.pgsql", tied, "inconclusive"),
+        ("pass/best_per_team.pgsql", tied_rank, "inconclusive"),
         ("pass/teams.pgsql", "SELECT team_id FROM players ORDER BY score LIMIT 1", "inconclusive"),
         ("fail/tied.pgsql", "SELECT player_id FROM players", "inconclusive"),
         ("fail/null_tie.pgsql", "SELECT FALSE AS flag, team_id FROM teams", "inconclusive"),

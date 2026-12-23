@@ -7,7 +7,8 @@ use sqlws_ir::{
 
 use super::from::join_plan;
 use super::integer::{Projection, ProjectionType};
-use super::output::ProjectionMode;
+use super::output::OutputNames;
+use super::rank::RANK_USE;
 use super::rewrite::fold;
 use super::select::LoweredQuery;
 use super::{Lowerer, Result};
@@ -103,11 +104,11 @@ impl Lowerer<'_> {
         &self,
         operation: SetOperation,
         [left, right]: [&SetExpr; 2],
-        mode: ProjectionMode,
+        names: OutputNames,
     ) -> Result<Projection> {
         let span = left.span().union(&right.span());
-        let left = self.lower_branch(left, mode)?;
-        let right = self.lower_branch(right, mode)?;
+        let left = self.lower_branch(left, names)?;
+        let right = self.lower_branch(right, names)?;
         let targets = self.common_types(&left, &right)?;
         let types: Vec<ProjectionType> =
             left.rows.types.iter().zip(&right.rows.types).map(|(l, r)| l.coalesced(*r)).collect();
@@ -123,13 +124,18 @@ impl Lowerer<'_> {
             SetOperation::Intersect => matched_rows(JoinKind::Semi, inputs, names),
             SetOperation::Except => matched_rows(JoinKind::Anti, inputs, names),
         };
+        self.reject_mixed_cutoffs(&plan, span)?;
         let mut output_schema = self.plan_schema(&plan, span)?;
         self.declare_types(&mut output_schema, &types, span)?;
-        Ok(Projection { query: LoweredQuery { plan, output_schema }, types, labels })
+        let query = LoweredQuery { plan, output_schema };
+        Ok(Projection { query, types, labels, ranking: None })
     }
 
-    fn lower_branch<'q>(&self, body: &'q SetExpr, mode: ProjectionMode) -> Result<Branch<'q>> {
-        let rows = self.lower_body(body, None, None, mode)?;
+    fn lower_branch<'q>(&self, body: &'q SetExpr, names: OutputNames) -> Result<Branch<'q>> {
+        let rows = self.lower_body(body, None, None, names)?;
+        if let Some(ranking) = &rows.ranking {
+            return Err(self.unsupported(RANK_USE, ranking.span));
+        }
         let columns = self.plan_schema(&rows.query.plan, body.span())?.columns;
         Ok(Branch { body, rows, columns })
     }

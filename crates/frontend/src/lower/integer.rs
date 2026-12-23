@@ -7,6 +7,7 @@ use sqlws_ir::{
 use super::aggregate::SelectAggregates;
 use super::analyze::Names;
 use super::cast_type::{CastTarget, CastType};
+use super::rank::{RANK_USE, Ranking};
 use super::rewrite::unwrap_nested;
 use super::scope::{BoundColumn, FromScope};
 use super::{LoweredQuery, Lowerer, Result};
@@ -43,6 +44,7 @@ pub(super) struct Projection {
     pub(super) query: LoweredQuery,
     pub(super) types: Vec<ProjectionType>,
     pub(super) labels: Vec<ColumnName>,
+    pub(super) ranking: Option<Ranking>,
 }
 
 impl Projection {
@@ -52,16 +54,11 @@ impl Projection {
         self.labels.get(index).or_else(column)
     }
 
-    pub(super) fn exposed(mut self) -> LoweredQuery {
-        for (column, ty) in self.query.output_schema.columns.iter_mut().zip(self.types) {
-            if column.ty.sql == SqlType::Int && ty.integer == IntegerResult::Numeric {
-                column.ty = ColumnType::numeric(None);
-            }
+    pub(super) fn label_every_output(&mut self) {
+        if self.labels.is_empty() {
+            let columns = self.query.output_schema.columns.iter();
+            self.labels = columns.map(|column| column.name.clone()).collect();
         }
-        for (column, label) in self.query.output_schema.columns.iter_mut().zip(self.labels) {
-            column.name = label;
-        }
-        self.query
     }
 }
 
@@ -88,14 +85,34 @@ impl ProjectionType {
 }
 
 impl Lowerer<'_> {
+    /// The query that callers outside a FROM clause read.
+    pub(super) fn exposed(&self, projection: Projection) -> Result<LoweredQuery> {
+        let Projection { mut query, types, labels, ranking } = projection;
+        if let Some(ranking) = ranking {
+            return Err(self.unsupported(RANK_USE, ranking.span));
+        }
+        for (column, ty) in query.output_schema.columns.iter_mut().zip(types) {
+            if column.ty.sql == SqlType::Int && ty.integer == IntegerResult::Numeric {
+                column.ty = ColumnType::numeric(None);
+            }
+        }
+        for (column, label) in query.output_schema.columns.iter_mut().zip(labels) {
+            column.name = label;
+        }
+        Ok(query)
+    }
+
     pub(super) fn projected_type(
         &self,
         expr: &Expr,
         lowered: &ScalarExpression,
         scope: &FromScope,
-        aggs: &SelectAggregates,
+        aggs: Option<&SelectAggregates>,
     ) -> Result<ProjectionType> {
         let expr = unwrap_nested(expr);
+        if let Expr::Subquery(query) = expr {
+            return self.scalar_value(query, scope).map(|value| value.ty);
+        }
         if let Some(typmod) = self.literal_modifier(expr, lowered)? {
             return Ok(ProjectionType { typmod: Some(typmod), ..ProjectionType::default() });
         }
@@ -121,7 +138,7 @@ impl Lowerer<'_> {
         }
         let integer = match lowered {
             ScalarExpression::Column(column) => {
-                return aggs.result_type(column).ok_or_else(|| {
+                return aggs.and_then(|aggs| aggs.result_type(column)).ok_or_else(|| {
                     self.ir_error(IrError::UnknownColumn(column.clone()), expr.span())
                 });
             }
@@ -136,21 +153,31 @@ impl Lowerer<'_> {
                 };
                 self.projected_type(inner, operand, scope, aggs)?.integer
             }
-            ScalarExpression::Binary { op: BinaryOp::Add | BinaryOp::Sub, left, right } => {
-                let Expr::BinaryOp { left: lhs, right: rhs, .. } = expr else {
-                    return Err(
-                        self.unsupported("integer width of rewritten arithmetic", expr.span())
-                    );
-                };
-                let lhs = self.projected_type(lhs, left, scope, aggs)?.integer;
-                let rhs = self.projected_type(rhs, right, scope, aggs)?.integer;
-                lhs.max(rhs)
-            }
+            ScalarExpression::Binary {
+                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+                left,
+                right,
+            } => self.arithmetic_integer(expr, [left, right], scope, aggs)?,
             ScalarExpression::Literal(_)
             | ScalarExpression::Parameter(_)
             | ScalarExpression::Unary { .. }
             | ScalarExpression::Binary { .. } => IntegerResult::Integer,
         };
         Ok(ProjectionType { typmod: None, integer })
+    }
+
+    /// The wider integer result of the two operands of `+`, `-` or `*`.
+    fn arithmetic_integer(
+        &self,
+        expr: &Expr,
+        [left, right]: [&ScalarExpression; 2],
+        scope: &FromScope,
+        aggs: Option<&SelectAggregates>,
+    ) -> Result<IntegerResult> {
+        let Expr::BinaryOp { left: lhs, right: rhs, .. } = expr else {
+            return Err(self.unsupported("integer width of rewritten arithmetic", expr.span()));
+        };
+        let lhs = self.projected_type(lhs, left, scope, aggs)?.integer;
+        Ok(lhs.max(self.projected_type(rhs, right, scope, aggs)?.integer))
     }
 }

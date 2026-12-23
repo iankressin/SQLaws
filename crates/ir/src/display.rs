@@ -43,14 +43,14 @@ display_keywords!(SqlType {
     Date => "DATE", Timestamp => "TIMESTAMP", TimestampTz => "TIMESTAMPTZ",
     Numeric => "NUMERIC", Opaque => "OPAQUE",
 });
-display_keywords!(JoinKind { Inner => "INNER", Left => "LEFT", Semi => "SEMI", Anti => "ANTI" });
-display_keywords!(UnaryOp {
-    Not => "NOT", Neg => "-", IsNull => "IS NULL", IsNotNull => "IS NOT NULL",
+display_keywords!(JoinKind {
+    Inner => "INNER", Left => "LEFT", Full => "FULL", Semi => "SEMI", Anti => "ANTI",
 });
 display_keywords!(BinaryOp {
     Eq => "=", Neq => "!=", Lt => "<", Lte => "<=", Gt => ">", Gte => ">=",
     TextBefore => "<", Like => "LIKE", ILike => "ILIKE",
-    And => "AND", Or => "OR", Add => "+", Sub => "-", Coalesce => "COALESCE",
+    And => "AND", Or => "OR", Add => "+", Sub => "-", Mul => "*", Coalesce => "COALESCE",
+    When => "WHEN",
 });
 display_keywords!(SortDirection { Asc => "ASC", Desc => "DESC" });
 display_keywords!(NullPlacement { First => "NULLS FIRST", Last => "NULLS LAST" });
@@ -62,6 +62,19 @@ display_keywords!(TypeContext {
     PreservesSumInputColumn => "PreservesSum input column",
     PreservesSumOutputColumn => "PreservesSum output column",
 });
+
+impl fmt::Display for UnaryOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Not => f.write_str("NOT"),
+            Self::Neg => f.write_str("-"),
+            Self::IsNull => f.write_str("IS NULL"),
+            Self::IsNotNull => f.write_str("IS NOT NULL"),
+            Self::CastToInt => write!(f, "::{}", SqlType::Int),
+            Self::CastToNumeric(typmod) => write!(f, "::{typmod}"),
+        }
+    }
+}
 
 impl fmt::Display for ColumnRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -149,6 +162,12 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
             ScalarExpression::Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
                 write!(f, "{} {op}", Operand(expr, dialect))
             }
+            ScalarExpression::Unary { op: UnaryOp::CastToInt, expr } => {
+                write!(f, "CAST({} AS {})", InDialect(expr.as_ref(), dialect), SqlType::Int)
+            }
+            ScalarExpression::Unary { op: UnaryOp::CastToNumeric(typmod), expr } => {
+                write!(f, "CAST({} AS {typmod})", InDialect(expr.as_ref(), dialect))
+            }
             ScalarExpression::Binary { op: op @ BinaryOp::Coalesce, left, right } => {
                 write!(
                     f,
@@ -156,6 +175,11 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
                     InDialect(left.as_ref(), dialect),
                     InDialect(right.as_ref(), dialect)
                 )
+            }
+            ScalarExpression::Binary { op: op @ BinaryOp::When, left, right } => {
+                let (condition, value) =
+                    (InDialect(left.as_ref(), dialect), InDialect(right.as_ref(), dialect));
+                write!(f, "CASE {op} {condition} THEN {value} END")
             }
             ScalarExpression::Binary { op, left, right } => {
                 write!(f, "{} {op} {}", Operand(left, dialect), Operand(right, dialect))?;
@@ -291,7 +315,11 @@ fn write_node_header(expr: &RelationalExpression, f: &mut fmt::Formatter<'_>) ->
         }
         Distinct { .. } => f.write_str("Distinct"),
         Limit { limit, .. } => {
-            write!(f, "Limit {} [{}]", limit.count, comma_separated(&limit.keys))
+            let keys = comma_separated(&limit.keys);
+            if limit.partition.is_empty() {
+                return write!(f, "Limit {} [{keys}]", limit.count);
+            }
+            write!(f, "Limit {} PER [{}] [{keys}]", limit.count, comma_separated(&limit.partition))
         }
         Rename { alias, .. } => write!(f, "Rename AS {}", SqlIdent(alias.as_str())),
     }

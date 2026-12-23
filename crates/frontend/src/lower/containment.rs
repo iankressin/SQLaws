@@ -74,7 +74,8 @@ impl Lowerer<'_> {
             return Err(self.unsupported("range-to-range containment", span));
         }
         let lowered = self.lower_expr(element, cx)?;
-        match operator_type(cx.scope, &lowered) {
+        let grouped = self.operand_scope(cx, element.span())?;
+        match operator_type(grouped.as_ref().unwrap_or(cx.scope), &lowered) {
             Some(actual) if actual != range_type.subtype() => {
                 let source = RangeError::ElementType { range: range_type, element: actual };
                 Err(self.range_error(source, element.span()))
@@ -196,7 +197,7 @@ impl Lowerer<'_> {
 
     fn range_constructor_args<'f>(&self, func: &'f Function) -> Result<Vec<&'f Expr>> {
         let span = func.span();
-        self.reject_call_modifiers(func, "FILTER clause")?;
+        self.reject_call_modifiers(func, Some("FILTER clause"))?;
         let FunctionArguments::List(FunctionArgumentList { duplicate_treatment, args, clauses }) =
             &func.args
         else {

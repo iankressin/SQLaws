@@ -9,7 +9,8 @@ use crate::z3_ops::{z3_or, z3_sum_ints};
 mod numeric;
 
 pub(crate) use numeric::{
-    NumericKind, SymNumeric, SymNumericVal, numeric_literal_val, promote_int_to_numeric,
+    FractionalDigits, NumericKind, SHORT_FRACTIONAL_DIGITS, SymNumeric, SymNumericVal,
+    numeric_literal_val, promote_int_to_numeric, rounding_limit, rounding_limit_domain,
     sum_numerics,
 };
 
@@ -143,6 +144,20 @@ impl SymVal {
 
     pub(crate) fn is_null(&self) -> &Bool {
         self.parts().0
+    }
+
+    /// The same value where `keep` holds, otherwise NULL.
+    pub(crate) fn null_unless(mut self, keep: &Bool) -> Self {
+        let (Self::Int(Nullable { is_null, .. })
+        | Self::Text(Nullable { is_null, .. })
+        | Self::Date(Nullable { is_null, .. })
+        | Self::Timestamp(Nullable { is_null, .. })
+        | Self::TimestampTz(Nullable { is_null, .. })
+        | Self::Opaque(Nullable { is_null, .. })
+        | Self::Bool(Nullable { is_null, .. })
+        | Self::Numeric(Nullable { is_null, .. })) = &mut self;
+        *is_null = Bool::or(&[&*is_null, &keep.not()]);
+        self
     }
 
     fn parts(&self) -> (&Bool, Z3Value<'_>) {

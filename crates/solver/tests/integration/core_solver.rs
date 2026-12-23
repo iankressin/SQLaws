@@ -52,6 +52,38 @@ fn left_join_fans_out_until_payments_are_unique_null_pads_and_dumps_a_rename_fre
 }
 
 #[test]
+fn full_join_pads_both_sides_and_drops_no_unmatched_row() {
+    let full = orders_join(JoinKind::Full, scan("payments", Some("p")), "p");
+    let sql = "SELECT o.order_id AS order_id, \
+        p.payment_id AS payment_id FROM orders o FULL JOIN payments p ON o.order_id = p.order_id";
+    let keyed = orders_payments(3).with(vec![order_id_key("orders"), order_id_key("payments")]);
+    for (padded, unmatched) in [("order_id", "payments"), ("payment_id", "orders")] {
+        let cx = keyed.violates(&full, &not_null_law(padded), sql);
+        assert!(!input_table(&cx, unmatched).rows.is_empty(), "{cx:?}");
+        assert!(column_cells(&cx.output, padded).contains(&CellValue::Null), "{cx:?}");
+    }
+    let fk = fk_axiom("payments", "order_id", "orders", "order_id");
+    let linked = keyed.with(vec![order_id_key("orders"), order_id_key("payments"), fk.clone()]);
+    linked.proves(&full, &not_null_law("order_id"));
+    linked.proves(&full, &unique_law(&["order_id"], false));
+    linked.violates(&full, &not_null_law("payment_id"), sql);
+    let unkeyed = orders_payments(3).with(vec![order_id_key("orders"), fk]);
+    let cx = unkeyed.violates(&full, &unique_law(&["order_id"], false), sql);
+    assert_eq!(input_table(&cx, "payments").rows.len(), 2);
+
+    let count_law = |law: &str, table: &str| {
+        Call::new(LawName::new(law))
+            .with("input_table", Value::table(table))
+            .with("input_schema", Value::Schema(SchemaName::public()))
+    };
+    for table in ["orders", "payments"] {
+        keyed.proves(&full, &count_law("at_least_once", table));
+    }
+    linked.proves(&full, &count_law("preserves_count", "orders"));
+    keyed.violates(&full, &count_law("preserves_count", "orders"), sql);
+}
+
+#[test]
 fn foreign_key_proves_left_join_right_column_not_null_unless_the_child_may_be_null() {
     let orders_customers = |customer_id_type: &str| {
         let order_columns = format!("order_id int not null, customer_id {customer_id_type}");

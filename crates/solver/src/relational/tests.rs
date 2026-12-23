@@ -90,6 +90,8 @@ fn grouped_left_joins_match_ordinary_joins_only_compacting_complete_keys() {
     let cases = [
         (right.clone(), both.clone(), true),
         (right.clone(), and(both.clone(), residual), true),
+        (right.clone(), and(x.clone(), eq(ucol("y"), add(ucol("b"), int_lit(0)))), true),
+        (right.clone(), and(x.clone(), eq(int_lit(2), ucol("y"))), true),
         (right.clone(), x.clone(), false),
         (right.clone(), and(x.clone(), eq(ucol("y"), ucol("y"))), false),
         (right.clone(), or(x.clone(), y), false),
@@ -238,6 +240,62 @@ fn left_joins_null_pad_right_columns_with_their_own_types_and_projections_keep_n
     let joined = encode(&plan, &inputs).expect("left join");
     let padded = joined.rows.iter().find(|row| eval_z3_bool(&row.present)).expect("padded row");
     assert_same_val(&padded.vals[3], &numeric_val(None));
+}
+
+#[test]
+fn full_joins_emit_matches_then_each_unmatched_row_padded_with_typed_nulls() {
+    let left = |rows: &[(bool, Option<i64>, i64)]| {
+        let row = |&(present, k, x): &_| sym_row(present, vec![int_val(k), int_val(Some(x))]);
+        let columns = output_columns(None, &[("k", SqlType::Int), ("x", SqlType::Int)]);
+        sym_table(columns, rows.iter().map(row).collect())
+    };
+    let right = |rows: &[(bool, Option<i64>, &str)]| {
+        let row = |&(present, k, y): &_| sym_row(present, vec![int_val(k), numeric_val(Some(y))]);
+        let columns = output_columns(None, &[("k", SqlType::Int), ("y", SqlType::Numeric)]);
+        sym_table(columns, rows.iter().map(row).collect())
+    };
+    let pair =
+        |k, x, y| vec![int_val(Some(k)), int_val(Some(x)), int_val(Some(k)), numeric_val(Some(y))];
+    let left_only = |k, x| vec![int_val(k), int_val(Some(x)), int_val(None), numeric_val(None)];
+    let right_only = |k, y| vec![int_val(None), int_val(None), int_val(k), numeric_val(Some(y))];
+    let on = eq(public_qcol("l", "k"), public_qcol("r", "k"));
+    let one = [(true, Some(1), 10)];
+    let absent = [(false, Some(1), 10)];
+    let many = [(true, Some(1), 10), (true, Some(1), 10), (true, None, 11), (true, Some(2), 12)];
+    let unmatched = [left_only(None, 11), left_only(Some(2), 12), right_only(None, "2")];
+    let cases = [
+        (left(&[]), right(&[]), on.clone(), vec![]),
+        (left(&one), right(&[]), on.clone(), vec![left_only(Some(1), 10)]),
+        (left(&[]), right(&[(true, None, "0.5")]), on.clone(), vec![right_only(None, "0.5")]),
+        (left(&absent), right(&[(true, Some(1), "2")]), on.clone(), vec![right_only(Some(1), "2")]),
+        (left(&one), right(&[(false, Some(1), "2")]), on.clone(), vec![left_only(Some(1), 10)]),
+        (
+            left(&many),
+            right(&[(true, Some(1), "1"), (true, Some(1), "1"), (true, None, "2")]),
+            on,
+            vec![pair(1, 10, "1"); 4].into_iter().chain(unmatched).collect(),
+        ),
+        (
+            left(&one),
+            right(&[(true, Some(1), "1")]),
+            null_lit(),
+            vec![left_only(Some(1), 10), right_only(Some(1), "1")],
+        ),
+        (left(&one), right(&[(true, Some(1), "1")]), bool_lit(true), vec![pair(1, 10, "1")]),
+    ];
+    for (left, right, on, expected) in cases {
+        let slots = left.rows.len() * right.rows.len() + left.rows.len() + right.rows.len();
+        let inputs =
+            SymInputs::from([(TableName::public("l"), left), (TableName::public("r"), right)]);
+        let out = encode(&join(JoinKind::Full, scan("l"), scan("r"), on), &inputs).unwrap();
+        assert!(out.schema.columns.iter().all(|column| column.nullable));
+        assert_eq!(out.rows.len(), slots);
+        let rows: Vec<_> = out.rows.iter().filter(|row| eval_z3_bool(&row.present)).collect();
+        assert_eq!(rows.len(), expected.len());
+        for (row, vals) in rows.into_iter().zip(&expected) {
+            assert_vals(&row.vals, vals);
+        }
+    }
 }
 
 #[test]
@@ -481,7 +539,12 @@ fn key(name: &str, direction: SortDirection, nulls: NullPlacement) -> OrderKey {
 }
 
 fn limit(table: SymTable, keys: Vec<OrderKey>, count: u64) -> SymTable {
-    let limit = OrderedLimit { id: LimitId(4), count, keys };
+    limit_per(table, &[], keys, count)
+}
+
+fn limit_per(table: SymTable, partition: &[&str], keys: Vec<OrderKey>, count: u64) -> SymTable {
+    let partition = partition.iter().map(|name| ucol(name)).collect();
+    let limit = OrderedLimit { id: LimitId(4), partition, count, keys };
     encode_limit(table, &limit, &TextDomain::from_plans([])).unwrap()
 }
 
@@ -532,6 +595,63 @@ fn ordered_limits_cross_ties_legally_keep_bag_multiplicities_and_rank_nan_first_
     let keys = vec![key("x", SortDirection::Asc, NullPlacement::Last)];
     let out = limit(encode_distinct(&data).unwrap(), keys, 2);
     assert_eq!(visible(&out), [true, false, true, false]);
+}
+
+#[test]
+fn a_cutoff_per_group_reaches_every_tied_subset_of_all_groups_at_once() {
+    let rows = [(Some(1), 5), (None, 7), (Some(1), 5), (None, 7), (Some(1), 5), (Some(2), 3)]
+        .map(|(g, x)| sym_row(true, vec![int_val(g), int_val(Some(x))]));
+    let absent = sym_row(false, vec![int_val(Some(1)), int_val(Some(0))]);
+    let data = sym_table(
+        output_columns(None, &[("g", SqlType::Int), ("x", SqlType::Int)]),
+        rows.into_iter().chain([absent]).collect(),
+    );
+    let groups = [0b001_0101_u8, 0b000_1010, 0b010_0000];
+    let by_x = || vec![key("x", SortDirection::Asc, NullPlacement::Last)];
+    for (keys, count) in [(by_x(), 1), (by_x(), 2), (vec![], 1), (vec![], 2)] {
+        let out = limit_per(data.clone(), &["g"], keys, count);
+        for mask in 0u8..128 {
+            let pins = out
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(slot, row)| row.present.eq(Bool::from_bool(mask & (1 << slot) != 0)));
+            let kept = |group: u8| u64::from((mask & group).count_ones());
+            let full = |group: u8| count.min(u64::from(group.count_ones()));
+            let legal =
+                mask & 0b100_0000 == 0 && groups.iter().all(|group| kept(*group) == full(*group));
+            let expected = if legal { SatResult::Sat } else { SatResult::Unsat };
+            assert_eq!(check(&[], pins), expected, "{count} per group, mask {mask:07b}");
+        }
+    }
+    assert!(limit_per(data, &["g"], by_x(), 0).rows.is_empty());
+}
+
+#[test]
+fn cutoffs_per_group_compare_whole_partition_tuples_by_value() {
+    let rows = [
+        (Some("1.0"), Some(true), 4),
+        (Some("1.00"), Some(true), 3),
+        (Some("1"), None, 2),
+        (Some("NaN"), None, 1),
+        (Some("NaN"), None, 0),
+        (None, None, 6),
+        (None, None, 5),
+    ]
+    .map(|(n, b, x)| sym_row(true, vec![numeric_val(n), bool_val(b), int_val(Some(x))]));
+    let columns = [("n", SqlType::Numeric), ("b", SqlType::Bool), ("x", SqlType::Int)];
+    let data = sym_table(output_columns(None, &columns), rows.into());
+    let keys = || vec![key("x", SortDirection::Asc, NullPlacement::Last)];
+    for (partition, expected) in [
+        (&["n", "b"][..], [false, true, true, false, true, false, true]),
+        (&["n"][..], [false, false, true, false, true, false, true]),
+        (&["b"][..], [false, true, false, false, true, false, false]),
+    ] {
+        let out = limit_per(data.clone(), partition, keys(), 1);
+        assert_eq!(visible(&out), expected, "{partition:?}");
+    }
+    let out = limit_per(data, &["n", "b"], keys(), 2);
+    assert_eq!(visible(&out), [true; 7]);
 }
 
 #[test]

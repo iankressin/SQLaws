@@ -201,11 +201,26 @@ fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
     let axioms = case.spec.axioms.iter().map(|call| format!("axiom {}", call.law()));
     let aggregates =
         ["MIN", "MAX"].into_iter().filter(|name| case.sql.contains(&format!("{name}(")));
-    let unions = case.sql.contains("UNION ALL").then(|| "union".to_owned());
-    laws.chain(axioms)
-        .chain(aggregates.map(|name| format!("aggregate {name}")))
-        .chain(unions)
-        .collect()
+    let joins = JOINS.into_iter().filter(|join| case.sql.contains(join)).map(String::from);
+    let products = case.sql.contains(" * ").then(|| PRODUCT.to_owned());
+    let nodes = case.plan.nodes().into_iter().flat_map(RelationalExpression::expressions);
+    let casts = nodes.flat_map(ScalarExpression::nodes).filter_map(rounding_cast_kind);
+    let named = aggregates.map(|name| format!("aggregate {name}"));
+    let unions = case.sql.contains("UNION ALL").then(|| UNION.to_owned());
+    let kinds = laws.chain(axioms).chain(named).chain(joins).chain(products).chain(unions);
+    kinds.chain(casts.map(str::to_owned)).collect()
+}
+
+const ROUNDING_CASTS: [&str; 2] = ["cast to an integer", "cast to numeric(p,s)"];
+
+fn rounding_cast_kind(expr: &ScalarExpression) -> Option<&'static str> {
+    let ScalarExpression::Unary { op, .. } = expr else { return None };
+    let [to_int, to_numeric] = ROUNDING_CASTS;
+    match op {
+        UnaryOp::CastToInt => Some(to_int),
+        UnaryOp::CastToNumeric(_) => Some(to_numeric),
+        UnaryOp::Not | UnaryOp::Neg | UnaryOp::IsNull | UnaryOp::IsNotNull => None,
+    }
 }
 
 fn law_kind(call: &Call) -> String {
@@ -215,9 +230,15 @@ fn law_kind(call: &Call) -> String {
     std::iter::once(call.law().to_string()).chain(options).collect()
 }
 
+const JOINS: [&str; 3] = ["INNER JOIN", "LEFT JOIN", "FULL JOIN"];
+
 const COUNTING_LAWS: [&str; 3] = ["preserves_count", "at_most_once", "at_least_once"];
 
 const SUMMING_LAW: &str = "preserves_sum";
+
+const PRODUCT: &str = "operator *";
+
+const UNION: &str = "union";
 
 fn expected_kinds() -> Vec<String> {
     let aggregates = ["MIN", "MAX"].map(|name| format!("aggregate {name}"));
@@ -228,8 +249,10 @@ fn expected_kinds() -> Vec<String> {
     let axioms = ["unique", "not_null", "foreign_key", "no_overlap", SUMMING_LAW];
     let axioms = axioms.into_iter().chain(COUNTING_LAWS).map(|law| format!("axiom {law}"));
     let laws = plain_laws.map(|kind| format!("law {kind}"));
-    let unions = ["union".to_owned()];
-    aggregates.into_iter().chain(laws).chain(scoped_laws).chain(axioms).chain(unions).collect()
+    let joins = JOINS.map(String::from);
+    let casts = ROUNDING_CASTS.map(str::to_owned);
+    let kinds = aggregates.into_iter().chain(laws).chain(scoped_laws).chain(axioms).chain(joins);
+    kinds.chain([PRODUCT.to_owned(), UNION.to_owned()]).chain(casts).collect()
 }
 
 #[test]
@@ -245,7 +268,7 @@ fn fuzz_draws_every_kind() {
         }
     }
     let expected = expected_kinds();
-    assert_eq!(expected.len(), 32, "the expected kinds changed: {expected:#?}");
+    assert_eq!(expected.len(), 38, "the expected kinds changed: {expected:#?}");
     for kind in expected {
         assert!(drawn.contains(&kind), "the fuzzer never draws {kind}: {drawn:#?}");
     }
