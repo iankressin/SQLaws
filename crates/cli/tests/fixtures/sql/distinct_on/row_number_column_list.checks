@@ -1,0 +1,1 @@
+-- check: distinct_on.toml => error: column alias list on a query with a row_number() column

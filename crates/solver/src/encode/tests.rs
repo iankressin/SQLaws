@@ -134,13 +134,15 @@ fn numeric_columns_admit_exactly_their_typmod_values_and_unconstrained_cells_sta
     assert_numeric_domain(domain, &bounded_cases);
     let (inputs, constraints) = alloc_input_tables(&numeric_catalog(), 1, InputDomain::POSTGRES);
     let cell = numeric_payload(&inputs[&TableName::public("t")].rows[0].vals[0]);
-    let infinite_with_payload =
-        SymNumericVal { kind: NumericKind::Infinity.ast(), finite: Real::from_rational(5, 1) };
+    let infinite_with_payload = SymNumericVal {
+        finite: Real::from_rational(5, 1),
+        ..SymNumericVal::special(NumericKind::Infinity)
+    };
     for (constraint, expected) in [
         (cell.kind.eq(Int::from_i64(4)), SatResult::Unsat),
         (cell.kind.eq(Int::from_i64(-1)), SatResult::Unsat),
         (cell.equals(&infinite_with_payload), SatResult::Unsat),
-        (cell.equals(&SymNumericVal::finite(Real::from_rational(1, 3))), SatResult::Sat),
+        (cell.equals(&SymNumericVal::finite(Real::from_rational(1, 3), None)), SatResult::Sat),
     ] {
         assert_eq!(check(&constraints, [constraint]), expected);
     }

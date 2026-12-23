@@ -1,12 +1,13 @@
 mod aggregate;
 mod average;
+mod cast_errors;
 mod limit;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    BinaryOp, JoinKind, OutputSchema, ProjectionItem, RelationalExpression, ScalarExpression,
-    SqlType, join_schema, project_schema, rename_schema, scan_qualifier,
+    BinaryOp, ColumnRef, JoinKind, OutputSchema, ProjectionItem, RelationalExpression,
+    ScalarExpression, SqlType, join_schema, project_schema, rename_schema, scan_qualifier,
 };
 use z3::ast::{Bool, Int};
 
@@ -15,6 +16,8 @@ use crate::scalar::{eval_predicate, eval_scalar};
 use crate::sym::{SymInputs, SymInt, SymRow, SymTable, SymVal, lookup_table, sum_ints};
 use crate::text_domain::TextDomain;
 use crate::z3_ops::{try_and, z3_or, z3_sum_ints};
+
+pub(crate) use cast_errors::encode_cast_errors;
 
 /// Maps output positions to the original GROUP BY positions. Two aliases of
 /// the same column still account for only one component of the key.
@@ -53,22 +56,22 @@ impl GroupKey {
         if self.width == 0 || self.columns.len() < self.width {
             return Ok(false);
         }
-        let right_position = |column| schema.position(column).map(|i| i.checked_sub(left_width));
+        let right_position =
+            |column: &ColumnRef| schema.position(column).map(|i| i.checked_sub(left_width));
+        let key_position = |column: &ScalarExpression, value: &ScalarExpression| {
+            let ScalarExpression::Column(column) = column else { return Ok(None) };
+            let reads = value.columns().into_iter().map(right_position);
+            let reads_left = reads.collect::<Result<Vec<_>, _>>()?.iter().all(Option::is_none);
+            Ok::<_, SolverError>(right_position(column)?.filter(|_| reads_left))
+        };
         let mut covered = BTreeSet::new();
         for conjunct in on.conjuncts() {
             let ScalarExpression::Binary { op: BinaryOp::Eq, left, right } = conjunct else {
                 continue;
             };
-            let (ScalarExpression::Column(a), ScalarExpression::Column(b)) =
-                (left.as_ref(), right.as_ref())
-            else {
-                continue;
-            };
-            if let (Some(i), None) | (None, Some(i)) = (right_position(a)?, right_position(b)?)
-                && let Some(&key) = self.columns.get(&i)
-            {
-                covered.insert(key);
-            }
+            let positions = [key_position(left, right)?, key_position(right, left)?];
+            let keys = positions.into_iter().flatten().filter_map(|i| self.columns.get(&i));
+            covered.extend(keys.copied());
         }
         Ok(covered.len() == self.width)
     }

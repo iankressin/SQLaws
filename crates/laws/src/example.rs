@@ -88,7 +88,8 @@ impl Example {
             direction: SortDirection::Desc,
             nulls: NullPlacement::Last,
         };
-        let limit = OrderedLimit { id: LimitId(0), count: 1, keys: vec![order] };
+        let limit =
+            OrderedLimit { id: LimitId(0), partition: Vec::new(), count: 1, keys: vec![order] };
         let top = RelationalExpression::Limit { input: Box::new(input), limit };
         let item = ProjectionItem { expr: column(value), alias: ColumnName::new(value) };
         self.with_query(RelationalExpression::Project { input: Box::new(top), items: vec![item] })

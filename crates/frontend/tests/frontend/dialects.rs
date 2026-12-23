@@ -275,6 +275,10 @@ fn presto_refuses_unmodeled_results_rounding_and_coercions() {
         "price = amount",
         "MIN(amount) = COUNT(*)",
         "CAST(id AS INTEGER)",
+        "CAST(id AS DECIMAL(12,2))",
+        "CAST(amount AS BIGINT)",
+        "CAST(amount AS DECIMAL(3,1))",
+        "CAST(amount AS DECIMAL(5,3))",
         "CAST(1.235 AS DECIMAL(4,2))",
         "CAST(1.25 AS BIGINT)",
         "CAST(1 AS DECIMAL)",
@@ -282,6 +286,20 @@ fn presto_refuses_unmodeled_results_rounding_and_coercions() {
         let sql = format!("SELECT {expression} AS x FROM offers");
         let error = schema.lower_sql(&sql).expect_err(&sql);
         span_text(&sql, &error);
+    }
+}
+
+#[test]
+fn presto_rejects_having_in_grouped_and_global_queries() {
+    let schema = presto();
+    for [sql, spanned] in rows(
+        "
+SELECT price FROM offers GROUP BY price HAVING COUNT(*) > 1 | COUNT(*) > 1
+SELECT COUNT(*) AS n FROM offers HAVING MAX(amount) > 1.00 | MAX(amount) > 1.00
+",
+    ) {
+        let error = schema.lower_sql(sql).expect_err(sql);
+        assert_unsupported(sql, &error, "HAVING in presto", spanned);
     }
 }
 
@@ -301,6 +319,7 @@ fn presto_rejects_foreign_syntax_and_requires_aliases_for_computed_outputs() {
         "SELECT id AS col:x FROM offers",
         "SELECT id AS ü FROM offers",
         "SELECT id::bigint AS n FROM offers",
+        "SELECT id * 2 AS n FROM offers",
         "SELECT 1_000 AS n FROM offers",
         "SELECT E'abc' AS s FROM offers",
         "SELECT $$abc$$ AS s FROM offers",
@@ -312,6 +331,66 @@ fn presto_rejects_foreign_syntax_and_requires_aliases_for_computed_outputs() {
         "SELECT COUNT(*) FROM offers",
     ] {
         schema.lower_sql(sql).expect_err(sql);
+    }
+}
+
+#[test]
+fn presto_rejects_cutoffs_per_group() {
+    let numbered =
+        "SELECT id, row_number() OVER (PARTITION BY price ORDER BY id) AS rn FROM offers";
+    for (sql, construct) in [
+        ("SELECT DISTINCT ON (id) id FROM offers ORDER BY id", "SELECT DISTINCT ON in presto"),
+        (numbered, "window function (OVER)"),
+        (
+            &format!("WITH r AS ({numbered}) SELECT id FROM r WHERE rn = 1"),
+            "window function (OVER)",
+        ),
+        (&format!("SELECT r.id FROM ({numbered}) AS r WHERE rn = 1"), "subquery in FROM in presto"),
+    ] {
+        let error = presto().lower_sql(sql).expect_err(sql);
+        assert_eq!(error.to_string(), format!("unsupported SQL construct: {construct}"), "{sql}");
+    }
+}
+
+#[test]
+fn presto_rejects_scalar_subqueries_and_select_without_from() {
+    let schema = presto();
+    for (sql, construct) in [
+        ("SELECT (SELECT COUNT(*) FROM offers) AS n FROM offers", "scalar subquery in presto"),
+        (
+            "SELECT id FROM offers WHERE (SELECT COUNT(*) FROM offers) < 3",
+            "scalar subquery in presto",
+        ),
+        (
+            "SELECT id FROM offers WHERE id = (SELECT MAX(id) FROM offers)",
+            "scalar subquery in presto",
+        ),
+        (
+            "SELECT o.id, (SELECT COUNT(*) FROM offers i WHERE i.id = o.id) AS n FROM offers o",
+            "scalar subquery in presto",
+        ),
+        ("SELECT 1 AS n", "SELECT without FROM in presto"),
+        ("SELECT (SELECT COUNT(*) FROM offers) AS n", "SELECT without FROM in presto"),
+    ] {
+        let error = schema.lower_sql(sql).expect_err(sql).to_string();
+        assert_eq!(error, format!("unsupported SQL construct: {construct}"), "`{sql}`");
+    }
+}
+
+#[test]
+fn presto_rejects_from_subqueries_and_column_alias_lists() {
+    let schema = presto();
+    for [sql, construct, spanned] in rows(
+        "
+SELECT t.id FROM (SELECT id FROM offers) t | subquery in FROM in presto | SELECT id FROM offers
+SELECT o.id FROM offers o JOIN (SELECT id FROM offers) t ON o.id = t.id | subquery in FROM in presto | SELECT id FROM offers
+SELECT a FROM offers AS o (a) | column alias list in presto | o (a
+WITH t (a) AS (SELECT id FROM offers) SELECT a FROM t | column alias list in presto | t (a
+",
+    ) {
+        let error = schema.lower_sql(sql).expect_err(sql);
+        assert_eq!(error.to_string(), format!("unsupported SQL construct: {construct}"), "{sql}");
+        assert_eq!(span_text(sql, &error), spanned, "{sql}");
     }
 }
 

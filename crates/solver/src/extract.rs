@@ -179,6 +179,9 @@ enum SmtReal {
 fn eval_decimal(model: &Model, ast: &Real, symbol: &str) -> Result<DecimalReading> {
     let evaluated = evaluate(model, ast, symbol)?;
     let raw = evaluated.to_string();
+    if raw.starts_with("(root-obj ") {
+        return Ok(DecimalReading::NotStorable(DecimalRefinement::Scale));
+    }
     let plain = match parse_smt_real(&raw)? {
         SmtReal::Plain(plain) => plain,
         SmtReal::Fraction { denominator } => {

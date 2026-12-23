@@ -4,14 +4,14 @@ use std::fmt::{self, Debug, Display};
 use serde::de::DeserializeOwned;
 use serde::de::value::{Error, StrDeserializer};
 use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
-use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
+use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Mul, Neq, Or, Sub, TextBefore};
 use sqlws_ir::JoinKind::{Anti, Full, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{
     ArithmeticOperand, EqualityComparison, LogicalOperand, OrderingComparison,
     PreservesSumInputColumn,
 };
-use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
+use sqlws_ir::UnaryOp::{CastToInt, CastToNumeric, IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
     AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
     ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal,
@@ -116,6 +116,15 @@ fn agg(func: AggFunc, column: &str) -> AggOp {
 
 fn rename(input: Plan, alias: &str) -> Plan {
     Plan::Rename { input: Box::new(input), alias: RelationName::new(alias) }
+}
+
+fn limited(input: Plan, partition: &[&str], keys: &[&str], count: u64) -> Plan {
+    let ascending =
+        |expr| OrderKey { expr, direction: SortDirection::Asc, nulls: NullPlacement::Last };
+    let partition = partition.iter().map(|path| col(path)).collect();
+    let keys = keys.iter().map(|path| ascending(col(path))).collect();
+    let limit = OrderedLimit { id: LimitId(0), partition, count, keys };
+    Plan::Limit { input: Box::new(input), limit }
 }
 
 fn fixed(precision: u16, scale: i16) -> ColumnType {
@@ -354,6 +363,9 @@ fn null_tests_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
         (bin(Add, col("amount"), null()), "add_null", Int, true),
         (bin(Sub, col("amount"), col("discount")), "sub_nullable", Int, true),
         (bin(Add, col("amount"), int(1)), "add_non_null", Int, false),
+        (bin(Mul, col("amount"), int(2)), "mul_non_null", Int, false),
+        (bin(Mul, col("discount"), col("amount")), "mul_nullable", Int, true),
+        (bin(Mul, null(), col("amount")), "mul_null", Int, true),
         (Expr::unary(Neg, col("discount")), "neg_nullable", Int, true),
         (Expr::unary(Not, col("active")), "not_nullable", Bool, true),
     ];
@@ -631,16 +643,52 @@ fn numeric_promotes_integers_rejects_text_operands_and_non_bool_predicates_and_s
     let rows = [
         (bin(Add, col("id"), col("amount")), "int_plus_num", Numeric, false),
         (bin(Sub, null(), one_and_a_half.clone()), "null_minus_num", Numeric, true),
+        (bin(Mul, col("id"), col("amount")), "int_times_num", Numeric, false),
+        (bin(Mul, col("fee"), int(2)), "nullable_num_times_int", Numeric, true),
         (Expr::unary(Neg, col("amount")), "neg_amount", Numeric, false),
         (bin(Lt, col("id"), col("amount")), "int_lt_num", Bool, false),
         (eq(col("amount"), col("id")), "num_eq_int", Bool, false),
     ];
     assert_projection(&catalog, scan("ledger"), rows);
-    let bad_arith = project(scan("ledger"), [(bin(Add, col("amount"), col("note")), "bad")]);
-    assert_outcomes(&catalog, vec![(bad_arith, mismatch(ArithmeticOperand, Numeric, Text))]);
+    for op in [Add, Mul] {
+        let bad_arith = project(scan("ledger"), [(bin(op, col("amount"), col("note")), "bad")]);
+        assert_outcomes(&catalog, vec![(bad_arith, mismatch(ArithmeticOperand, Numeric, Text))]);
+    }
     assert_predicates(&catalog, "ledger", vec![(one_and_a_half, not_bool(Numeric))]);
     let sum = aggregate(scan("ledger"), &[], [(agg(Sum, "amount"), "total")]);
     assert_eq!(columns(&catalog, &sum), Ok(vec![out("total", Numeric, true)]));
+}
+
+#[test]
+fn rounding_casts_take_numeric_operands_and_keep_their_nullability() {
+    let cents = NumericTypmod::new(10, 2).expect("a valid typmod");
+    let entries =
+        vec![def("amount", Numeric, false), def("fee", fixed(5, 3), true), def("note", Text, true)];
+    let catalog = catalog([("entries", entries)]);
+    let items = [
+        (Expr::unary(CastToInt, col("amount")), "whole"),
+        (Expr::unary(CastToInt, col("fee")), "whole_fee"),
+        (Expr::unary(CastToInt, null()), "no_whole"),
+        (Expr::unary(CastToNumeric(cents), col("amount")), "cents"),
+        (Expr::unary(CastToNumeric(cents), col("fee")), "fee_cents"),
+        (Expr::unary(CastToNumeric(cents), null()), "no_cents"),
+    ];
+    let expected = vec![
+        out("whole", Int, false),
+        out("whole_fee", Int, true),
+        out("no_whole", Int, true),
+        out("cents", fixed(10, 2), false),
+        out("fee_cents", fixed(10, 2), true),
+        out("no_cents", fixed(10, 2), true),
+    ];
+    assert_eq!(columns(&catalog, &project(scan("entries"), items)), Ok(expected));
+    let rejected = |op, operand| project(scan("entries"), [(Expr::unary(op, operand), "bad")]);
+    let cases = vec![
+        (rejected(CastToInt, int(1)), mismatch(ArithmeticOperand, Numeric, Int)),
+        (rejected(CastToInt, col("note")), mismatch(ArithmeticOperand, Numeric, Text)),
+        (rejected(CastToNumeric(cents), int(1)), mismatch(ArithmeticOperand, Numeric, Int)),
+    ];
+    assert_outcomes(&catalog, cases);
 }
 
 #[test]
@@ -657,6 +705,27 @@ fn opaque_allows_equality_and_rejects_ordering_arithmetic_text_and_typmod() {
     assert_predicates(&catalog, "items", cases);
     let sum = aggregate(scan("items"), &[], [(agg(Sum, "id"), "total")]);
     assert_rejected(&catalog, &sum, "type mismatch in SUM argument: expected INT, found OPAQUE");
+}
+
+#[test]
+fn limits_need_a_partition_or_a_sort_key_and_partition_by_any_type() {
+    let columns =
+        [("i", Int), ("b", Bool), ("s", Text), ("d", Date), ("n", Numeric), ("o", Opaque)];
+    let columns = columns.map(|(name, ty)| def(name, ty, true)).into();
+    let cat = catalog([("t", columns)]);
+    let unknown = || Err(IrError::UnknownColumn(cref("missing")));
+    let cases: [(&[&str], &[&str], Outcome); 7] = [
+        (&[], &[], Err(IrError::EmptyOrder)),
+        (&[], &["i"], Ok(())),
+        (&["i"], &[], Ok(())),
+        (&["i", "b", "s", "d", "n", "o"], &["i"], Ok(())),
+        (&["i"], &["o"], Err(IrError::UnorderedLimitKey(Opaque))),
+        (&["missing"], &["i"], unknown()),
+        (&["i"], &["missing"], unknown()),
+    ];
+    let cases =
+        cases.map(|(partition, keys, outcome)| (limited(scan("t"), partition, keys, 1), outcome));
+    assert_outcomes(&cat, cases.into());
 }
 
 #[test]
@@ -822,10 +891,11 @@ mod traversal {
     }
 
     fn limit(input: Plan, count: u64) -> Plan {
-        let key =
-            OrderKey { expr: col("k"), direction: SortDirection::Asc, nulls: NullPlacement::Last };
-        let limit = OrderedLimit { id: LimitId(0), count, keys: vec![key] };
-        Plan::Limit { input: Box::new(input), limit }
+        limited(input, &[], &["k"], count)
+    }
+
+    fn per_group(input: Plan, count: u64) -> Plan {
+        limited(input, &["g"], &["k"], count)
     }
 
     fn count_rows(input: Plan, group_by: &[&str]) -> Plan {
@@ -844,6 +914,12 @@ mod traversal {
         assert!(matches!(plan.nodes()[5], Plan::Scan { .. }));
         let scalars: Vec<_> = plan.scalar_nodes().into_iter().map(ToString::to_string).collect();
         assert_eq!(scalars, ["k", "x", "1", "a = b", "a", "b"]);
+    }
+
+    #[test]
+    fn a_limit_evaluates_its_partition_before_its_sort_keys() {
+        let limited = per_group(scan("a"), 2);
+        assert_eq!(limited.expressions(), [&col("g"), &col("k")]);
     }
 
     #[test]
@@ -874,7 +950,11 @@ mod traversal {
             (join_on_a_eq_b(Full, limit(scan("a"), 3), limit(scan("b"), 4)), Some(12)),
             (join_on_a_eq_b(Full, one.clone(), scan("b")), None),
             (join_on_a_eq_b(Semi, one.clone(), scan("b")), Some(1)),
-            (join_on_a_eq_b(Anti, scan("a"), one), None),
+            (join_on_a_eq_b(Anti, scan("a"), one.clone()), None),
+            (per_group(scan("a"), 2), None),
+            (per_group(one, 2), Some(1)),
+            (per_group(scan("a"), 0), Some(0)),
+            (per_group(limit(scan("a"), 5), 2), Some(5)),
         ] {
             assert_eq!(plan.max_rows(), rows, "{plan}");
         }
@@ -910,6 +990,10 @@ mod traversal {
             (join_on_a_eq_b(Full, empty(), scan("a")), 3, None),
             (join_on_a_eq_b(Full, limit(scan("a"), 1), scan("b")), 4, None),
             (join_on_a_eq_b(Inner, limit(scan("a"), 2), scan("b")), 6, None),
+            (per_group(scan("a"), 2), 3, None),
+            (per_group(scan("a"), 0), 0, Some(0)),
+            (per_group(limit(scan("a"), 2), 1), 2, Some(2)),
+            (limit(per_group(scan("a"), 1), 2), 2, Some(2)),
         ] {
             assert_eq!(plan.max_rows_at(bound), bounded, "{plan}");
             assert_eq!(plan.max_rows(), independent, "{plan}");
@@ -1016,6 +1100,12 @@ mod display {
             (Plan::Distinct { input: Box::new(orders()) }, "Distinct"),
             (aggregate(orders(), &[], counts), counts_text),
             (aggregate(orders(), &[], []), "Aggregate []"),
+            (limited(orders(), &[], &["id"], 2), "Limit 2 [id ASC NULLS LAST]"),
+            (
+                limited(orders(), &["customer_id", "note"], &["id"], 2),
+                "Limit 2 PER [customer_id, note] [id ASC NULLS LAST]",
+            ),
+            (limited(orders(), &["customer_id"], &[], 1), "Limit 1 PER [customer_id] []"),
         ] {
             assert_eq!(plan.to_string(), format!("{header}\n  Scan public.orders"));
         }
@@ -1032,10 +1122,12 @@ mod display {
         let type_names = "INT | BOOL | TEXT | DATE | TIMESTAMP | TIMESTAMPTZ | NUMERIC | OPAQUE";
         assert_eq!(joined(&types), type_names);
         assert_eq!(joined(&[Inner, Left, Full]), "INNER | LEFT | FULL");
-        let unary = [Not, Neg, IsNull, IsNotNull];
-        assert_eq!(joined(&unary), "NOT | - | IS NULL | IS NOT NULL");
-        let binary = [BinaryOp::Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub];
-        assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | -");
+        let cents = NumericTypmod::new(10, 2).expect("valid");
+        let unary = [Not, Neg, IsNull, IsNotNull, CastToInt, CastToNumeric(cents)];
+        let unary_names = "NOT | - | IS NULL | IS NOT NULL | ::INT | ::numeric(10,2)";
+        assert_eq!(joined(&unary), unary_names);
+        let binary = [BinaryOp::Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub, Mul];
+        assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | - | *");
         let ops =
             [agg(Count, "o.id"), AggOp::distinct(Count, cref("v")), agg(Avg, "v"), agg(Max, "v")];
         assert_eq!(joined(&ops), "COUNT(o.id) | COUNT(DISTINCT v) | AVG(v) | MAX(v)");
@@ -1075,6 +1167,7 @@ mod display {
     #[test]
     fn formats_scalar_expressions_with_explicit_compound_parens() {
         let (un, bin) = (Expr::unary, Expr::binary);
+        let tens = NumericTypmod::new(3, -1).expect("valid");
         for (expr, expected) in [
             (un(Not, col("flag")), "NOT flag"),
             (un(Neg, col("x")), "-x"),
@@ -1083,9 +1176,13 @@ mod display {
             (un(Not, bin(And, col("a"), col("b"))), "NOT (a AND b)"),
             (bin(And, bin(Or, col("a"), col("b")), col("c")), "(a OR b) AND c"),
             (bin(Sub, col("a"), bin(Sub, col("b"), col("c"))), "a - (b - c)"),
+            (bin(Mul, col("a"), bin(Add, col("b"), col("c"))), "a * (b + c)"),
             (un(Neg, bin(Add, col("a"), col("b"))), "-(a + b)"),
             (un(Neg, un(Neg, col("x"))), "-(-x)"),
             (un(IsNull, eq(col("a"), col("b"))), "(a = b) IS NULL"),
+            (un(CastToInt, bin(Add, col("a"), col("b"))), "CAST(a + b AS INT)"),
+            (un(CastToNumeric(tens), col("x")), "CAST(x AS numeric(3,-1))"),
+            (un(Neg, un(CastToInt, col("x"))), "-(CAST(x AS INT))"),
         ] {
             assert_eq!(expr.to_string(), expected);
         }

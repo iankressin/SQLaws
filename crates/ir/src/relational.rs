@@ -46,6 +46,8 @@ pub struct LimitId(pub usize);
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct OrderedLimit {
     pub id: LimitId,
+    // SQL: Rows with equal values here share one cutoff, NULLs included. Empty means one cutoff for all.
+    pub partition: Vec<ScalarExpression>,
     pub count: u64,
     pub keys: Vec<OrderKey>,
 }
@@ -111,7 +113,9 @@ impl RelationalExpression {
             Self::Filter { predicate, .. } => vec![predicate],
             Self::Project { items, .. } => items.iter().map(|item| &item.expr).collect(),
             Self::Join { on, .. } => vec![on],
-            Self::Limit { limit, .. } => limit.keys.iter().map(|key| &key.expr).collect(),
+            Self::Limit { limit, .. } => {
+                limit.partition.iter().chain(limit.keys.iter().map(|key| &key.expr)).collect()
+            }
             Self::Scan { .. }
             | Self::Aggregate { .. }
             | Self::Distinct { .. }
@@ -187,7 +191,15 @@ impl RelationalExpression {
             | Self::Aggregate { input, .. }
             | Self::Distinct { input }
             | Self::Rename { input, .. } => input.row_ceiling(scan),
-            Self::Limit { input, limit } => input.row_ceiling(scan).min(u128::from(limit.count)),
+            Self::Limit { input, limit } => {
+                let rows = input.row_ceiling(scan);
+                // SQL: A cutoff per group keeps every row when each group fits within it.
+                if limit.partition.is_empty() || limit.count == 0 {
+                    rows.min(u128::from(limit.count))
+                } else {
+                    rows
+                }
+            }
             Self::Join { kind, left, right, .. } => {
                 let rows = left.row_ceiling(scan);
                 match kind {
