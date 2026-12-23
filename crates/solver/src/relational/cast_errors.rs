@@ -39,24 +39,21 @@ pub(crate) fn encode_cast_errors<'p>(
 }
 
 /// One condition for each table row that the probe of an axiom tests and each rounding cast that
-/// the test evaluates on every row: the cast raises an error on that row.
+/// the test evaluates on every row: the cast raises an error on that row. Empty unless the probe
+/// is only that test, because any other probe can be empty while the test raises.
 // PostgreSQL: a CHECK condition that raises an error refuses the row.
 pub(crate) fn encode_condition_errors(
     probe: &RelationalExpression,
     inputs: &SymInputs,
     cx: &ScalarCx<'_>,
 ) -> Result<Vec<Bool>> {
+    let RelationalExpression::Filter { input, predicate } = probe else { return Ok(Vec::new()) };
+    if !matches!(input.as_ref(), RelationalExpression::Scan { .. }) {
+        return Ok(Vec::new());
+    }
+    let casts = required_condition(predicate).map(unconditional_casts).unwrap_or_default();
     let mut errors = Vec::new();
-    for node in probe.nodes() {
-        let RelationalExpression::Filter { input, predicate } = node else { continue };
-        if !matches!(input.as_ref(), RelationalExpression::Scan { .. }) {
-            continue;
-        }
-        let Some(condition) = required_condition(predicate) else { continue };
-        let casts = unconditional_casts(condition);
-        if casts.is_empty() {
-            continue;
-        }
+    if !casts.is_empty() {
         let source = encode_rel(input, inputs, cx)?;
         for (op, operand) in casts {
             errors.extend(errors_on_rows(op, operand, &source, cx)?);

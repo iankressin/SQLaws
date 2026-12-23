@@ -213,3 +213,17 @@ fn an_axiom_on_one_row_keeps_the_rows_on_which_postgres_can_skip_an_out_of_range
         assert_eq!(found, allowed, "{name}: {outcome:#?}");
     }
 }
+
+#[test]
+fn an_axiom_that_no_row_can_break_refuses_no_row() {
+    let catalog = tables(&[("t", "q numeric")]);
+    let two_digits =
+        unary(UnaryOp::CastToNumeric(NumericTypmod::new(2, 0).expect("a valid typmod")), ucol("q"));
+    let broken = scan_where("t", is_false(gt(two_digits, int_lit(0))).into_expression());
+    let predicate = ScalarExpression::Literal(Literal::Bool(false));
+    let never = RelationalExpression::Filter { input: Box::new(broken), predicate };
+    let axiom = claim("nothing", vec![probe(never)]);
+    let absent = claim("no 1000", vec![probe(scan_where("t", eq(ucol("q"), numeric_lit("1000"))))]);
+    let outcome = claim_outcome(&scan("t", None), &catalog, &[axiom], &absent, 2);
+    assert!(violation_up_to(outcome.clone(), 2).is_some(), "{outcome:#?}");
+}
