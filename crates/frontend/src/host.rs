@@ -77,6 +77,7 @@ tables = [
     { schema = "Sales", name = "Order Lines", columns = [
         { name = "Unit Price", type = "int" },
         { name = "start", type = "timestamptz" },
+        { name = "end", type = "timestamptz" },
     ] },
 ]
 "#;
@@ -130,6 +131,17 @@ tables = [
                 &lines,
                 "start > '2024-01-01 00:00:00+00'",
                 "start > TIMESTAMPTZ '2024-01-01 00:00:00+00'",
+            ),
+            (
+                &lines,
+                "start = date_trunc('hour', start, 'UTC')",
+                "(date_bin(INTERVAL '3600000000 microseconds', start, \
+                 TIMESTAMP '2000-01-01 00:00:00')) = start",
+            ),
+            (
+                &lines,
+                "\"end\" = start + interval '1 hour'",
+                "(start + INTERVAL '3600000000 microseconds') = end",
             ),
         ];
         for (table, sql, expected) in cases {

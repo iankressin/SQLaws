@@ -224,7 +224,7 @@ impl<'a> Engine<'a> {
             }
             let cx = ScalarCx::new(text_domain);
             let output = encode_rel(self.plan, &inputs, &cx)?;
-            let axiom_terms = self.axiom_terms(&inputs, &cx)?;
+            let axiom_terms = cx.times.may_skip(|| self.axiom_terms(&inputs, &cx))?;
             let probes = encode_probes(probes, &inputs, &cx)?;
             let present =
                 probes.iter().flat_map(|table| &table.rows).map(|row| row.present.clone());

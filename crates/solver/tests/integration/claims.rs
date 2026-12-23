@@ -177,3 +177,39 @@ fn an_axiom_on_one_row_refuses_the_rows_on_which_its_condition_always_raises() {
         assert_eq!(found, allowed, "{name}: {outcome:#?}");
     }
 }
+
+#[test]
+fn an_axiom_on_one_row_keeps_the_rows_on_which_postgres_can_skip_an_out_of_range_time() {
+    let catalog = tables(&[("t", "length text, starts timestamptz, ends timestamptz")]);
+    let rows = |predicate| vec![probe(scan_where("t", predicate))];
+    let an_hour_after = |at| {
+        let hour = TimeStep::AddMicros(3_600_000_000);
+        unary(UnaryOp::Time(TimeOp::Map(hour.into())), at)
+    };
+    let one_hour = || eq(ucol("ends"), an_hour_after(ucol("starts")));
+    let condition = || or(neq(ucol("length"), text_lit("1h")), one_hour());
+    let row = |length: &str, starts, ends| {
+        let starts = eq(ucol("starts"), timestamptz_lit(starts));
+        let ends = eq(ucol("ends"), timestamptz_lit(ends));
+        and(eq(ucol("length"), text_lit(length)), and(starts, ends))
+    };
+    let unknown_start = and(eq(ucol("length"), text_lit("1h")), is_null(ucol("starts")));
+    let (ten, eleven) = (civil_timestamp(2024, 1, 1, 10), civil_timestamp(2024, 1, 1, 11));
+    let (last, infinity) = (Timestamp::MAX, Timestamp::INFINITY);
+    let cases = [
+        ("the condition is true", row("1h", ten, eleven), true),
+        ("the condition is false", row("1h", ten, ten), false),
+        ("another length", row("1d", ten, ten), true),
+        ("OR can skip the addition", row("1d", last, infinity), true),
+        ("the addition is out of range", row("1h", last, infinity), false),
+        ("infinity stays infinite", row("1h", infinity, infinity), true),
+        ("NULL is not false", unknown_start, true),
+    ];
+    for (name, row, allowed) in cases {
+        let axiom = claim("the condition", rows(is_false(condition()).into_expression()));
+        let absent = claim("the row is absent", rows(row));
+        let outcome = claim_outcome(&scan("t", None), &catalog, &[axiom], &absent, 2);
+        let found = violation_up_to(outcome.clone(), 2).is_some();
+        assert_eq!(found, allowed, "{name}: {outcome:#?}");
+    }
+}

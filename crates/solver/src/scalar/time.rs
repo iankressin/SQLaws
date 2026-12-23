@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
 use sqlws_ir::{CalendarUnit, Date, TimeField, TimeMap, TimeOp, TimeStep, Timestamp};
@@ -31,6 +31,7 @@ pub(crate) struct TimeTerms {
     months: RefCell<Months>,
     facts: RefCell<Vec<Bool>>,
     in_range: RefCell<Vec<Bool>>,
+    may_skip: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -178,7 +179,20 @@ impl TimeTerms {
     /// where the row is present.
     pub(crate) fn require_in_range(&self, present: &Bool) {
         let pending = self.in_range.take();
+        if self.may_skip.get() {
+            return;
+        }
         self.facts.borrow_mut().extend(pending.iter().map(|in_range| present.implies(in_range)));
+    }
+
+    /// Runs `encode` without limiting the times that it computes, because `PostgreSQL` may skip
+    /// them: `length <> '1h' OR ends_at = starts_at + interval '1 hour'` accepts any `starts_at`
+    /// of another length.
+    pub(crate) fn may_skip<T>(&self, encode: impl FnOnce() -> T) -> T {
+        let outer = self.may_skip.replace(true);
+        let encoded = encode();
+        self.may_skip.set(outer);
+        encoded
     }
 
     /// Puts every value whose month matters in January or February 2024, and every month within a
