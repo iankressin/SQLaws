@@ -169,6 +169,12 @@ preserves_sum(orders.amount -> total, filtered = true)
   preserves_sum filtered=Flag(true) input_column=Column(amount) input_table=Table(orders) output_column=Column(total)
 preserves_sum(billing.orders.amount -> total, by = customer_id, filtered = true)
   preserves_sum by=Pairs(customer_id -> customer_id) filtered=Flag(true) input_column=Column(amount) input_schema=Schema(billing) input_table=Table(orders) output_column=Column(total)
+preserves_sum(orders.amount + Web.Orders."Net" + orders.tax -> total, by = id)
+  preserves_sum by=Pairs(id -> id) input_column=Column(amount) input_table=Table(orders) more_inputs=Inputs(web.orders."Net", orders.tax) output_column=Column(total)
+preserves_count(orders + web.orders)
+  preserves_count input_table=Table(orders) more_inputs=Inputs(web.orders)
+preserves_count(orders + web.orders -> n, filtered = true)
+  preserves_count filtered=Flag(true) input_table=Table(orders) more_inputs=Inputs(web.orders) output_column=Column(n)
 "#;
 
 const LAW_HELP: &str = "
@@ -662,6 +668,15 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law preserves_sum(db.s.t.c -> total) | catalog-qualified table name is not supported; expected table.column or schema.table.column
 @law preserves_sum(db.analytics.orders.amount -> total) | catalog-qualified table name is not supported; expected table.column or schema.table.column
 @law preserves_sum("db"."analytics"."orders"."amount" -> total) | catalog-qualified table name is not supported; expected table.column or schema.table.column
+@law preserves_sum(orders.amount + -> total) | expected identifier
+@law preserves_sum(orders.amount + web.total + -> total) | expected identifier
+@law preserves_sum(+ orders.amount -> total) | expected identifier
+@law preserves_sum(orders.amount + web -> total) | expected `.`
+@law preserves_sum(orders.amount, web.total -> total) | expected `->`
+@law preserves_sum(orders.amount - web.total -> total) | expected `->`
+@law preserves_count(orders +) | expected identifier
+@law preserves_count(orders, web) | too many arguments for `preserves_count`
+@law unique(id + amount) | expected `)`
 @law unique(id) extra | unexpected trailing token `extra`
 @law same_as(prior) | expected a double-quoted query path such as "prior.sql"
 @law same_as("") | expected a double-quoted query path such as "prior.sql"
@@ -971,7 +986,12 @@ default | preserves_sum(public.orders.amount -> amount) | preserves_sum(public.o
 ["nope", "billing", "public"] | preserves_sum(orders.amount -> amount) | preserves_sum(billing.orders.amount -> amount)
 ["nope", "public"] | preserves_sum(orders.amount -> amount) | preserves_sum(public.orders.amount -> amount)
 ["public"] | preserves_sum(billing.orders.amount -> amount) | preserves_sum(billing.orders.amount -> amount)
+["billing", "public"] | preserves_sum(orders.amount + public.orders.amount -> amount) | preserves_sum(billing.orders.amount + public.orders.amount -> amount)
+default | preserves_count(orders + billing.orders) | preserves_count(public.orders + billing.orders)
+default | preserves_count(orders + orders) | preserves_count(public.orders + public.orders)
+default | preserves_count(orders + nope.orders) | err: unknown table nope.orders
 ["nope"] | preserves_sum(orders.amount -> amount) | err: unknown table orders
+["nope"] | preserves_sum(billing.orders.amount + orders.amount -> amount) | err: unknown table orders
 ["nope"] | preserves_sum(nope.orders.amount -> amount) | err: unknown table nope.orders
 "#;
 
@@ -1003,6 +1023,11 @@ Ir | preserves_sum(analytics.orders.amount -> total) | SELECT id, amount AS tota
 Ir | preserves_sum(o.amount -> total) | SELECT o.id, o.amount AS total FROM orders AS o | unknown table `o`
 Ir | preserves_sum(staging.amount -> total) | WITH staging AS (SELECT id, amount FROM orders)\nSELECT id, amount AS total FROM staging | unknown table `staging`
 Ir | preserves_sum(orders.amount -> label) | SELECT id, 'tag' AS label FROM orders | type mismatch in PreservesSum output column: expected INT, found TEXT
+Ir | preserves_sum(orders.amount + missing.amount -> total) | SELECT amount AS total FROM orders | unknown table `missing`
+Ir | preserves_sum(orders.amount + transactions.amount -> total) | SELECT amount AS total FROM orders | unknown column `public.transactions.amount`
+Ir | preserves_sum(orders.amount + transactions.hash -> total) | SELECT amount AS total FROM orders | type mismatch in PreservesSum input column: expected INT, found TEXT
+Ir | preserves_sum(orders.amount + transactions.status -> total, by = id) | SELECT id, amount AS total FROM orders | unknown column `public.transactions.id`
+Ir | preserves_count(transactions + orders, by = hash) | SELECT hash FROM transactions | unknown column `public.orders.hash`
 Ir | no_overlap(open_time, close_time, by = (token, token)) | SELECT * FROM candles | duplicate column name `token`
 Law | finite(hash) | SELECT hash, status FROM transactions | `finite`: `hash` is TEXT, but the law needs INT or NUMERIC
 Law | foreign_key(a -> t.b) | SELECT id FROM orders | `foreign_key` has no law form
@@ -1013,6 +1038,8 @@ Law | at_most_once(listed_tokens, by = (symbol -> active)) | SELECT symbol, acti
 Law | at_least_once(listed_tokens, by = (symbol -> active)) | SELECT symbol, active FROM listed_tokens | `at_least_once`: key `symbol` is TEXT, but `active` is INT
 Law | preserves_sum(orders.amount -> amount, filtered = true) | SELECT a.amount FROM orders a JOIN orders b ON a.id = b.id WHERE a.amount > 0
   => `preserves_sum`: `filtered = true` needs a query that reads `public.orders` once, and this query reads it 2 times
+Law | preserves_sum(orders.amount + transactions.status -> total, filtered = true) | SELECT COALESCE((SELECT SUM(amount) FROM orders), 0) + COALESCE((SELECT SUM(a.status) FROM transactions a JOIN transactions b ON a.hash = b.hash), 0) AS total
+  => `preserves_sum`: `filtered = true` needs a query that reads `public.transactions` once, and this query reads it 2 times
 Law | preserves_count(transactions, filtered = true) | SELECT a.hash FROM transactions a JOIN transactions b ON a.hash = b.hash WHERE a.status = 1
   => `preserves_count`: `filtered = true` needs a query that reads `public.transactions` once, and this query reads it 2 times
 Law | at_most_once(transactions, filtered = true) | SELECT a.hash FROM transactions a JOIN transactions b ON a.hash = b.hash WHERE a.status = 1
@@ -1074,6 +1101,8 @@ listed_tokens, filtered = false | public.listed_tokens
   => filtered=Flag(false) input_table=Table(listed_tokens)
 listed_tokens -> match_count, by = symbol, filtered = true | public.listed_tokens -> match_count, by = symbol, filtered = true
   => by=Pairs(symbol -> symbol) filtered=Flag(true) input_table=Table(listed_tokens) output_column=Column(match_count)
+listed_tokens + orders + public.candles -> match_count | public.listed_tokens + public.orders + public.candles -> match_count
+  => input_table=Table(listed_tokens) more_inputs=Inputs(orders, public.candles) output_column=Column(match_count)
 ";
 
 #[test]

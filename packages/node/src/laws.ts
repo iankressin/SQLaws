@@ -1,6 +1,7 @@
 import { binding } from "./binding.ts"
 import type { ColumnOf } from "./keys.ts"
 import {
+  type AddedInput,
   type Axiom,
   type ColumnKind,
   type CountKind,
@@ -42,13 +43,23 @@ export interface FilterOption {
   readonly filtered?: boolean
 }
 
+/** More tables whose row counts the law adds. `by` needs its input columns in every table. */
+export interface AddedTables<Table> {
+  readonly plus?: readonly Table[]
+}
+
+/** More columns whose sums the law adds. `by` needs its input columns in every table. */
+export interface AddedSums<Tables extends readonly unknown[]> {
+  readonly plus?: { readonly [I in keyof Tables]: { readonly table: Tables[I]; readonly input: ColumnOf<Tables[I]> } }
+}
+
 export interface Reason {
   readonly because?: string
 }
 
-type CountLaw<Table, Output extends string> = <T extends Table>(
+type CountLaw<Table, Output extends string> = <T extends Table, More extends Table = never>(
   table: T,
-  options?: CountOptions<ColumnOf<T>, Output> & FilterOption,
+  options?: CountOptions<ColumnOf<T>, Output> & FilterOption & AddedTables<More>,
 ) => Law
 
 export interface QueryLaws<Table, Output extends string> {
@@ -59,9 +70,9 @@ export interface QueryLaws<Table, Output extends string> {
   readonly preservesCount: CountLaw<Table, Output>
   readonly atMostOnce: CountLaw<Table, Output>
   readonly atLeastOnce: CountLaw<Table, Output>
-  readonly preservesSum: <T extends Table>(
+  readonly preservesSum: <T extends Table, const More extends readonly Table[] = readonly []>(
     table: T,
-    options: SumOptions<ColumnOf<T>, Output> & FilterOption,
+    options: SumOptions<ColumnOf<T>, Output> & FilterOption & AddedSums<More>,
   ) => Law
 }
 
@@ -110,6 +121,7 @@ export function queryLaws(resolveTable: ResolveTable, output: Rename): QueryLaws
         kind,
         count: {
           input: relation(input),
+          ...plus(options.plus?.map((added) => ({ table: relation(resolveTable(added)) }))),
           ...countOutput(options, output),
           ...keyPairs(options.by, input.column, output),
           ...filter(options),
@@ -126,8 +138,17 @@ export function queryLaws(resolveTable: ResolveTable, output: Rename): QueryLaws
     atLeastOnce: count(binding.CountKind.AtLeastOnce),
     preservesSum: (table, options) => {
       const input = resolveTable(table)
+      const added = options.plus?.map((sum) => {
+        const from = resolveTable(sum.table)
+        return { table: relation(from), column: from.column(sum.input) }
+      })
       return Declaration.law({
-        count: { input: relation(input), ...keyPairs(options.by, input.column, output), ...filter(options) },
+        count: {
+          input: relation(input),
+          ...plus(added),
+          ...keyPairs(options.by, input.column, output),
+          ...filter(options),
+        },
         inputColumn: input.column(options.input),
         outputColumn: output(options.output),
       })
@@ -204,6 +225,10 @@ function overlapFields({ start, end, by }: OverlapOptions<string>, rename: Renam
 
 function countOutput({ output }: CountOptions<string, string>, rename: Rename) {
   return output === undefined ? {} : { output: rename(output) }
+}
+
+function plus(inputs: AddedInput[] | undefined) {
+  return inputs === undefined ? {} : { plus: inputs }
 }
 
 function filter({ filtered }: FilterOption) {

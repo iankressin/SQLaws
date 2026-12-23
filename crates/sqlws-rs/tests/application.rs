@@ -177,6 +177,35 @@ columns = [{ name = "id", type = "int" }, { name = "amount", type = "int" }]
 }
 
 #[test]
+fn totals_add_the_rows_and_sums_of_more_tables() {
+    let verifier = Verifier::from_toml(
+        r#"
+max_bound = 2
+tables = [
+  { name = "store", columns = [{ name = "customer", type = "int" }, { name = "amount", type = "int" }] },
+  { name = "web", schema = "shop", columns = [{ name = "customer", type = "int" }, { name = "paid", type = "numeric" }] },
+]
+"#,
+    )
+    .unwrap();
+    let web = || TableName::qualified("shop", "web");
+    let per_customer = CountOptions::default().by("customer", column("customer"));
+    let laws = [
+        preserves_count("store", CountOptions::default().plus_rows(web())),
+        preserves_sum("store", "amount", column("amount"), per_customer.plus_sum(web(), "paid")),
+    ];
+    let all = "SELECT customer, amount FROM store UNION ALL SELECT customer, paid FROM shop.web";
+    verifier.assert_sql(all, &laws).unwrap();
+    let report = verifier.verify(all.replace("ALL SELECT", "SELECT"), &laws).unwrap();
+    assert!(report.results.iter().all(|result| result.violation.is_some()), "{report}");
+
+    let sum_without_a_column = CountOptions::default().plus_rows("web");
+    let law = preserves_sum("store", "amount", column("amount"), sum_without_a_column);
+    let error = verifier.verify(all, &[law]).unwrap_err().to_string();
+    assert!(error.contains("a list of table columns"), "{error}");
+}
+
+#[test]
 fn invalid_or_empty_checks_cannot_pass() {
     let v = Verifier::from_toml(SCHEMA).unwrap();
     assert!(matches!(v.verify_all([]), Err(CheckError::EmptyBatch)));

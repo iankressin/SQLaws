@@ -7,6 +7,7 @@ export type Law = Declaration<Query["laws"][number]>
 export type Axiom = Declaration<Assumption>
 export type Constraint = AdapterSchema["axioms"][number]
 export type KeyPair = NonNullable<Count["by"]>[number]
+export type AddedInput = NonNullable<Count["plus"]>[number]
 
 type KeysOfUnion<T> = T extends unknown ? keyof T : never
 type Exclusive<T, Keys extends PropertyKey = KeysOfUnion<T>> =

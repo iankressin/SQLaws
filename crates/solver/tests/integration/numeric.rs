@@ -203,6 +203,32 @@ fn grouped_numeric_sums_preserve_the_total_with_nan_and_infinities_and_match_the
     verifier(orders, 2).assert_smt2_snapshot(&grouped, &law, snapshot);
 }
 
+#[test]
+fn opposite_infinities_in_two_inputs_make_the_input_total_nan() {
+    let catalog = || tables(&[("a", "x numeric not null"), ("b", "x numeric not null")]);
+    let total = |table| {
+        let sum = aggregate(scan(table, None), Vec::new(), vec![agg_sum(uref("x"), table)]);
+        project(sum, vec![(bin(BinaryOp::Coalesce, ucol(table), numeric_lit("0")), table)])
+    };
+    let totals = join(JoinKind::Inner, total("a"), total("b"), eq(int_lit(1), int_lit(1)));
+    let added = |input| project(input, vec![(add(ucol("a"), ucol("b")), "total")]);
+    let more = Input {
+        table: TableRef { schema: Some(SchemaName::public()), name: RelationName::new("b") },
+        column: Some(ColumnName::new("x")),
+    };
+    let law = preserves_sum_law("a", "x", "total").with("more_inputs", Value::Inputs(vec![more]));
+    verifier(catalog(), 2).proves(&added(totals.clone()), &law);
+
+    let differs = |table, infinity| neq(ucol(table), numeric_lit(infinity));
+    let not_opposite = or(differs("a", "Infinity"), differs("b", "-Infinity"));
+    let (cx, witness) = verifier(catalog(), 1)
+        .violation(&added(filter(totals, not_opposite)), &law)
+        .expect("the filter drops the total only when it is NaN");
+    assert_eq!(input_cells(&cx, "a", "x"), [numeric_cell("Infinity")]);
+    assert_eq!(input_cells(&cx, "b", "x"), [numeric_cell("-Infinity")]);
+    assert!(witness.row.cells.contains(&numeric_cell("NaN")), "{witness:?}");
+}
+
 fn y() -> ScalarExpression {
     ucol("y")
 }
