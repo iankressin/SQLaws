@@ -81,7 +81,28 @@ fn eval_unary(op: UnaryOp, val: Option<&SymVal>) -> Result<Option<SymVal>> {
         UnaryOp::IsNotNull => SymVal::Bool(SymBool::non_null(is_null().not())),
         UnaryOp::Not => SymVal::Bool(coerce_bool(val)?.kleene_not()),
         UnaryOp::Neg => eval_negation(val)?,
+        UnaryOp::CastToInt => SymVal::Int(numeric_operand(val)?.map(SymNumericVal::round_to_int)),
+        UnaryOp::CastToNumeric(typmod) => {
+            SymVal::Numeric(numeric_operand(val)?.map(|number| number.round_to_typmod(typmod)))
+        }
     }))
+}
+
+fn numeric_operand(val: Option<&SymVal>) -> Result<SymNumeric> {
+    val.map_or_else(|| Ok(SymNumeric::null()), |v| v.as_numeric().cloned())
+}
+
+/// Whether `op` raises an error on `operand`. [`eval_scalar`] gives such a cast a non-NULL value.
+pub(crate) fn cast_error(op: UnaryOp, operand: &SymVal) -> Result<Bool> {
+    let raises = match op {
+        UnaryOp::CastToInt => operand.as_numeric()?.val.int_cast_raises(),
+        UnaryOp::CastToNumeric(typmod) => operand.as_numeric()?.val.typmod_cast_raises(typmod),
+        UnaryOp::Not | UnaryOp::Neg | UnaryOp::IsNull | UnaryOp::IsNotNull => {
+            return Ok(Bool::from_bool(false));
+        }
+    };
+    // SQL: a cast of NULL is NULL.
+    Ok(Bool::and(&[&operand.is_null().not(), &raises]))
 }
 
 fn eval_negation(val: Option<&SymVal>) -> Result<SymVal> {
