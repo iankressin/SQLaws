@@ -189,7 +189,7 @@ SELECT COALESCE(SUM(score), 0) AS total FROM players;
 SELECT team_id, COUNT(*) AS players FROM players GROUP BY team_id;
 ```
 
-sqlws uses mathematical integers. A PASS describes the result in that model. It does not guarantee that PostgreSQL can execute the query without integer overflow. For example, PostgreSQL can evaluate `2147483647 + 1` before reading any rows and raise an error even when the table is empty.
+sqlws uses mathematical integers. A PASS describes the result in that model. It does not guarantee that PostgreSQL can execute the query without integer overflow or a [cast error](#exact-numerics-numeric). For example, PostgreSQL can evaluate `2147483647 + 1` before reading any rows and raise an error even when the table is empty.
 
 This check leaves other laws in the same file free to use populated tables. To check a filter that removes every row from a populated table, use a separate rule for that scenario.
 
@@ -318,7 +318,7 @@ The output column after `->` must add up to the same total as the input column b
 - `-- @law preserves_sum(orders.amount -> total, by = customer_id)` checks each customer separately. If Ana spent `10` and Ben spent `20`, crediting all `30` to Ana fails.
 - `-- @law preserves_sum(orders.amount -> total, filtered = true)` applies the query's `WHERE orders.amount > 0` filter to the input sum. It still catches a [join that doubles the total](https://github.com/iankressin/sqlws/blob/main/crates/cli/tests/fixtures/laws/preserves_sum/fail/filtered_fanout_join.sql).
 
-Total each customer's positive orders. With `filtered = true`, `sqlws` applies the same cutoff when it calculates the expected total.
+Total each customer's positive orders. With `filtered = true`, `sqlws` applies the same cutoff when it calculates the expected total. Only `WHERE` changes that total. If `HAVING` drops a group with a nonzero total, the law fails.
 
 ```sql
 -- @law preserves_sum(orders.amount -> total, by = customer_id, filtered = true)
@@ -468,7 +468,7 @@ sqlws check --schema schema.toml queries/order_report.sql
 
 `PASS` means the law holds within the bound. For a `FAIL`, compare the input rows with the query output to see what broke the law. Refresh `schema.toml` after migrations.
 
-Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) includes CTEs, inner and left joins, filters, `DISTINCT`, grouping, aggregates and `ORDER BY` with an optional `LIMIT`. `DISTINCT ON` and filters on `row_number()` can keep the first rows of each group. Queries with `HAVING` or other window functions exit with code `2`.
+Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) includes CTEs, subqueries in `FROM`, inner and left joins, filters, `DISTINCT`, grouping, aggregates, `HAVING` and `ORDER BY` with an optional `LIMIT`. `DISTINCT ON` and filters on `row_number()` can keep the first rows of each group. Queries with other window functions exit with code `2`.
 
 ### PrestoDB
 
@@ -838,7 +838,7 @@ PostgreSQL column types are `int`, `bool`, `text`, [`numeric`, `numeric(p)`, `nu
 
 ### Supported SQL subset
 
-Each query needs a `FROM` clause. If you use an unsupported expression such as `CASE`, the CLI reports an error before verification.
+PostgreSQL queries may omit `FROM`; Presto queries need it. If you use an unsupported expression such as `CASE`, the CLI reports an error before verification.
 
 <details>
 <summary>Supported statements, joins, operators, aggregates and casts</summary>
@@ -847,25 +847,27 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | Supported | Explicitly Rejected (Exit 2) |
 | :--- | :--- |
 | **PostgreSQL** (default) · `[session]` `dialect = "postgres"` | Other dialects require explicit selection. |
-| Single `SELECT` statement with `FROM`, including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
-| `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted except when a `NOT MATERIALIZED` CTE depends on a limit, `DISTINCT ON` or `row_number()` | `WITH RECURSIVE`, CTE column lists `name(a, b)`, a CTE name declared twice in one `WITH` |
-| `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `NATURAL JOIN`, subqueries in `FROM` other than the `row_number()` form below |
-| `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias`, `OFFSET 0` or an offset parameter fixed at zero | Other offsets, `FETCH`, `HAVING`, `WINDOW`, `QUALIFY` |
+| Single `SELECT` statement with or [without `FROM`](#subquery-predicates), including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
+| `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted except when a `NOT MATERIALIZED` CTE depends on a limit, `DISTINCT ON` or `row_number()` | `WITH RECURSIVE`, a CTE name declared twice in one `WITH` |
+| `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `NATURAL JOIN` |
+| `FROM (SELECT ...) t` and `JOIN (SELECT ...) t`, with an optional alias. Column lists such as `t (id, n)` rename the first columns of a table, `FROM` subquery or CTE in order. A list may be shorter than the relation. | `LATERAL`, references to other `FROM` items inside a `FROM` subquery, lists longer than the relation |
+| `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias`, `OFFSET 0` or an offset parameter fixed at zero | Other offsets, `FETCH`, `WINDOW`, `QUALIFY` |
 | `ORDER BY` on columns, aliases, output positions and supported aggregates, with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Laws check the rows and their multiplicities, independent of display order. | Opaque sort keys, custom ordering operators, hidden sort keys with `SELECT DISTINCT` |
 | `ORDER BY ... LIMIT n` with an integer literal from 0 through 9223372036854775807 and integer, numeric, boolean, date, timestamp (including `timestamptz`) or [collated text](#text-ordering) keys | Unordered limits, text keys without a known collation, opaque keys with limits, `NOT MATERIALIZED` CTEs that depend on `LIMIT` |
-| `SELECT DISTINCT ON (keys) ... ORDER BY keys, ...` with columns, aliases, output positions or supported aggregates as keys. `row_number() OVER (PARTITION BY columns ORDER BY columns) AS rn` in a CTE or an aliased `FROM` subquery, read by a `SELECT` with one top-level `rn = 1`, `rn <= n` or `rn < n` filter. Both keep the first rows of each group, and NULL keys form one group. | `DISTINCT ON` without `ORDER BY`, returning `rn` or using it anywhere else, joining the numbered query before the filter, `rank()`, `SUM(...) OVER` and all other window functions, window frames, named windows |
-| `GROUP BY` on plain column references, `COUNT(*)`, `COUNT(col)`, `COUNT(ALL col)`, `COUNT(DISTINCT col)` on non-opaque columns, `SUM(col)` on `int` or `numeric`, `AVG([ALL] col)` on `int` or `numeric(p,s)`, `MIN(col)` and `MAX(col)` on ordered numeric, temporal or [text](#text-ordering) columns | `GROUP BY` expressions, `FILTER`, distinct counts on opaque columns, `SUM(DISTINCT col)`, `AVG(DISTINCT col)`, nested aggregates, `MIN` and `MAX` on booleans, opaque types or text without a known collation, other non-aggregate functions, qualified function names (`pg_catalog.sum`) |
+| `SELECT DISTINCT ON (keys) ... ORDER BY keys, ...` with columns, aliases, output positions or supported aggregates as keys. `row_number() OVER (PARTITION BY columns ORDER BY columns) AS rn` in a CTE or a `FROM` subquery, read by a `SELECT` with one top-level `rn = 1`, `rn <= n` or `rn < n` filter. Both keep the first rows of each group, and NULL keys form one group. | `DISTINCT ON` without `ORDER BY`, returning `rn` or using it anywhere else, joining the numbered query before the filter, a column list on the numbered query, reading it in `EXISTS`, `IN` or a correlated subquery, `rank()`, `SUM(...) OVER` and all other window functions, window frames, named windows |
+| `GROUP BY` on plain column references, `COUNT(*)`, `COUNT(col)`, `COUNT(ALL col)`, `COUNT(DISTINCT col)` on non-opaque columns, `SUM(col)` on `int` or `numeric`, `AVG([ALL] col)` on `int` or `numeric(p,s)`, `MIN(col)` and `MAX(col)` on ordered numeric, temporal or [text](#text-ordering) columns. `HAVING` over grouping columns and these aggregates, with or without `GROUP BY`. | `GROUP BY` expressions, output aliases and subqueries in `HAVING`, `FILTER`, distinct counts on opaque columns, `SUM(DISTINCT col)`, `AVG(DISTINCT col)`, nested aggregates, `MIN` and `MAX` on booleans, opaque types or text without a known collation, other non-aggregate functions, qualified function names (`pg_catalog.sum`) |
 | `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering). Binary `COALESCE` with compatible arguments, including aggregate defaults | `*`, division in value expressions, `%`, `CASE`, `COALESCE` with more than two arguments, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
-| Zero-divisor checks on top-level SELECT divisions, with optional `NULLIF` guards | Quotient values, divisions in predicates or nested expressions, and division with `WITH`, `DISTINCT`, `ORDER BY` or `LIMIT` |
+| Zero-divisor checks on top-level SELECT divisions, with optional `NULLIF` guards | Quotient values, divisions in predicates or nested expressions, and division with `WITH`, `FROM` subqueries, `DISTINCT`, `ORDER BY` or `LIMIT` |
 | `[NOT] LIKE` and `[NOT] ILIKE` with [literal patterns](#text-patterns) and the builtin C.UTF-8 setting | Non-ASCII ILIKE patterns, pattern expressions, explicit `ESCAPE`, `ANY` |
 | `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists and opaque operands in `IN` |
-| `[NOT] EXISTS (SELECT ...)` and `col [NOT] IN (SELECT [DISTINCT] col ...)` as top-level `WHERE` conditions joined by `AND`. Inner filters and selected columns may refer to the outer query. | Subqueries under `OR`, correlations in an inner `ON`, nested predicates, aggregates, grouping, ordering and limits inside these subqueries |
-| A column compared to a scalar subquery on either side of a top-level `WHERE` comparison, including `NOT` and conjunctions | Correlated scalar subqueries, multiple columns, possibly multiple rows, mixed temporal types and `opaque` operands |
-| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
+| `[NOT] EXISTS (SELECT ...)` and `col [NOT] IN (SELECT [DISTINCT] col ...)` as top-level `WHERE` conditions joined by `AND`. Inner filters and selected columns may refer to the outer query. | Subqueries under `OR`, correlations in an inner `ON`, nested predicates, aggregates, grouping, `HAVING`, ordering and limits inside these subqueries |
+| [Scalar subqueries](#subquery-predicates) in `SELECT` items and top-level `WHERE` conditions, including `OR`, `NOT`, `+`, `-`, comparisons and `COALESCE`. A subquery that selects one aggregate expression without `GROUP BY` may read outer columns in `inner column = outer column` conditions of its `WHERE`. | Scalar subqueries in `ON`, `ORDER BY`, `GROUP BY`, `IN` operands, aggregate arguments, casts, and inside `EXISTS` or `IN` subqueries; in the select list of an ungrouped aggregate query with `WHERE`; other correlations (`<`, `OR`, outer columns outside those conditions, inner `ON`, `WITH`); correlated subqueries without an aggregate or with `GROUP BY`, `HAVING`, `DISTINCT`, `ORDER BY` or `LIMIT`; multiple columns, possibly multiple rows, mixed temporal types and `opaque` operands |
+| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a date/time column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
+| Casts of columns and expressions among integer types and `numeric[(p[,s])]` (`quantity::numeric`, `COUNT(*)::numeric`, `price::int`, `(price + fee)::numeric(10,2)`), and `bool` to `bool`. [Cast errors](#exact-numerics-numeric) are not checked. | Casts of columns and expressions to or from `text`, casts between `bool` and a number, casts inside an aggregate argument (`SUM(price::int)`), `varchar(n)` |
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators, `numrange` |
 | **[PrestoDB 0.300](#prestodb)** · `[session]` `dialect = "presto"` with `catalog` and `schema` | Other catalogs, PostgreSQL session settings, unmodeled casts and coercions |
-| Single `SELECT`, ordinary CTEs, projections, `DISTINCT`, `WHERE`, inner and left joins with `ON`, `GROUP BY`, `COUNT`, `MIN`, `MAX`, `ORDER BY` with optional integer `LIMIT`. NULLs sort last by default in both directions. | Unordered limits, parameterized limits, `OFFSET`, `USING`, materialized CTEs, subqueries in predicates, `SUM`, `AVG`, arithmetic and division checks |
+| Single `SELECT`, ordinary CTEs, projections, `DISTINCT`, `WHERE`, inner and left joins with `ON`, `GROUP BY`, `COUNT`, `MIN`, `MAX`, `ORDER BY` with optional integer `LIMIT`. NULLs sort last by default in both directions. | Unordered limits, parameterized limits, `OFFSET`, `USING`, materialized CTEs, column alias lists, subqueries in `FROM` or predicates, `HAVING`, `SUM`, `AVG`, arithmetic and division checks |
 | Case-insensitive names, double quotes, one to three table name parts, `?` application parameters, booleans, BIGINT, text equality, finite DECIMAL up to precision 38, exact casts and three-valued predicates | `$1`, `::`, temporal and range types, patterns, exponent notation, decimal rounding, nonfinite values and symbolic decimals without a fixed precision and scale |
 <!-- sql:end -->
 
@@ -878,6 +880,19 @@ Name resolution checks the inner query before the outer query. As in a default P
 `NOT IN` keeps a row only when every inner comparison is false. An empty subquery keeps even a NULL outer value. A NULL in the subquery prevents any outer row from passing. Use `NOT EXISTS` with an equality condition when an unknown comparison should count as a nonmatch.
 
 In `WHERE amount > (SELECT AVG(amount) FROM payments)`, the subquery returns one value for the whole statement. An ungrouped aggregate or an ordered `LIMIT 1` guarantees at most one row. A tied first row can be any legal winner, shared by all outer rows. If the subquery returns no rows or a NULL value, the comparison is unknown and the filter discards the row even under `NOT`. sqlws rejects a subquery that could return multiple rows, even with a verification bound of one.
+
+A scalar subquery can also supply a value in a `SELECT` item or inside a larger `WHERE` condition. It never adds or removes the rows that read it, and it is NULL when it returns no rows:
+
+```sql
+SELECT c.customer_id,
+       (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.customer_id) AS orders,
+       (SELECT MAX(o.quantity) FROM orders o WHERE o.customer_id = c.customer_id) AS largest
+FROM customers c
+```
+
+A customer without orders keeps one row, with `orders = 0` and `largest = NULL`. `COUNT` returns zero over no rows, while `SUM`, `AVG`, `MIN` and `MAX` return NULL. A NULL key matches no inner row. A correlated subquery must select one aggregate expression, and its `WHERE` clause must relate the two queries through `inner column = outer column` conditions joined by `AND`. Other conditions may read only the inner query. In a query with `GROUP BY`, those outer columns must be group keys.
+
+A `SELECT` without `FROM` returns one row, or none if its `WHERE` condition is not true. For example, `SELECT (SELECT COUNT(*) FROM orders) - (SELECT COUNT(*) FROM payments) AS gap` returns one row even when both tables are empty.
 
 With `filtered = true`, ordinary conditions that read only the input table still filter the expected rows. A subquery can remove rows and break a preservation law. The existing restriction on reading the same input table twice also applies to subqueries.
 
@@ -984,8 +999,16 @@ A `NULL` or omitted bound is unbounded on that side, an empty range matches no r
 * Numeric constants `1.5`, `.5`, `5.`, `1e3`, `1.5E-3`, and `1_000.5` are `numeric`, as are integer constants outside the `bigint` range (`99999999999999999999`). Underscores also work in integer constants (`1_000`).
 * String input through `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric(10,2))`, `NUMERIC '…'`, `DECIMAL '…'`, and `DEC '…'` follows PostgreSQL's `numeric_in`: surrounding whitespace, a sign, underscores between digits, an exponent, `0x`/`0o`/`0b` prefixes (`'0x1F'::numeric` is `31`), and `'NaN'`, `'Infinity'`, `'-Infinity'`, or `'inf'` (case-insensitive). Invalid input exits `2` with PostgreSQL's message, such as `invalid input syntax for type numeric: "abc"`.
 * A typmod rounds half away from zero to `s` fractional digits, then checks precision: `'1.005'::numeric(10,2)` is `1.01`, `'12500'::numeric(2,-3)` is `13000`, and `'123.45'::numeric(4,2)` or `'Infinity'::numeric(5,0)` exits `2` with `numeric field overflow`.
-* `int` to `numeric` is exact (`5::numeric`). `numeric` to `smallint`, `int`, or `bigint` rounds half away from zero (`2.5::int` is `3`) and exits `2` on `NaN`, infinities, and out-of-range values. Casts between `numeric` and `bool` or date/time types exit `2` (`cannot cast type NUMERIC to BOOL`).
+* `int` to `numeric` is exact (`5::numeric`). `numeric` to `smallint`, `int`, or `bigint` rounds half away from zero (`2.5::int` is `3`, `(-2.5)::int` is `-3`). A literal exits `2` on `NaN`, infinities, and out-of-range values. Casts between `numeric` and `bool` or date/time types exit `2` (`cannot cast type NUMERIC to BOOL`).
+* Columns and expressions follow the same rules: `quantity::numeric`, `COUNT(*)::numeric`, `COALESCE(SUM(quantity), 0)::int`, `price::int` and `(price + fee)::numeric(10,2)`. `NULL` stays `NULL`, and `NaN` stays `NaN` in `numeric(p,s)`. A cast from one integer type to another changes nothing, because sqlws has one integer type.
 * `NULL::numeric[(p[,s])]` and `CAST(NULL AS numeric)` are typed `NULL`s.
+
+**Cast errors.** PostgreSQL raises an error when it casts `NaN` or an infinity to an integer, casts an infinity to `numeric(p,s)`, or rounds a value that then needs more than `p - s` integer digits. A query that raises an error returns no rows, so sqlws checks laws only on the results a query returns:
+
+* A PASS covers every database, within the bound, on which the query returns a result. It does not say that the casts succeed. sqlws does not check cast errors, just as it does not check integer overflow.
+* A FAIL shows a database on which no rounding cast raises one of these errors on a row that reaches it, including rows that `LIMIT` then removes. PostgreSQL can test the conditions of a query in another order, so it can still raise an error on a row that a different condition would remove.
+* If the check finds only databases on which a cast raises an error, it is inconclusive and exits `2`. Filter out those rows, as the [`finite`](#finite) example does, or add a `finite` axiom.
+* `int` has no range in the model, so a value too large for `smallint`, `int` or `bigint` is not reported.
 
 **Typing and coercion.**
 
@@ -997,7 +1020,7 @@ A `NULL` or omitted bound is unbounded on that side, an empty range matches no r
 
 **Counterexample rendering.** Cells print in canonical form without trailing zeros: `12.5`, `-0.001`, `NaN`, `Infinity`, `-Infinity`. Display scale is not modelled. JSON output carries the exact text, `{"Numeric": "12.5"}`.
 
-**Not supported.** `*`, `/`, `%`, `round`, `trunc`, `abs`, and other numeric functions; `real`, `double precision`, and `money`; display scale; casts of columns to other types (a bare `::numeric` on a `numeric` column is a no-op; a cast with a typmod exits `2`); `numrange`; and foreign keys between `int` and `numeric` columns (leaving such an axiom out of `schema.toml` only widens the set of databases a proof covers).
+**Not supported.** `*`, `/`, `%`, `round`, `trunc`, `abs`, and other numeric functions; `real`, `double precision`, and `money`; display scale; casts to or from `text`; casts inside an aggregate argument; rounding casts of an application parameter without a fixed value; `numrange`; and foreign keys between `int` and `numeric` columns (leaving such an axiom out of `schema.toml` only widens the set of databases a proof covers).
 
 </details>
 
@@ -1034,13 +1057,13 @@ For each law, `sqlws` asks Z3 whether any input satisfying your schema can break
 
 A check needs the tables read by the query and the law, plus any tables their constraints require. For example, a foreign key from `payments` to `orders` requires checking the parent orders when checking payments. An order can exist without payments, so an orders-only check can leave the payments table empty.
 
-`int` uses mathematical integers without machine overflow. `text` and `opaque` support equality. [Text ordering](#text-ordering) requires a known collation. Check that your PostgreSQL type supports the operations you use. For example, PostgreSQL has no equality operator for `json`.
+`int` uses mathematical integers without machine overflow. A check does not report [cast errors](#exact-numerics-numeric). `text` and `opaque` support equality. [Text ordering](#text-ordering) requires a known collation. Check that your PostgreSQL type supports the operations you use. For example, PostgreSQL has no equality operator for `json`.
 
 For dates, timestamps and exact numerics, `sqlws` models PostgreSQL 16 values. Session-dependent results use the settings in your schema. The model ignores timestamp column precision and numeric display scale.
 
 For [ordered limits](docs/adr/0012-ordered-limit.md) and [cutoffs per group](docs/adr/draft-per-group-limit.md), the verifier checks every permitted choice among tied rows at the cutoff. PostgreSQL can return a different tied row when you replay a counterexample. Add a unique final sort key to make the result deterministic.
 
-Before solving `deterministic()` or `same_as`, sqlws checks how many rows can reach each cutoff, including those in CTEs, scalar subqueries and references. A scan can supply up to the bound. Grouping can produce at most one group per input row. Joining two scans can produce up to four rows at bound 2, enough to exercise `LIMIT 3`. These are upper bounds. Filters, duplicate values, join conditions and schema constraints may leave fewer matching rows.
+Before solving `deterministic()` or `same_as`, sqlws checks how many rows can reach each cutoff, including those in CTEs, `FROM` subqueries, scalar subqueries and references. A scan can supply up to the bound. Grouping can produce at most one group per input row. Joining two scans can produce up to four rows at bound 2, enough to exercise `LIMIT 3`. These are upper bounds. Filters, duplicate values, join conditions and schema constraints may leave fewer matching rows.
 
 The suggested bound is the smallest one that gives every relevant cutoff room to exclude a row. `LIMIT 0` always returns an empty result. A limit that could never drop a row also needs no increase. For example, a global aggregate returns one row even on empty input, and an outer `LIMIT 5` can never trim the result of an inner `LIMIT 2`. The inner cutoff still needs coverage. A cutoff per group can keep every row, so it never lowers the count that reaches an outer limit.
 
@@ -1113,7 +1136,7 @@ flowchart TD
 * `INT` maps to an unbounded Z3 `Int` (linear integer arithmetic).
 * `BOOL` maps to a Z3 `Bool`.
 * `DATE`, `TIMESTAMP`, and `TIMESTAMPTZ` map to Z3 `Int`s counting days or microseconds since `2000-01-01`, constrained to PostgreSQL's finite range or `-infinity`/`infinity`.
-* `NUMERIC` maps to a pair (`kind`, `finite`): `kind` is a Z3 `Int` in `0..=3` for `-Infinity`, finite, `Infinity`, and `NaN`, and `finite` is a Z3 `Real` fixed to `0` unless finite. `numeric(p,s)` constrains `finite` to `u * 10^-s` for a Z3 `Int` `u` of at most `p` digits (or `NaN`). Unconstrained `numeric` solves over the reals, retrying with scale `10^-16383` (and digit cap `< 10^131072`) if a model picks a non-terminating rational like `1/3`, keeping verdicts exact. Queries without numeric operands stay in pure integer arithmetic.
+* `NUMERIC` maps to a pair (`kind`, `finite`): `kind` is a Z3 `Int` in `0..=3` for `-Infinity`, finite, `Infinity`, and `NaN`, and `finite` is a Z3 `Real` fixed to `0` unless finite. `numeric(p,s)` constrains `finite` to `u * 10^-s` for a Z3 `Int` `u` of at most `p` digits (or `NaN`). Unconstrained `numeric` solves over the reals, retrying with scale `10^-16383` (and digit cap `< 10^131072`) if a model picks a non-terminating rational like `1/3`, keeping verdicts exact. A rounding cast to scale `s` takes `floor(x * 10^s + 1/2)`, less one on a negative tie, and gives a non-NULL stand-in where PostgreSQL raises an error. Queries without numeric operands stay in pure integer arithmetic.
 * `TEXT` maps to integer IDs in a [bounded domain](docs/adr/0013-text-order.md). IDs preserve equality and, when enabled, text ordering. Literal patterns also preserve the [LIKE and ILIKE match results](docs/adr/0014-text-patterns.md).
 * `OPAQUE` maps to an unconstrained Z3 `Int` ID with no literals; distinct IDs decode to `v0`, `v1`, ....
 

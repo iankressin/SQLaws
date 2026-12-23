@@ -1,6 +1,8 @@
 use std::fmt;
 
-use sqlws_ir::{IrError, LawName, OrderedLimit, SqlType, TableName, VerificationBound};
+use sqlws_ir::{
+    IrError, LawName, OrderedLimit, RelationName, SqlType, TableName, VerificationBound,
+};
 use sqlws_laws::LawError;
 
 use crate::lower::{CastType, JoinUsingError, RangeError};
@@ -105,6 +107,16 @@ pub enum FrontendError {
     #[error("expression `{expr}` in SELECT list requires an explicit AS alias")]
     MissingAlias { expr: String, span: Option<TextSpan> },
 
+    #[error(
+        "relation `{relation}` has {available} columns available but {specified} columns specified"
+    )]
+    ColumnAliasCount {
+        relation: RelationName,
+        available: usize,
+        specified: usize,
+        span: Option<TextSpan>,
+    },
+
     #[error("{source}")]
     InvalidNumeric { source: NumericError, span: Option<TextSpan> },
 
@@ -136,6 +148,7 @@ impl FrontendError {
             | Self::MultipleStatements { span, .. }
             | Self::UnsupportedConstruct { span, .. }
             | Self::MissingAlias { span, .. }
+            | Self::ColumnAliasCount { span, .. }
             | Self::InvalidNumeric { span, .. }
             | Self::InvalidTemporalLiteral { span, .. }
             | Self::InvalidCast { span, .. }

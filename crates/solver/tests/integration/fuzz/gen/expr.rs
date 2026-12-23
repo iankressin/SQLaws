@@ -98,7 +98,9 @@ pub(super) fn int_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrateg
     let neg = child.clone().prop_map(|expr| unary(UnaryOp::Neg, expr));
     let plus = (child.clone(), child.clone()).prop_map(|(left, right)| add(left, right));
     let minus = (child.clone(), child).prop_map(|(left, right)| sub(left, right));
-    prop_oneof![4 => leaf, 1 => neg, 1 => plus, 1 => minus].boxed()
+    let rounded = typed_leaf_strategy(schema, SqlType::Numeric)
+        .prop_map(|expr| unary(UnaryOp::CastToInt, expr));
+    prop_oneof![4 => leaf, 1 => neg, 1 => plus, 1 => minus, 1 => rounded].boxed()
 }
 
 pub(super) fn numeric_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStrategy {
@@ -109,8 +111,16 @@ pub(super) fn numeric_expr_strategy(schema: &OutputSchema, depth: u8) -> ExprStr
     let child = numeric_expr_strategy(schema, depth - 1);
     let neg = child.clone().prop_map(|expr| unary(UnaryOp::Neg, expr));
     let op = prop_oneof![Just(BinaryOp::Add), Just(BinaryOp::Sub)];
-    let binary = swappable_binary(op, (child, int_or_numeric_operand(schema, depth - 1)));
-    prop_oneof![4 => leaf, 1 => neg, 2 => binary].boxed()
+    let binary = swappable_binary(op, (child.clone(), int_or_numeric_operand(schema, depth - 1)));
+    let rounded = (select(rounding_typmods()), child)
+        .prop_map(|(typmod, expr)| unary(UnaryOp::CastToNumeric(typmod), expr));
+    prop_oneof![4 => leaf, 1 => neg, 2 => binary, 1 => rounded].boxed()
+}
+
+// DuckDB: DECIMAL has at most 38 digits. The oracle's inputs have at most 18, so no generated cast
+// raises an error.
+fn rounding_typmods() -> Vec<NumericTypmod> {
+    (0..=2).filter_map(|scale| NumericTypmod::new(38, scale).ok()).collect()
 }
 
 fn int_or_numeric_operand(schema: &OutputSchema, depth: u8) -> ExprStrategy {

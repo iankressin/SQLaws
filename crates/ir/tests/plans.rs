@@ -11,7 +11,7 @@ use sqlws_ir::TypeContext::{
     ArithmeticOperand, EqualityComparison, LogicalOperand, OrderingComparison,
     PreservesSumInputColumn,
 };
-use sqlws_ir::UnaryOp::{IsNotNull, IsNull, Neg, Not};
+use sqlws_ir::UnaryOp::{CastToInt, CastToNumeric, IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
     AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
     ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal,
@@ -648,6 +648,38 @@ fn numeric_promotes_integers_rejects_text_operands_and_non_bool_predicates_and_s
 }
 
 #[test]
+fn rounding_casts_take_numeric_operands_and_keep_their_nullability() {
+    let cents = NumericTypmod::new(10, 2).expect("a valid typmod");
+    let entries =
+        vec![def("amount", Numeric, false), def("fee", fixed(5, 3), true), def("note", Text, true)];
+    let catalog = catalog([("entries", entries)]);
+    let items = [
+        (Expr::unary(CastToInt, col("amount")), "whole"),
+        (Expr::unary(CastToInt, col("fee")), "whole_fee"),
+        (Expr::unary(CastToInt, null()), "no_whole"),
+        (Expr::unary(CastToNumeric(cents), col("amount")), "cents"),
+        (Expr::unary(CastToNumeric(cents), col("fee")), "fee_cents"),
+        (Expr::unary(CastToNumeric(cents), null()), "no_cents"),
+    ];
+    let expected = vec![
+        out("whole", Int, false),
+        out("whole_fee", Int, true),
+        out("no_whole", Int, true),
+        out("cents", fixed(10, 2), false),
+        out("fee_cents", fixed(10, 2), true),
+        out("no_cents", fixed(10, 2), true),
+    ];
+    assert_eq!(columns(&catalog, &project(scan("entries"), items)), Ok(expected));
+    let rejected = |op, operand| project(scan("entries"), [(Expr::unary(op, operand), "bad")]);
+    let cases = vec![
+        (rejected(CastToInt, int(1)), mismatch(ArithmeticOperand, Numeric, Int)),
+        (rejected(CastToInt, col("note")), mismatch(ArithmeticOperand, Numeric, Text)),
+        (rejected(CastToNumeric(cents), int(1)), mismatch(ArithmeticOperand, Numeric, Int)),
+    ];
+    assert_outcomes(&catalog, cases);
+}
+
+#[test]
 fn opaque_allows_equality_and_rejects_ordering_arithmetic_text_and_typmod() {
     let items =
         vec![def("id", Opaque, false), def("other_id", Opaque, true), def("label", Text, true)];
@@ -1068,8 +1100,10 @@ mod display {
         let type_names = "INT | BOOL | TEXT | DATE | TIMESTAMP | TIMESTAMPTZ | NUMERIC | OPAQUE";
         assert_eq!(joined(&types), type_names);
         assert_eq!(joined(&[Inner, Left]), "INNER | LEFT");
-        let unary = [Not, Neg, IsNull, IsNotNull];
-        assert_eq!(joined(&unary), "NOT | - | IS NULL | IS NOT NULL");
+        let cents = NumericTypmod::new(10, 2).expect("valid");
+        let unary = [Not, Neg, IsNull, IsNotNull, CastToInt, CastToNumeric(cents)];
+        let unary_names = "NOT | - | IS NULL | IS NOT NULL | ::INT | ::numeric(10,2)";
+        assert_eq!(joined(&unary), unary_names);
         let binary = [BinaryOp::Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub];
         assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | -");
         let ops =
@@ -1111,6 +1145,7 @@ mod display {
     #[test]
     fn formats_scalar_expressions_with_explicit_compound_parens() {
         let (un, bin) = (Expr::unary, Expr::binary);
+        let tens = NumericTypmod::new(3, -1).expect("valid");
         for (expr, expected) in [
             (un(Not, col("flag")), "NOT flag"),
             (un(Neg, col("x")), "-x"),
@@ -1122,6 +1157,9 @@ mod display {
             (un(Neg, bin(Add, col("a"), col("b"))), "-(a + b)"),
             (un(Neg, un(Neg, col("x"))), "-(-x)"),
             (un(IsNull, eq(col("a"), col("b"))), "(a = b) IS NULL"),
+            (un(CastToInt, bin(Add, col("a"), col("b"))), "CAST(a + b AS INT)"),
+            (un(CastToNumeric(tens), col("x")), "CAST(x AS numeric(3,-1))"),
+            (un(Neg, un(CastToInt, col("x"))), "-(CAST(x AS INT))"),
         ] {
             assert_eq!(expr.to_string(), expected);
         }

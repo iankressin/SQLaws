@@ -315,7 +315,9 @@ impl SqlDialect for DuckDb<'_> {
 }
 
 fn render_scalar(expr: &ScalarExpression, scope: ColumnScope<'_>) -> String {
-    InDialect(expr, &DuckDb { scope }).to_string()
+    let sql = InDialect(expr, &DuckDb { scope }).to_string();
+    // DuckDB: INT has 32 bits, and the oracle stores integers as HUGEINT.
+    sql.replace(" AS INT)", " AS HUGEINT)")
 }
 
 fn render_column_ref(col_ref: &ColumnRef, scope: ColumnScope<'_>) -> String {

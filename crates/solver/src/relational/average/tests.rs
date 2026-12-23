@@ -26,6 +26,17 @@ fn assert_rounding(count: u64, places: u32) {
 }
 
 #[test]
+fn an_average_forgets_the_scale_of_its_inputs() {
+    let rows = ["1", "2"].map(|value| sym_row(true, vec![numeric_val(Some(value))]));
+    let schema = [col_meta(None, "v", SqlType::Numeric)];
+    let source = Source::Decimal(NumericTypmod::new(5, 0).unwrap());
+    let members = vec![Bool::from_bool(true); 2];
+    let mean = Average { column: 0, source }.mean(&GroupView::new(&schema, &rows, members));
+    let rounded = mean.unwrap().val.round_to_typmod(NumericTypmod::new(5, 0).unwrap());
+    assert_numeric_eq(&rounded, "2");
+}
+
+#[test]
 fn average_division_rounding_and_count_cutoffs_match_postgresql() {
     for (sum, count, scale, expected) in [
         ("1", 3, 0, "0.33333333333333333333"),

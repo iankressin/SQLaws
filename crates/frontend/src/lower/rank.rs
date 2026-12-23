@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, Function, FunctionArguments, Ident, OrderByExpr, Query, SelectItem,
-    SetExpr, Spanned, WindowType,
+    Expr, Function, FunctionArguments, Ident, OrderByExpr, SelectItem, Spanned, WindowType,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
@@ -15,6 +14,7 @@ use super::operators::{ComparisonOp, OperatorKind, binary_operator};
 use super::order::OrderScope;
 use super::rewrite::unwrap_nested;
 use super::scope::FromScope;
+use super::subquery::conjuncts;
 use super::{Lowerer, Result};
 use crate::dialects::Extension;
 
@@ -92,12 +92,6 @@ impl Lowerer<'_> {
             }
         }
         Ok((rank, others))
-    }
-
-    /// Whether `query` is a SELECT with a ranking column of its own.
-    pub(super) fn defines_rank(&self, query: &Query) -> Result<bool> {
-        let SetExpr::Select(select) = query.body.as_ref() else { return Ok(false) };
-        Ok(self.split_rank(&select.projection)?.0.is_some())
     }
 
     // PostgreSQL: names in a window definition always refer to input columns. Output aliases and
@@ -271,16 +265,6 @@ impl Lowerer<'_> {
     }
 }
 
-/// The operands of a top-level conjunction, left to right.
-fn conjuncts(predicate: &Expr) -> Vec<&Expr> {
-    if let Expr::BinaryOp { left, op: BinaryOperator::And, right } = unwrap_nested(predicate) {
-        let mut terms = conjuncts(left);
-        terms.extend(conjuncts(right));
-        return terms;
-    }
-    vec![predicate]
-}
-
 fn has_modifiers(call: &Function) -> bool {
     let Function {
         name: _,
@@ -308,8 +292,8 @@ mod tests {
     use sqlws_ir::Catalog;
 
     use super::super::parse::parse_query;
+    use super::super::subquery::conjuncts;
     use super::super::{Lowerer, Parameters};
-    use super::conjuncts;
     use crate::temporal::SessionSettings;
 
     fn with_select<T>(sql: &str, check: impl FnOnce(&Lowerer<'_>, &Select) -> T) -> T {

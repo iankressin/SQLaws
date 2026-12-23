@@ -65,6 +65,13 @@ SELECT DISTINCT ON (b) SUM(a) AS n, b, c FROM t GROUP BY b, c ORDER BY b, SUM(a)
       Aggregate [group_by: b, c; aggs: SUM(a) AS n]
         Scan public.t
   columns: n int, b int, c int
+SELECT DISTINCT ON (b) SUM(a) AS n, b FROM t GROUP BY b, c HAVING SUM(a) > 0 ORDER BY b, n DESC
+  Project [n AS n, b AS b]
+    Limit 1 PER [b] [n DESC NULLS FIRST]
+      Filter [n > 0]
+        Aggregate [group_by: b, c; aggs: SUM(a) AS n]
+          Scan public.t
+  columns: n int, b int
 SELECT DISTINCT ON (COUNT(*)) b FROM t GROUP BY b ORDER BY COUNT(*), b
   Project [b AS b]
     Limit 1 PER [__agg_0] [b ASC NULLS LAST]
@@ -126,6 +133,23 @@ WITH w AS (SELECT SUM(a) AS n, b, row_number() OVER (PARTITION BY b ORDER BY c) 
           Aggregate [group_by: b, c; aggs: SUM(a) AS n]
             Scan public.t
   columns: n int, b int
+WITH w AS (SELECT SUM(a) AS n, b, row_number() OVER (PARTITION BY b ORDER BY c) AS rn FROM t GROUP BY b, c HAVING SUM(a) > 0)
+SELECT n, b FROM w WHERE rn = 1
+  Project [n AS n, b AS b]
+    Rename AS w
+      Project [n AS n, b AS b]
+        Limit 1 PER [b] [c ASC NULLS LAST]
+          Filter [n > 0]
+            Aggregate [group_by: b, c; aggs: SUM(a) AS n]
+              Scan public.t
+  columns: n int, b int
+SELECT a FROM (SELECT a, row_number() OVER (PARTITION BY b ORDER BY a) AS rn FROM t) WHERE rn = 1
+  Project [__sqlws_subquery_15.a AS a]
+    Rename AS __sqlws_subquery_15
+      Project [a AS a]
+        Limit 1 PER [b] [a ASC NULLS LAST]
+          Scan public.t
+  columns: a int not null
 RANKED SELECT a FROM w WHERE rn < 1
   Project [a AS a]
     Rename AS w
@@ -165,6 +189,24 @@ RANKED SELECT a AS rn FROM w WHERE rn = 1 ORDER BY rn LIMIT 1
           Limit 1 PER [b] [a ASC NULLS LAST]
             Scan public.t
   columns: rn int not null
+RANKED SELECT a, (SELECT COUNT(*) FROM r WHERE r.id = w.a) AS n FROM w
+WHERE rn = 1 AND a > (SELECT MIN(k) FROM r)
+  Project [w.a AS a, COALESCE(__sqlws_scalar_0.__agg_0, 0) AS n]
+    Join [SEMI ON w.a > __sqlws_inner.min]
+      Join [LEFT ON __sqlws_scalar_0.k0 = w.a]
+        Rename AS w
+          Project [a AS a]
+            Limit 1 PER [b] [a ASC NULLS LAST]
+              Scan public.t
+        Rename AS __sqlws_scalar_0
+          Project [public.r.id AS k0, __agg_0 AS __agg_0]
+            Aggregate [group_by: public.r.id; aggs: COUNT(*) AS __agg_0]
+              Scan public.r
+      Rename AS __sqlws_inner
+        Project [min AS min]
+          Aggregate [aggs: MIN(k) AS min]
+            Scan public.r
+  columns: a int not null, n int not null
 RANKED SELECT a FROM w WHERE rn = 1 AND EXISTS (SELECT 1 FROM r WHERE r.id = w.a) AND a > 0
   Project [a AS a]
     Filter [a > 0]
@@ -249,6 +291,8 @@ WITH d AS (SELECT DISTINCT ON (b) a FROM t ORDER BY b) SELECT id FROM r WHERE id
   => subquery depending on LIMIT | SELECT a FROM d
 WITH d AS NOT MATERIALIZED (SELECT DISTINCT ON (b) a FROM t ORDER BY b) SELECT a FROM d
   => NOT MATERIALIZED CTE depending on LIMIT | SELECT DISTINCT ON (b) a FROM t ORDER BY b
+SELECT id, (SELECT DISTINCT ON (b) COUNT(*) FROM t WHERE t.a = r.id) AS n FROM r
+  => GROUP BY or DISTINCT in a correlated scalar subquery | SELECT DISTINCT ON (b) COUNT(*) FROM t WHERE t.a = r.id
 ";
 
 const RANK_USE_ERRORS: &str = "
@@ -287,6 +331,10 @@ RANKED SELECT w.a FROM r JOIN w ON r.id = w.a AND rn = 1
   => JOIN on a query with a row_number() column | w ON r.id = w.a AND rn = 1
 RANKED SELECT id FROM r WHERE id IN (SELECT a FROM w WHERE rn = 1)
   => row_number() column in EXISTS or IN | SELECT a FROM w WHERE rn = 1
+RANKED SELECT id, (SELECT COUNT(*) FROM w WHERE w.a = r.id AND rn = 1) AS n FROM r
+  => row_number() column in a correlated scalar subquery | SELECT COUNT(*) FROM w WHERE w.a = r.id AND rn = 1
+RANKED SELECT a, (SELECT COUNT(*) FROM r WHERE r.id = w.a AND r.k = rn) AS n FROM w WHERE rn = 1
+  => row_number() outside a top-level rank filter | rn
 ";
 
 const NUMBERING_ERRORS: &str = "
@@ -315,9 +363,12 @@ SELECT a, SUM(a) OVER (PARTITION BY b) AS rn FROM t | window function (OVER) | S
 ";
 
 const FROM_ITEM_ERRORS: &str = "
-SELECT a FROM (SELECT a, NUMBERED FROM t) WHERE rn = 1 | subquery in FROM without an alias | SELECT a, NUMBERED FROM t
-SELECT x.a FROM LATERAL (SELECT a, NUMBERED FROM t) x WHERE rn = 1 | LATERAL subquery | SELECT a, NUMBERED FROM t) x
-SELECT x.a FROM (SELECT a FROM t) x | non-table FROM item | SELECT a FROM t) x
+SELECT x.a FROM LATERAL (SELECT a, NUMBERED FROM t) x WHERE rn = 1 | LATERAL subquery | SELECT a, NUMBERED FROM t
+WITH w (x) AS (SELECT a, NUMBERED FROM t) SELECT x FROM w WHERE rn = 1
+  => column alias list on a query with a row_number() column | x
+SELECT w.x FROM (SELECT a, NUMBERED FROM t) AS w (x) WHERE rn = 1
+  => column alias list on a query with a row_number() column | x
+SELECT id, (SELECT a, NUMBERED FROM t WHERE a = 1) AS n FROM r | row_number() outside a top-level rank filter | row_number
 WITH w AS NOT MATERIALIZED (SELECT a, NUMBERED FROM t) SELECT a FROM w WHERE rn = 1
   => NOT MATERIALIZED CTE with a row_number() column | SELECT a, NUMBERED FROM t
 ";

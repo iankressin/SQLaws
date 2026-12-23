@@ -1,0 +1,2 @@
+-- check: schema_scalar.toml => error: LATERAL
+--   text: c.customer_id

@@ -47,6 +47,15 @@ pub(super) struct Projection {
     pub(super) ranking: Option<Ranking>,
 }
 
+impl Projection {
+    pub(super) fn label_every_output(&mut self) {
+        if self.labels.is_empty() {
+            let columns = self.query.output_schema.columns.iter();
+            self.labels = columns.map(|column| column.name.clone()).collect();
+        }
+    }
+}
+
 impl ProjectionType {
     pub(super) const fn column(column: &BoundColumn) -> Self {
         Self { typmod: column.ty.typmod, integer: column.integer }
@@ -95,6 +104,9 @@ impl Lowerer<'_> {
         aggs: &SelectAggregates,
     ) -> Result<ProjectionType> {
         let expr = unwrap_nested(expr);
+        if let Expr::Subquery(query) = expr {
+            return self.scalar_value(query, scope).map(|value| value.ty);
+        }
         if let Some(typmod) = self.literal_modifier(expr, lowered)? {
             return Ok(ProjectionType { typmod: Some(typmod), ..ProjectionType::default() });
         }

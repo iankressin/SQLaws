@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use sqlparser::ast::{
-    Cte, CteAsMaterialized, Expr, Ident, Join, JoinConstraint, JoinOperator, ObjectName, Select,
-    Spanned, TableAlias, TableFactor, TableWithJoins, With,
+    Cte, CteAsMaterialized, Expr, Ident, Join, JoinConstraint, JoinOperator, ObjectName, Query,
+    Select, Spanned, TableAlias, TableAliasColumnDef, TableFactor, TableWithJoins, With,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
@@ -11,7 +11,7 @@ use sqlws_ir::{
 };
 
 use super::integer::Projection;
-use super::output::ProjectionMode;
+use super::output::{OutputNames, ProjectionMode};
 use super::parse::QualifiedNameRole;
 use super::rewrite::fold;
 use super::scope::{
@@ -21,6 +21,7 @@ use super::scope::{
 use super::select::Clause;
 use super::{Lowerer, Result};
 use crate::dialects::Extension;
+use crate::error::FrontendError;
 
 pub(super) const FROM_CLAUSES: &[Clause<Select>] =
     &[("LATERAL VIEW", |select, _| select.lateral_views.first().map(Spanned::span))];
@@ -35,6 +36,18 @@ struct UsingClause<'j> {
 enum JoinCondition<'j> {
     On(&'j Expr),
     Using(UsingClause<'j>),
+}
+
+struct RelationAlias {
+    name: RelationName,
+    span: Span,
+    columns: Vec<(ColumnName, Span)>,
+}
+
+struct FromItem {
+    plan: RelationalExpression,
+    table: TableScope,
+    span: Span,
 }
 
 impl Lowerer<'_> {
@@ -54,17 +67,18 @@ impl Lowerer<'_> {
                     query.span(),
                 )?;
             }
-            let (name, name_span) = self.lower_table_alias(alias)?;
+            let alias = self.lower_table_alias(alias)?;
             // PostgreSQL: rejects a WITH clause that declares the same query name twice.
-            if !declared.insert(name.clone()) {
-                let source = IrError::DuplicateTableScope(TableQualifier::unqualified(name));
-                return Err(self.ir_error(source, name_span));
+            if !declared.insert(alias.name.clone()) {
+                let source = IrError::DuplicateTableScope(TableQualifier::unqualified(alias.name));
+                return Err(self.ir_error(source, alias.span));
             }
             if let Some(from) = from {
                 return Err(self.unsupported("CTE FROM clause", from.span));
             }
             // SQL: a non-recursive CTE sees outer CTEs and earlier siblings, never itself or later ones.
-            let definition = scope.lower_projection(query, mode)?;
+            let mut definition =
+                scope.lower_projection(query, OutputNames { mode, listed: alias.columns.len() })?;
             // PostgreSQL: inlining a CTE can duplicate even an earlier CTE's choice of tied rows.
             let inlined = matches!(materialized, Some(CteAsMaterialized::NotMaterialized));
             if inlined && definition.ranking.is_some() {
@@ -80,7 +94,12 @@ impl Lowerer<'_> {
                 );
                 return Err(self.unsupported(construct, query.span()));
             }
-            scope.ctes.insert(name, definition);
+            self.reject_ranked_column_list(&alias, &definition)?;
+            if !alias.columns.is_empty() {
+                definition.label_every_output();
+                self.rename_columns(&alias, definition.labels.iter_mut())?;
+            }
+            scope.ctes.insert(alias.name, definition);
         }
         Ok(scope)
     }
@@ -89,6 +108,7 @@ impl Lowerer<'_> {
         &self,
         from: &[TableWithJoins],
         select_span: Span,
+        mode: ProjectionMode,
     ) -> Result<(RelationalExpression, FromScope)> {
         let table_with_joins = match from {
             [] => return Err(self.unsupported("SELECT without FROM", select_span)),
@@ -98,31 +118,33 @@ impl Lowerer<'_> {
                 return Err(self.unsupported(construct, second.span()));
             }
         };
-        self.lower_join_chain(table_with_joins)
+        self.lower_join_chain(table_with_joins, mode)
     }
 
     fn lower_join_chain(
         &self,
         table_with_joins: &TableWithJoins,
+        mode: ProjectionMode,
     ) -> Result<(RelationalExpression, FromScope)> {
         let first = &table_with_joins.relation;
         let (mut plan, mut from_scope) =
             if let TableFactor::NestedJoin { table_with_joins: nested, alias: None } = first {
-                self.lower_join_chain(nested)?
+                self.lower_join_chain(nested, mode)?
             } else {
-                let (plan, table, _) = self.lower_table_factor(first)?;
-                (plan, FromScope::from_table(table))
+                let first = self.lower_table_factor(first, None, mode)?;
+                (first.plan, FromScope::from_table(first.table))
             };
         for join in &table_with_joins.joins {
             let (kind, condition) = self.join_kind_and_constraint(join)?;
-            let (right, right_table, scope_span) = self.lower_table_factor(&join.relation)?;
+            let FromItem { plan: right, table: right_table, span } =
+                self.lower_table_factor(&join.relation, Some(&from_scope), mode)?;
             if from_scope.ranking().or(right_table.ranking.as_ref()).is_some() {
                 let construct = "JOIN on a query with a row_number() column";
                 return Err(self.unsupported(construct, join.span()));
             }
             if from_scope.has_scope(&right_table.scope_name) {
                 let source = IrError::DuplicateTableScope(right_table.scope_name);
-                return Err(self.ir_error(source, scope_span));
+                return Err(self.ir_error(source, span));
             }
             let (on, next_scope) = match condition {
                 JoinCondition::On(on_expr) => {
@@ -263,23 +285,19 @@ impl Lowerer<'_> {
     fn lower_table_factor(
         &self,
         factor: &TableFactor,
-    ) -> Result<(RelationalExpression, TableScope, Span)> {
+        siblings: Option<&FromScope>,
+        mode: ProjectionMode,
+    ) -> Result<FromItem> {
         let factor_span = factor.span();
-        if let TableFactor::Derived { lateral, subquery, alias, sample } = factor
-            && self.defines_rank(subquery)?
-        {
+        if let TableFactor::Derived { lateral, subquery, alias, sample } = factor {
+            let span = subquery.span();
+            self.require(Extension::DerivedTables, "subquery in FROM", span)?;
             let clauses = [
-                (lateral.then_some(factor_span), "LATERAL subquery"),
-                (sample.is_some().then_some(factor_span), "TABLESAMPLE"),
+                (lateral.then_some(span), "LATERAL subquery"),
+                (sample.is_some().then_some(span), "TABLESAMPLE"),
             ];
-            self.reject_clauses(factor_span, clauses)?;
-            let alias = alias.as_ref().ok_or_else(|| {
-                self.unsupported("subquery in FROM without an alias", factor_span)
-            })?;
-            let (name, span) = self.lower_table_alias(alias)?;
-            let projection = self.lower_projection(subquery, ProjectionMode::Values)?;
-            let (plan, scope) = subquery_relation(&projection, name);
-            return Ok((plan, scope, span));
+            self.reject_clauses(span, clauses)?;
+            return self.lower_derived_table(subquery, alias.as_ref(), siblings, mode);
         }
         let TableFactor::Table {
             name,
@@ -313,14 +331,47 @@ impl Lowerer<'_> {
         let qualifier = self.table_qualifier(name, QualifiedNameRole::TABLE)?;
         let name_span = name.span();
         let alias = alias.as_ref().map(|alias| self.lower_table_alias(alias)).transpose()?;
-        let (alias_name, scope_span) = match alias {
-            Some((alias_name, alias_span)) => (Some(alias_name), alias_span),
-            None => (None, name_span),
-        };
-        let written_parts = if alias_name.is_some() { 1 } else { name.0.len() };
-        let (plan, table_scope) =
+        let written_parts = if alias.is_some() { 1 } else { name.0.len() };
+        let alias_name = alias.as_ref().map(|alias| alias.name.clone());
+        let (plan, mut table) =
             self.resolve_table_relation(&qualifier, alias_name, name_span, written_parts)?;
-        Ok((plan, table_scope, scope_span))
+        let Some(alias) = alias else { return Ok(FromItem { plan, table, span: name_span }) };
+        self.rename_columns(&alias, table.columns.iter_mut().map(|column| &mut column.name))?;
+        Ok(FromItem { plan, table, span: alias.span })
+    }
+
+    fn lower_derived_table(
+        &self,
+        query: &Query,
+        alias: Option<&TableAlias>,
+        siblings: Option<&FromScope>,
+        mode: ProjectionMode,
+    ) -> Result<FromItem> {
+        let alias = alias.map(|alias| self.lower_table_alias(alias)).transpose()?;
+        let listed = alias.as_ref().map_or(0, |alias| alias.columns.len());
+        let mut body = self.clone();
+        body.siblings.extend(siblings.cloned());
+        let rows = body.lower_projection(query, OutputNames { mode, listed })?;
+        let Some(alias) = alias else {
+            let span = query.span();
+            let name = self.subquery_name(span)?;
+            let (plan, table) = renamed_query(&rows, name, ScopeOrigin::UnnamedQuery);
+            return Ok(FromItem { plan, table, span });
+        };
+        self.reject_ranked_column_list(&alias, &rows)?;
+        let (plan, mut table) = renamed_query(&rows, alias.name.clone(), ScopeOrigin::Query);
+        self.rename_columns(&alias, table.columns.iter_mut().map(|column| &mut column.name))?;
+        Ok(FromItem { plan, table, span: alias.span })
+    }
+
+    fn subquery_name(&self, span: Span) -> Result<RelationName> {
+        let unknown = || self.unsupported("subquery in FROM without an alias", span);
+        let mut name = format!("__sqlws_subquery_{}", self.span(span).ok_or_else(unknown)?.offset);
+        let sql = self.sql.to_ascii_lowercase();
+        while sql.contains(&name) {
+            name.push('_');
+        }
+        Ok(RelationName::new(name))
     }
 
     fn resolve_table_relation(
@@ -336,7 +387,7 @@ impl Lowerer<'_> {
             && let Some(cte) = self.ctes.get(qualifier.name())
         {
             let name = alias_name.unwrap_or_else(|| qualifier.name().clone());
-            return Ok(subquery_relation(cte, name));
+            return Ok(renamed_query(cte, name, ScopeOrigin::Query));
         }
         let table = self
             .session
@@ -357,16 +408,57 @@ impl Lowerer<'_> {
         ))
     }
 
-    fn lower_table_alias(&self, table_alias: &TableAlias) -> Result<(RelationName, Span)> {
+    fn lower_table_alias(&self, table_alias: &TableAlias) -> Result<RelationAlias> {
         let TableAlias { explicit: _, name, columns, at } = table_alias;
         self.check_alias_name(name)?;
         let alias_span = table_alias.span();
-        let clauses = [
-            ((!columns.is_empty()).then_some(alias_span), "table column aliases"),
-            (at.is_some().then_some(alias_span), "table AT alias"),
-        ];
-        self.reject_clauses(alias_span, clauses)?;
-        Ok((self.relation_name(name), name.span))
+        if !columns.is_empty() {
+            self.require(Extension::ColumnAliasLists, "column alias list", alias_span)?;
+        }
+        self.reject_clauses(alias_span, [(at.is_some().then_some(alias_span), "table AT alias")])?;
+        let column = |TableAliasColumnDef { name, data_type }: &TableAliasColumnDef| {
+            if data_type.is_some() {
+                return Err(self.unsupported("typed column alias", name.span));
+            }
+            if self.dialect.reserved(name) {
+                let construct = "unquoted reserved word in column alias";
+                return Err(self.unsupported(construct, name.span));
+            }
+            Ok((ColumnName::new(self.dialect.normalize(name)), name.span))
+        };
+        let columns = columns.iter().map(column).collect::<Result<_>>()?;
+        Ok(RelationAlias { name: self.relation_name(name), span: name.span, columns })
+    }
+
+    // PostgreSQL: a column alias list renames the first columns in order. A shorter list leaves
+    // the other names unchanged and a longer one is an error.
+    fn rename_columns<'c>(
+        &self,
+        alias: &RelationAlias,
+        columns: impl ExactSizeIterator<Item = &'c mut ColumnName>,
+    ) -> Result<()> {
+        let available = columns.len();
+        if let Some([(_, first), rest @ ..]) = alias.columns.get(available..) {
+            let span = rest.iter().fold(*first, |span, (_, next)| span.union(next));
+            return Err(FrontendError::ColumnAliasCount {
+                relation: alias.name.clone(),
+                available,
+                specified: alias.columns.len(),
+                span: self.span(span),
+            });
+        }
+        for (column, (name, _)) in columns.zip(&alias.columns) {
+            column.clone_from(name);
+        }
+        Ok(())
+    }
+
+    fn reject_ranked_column_list(&self, alias: &RelationAlias, rows: &Projection) -> Result<()> {
+        if let (Some((_, span)), Some(_)) = (alias.columns.first(), &rows.ranking) {
+            let construct = "column alias list on a query with a row_number() column";
+            return Err(self.unsupported(construct, *span));
+        }
+        Ok(())
     }
 
     fn check_alias_name(&self, name: &Ident) -> Result<()> {
@@ -377,24 +469,26 @@ impl Lowerer<'_> {
     }
 }
 
-/// The rows and columns that a FROM clause sees when it reads `projection` as `name`.
-fn subquery_relation(
-    projection: &Projection,
+/// The rows and columns that a FROM clause sees when it reads `rows` as `name`.
+fn renamed_query(
+    rows: &Projection,
     name: RelationName,
+    origin: ScopeOrigin,
 ) -> (RelationalExpression, TableScope) {
-    let Projection { query, types, labels, ranking } = projection;
-    let plan =
-        RelationalExpression::Rename { input: Box::new(query.plan.clone()), alias: name.clone() };
+    let plan = RelationalExpression::Rename {
+        input: Box::new(rows.query.plan.clone()),
+        alias: name.clone(),
+    };
     let scope_name = TableQualifier::unqualified(name);
-    let mut scope = TableScope::from_schema(scope_name, &query.output_schema, ScopeOrigin::Cte);
-    for (column, label) in scope.columns.iter_mut().zip(labels) {
+    let mut table = TableScope::from_schema(scope_name, &rows.query.output_schema, origin);
+    for (column, label) in table.columns.iter_mut().zip(&rows.labels) {
         column.name = label.clone();
     }
-    for (column, ty) in scope.columns.iter_mut().zip(types) {
+    for (column, ty) in table.columns.iter_mut().zip(&rows.types) {
         column.integer = ty.integer;
     }
-    scope.ranking.clone_from(ranking);
-    (plan, scope)
+    table.ranking.clone_from(&rows.ranking);
+    (plan, table)
 }
 
 pub(super) fn join_plan(
