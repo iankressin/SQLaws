@@ -180,13 +180,25 @@ impl Lowerer<'_> {
             .flatten();
         let with_scope = with.as_ref().map(|with| self.lower_with(with, names.mode)).transpose()?;
         let lowerer = with_scope.as_ref().unwrap_or(self);
+        lowerer.lower_body(body, order_by.as_ref(), limit, names)
+    }
+
+    pub(super) fn lower_body(
+        &self,
+        body: &SetExpr,
+        order: Option<&OrderBy>,
+        limit: Option<LimitCount>,
+        names: OutputNames,
+    ) -> Result<Projection> {
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
-        let construct = match body.as_ref() {
-            SetExpr::Select(select) => {
-                return lowerer.lower_select(select, order_by.as_ref(), limit, names);
+        let construct = match body {
+            SetExpr::Select(select) => return self.lower_select(select, order, limit, names),
+            SetExpr::SetOperation { left, op, set_quantifier, right } => {
+                let operation = self.set_operation(*op, *set_quantifier, body.span())?;
+                let rows = self.combine(operation, [left, right], names)?;
+                return self.order_combined(rows, order, limit);
             }
             SetExpr::Query(_) => "parenthesized query",
-            SetExpr::SetOperation { .. } => "set operation (UNION/INTERSECT/EXCEPT)",
             SetExpr::Values(_) => "VALUES query",
             _ => "unsupported query body",
         };
@@ -322,13 +334,23 @@ impl Lowerer<'_> {
             }
             self.ir_error(source, select_span)
         })?;
-        for (column, modifier) in schema.columns.iter_mut().zip(modifiers) {
-            column.ty.typmod = modifier.typmod;
+        self.declare_types(&mut schema, modifiers, select_span)?;
+        Ok(schema)
+    }
+
+    pub(super) fn declare_types(
+        &self,
+        output: &mut OutputSchema,
+        types: &[ProjectionType],
+        span: Span,
+    ) -> Result<()> {
+        for (column, declared) in output.columns.iter_mut().zip(types) {
+            column.ty.typmod = declared.typmod;
             self.dialect.validate_column(column.ty).map_err(|error| {
-                self.unsupported(format!("unsupported output type ({error})"), select_span)
+                self.unsupported(format!("unsupported output type ({error})"), span)
             })?;
         }
-        Ok(schema)
+        Ok(())
     }
 
     pub(super) fn selected_rows<'s>(

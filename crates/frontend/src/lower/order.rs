@@ -4,13 +4,14 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    ColumnName, ColumnRef, LimitId, Literal, NullPlacement, NumericTypmod, OrderKey, OrderedLimit,
-    OutputSchema, ProjectionItem, RelationalExpression, ScalarExpression, SortDirection, SqlType,
+    ColumnName, ColumnRef, IrError, LimitId, Literal, NullPlacement, NumericTypmod, OrderKey,
+    OrderedLimit, OutputColumn, OutputSchema, ProjectionItem, RelationalExpression,
+    ScalarExpression, SortDirection, SqlType,
 };
 
 use super::aggregate::{GroupNames, SelectAggregates};
 use super::analyze::sql_type;
-use super::integer::ProjectionType;
+use super::integer::{Projection, ProjectionType};
 use super::parameters::ParameterUse;
 use super::rank::{Numbering, RankItem};
 use super::rewrite::unwrap_nested;
@@ -245,14 +246,8 @@ impl Lowerer<'_> {
         scope: &OrderScope<'_>,
         aggs: &mut SelectAggregates,
     ) -> Result<Vec<SortKey>> {
-        let Some(order) = order else { return Ok(Vec::new()) };
-        let OrderByKind::Expressions(keys) = &order.kind else {
-            return Err(self.unsupported("ORDER BY ALL", order.span()));
-        };
-        if order.interpolate.is_some() {
-            return Err(self.unsupported("ORDER BY INTERPOLATE", order.span()));
-        }
-        keys.iter()
+        self.order_by_keys(order)?
+            .iter()
             .map(|key| {
                 self.reject_sort_modifier(key)?;
                 let ResolvedKey { expr, target } =
@@ -260,6 +255,75 @@ impl Lowerer<'_> {
                 Ok(SortKey { key: self.order_key(key, expr), target, span: key.expr.span() })
             })
             .collect()
+    }
+
+    fn order_by_keys<'o>(&self, order: Option<&'o OrderBy>) -> Result<&'o [OrderByExpr]> {
+        let Some(order) = order else { return Ok(&[]) };
+        let OrderByKind::Expressions(keys) = &order.kind else {
+            return Err(self.unsupported("ORDER BY ALL", order.span()));
+        };
+        if order.interpolate.is_some() {
+            return Err(self.unsupported("ORDER BY INTERPOLATE", order.span()));
+        }
+        Ok(keys)
+    }
+
+    /// Orders and limits the whole result of a set operation.
+    pub(super) fn order_combined(
+        &self,
+        mut rows: Projection,
+        order: Option<&OrderBy>,
+        limit: Option<LimitCount>,
+    ) -> Result<Projection> {
+        let mut keys = Vec::new();
+        for key in self.order_by_keys(order)? {
+            self.reject_sort_modifier(key)?;
+            let expr = self.output_expr(unwrap_nested(&key.expr), &rows)?;
+            let key_span = key.expr.span();
+            let key = self.order_key(key, expr);
+            self.validate_sort_key(&key, key_span, &rows.query.output_schema, limit.is_some())?;
+            keys.push(key);
+        }
+        if let Some(LimitCount { id, count }) = limit {
+            let limit = OrderedLimit { id, partition: Vec::new(), count, keys };
+            rows.query.plan =
+                RelationalExpression::Limit { input: Box::new(rows.query.plan), limit };
+        }
+        Ok(rows)
+    }
+
+    // PostgreSQL: ORDER BY after a set operation sees only the output columns, which take their
+    // names from the first branch.
+    fn output_expr(&self, expr: &Expr, rows: &Projection) -> Result<ScalarExpression> {
+        let span = expr.span();
+        let columns = &rows.query.output_schema.columns;
+        let output = |column: &OutputColumn| {
+            ScalarExpression::Column(ColumnRef::unqualified(column.name.clone()))
+        };
+        if let Expr::Value(ValueWithSpan { value: Value::Number(position, false), .. }) = expr {
+            let index = position.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+            let column = index.and_then(|index| columns.get(index));
+            return column
+                .map(output)
+                .ok_or_else(|| self.unsupported("invalid ORDER BY position", span));
+        }
+        let Expr::Identifier(name) = expr else {
+            return Err(self.unsupported("ORDER BY expression over a set operation", span));
+        };
+        if self.dialect.reserved(name) {
+            return Err(self.unsupported("unquoted reserved word in ORDER BY", span));
+        }
+        let name = ColumnName::new(self.dialect.normalize(name));
+        let mut matches = columns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, column)| (rows.label(index) == Some(&name)).then_some(column));
+        let (first, second) = (matches.next(), matches.next());
+        if second.is_some() {
+            return Err(self.unsupported("ambiguous ORDER BY alias", span));
+        }
+        let unknown = || self.ir_error(IrError::UnknownColumn(ColumnRef::unqualified(name)), span);
+        first.map(output).ok_or_else(unknown)
     }
 
     pub(super) fn reject_sort_modifier(&self, key: &OrderByExpr) -> Result<()> {

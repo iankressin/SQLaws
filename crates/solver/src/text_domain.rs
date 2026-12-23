@@ -154,6 +154,7 @@ fn needs_text_order(node: &RelationalExpression) -> bool {
         | RelationalExpression::Filter { .. }
         | RelationalExpression::Project { .. }
         | RelationalExpression::Join { .. }
+        | RelationalExpression::UnionAll { .. }
         | RelationalExpression::Distinct { .. }
         | RelationalExpression::Rename { .. } => false,
     }

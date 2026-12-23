@@ -567,7 +567,7 @@ SELECT note FROM orders WHERE note > 'é' AND note < 'é\0' | NUL byte in SQL in
 SELECT note FROM orders WHERE note <= 'z' | text ordering without a confirmed [session].text_collation | note <= 'z'
 SELECT note FROM orders ORDER BY note LIMIT 1 | text ordering without a confirmed [session].text_collation | note
 WITH r AS (SELECT order_id FROM orders ORDER BY random()) SELECT order_id FROM r | function `random` (only COUNT, SUM, AVG, MIN and MAX are supported) | random
-WITH r AS (SELECT order_id FROM orders UNION SELECT order_id FROM payments) SELECT order_id FROM r | set operation (UNION/INTERSECT/EXCEPT) | SELECT order_id FROM orders UNION SELECT order_id FROM payments
+WITH r AS (SELECT order_id FROM orders INTERSECT ALL SELECT order_id FROM payments) SELECT order_id FROM r | INTERSECT ALL | SELECT order_id FROM orders INTERSECT ALL SELECT order_id FROM payments
 SELECT order_id, (SELECT amount FROM payments) AS a FROM orders | scalar subquery could return more than one row | SELECT amount FROM payments
 SELECT order_id, (SELECT order_id, amount FROM payments ORDER BY amount LIMIT 1) AS a FROM orders | multi-column scalar subquery | SELECT order_id, amount FROM payments ORDER BY amount LIMIT 1
 SELECT o.order_id FROM orders o JOIN payments p ON o.order_id = (SELECT MIN(order_id) FROM payments) | scalar subquery in this position (only SELECT items and top-level WHERE expressions, outside casts and aggregate arguments, are supported) | SELECT MIN(order_id) FROM payments
@@ -587,12 +587,304 @@ SELECT order_id FROM orders WHERE (SELECT COUNT(*) FROM payments) IN (1, 2) | IN
 SELECT (SELECT COUNT(*) FROM payments)::numeric AS n FROM orders | scalar subquery in this position (only SELECT items and top-level WHERE expressions, outside casts and aggregate arguments, are supported) | SELECT COUNT(*) FROM payments
 ";
 
+const SET_OPERATION_SCHEMA: &str = "
+orders(order_id int not null, customer_id int, amount int not null, note text, tag opaque)
+payments(payment_id int not null, order_id int not null, amount int not null, note text)
+prices(id int not null, fixed numeric(10,2) not null, coarse numeric(8,1), plain numeric, day date)
+refunds(id int, fixed numeric(10,2), plain numeric)
+";
+
+const UNION_PLANS: &str = "
+## UNION ALL keeps every row, UNION removes duplicates and the first branch names the columns
+SELECT order_id, note AS memo FROM orders UNION ALL SELECT payment_id, note FROM payments
+  UnionAll
+    Project [order_id AS order_id, note AS memo]
+      Scan public.orders
+    Project [payment_id AS payment_id, note AS note]
+      Scan public.payments
+  columns: order_id int not null, memo text
+SELECT order_id FROM orders UNION SELECT order_id FROM payments
+  Distinct
+    UnionAll
+      Project [order_id AS order_id]
+        Scan public.orders
+      Project [order_id AS order_id]
+        Scan public.payments
+  columns: order_id int not null
+WITH r AS (SELECT order_id FROM orders UNION DISTINCT SELECT id FROM refunds) SELECT order_id FROM r
+  Project [order_id AS order_id]
+    Rename AS r
+      Distinct
+        UnionAll
+          Project [order_id AS order_id]
+            Scan public.orders
+          Project [id AS id]
+            Scan public.refunds
+  columns: order_id int
+## an integer branch on either side widens to numeric, and only a shared precision and scale stay
+SELECT id AS v, fixed FROM prices UNION ALL SELECT plain, fixed FROM refunds
+  UnionAll
+    Project [v + NUMERIC '0' AS v, fixed AS fixed]
+      Project [id AS v, fixed AS fixed]
+        Scan public.prices
+    Project [plain AS plain, fixed AS fixed]
+      Scan public.refunds
+  columns: v numeric, fixed numeric
+SELECT fixed, coarse FROM prices UNION ALL SELECT id, fixed FROM refunds
+  UnionAll
+    Project [fixed + NUMERIC '0' AS fixed, coarse + NUMERIC '0' AS coarse]
+      Project [fixed AS fixed, coarse AS coarse]
+        Scan public.prices
+    Project [id + NUMERIC '0' AS id, fixed + NUMERIC '0' AS fixed]
+      Project [id AS id, fixed AS fixed]
+        Scan public.refunds
+  columns: fixed numeric, coarse numeric
+## INTERSECT binds tighter than UNION, and UNION and EXCEPT group from the left
+SELECT id FROM prices UNION SELECT id FROM refunds INTERSECT SELECT order_id FROM payments
+  Distinct
+    UnionAll
+      Project [id AS id]
+        Scan public.prices
+      Distinct
+        Project [__sqlws_left.id AS id]
+          Join [SEMI ON ((__sqlws_left.id IS NULL) AND (__sqlws_right.order_id IS NULL)) OR (__sqlws_left.id = __sqlws_right.order_id)]
+            Rename AS __sqlws_left
+              Project [id AS id]
+                Scan public.refunds
+            Rename AS __sqlws_right
+              Project [order_id AS order_id]
+                Scan public.payments
+  columns: id int
+SELECT id FROM prices EXCEPT SELECT id FROM refunds UNION ALL SELECT order_id FROM payments
+  UnionAll
+    Distinct
+      Project [__sqlws_left.id AS id]
+        Join [ANTI ON ((__sqlws_left.id IS NULL) AND (__sqlws_right.id IS NULL)) OR (__sqlws_left.id = __sqlws_right.id)]
+          Rename AS __sqlws_left
+            Project [id AS id]
+              Scan public.prices
+          Rename AS __sqlws_right
+            Project [id AS id]
+              Scan public.refunds
+    Project [order_id AS order_id]
+      Scan public.payments
+  columns: id int not null
+SELECT id FROM prices UNION SELECT id FROM refunds UNION ALL SELECT order_id FROM payments
+  UnionAll
+    Distinct
+      UnionAll
+        Project [id AS id]
+          Scan public.prices
+        Project [id AS id]
+          Scan public.refunds
+    Project [order_id AS order_id]
+      Scan public.payments
+  columns: id int
+## a trailing ORDER BY and LIMIT apply to the whole result
+SELECT id AS k, plain FROM prices UNION ALL SELECT id, plain FROM refunds ORDER BY 2 DESC NULLS LAST, k LIMIT 3
+  Limit 3 [plain DESC NULLS LAST, k ASC NULLS LAST]
+    UnionAll
+      Project [id AS k, plain AS plain]
+        Scan public.prices
+      Project [id AS id, plain AS plain]
+        Scan public.refunds
+  columns: k int, plain numeric
+SELECT id AS k FROM prices UNION SELECT id FROM refunds ORDER BY k
+  Distinct
+    UnionAll
+      Project [id AS k]
+        Scan public.prices
+      Project [id AS id]
+        Scan public.refunds
+  columns: k int
+";
+
+const INTERSECT_AND_EXCEPT_PLANS: &str = "
+## NULLs match NULLs, the first branch names the columns and DISTINCT follows the join
+SELECT order_id, note AS memo FROM orders INTERSECT SELECT payment_id, note FROM payments
+  Distinct
+    Project [__sqlws_left.order_id AS order_id, __sqlws_left.memo AS memo]
+      Join [SEMI ON (((__sqlws_left.order_id IS NULL) AND (__sqlws_right.payment_id IS NULL)) OR (__sqlws_left.order_id = __sqlws_right.payment_id)) AND (((__sqlws_left.memo IS NULL) AND (__sqlws_right.note IS NULL)) OR (__sqlws_left.memo = __sqlws_right.note))]
+        Rename AS __sqlws_left
+          Project [order_id AS order_id, note AS memo]
+            Scan public.orders
+        Rename AS __sqlws_right
+          Project [payment_id AS payment_id, note AS note]
+            Scan public.payments
+  columns: order_id int not null, memo text
+## INTERSECT binds tighter than EXCEPT, which groups from the left
+SELECT id FROM prices EXCEPT DISTINCT SELECT id FROM refunds INTERSECT DISTINCT SELECT order_id FROM payments
+  Distinct
+    Project [__sqlws_left.id AS id]
+      Join [ANTI ON ((__sqlws_left.id IS NULL) AND (__sqlws_right.id IS NULL)) OR (__sqlws_left.id = __sqlws_right.id)]
+        Rename AS __sqlws_left
+          Project [id AS id]
+            Scan public.prices
+        Rename AS __sqlws_right
+          Distinct
+            Project [__sqlws_left.id AS id]
+              Join [SEMI ON ((__sqlws_left.id IS NULL) AND (__sqlws_right.order_id IS NULL)) OR (__sqlws_left.id = __sqlws_right.order_id)]
+                Rename AS __sqlws_left
+                  Project [id AS id]
+                    Scan public.refunds
+                Rename AS __sqlws_right
+                  Project [order_id AS order_id]
+                    Scan public.payments
+  columns: id int not null
+SELECT id FROM prices EXCEPT SELECT id FROM refunds EXCEPT SELECT order_id FROM payments
+  Distinct
+    Project [__sqlws_left.id AS id]
+      Join [ANTI ON ((__sqlws_left.id IS NULL) AND (__sqlws_right.order_id IS NULL)) OR (__sqlws_left.id = __sqlws_right.order_id)]
+        Rename AS __sqlws_left
+          Distinct
+            Project [__sqlws_left.id AS id]
+              Join [ANTI ON ((__sqlws_left.id IS NULL) AND (__sqlws_right.id IS NULL)) OR (__sqlws_left.id = __sqlws_right.id)]
+                Rename AS __sqlws_left
+                  Project [id AS id]
+                    Scan public.prices
+                Rename AS __sqlws_right
+                  Project [id AS id]
+                    Scan public.refunds
+        Rename AS __sqlws_right
+          Project [order_id AS order_id]
+            Scan public.payments
+  columns: id int not null
+## an integer branch widens to numeric, and a numeric branch loses a scale the other does not share
+SELECT id AS v, fixed FROM prices EXCEPT SELECT plain, fixed FROM refunds
+  Distinct
+    Project [__sqlws_left.v AS v, __sqlws_left.fixed AS fixed]
+      Join [ANTI ON (((__sqlws_left.v IS NULL) AND (__sqlws_right.plain IS NULL)) OR (__sqlws_left.v = __sqlws_right.plain)) AND (((__sqlws_left.fixed IS NULL) AND (__sqlws_right.fixed IS NULL)) OR (__sqlws_left.fixed = __sqlws_right.fixed))]
+        Rename AS __sqlws_left
+          Project [v + NUMERIC '0' AS v, fixed AS fixed]
+            Project [id AS v, fixed AS fixed]
+              Scan public.prices
+        Rename AS __sqlws_right
+          Project [plain AS plain, fixed AS fixed]
+            Scan public.refunds
+  columns: v numeric not null, fixed numeric not null
+SELECT fixed FROM prices INTERSECT SELECT coarse FROM prices
+  Distinct
+    Project [__sqlws_left.fixed AS fixed]
+      Join [SEMI ON ((__sqlws_left.fixed IS NULL) AND (__sqlws_right.coarse IS NULL)) OR (__sqlws_left.fixed = __sqlws_right.coarse)]
+        Rename AS __sqlws_left
+          Project [fixed + NUMERIC '0' AS fixed]
+            Project [fixed AS fixed]
+              Scan public.prices
+        Rename AS __sqlws_right
+          Project [coarse + NUMERIC '0' AS coarse]
+            Project [coarse AS coarse]
+              Scan public.prices
+  columns: fixed numeric not null
+## a trailing ORDER BY and LIMIT apply to the whole result
+SELECT id AS k FROM prices EXCEPT SELECT id FROM refunds ORDER BY k DESC, 1 LIMIT 3
+  Limit 3 [k DESC NULLS FIRST, k ASC NULLS LAST]
+    Distinct
+      Project [__sqlws_left.k AS k]
+        Join [ANTI ON ((__sqlws_left.k IS NULL) AND (__sqlws_right.id IS NULL)) OR (__sqlws_left.k = __sqlws_right.id)]
+          Rename AS __sqlws_left
+            Project [id AS k]
+              Scan public.prices
+          Rename AS __sqlws_right
+            Project [id AS id]
+              Scan public.refunds
+  columns: k int not null
+";
+
+const SET_OPERATION_REJECTIONS: &str = "
+SELECT id FROM prices UNION BY NAME SELECT id FROM refunds | UNION BY NAME | SELECT id FROM prices UNION BY NAME SELECT id FROM refunds
+SELECT id FROM prices UNION ALL BY NAME SELECT id FROM refunds | UNION ALL BY NAME | SELECT id FROM prices UNION ALL BY NAME SELECT id FROM refunds
+SELECT id FROM prices UNION DISTINCT BY NAME SELECT id FROM refunds | UNION DISTINCT BY NAME | SELECT id FROM prices UNION DISTINCT BY NAME SELECT id FROM refunds
+SELECT id FROM prices UNION ALL (SELECT id FROM refunds) | parenthesized query | SELECT id FROM refunds
+SELECT id FROM prices UNION ALL SELECT id FROM refunds INTERSECT ALL SELECT id FROM refunds | INTERSECT ALL | SELECT id FROM refunds INTERSECT ALL SELECT id FROM refunds
+SELECT id FROM prices UNION ALL SELECT id FROM refunds LIMIT 1 | LIMIT/OFFSET | 1
+SELECT id FROM prices UNION ALL SELECT id FROM refunds ORDER BY id LIMIT 1 OFFSET 1 | LIMIT/OFFSET | 1 OFFSET 1
+SELECT id FROM prices UNION ALL SELECT id FROM refunds ORDER BY id * 2 LIMIT 1 | ORDER BY expression over a set operation | id * 2
+SELECT id FROM prices INTERSECT ALL SELECT id FROM refunds | INTERSECT ALL | SELECT id FROM prices INTERSECT ALL SELECT id FROM refunds
+SELECT id FROM prices EXCEPT ALL SELECT id FROM refunds | EXCEPT ALL | SELECT id FROM prices EXCEPT ALL SELECT id FROM refunds
+SELECT id FROM prices INTERSECT SELECT id FROM refunds EXCEPT ALL SELECT id FROM refunds | EXCEPT ALL | SELECT id FROM prices INTERSECT SELECT id FROM refunds EXCEPT ALL SELECT id FROM refunds
+SELECT id FROM prices p MINUS SELECT id FROM refunds | MINUS (use EXCEPT) | SELECT id FROM prices p MINUS SELECT id FROM refunds
+SELECT id FROM prices EXCEPT BY NAME SELECT id FROM refunds | EXCEPT BY NAME | SELECT id FROM prices EXCEPT BY NAME SELECT id FROM refunds
+SELECT id FROM prices INTERSECT DISTINCT BY NAME SELECT id FROM refunds | INTERSECT DISTINCT BY NAME | SELECT id FROM prices INTERSECT DISTINCT BY NAME SELECT id FROM refunds
+SELECT id FROM prices EXCEPT (SELECT id FROM refunds) | parenthesized query | SELECT id FROM refunds
+SELECT id FROM prices EXCEPT VALUES (1) | VALUES query | (1)
+SELECT id FROM prices EXCEPT SELECT id FROM refunds LIMIT 1 | LIMIT/OFFSET | 1
+SELECT id FROM prices EXCEPT SELECT id FROM refunds ORDER BY id + 1 | ORDER BY expression over a set operation | id + 1
+SELECT id FROM prices EXCEPT SELECT id FROM refunds ORDER BY prices.id | ORDER BY expression over a set operation | prices.id
+SELECT id FROM prices EXCEPT SELECT id FROM refunds ORDER BY 2 | invalid ORDER BY position | 2
+SELECT id FROM prices EXCEPT SELECT id FROM refunds ORDER BY end | unquoted reserved word in ORDER BY | end
+SELECT note FROM orders EXCEPT SELECT note FROM payments ORDER BY note LIMIT 1 | text ordering without a confirmed [session].text_collation | note
+SELECT tag FROM orders EXCEPT SELECT tag FROM orders ORDER BY tag | ORDER BY on an opaque column | tag
+SELECT order_id, row_number() OVER (PARTITION BY customer_id ORDER BY order_id) AS rn FROM orders UNION ALL SELECT order_id, amount FROM orders | row_number() outside a top-level rank filter | row_number
+WITH r AS (SELECT order_id, row_number() OVER (PARTITION BY customer_id ORDER BY order_id) AS rn FROM orders) SELECT order_id FROM r WHERE rn = 1 UNION ALL SELECT order_id FROM r WHERE rn <= 2 | different row_number() cutoffs on one CTE | SELECT order_id FROM r WHERE rn = 1 UNION ALL SELECT order_id FROM r WHERE rn <= 2
+";
+
+const SET_OPERATION_NAME_ERRORS: &str = "
+SELECT id AS k FROM prices UNION ALL SELECT order_id FROM payments ORDER BY order_id LIMIT 1 | unknown column `order_id` | order_id
+SELECT id AS k FROM prices EXCEPT SELECT order_id FROM payments ORDER BY order_id | unknown column `order_id` | order_id
+SELECT id AS k FROM prices EXCEPT SELECT id FROM refunds ORDER BY id LIMIT 1 | unknown column `id` | id
+SELECT id, id FROM prices EXCEPT SELECT id, plain FROM refunds | duplicate column name `id` | SELECT id, id FROM prices
+SELECT x FROM (SELECT id FROM prices UNION ALL SELECT id FROM refunds ORDER BY x LIMIT 1) AS u (x) | unknown column `x` | x
+";
+
+const SET_OPERATION_MISMATCHES: &str = "
+SELECT id FROM prices UNION ALL SELECT id, fixed FROM refunds | set operation branches need equal column counts: the left has 1, the right has 2 and column `fixed` has no match | SELECT id, fixed FROM refunds
+SELECT id AS k, day FROM prices UNION SELECT id, plain FROM refunds | column `day` of a set operation is DATE on the left and NUMERIC on the right | plain
+SELECT id FROM prices UNION ALL SELECT id FROM refunds UNION ALL SELECT note FROM orders | column `id` of a set operation is INT on the left and TEXT on the right | note
+SELECT id, fixed FROM prices EXCEPT SELECT id FROM refunds | set operation branches need equal column counts: the left has 2, the right has 1 and column `fixed` has no match | SELECT id FROM refunds
+SELECT id FROM prices INTERSECT SELECT * FROM refunds | set operation branches need equal column counts: the left has 1, the right has 3 and column `fixed` has no match | SELECT * FROM refunds
+SELECT id AS k, fixed FROM prices EXCEPT SELECT id, 'x' AS label FROM refunds | column `fixed` of a set operation is NUMERIC on the left and TEXT on the right | 'x' AS label
+SELECT day FROM prices EXCEPT SELECT id FROM refunds INTERSECT SELECT id FROM prices | column `day` of a set operation is DATE on the left and INT on the right | SELECT id FROM refunds INTERSECT SELECT id FROM prices
+SELECT id, fixed, NULL AS missing FROM refunds EXCEPT SELECT * FROM refunds | column `missing` of a set operation is TEXT on the left and NUMERIC on the right | SELECT * FROM refunds
+SELECT tag FROM orders EXCEPT SELECT note FROM orders | column `tag` of a set operation is OPAQUE on the left and TEXT on the right | note
+";
+
+const SET_OPERATION_OUTCOMES: &str = "
+## a CTE, a scalar subquery and a descriptor read the merged types
+WITH u AS (SELECT amount AS n FROM orders UNION ALL SELECT amount FROM payments) SELECT SUM(n) AS total FROM u | total int
+WITH u AS (SELECT amount AS n FROM orders UNION ALL SELECT COUNT(*) AS n FROM payments) SELECT SUM(n) AS total FROM u | total numeric
+WITH u AS (SELECT COUNT(*) AS n FROM payments UNION SELECT amount FROM orders) SELECT SUM(n) AS total FROM u | total numeric
+WITH u AS (SELECT fixed FROM prices UNION ALL SELECT fixed FROM refunds) SELECT AVG(fixed) AS mean FROM u | mean numeric
+WITH u AS (SELECT fixed FROM prices UNION ALL SELECT coarse FROM prices) SELECT AVG(fixed) AS mean FROM u | rejected
+WITH u AS (SELECT fixed FROM prices UNION ALL SELECT id FROM refunds) SELECT AVG(fixed) AS mean FROM u | rejected
+WITH u AS (SELECT id FROM prices UNION ALL SELECT fixed FROM prices) SELECT AVG(id) AS mean FROM u | rejected
+SELECT id FROM prices WHERE id = (SELECT COUNT(*) AS n FROM orders UNION ALL SELECT COUNT(*) AS n FROM payments) | unsupported
+SELECT note FROM orders UNION ALL SELECT NULL AS note FROM payments | note text
+SELECT id FROM prices UNION ALL SELECT id FROM refunds | id int
+SELECT tag FROM orders UNION SELECT tag FROM orders | tag opaque
+WITH u AS (SELECT amount AS n FROM orders INTERSECT SELECT amount FROM payments) SELECT SUM(n) AS total FROM u | total int
+WITH u AS (SELECT amount AS n FROM orders INTERSECT SELECT COUNT(*) AS n FROM payments) SELECT SUM(n) AS total FROM u | total numeric
+WITH u AS (SELECT fixed FROM prices EXCEPT SELECT fixed FROM refunds) SELECT AVG(fixed) AS mean FROM u | mean numeric
+WITH u AS (SELECT fixed FROM prices EXCEPT SELECT coarse FROM prices) SELECT AVG(fixed) AS mean FROM u | rejected
+WITH u AS (SELECT fixed FROM prices EXCEPT SELECT id FROM refunds) SELECT AVG(fixed) AS mean FROM u | rejected
+WITH u AS (SELECT id FROM prices EXCEPT SELECT fixed FROM prices) SELECT AVG(id) AS mean FROM u | rejected
+SELECT id FROM prices WHERE id = (SELECT COUNT(*) AS n FROM orders INTERSECT SELECT COUNT(*) AS n FROM payments) | id int not null
+SELECT id FROM prices WHERE id = (SELECT id FROM prices INTERSECT SELECT id FROM refunds) | unsupported
+SELECT id FROM prices WHERE id IN (SELECT id FROM prices INTERSECT SELECT id FROM refunds) | unsupported
+SELECT note FROM orders INTERSECT SELECT NULL AS note FROM payments | note text
+SELECT tag FROM orders INTERSECT SELECT tag FROM orders | tag opaque
+SELECT id FROM refunds INTERSECT SELECT id FROM prices | id int
+## branches with casts, products, HAVING, FILTER, other joins, scalar subqueries or no FROM
+WITH u AS (SELECT fixed::numeric(12,2) AS v FROM prices UNION ALL SELECT plain::numeric(12,2) AS w FROM refunds) SELECT AVG(v) AS mean FROM u | mean numeric
+WITH u AS (SELECT fixed::numeric(12,2) AS v FROM prices UNION ALL SELECT fixed FROM refunds) SELECT AVG(v) AS mean FROM u | rejected
+SELECT fixed::int AS v FROM prices UNION SELECT amount FROM orders | v int not null
+SELECT amount * amount AS v FROM orders EXCEPT SELECT plain FROM refunds | v numeric not null
+SELECT customer_id FROM orders GROUP BY customer_id HAVING COUNT(*) > 1 UNION SELECT order_id FROM payments | customer_id int
+WITH u AS (SELECT COUNT(*) FILTER (WHERE amount > 0) AS n FROM orders UNION ALL SELECT SUM(amount) AS n FROM payments) SELECT SUM(n) AS total FROM u | total numeric
+SELECT o.order_id FROM orders o FULL JOIN payments p ON o.order_id = p.order_id INTERSECT SELECT id FROM refunds | order_id int
+SELECT order_id, (SELECT COUNT(*) FROM payments) AS n FROM orders UNION ALL SELECT id, 0 AS n FROM prices | order_id int not null, n int not null
+SELECT 1 AS n UNION ALL SELECT order_id FROM orders | n int not null
+SELECT (SELECT MAX(id) AS m FROM prices EXCEPT SELECT MAX(id) AS m FROM refunds) AS m | m int
+## a CTE or FROM subquery column list renames the columns that the first branch names
+WITH u (k) AS (SELECT order_id FROM orders INTERSECT SELECT order_id FROM payments) SELECT k FROM u | k int not null
+SELECT u.k, u.note FROM (SELECT amount + 1, note FROM orders UNION ALL SELECT amount, note FROM payments) AS u (k) | k int not null, note text
+";
+
 const OUTCOMES: &str = "
 ## unsupported clauses, joins, statements and aggregate shapes
 SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1 | customer_id int, cnt int not null
 WITH r AS (SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1) SELECT customer_id FROM r | customer_id int
 SELECT order_id FROM orders LIMIT 5 | unsupported
-SELECT order_id FROM orders UNION SELECT order_id FROM payments | unsupported
+SELECT order_id FROM orders EXCEPT ALL SELECT order_id FROM payments | unsupported
 DELETE FROM orders WHERE order_id = 1 | unsupported
 SELECT o.order_id, p.payment_id FROM orders o FULL OUTER JOIN payments p ON o.order_id > p.order_id | unsupported
 SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY order_id | unsupported
@@ -1485,6 +1777,32 @@ fn extrema_distinct_sort_keys_match_duplicate_treatment_before_folding() {
             lower_ok(&format!(
                 "SELECT DISTINCT customer_id, {op}({projected}) AS n FROM orders GROUP BY customer_id ORDER BY {op}({sorted}) LIMIT 1"
             ));
+        }
+    }
+}
+
+#[test]
+fn set_operations_lower_to_unions_semi_joins_and_anti_joins() {
+    assert_plan_report(SET_OPERATION_SCHEMA, UNION_PLANS);
+    assert_plan_report(SET_OPERATION_SCHEMA, INTERSECT_AND_EXCEPT_PLANS);
+    assert_outcomes(SET_OPERATION_SCHEMA, SET_OPERATION_OUTCOMES);
+}
+
+#[test]
+fn set_operations_report_unsupported_forms_and_mismatched_branches_at_their_source() {
+    assert_unsupported_rows(SET_OPERATION_SCHEMA, SET_OPERATION_REJECTIONS);
+    let is_ir = |err: &FrontendError| matches!(err, FrontendError::Ir { .. });
+    let is_mismatch =
+        |err: &FrontendError| matches!(err, FrontendError::InvalidSetOperation { .. });
+    for (table, is_kind) in [
+        (SET_OPERATION_NAME_ERRORS, is_ir as fn(&FrontendError) -> bool),
+        (SET_OPERATION_MISMATCHES, is_mismatch),
+    ] {
+        for [sql, message, spanned] in rows(table) {
+            let err = common::lower_err(SET_OPERATION_SCHEMA, sql);
+            assert!(is_kind(&err), "`{sql}`: {err:?}");
+            assert_eq!(err.to_string(), message, "`{sql}`");
+            assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
         }
     }
 }

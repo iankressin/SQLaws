@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sqlws_ir::{
     BinaryOp, ColumnRef, JoinKind, OutputSchema, ProjectionItem, RelationalExpression,
     ScalarExpression, SqlType, join_schema, project_schema, rename_schema, scan_qualifier,
+    union_all_schema,
 };
 use z3::ast::{Bool, Int};
 
@@ -110,6 +111,9 @@ fn encode_with_group_key(
             let left_table = encode_input(left)?;
             let right_table = encode_with_group_key(right, inputs, text_domain)?;
             encode_join(*kind, left_table, &right_table, on, text_domain)
+        }
+        RelationalExpression::UnionAll { left, right } => {
+            encode_union_all(encode_input(left)?, encode_input(right)?)
         }
         RelationalExpression::Aggregate { input, group_by, aggregates } => {
             key = GroupKey::new(group_by.len());
@@ -277,6 +281,13 @@ fn select_match(right: &SymTable, matches: &[Bool], nulls: &[SymVal]) -> Result<
             .try_fold(null.clone(), |old, (row, take)| SymVal::ite(take, row.val(index)?, &old))
     };
     nulls.iter().enumerate().map(select).collect()
+}
+
+fn encode_union_all(left: SymTable, right: SymTable) -> Result<SymTable> {
+    let schema = union_all_schema(&left.schema, &right.schema)?;
+    // SQL: UNION ALL never merges rows, so each slot of either input keeps its own presence.
+    let rows = left.rows.into_iter().chain(right.rows).collect();
+    Ok(SymTable { schema, rows })
 }
 
 pub(crate) fn encode_distinct(input: &SymTable) -> Result<SymTable> {

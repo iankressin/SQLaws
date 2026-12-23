@@ -58,7 +58,8 @@ display_keywords!(TypeContext {
     NotOperand => "NOT operand", UnaryNegationOperand => "unary negation operand",
     EqualityComparison => "equality comparison", OrderingComparison => "ordering comparison",
     TextPattern => "text pattern comparison", ArithmeticOperand => "arithmetic operand",
-    LogicalOperand => "logical operand", PreservesSumInputColumn => "PreservesSum input column",
+    LogicalOperand => "logical operand", UnionColumn => "UNION ALL column",
+    PreservesSumInputColumn => "PreservesSum input column",
     PreservesSumOutputColumn => "PreservesSum output column",
 });
 
@@ -290,7 +291,9 @@ fn write_node(
 }
 
 fn write_node_header(expr: &RelationalExpression, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    use RelationalExpression::{Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan};
+    use RelationalExpression::{
+        Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan, UnionAll,
+    };
     match expr {
         Scan { table, alias: Some(alias) } => {
             write!(f, "Scan {table} AS {}", SqlIdent(alias.as_str()))
@@ -299,6 +302,7 @@ fn write_node_header(expr: &RelationalExpression, f: &mut fmt::Formatter<'_>) ->
         Filter { predicate, .. } => write!(f, "Filter [{predicate}]"),
         Project { items, .. } => write!(f, "Project [{}]", comma_separated(items)),
         Join { kind, on, .. } => write!(f, "Join [{kind} ON {on}]"),
+        UnionAll { .. } => f.write_str("UnionAll"),
         Aggregate { group_by, aggregates, .. } => {
             let mut sections = Vec::new();
             if !group_by.is_empty() {

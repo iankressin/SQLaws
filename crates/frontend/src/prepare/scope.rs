@@ -77,8 +77,10 @@ fn required_row_source(plan: &RelationalExpression) -> Option<&TableName> {
         RelationalExpression::Scan { table, .. } => Some(table),
         // SQL: A global aggregate emits a row even on empty input.
         RelationalExpression::Aggregate { group_by, .. } if group_by.is_empty() => None,
+        // SQL: UNION ALL returns rows while either input has any, so neither input is required.
         // SQL: A FULL JOIN emits the rows of either side even if the other side is empty.
-        RelationalExpression::Join { kind: JoinKind::Full, .. } => None,
+        RelationalExpression::UnionAll { .. }
+        | RelationalExpression::Join { kind: JoinKind::Full, .. } => None,
         RelationalExpression::Aggregate { input, .. }
         | RelationalExpression::Filter { input, .. }
         | RelationalExpression::Project { input, .. }

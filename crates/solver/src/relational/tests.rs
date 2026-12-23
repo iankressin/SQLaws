@@ -423,6 +423,60 @@ fn distinct_and_group_by_keep_one_row_per_key_including_projected_typed_nulls_an
     assert!(encode(&grouped, &empty).expect("empty group by").rows.is_empty());
 }
 
+#[test]
+fn union_all_keeps_each_slot_of_both_inputs_and_distinct_folds_nulls_across_them() {
+    let ints = |rows: &[(bool, Option<i64>)]| {
+        let rows = rows.iter().map(|&(present, n)| sym_row(present, vec![int_val(n)])).collect();
+        sym_table(vec![col_meta(None, "x", SqlType::Int)], rows)
+    };
+    let left: &[_] = &[(true, Some(1)), (true, Some(1)), (false, Some(2)), (true, None)];
+    let right: &[_] = &[(true, Some(1)), (false, None), (true, None), (true, Some(2))];
+    let absent: &[_] = &[(false, Some(1)), (false, None)];
+    for (left, right, deduplicated) in [
+        (left, right, vec![true, false, false, true, false, false, false, true]),
+        (left, &[], vec![true, false, false, true]),
+        (&[], right, vec![true, false, true, true]),
+        (absent, right, vec![false, false, true, false, true, true]),
+        (absent, absent, vec![false; 4]),
+        (&[], &[], vec![]),
+    ] {
+        let inputs = SymInputs::from([
+            (TableName::public("l"), ints(left)),
+            (TableName::public("r"), ints(right)),
+        ]);
+        let plan = union_all(scan("l"), scan("r"));
+        let out = encode(&plan, &inputs).unwrap();
+        let slots = [left, right].concat();
+        let present: Vec<_> = slots.iter().map(|&(present, _)| present).collect();
+        assert_eq!(visible(&out), present);
+        for (row, (_, value)) in out.rows.iter().zip(slots) {
+            assert_ints(&row.vals, &[value]);
+        }
+        assert_eq!(schema_of(&out), [col_meta(None, "x", SqlType::Int)]);
+        assert_eq!(visible(&encode(&distinct(plan), &inputs).unwrap()), deduplicated);
+    }
+}
+
+#[test]
+fn union_all_rejects_inputs_with_different_columns() {
+    let inputs = SymInputs::from([
+        (TableName::public("l"), x_table(SqlType::Int, [(true, int_val(Some(1)))])),
+        (TableName::public("r"), x_table(SqlType::Text, [(true, text_val(Some(1)))])),
+    ]);
+    let narrow = || scan("l");
+    let wide = project(scan("l"), vec![(ucol("x"), "x"), (ucol("x"), "y")]);
+    let width = IrError::UnionWidthMismatch { left: 1, right: 2 };
+    let types = IrError::TypeMismatch {
+        expected: SqlType::Int,
+        actual: SqlType::Text,
+        context: TypeContext::UnionColumn,
+    };
+    for (right, error) in [(wide, width), (scan("r"), types)] {
+        let result = encode(&union_all(narrow(), right), &inputs).map(|_| ());
+        assert_eq!(result, Err(SolverError::Ir(error)));
+    }
+}
+
 fn single_column_inputs(presences: &[bool]) -> SymInputs {
     let rows = presences.iter().map(|&present| sym_row(present, vec![int_val(Some(7))])).collect();
     let table = sym_table(vec![col_meta(Some("t"), "id", SqlType::Int)], rows);

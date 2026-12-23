@@ -11,13 +11,13 @@ use sqlws_ir::JoinKind::{Anti, Full, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{
     ArithmeticOperand, EqualityComparison, LogicalOperand, OrderingComparison,
-    PreservesSumInputColumn,
+    PreservesSumInputColumn, UnionColumn,
 };
 use sqlws_ir::UnaryOp::{CastToInt, CastToNumeric, IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
     AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
-    ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal,
-    InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message, NullPlacement,
+    ClaimLabel, Collation, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue,
+    Decimal, InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message, NullPlacement,
     Numeric as NumericValue, NumericTypmod, OrderKey, OrderedLimit, OutputColumn, OutputSchema,
     Piece, Probe, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SchemaName,
     SortDirection, SqlDialect, SqlType, TableName, TableQualifier, TableSchema,
@@ -89,6 +89,10 @@ fn scan(from: &str) -> Plan {
 
 fn join(kind: JoinKind, left: Plan, right: Plan, on: Expr) -> Plan {
     Plan::Join { kind, left: Box::new(left), right: Box::new(right), on }
+}
+
+fn union_all(left: Plan, right: Plan) -> Plan {
+    Plan::UnionAll { left: Box::new(left), right: Box::new(right) }
 }
 
 fn join_on_true(left: Plan, right: Plan) -> Plan {
@@ -292,6 +296,77 @@ fn join_kinds_decide_the_returned_columns_and_their_nullability() {
         assert_eq!(joined(kind, "id"), validate_plan(&catalog, &scan("orders")));
         assert!(matches!(joined(kind, "missing"), Err(IrError::UnknownColumn(_))));
     }
+}
+
+#[test]
+fn union_all_takes_left_names_shared_modifiers_and_either_nullability() {
+    let catalog = numeric_catalog();
+    let row =
+        |table: &str, items: [&str; 2]| project(scan(table), items.map(|path| (col(path), path)));
+    let ledger = |items| row("ledger", items);
+    let scaled = |column: &str| project(scan("ledger"), [(col(column), "x")]);
+    let reference = || project(scan("ref_ledger"), [(col("amount"), "y")]);
+    for (plan, expected) in [
+        (
+            union_all(ledger(["id", "note"]), ledger(["id", "note"])),
+            vec![out("id", Int, false), out("note", Text, true)],
+        ),
+        (union_all(scaled("amount"), scaled("amount")), vec![out("x", fixed(10, 2), false)]),
+        (union_all(scaled("amount"), reference()), vec![out("x", Numeric, false)]),
+        (union_all(scaled("amount"), scaled("fee")), vec![out("x", Numeric, true)]),
+        (union_all(scaled("fee"), scaled("amount")), vec![out("x", Numeric, true)]),
+        (
+            union_all(scan("ledger l"), scan("ledger l")),
+            vec![
+                out("id", Int, false),
+                out("amount", fixed(10, 2), false),
+                out("fee", Numeric, true),
+                out("note", Text, true),
+            ],
+        ),
+    ] {
+        assert_eq!(validate_plan(&catalog, &plan), Ok(schema(expected)), "{plan}");
+    }
+}
+
+#[test]
+fn union_all_keeps_only_a_shared_collation() {
+    let collated = |collation| ColumnType { collation, ..Text.into() };
+    let known = collated(Some(Collation::BuiltinCUtf8));
+    let catalog = catalog([
+        ("known", vec![def("a", known, false)]),
+        ("other", vec![def("b", collated(None), false)]),
+    ]);
+    for (left, right, expected) in [
+        ("known", "known", out("a", known, false)),
+        ("known", "other", out("a", Text, false)),
+        ("other", "known", out("b", Text, false)),
+    ] {
+        let plan = union_all(scan(left), scan(right));
+        assert_eq!(columns(&catalog, &plan), Ok(vec![expected]), "{plan}");
+    }
+}
+
+#[test]
+fn union_all_rejects_unequal_widths_types_and_repeated_names() {
+    let pick = |column: &str| project(scan("orders"), [(col(column), "x")]);
+    let both = join_on_true(scan("orders o"), scan("customers c"));
+    let hidden = filter(union_all(scan("orders o"), scan("orders o")), eq(col("o.id"), int(1)));
+    let unknown = IrError::UnknownColumn(cref("o.id"));
+    assert_outcomes(
+        &sample_catalog(),
+        vec![
+            (union_all(pick("id"), pick("amount")), Ok(())),
+            (
+                union_all(scan("orders"), pick("id")),
+                Err(IrError::UnionWidthMismatch { left: 6, right: 1 }),
+            ),
+            (union_all(pick("id"), pick("note")), mismatch(UnionColumn, Int, Text)),
+            (union_all(pick("note"), pick("active")), mismatch(UnionColumn, Text, Bool)),
+            (union_all(both.clone(), both), duplicate_column("id")),
+            (hidden, Err(unknown)),
+        ],
+    );
 }
 
 #[test]
@@ -917,6 +992,15 @@ mod traversal {
         assert!(matches!(plan.nodes()[5], Plan::Scan { .. }));
         let scalars: Vec<_> = plan.scalar_nodes().into_iter().map(ToString::to_string).collect();
         assert_eq!(scalars, ["k", "x", "1", "a = b", "a", "b"]);
+
+        let united = union_all(filter(scan("a"), col("p")), filter(scan("b"), col("q")));
+        let names: Vec<_> =
+            united.scanned_tables().into_iter().map(|table| table.name().as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(united.nodes().len(), 5);
+        assert!(united.expressions().is_empty());
+        let scalars: Vec<_> = united.scalar_nodes().into_iter().map(ToString::to_string).collect();
+        assert_eq!(scalars, ["p", "q"]);
     }
 
     #[test]
@@ -932,6 +1016,8 @@ mod traversal {
         assert_eq!(renamed.inputs(), [&rename(scan("a"), "r"), &rename(scan("b"), "r")]);
         assert_eq!(renamed.expressions(), plan.expressions());
         assert_eq!(scan("a").map_inputs(|input| rename(input, "r")), scan("a"));
+        let united = union_all(scan("a"), scan("b")).map_inputs(|input| rename(input, "r"));
+        assert_eq!(united, union_all(rename(scan("a"), "r"), rename(scan("b"), "r")));
     }
 
     #[test]
@@ -953,6 +1039,9 @@ mod traversal {
             (join_on_a_eq_b(Full, limit(scan("a"), 3), limit(scan("b"), 4)), Some(12)),
             (join_on_a_eq_b(Full, one.clone(), scan("b")), None),
             (join_on_a_eq_b(Semi, one.clone(), scan("b")), Some(1)),
+            (union_all(one.clone(), limit(scan("b"), 2)), Some(3)),
+            (union_all(limit(scan("b"), 0), one.clone()), Some(1)),
+            (union_all(one.clone(), scan("b")), None),
             (join_on_a_eq_b(Anti, scan("a"), one.clone()), None),
             (per_group(scan("a"), 2), None),
             (per_group(one, 2), Some(1)),
@@ -983,6 +1072,9 @@ mod traversal {
             (joined(Full), 9, None),
             (joined(Semi), 3, None),
             (joined(Anti), 3, None),
+            (union_all(scan("a"), scan("b")), 6, None),
+            (union_all(empty(), scan("a")), 3, None),
+            (union_all(limit(scan("a"), 2), empty()), 2, Some(2)),
             (join_on_a_eq_b(Semi, scan("a"), empty()), 0, Some(0)),
             (join_on_a_eq_b(Anti, scan("a"), empty()), 3, None),
             (join_on_a_eq_b(Inner, scan("a"), empty()), 0, Some(0)),
@@ -1015,6 +1107,7 @@ mod traversal {
         assert_eq!(full.max_rows_at(bound), u128::MAX);
         assert_eq!(plan.max_rows_at(bound), u128::MAX);
         assert_eq!(plan.max_rows(), None);
+        assert_eq!(union_all(plan.clone(), plan.clone()).max_rows_at(bound), u128::MAX);
         let capped = limit(plan, u64::MAX);
         assert_eq!(capped.max_rows_at(bound), u128::from(u64::MAX));
         assert_eq!(capped.max_rows(), Some(u64::MAX));
@@ -1114,6 +1207,8 @@ mod display {
             assert_eq!(plan.to_string(), format!("{header}\n  Scan public.orders"));
         }
         assert_eq!(orders().to_string(), "Scan public.orders");
+        let united = union_all(orders(), scan("payments")).to_string();
+        assert_eq!(united, "UnionAll\n  Scan public.orders\n  Scan public.payments");
         let grouped = aggregate(scan("orders o"), &["o.customer_id", "o.status"], []);
         let grouped_text =
             "Aggregate [group_by: o.customer_id, o.status]\n  Scan public.orders AS o";
@@ -1141,6 +1236,7 @@ mod display {
     fn type_context_display_matches_expected_labels() {
         assert_eq!(LogicalOperand.to_string(), "logical operand");
         assert_eq!(PreservesSumInputColumn.to_string(), "PreservesSum input column");
+        assert_eq!(UnionColumn.to_string(), "UNION ALL column");
     }
 
     #[test]

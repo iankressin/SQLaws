@@ -24,6 +24,7 @@ mod rewrite;
 mod scalar;
 mod scope;
 mod select;
+mod set_operation;
 mod subquery;
 mod temporal;
 
@@ -52,6 +53,7 @@ pub use self::range::{MalformedRangeDetail, RangeError, RangeType};
 pub use self::scope::{JoinSide, JoinUsingError};
 pub use self::select::{LoweredQuery, parse_and_lower_sql};
 pub(crate) use self::select::{lower_checked_sql, lower_sql};
+pub use self::set_operation::SetOperationError;
 
 type Result<T, E = FrontendError> = std::result::Result<T, E>;
 
@@ -152,6 +154,14 @@ impl<'a> Lowerer<'a> {
 
     pub(super) fn join_using_error(&self, source: JoinUsingError, span: Span) -> FrontendError {
         FrontendError::InvalidJoinUsing { source, span: self.span(span) }
+    }
+
+    pub(super) fn set_operation_error(
+        &self,
+        source: SetOperationError,
+        span: Span,
+    ) -> FrontendError {
+        FrontendError::InvalidSetOperation { source, span: self.span(span) }
     }
 
     pub(super) fn call_span(&self, func: &Function) -> Option<TextSpan> {
