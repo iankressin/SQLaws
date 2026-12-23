@@ -39,6 +39,7 @@ pub(crate) enum Extension {
     DerivedTables,
     ColumnAliasLists,
     Subqueries,
+    SelectWithoutFrom,
     Arithmetic,
     DivisionChecks,
     Temporal,

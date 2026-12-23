@@ -271,6 +271,115 @@ SELECT DISTINCT amount AS a FROM orders ORDER BY orders.amount LIMIT 2
       Project [amount AS a]
         Scan public.orders
   columns: a int not null
+## scalar subqueries join the rows that read them
+SELECT c.customer_id, (SELECT COUNT(*) FROM orders) AS n, (SELECT amount FROM payments ORDER BY amount LIMIT 1) AS low FROM customers c
+  Project [c.customer_id AS customer_id, __sqlws_scalar_0.count AS n, __sqlws_scalar_1.amount AS low]
+    Join [LEFT ON TRUE]
+      Join [INNER ON TRUE]
+        Scan public.customers AS c
+        Rename AS __sqlws_scalar_0
+          Project [count AS count]
+            Aggregate [aggs: COUNT(*) AS count]
+              Scan public.orders
+      Rename AS __sqlws_scalar_1
+        Project [amount AS amount]
+          Limit 1 [amount ASC NULLS LAST]
+            Scan public.payments
+  columns: customer_id int not null, n int not null, low int
+SELECT order_id FROM orders WHERE amount + 1 = (SELECT MAX(amount) FROM payments) OR amount < (SELECT MIN(amount) FROM payments)
+  Project [public.orders.order_id AS order_id]
+    Filter [((public.orders.amount + 1) = __sqlws_scalar_0.max) OR (public.orders.amount < __sqlws_scalar_1.min)]
+      Join [INNER ON TRUE]
+        Join [INNER ON TRUE]
+          Scan public.orders
+          Rename AS __sqlws_scalar_0
+            Project [max AS max]
+              Aggregate [aggs: MAX(amount) AS max]
+                Scan public.payments
+        Rename AS __sqlws_scalar_1
+          Project [min AS min]
+            Aggregate [aggs: MIN(amount) AS min]
+              Scan public.payments
+  columns: order_id int not null
+SELECT o.order_id, (SELECT COUNT(*) + SUM(p.amount) FROM payments p WHERE p.order_id = o.order_id AND p.amount > 0) AS n FROM orders o WHERE o.amount > 0
+  Project [o.order_id AS order_id, (COALESCE(__sqlws_scalar_0.__agg_0, 0)) + __sqlws_scalar_0.__agg_1 AS n]
+    Filter [o.amount > 0]
+      Join [LEFT ON __sqlws_scalar_0.k0 = o.order_id]
+        Scan public.orders AS o
+        Rename AS __sqlws_scalar_0
+          Project [p.order_id AS k0, __agg_0 AS __agg_0, __agg_1 AS __agg_1]
+            Aggregate [group_by: p.order_id; aggs: COUNT(*) AS __agg_0, SUM(p.amount) AS __agg_1]
+              Filter [p.amount > 0]
+                Scan public.payments AS p
+  columns: order_id int not null, n int
+SELECT customer_id, COUNT(*) AS n, (SELECT COUNT(*) FROM payments) AS paid FROM orders WHERE amount > 0 GROUP BY customer_id
+  Project [public.orders.customer_id AS customer_id, n AS n, __sqlws_scalar_0.count AS paid]
+    Aggregate [group_by: public.orders.customer_id, __sqlws_scalar_0.count; aggs: COUNT(*) AS n]
+      Filter [public.orders.amount > 0]
+        Join [INNER ON TRUE]
+          Scan public.orders
+          Rename AS __sqlws_scalar_0
+            Project [count AS count]
+              Aggregate [aggs: COUNT(*) AS count]
+                Scan public.payments
+  columns: customer_id int, n int not null, paid int not null
+SELECT o.customer_id, (SELECT MAX(c.customer_id) FROM customers c WHERE c.customer_id = o.customer_id) AS c, COUNT(*) AS n FROM orders o GROUP BY o.customer_id
+  Project [o.customer_id AS customer_id, __sqlws_scalar_0.__agg_0 AS c, n AS n]
+    Aggregate [group_by: o.customer_id, __sqlws_scalar_0.__agg_0; aggs: COUNT(*) AS n]
+      Join [LEFT ON __sqlws_scalar_0.k0 = o.customer_id]
+        Scan public.orders AS o
+        Rename AS __sqlws_scalar_0
+          Project [c.customer_id AS k0, __agg_0 AS __agg_0]
+            Aggregate [group_by: c.customer_id; aggs: MAX(c.customer_id) AS __agg_0]
+              Scan public.customers AS c
+  columns: customer_id int, c int, n int not null
+SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM payments) AS paid FROM orders
+  Project [n AS n, __sqlws_scalar_0.count AS paid]
+    Join [INNER ON TRUE]
+      Aggregate [aggs: COUNT(*) AS n]
+        Scan public.orders
+      Rename AS __sqlws_scalar_0
+        Project [count AS count]
+          Aggregate [aggs: COUNT(*) AS count]
+            Scan public.payments
+  columns: n int not null, paid int not null
+SELECT 1 AS one WHERE FALSE
+  Project [1 AS one]
+    Filter [FALSE]
+      Aggregate [aggs: COUNT(*) AS __sqlws_row]
+        Scan public.customers
+  columns: one int not null
+SELECT (SELECT COUNT(*) FROM orders) - (SELECT COUNT(*) FROM payments) AS gap
+  Project [__sqlws_scalar_0.count - __sqlws_scalar_1.count AS gap]
+    Join [INNER ON TRUE]
+      Rename AS __sqlws_scalar_0
+        Project [count AS count]
+          Aggregate [aggs: COUNT(*) AS count]
+            Scan public.orders
+      Rename AS __sqlws_scalar_1
+        Project [count AS count]
+          Aggregate [aggs: COUNT(*) AS count]
+            Scan public.payments
+  columns: gap int not null
+SELECT (SELECT amount FROM payments ORDER BY amount LIMIT 1) AS low
+  Project [__sqlws_scalar_0.amount AS low]
+    Join [LEFT ON TRUE]
+      Aggregate [aggs: COUNT(*) AS __sqlws_row]
+        Scan public.payments
+      Rename AS __sqlws_scalar_0
+        Project [amount AS amount]
+          Limit 1 [amount ASC NULLS LAST]
+            Scan public.payments
+  columns: low int
+SELECT __sqlws_scalar_0.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = __sqlws_scalar_0.order_id) AS n FROM orders __sqlws_scalar_0
+  Project [__sqlws_scalar_0.order_id AS order_id, COALESCE(__sqlws_scalar_0_.__agg_0, 0) AS n]
+    Join [LEFT ON __sqlws_scalar_0_.k0 = __sqlws_scalar_0.order_id]
+      Scan public.orders AS __sqlws_scalar_0
+      Rename AS __sqlws_scalar_0_
+        Project [p.order_id AS k0, __agg_0 AS __agg_0]
+          Aggregate [group_by: p.order_id; aggs: COUNT(*) AS __agg_0]
+            Scan public.payments AS p
+  columns: order_id int not null, n int not null
 ";
 
 const LAWS_ON_A_JOIN: &str = "-- @bound 4\n\
@@ -461,6 +570,22 @@ WITH r AS (SELECT order_id FROM orders ORDER BY random()) SELECT order_id FROM r
 WITH r AS (SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1) SELECT customer_id FROM r | HAVING | COUNT(*) > 1
 WITH r AS (SELECT order_id FROM orders UNION SELECT order_id FROM payments) SELECT order_id FROM r | set operation (UNION/INTERSECT/EXCEPT) | SELECT order_id FROM orders UNION SELECT order_id FROM payments
 WITH r AS (SELECT o.order_id FROM orders o, payments p) SELECT order_id FROM r | comma-separated FROM (implicit cross join) | payments p
+SELECT order_id, (SELECT amount FROM payments) AS a FROM orders | scalar subquery could return more than one row | SELECT amount FROM payments
+SELECT order_id, (SELECT order_id, amount FROM payments ORDER BY amount LIMIT 1) AS a FROM orders | multi-column scalar subquery | SELECT order_id, amount FROM payments ORDER BY amount LIMIT 1
+SELECT o.order_id FROM orders o JOIN payments p ON o.order_id = (SELECT MIN(order_id) FROM payments) | scalar subquery in this position (only SELECT items and top-level WHERE expressions, outside casts and aggregate arguments, are supported) | SELECT MIN(order_id) FROM payments
+SELECT o.order_id FROM orders o WHERE EXISTS (SELECT 1 FROM payments WHERE amount > (SELECT AVG(amount) FROM payments)) | scalar subquery in this position (only SELECT items and top-level WHERE expressions, outside casts and aggregate arguments, are supported) | SELECT AVG(amount) FROM payments
+SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM payments) AS paid FROM orders WHERE amount > 0 | scalar subquery selected by an aggregate query with WHERE and no GROUP BY | SELECT COUNT(*) FROM payments
+SELECT o.customer_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id) AS n, COUNT(*) AS m FROM orders o GROUP BY o.customer_id | ungrouped column `order_id` in aggregate query | o.order_id
+SELECT o.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id < o.order_id) AS n FROM orders o | outer column `o.order_id` in a scalar subquery (only `inner column = outer column` filters of one aggregate SELECT are supported) | o.order_id
+SELECT o.order_id, (SELECT p.amount FROM payments p WHERE p.order_id = o.order_id) AS a FROM orders o | correlated scalar subquery without an aggregate | SELECT p.amount FROM payments p WHERE p.order_id = o.order_id
+SELECT o.order_id, (SELECT p.amount FROM payments p WHERE p.order_id = o.order_id ORDER BY p.amount LIMIT 1) AS a FROM orders o | ORDER BY or LIMIT in a correlated scalar subquery | SELECT p.amount FROM payments p WHERE p.order_id = o.order_id
+SELECT o.order_id, (SELECT COUNT(*) + p.order_id FROM payments p WHERE p.order_id = o.order_id) AS a FROM orders o | ungrouped column `order_id` in aggregate query | p.order_id
+SELECT o.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id GROUP BY p.order_id) AS a FROM orders o | GROUP BY or DISTINCT in a correlated scalar subquery | SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id GROUP BY p.order_id
+WITH q AS (SELECT order_id FROM payments ORDER BY amount LIMIT 1) SELECT o.order_id, (SELECT COUNT(*) FROM q WHERE q.order_id = o.order_id) AS a FROM orders o | correlated scalar subquery depending on LIMIT | SELECT COUNT(*) FROM q WHERE q.order_id = o.order_id
+SELECT * | wildcard without FROM | *
+SELECT order_id FROM orders WHERE EXISTS (SELECT 1) | SELECT without FROM | SELECT 1
+SELECT order_id FROM orders WHERE (SELECT COUNT(*) FROM payments) IN (1, 2) | IN requires scalar columns or literals | SELECT COUNT(*) FROM payments
+SELECT (SELECT COUNT(*) FROM payments)::numeric AS n FROM orders | scalar subquery in this position (only SELECT items and top-level WHERE expressions, outside casts and aggregate arguments, are supported) | SELECT COUNT(*) FROM payments
 ";
 
 const OUTCOMES: &str = "
@@ -519,7 +644,7 @@ SELECT order_id FROM orders ORDER BY order_id LIMIT 1.1 | unsupported
 SELECT order_id FROM orders ORDER BY order_id LIMIT 9223372036854775808 | unsupported
 SELECT order_id FROM orders ORDER BY order_id LIMIT 1 OFFSET 1 | unsupported
 WITH r AS NOT MATERIALIZED (SELECT order_id FROM orders ORDER BY order_id LIMIT 1) SELECT order_id FROM r | unsupported
-## scalar subqueries must be singletons whose names resolve locally
+## a scalar subquery returns one column and at most one row
 SELECT order_id FROM orders WHERE amount > (SELECT amount FROM payments) | unsupported
 SELECT order_id FROM orders WHERE amount > (SELECT DISTINCT amount FROM payments) | unsupported
 SELECT order_id FROM orders WHERE amount > (SELECT amount FROM payments ORDER BY amount LIMIT 2) | unsupported
@@ -532,14 +657,101 @@ SELECT o.order_id FROM orders o WHERE customer_id = (SELECT customer_id FROM ord
 SELECT o.order_id FROM orders o WHERE customer_id <> (SELECT customer_id FROM orders ORDER BY amount LIMIT 0) | order_id int not null
 SELECT o.order_id FROM orders o WHERE amount = (SELECT COUNT(*) FROM payments GROUP BY order_id ORDER BY 1 LIMIT 1) | order_id int not null
 WITH q AS (SELECT COUNT(*) AS n FROM payments) SELECT order_id FROM orders __sqlws_inner WHERE amount > (SELECT n FROM q) | order_id int not null
-SELECT order_id FROM orders o WHERE amount < (SELECT MAX(o.amount) FROM payments) | unknown column
-SELECT order_id FROM orders o WHERE amount < (SELECT MAX(amount) FROM payments WHERE order_id = o.order_id) | unknown column
-SELECT order_id FROM orders o WHERE amount < (SELECT MAX(customer_id) FROM payments) | unknown column
+SELECT order_id FROM orders o WHERE amount < (SELECT MAX(o.amount) FROM payments) | unsupported
+SELECT order_id FROM orders o WHERE amount < (SELECT MAX(amount) FROM payments WHERE order_id = o.order_id) | order_id int not null
+SELECT order_id FROM orders o WHERE amount < (SELECT MAX(customer_id) FROM payments) | unsupported
 SELECT order_id FROM orders o WHERE amount < (SELECT MAX(missing) FROM orders) | unknown column
-SELECT order_id FROM orders o WHERE amount = (SELECT MAX(amount) FROM orders) OR amount = 0 | unsupported
-SELECT order_id FROM orders o WHERE amount + 1 = (SELECT MAX(amount) FROM orders) | unsupported
+SELECT order_id FROM orders o WHERE amount = (SELECT MAX(amount) FROM orders) OR amount = 0 | order_id int not null
+SELECT order_id FROM orders o WHERE amount + 1 = (SELECT MAX(amount) FROM orders) | order_id int not null
 SELECT order_id FROM orders o WHERE amount = (SELECT amount FROM payments ORDER BY amount LIMIT 1 OFFSET 1) | unsupported
 SELECT order_id FROM orders o WHERE amount = (SELECT MAX(amount) FROM payments HAVING COUNT(*) > 1) | unsupported
+## scalar subqueries in SELECT and WHERE expressions
+SELECT order_id, (SELECT COUNT(*) FROM payments) AS n FROM orders | order_id int not null, n int not null
+SELECT order_id, (SELECT MAX(amount) FROM payments) AS top FROM orders | order_id int not null, top int
+SELECT order_id, (SELECT amount FROM payments ORDER BY amount LIMIT 1) AS low FROM orders | order_id int not null, low int
+SELECT order_id, amount - (SELECT AVG(amount) FROM payments) AS gap FROM orders | order_id int not null, gap numeric
+SELECT COALESCE((SELECT MAX(amount) FROM payments), 0) AS top FROM orders | top int not null
+SELECT (SELECT MIN(amount) FROM payments) IS NULL AS unpaid FROM orders | unpaid bool not null
+SELECT (SELECT MIN(amount) FROM payments) + (SELECT MAX(amount) FROM payments) AS spread FROM orders | spread int
+SELECT (SELECT (SELECT COUNT(*) FROM payments) + 1 FROM customers ORDER BY customer_id LIMIT 1) AS n FROM orders | n int
+SELECT *, (SELECT COUNT(*) FROM customers) AS n FROM payments | payment_id int not null, order_id int not null, amount int not null, n int not null
+SELECT DISTINCT (SELECT COUNT(*) FROM customers) AS n FROM payments ORDER BY n LIMIT 1 | n int not null
+SELECT order_id FROM orders WHERE (SELECT COUNT(*) FROM payments) < 3 | order_id int not null
+SELECT order_id FROM orders WHERE 3 > (SELECT COUNT(*) FROM payments) AND amount > 0 | order_id int not null
+SELECT order_id FROM orders WHERE NOT ((SELECT COUNT(*) FROM payments) = (SELECT COUNT(*) FROM customers)) | order_id int not null
+SELECT order_id FROM orders WHERE amount BETWEEN (SELECT MIN(amount) FROM payments) AND (SELECT MAX(amount) FROM payments) | order_id int not null
+SELECT order_id FROM orders WHERE EXISTS (SELECT 1 FROM customers) AND amount - 1 > (SELECT MIN(amount) FROM payments) | order_id int not null
+SELECT order_id, (SELECT amount FROM payments) AS a FROM orders | unsupported
+SELECT order_id, (SELECT order_id, amount FROM payments ORDER BY amount LIMIT 1) AS a FROM orders | unsupported
+SELECT order_id, (SELECT COUNT(*) FROM payments) FROM orders | rejected
+SELECT o.order_id FROM orders o JOIN payments p ON o.order_id = (SELECT MIN(order_id) FROM payments) | unsupported
+SELECT order_id FROM orders WHERE EXISTS (SELECT 1 FROM payments WHERE amount > (SELECT AVG(amount) FROM payments)) | unsupported
+SELECT order_id FROM orders ORDER BY (SELECT COUNT(*) FROM payments) | unsupported
+SELECT SUM((SELECT COUNT(*) FROM payments)) AS n FROM orders | unsupported
+SELECT __sqlws_scalar_0.count AS leak, (SELECT COUNT(*) FROM payments) AS n FROM orders | unknown column
+SELECT count AS leak, (SELECT COUNT(*) FROM payments) AS n FROM orders | unknown column
+SELECT customer_id, (SELECT customer_id FROM customers ORDER BY customer_id LIMIT 1) AS c FROM orders | customer_id int, c int
+WITH q AS (SELECT (SELECT COUNT(*) FROM payments) AS n FROM orders) SELECT SUM(n) AS total FROM q | total numeric
+WITH q AS (SELECT (SELECT MAX(amount) FROM payments) AS n FROM orders) SELECT SUM(n) AS total FROM q | total int
+## aggregate queries read a scalar subquery once for each group
+SELECT customer_id, COUNT(*) AS n, (SELECT COUNT(*) FROM payments) AS paid FROM orders GROUP BY customer_id | customer_id int, n int not null, paid int not null
+SELECT customer_id, COUNT(*) - (SELECT COUNT(*) FROM payments) AS gap FROM orders GROUP BY customer_id | customer_id int, gap int not null
+SELECT customer_id, COALESCE(MAX(amount), (SELECT MAX(amount) FROM payments)) AS top FROM orders WHERE amount > 0 GROUP BY customer_id | customer_id int, top int
+SELECT customer_id, (SELECT COUNT(*) AS count FROM payments) AS a, COUNT(*) AS count, (SELECT COUNT(*) FROM customers) AS b FROM orders GROUP BY customer_id | customer_id int, a int not null, count int not null, b int not null
+SELECT o.customer_id, (SELECT COUNT(*) FROM customers c WHERE c.customer_id = o.customer_id) AS n, SUM(amount) AS total FROM orders o GROUP BY o.customer_id | customer_id int, n int not null, total int
+SELECT o.customer_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id) AS n, SUM(amount) AS total FROM orders o GROUP BY o.customer_id | unsupported
+SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM payments) AS paid FROM orders | n int not null, paid int not null
+SELECT COALESCE(SUM(amount), (SELECT COUNT(*) FROM payments)) AS total FROM orders | total int not null
+SELECT COALESCE((SELECT SUM(amount) FROM payments), 0) - COALESCE(SUM(amount), 0) AS gap FROM orders | gap int not null
+SELECT COUNT(*) AS n FROM orders WHERE amount + 1 > (SELECT AVG(amount) FROM payments) | n int not null
+SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM payments) AS paid FROM orders WHERE amount > 0 | unsupported
+SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id) AS paid FROM orders o | unsupported
+SELECT customer_id, (SELECT COUNT(*) FROM payments) AS paid, COUNT(*) AS n FROM orders | unsupported
+## SELECT without FROM returns one row
+SELECT 1 AS one, 'a' AS note, NULL AS nothing | one int not null, note text not null, nothing text
+SELECT 1 AS one WHERE FALSE | one int not null
+SELECT (SELECT COUNT(*) FROM orders) AS n | n int not null
+SELECT (SELECT COUNT(*) FROM orders) - (SELECT COUNT(*) FROM payments) AS gap | gap int not null
+SELECT (SELECT amount FROM orders ORDER BY amount LIMIT 1) AS low | low int
+SELECT COUNT(*) AS n | n int not null
+SELECT 1 AS one WHERE (SELECT COUNT(*) FROM orders) > 0 | one int not null
+WITH paid AS (SELECT (SELECT SUM(amount) FROM payments) AS total) SELECT o.order_id, p.total FROM orders o JOIN paid p ON TRUE | order_id int not null, total int
+SELECT order_id FROM orders WHERE amount > (SELECT 1) | order_id int not null
+SELECT * | unsupported
+SELECT orders.* | rejected
+SELECT order_id | unknown column
+SELECT orders.order_id, (SELECT COUNT(*) FROM orders) AS n | unknown column
+SELECT __sqlws_row AS leak | unknown column
+SELECT order_id FROM orders WHERE EXISTS (SELECT 1) | unsupported
+SELECT order_id FROM orders WHERE order_id IN (SELECT 1) | unsupported
+## correlated aggregates join on inner column = outer column
+SELECT o.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id) AS n FROM orders o | order_id int not null, n int not null
+SELECT o.order_id, (SELECT MAX(p.amount) FROM payments p WHERE o.order_id = p.order_id AND p.amount > 0) AS top FROM orders o | order_id int not null, top int
+SELECT o.order_id, (SELECT COALESCE(SUM(p.amount), 0) + COUNT(*) FROM payments p WHERE p.order_id = o.order_id) AS n FROM orders o | order_id int not null, n int not null
+SELECT o.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id AND p.amount = o.amount) AS n FROM orders o | order_id int not null, n int not null
+SELECT o.order_id, (SELECT COUNT(*) FROM payments WHERE (order_id = o.customer_id) AND order_id = o.order_id) AS n FROM orders o | order_id int not null, n int not null
+SELECT o.order_id, (SELECT COUNT(*) FROM payments a JOIN payments b ON a.payment_id = b.payment_id WHERE a.order_id = o.order_id AND b.order_id = o.customer_id) AS n FROM orders o | order_id int not null, n int not null
+SELECT o.order_id FROM orders o WHERE amount > (SELECT AVG(p.amount) FROM payments p WHERE p.order_id = o.order_id) | order_id int not null
+SELECT o.order_id FROM orders o WHERE (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id) < 3 OR amount = 0 | order_id int not null
+WITH q AS (SELECT (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id) AS n FROM orders o) SELECT SUM(n) AS total FROM q | total numeric
+SELECT c.customer_id, (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.customer_id AND o.amount > (SELECT AVG(p.amount) FROM payments p WHERE p.order_id = o.order_id)) AS n FROM customers c | customer_id int not null, n int not null
+SELECT o.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id AND p.amount < o.amount) AS n FROM orders o | unsupported
+SELECT o.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id < o.order_id) AS n FROM orders o | unsupported
+SELECT o.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id OR p.amount = 0) AS n FROM orders o | unsupported
+SELECT o.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id + 1) AS n FROM orders o | unsupported
+SELECT o.order_id, (SELECT COUNT(*) FROM payments p JOIN customers c ON p.amount = o.amount) AS n FROM orders o | unsupported
+SELECT o.order_id, (SELECT o.amount) AS a FROM orders o | unsupported
+SELECT o.order_id, (SELECT p.amount FROM payments p WHERE p.order_id = o.order_id) AS a FROM orders o | unsupported
+SELECT o.order_id, (SELECT p.amount FROM payments p WHERE p.order_id = o.order_id ORDER BY p.amount LIMIT 1) AS a FROM orders o | unsupported
+SELECT o.order_id, (SELECT COUNT(*) + p.order_id FROM payments p WHERE p.order_id = o.order_id) AS a FROM orders o | unsupported
+SELECT o.order_id, (SELECT COUNT(*) + o.amount FROM payments p WHERE p.order_id = o.order_id) AS a FROM orders o | unsupported
+SELECT o.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id GROUP BY p.order_id) AS a FROM orders o | unsupported
+SELECT o.order_id, (SELECT DISTINCT COUNT(*) FROM payments p WHERE p.order_id = o.order_id) AS a FROM orders o | unsupported
+SELECT o.order_id, (SELECT COUNT(*), 1 FROM payments p WHERE p.order_id = o.order_id) AS a FROM orders o | unsupported
+SELECT o.order_id, (WITH q AS (SELECT order_id FROM payments) SELECT COUNT(*) FROM q WHERE q.order_id = o.order_id) AS a FROM orders o | unsupported
+SELECT c.customer_id, (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.customer_id AND o.amount > (SELECT AVG(p.amount) FROM payments p WHERE p.order_id = c.customer_id)) AS n FROM customers c | unsupported
+SELECT o.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.missing) AS n FROM orders o | unknown column
+SELECT o.order_id, (SELECT COUNT(*) FROM payments o WHERE o.order_id = o.customer_id) AS n FROM orders o | unknown column
 ## semijoins bind names at the innermost query level and keep presence and multiplicity
 SELECT o.order_id FROM orders o WHERE order_id IN (SELECT order_id FROM payments) | order_id int not null
 SELECT o.order_id FROM orders o WHERE order_id NOT IN (SELECT DISTINCT p.order_id FROM payments p) | order_id int not null
@@ -654,6 +866,7 @@ WITH big AS NOT MATERIALIZED (SELECT order_id FROM orders WHERE amount > 100) SE
   => WITH big AS (SELECT order_id FROM orders WHERE amount > 100) SELECT order_id FROM big
 SELECT o.order_id FROM orders o JOIN payments p ON o.order_id IN (p.order_id, p.payment_id)
   => SELECT o.order_id FROM orders o JOIN payments p ON o.order_id = p.order_id OR o.order_id = p.payment_id
+SELECT order_id FROM orders WHERE ((SELECT (COUNT(*)) FROM payments)) < 3 | SELECT order_id FROM orders WHERE (SELECT COUNT(*) FROM payments) < 3
 ";
 
 #[test]
@@ -741,10 +954,20 @@ fn scalar_comparison_reverses_the_operator_and_keeps_negation_inside_the_join() 
 
 #[test]
 fn scalar_comparison_rejects_opaque_operands_and_requires_matching_temporal_types() {
-    let sql = "SELECT id FROM t WHERE x = (SELECT x FROM t ORDER BY id LIMIT 1)";
-    assert!(common::lower_err("t(x opaque, id int)", sql).to_string().contains("opaque"));
+    let test = "x = (SELECT x FROM t ORDER BY id LIMIT 1)";
+    for sql in [
+        format!("SELECT id FROM t WHERE {test}"),
+        format!("SELECT id FROM t WHERE {test} OR id = 1"),
+        format!("SELECT {test} AS same FROM t"),
+    ] {
+        assert!(common::lower_err("t(x opaque, id int)", &sql).to_string().contains("opaque"));
+    }
+    let by_opaque_key = "SELECT (SELECT COUNT(*) FROM t i WHERE i.x = o.x) AS n FROM t o";
+    common::lower_ok("t(x opaque, id int)", by_opaque_key);
     for (col, valid) in [("ts", true), ("d", false)] {
         let sql = format!("SELECT d FROM t WHERE ts < (SELECT MAX({col}) FROM t)");
+        assert_eq!(common::lower("t(d date, ts timestamp)", &sql).is_ok(), valid);
+        let sql = format!("SELECT (SELECT COUNT(*) FROM t i WHERE i.{col} = o.ts) AS n FROM t o");
         assert_eq!(common::lower("t(d date, ts timestamp)", &sql).is_ok(), valid);
     }
 }
@@ -797,6 +1020,7 @@ SELECT order_id AS amount FROM orders ORDER BY amount LIMIT 1 | Limit 1 [order_i
 SELECT active FROM customers ORDER BY 1 LIMIT 1 | Limit 1 [active ASC NULLS LAST]
 SELECT DISTINCT COUNT(DISTINCT customer_id) AS n FROM orders | COUNT(DISTINCT customer_id)
 SELECT order_id FROM orders __sqlws_inner WHERE EXISTS (SELECT 1 FROM payments WHERE order_id = __sqlws_inner.order_id) | __sqlws_inner_
+SELECT (SELECT COUNT(*) FROM payments) AS n FROM orders __sqlws_scalar_0 | Rename AS __sqlws_scalar_0_
 ";
 
 #[test]

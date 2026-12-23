@@ -20,6 +20,7 @@ use super::output::{OutputNames, ProjectionMode, disambiguate_repeated_labels};
 use super::parameters::Parameters;
 use super::parse::{QualifiedNameRole, parse_query};
 use super::rewrite::unwrap_nested;
+use super::scalar::SelectRows;
 use super::scope::{BoundColumn, FromScope};
 use super::{Lowerer, Result, from, subquery};
 
@@ -195,12 +196,13 @@ impl Lowerer<'_> {
         let group_by = self.group_by_exprs(select, select_span)?;
 
         // SQL: logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
-        let (mut input, from_scope) = self.lower_from(&select.from, select_span, mode)?;
-        let scope = self.static_scope(&input);
+        let SelectRows { plan: mut input, from: from_scope, scope, reads, above } =
+            self.lower_rows(select, order, select_span, mode)?;
         if let Some(predicate) = &select.selection {
             input = self.lower_where(input, predicate, &scope, &from_scope)?;
         }
         let mut aggs = SelectAggregates::new(self, &input, group_by, &from_scope, select_span)?;
+        aggs.read_scalars(reads);
         let lower_item = |item| {
             if mode == ProjectionMode::Descriptor
                 && let Some(item) = self.describe_item(item, &from_scope, &mut aggs)?
@@ -229,6 +231,7 @@ impl Lowerer<'_> {
         if aggs.is_aggregate() {
             input = aggs.finish(self, input, select_span)?;
         }
+        input = above.join(input);
         if !keys.is_empty() {
             let rows = self.plan_schema(&input, select_span)?;
             self.validate_sort_keys(&keys, &rows, limit)?;
@@ -403,6 +406,9 @@ impl Lowerer<'_> {
             return Err(self.unsupported("wildcard modifier", options.span()));
         }
         let columns = match qualifier {
+            None if from_scope.is_empty() => {
+                return Err(self.unsupported("wildcard without FROM", options.span()));
+            }
             None => from_scope.visible(),
             Some(SelectItemQualifiedWildcardKind::ObjectName(name)) => {
                 let qualifier = self.table_qualifier(name, QualifiedNameRole::WILDCARD)?;

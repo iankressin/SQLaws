@@ -75,6 +75,15 @@ impl Lowerer<'_> {
         {
             self.check_qualifier(names.scope(), table, parts.len() - 1, span)?;
         }
+        if !names.finds(&reference)
+            && self.outers.iter().any(|outer| matches!(outer.lookup(&reference), Ok(Some(_))))
+        {
+            let construct = format!(
+                "outer column `{reference}` in a scalar subquery (only `inner column = outer \
+                 column` filters of one aggregate SELECT are supported)"
+            );
+            return Err(self.unsupported(construct, span));
+        }
         self.reject_sibling_column(&reference, names, span)?;
         let form = names.scope().column_form(&reference);
         let target =
@@ -187,11 +196,14 @@ impl Lowerer<'_> {
         left: &RelationalExpression,
         right: &RelationalExpression,
     ) -> OutputSchema {
-        let [left, right] = [left, right].map(|plan| self.static_scope(plan));
-        let columns = left.columns.into_iter().chain(right.columns).collect();
-        let scopes = left.scopes.into_iter().chain(right.scopes).collect();
-        OutputSchema::with_scopes(columns, scopes)
+        combined_scope(self.static_scope(left), self.static_scope(right))
     }
+}
+
+pub(super) fn combined_scope(left: OutputSchema, right: OutputSchema) -> OutputSchema {
+    let columns = left.columns.into_iter().chain(right.columns).collect();
+    let scopes = left.scopes.into_iter().chain(right.scopes).collect();
+    OutputSchema::with_scopes(columns, scopes)
 }
 
 pub(super) fn sql_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {

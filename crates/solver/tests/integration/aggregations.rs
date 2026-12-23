@@ -247,6 +247,55 @@ fn count_star_versus_count_nullable_column() {
 }
 
 #[test]
+fn grouped_left_joins_equal_correlated_aggregates_for_null_keys_duplicates_and_empty_tables() {
+    let sql = "SELECT o.order_id, \
+        (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id) AS n, \
+        (SELECT COUNT(p.amount) FROM payments p WHERE p.order_id = o.order_id) AS paid, \
+        (SELECT SUM(p.amount) FROM payments p WHERE p.order_id = o.order_id) AS total, \
+        (SELECT MAX(p.amount) FROM payments p WHERE p.order_id = o.order_id) AS top FROM orders o";
+    let aggregates = vec![
+        agg_count_star("n"),
+        agg_count(uref("amount"), "paid"),
+        agg_sum(uref("amount"), "total"),
+        agg_item(AggOp::of(AggFunc::Max, uref("amount")), "top"),
+    ];
+    let groups = aggregate(scan("payments", None), vec![uref("order_id")], aggregates);
+    let on = eq(qcol("g", "order_id"), qcol("o", "order_id"));
+    let joined = join(JoinKind::Left, scan("orders", Some("o")), rename(groups, "g"), on);
+    let count = |name| (bin(BinaryOp::Coalesce, qcol("g", name), int_lit(0)), name);
+    let items = vec![
+        (qcol("o", "order_id"), "order_id"),
+        count("n"),
+        count("paid"),
+        (qcol("g", "total"), "total"),
+        (qcol("g", "top"), "top"),
+    ];
+    let plan = project(joined, items);
+    let law = Call::new(LawName::new("same_as"))
+        .with("reference", Value::Reference("expected.sql".to_owned()));
+    for (orders, payments, expected) in [
+        ("1; 1; NULL", "1 5; 1 5; NULL 9", "1 2 2 10 5; 1 2 2 10 5; NULL 0 0 NULL NULL"),
+        ("1; 2; 3", "1 5; 2 NULL; 4 1", "1 1 1 5 5; 2 1 0 NULL NULL; 3 0 0 NULL NULL"),
+        ("1; NULL", "", "1 0 0 NULL NULL; NULL 0 0 NULL NULL"),
+        ("", "1 5; NULL 9", ""),
+        ("", "", ""),
+    ] {
+        let columns = "order_id int, n int, paid int, total int, top int";
+        let data = db(&[
+            ("orders", "order_id int", orders),
+            ("payments", "order_id int, amount int", payments),
+            ("expected", columns, expected),
+        ]);
+        let expected = &data.tables[&TableName::public("expected")];
+        let correlated = data.execute(sql).expect("DuckDB must execute the correlated query");
+        assert_bag_eq(expected, &correlated).expect("the correlated query returns these rows");
+        data.assert_replays_to(&plan, expected);
+        let outcome = pinned_outcome(&data.catalog, &plan, &law, &data.tables, 3);
+        assert_eq!(violation_up_to(outcome, 3), None);
+    }
+}
+
+#[test]
 fn group_by_nullable_and_qualified_shared_name_keys_collapse_null_keys_and_preserve_sums() {
     let order_columns = "id int not null, customer_id int, amount int not null";
     let data = db(&[

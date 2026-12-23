@@ -14,6 +14,7 @@ use super::analyze::{ColumnBinding, Names};
 use super::functions::{Duplicates, aggregate_named, supported_aggregates};
 use super::integer::{IntegerResult, ProjectionType};
 use super::rewrite::unwrap_nested;
+use super::scalar::ScalarReads;
 use super::scope::{ColumnForm, FromScope};
 use super::select::Clause;
 use super::{Lowerer, Result};
@@ -48,6 +49,7 @@ struct BoundAggregate {
 pub(super) struct SelectAggregates {
     pre_agg_schema: Option<OutputSchema>,
     group_by: Vec<ColumnRef>,
+    scalars: Vec<ColumnRef>,
     grouped_columns: BTreeMap<OutputColumn, ColumnForm>,
     aggregates: Vec<BoundAggregate>,
     used_output_names: BTreeSet<ColumnName>,
@@ -88,16 +90,33 @@ impl SelectAggregates {
         Ok(aggs)
     }
 
+    /// Aggregates over `keys` that the query itself does not group by, so it cannot select them.
+    pub(super) fn keyed(keys: Vec<ColumnRef>) -> Self {
+        let used_output_names = keys.iter().map(|key| key.column.clone()).collect();
+        Self { group_by: keys, used_output_names, ..Self::default() }
+    }
+
+    /// Lets the select list read scalar subqueries, which have one value for each group.
+    pub(super) fn read_scalars(&mut self, reads: ScalarReads) {
+        self.used_output_names.extend(reads.columns.iter().map(|read| read.column.clone()));
+        self.scalars = reads.columns;
+        self.bare_columns.extend(reads.outer_keys);
+    }
+
+    pub(super) fn expressions(&self) -> impl Iterator<Item = &AggregateExpression> {
+        self.aggregates.iter().map(|agg| &agg.expression)
+    }
+
     pub(super) fn is_aggregate(&self) -> bool {
         !self.group_by.is_empty() || !self.aggregates.is_empty()
     }
 
     pub(super) fn output_schema(&self, input: &OutputSchema) -> Result<OutputSchema, IrError> {
-        let aggregates: Vec<_> = self.aggregates.iter().map(|agg| agg.expression.clone()).collect();
-        let mut output = aggregate_schema(input, &self.group_by, &aggregates)
+        let aggregates: Vec<_> = self.expressions().cloned().collect();
+        let keys = [self.group_by.as_slice(), &self.scalars].concat();
+        let mut output = aggregate_schema(input, &keys, &aggregates)
             .map_err(|source| self.name_as_written(source))?;
-        for (column, aggregate) in
-            output.columns.iter_mut().skip(self.group_by.len()).zip(&self.aggregates)
+        for (column, aggregate) in output.columns.iter_mut().skip(keys.len()).zip(&self.aggregates)
         {
             if let Some(modifier) = aggregate.form.modifier {
                 column.ty.typmod = Some(modifier);
@@ -193,11 +212,16 @@ impl SelectAggregates {
                 return Err(lowerer.unsupported(construct, *span));
             }
         }
+        if self.group_by.is_empty() {
+            self.scalars.clear();
+        }
         self.output_schema(&pre_agg_schema)
             .map_err(|source| lowerer.ir_error(source, select_span))?;
+        let mut group_by = self.group_by;
+        group_by.extend(self.scalars);
         Ok(RelationalExpression::Aggregate {
             input: Box::new(input),
-            group_by: self.group_by,
+            group_by,
             aggregates: self.aggregates.into_iter().map(|agg| agg.expression).collect(),
         })
     }

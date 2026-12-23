@@ -828,7 +828,7 @@ PostgreSQL column types are `int`, `bool`, `text`, [`numeric`, `numeric(p)`, `nu
 
 ### Supported SQL subset
 
-Each query needs a `FROM` clause. If you use an unsupported expression such as `CASE`, the CLI reports an error before verification.
+PostgreSQL queries may omit `FROM`; Presto queries need it. If you use an unsupported expression such as `CASE`, the CLI reports an error before verification.
 
 <details>
 <summary>Supported statements, joins, operators, aggregates and casts</summary>
@@ -837,7 +837,7 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | Supported | Explicitly Rejected (Exit 2) |
 | :--- | :--- |
 | **PostgreSQL** (default) · `[session]` `dialect = "postgres"` | Other dialects require explicit selection. |
-| Single `SELECT` statement with `FROM`, including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
+| Single `SELECT` statement with or [without `FROM`](#subquery-predicates), including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
 | `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted except when a `NOT MATERIALIZED` CTE depends on a limit | `WITH RECURSIVE`, a CTE name declared twice in one `WITH` |
 | `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `NATURAL JOIN` |
 | `FROM (SELECT ...) t` and `JOIN (SELECT ...) t`, with an optional alias. Column lists such as `t (id, n)` rename the first columns of a table, `FROM` subquery or CTE in order. A list may be shorter than the relation. | `LATERAL`, references to other `FROM` items inside a `FROM` subquery, lists longer than the relation |
@@ -850,7 +850,7 @@ Each query needs a `FROM` clause. If you use an unsupported expression such as `
 | `[NOT] LIKE` and `[NOT] ILIKE` with [literal patterns](#text-patterns) and the builtin C.UTF-8 setting | Non-ASCII ILIKE patterns, pattern expressions, explicit `ESCAPE`, `ANY` |
 | `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists and opaque operands in `IN` |
 | `[NOT] EXISTS (SELECT ...)` and `col [NOT] IN (SELECT [DISTINCT] col ...)` as top-level `WHERE` conditions joined by `AND`. Inner filters and selected columns may refer to the outer query. | Subqueries under `OR`, correlations in an inner `ON`, nested predicates, aggregates, grouping, ordering and limits inside these subqueries |
-| A column compared to a scalar subquery on either side of a top-level `WHERE` comparison, including `NOT` and conjunctions | Correlated scalar subqueries, multiple columns, possibly multiple rows, mixed temporal types and `opaque` operands |
+| [Scalar subqueries](#subquery-predicates) in `SELECT` items and top-level `WHERE` conditions, including `OR`, `NOT`, `+`, `-`, comparisons and `COALESCE`. A subquery that selects one aggregate expression without `GROUP BY` may read outer columns in `inner column = outer column` conditions of its `WHERE`. | Scalar subqueries in `ON`, `ORDER BY`, `GROUP BY`, `IN` operands, aggregate arguments, casts, and inside `EXISTS` or `IN` subqueries; in the select list of an ungrouped aggregate query with `WHERE`; other correlations (`<`, `OR`, outer columns outside those conditions, inner `ON`, `WITH`); correlated subqueries without an aggregate or with `GROUP BY`, `DISTINCT`, `ORDER BY` or `LIMIT`; multiple columns, possibly multiple rows, mixed temporal types and `opaque` operands |
 | Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a date/time column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
 | Casts of columns and expressions among integer types and `numeric[(p[,s])]` (`quantity::numeric`, `COUNT(*)::numeric`, `price::int`, `(price + fee)::numeric(10,2)`), and `bool` to `bool`. [Cast errors](#exact-numerics-numeric) are not checked. | Casts of columns and expressions to or from `text`, casts between `bool` and a number, casts inside an aggregate argument (`SUM(price::int)`), `varchar(n)` |
@@ -869,6 +869,19 @@ Name resolution checks the inner query before the outer query. As in a default P
 `NOT IN` keeps a row only when every inner comparison is false. An empty subquery keeps even a NULL outer value. A NULL in the subquery prevents any outer row from passing. Use `NOT EXISTS` with an equality condition when an unknown comparison should count as a nonmatch.
 
 In `WHERE amount > (SELECT AVG(amount) FROM payments)`, the subquery returns one value for the whole statement. An ungrouped aggregate or an ordered `LIMIT 1` guarantees at most one row. A tied first row can be any legal winner, shared by all outer rows. If the subquery returns no rows or a NULL value, the comparison is unknown and the filter discards the row even under `NOT`. sqlws rejects a subquery that could return multiple rows, even with a verification bound of one.
+
+A scalar subquery can also supply a value in a `SELECT` item or inside a larger `WHERE` condition. It never adds or removes the rows that read it, and it is NULL when it returns no rows:
+
+```sql
+SELECT c.customer_id,
+       (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.customer_id) AS orders,
+       (SELECT MAX(o.quantity) FROM orders o WHERE o.customer_id = c.customer_id) AS largest
+FROM customers c
+```
+
+A customer without orders keeps one row, with `orders = 0` and `largest = NULL`. `COUNT` returns zero over no rows, while `SUM`, `AVG`, `MIN` and `MAX` return NULL. A NULL key matches no inner row. A correlated subquery must select one aggregate expression, and its `WHERE` clause must relate the two queries through `inner column = outer column` conditions joined by `AND`. Other conditions may read only the inner query. In a query with `GROUP BY`, those outer columns must be group keys.
+
+A `SELECT` without `FROM` returns one row, or none if its `WHERE` condition is not true. For example, `SELECT (SELECT COUNT(*) FROM orders) - (SELECT COUNT(*) FROM payments) AS gap` returns one row even when both tables are empty.
 
 With `filtered = true`, ordinary conditions that read only the input table still filter the expected rows. A subquery can remove rows and break a preservation law. The existing restriction on reading the same input table twice also applies to subqueries.
 

@@ -1,7 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use sqlparser::ast::{Query, Spanned};
+use sqlparser::tokenizer::Span;
+
 use super::integer::IntegerResult;
+use super::scalar::ScalarValue;
 
 use sqlws_ir::{
     ColumnName, ColumnRef, ColumnType, IrError, OutputColumn, OutputSchema, RelationName,
@@ -86,10 +90,11 @@ impl TableScope {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct FromScope {
     visible: Vec<BoundColumn>,
     tables: Vec<TableScope>,
+    scalars: BTreeMap<Span, ScalarValue>,
 }
 
 impl FromScope {
@@ -110,7 +115,36 @@ impl FromScope {
     }
 
     pub(super) fn from_table(table: TableScope) -> Self {
-        Self { visible: Vec::new(), tables: Vec::new() }.extend_on(table)
+        Self::default().extend_on(table)
+    }
+
+    pub(super) const fn is_empty(&self) -> bool {
+        self.tables.is_empty()
+    }
+
+    /// `name`, with `_` appended until it differs from every table name in scope.
+    pub(super) fn free_scope(&self, mut name: String) -> RelationName {
+        while self.has_scope(&TableQualifier::unqualified(RelationName::new(name.clone()))) {
+            name.push('_');
+        }
+        RelationName::new(name)
+    }
+
+    pub(super) fn scalar_count(&self) -> usize {
+        self.scalars.len()
+    }
+
+    pub(super) fn scalar(&self, query: &Query) -> Option<&ScalarValue> {
+        self.scalars.get(&query.span())
+    }
+
+    pub(super) fn add_scalar(&mut self, query: &Query, value: ScalarValue) {
+        self.scalars.insert(query.span(), value);
+    }
+
+    /// Whether the plan of these rows also has columns that no name in the query can read.
+    fn has_hidden_columns(&self) -> bool {
+        self.is_empty() || !self.scalars.is_empty()
     }
 
     pub(super) fn has_scope(&self, name: &TableQualifier) -> bool {
@@ -214,10 +248,12 @@ impl FromScope {
     }
 
     pub(super) fn resolve_ref(&self, col_ref: ColumnRef) -> Result<ColumnRef, IrError> {
-        if self.tables.iter().any(|table| {
-            table.origin == ScopeOrigin::UnnamedQuery
-                || table.columns.iter().any(|col| col.name != col.target.column)
-        }) {
+        if self.has_hidden_columns()
+            || self.tables.iter().any(|table| {
+                table.origin == ScopeOrigin::UnnamedQuery
+                    || table.columns.iter().any(|col| col.name != col.target.column)
+            })
+        {
             return Ok(self.bound(&col_ref)?.target.clone());
         }
         let Some(qualifier) = &col_ref.table else {

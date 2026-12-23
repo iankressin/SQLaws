@@ -304,6 +304,31 @@ fn presto_rejects_foreign_syntax_and_requires_aliases_for_computed_outputs() {
 }
 
 #[test]
+fn presto_rejects_scalar_subqueries_and_select_without_from() {
+    let schema = presto();
+    for (sql, construct) in [
+        ("SELECT (SELECT COUNT(*) FROM offers) AS n FROM offers", "scalar subquery in presto"),
+        (
+            "SELECT id FROM offers WHERE (SELECT COUNT(*) FROM offers) < 3",
+            "scalar subquery in presto",
+        ),
+        (
+            "SELECT id FROM offers WHERE id = (SELECT MAX(id) FROM offers)",
+            "scalar subquery in presto",
+        ),
+        (
+            "SELECT o.id, (SELECT COUNT(*) FROM offers i WHERE i.id = o.id) AS n FROM offers o",
+            "scalar subquery in presto",
+        ),
+        ("SELECT 1 AS n", "SELECT without FROM in presto"),
+        ("SELECT (SELECT COUNT(*) FROM offers) AS n", "SELECT without FROM in presto"),
+    ] {
+        let error = schema.lower_sql(sql).expect_err(sql).to_string();
+        assert_eq!(error, format!("unsupported SQL construct: {construct}"), "`{sql}`");
+    }
+}
+
+#[test]
 fn presto_rejects_from_subqueries_and_column_alias_lists() {
     let schema = presto();
     for [sql, construct, spanned] in rows(
