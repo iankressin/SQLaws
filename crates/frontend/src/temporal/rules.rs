@@ -1,12 +1,14 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use jiff::tz::{TimeZone, TimeZoneDatabase};
-use sqlws_ir::temporal::MICROS_PER_SECOND;
-use sqlws_ir::{SqlType, Timestamp};
+use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
+use sqlws_ir::{SqlType, TimeMap, TimeStep, Timestamp};
 
 use super::TemporalError;
 use super::posix;
 use super::session::UtcOffset;
+use super::zones::{self, ZoneAbbreviation};
 
 /// IANA time zone database release bundled into sqlws through `jiff-tzdb`.
 pub(crate) const TZDB_RELEASE: &str = "2026f";
@@ -19,7 +21,10 @@ const SECONDS_PER_CYCLE: i64 = 146_097 * SECONDS_PER_DAY;
 const CYCLES_FROM_2000_TO_WINDOW_END: i64 = 17;
 const CYCLE_WINDOW_END: i64 =
     UNIX_SECONDS_AT_2000 + CYCLES_FROM_2000_TO_WINDOW_END * SECONDS_PER_CYCLE;
-const ABBREVIATION_SEARCH_END: i64 = UNIX_SECONDS_AT_2000 + SECONDS_PER_CYCLE;
+// PostgreSQL: past the last tabulated transition the rules of a zone repeat every year, and no
+// table reaches this far, so a search that ends in 2400 has seen every rule.
+const RULE_SEARCH_END: i64 = UNIX_SECONDS_AT_2000 + SECONDS_PER_CYCLE;
+const LAST_SEARCHED_YEAR: i64 = RULE_SEARCH_END - 366 * SECONDS_PER_DAY;
 
 static BUNDLED_TZDB: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
 
@@ -37,6 +42,14 @@ impl ZoneRules {
     pub(crate) const MAX_NAMED_OFFSET_MICROS: i64 =
         jiff::tz::Offset::MAX.seconds() as i64 * MICROS_PER_SECOND;
 
+    /// The largest UTC offset, east or west, in microseconds, that these rules take.
+    pub(super) fn widest_offset(&self) -> i64 {
+        match self {
+            Self::Fixed(offset) => offset.micros_east().abs(),
+            Self::Named(_) => Self::MAX_NAMED_OFFSET_MICROS,
+        }
+    }
+
     /// Resolves a zone name as `PostgreSQL`'s `pg_tzset` does: a name from the bundled database
     /// (case-insensitively), else a POSIX `TZ` specification such as `UTC+05` (five hours WEST
     /// of UTC) or `EST5EDT`.
@@ -48,6 +61,17 @@ impl ZoneRules {
             return Some(Self::Named(zone));
         }
         posix::zone_rules(name)
+    }
+
+    /// Resolves the time zone argument of a function: an abbreviation, else a zone name.
+    pub(crate) fn from_argument(name: &str) -> Option<Self> {
+        match zones::abbreviation(&name.to_ascii_lowercase()) {
+            Some(ZoneAbbreviation::Standard(seconds) | ZoneAbbreviation::Daylight(seconds)) => {
+                Some(Self::Fixed(UtcOffset::from_seconds_east(seconds)))
+            }
+            Some(ZoneAbbreviation::Dynamic(zone)) => Self::named(zone),
+            None => Self::named(name),
+        }
     }
 
     /// The instant a local wall-clock time denotes, as `PostgreSQL` reads it: a time skipped by
@@ -77,6 +101,46 @@ impl ZoneRules {
             .into_iter()
             .filter_map(|seconds| Timestamp::from_micros(micros_since_2000(seconds)?))
             .collect()
+    }
+
+    /// What `step` gives for the UTC offset in effect at each instant, in microseconds east.
+    /// `None` when that changes every year with daylight saving time, or when `step` gives none.
+    pub(super) fn map_instants(&self, step: impl Fn(i64) -> Option<TimeStep>) -> Option<TimeMap> {
+        let changes = self.searched_transitions().into_iter().collect();
+        step_by_stretch(changes, |instant| step(self.offset_at_instant(instant).micros_east()))
+    }
+
+    /// Like [`Self::map_instants`], for the offset that each wall-clock time is read with.
+    pub(super) fn map_local_times(
+        &self,
+        step: impl Fn(i64) -> Option<TimeStep>,
+    ) -> Option<TimeMap> {
+        let transitions = self.searched_transitions().into_iter();
+        let changes = transitions.flat_map(|at| self.local_breakpoints(at)).collect();
+        step_by_stretch(changes, |local| step(self.offset_of_local(local).micros_east()))
+    }
+
+    fn searched_transitions(&self) -> Vec<i64> {
+        let Self::Named(zone) = self else { return Vec::new() };
+        offset_changes(zone, unix_seconds(Timestamp::MIN.micros()), RULE_SEARCH_END)
+            .into_iter()
+            .filter_map(micros_since_2000)
+            .collect()
+    }
+
+    /// The wall-clock times near `transition` at which the offset they are read with can change.
+    // PostgreSQL: A forward transition skips the local times from `transition + offset before` up
+    // to `transition + offset after`, a backward one repeats them; PostgreSQL's
+    // DetermineTimeZoneOffset switches to the offset after the transition somewhere in that span,
+    // and since it only looks at the first transition later than the local time minus one day,
+    // also one day after the transition.
+    pub(super) fn local_breakpoints(&self, transition: i64) -> [i64; 3] {
+        let offset = |instant: i64| self.offset_at_instant(instant).micros_east();
+        [
+            transition.saturating_add(offset(transition.saturating_sub(1))),
+            transition.saturating_add(offset(transition)),
+            transition.saturating_add(MICROS_PER_DAY),
+        ]
     }
 
     /// The UTC offset in effect at an instant given in microseconds since 2000-01-01 UTC.
@@ -109,6 +173,27 @@ impl ZoneRules {
         abbreviation_offset(zone, instant, &abbreviation.to_ascii_uppercase())
             .unwrap_or(zone_offset)
     }
+}
+
+fn step_by_stretch(
+    changes: BTreeSet<i64>,
+    step_at: impl Fn(i64) -> Option<TimeStep>,
+) -> Option<TimeMap> {
+    let first = step_at(Timestamp::MIN.micros())?;
+    let mut later = BTreeMap::new();
+    let mut current = first;
+    for change in changes {
+        let step = step_at(change)?;
+        if step != current {
+            later.insert(Timestamp::from_micros(change)?, step);
+            current = step;
+        }
+    }
+    let settles = later
+        .keys()
+        .next_back()
+        .is_none_or(|last| unix_seconds(last.micros()) < LAST_SEARCHED_YEAR);
+    settles.then_some(TimeMap { first, later })
 }
 
 fn shift(value: Timestamp, delta: i64, ty: SqlType) -> Result<Timestamp, TemporalError> {
@@ -176,17 +261,16 @@ fn named_offset_of_local(zone: &TimeZone, local_seconds: i64) -> UtcOffset {
 
 // PostgreSQL: DetermineTimeZoneAbbrevOffset gives an abbreviation the offset of the latest
 // transition at or before the instant that used it, else of the earliest one after; an
-// abbreviation the zone never used leaves the zone's own offset. Past the last tabulated
-// transition the rules repeat every year, so the search is capped at 2400.
+// abbreviation the zone never used leaves the zone's own offset.
 fn abbreviation_offset(zone: &TimeZone, instant: i64, abbreviation: &str) -> Option<UtcOffset> {
-    let cutoff = instant.min(ABBREVIATION_SEARCH_END);
+    let cutoff = instant.min(RULE_SEARCH_END);
     let named =
         |transition: &jiff::tz::TimeZoneTransition<'_>| transition.abbreviation() == abbreviation;
     let latest = jiff_timestamp(cutoff + 1).and_then(|after| zone.preceding(after).find(named));
     let found = latest.or_else(|| {
         let from = jiff_timestamp(cutoff)?;
         zone.following(from)
-            .take_while(|transition| transition.timestamp().as_second() <= ABBREVIATION_SEARCH_END)
+            .take_while(|transition| transition.timestamp().as_second() <= RULE_SEARCH_END)
             .find(named)
     })?;
     Some(UtcOffset::from_seconds_east(found.offset().seconds()))

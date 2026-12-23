@@ -353,6 +353,20 @@ fn presto_rejects_foreign_syntax_and_requires_aliases_for_computed_outputs() {
 }
 
 #[test]
+fn presto_rejects_every_set_operation() {
+    let schema = presto();
+    for operator in ["UNION ALL", "UNION", "INTERSECT", "EXCEPT"] {
+        let sql = format!("SELECT id FROM offers {operator} SELECT price FROM offers");
+        for sql in [sql.clone(), format!("WITH u AS ({sql}) SELECT id FROM u")] {
+            let error = schema.lower_sql(&sql).expect_err(&sql);
+            let message = "unsupported SQL construct: \
+                           set operation (UNION/INTERSECT/EXCEPT) in presto";
+            assert_eq!(error.to_string(), message, "{sql}");
+        }
+    }
+}
+
+#[test]
 fn presto_rejects_cutoffs_per_group() {
     let numbered =
         "SELECT id, row_number() OVER (PARTITION BY price ORDER BY id) AS rn FROM offers";

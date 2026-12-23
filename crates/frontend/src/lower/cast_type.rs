@@ -32,7 +32,7 @@ pub(super) enum ExplicitCast {
     DependsOnIntegerWidth,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Conversion {
     Unchanged,
     Widened,

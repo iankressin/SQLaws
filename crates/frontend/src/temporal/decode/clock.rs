@@ -24,11 +24,16 @@ impl TimeOfDay {
 
     // PostgreSQL: accepts 24:00:00 and leap second 60, but nothing past the end of the day.
     pub(super) fn exceeds_one_day(self) -> bool {
-        let fields_in_range = (0..=24).contains(&self.hour)
+        let fields_in_range = self.hour <= 24 && self.has_interval_fields();
+        !fields_in_range || self.total_micros().is_none_or(|micros| micros > MICROS_PER_DAY)
+    }
+
+    /// Whether an interval may hold these fields: its hours have no upper limit.
+    pub(in crate::temporal) fn has_interval_fields(self) -> bool {
+        self.hour >= 0
             && (0..60).contains(&self.minute)
             && (0..=60).contains(&self.second)
-            && (0..=MICROS_PER_SECOND).contains(&self.micros);
-        !fields_in_range || self.total_micros().is_none_or(|micros| micros > MICROS_PER_DAY)
+            && (0..=MICROS_PER_SECOND).contains(&self.micros)
     }
 
     /// The time of day a fractional Julian day stands for, truncated to whole microseconds.
@@ -45,7 +50,7 @@ impl TimeOfDay {
 
 /// Reads `h:m`, `h:m:s[.f]` or `m:s.f` (two fields with a fraction are minutes and seconds)
 /// without checking field ranges, which [`TimeOfDay::exceeds_one_day`] does.
-pub(super) fn parse_clock_time(text: &str) -> Result<TimeOfDay, DecodeError> {
+pub(in crate::temporal) fn parse_clock_time(text: &str) -> Result<TimeOfDay, DecodeError> {
     let (hour, rest) = long_prefix(text).map_err(|_| DecodeError::FieldOutOfRange)?;
     let rest = rest.strip_prefix(':').ok_or(DecodeError::Malformed)?;
     let (minute, rest) = int_prefix(rest).map_err(|_| DecodeError::FieldOutOfRange)?;

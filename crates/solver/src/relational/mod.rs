@@ -8,13 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use sqlws_ir::{
     BinaryOp, ColumnRef, JoinKind, OutputSchema, ProjectionItem, RelationalExpression,
     ScalarExpression, SqlType, join_schema, project_schema, rename_schema, scan_qualifier,
+    union_all_schema,
 };
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
-use crate::scalar::{eval_predicate, eval_scalar};
+use crate::scalar::{ScalarCx, eval_predicate, eval_scalar};
 use crate::sym::{SymInputs, SymInt, SymRow, SymTable, SymVal, lookup_table, sum_ints};
-use crate::text_domain::TextDomain;
 use crate::z3_ops::{try_and, z3_or, z3_sum_ints};
 
 pub(crate) use cast_errors::{encode_cast_errors, encode_condition_errors};
@@ -80,17 +80,17 @@ impl GroupKey {
 pub(crate) fn encode_rel(
     plan: &RelationalExpression,
     inputs: &SymInputs,
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<SymTable> {
-    encode_with_group_key(plan, inputs, text_domain).map(|(table, _)| table)
+    encode_with_group_key(plan, inputs, cx).map(|(table, _)| table)
 }
 
 fn encode_with_group_key(
     plan: &RelationalExpression,
     inputs: &SymInputs,
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<(SymTable, GroupKey)> {
-    let encode_input = |input: &RelationalExpression| encode_rel(input, inputs, text_domain);
+    let encode_input = |input: &RelationalExpression| encode_rel(input, inputs, cx);
     let mut key = GroupKey::default();
     let table = match plan {
         RelationalExpression::Scan { table, alias } => {
@@ -99,17 +99,20 @@ fn encode_with_group_key(
             Ok(SymTable { schema, rows })
         }
         RelationalExpression::Filter { input, predicate } => {
-            encode_filter(encode_input(input)?, predicate, text_domain)
+            encode_filter(encode_input(input)?, predicate, cx)
         }
         RelationalExpression::Project { input, items } => {
-            let (table, input_key) = encode_with_group_key(input, inputs, text_domain)?;
+            let (table, input_key) = encode_with_group_key(input, inputs, cx)?;
             key = input_key.projected(&table, items)?;
-            encode_project(&table, items, text_domain)
+            encode_project(&table, items, cx)
         }
         RelationalExpression::Join { kind, left, right, on } => {
             let left_table = encode_input(left)?;
-            let right_table = encode_with_group_key(right, inputs, text_domain)?;
-            encode_join(*kind, left_table, &right_table, on, text_domain)
+            let right_table = encode_with_group_key(right, inputs, cx)?;
+            encode_join(*kind, left_table, &right_table, on, cx)
+        }
+        RelationalExpression::UnionAll { left, right } => {
+            encode_union_all(encode_input(left)?, encode_input(right)?)
         }
         RelationalExpression::Aggregate { input, group_by, aggregates } => {
             key = GroupKey::new(group_by.len());
@@ -117,11 +120,10 @@ fn encode_with_group_key(
         }
         RelationalExpression::Distinct { input } => encode_distinct(&encode_input(input)?),
         RelationalExpression::Limit { input, limit } => {
-            limit::encode_limit(encode_input(input)?, limit, text_domain)
+            limit::encode_limit(encode_input(input)?, limit, cx)
         }
         RelationalExpression::Rename { input, alias } => {
-            let (SymTable { schema, rows }, input_key) =
-                encode_with_group_key(input, inputs, text_domain)?;
+            let (SymTable { schema, rows }, input_key) = encode_with_group_key(input, inputs, cx)?;
             key = input_key;
             Ok(SymTable { schema: rename_schema(schema, alias)?, rows })
         }
@@ -132,13 +134,14 @@ fn encode_with_group_key(
 fn encode_filter(
     table: SymTable,
     predicate: &ScalarExpression,
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<SymTable> {
     let rows = table
         .rows
         .into_iter()
         .map(|row| {
-            let pred = eval_predicate(predicate, &table.schema, &row.vals, text_domain)?;
+            let pred = eval_predicate(predicate, &table.schema, &row.vals, cx)?;
+            cx.times.require_in_range(&row.present);
             Ok(SymRow { present: Bool::and(&[&row.present, &pred]), vals: row.vals })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -148,7 +151,7 @@ fn encode_filter(
 fn encode_project(
     table: &SymTable,
     items: &[ProjectionItem],
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<SymTable> {
     let rows = table
         .rows
@@ -156,8 +159,9 @@ fn encode_project(
         .map(|row| {
             let vals = items
                 .iter()
-                .map(|item| project_item(&item.expr, &table.schema, &row.vals, text_domain))
+                .map(|item| project_item(&item.expr, &table.schema, &row.vals, cx))
                 .collect::<Result<Vec<_>>>()?;
+            cx.times.require_in_range(&row.present);
             Ok(SymRow { present: row.present.clone(), vals })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -168,11 +172,10 @@ fn project_item(
     expr: &ScalarExpression,
     schema: &OutputSchema,
     vals: &[SymVal],
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<SymVal> {
     // PostgreSQL: Bare untyped NULL in a projection defaults to nullable TEXT, matching IR validation.
-    Ok(eval_scalar(expr, schema, vals, text_domain)?
-        .unwrap_or_else(|| SymVal::null_of_type(SqlType::Text)))
+    Ok(eval_scalar(expr, schema, vals, cx)?.unwrap_or_else(|| SymVal::null_of_type(SqlType::Text)))
 }
 
 fn encode_join(
@@ -180,7 +183,7 @@ fn encode_join(
     left: SymTable,
     (right, right_key): &(SymTable, GroupKey),
     on: &ScalarExpression,
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<SymTable> {
     let schema = join_schema(kind, left.schema.clone(), right.schema.clone(), on)?;
     let unique_match =
@@ -197,7 +200,8 @@ fn encode_join(
         let mut match_conds = Vec::with_capacity(right.rows.len());
         for r_row in &right.rows {
             let vals = [l_row.vals.as_slice(), &r_row.vals].concat();
-            let cond = eval_predicate(on, &combined, &vals, text_domain)?;
+            let cond = eval_predicate(on, &combined, &vals, cx)?;
+            cx.times.require_in_range(&Bool::and(&[&l_row.present, &r_row.present]));
             let present = match kind {
                 JoinKind::Inner => Bool::and(&[&l_row.present, &r_row.present, &cond]),
                 JoinKind::Left | JoinKind::Full if !unique_match => {
@@ -277,6 +281,13 @@ fn select_match(right: &SymTable, matches: &[Bool], nulls: &[SymVal]) -> Result<
             .try_fold(null.clone(), |old, (row, take)| SymVal::ite(take, row.val(index)?, &old))
     };
     nulls.iter().enumerate().map(select).collect()
+}
+
+fn encode_union_all(left: SymTable, right: SymTable) -> Result<SymTable> {
+    let schema = union_all_schema(&left.schema, &right.schema)?;
+    // SQL: UNION ALL never merges rows, so each slot of either input keeps its own presence.
+    let rows = left.rows.into_iter().chain(right.rows).collect();
+    Ok(SymTable { schema, rows })
 }
 
 pub(crate) fn encode_distinct(input: &SymTable) -> Result<SymTable> {

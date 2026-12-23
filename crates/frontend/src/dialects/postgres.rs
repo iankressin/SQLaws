@@ -25,11 +25,13 @@ pub(super) static DEFINITION: Definition = Definition {
         Extension::DerivedTables,
         Extension::ColumnAliasLists,
         Extension::Subqueries,
+        Extension::SetOperations,
         Extension::SelectWithoutFrom,
         Extension::Having,
         Extension::Arithmetic,
         Extension::DivisionChecks,
         Extension::Temporal,
+        Extension::Intervals,
         Extension::Ranges,
         Extension::Patterns,
         Extension::Opaque,
@@ -101,14 +103,19 @@ fn repair_tokens(
             return Err(unsupported_at("zero-length delimited identifier", span));
         }
         // PostgreSQL: INTERVAL can name a column unless it introduces a string literal
-        // (with optional precision) or names a cast target.
+        // (with optional precision) or names a cast target. The parser loses the precision,
+        // which rounds the literal.
         if let Token::Word(word) = &mut token.token
             && word.keyword == Keyword::INTERVAL
             && word.quote_style.is_none()
             && !after_dot
-            && !interval_literal_or_type(&output, tokens.as_slice())
         {
-            word.keyword = Keyword::NoKeyword;
+            if !interval_literal_or_type(&output, tokens.as_slice()) {
+                word.keyword = Keyword::NoKeyword;
+            } else if !names_cast_target(&output) && precision_follows(tokens.as_slice()) {
+                let span = from_sqlparser_span(sql, token.span);
+                return Err(unsupported_at("INTERVAL with a precision", span));
+            }
         }
         // PostgreSQL: reads postfix ISNULL as IS NULL, even where an implicit alias could appear.
         if follows_value
@@ -140,9 +147,7 @@ fn significant_tokens(tokens: &[TokenWithSpan]) -> impl DoubleEndedIterator<Item
 }
 
 fn interval_literal_or_type(before: &[TokenWithSpan], after: &[TokenWithSpan]) -> bool {
-    let previous = significant_tokens(before).next_back();
-    matches!(previous, Some(Token::DoubleColon))
-        || matches!(previous, Some(Token::Word(word)) if word.keyword == Keyword::AS)
+    names_cast_target(before)
         || matches!(
             significant_tokens(after).next(),
             Some(
@@ -154,6 +159,17 @@ fn interval_literal_or_type(before: &[TokenWithSpan], after: &[TokenWithSpan]) -
                     | Token::NationalStringLiteral(_)
             )
         )
+}
+
+fn names_cast_target(before: &[TokenWithSpan]) -> bool {
+    let previous = significant_tokens(before).next_back();
+    matches!(previous, Some(Token::DoubleColon))
+        || matches!(previous, Some(Token::Word(word)) if word.keyword == Keyword::AS)
+}
+
+fn precision_follows(after: &[TokenWithSpan]) -> bool {
+    let mut after = significant_tokens(after);
+    after.next() == Some(&Token::LParen) && matches!(after.next(), Some(Token::Number(..)))
 }
 
 fn next_is_null(tokens: &[TokenWithSpan]) -> bool {
@@ -174,8 +190,9 @@ fn ends_value(token: &Token) -> bool {
 
 const SUPPORT: &str = "\
 | **PostgreSQL** (default) · `[session]` `dialect = \"postgres\"` | Other dialects require explicit selection. |\n\
-| Single `SELECT` statement with or [without `FROM`](#subquery-predicates), including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
+| Single `SELECT` statement with or [without `FROM`](#subquery-predicates), including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
 | `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted except when a `NOT MATERIALIZED` CTE depends on a limit, `DISTINCT ON` or `row_number()` | `WITH RECURSIVE`, a CTE name declared twice in one `WITH` |
+| `UNION ALL`, `UNION`, `INTERSECT` and `EXCEPT` at the top level, in CTEs and in `FROM` and scalar subqueries. The first branch names the columns, `int` widens to `numeric`, and a trailing `ORDER BY` or `LIMIT` applies to the whole result and sorts by output names or positions. Paired opaque columns must share one PostgreSQL type. | `INTERSECT ALL`, `EXCEPT ALL`, parenthesized operands, other type mixes (write `NULL::type` for a bare `NULL`), `ORDER BY` expressions, set operations inside `EXISTS` or `IN` |\n\
 | `INNER`, `LEFT [OUTER]`, `RIGHT [OUTER]` and `FULL [OUTER]` joins with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous); their `NATURAL` forms; `CROSS JOIN` and comma-separated `FROM` items | `FULL` joins on a non-constant condition without an equality between the two sides |
 | `FROM (SELECT ...) t` and `JOIN (SELECT ...) t`, with an optional alias. Column lists such as `t (id, n)` rename the first columns of a table, `FROM` subquery or CTE in order. A list may be shorter than the relation. | `LATERAL`, references to other `FROM` items inside a `FROM` subquery, lists longer than the relation |
 | `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias`, `OFFSET 0` or an offset parameter fixed at zero | Other offsets, `FETCH`, `WINDOW`, `QUALIFY` |
@@ -189,7 +206,8 @@ const SUPPORT: &str = "\
 | `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists and opaque operands in `IN` |
 | `[NOT] EXISTS (SELECT ...)` and `col [NOT] IN (SELECT [DISTINCT] col ...)` as top-level `WHERE` conditions joined by `AND`. Inner filters and selected columns may refer to the outer query. | Subqueries under `OR`, correlations in an inner `ON`, nested predicates, aggregates, grouping, `HAVING`, ordering and limits inside these subqueries |
 | [Scalar subqueries](#subquery-predicates) in `SELECT` items and top-level `WHERE` conditions, including `OR`, `NOT`, `+`, `-`, `*`, comparisons and `COALESCE`. A subquery that selects one aggregate expression without `GROUP BY` may read outer columns in `inner column = outer column` conditions of its `WHERE`. | Scalar subqueries in `ON`, `ORDER BY`, `GROUP BY`, `IN` operands, aggregate arguments and `FILTER` conditions, casts, and inside `EXISTS` or `IN` subqueries; in the select list of an ungrouped aggregate query with `WHERE`; other correlations (`<`, `OR`, outer columns outside those conditions, inner `ON`, `WITH`); correlated subqueries without an aggregate or with `GROUP BY`, `HAVING`, `DISTINCT`, `ORDER BY` or `LIMIT`; multiple columns, possibly multiple rows, mixed temporal types and `opaque` operands |
-| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a date/time column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
+| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), other casts of a date/time column to another type, qualified type names (`pg_catalog.date`), `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `time`/`timetz` |
+| A date/time value `+` or `-` a constant interval (`INTERVAL '7 days'`, `'7 days'::interval`, `make_interval(...)`), `date_trunc(unit, source[, zone])`, `date_bin(stride, source, origin)`, `EXTRACT(field FROM source)` and casts from one date/time type to another, over constants and columns. `timestamp - timestamp` compared with an interval | [Some of these](#dates--times) in a time zone with recurring daylight saving time, `INTERVAL` columns and results, `date - date`, `date + 1`, `date_part`, ISO 8601 intervals |
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
 | Casts of columns and expressions among integer types and `numeric[(p[,s])]` (`quantity::numeric`, `COUNT(*)::numeric`, `price::int`, `(price + fee)::numeric(10,2)`, `SUM(price::int)`), and `bool` to `bool`. [Cast errors](#exact-numerics-numeric) are not checked. | Casts of columns and expressions to or from `text`, casts between `bool` and a number, `varchar(n)` |
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators, `numrange` |

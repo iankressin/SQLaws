@@ -48,6 +48,7 @@ fn decimal_refinement_constraints_and_engine_refinement_constraints_bound_digits
         output,
         probes: vec![probe],
         rounds_products: false,
+        recent_times: Vec::new(),
     };
     let (plan, catalog) = (scan("orders"), Catalog::default());
     let engine = Engine::new(&plan, &catalog, &[], OutputSchema::default(), InputDomain::POSTGRES);
@@ -93,6 +94,7 @@ fn verdict(columns: &str, bound: usize, violation: fn(&[Pair]) -> Bool) -> Verdi
         output: sym_table(Vec::new(), Vec::new()),
         probes: vec![probe],
         rounds_products,
+        recent_times: Vec::new(),
     };
     let plan = scan("t");
     let engine = Engine::new(&plan, &catalog, &[], OutputSchema::default(), InputDomain::POSTGRES);

@@ -16,6 +16,7 @@ pub mod relational;
 pub mod result;
 pub mod schema;
 pub mod temporal;
+pub mod time_op;
 pub mod validate;
 
 pub use aggregate::{AggArg, AggFunc, AggOp, AggResult, AggregateExpression};
@@ -43,8 +44,9 @@ pub use schema::{
     Catalog, Collation, ColumnDef, ColumnType, OutputColumn, OutputSchema, SqlType, TableSchema,
 };
 pub use temporal::{CivilDate, CivilTime, Date, Timestamp, TimestampTzDisplay};
+pub use time_op::{CalendarUnit, TimeField, TimeMap, TimeOp, TimeStep};
 pub use validate::{
     aggregate_schema, collect_parameters, expression_type, join_schema, project_schema,
-    rename_schema, scan_qualifier, validate_assumptions, validate_catalog, validate_claim,
-    validate_plan, validate_predicate, validate_spec,
+    rename_schema, scan_qualifier, union_all_schema, validate_assumptions, validate_catalog,
+    validate_claim, validate_plan, validate_predicate, validate_spec,
 };

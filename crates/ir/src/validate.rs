@@ -10,6 +10,7 @@ use crate::names::{ColumnName, ColumnRef, RelationName, TableName, TableQualifie
 use crate::pattern::TextPattern;
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
 use crate::schema::{Catalog, ColumnType, OutputColumn, OutputSchema, SqlType, TableSchema};
+use crate::time_op::TimeOp;
 
 /// # Errors
 /// Returns [`IrError`] if any catalog table defines duplicate column names.
@@ -119,7 +120,9 @@ pub fn validate_plan(
     catalog: &Catalog,
     plan: &RelationalExpression,
 ) -> Result<OutputSchema, IrError> {
-    use RelationalExpression::{Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan};
+    use RelationalExpression::{
+        Aggregate, Distinct, Filter, Join, Limit, Project, Rename, Scan, UnionAll,
+    };
     match plan {
         Scan { table, alias } => {
             let table_schema =
@@ -138,6 +141,9 @@ pub fn validate_plan(
             let left_schema = validate_plan(catalog, left)?;
             let right_schema = validate_plan(catalog, right)?;
             join_schema(*kind, left_schema, right_schema, on)
+        }
+        UnionAll { left, right } => {
+            union_all_schema(&validate_plan(catalog, left)?, &validate_plan(catalog, right)?)
         }
         Aggregate { input, group_by, aggregates } => {
             aggregate_schema(&validate_plan(catalog, input)?, group_by, aggregates)
@@ -212,6 +218,45 @@ pub fn join_schema(
     let combined = OutputSchema::with_scopes(left_columns.chain(right_columns).collect(), scopes);
     validate_predicate(&combined, on)?;
     Ok(left_output.unwrap_or(combined))
+}
+
+/// The columns `UNION ALL` returns: the left names, each column nullable if either side is.
+///
+/// # Errors
+/// Returns [`IrError::UnionWidthMismatch`] if the inputs have different column counts,
+/// [`IrError::DuplicateColumnName`] if two left columns share a name, or
+/// [`IrError::TypeMismatch`] for the first pair of columns whose SQL types differ.
+pub fn union_all_schema(
+    left: &OutputSchema,
+    right: &OutputSchema,
+) -> Result<OutputSchema, IrError> {
+    let (left_width, right_width) = (left.columns.len(), right.columns.len());
+    if left_width != right_width {
+        return Err(IrError::UnionWidthMismatch { left: left_width, right: right_width });
+    }
+    let mut seen_names = BTreeSet::new();
+    let columns = left
+        .columns
+        .iter()
+        .zip(&right.columns)
+        .map(|(first, second)| {
+            claim_unique_name(&mut seen_names, &first.name)?;
+            let (expected, actual) = (first.ty.sql, second.ty.sql);
+            if expected != actual {
+                let context = TypeContext::UnionColumn;
+                return Err(IrError::TypeMismatch { expected, actual, context });
+            }
+            // PostgreSQL: a result column keeps a precision and scale only if both inputs share it.
+            let ty = ColumnType {
+                sql: expected,
+                typmod: first.ty.typmod.filter(|typmod| Some(*typmod) == second.ty.typmod),
+                collation: first.ty.collation.filter(|name| Some(*name) == second.ty.collation),
+            };
+            let nullable = first.nullable || second.nullable;
+            Ok(OutputColumn { qualifier: None, name: first.name.clone(), ty, nullable })
+        })
+        .collect::<Result<_, IrError>>()?;
+    Ok(OutputSchema::with_scopes(columns, BTreeSet::new()))
 }
 
 /// The schema of a projection of `items` over `input`.
@@ -325,7 +370,7 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
             Ok(lit.sql_type().map_or(Typed::UNTYPED_NULL, |ty| Typed::known(ty, lit.is_null())))
         }
         ScalarExpression::Unary { op, expr } => {
-            typecheck_unary(*op, typecheck_expression(schema, expr)?)
+            typecheck_unary(op, typecheck_expression(schema, expr)?)
         }
         ScalarExpression::Binary { op, left, right } => {
             if let Some(case) = op.pattern_case() {
@@ -341,7 +386,7 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
     }
 }
 
-fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
+fn typecheck_unary(op: &UnaryOp, operand: Typed) -> Result<Typed, IrError> {
     let (operand_ty, result_ty, context) = match op {
         UnaryOp::Not => (SqlType::Bool, SqlType::Bool.into(), TypeContext::NotOperand),
         UnaryOp::Neg => {
@@ -352,15 +397,38 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
             (SqlType::Numeric, SqlType::Int.into(), TypeContext::ArithmeticOperand)
         }
         UnaryOp::CastToNumeric(typmod) => {
-            let ty = ColumnType::numeric(Some(typmod));
+            let ty = ColumnType::numeric(Some(*typmod));
             (SqlType::Numeric, ty, TypeContext::ArithmeticOperand)
         }
         // SQL: IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
         UnaryOp::IsNull | UnaryOp::IsNotNull => return Ok(Typed::known(SqlType::Bool, false)),
+        UnaryOp::Time(op) => return typecheck_time_op(op, operand),
     };
     require_operand_type(operand, Some(operand_ty), context)?;
     // SQL: a unary operator or cast of NULL is NULL, so nullability propagates.
     Ok(Typed::known(result_ty, operand.nullable))
+}
+
+// PostgreSQL: EXTRACT is NULL for an infinite value, except for the fields that grow without
+// bound.
+fn typecheck_time_op(op: &TimeOp, operand: Typed) -> Result<Typed, IrError> {
+    let ty = operand.sql().unwrap_or(SqlType::Timestamp);
+    let is_accepted = match ty {
+        SqlType::Timestamp | SqlType::TimestampTz => true,
+        SqlType::Date => !matches!(op, TimeOp::Map(_)),
+        SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Numeric | SqlType::Opaque => false,
+    };
+    if !is_accepted {
+        let (expected, context) = (SqlType::Timestamp, TypeContext::TimeOperand);
+        return Err(IrError::TypeMismatch { expected, actual: ty, context });
+    }
+    let nullable = match op {
+        TimeOp::Extract(field) => operand.nullable || !field.grows_without_bound(),
+        TimeOp::ToDate | TimeOp::ToTimestamp | TimeOp::ToTimestampTz | TimeOp::Map(_) => {
+            operand.nullable
+        }
+    };
+    Ok(Typed::known(op.result_type(ty), nullable))
 }
 
 fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, IrError> {

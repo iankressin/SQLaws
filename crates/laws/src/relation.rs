@@ -224,7 +224,7 @@ fn constant_number(expr: &ScalarExpression) -> Option<ScalarExpression> {
         ScalarExpression::Literal(_) | ScalarExpression::Parameter(_) => Some(expr.clone()),
         ScalarExpression::Unary { op, expr } => {
             let inner = constant_number(expr)?;
-            Some(if null(&inner) { inner } else { ScalarExpression::unary(*op, inner) })
+            Some(if null(&inner) { inner } else { ScalarExpression::unary(op.clone(), inner) })
         }
         ScalarExpression::Binary { op: BinaryOp::Coalesce, left, right } => {
             let first = constant_number(left)?;

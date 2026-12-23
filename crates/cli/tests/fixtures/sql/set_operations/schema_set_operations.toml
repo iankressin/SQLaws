@@ -1,0 +1,71 @@
+[session]
+time_zone = "UTC"
+text_collation = "builtin_c_utf8"
+
+[[tables]]
+name = "customers"
+columns = [
+  { name = "customer_id", type = "int", nullable = false },
+  { name = "name", type = "text", nullable = false },
+]
+
+[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "customer_id", type = "int", nullable = false },
+  { name = "quantity", type = "int", nullable = false },
+  { name = "unit_price", type = "numeric(10,2)", nullable = false },
+  { name = "placed_at", type = "timestamptz", nullable = false },
+]
+
+[[tables]]
+name = "payments"
+columns = [
+  { name = "payment_id", type = "int", nullable = false },
+  { name = "order_id", type = "int", nullable = false },
+  { name = "amount", type = "numeric(12,2)", nullable = false },
+  { name = "paid_at", type = "timestamptz", nullable = false },
+]
+
+[[tables]]
+name = "refunds"
+columns = [
+  { name = "refund_id", type = "int", nullable = false },
+  { name = "order_id", type = "int" },
+  { name = "amount", type = "numeric(12,2)" },
+]
+
+[[axioms]]
+kind = "unique"
+table = "customers"
+columns = ["customer_id"]
+
+[[axioms]]
+kind = "unique"
+table = "orders"
+columns = ["order_id"]
+
+[[axioms]]
+kind = "unique"
+table = "payments"
+columns = ["payment_id"]
+
+[[axioms]]
+kind = "unique"
+table = "refunds"
+columns = ["refund_id"]
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "orders"
+child_column = "customer_id"
+parent_table = "customers"
+parent_column = "customer_id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "payments"
+child_column = "order_id"
+parent_table = "orders"
+parent_column = "order_id"

@@ -468,7 +468,7 @@ sqlws check --schema schema.toml queries/order_report.sql
 
 `PASS` means the law holds within the bound. For a `FAIL`, compare the input rows with the query output to see what broke the law. Refresh `schema.toml` after migrations.
 
-Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) includes CTEs, subqueries in `FROM`, inner, left, right, full, natural and cross joins, filters, `DISTINCT`, grouping, aggregates, `HAVING` and `ORDER BY` with an optional `LIMIT`. `DISTINCT ON` and filters on `row_number()` can keep the first rows of each group. Queries with other window functions exit with code `2`.
+Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) includes CTEs, subqueries in `FROM`, set operations, inner, left, right, full, natural and cross joins, filters, `DISTINCT`, grouping, aggregates, `HAVING` and `ORDER BY` with an optional `LIMIT`. `DISTINCT ON` and filters on `row_number()` can keep the first rows of each group. Queries with other window functions exit with code `2`.
 
 ### PrestoDB
 
@@ -847,8 +847,9 @@ PostgreSQL queries may omit `FROM`; Presto queries need it. If you use an unsupp
 | Supported | Explicitly Rejected (Exit 2) |
 | :--- | :--- |
 | **PostgreSQL** (default) · `[session]` `dialect = "postgres"` | Other dialects require explicit selection. |
-| Single `SELECT` statement with or [without `FROM`](#subquery-predicates), including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
+| Single `SELECT` statement with or [without `FROM`](#subquery-predicates), including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
 | `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted except when a `NOT MATERIALIZED` CTE depends on a limit, `DISTINCT ON` or `row_number()` | `WITH RECURSIVE`, a CTE name declared twice in one `WITH` |
+| `UNION ALL`, `UNION`, `INTERSECT` and `EXCEPT` at the top level, in CTEs and in `FROM` and scalar subqueries. The first branch names the columns, `int` widens to `numeric`, and a trailing `ORDER BY` or `LIMIT` applies to the whole result and sorts by output names or positions. Paired opaque columns must share one PostgreSQL type. | `INTERSECT ALL`, `EXCEPT ALL`, parenthesized operands, other type mixes (write `NULL::type` for a bare `NULL`), `ORDER BY` expressions, set operations inside `EXISTS` or `IN` |
 | `INNER`, `LEFT [OUTER]`, `RIGHT [OUTER]` and `FULL [OUTER]` joins with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous); their `NATURAL` forms; `CROSS JOIN` and comma-separated `FROM` items | `FULL` joins on a non-constant condition without an equality between the two sides |
 | `FROM (SELECT ...) t` and `JOIN (SELECT ...) t`, with an optional alias. Column lists such as `t (id, n)` rename the first columns of a table, `FROM` subquery or CTE in order. A list may be shorter than the relation. | `LATERAL`, references to other `FROM` items inside a `FROM` subquery, lists longer than the relation |
 | `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias`, `OFFSET 0` or an offset parameter fixed at zero | Other offsets, `FETCH`, `WINDOW`, `QUALIFY` |
@@ -862,7 +863,8 @@ PostgreSQL queries may omit `FROM`; Presto queries need it. If you use an unsupp
 | `x [NOT] BETWEEN a AND b`, `x [NOT] IN (a, b, ...)` for scalar columns and literals with supported coercions | Row-valued lists and opaque operands in `IN` |
 | `[NOT] EXISTS (SELECT ...)` and `col [NOT] IN (SELECT [DISTINCT] col ...)` as top-level `WHERE` conditions joined by `AND`. Inner filters and selected columns may refer to the outer query. | Subqueries under `OR`, correlations in an inner `ON`, nested predicates, aggregates, grouping, `HAVING`, ordering and limits inside these subqueries |
 | [Scalar subqueries](#subquery-predicates) in `SELECT` items and top-level `WHERE` conditions, including `OR`, `NOT`, `+`, `-`, `*`, comparisons and `COALESCE`. A subquery that selects one aggregate expression without `GROUP BY` may read outer columns in `inner column = outer column` conditions of its `WHERE`. | Scalar subqueries in `ON`, `ORDER BY`, `GROUP BY`, `IN` operands, aggregate arguments and `FILTER` conditions, casts, and inside `EXISTS` or `IN` subqueries; in the select list of an ungrouped aggregate query with `WHERE`; other correlations (`<`, `OR`, outer columns outside those conditions, inner `ON`, `WITH`); correlated subqueries without an aggregate or with `GROUP BY`, `HAVING`, `DISTINCT`, `ORDER BY` or `LIMIT`; multiple columns, possibly multiple rows, mixed temporal types and `opaque` operands |
-| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a date/time column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
+| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), other casts of a date/time column to another type, qualified type names (`pg_catalog.date`), `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `time`/`timetz` |
+| A date/time value `+` or `-` a constant interval (`INTERVAL '7 days'`, `'7 days'::interval`, `make_interval(...)`), `date_trunc(unit, source[, zone])`, `date_bin(stride, source, origin)`, `EXTRACT(field FROM source)` and casts from one date/time type to another, over constants and columns. `timestamp - timestamp` compared with an interval | [Some of these](#dates--times) in a time zone with recurring daylight saving time, `INTERVAL` columns and results, `date - date`, `date + 1`, `date_part`, ISO 8601 intervals |
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
 | Casts of columns and expressions among integer types and `numeric[(p[,s])]` (`quantity::numeric`, `COUNT(*)::numeric`, `price::int`, `(price + fee)::numeric(10,2)`, `SUM(price::int)`), and `bool` to `bool`. [Cast errors](#exact-numerics-numeric) are not checked. | Casts of columns and expressions to or from `text`, casts between `bool` and a number, `varchar(n)` |
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators, `numrange` |
@@ -954,7 +956,7 @@ PostgreSQL uses its own copy of the time zone database. If your server uses a di
 
 **Literals and casts.** Every PostgreSQL date/time input form for the three types is accepted, with the result PostgreSQL 16 gives under the configured session: ISO 8601 (`2026-11-01`, `2026-11-01T10:00:00.5Z`, `20261101T100000`), a date with a zone and no time (`2026-11-01+00`), month names (`November 1, 2026`, `1-Nov-2026`), `date_order`-dependent numeric dates (`11/01/2026`), day of year (`2026.305`), Julian days (`J2461346`), `AM`/`PM`, `BC`/`AD`, `24:00:00`, numeric offsets (`-8`, `-08:00`, `+05:30:15`), `Z`/`UTC`/`GMT`, the abbreviations of PostgreSQL's `Default` set (`EST`, `PDT`, `CET`, and date-dependent ones such as `MSK`, which take the offset the zone used them with at that date), IANA zone names (`'2026-11-01 00:00 America/Sao_Paulo'`), POSIX zone specs (`'2026-11-01 00:00 UTC+05'`), and `epoch`, `infinity`, `-infinity`. Clock-dependent inputs (`now`, `today`, `tomorrow`, `yesterday`) exit `2`.
 
-Write literals as typed literals (`DATE '…'`, `TIMESTAMP '…'`, `TIMESTAMP(3) '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH TIME ZONE '…'`, `TIMESTAMP WITHOUT TIME ZONE '…'`) or as casts of string literals (`'…'::date`, `CAST('…' AS timestamptz)`). A literal can also be cast from one temporal type to another (`DATE '2026-11-01'::timestamp`), and a precision `p` rounds the literal as PostgreSQL does. Casting a column to its own type is a no-op; casting it to any other type exits `2`.
+Write literals as typed literals (`DATE '…'`, `TIMESTAMP '…'`, `TIMESTAMP(3) '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH TIME ZONE '…'`, `TIMESTAMP WITHOUT TIME ZONE '…'`) or as casts of string literals (`'…'::date`, `CAST('…' AS timestamptz)`). A literal can also be cast from one temporal type to another (`DATE '2026-11-01'::timestamp`), and a precision `p` rounds the literal as PostgreSQL does. Casting a column to its own type is a no-op. A column can be cast to another date/time type (`placed_at::date`), within the [limits below](#dates--times). Any other cast of a column exits `2`.
 
 **Typed `NULL`.** `NULL::type` and `CAST(NULL AS type)` keep their type, as in PostgreSQL, for `int` (`smallint`, `integer`, `bigint`, `int2`/`int4`/`int8`), `bool`, `text`, `varchar[(n)]`, `numeric[(p[,s])]` (also `decimal`, `dec`), `date`, `timestamp[(p)]`, and `timestamptz`. `SELECT NULL::date AS d` projects a nullable `date` column, `NULL::date = '2026-11-01'` reads the string as a `date`, and a typed `NULL` range bound is unbounded while still requiring a type the range accepts. Casts of a typed `NULL` follow PostgreSQL's explicit casts (`NULL::text::date` is a `date`); a pair PostgreSQL cannot cast, such as `NULL::int::date`, exits `2` with `cannot cast type INT to DATE`. `int` to `bool` exits `2` as well because PostgreSQL casts only a 4-byte integer to `boolean`, and `sqlws` `int` does not track width. Other types (`real`, `char`, `json`, ...) are rejected.
 
@@ -973,9 +975,40 @@ open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')
 
 A `NULL` or omitted bound is unbounded on that side, an empty range matches no row, and a `NULL` element never matches. A lower bound above the upper bound exits `2`, because PostgreSQL raises an error for it. Range bounds that reference columns are rejected.
 
+**Intervals and time buckets.** Write an interval as a constant: `INTERVAL '7 days'`, `INTERVAL '90' MINUTE`, `'7 days'::interval` or `make_interval(hours => 1)`. You can add it to a `date`, `timestamp` or `timestamptz`, or subtract it. `date_trunc(unit, source[, zone])` and `date_bin(stride, source, origin)` round a date/time value down. The results are those of PostgreSQL 16:
+
+* A day is a calendar day in the session `time_zone`. It can last 23 or 25 hours, so `INTERVAL '1 day'` and `INTERVAL '24 hours'` can move a `timestamptz` by different amounts.
+* Adding months stops at the end of a shorter month: `DATE '2026-01-31' + INTERVAL '1 month'` is `2026-02-28 00:00:00`.
+* `date_trunc` reads a `timestamptz` in `zone`, or in the session `time_zone` without one. It turns a `date` into a `timestamptz`.
+* `infinity` and `-infinity` stay the same, and `NULL` gives `NULL`.
+
+`EXTRACT(field FROM source)` gives a `numeric`. The field can be `epoch`, `year`, `quarter`, `month`, `day`, `dow`, `isodow`, `doy`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. For an infinite value, `epoch` and `year` are infinite and every other field is `NULL`.
+
+You can use these over a column as output, beside another column, in a join condition, in `GROUP BY` and `HAVING`, and in an aggregate argument:
+
+```sql
+SELECT date_trunc('day', placed_at) AS day, COUNT(*) AS orders FROM orders
+GROUP BY date_trunc('day', placed_at)
+```
+
+When you compare a shifted, truncated or converted column with a constant, `sqlws` finds the column values that satisfy the comparison:
+
+```text
+date_trunc('day', placed_at) = TIMESTAMPTZ '2026-11-08 00:00+00'
+  →  placed_at >= TIMESTAMPTZ '2026-11-08 00:00:00+00' AND placed_at < TIMESTAMPTZ '2026-11-09 00:00:00+00'
+```
+
+You can compare the difference of two timestamps with an interval, as in `paid_at - placed_at < INTERVAL '1 day'`. As in PostgreSQL, a day counts as 24 hours there and a month as 30 days.
+
+These limits apply:
+
+* **Recurring daylight saving time.** Some zones, such as `America/New_York`, still change their clocks every year. There, over a `timestamptz` column, a shift or cut of a day or longer and a cast to `date` or `timestamp` work only in a comparison with a constant. So do a cast of a `date` or `timestamp` column to `timestamptz` and `date_trunc` over a `date` column. `EXTRACT` of an hour or a longer field exits `2`. `UTC` and zones that no longer change their clocks, such as `America/Sao_Paulo`, do not have this limit.
+* **Results out of range.** PostgreSQL raises an error for a row whose result it cannot store. `sqlws` does not check for that error. Laws skip databases where a computed value falls outside PostgreSQL's range, and can also skip times within a day of its ends (4714 BC and AD 294276). In a comparison with a constant, such a result counts as later or earlier than every finite value.
+* **Differences of infinite timestamps.** PostgreSQL 16 raises an error for them. `sqlws` keeps those rows, so a counterexample can hold `infinity` or `-infinity`.
+
 **Counterexample rendering.** Cells print in PostgreSQL's ISO output style: `2026-11-01` (`date`), `2026-11-01 08:00:00` (`timestamp`), `2026-11-01 00:00:00.5+00` (`timestamptz`, always in UTC whatever the session `time_zone`), `0001-12-31 BC`, `infinity`, `-infinity`. JSON output tags each cell with its type: `{"Date": "2026-11-01"}`, `{"Timestamp": "2026-11-01 08:00:00"}`, `{"TimestampTz": "2026-11-01 00:00:00+00"}`, and `{"Numeric": "12.5"}` for `numeric`.
 
-**Not supported.** Intervals and date/time arithmetic (`event_day + 1`, `INTERVAL '1 day'`), `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP` and other clock-dependent input, `date_trunc`/`EXTRACT`, `time`/`timetz`, casts of columns to other types, range-typed columns and range-to-range operators, POSIX zone specs with explicit transition rules (`EST5EDT,M3.2.0,M11.1.0`) or a daylight-saving offset beyond 24:59:59, 3-part catalog-qualified names (`database.schema.table`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path`, and `timestamp(p)` column precision.
+**Not supported.** `INTERVAL` columns and results, such as `paid_at - placed_at AS wait`, the difference of two dates, a `date` plus an integer (`event_day + 1`), `date_part`, `EXTRACT` of weeks, decades and longer units, ISO 8601 intervals (`'P1D'`), interval field ranges (`DAY TO HOUR`) and precision, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP` and other clock-dependent input, `time`/`timetz`, range-typed columns and range-to-range operators, POSIX zone specs with explicit transition rules (`EST5EDT,M3.2.0,M11.1.0`) or a daylight-saving offset beyond 24:59:59, 3-part catalog-qualified names (`database.schema.table`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path`, and `timestamp(p)` column precision.
 
 </details>
 
@@ -1162,6 +1195,7 @@ flowchart TD
 | `Inner Join` | `n × m` | Cross product with `present = l.present ∧ r.present ∧ is_true(on)`. |
 | `Left Join` | `n × (m + 1)` | For each left row: `m` match slots (`l.present ∧ r.present ∧ is_true(on)`) plus 1 fallback slot (`l.present ∧ ¬⋁ matches`) with right columns set to typed `NULL`s. |
 | `Full Join` | `n × (m + 1) + m` | The `Left Join` slots, then 1 fallback slot per right row (`r.present ∧ ¬⋁ matches`) with left columns set to typed `NULL`s. |
+| `Union All` | `n + m` | The left slots followed by the right slots, each with its own `present` flag, so every copy of a row stays. |
 | `Distinct` | `n` | Slot `i` stays active iff `present_i ∧ ∀ j < i: ¬(present_j ∧ row_j ≡ row_i)` under `IS NOT DISTINCT FROM`. |
 | `Aggregate` (grouped) | `n` | Slot `i` is a group representative active iff no earlier active slot `j < i` shares its group key (`IS NOT DISTINCT FROM`). Aggregates fold over the member mask for `rows[i..]`. |
 | `Aggregate` (ungrouped) | `1` | Single row with `present = true`, even when all input slots are absent. |

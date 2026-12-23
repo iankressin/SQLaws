@@ -5,24 +5,25 @@ use serde::de::DeserializeOwned;
 use serde::de::value::{Error, StrDeserializer};
 use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
 use sqlws_ir::BinaryOp::{
-    Add, And, Gt, Gte, ILike, Like, Lt, Lte, Mul, Neq, Or, Sub, TextBefore, When,
+    Add, And, Coalesce, Gt, Gte, ILike, Like, Lt, Lte, Mul, Neq, Or, Sub, TextBefore, When,
 };
 use sqlws_ir::JoinKind::{Anti, Full, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{
     ArithmeticOperand, EqualityComparison, LogicalOperand, OrderingComparison,
-    PreservesSumInputColumn,
+    PreservesSumInputColumn, TimeOperand, UnionColumn,
 };
 use sqlws_ir::UnaryOp::{CastToInt, CastToNumeric, IsNotNull, IsNull, Neg, Not};
 use sqlws_ir::{
-    AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim,
-    ClaimLabel, ColumnDef, ColumnName, ColumnRef, ColumnType, Date as DateValue, Decimal,
-    InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message, NullPlacement,
-    Numeric as NumericValue, NumericTypmod, OrderKey, OrderedLimit, OutputColumn, OutputSchema,
-    Piece, Probe, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SchemaName,
-    SortDirection, SqlDialect, SqlType, TableName, TableQualifier, TableSchema,
-    Timestamp as TimestampValue, TypeContext, VerificationBound, VerificationSpec,
-    validate_catalog, validate_claim, validate_plan, validate_spec,
+    AggFunc, AggOp, AggResult, AggregateExpression, BinaryOp, CalendarUnit, Catalog, CivilDate,
+    CivilTime, Claim, ClaimLabel, Collation, ColumnDef, ColumnName, ColumnRef, ColumnType,
+    Date as DateValue, Decimal, InDialect, IrError, JoinKind, LawName, LimitId, Literal, Message,
+    NullPlacement, Numeric as NumericValue, NumericTypmod, OrderKey, OrderedLimit, OutputColumn,
+    OutputSchema, Piece, Probe, ProjectionItem, RelationName, RelationalExpression,
+    ScalarExpression, SchemaName, SortDirection, SqlDialect, SqlType, TableName, TableQualifier,
+    TableSchema, TimeField, TimeMap, TimeOp, TimeStep, Timestamp as TimestampValue, TypeContext,
+    UnaryOp, VerificationBound, VerificationSpec, validate_catalog, validate_claim, validate_plan,
+    validate_spec,
 };
 
 type Plan = RelationalExpression;
@@ -89,6 +90,10 @@ fn scan(from: &str) -> Plan {
 
 fn join(kind: JoinKind, left: Plan, right: Plan, on: Expr) -> Plan {
     Plan::Join { kind, left: Box::new(left), right: Box::new(right), on }
+}
+
+fn union_all(left: Plan, right: Plan) -> Plan {
+    Plan::UnionAll { left: Box::new(left), right: Box::new(right) }
 }
 
 fn join_on_true(left: Plan, right: Plan) -> Plan {
@@ -295,6 +300,77 @@ fn join_kinds_decide_the_returned_columns_and_their_nullability() {
 }
 
 #[test]
+fn union_all_takes_left_names_shared_modifiers_and_either_nullability() {
+    let catalog = numeric_catalog();
+    let row =
+        |table: &str, items: [&str; 2]| project(scan(table), items.map(|path| (col(path), path)));
+    let ledger = |items| row("ledger", items);
+    let scaled = |column: &str| project(scan("ledger"), [(col(column), "x")]);
+    let reference = || project(scan("ref_ledger"), [(col("amount"), "y")]);
+    for (plan, expected) in [
+        (
+            union_all(ledger(["id", "note"]), ledger(["id", "note"])),
+            vec![out("id", Int, false), out("note", Text, true)],
+        ),
+        (union_all(scaled("amount"), scaled("amount")), vec![out("x", fixed(10, 2), false)]),
+        (union_all(scaled("amount"), reference()), vec![out("x", Numeric, false)]),
+        (union_all(scaled("amount"), scaled("fee")), vec![out("x", Numeric, true)]),
+        (union_all(scaled("fee"), scaled("amount")), vec![out("x", Numeric, true)]),
+        (
+            union_all(scan("ledger l"), scan("ledger l")),
+            vec![
+                out("id", Int, false),
+                out("amount", fixed(10, 2), false),
+                out("fee", Numeric, true),
+                out("note", Text, true),
+            ],
+        ),
+    ] {
+        assert_eq!(validate_plan(&catalog, &plan), Ok(schema(expected)), "{plan}");
+    }
+}
+
+#[test]
+fn union_all_keeps_only_a_shared_collation() {
+    let collated = |collation| ColumnType { collation, ..Text.into() };
+    let known = collated(Some(Collation::BuiltinCUtf8));
+    let catalog = catalog([
+        ("known", vec![def("a", known, false)]),
+        ("other", vec![def("b", collated(None), false)]),
+    ]);
+    for (left, right, expected) in [
+        ("known", "known", out("a", known, false)),
+        ("known", "other", out("a", Text, false)),
+        ("other", "known", out("b", Text, false)),
+    ] {
+        let plan = union_all(scan(left), scan(right));
+        assert_eq!(columns(&catalog, &plan), Ok(vec![expected]), "{plan}");
+    }
+}
+
+#[test]
+fn union_all_rejects_unequal_widths_types_and_repeated_names() {
+    let pick = |column: &str| project(scan("orders"), [(col(column), "x")]);
+    let both = join_on_true(scan("orders o"), scan("customers c"));
+    let hidden = filter(union_all(scan("orders o"), scan("orders o")), eq(col("o.id"), int(1)));
+    let unknown = IrError::UnknownColumn(cref("o.id"));
+    assert_outcomes(
+        &sample_catalog(),
+        vec![
+            (union_all(pick("id"), pick("amount")), Ok(())),
+            (
+                union_all(scan("orders"), pick("id")),
+                Err(IrError::UnionWidthMismatch { left: 6, right: 1 }),
+            ),
+            (union_all(pick("id"), pick("note")), mismatch(UnionColumn, Int, Text)),
+            (union_all(pick("note"), pick("active")), mismatch(UnionColumn, Text, Bool)),
+            (union_all(both.clone(), both), duplicate_column("id")),
+            (hidden, Err(unknown)),
+        ],
+    );
+}
+
+#[test]
 fn self_join_requires_distinct_aliases() {
     let aliased = join(Inner, scan("orders o1"), scan("orders o2"), eq(col("o1.id"), col("o2.id")));
     let qualifiers = columns(&sample_catalog(), &aliased)
@@ -373,6 +449,35 @@ fn null_tests_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
         (Expr::unary(Not, col("active")), "not_nullable", Bool, true),
     ];
     assert_projection(&sample_catalog(), scan("orders"), rows);
+}
+
+fn time(op: TimeOp, operand: Expr) -> Expr {
+    Expr::unary(UnaryOp::Time(op), operand)
+}
+
+#[test]
+fn time_functions_take_date_time_operands_and_type_their_results() {
+    let next = || TimeOp::Map(TimeStep::AddMicros(1).into());
+    let field = |field, name| time(TimeOp::Extract(field), col(name));
+    let rows = [
+        (time(TimeOp::ToDate, col("at")), "at_day", Date, false),
+        (time(TimeOp::ToTimestamp, col("day")), "midnight", Timestamp, false),
+        (time(TimeOp::ToTimestampTz, col("local_at")), "instant", TimestampTz, true),
+        (time(next(), col("at")), "next_at", TimestampTz, false),
+        (time(next(), col("local_at")), "next_local", Timestamp, true),
+        (time(next(), null()), "next_null", Timestamp, true),
+        (field(TimeField::Epoch, "at"), "epoch", Numeric, false),
+        (field(TimeField::Epoch, "local_at"), "local_epoch", Numeric, true),
+        (field(TimeField::Hour, "at"), "hour_unless_infinite", Numeric, true),
+    ];
+    assert_projection(&temporal_catalog(), scan("events"), rows);
+    let is_null = |op, operand| Expr::unary(IsNull, time(op, operand));
+    let cases = vec![
+        (is_null(TimeOp::ToDate, col("label")), mismatch(TimeOperand, Timestamp, Text)),
+        (is_null(next(), col("day")), mismatch(TimeOperand, Timestamp, Date)),
+        (is_null(TimeOp::Extract(TimeField::Day), int(1)), mismatch(TimeOperand, Timestamp, Int)),
+    ];
+    assert_predicates(&temporal_catalog(), "events", cases);
 }
 
 fn claim(text: &str, probes: Vec<Probe>) -> Claim {
@@ -917,6 +1022,15 @@ mod traversal {
         assert!(matches!(plan.nodes()[5], Plan::Scan { .. }));
         let scalars: Vec<_> = plan.scalar_nodes().into_iter().map(ToString::to_string).collect();
         assert_eq!(scalars, ["k", "x", "1", "a = b", "a", "b"]);
+
+        let united = union_all(filter(scan("a"), col("p")), filter(scan("b"), col("q")));
+        let names: Vec<_> =
+            united.scanned_tables().into_iter().map(|table| table.name().as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(united.nodes().len(), 5);
+        assert!(united.expressions().is_empty());
+        let scalars: Vec<_> = united.scalar_nodes().into_iter().map(ToString::to_string).collect();
+        assert_eq!(scalars, ["p", "q"]);
     }
 
     #[test]
@@ -932,6 +1046,8 @@ mod traversal {
         assert_eq!(renamed.inputs(), [&rename(scan("a"), "r"), &rename(scan("b"), "r")]);
         assert_eq!(renamed.expressions(), plan.expressions());
         assert_eq!(scan("a").map_inputs(|input| rename(input, "r")), scan("a"));
+        let united = union_all(scan("a"), scan("b")).map_inputs(|input| rename(input, "r"));
+        assert_eq!(united, union_all(rename(scan("a"), "r"), rename(scan("b"), "r")));
     }
 
     #[test]
@@ -953,6 +1069,9 @@ mod traversal {
             (join_on_a_eq_b(Full, limit(scan("a"), 3), limit(scan("b"), 4)), Some(12)),
             (join_on_a_eq_b(Full, one.clone(), scan("b")), None),
             (join_on_a_eq_b(Semi, one.clone(), scan("b")), Some(1)),
+            (union_all(one.clone(), limit(scan("b"), 2)), Some(3)),
+            (union_all(limit(scan("b"), 0), one.clone()), Some(1)),
+            (union_all(one.clone(), scan("b")), None),
             (join_on_a_eq_b(Anti, scan("a"), one.clone()), None),
             (per_group(scan("a"), 2), None),
             (per_group(one, 2), Some(1)),
@@ -983,6 +1102,9 @@ mod traversal {
             (joined(Full), 9, None),
             (joined(Semi), 3, None),
             (joined(Anti), 3, None),
+            (union_all(scan("a"), scan("b")), 6, None),
+            (union_all(empty(), scan("a")), 3, None),
+            (union_all(limit(scan("a"), 2), empty()), 2, Some(2)),
             (join_on_a_eq_b(Semi, scan("a"), empty()), 0, Some(0)),
             (join_on_a_eq_b(Anti, scan("a"), empty()), 3, None),
             (join_on_a_eq_b(Inner, scan("a"), empty()), 0, Some(0)),
@@ -1015,6 +1137,7 @@ mod traversal {
         assert_eq!(full.max_rows_at(bound), u128::MAX);
         assert_eq!(plan.max_rows_at(bound), u128::MAX);
         assert_eq!(plan.max_rows(), None);
+        assert_eq!(union_all(plan.clone(), plan.clone()).max_rows_at(bound), u128::MAX);
         let capped = limit(plan, u64::MAX);
         assert_eq!(capped.max_rows_at(bound), u128::from(u64::MAX));
         assert_eq!(capped.max_rows(), Some(u64::MAX));
@@ -1114,6 +1237,8 @@ mod display {
             assert_eq!(plan.to_string(), format!("{header}\n  Scan public.orders"));
         }
         assert_eq!(orders().to_string(), "Scan public.orders");
+        let united = union_all(orders(), scan("payments")).to_string();
+        assert_eq!(united, "UnionAll\n  Scan public.orders\n  Scan public.payments");
         let grouped = aggregate(scan("orders o"), &["o.customer_id", "o.status"], []);
         let grouped_text =
             "Aggregate [group_by: o.customer_id, o.status]\n  Scan public.orders AS o";
@@ -1126,10 +1251,6 @@ mod display {
         let type_names = "INT | BOOL | TEXT | DATE | TIMESTAMP | TIMESTAMPTZ | NUMERIC | OPAQUE";
         assert_eq!(joined(&types), type_names);
         assert_eq!(joined(&[Inner, Left, Full]), "INNER | LEFT | FULL");
-        let cents = NumericTypmod::new(10, 2).expect("valid");
-        let unary = [Not, Neg, IsNull, IsNotNull, CastToInt, CastToNumeric(cents)];
-        let unary_names = "NOT | - | IS NULL | IS NOT NULL | ::INT | ::numeric(10,2)";
-        assert_eq!(joined(&unary), unary_names);
         let binary = [BinaryOp::Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub, Mul];
         assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | - | *");
         let ops =
@@ -1141,6 +1262,7 @@ mod display {
     fn type_context_display_matches_expected_labels() {
         assert_eq!(LogicalOperand.to_string(), "logical operand");
         assert_eq!(PreservesSumInputColumn.to_string(), "PreservesSum input column");
+        assert_eq!(UnionColumn.to_string(), "UNION ALL column");
     }
 
     #[test]
@@ -1198,5 +1320,38 @@ mod display {
         ] {
             assert_eq!(expr.to_string(), expected);
         }
+    }
+
+    #[test]
+    fn formats_time_functions_as_postgres_calls() {
+        let origin = TimestampValue::from_micros(0).expect("valid");
+        let quarter_hour = std::num::NonZeroU64::new(900_000_000).expect("positive");
+        let zone = TimeMap {
+            first: TimeStep::AddMicros(-2),
+            later: [(origin, TimeStep::AddMicros(-1))].into(),
+        };
+        let map = |step: TimeStep| TimeOp::Map(step.into());
+        for (op, expected) in [
+            (TimeOp::ToDate, "CAST(x AS DATE)"),
+            (TimeOp::ToTimestamp, "CAST(x AS TIMESTAMP)"),
+            (TimeOp::ToTimestampTz, "CAST(x AS TIMESTAMPTZ)"),
+            (TimeOp::Extract(TimeField::DayOfWeek), "EXTRACT(dow FROM x)"),
+            (map(TimeStep::AddMicros(5)), "x + INTERVAL '5 microseconds'"),
+            (map(TimeStep::AddMonths(-1)), "x + INTERVAL '-1 months'"),
+            (map(TimeStep::Trunc(CalendarUnit::Quarter)), "date_trunc('quarter', x)"),
+            (
+                map(TimeStep::Bin { stride: quarter_hour, origin }),
+                "date_bin(INTERVAL '900000000 microseconds', x, TIMESTAMP '2000-01-01 00:00:00')",
+            ),
+            (
+                TimeOp::Map(zone),
+                "CASE WHEN x < TIMESTAMP '2000-01-01 00:00:00' THEN x + INTERVAL '-2 microseconds' \
+                 ELSE x + INTERVAL '-1 microseconds' END",
+            ),
+        ] {
+            assert_eq!(time(op, col("x")).to_string(), expected);
+        }
+        let nested = time(TimeOp::ToDate, Expr::binary(Coalesce, col("a"), col("b")));
+        assert_eq!(nested.to_string(), "CAST((COALESCE(a, b)) AS DATE)");
     }
 }

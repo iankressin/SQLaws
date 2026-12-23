@@ -48,6 +48,12 @@ pub(super) struct Projection {
 }
 
 impl Projection {
+    /// The name a query gives its output column, before repeated names are made unique.
+    pub(super) fn label(&self, index: usize) -> Option<&ColumnName> {
+        let column = || self.query.output_schema.columns.get(index).map(|column| &column.name);
+        self.labels.get(index).or_else(column)
+    }
+
     pub(super) fn label_every_output(&mut self) {
         if self.labels.is_empty() {
             let columns = self.query.output_schema.columns.iter();
@@ -61,7 +67,7 @@ impl ProjectionType {
         Self { typmod: column.ty.typmod, integer: column.integer }
     }
 
-    fn coalesced(self, other: Self) -> Self {
+    pub(super) fn coalesced(self, other: Self) -> Self {
         Self {
             typmod: self.typmod.filter(|ty| Some(*ty) == other.typmod),
             integer: self.integer.max(other.integer),
@@ -132,7 +138,9 @@ impl Lowerer<'_> {
         }
         let integer = match lowered {
             ScalarExpression::Column(column) => {
-                return aggs.and_then(|aggs| aggs.result_type(column)).ok_or_else(|| {
+                let source = || scope.bound_to(column).map(ProjectionType::column);
+                let aggregate = aggs.and_then(|aggs| aggs.result_type(column));
+                return aggregate.or_else(source).ok_or_else(|| {
                     self.ir_error(IrError::UnknownColumn(column.clone()), expr.span())
                 });
             }

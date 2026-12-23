@@ -72,6 +72,11 @@ pub enum RelationalExpression {
         right: Box<RelationalExpression>,
         on: ScalarExpression,
     },
+    // SQL: UNION ALL keeps every copy of every row of both inputs.
+    UnionAll {
+        left: Box<RelationalExpression>,
+        right: Box<RelationalExpression>,
+    },
     Aggregate {
         input: Box<RelationalExpression>,
         group_by: Vec<ColumnRef>,
@@ -102,7 +107,7 @@ impl RelationalExpression {
             | Self::Distinct { input }
             | Self::Limit { input, .. }
             | Self::Rename { input, .. } => vec![input],
-            Self::Join { left, right, .. } => vec![left, right],
+            Self::Join { left, right, .. } | Self::UnionAll { left, right } => vec![left, right],
         }
     }
 
@@ -117,6 +122,7 @@ impl RelationalExpression {
                 limit.partition.iter().chain(limit.keys.iter().map(|key| &key.expr)).collect()
             }
             Self::Scan { .. }
+            | Self::UnionAll { .. }
             | Self::Aggregate { .. }
             | Self::Distinct { .. }
             | Self::Rename { .. } => Vec::new(),
@@ -134,6 +140,7 @@ impl RelationalExpression {
             Self::Join { kind, left, right, on } => {
                 Self::Join { kind, left: map(left), right: map(right), on }
             }
+            Self::UnionAll { left, right } => Self::UnionAll { left: map(left), right: map(right) },
             Self::Aggregate { input, group_by, aggregates } => {
                 Self::Aggregate { input: map(input), group_by, aggregates }
             }
@@ -199,6 +206,9 @@ impl RelationalExpression {
                 } else {
                     rows
                 }
+            }
+            Self::UnionAll { left, right } => {
+                left.row_ceiling(scan).saturating_add(right.row_ceiling(scan))
             }
             Self::Join { kind, left, right, .. } => {
                 let rows = left.row_ceiling(scan);

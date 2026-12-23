@@ -6,9 +6,8 @@ use sqlws_ir::{
 use z3::ast::Bool;
 
 use crate::error::{Result, SolverError};
-use crate::scalar::{cast_error, eval_scalar};
+use crate::scalar::{ScalarCx, cast_error, eval_scalar};
 use crate::sym::{SymInputs, SymRow, SymTable};
-use crate::text_domain::TextDomain;
 
 use super::encode_rel;
 
@@ -17,7 +16,7 @@ use super::encode_rel;
 pub(crate) fn encode_cast_errors<'p>(
     plans: impl IntoIterator<Item = &'p RelationalExpression>,
     inputs: &SymInputs,
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<Vec<Bool>> {
     let mut seen = BTreeSet::new();
     let mut errors = Vec::new();
@@ -28,12 +27,12 @@ pub(crate) fn encode_cast_errors<'p>(
         }
         let mut sources = vec![constant_row()];
         for read in rows_read(node) {
-            sources.push(encode_rel(&read, inputs, text_domain)?);
+            sources.push(encode_rel(&read, inputs, cx)?);
         }
         for (op, operand) in casts {
             let source = sources.iter().find(|source| has_columns_of(source, operand));
             let source = source.ok_or_else(|| SolverError::invariant("cast without its rows"))?;
-            errors.extend(errors_on_rows(op, operand, source, text_domain)?);
+            errors.extend(errors_on_rows(op, operand, source, cx)?);
         }
     }
     Ok(errors)
@@ -45,7 +44,7 @@ pub(crate) fn encode_cast_errors<'p>(
 pub(crate) fn encode_condition_errors(
     probe: &RelationalExpression,
     inputs: &SymInputs,
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<Vec<Bool>> {
     let mut errors = Vec::new();
     for node in probe.nodes() {
@@ -58,9 +57,9 @@ pub(crate) fn encode_condition_errors(
         if casts.is_empty() {
             continue;
         }
-        let source = encode_rel(input, inputs, text_domain)?;
+        let source = encode_rel(input, inputs, cx)?;
         for (op, operand) in casts {
-            errors.extend(errors_on_rows(op, operand, &source, text_domain)?);
+            errors.extend(errors_on_rows(op, operand, &source, cx)?);
         }
     }
     Ok(errors)
@@ -81,7 +80,7 @@ fn required_condition(filter: &ScalarExpression) -> Option<&ScalarExpression> {
 
 // PostgreSQL: evaluates every operand of a strict operator, but may skip operands of AND, OR and
 // COALESCE, and folds an operator with a constant NULL before it reads a row.
-fn unconditional_casts(condition: &ScalarExpression) -> Vec<(UnaryOp, &ScalarExpression)> {
+fn unconditional_casts(condition: &ScalarExpression) -> Vec<(&UnaryOp, &ScalarExpression)> {
     if condition.nodes().into_iter().any(is_null_literal) {
         return Vec::new();
     }
@@ -108,14 +107,15 @@ fn is_null_literal(expr: &ScalarExpression) -> bool {
 }
 
 fn errors_on_rows(
-    op: UnaryOp,
+    op: &UnaryOp,
     operand: &ScalarExpression,
     table: &SymTable,
-    text_domain: &TextDomain,
+    cx: &ScalarCx<'_>,
 ) -> Result<Vec<Bool>> {
     let mut errors = Vec::with_capacity(table.rows.len());
     for row in &table.rows {
-        let value = eval_scalar(operand, &table.schema, &row.vals, text_domain)?;
+        let value = eval_scalar(operand, &table.schema, &row.vals, cx)?;
+        cx.times.require_in_range(&row.present);
         // SQL: a bare NULL has no type, and a cast of NULL is NULL.
         let Some(value) = value else { continue };
         errors.push(Bool::and(&[&row.present, &cast_error(op, &value)?]));
@@ -152,16 +152,16 @@ fn before_limit(mut input: &RelationalExpression) -> &RelationalExpression {
     input
 }
 
-fn rounding_casts(node: &RelationalExpression) -> Vec<(UnaryOp, &ScalarExpression)> {
+fn rounding_casts(node: &RelationalExpression) -> Vec<(&UnaryOp, &ScalarExpression)> {
     let evaluated = node.expressions().into_iter().flat_map(ScalarExpression::nodes);
     evaluated.filter_map(rounding_cast).collect()
 }
 
-fn rounding_cast(expr: &ScalarExpression) -> Option<(UnaryOp, &ScalarExpression)> {
+fn rounding_cast(expr: &ScalarExpression) -> Option<(&UnaryOp, &ScalarExpression)> {
     if let ScalarExpression::Unary { op, expr } = expr
         && matches!(op, UnaryOp::CastToInt | UnaryOp::CastToNumeric(_))
     {
-        return Some((*op, expr));
+        return Some((op, expr));
     }
     None
 }

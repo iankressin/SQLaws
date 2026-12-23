@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 
+use super::ScalarCx;
 use crate::test_support::TriBool::{False, True, Unknown};
 use crate::test_support::*;
 
@@ -16,11 +17,11 @@ impl Env {
     }
 
     fn eval(&self, expr: &Expr) -> Result<Option<SymVal>, SolverError> {
-        super::eval_scalar(expr, &self.schema, &self.vals, &self.domain)
+        super::eval_scalar(expr, &self.schema, &self.vals, &ScalarCx::new(&self.domain))
     }
 
     fn predicate(&self, expr: &Expr) -> Result<Bool, SolverError> {
-        super::eval_predicate(expr, &self.schema, &self.vals, &self.domain)
+        super::eval_predicate(expr, &self.schema, &self.vals, &ScalarCx::new(&self.domain))
     }
 
     fn type_of(&self, expr: &Expr) -> Result<Option<SqlType>, IrError> {
@@ -431,9 +432,11 @@ fn rounding_casts_round_half_away_from_zero_and_keep_null_and_nan() {
 
 #[test]
 fn a_cast_raises_exactly_where_the_type_cannot_hold_the_rounded_value() {
-    let raises = |cast, value: Option<&str>| {
+    let raises = |cast: &UnaryOp, value: Option<&str>| {
         eval_z3_bool(&super::cast_error(cast, &numeric_val(value)).expect("a numeric operand"))
     };
+    let domain = TextDomain::from_plans([]);
+    let cx = ScalarCx::new(&domain);
     for (cast, held, too_large) in [
         (UnaryOp::CastToInt, "123456789012345678901234567890.5", None),
         (fixed(3, 2), "9.994", Some("9.995")),
@@ -441,19 +444,19 @@ fn a_cast_raises_exactly_where_the_type_cannot_hold_the_rounded_value() {
         (fixed(2, -3), "99499", Some("99500")),
         (fixed(2, 4), "0.00994", Some("0.00995")),
     ] {
-        assert!(!raises(cast, None), "{cast} of NULL");
-        assert!(!raises(cast, Some(held)), "{cast} of {held}");
-        assert_eq!(raises(cast, Some("NaN")), cast == UnaryOp::CastToInt, "{cast} of NaN");
+        assert!(!raises(&cast, None), "{cast:?} of NULL");
+        assert!(!raises(&cast, Some(held)), "{cast:?} of {held}");
+        assert_eq!(raises(&cast, Some("NaN")), cast == UnaryOp::CastToInt, "{cast:?} of NaN");
         for value in too_large.into_iter().chain(["Infinity", "-Infinity"]) {
-            assert!(raises(cast, Some(value)), "{cast} of {value}");
-            let stand_in = super::eval_unary(cast, Some(&numeric_val(Some(value))))
+            assert!(raises(&cast, Some(value)), "{cast:?} of {value}");
+            let stand_in = super::eval_unary(&cast, Some(&numeric_val(Some(value))), &cx)
                 .expect("a cast has a value")
                 .expect("a cast has a type");
-            assert!(!eval_z3_bool(stand_in.is_null()), "{cast} of {value} is not NULL");
+            assert!(!eval_z3_bool(stand_in.is_null()), "{cast:?} of {value} is not NULL");
         }
     }
     for op in [UnaryOp::Not, UnaryOp::Neg, UnaryOp::IsNull, UnaryOp::IsNotNull] {
-        assert!(!raises(op, Some("NaN")), "{op} raises no error");
+        assert!(!raises(&op, Some("NaN")), "{op:?} raises no error");
     }
 }
 
@@ -486,7 +489,9 @@ fn a_rounded_value_is_the_nearest_one_away_from_zero_and_fits_the_precision() {
     let x = SymNumericVal::finite(Real::new_const("x"), None);
     let operand = SymVal::Numeric(SymNumeric::non_null(x.clone()));
     let half = Real::from_rational(1, 2);
-    let whole = super::eval_unary(UnaryOp::CastToInt, Some(&operand)).unwrap().unwrap();
+    let domain = TextDomain::from_plans([]);
+    let cx = ScalarCx::new(&domain);
+    let whole = super::eval_unary(&UnaryOp::CastToInt, Some(&operand), &cx).unwrap().unwrap();
     let whole = whole.as_int().unwrap().val.to_real();
     let distance = &x.finite - &whole;
     let near = Bool::and(&[distance.le(&half), distance.ge(half.unary_minus())]);
@@ -496,8 +501,8 @@ fn a_rounded_value_is_the_nearest_one_away_from_zero_and_fits_the_precision() {
     ]);
     assert_unsat([Bool::and(&[near, away_from_zero]).not()]);
 
-    let raises = super::cast_error(fixed(3, 2), &operand).unwrap();
-    let cents = super::eval_unary(fixed(3, 2), Some(&operand)).unwrap().unwrap();
+    let raises = super::cast_error(&fixed(3, 2), &operand).unwrap();
+    let cents = super::eval_unary(&fixed(3, 2), Some(&operand), &cx).unwrap().unwrap();
     let cents = &cents.as_numeric().unwrap().val.finite;
     let distance = &x.finite - cents;
     let half_cent = Real::from_rational(1, 200);
