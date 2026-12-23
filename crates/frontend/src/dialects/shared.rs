@@ -35,8 +35,14 @@ pub(crate) enum Extension {
     ZeroOffset,
     ParameterLimit,
     JoinUsing,
+    JoinForms,
     MaterializedCte,
+    DerivedTables,
+    ColumnAliasLists,
     Subqueries,
+    SetOperations,
+    SelectWithoutFrom,
+    Having,
     Arithmetic,
     DivisionChecks,
     Temporal,
@@ -54,6 +60,8 @@ pub(crate) enum Extension {
     ReservedColumnAliases,
     DescribeCasts,
     EraseExtremaModifier,
+    PerGroupLimit,
+    RowExpressions,
 }
 
 type TokenRepair = fn(&str, Vec<TokenWithSpan>) -> Result<Vec<TokenWithSpan>, FrontendError>;

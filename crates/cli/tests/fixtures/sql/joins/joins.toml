@@ -1,0 +1,13 @@
+tables = [
+  { name = "orders", columns = [
+    { name = "order_id", type = "int", nullable = true },
+    { name = "quantity", type = "int", nullable = false },
+  ] },
+  { name = "payments", columns = [
+    { name = "payment_id", type = "int", nullable = false },
+    { name = "order_id", type = "int", nullable = true },
+  ] },
+  { name = "stores", columns = [
+    { name = "store_id", type = "int", nullable = false },
+  ] },
+]

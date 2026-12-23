@@ -1,0 +1,14 @@
+[[tables]]
+name = "order_lines"
+columns = [
+  { name = "line_id", type = "int", nullable = false },
+  { name = "quantity", type = "int", nullable = false },
+  { name = "returned", type = "int" },
+  { name = "unit_price", type = "numeric(10,2)", nullable = false },
+  { name = "weight", type = "numeric", nullable = false },
+]
+
+[[axioms]]
+kind = "unique"
+table = "order_lines"
+columns = ["line_id"]

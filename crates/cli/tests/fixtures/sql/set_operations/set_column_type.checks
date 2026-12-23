@@ -1,0 +1,2 @@
+-- check: schema_set_operations.toml => error: column `placed_at` of a set operation is TIMESTAMPTZ on the left and NUMERIC on the right
+--   text: tests/fixtures/set_column_type.sql:4:

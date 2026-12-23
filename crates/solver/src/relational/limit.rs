@@ -1,9 +1,10 @@
-use sqlws_ir::{NullPlacement, OrderKey, OrderedLimit};
+use sqlws_ir::{NullPlacement, OrderKey, OrderedLimit, ScalarExpression};
 use z3::ast::{Bool, Int};
 
 use crate::error::Result;
 use crate::scalar::{ScalarCx, sorts_before};
 use crate::sym::{SymTable, SymVal};
+use crate::z3_ops::try_and;
 
 use super::{count_true, project_item};
 
@@ -11,6 +12,7 @@ struct Candidate {
     slot: usize,
     present: Bool,
     preferred: Bool,
+    partition: Vec<SymVal>,
     values: Vec<SymVal>,
 }
 
@@ -31,7 +33,10 @@ pub(super) fn encode_limit(
     for (row, current) in table.rows.iter_mut().zip(&candidates) {
         let earlier = candidates.iter().filter(|other| other.slot != current.slot).map(|other| {
             let before = precedes(other, current, &limit.keys)?;
-            Ok(Bool::and(&[&other.present, &before]))
+            if limit.partition.is_empty() {
+                return Ok(Bool::and(&[&other.present, &before]));
+            }
+            Ok(Bool::and(&[&other.present, &same_partition(other, current)?, &before]))
         });
         let rank = count_true(earlier)?.val;
         row.present = Bool::and(&[&current.present, &rank.lt(&count)]);
@@ -45,16 +50,20 @@ fn candidates(table: &SymTable, limit: &OrderedLimit, cx: &ScalarCx<'_>) -> Resu
         .iter()
         .enumerate()
         .map(|(slot, row)| {
-            let values = limit
-                .keys
-                .iter()
-                .map(|key| project_item(&key.expr, &table.schema, &row.vals, cx))
-                .collect::<Result<_>>()?;
+            let value = |expr: &ScalarExpression| project_item(expr, &table.schema, &row.vals, cx);
+            let partition = limit.partition.iter().map(value).collect::<Result<_>>()?;
+            let values = limit.keys.iter().map(|key| value(&key.expr)).collect::<Result<_>>()?;
             cx.times.require_in_range(&row.present);
             let preferred = Bool::new_const(format!("limit_{}_slot_{slot}", limit.id.0));
-            Ok(Candidate { slot, present: row.present.clone(), preferred, values })
+            Ok(Candidate { slot, present: row.present.clone(), preferred, partition, values })
         })
         .collect()
+}
+
+// SQL: Two NULLs in a DISTINCT ON or PARTITION BY key belong to the same group.
+fn same_partition(left: &Candidate, right: &Candidate) -> Result<Bool> {
+    let keys = left.partition.iter().zip(&right.partition);
+    try_and(keys.map(|(l, r)| l.is_not_distinct_from(r)))
 }
 
 fn precedes(left: &Candidate, right: &Candidate, keys: &[OrderKey]) -> Result<Bool> {

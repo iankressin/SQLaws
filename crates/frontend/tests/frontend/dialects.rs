@@ -9,8 +9,8 @@ use sqlws_ir::{
 };
 
 use crate::common::{
-    columns, described_ir_error, ir_source, join_wrapped_cells, parse_schema, rows, schema_toml,
-    span_text,
+    assert_unsupported, columns, described_ir_error, ir_source, join_wrapped_cells, parse_schema,
+    rows, schema_toml, span_text,
 };
 
 const SESSION: &str = "[session]\ndialect = 'presto'\ncatalog = 'store'\nschema = 'sales'";
@@ -147,6 +147,22 @@ SELECT id FROM offers ORDER BY store.sales.offers.id LIMIT 1 | store.sales.offer
 }
 
 #[test]
+fn presto_keeps_rejecting_join_forms_outside_its_supported_subset() {
+    let schema = presto();
+    for [sql, construct, spanned] in rows("
+SELECT a.id FROM offers a CROSS JOIN offers b | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | offers b
+SELECT a.id FROM offers a RIGHT JOIN offers b ON a.id = b.id | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | a.id = b.id
+SELECT a.id FROM offers a FULL JOIN offers b ON a.id = b.id | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | a.id = b.id
+SELECT a.id FROM offers a, offers b | comma-separated FROM (implicit cross join) | offers b
+SELECT a.id FROM offers a NATURAL JOIN offers b | NATURAL JOIN | offers b
+SELECT a.id FROM offers a JOIN offers b USING (id) | JOIN USING in presto | id
+") {
+        let error = schema.lower_sql(sql).expect_err(sql);
+        assert_unsupported(sql, &error, construct, spanned);
+    }
+}
+
+#[test]
 fn presto_scalars_and_aggregates_preserve_types_and_nullability() {
     assert_columns("
 SELECT 'a''b' AS s, COALESCE(price, 0) AS x, label = 'a' AS eq, price IS NULL AS missing FROM offers
@@ -259,6 +275,10 @@ fn presto_refuses_unmodeled_results_rounding_and_coercions() {
         "price = amount",
         "MIN(amount) = COUNT(*)",
         "CAST(id AS INTEGER)",
+        "CAST(id AS DECIMAL(12,2))",
+        "CAST(amount AS BIGINT)",
+        "CAST(amount AS DECIMAL(3,1))",
+        "CAST(amount AS DECIMAL(5,3))",
         "CAST(1.235 AS DECIMAL(4,2))",
         "CAST(1.25 AS BIGINT)",
         "CAST(1 AS DECIMAL)",
@@ -266,6 +286,38 @@ fn presto_refuses_unmodeled_results_rounding_and_coercions() {
         let sql = format!("SELECT {expression} AS x FROM offers");
         let error = schema.lower_sql(&sql).expect_err(&sql);
         span_text(&sql, &error);
+    }
+}
+
+#[test]
+fn presto_refuses_expressions_and_filters_in_aggregates_and_grouping() {
+    let schema = presto();
+    for [sql, construct, spanned] in rows(
+        "
+SELECT MAX(COALESCE(id, 0)) AS n FROM offers | non-column argument to MAX | COALESCE(id, 0
+SELECT COUNT(id = 1) AS n FROM offers | non-column argument to COUNT | id = 1
+SELECT MAX(COUNT(*)) AS n FROM offers | nested aggregate inside MAX | COUNT
+SELECT COUNT(*) AS n FROM offers GROUP BY id = 1 | GROUP BY expression (only column references are supported) | id = 1
+SELECT COUNT(*) AS n FROM offers GROUP BY (id) | GROUP BY expression (only column references are supported) | id
+",
+    ) {
+        assert_unsupported(sql, &schema.lower_sql(sql).expect_err(sql), construct, spanned);
+    }
+    let filtered = schema.lower_sql("SELECT COUNT(*) FILTER (WHERE id > 1) AS n FROM offers");
+    assert!(matches!(filtered, Err(FrontendError::SqlParse { .. })), "{filtered:?}");
+}
+
+#[test]
+fn presto_rejects_having_in_grouped_and_global_queries() {
+    let schema = presto();
+    for [sql, spanned] in rows(
+        "
+SELECT price FROM offers GROUP BY price HAVING COUNT(*) > 1 | COUNT(*) > 1
+SELECT COUNT(*) AS n FROM offers HAVING MAX(amount) > 1.00 | MAX(amount) > 1.00
+",
+    ) {
+        let error = schema.lower_sql(sql).expect_err(sql);
+        assert_unsupported(sql, &error, "HAVING in presto", spanned);
     }
 }
 
@@ -285,6 +337,7 @@ fn presto_rejects_foreign_syntax_and_requires_aliases_for_computed_outputs() {
         "SELECT id AS col:x FROM offers",
         "SELECT id AS ü FROM offers",
         "SELECT id::bigint AS n FROM offers",
+        "SELECT id * 2 AS n FROM offers",
         "SELECT 1_000 AS n FROM offers",
         "SELECT E'abc' AS s FROM offers",
         "SELECT $$abc$$ AS s FROM offers",
@@ -296,6 +349,80 @@ fn presto_rejects_foreign_syntax_and_requires_aliases_for_computed_outputs() {
         "SELECT COUNT(*) FROM offers",
     ] {
         schema.lower_sql(sql).expect_err(sql);
+    }
+}
+
+#[test]
+fn presto_rejects_every_set_operation() {
+    let schema = presto();
+    for operator in ["UNION ALL", "UNION", "INTERSECT", "EXCEPT"] {
+        let sql = format!("SELECT id FROM offers {operator} SELECT price FROM offers");
+        for sql in [sql.clone(), format!("WITH u AS ({sql}) SELECT id FROM u")] {
+            let error = schema.lower_sql(&sql).expect_err(&sql);
+            let message = "unsupported SQL construct: \
+                           set operation (UNION/INTERSECT/EXCEPT) in presto";
+            assert_eq!(error.to_string(), message, "{sql}");
+        }
+    }
+}
+
+#[test]
+fn presto_rejects_cutoffs_per_group() {
+    let numbered =
+        "SELECT id, row_number() OVER (PARTITION BY price ORDER BY id) AS rn FROM offers";
+    for (sql, construct) in [
+        ("SELECT DISTINCT ON (id) id FROM offers ORDER BY id", "SELECT DISTINCT ON in presto"),
+        (numbered, "window function (OVER)"),
+        (
+            &format!("WITH r AS ({numbered}) SELECT id FROM r WHERE rn = 1"),
+            "window function (OVER)",
+        ),
+        (&format!("SELECT r.id FROM ({numbered}) AS r WHERE rn = 1"), "subquery in FROM in presto"),
+    ] {
+        let error = presto().lower_sql(sql).expect_err(sql);
+        assert_eq!(error.to_string(), format!("unsupported SQL construct: {construct}"), "{sql}");
+    }
+}
+
+#[test]
+fn presto_rejects_scalar_subqueries_and_select_without_from() {
+    let schema = presto();
+    for (sql, construct) in [
+        ("SELECT (SELECT COUNT(*) FROM offers) AS n FROM offers", "scalar subquery in presto"),
+        (
+            "SELECT id FROM offers WHERE (SELECT COUNT(*) FROM offers) < 3",
+            "scalar subquery in presto",
+        ),
+        (
+            "SELECT id FROM offers WHERE id = (SELECT MAX(id) FROM offers)",
+            "scalar subquery in presto",
+        ),
+        (
+            "SELECT o.id, (SELECT COUNT(*) FROM offers i WHERE i.id = o.id) AS n FROM offers o",
+            "scalar subquery in presto",
+        ),
+        ("SELECT 1 AS n", "SELECT without FROM in presto"),
+        ("SELECT (SELECT COUNT(*) FROM offers) AS n", "SELECT without FROM in presto"),
+    ] {
+        let error = schema.lower_sql(sql).expect_err(sql).to_string();
+        assert_eq!(error, format!("unsupported SQL construct: {construct}"), "`{sql}`");
+    }
+}
+
+#[test]
+fn presto_rejects_from_subqueries_and_column_alias_lists() {
+    let schema = presto();
+    for [sql, construct, spanned] in rows(
+        "
+SELECT t.id FROM (SELECT id FROM offers) t | subquery in FROM in presto | SELECT id FROM offers
+SELECT o.id FROM offers o JOIN (SELECT id FROM offers) t ON o.id = t.id | subquery in FROM in presto | SELECT id FROM offers
+SELECT a FROM offers AS o (a) | column alias list in presto | o (a
+WITH t (a) AS (SELECT id FROM offers) SELECT a FROM t | column alias list in presto | t (a
+",
+    ) {
+        let error = schema.lower_sql(sql).expect_err(sql);
+        assert_eq!(error.to_string(), format!("unsupported SQL construct: {construct}"), "{sql}");
+        assert_eq!(span_text(sql, &error), spanned, "{sql}");
     }
 }
 

@@ -423,9 +423,7 @@ SELECT b.x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY x | ungrouped 
 SELECT x, COUNT(*) AS cnt FROM a LEFT JOIN b USING (x) GROUP BY b.x | ungrouped column `x` in aggregate query | x
 SELECT x::date AS d FROM a JOIN b USING (x) | cast of column `x` to DATE | x
 SELECT a.x FROM a JOIN b USING (a.x) | qualified column name in JOIN USING | a.x
-SELECT a.x FROM a RIGHT JOIN b USING (x) | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | x
-SELECT a.x FROM a FULL OUTER JOIN b USING (x) | unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported) | x
-SELECT a.x FROM a NATURAL JOIN b | NATURAL JOIN | b
+SELECT a.x FROM a LEFT ANTI JOIN b USING (x) | unsupported JOIN type (only INNER, LEFT, RIGHT, FULL and CROSS joins are supported) | x
 ";
 
 #[test]

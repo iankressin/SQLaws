@@ -1,0 +1,1 @@
+-- check: derived_tables.toml => error: relation `t` has 1 columns available but 2 columns specified

@@ -1,3 +1,4 @@
+use proptest::bool::weighted;
 use proptest::collection::vec;
 use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
@@ -8,7 +9,7 @@ use sqlws_ir::RelationalExpression as Rel;
 
 use super::expr::{
     RefStyle, any_proj_expr_strategy, col_ref_choices, column_ref, int_expr_strategy,
-    join_on_strategy, numeric_expr_strategy, numeric_weight, predicate_strategy,
+    join_on_strategy, numeric_proj_expr_strategy, numeric_weight, predicate_strategy,
 };
 use super::schema::JoinSetup;
 use crate::support::prelude::*;
@@ -45,6 +46,7 @@ pub(super) fn single_table_plan_strategy(catalog: &Catalog) -> BoxedStrategy<Pla
         .prop_flat_map(|input| optionally(input, aggregate_strategy))
         .prop_flat_map(|input| optionally(input, renamed_strategy))
         .prop_flat_map(project_strategy)
+        .prop_flat_map(optional_union_strategy)
         .prop_flat_map(optional_distinct_strategy)
         .boxed()
 }
@@ -52,6 +54,7 @@ pub(super) fn single_table_plan_strategy(catalog: &Catalog) -> BoxedStrategy<Pla
 pub(super) fn join_plan_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
     filtered_join_strategy(setup)
         .prop_flat_map(project_strategy)
+        .prop_flat_map(optional_union_strategy)
         .prop_flat_map(optional_distinct_strategy)
         .boxed()
 }
@@ -68,7 +71,7 @@ fn filtered_join_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
     let catalog = setup.catalog.clone();
     let left = PlanState::from_plan(catalog.clone(), scan("t0", Some("a")));
     let right = PlanState::from_plan(catalog.clone(), scan(setup.right_table, Some("b")));
-    prop_oneof![Just(JoinKind::Inner), Just(JoinKind::Left)]
+    prop_oneof![Just(JoinKind::Inner), Just(JoinKind::Left), Just(JoinKind::Full)]
         .prop_flat_map(move |kind| {
             let (left_plan, right_plan) = (left.plan.clone(), right.plan.clone());
             let join_on = move |on| join(kind, left_plan.clone(), right_plan.clone(), on);
@@ -85,6 +88,14 @@ fn filtered_join_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
 fn optional_filter_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
     (any::<bool>(), predicate_strategy(&input.schema, 1))
         .prop_map(move |(apply, predicate)| input.wrapped_if(apply, |plan| filter(plan, predicate)))
+        .boxed()
+}
+
+fn optional_union_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
+    (weighted(0.25), predicate_strategy(&input.schema, 1))
+        .prop_map(move |(apply, predicate)| {
+            input.wrapped_if(apply, |plan| union_all(plan.clone(), filter(plan, predicate)))
+        })
         .boxed()
 }
 
@@ -170,7 +181,7 @@ fn agg_op_strategy(schema: &OutputSchema) -> BoxedStrategy<AggOp> {
 fn project_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
     let first_item = prop_oneof![
         4 => int_expr_strategy(&input.schema, 2),
-        numeric_weight(&input.schema) => numeric_expr_strategy(&input.schema, 2),
+        numeric_weight(&input.schema) => numeric_proj_expr_strategy(&input.schema),
         1 => any_proj_expr_strategy(&input.schema),
     ];
     let rest_items = vec(any_proj_expr_strategy(&input.schema), 0..=2);

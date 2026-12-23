@@ -1,0 +1,1 @@
+-- check: distinct_on.toml => error: DISTINCT ON key that does not lead ORDER BY

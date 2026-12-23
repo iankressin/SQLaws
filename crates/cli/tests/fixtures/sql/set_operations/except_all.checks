@@ -1,0 +1,2 @@
+-- check: schema_set_operations.toml => error: unsupported SQL construct: EXCEPT ALL
+--   text: tests/fixtures/except_all.sql:2:

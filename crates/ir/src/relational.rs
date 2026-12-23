@@ -9,6 +9,7 @@ use crate::names::{ColumnName, ColumnRef, RelationName, TableName};
 pub enum JoinKind {
     Inner,
     Left,
+    Full,
     Semi,
     Anti,
 }
@@ -45,6 +46,8 @@ pub struct LimitId(pub usize);
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct OrderedLimit {
     pub id: LimitId,
+    // SQL: Rows with equal values here share one cutoff, NULLs included. Empty means one cutoff for all.
+    pub partition: Vec<ScalarExpression>,
     pub count: u64,
     pub keys: Vec<OrderKey>,
 }
@@ -68,6 +71,11 @@ pub enum RelationalExpression {
         left: Box<RelationalExpression>,
         right: Box<RelationalExpression>,
         on: ScalarExpression,
+    },
+    // SQL: UNION ALL keeps every copy of every row of both inputs.
+    UnionAll {
+        left: Box<RelationalExpression>,
+        right: Box<RelationalExpression>,
     },
     Aggregate {
         input: Box<RelationalExpression>,
@@ -99,7 +107,7 @@ impl RelationalExpression {
             | Self::Distinct { input }
             | Self::Limit { input, .. }
             | Self::Rename { input, .. } => vec![input],
-            Self::Join { left, right, .. } => vec![left, right],
+            Self::Join { left, right, .. } | Self::UnionAll { left, right } => vec![left, right],
         }
     }
 
@@ -110,8 +118,11 @@ impl RelationalExpression {
             Self::Filter { predicate, .. } => vec![predicate],
             Self::Project { items, .. } => items.iter().map(|item| &item.expr).collect(),
             Self::Join { on, .. } => vec![on],
-            Self::Limit { limit, .. } => limit.keys.iter().map(|key| &key.expr).collect(),
+            Self::Limit { limit, .. } => {
+                limit.partition.iter().chain(limit.keys.iter().map(|key| &key.expr)).collect()
+            }
             Self::Scan { .. }
+            | Self::UnionAll { .. }
             | Self::Aggregate { .. }
             | Self::Distinct { .. }
             | Self::Rename { .. } => Vec::new(),
@@ -129,6 +140,7 @@ impl RelationalExpression {
             Self::Join { kind, left, right, on } => {
                 Self::Join { kind, left: map(left), right: map(right), on }
             }
+            Self::UnionAll { left, right } => Self::UnionAll { left: map(left), right: map(right) },
             Self::Aggregate { input, group_by, aggregates } => {
                 Self::Aggregate { input: map(input), group_by, aggregates }
             }
@@ -186,7 +198,18 @@ impl RelationalExpression {
             | Self::Aggregate { input, .. }
             | Self::Distinct { input }
             | Self::Rename { input, .. } => input.row_ceiling(scan),
-            Self::Limit { input, limit } => input.row_ceiling(scan).min(u128::from(limit.count)),
+            Self::Limit { input, limit } => {
+                let rows = input.row_ceiling(scan);
+                // SQL: A cutoff per group keeps every row when each group fits within it.
+                if limit.partition.is_empty() || limit.count == 0 {
+                    rows.min(u128::from(limit.count))
+                } else {
+                    rows
+                }
+            }
+            Self::UnionAll { left, right } => {
+                left.row_ceiling(scan).saturating_add(right.row_ceiling(scan))
+            }
             Self::Join { kind, left, right, .. } => {
                 let rows = left.row_ceiling(scan);
                 match kind {
@@ -195,6 +218,11 @@ impl RelationalExpression {
                     JoinKind::Inner => rows.saturating_mul(right.row_ceiling(scan)),
                     // SQL: A LEFT JOIN keeps each unmatched left row once, padded with NULLs.
                     JoinKind::Left => rows.saturating_mul(right.row_ceiling(scan).max(1)),
+                    // SQL: A FULL JOIN also keeps each unmatched right row once.
+                    JoinKind::Full => {
+                        let other = right.row_ceiling(scan);
+                        rows.saturating_mul(other).max(rows.saturating_add(other))
+                    }
                 }
             }
         }

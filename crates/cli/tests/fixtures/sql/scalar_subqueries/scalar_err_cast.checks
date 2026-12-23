@@ -1,0 +1,1 @@
+-- check: schema_scalar.toml => error: scalar subquery in this position

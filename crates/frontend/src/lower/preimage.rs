@@ -195,7 +195,7 @@ const OPS: [ComparisonOp; 6] = {
 #[cfg(test)]
 pub(super) fn holds(predicate: &ScalarExpression, value: TemporalValue) -> bool {
     use BinaryOp::{
-        Add, And, Coalesce, Eq, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore,
+        Add, And, Coalesce, Eq, Gt, Gte, ILike, Like, Lt, Lte, Mul, Neq, Or, Sub, TextBefore, When,
     };
     let ScalarExpression::Binary { op, left, right } = predicate else {
         panic!("unexpected predicate {predicate}");
@@ -203,7 +203,8 @@ pub(super) fn holds(predicate: &ScalarExpression, value: TemporalValue) -> bool 
     match op {
         And => holds(left, value) && holds(right, value),
         Or => holds(left, value) || holds(right, value),
-        Eq | Neq | Lt | Lte | Gt | Gte | TextBefore | Like | ILike | Add | Sub | Coalesce => {
+        Eq | Neq | Lt | Lte | Gt | Gte | TextBefore | Like | ILike | Add | Sub | Mul | Coalesce
+        | When => {
             let ScalarExpression::Literal(literal) = right.as_ref() else {
                 panic!("unexpected comparison {predicate}");
             };

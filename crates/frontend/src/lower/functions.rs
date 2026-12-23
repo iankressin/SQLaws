@@ -57,6 +57,11 @@ pub(super) fn aggregate_named(name: &str) -> Option<(AggFunc, Duplicates)> {
     Some((*func, *duplicates))
 }
 
+pub(super) fn calls_aggregate(func: &Function) -> bool {
+    let name = func.name.0.last().and_then(ObjectNamePart::as_ident);
+    name.is_some_and(|name| aggregate_named(&name.value).is_some())
+}
+
 pub(super) fn supported_aggregates(dialect: Dialect) -> String {
     let names: Vec<_> = AGGREGATES
         .iter()
@@ -100,7 +105,7 @@ impl Lowerer<'_> {
         construct: &str,
     ) -> Result<&'f [FunctionArg]> {
         let span = func.span();
-        self.reject_call_modifiers(func, "FILTER clause")?;
+        self.reject_call_modifiers(func, Some("FILTER clause"))?;
         let FunctionArguments::List(FunctionArgumentList { duplicate_treatment, args, clauses }) =
             &func.args
         else {
@@ -144,7 +149,7 @@ impl Lowerer<'_> {
     pub(super) fn reject_call_modifiers(
         &self,
         func: &Function,
-        filter_construct: &str,
+        rejected_filter: Option<&str>,
     ) -> Result<()> {
         let Function {
             name: _,
@@ -164,7 +169,10 @@ impl Lowerer<'_> {
         let clauses = [
             ((*uses_odbc_syntax).then_some(span), "ODBC function syntax"),
             (over.is_some().then_some(span), "window function (OVER)"),
-            (filter.is_some().then_some(span), filter_construct),
+            (
+                filter.as_ref().and(rejected_filter).map(|_| span),
+                rejected_filter.unwrap_or_default(),
+            ),
             ((!within_group.is_empty()).then_some(span), "WITHIN GROUP clause"),
             (null_treatment.is_some().then_some(span), "IGNORE/RESPECT NULLS clause"),
             (has_parameters.then_some(span), "parametric function"),

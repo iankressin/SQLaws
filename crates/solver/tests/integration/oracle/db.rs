@@ -47,11 +47,14 @@ struct PreparedTable<'conn> {
 
 impl DuckDbSession {
     pub(crate) fn open() -> Result<Self, OracleError> {
+        // DuckDB: after many queries in one session, an IEJoin can stop with an internal error on
+        // the inequality joins of law probes, so every such join runs as a nested loop.
         let config = Config::default()
             .threads(1)?
             .with("preserve_insertion_order", "false")?
             .with("autoload_known_extensions", "false")?
-            .with("autoinstall_known_extensions", "false")?;
+            .with("autoinstall_known_extensions", "false")?
+            .with("nested_loop_join_threshold", u64::MAX.to_string())?;
         let conn = Connection::open_in_memory_with_flags(config)?;
         conn.execute_batch(
             "PRAGMA disable_optimizer; PRAGMA disable_progress_bar; \

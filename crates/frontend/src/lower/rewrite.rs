@@ -74,10 +74,12 @@ impl Lowerer<'_> {
             .chain(list)
             .map(|e| self.membership_operand(e, cx))
             .collect::<Result<Vec<_>>>()?;
-        self.prepare_decimals(&mut operands, cx.scope, span)?;
+        let grouped = self.operand_scope(cx, span)?;
+        let scope = grouped.as_ref().unwrap_or(cx.scope);
+        self.prepare_decimals(&mut operands, scope, span)?;
         let mut items = operands.into_iter();
         let left = items.next().ok_or_else(|| self.unsupported("empty IN list", span))?;
-        let common = self.list_type(&left, items.as_slice(), cx.scope, span)?;
+        let common = self.list_type(&left, items.as_slice(), scope, span)?;
         let mut comparisons = Vec::with_capacity(items.len());
         for item in items {
             let pair = if let Some(ty) = common
@@ -87,7 +89,7 @@ impl Lowerer<'_> {
             } else {
                 [left.clone(), item]
             };
-            comparisons.push(self.compare_prepared(ComparisonOp::Eq, pair, span, cx.scope)?);
+            comparisons.push(self.compare_prepared(ComparisonOp::Eq, pair, span, scope)?);
         }
         disjunction(comparisons).ok_or_else(|| self.unsupported("empty IN list", span))
     }
@@ -96,10 +98,14 @@ impl Lowerer<'_> {
         let expr = unwrap_nested(expr);
         let operand = self.lower_operand(expr, cx)?;
         let construct = "IN comparison on an opaque column";
-        let ty = self.operand_type(&operand, cx.scope, sql_type);
+        let grouped = self.operand_scope(cx, expr.span())?;
+        let ty = self.operand_type(&operand, grouped.as_ref().unwrap_or(cx.scope), sql_type);
         self.reject_opaque([ty], construct, expr.span())?;
         let Operand::Typed { expr: value, .. } = &operand else { return Ok(operand) };
-        if matches!(value, ScalarExpression::Literal(_)) || self.column_ref(expr)?.is_some() {
+        if matches!(value, ScalarExpression::Literal(_))
+            || self.column_ref(expr)?.is_some()
+            || (cx.in_having() && is_column(&operand))
+        {
             return Ok(operand);
         }
         if matches!(value, ScalarExpression::Unary { op: UnaryOp::Time(_), .. }) {

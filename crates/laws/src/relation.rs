@@ -271,7 +271,12 @@ fn folded_values(expr: &ScalarExpression) -> FoldedValues {
                     number: left.number || (left.null && right.number),
                 };
             }
-            FoldedValues { null: left.null || right.null, number: left.number && right.number }
+            // SQL: CASE without ELSE is NULL when a constant condition is not TRUE.
+            let skipped = *op == BinaryOp::When && left.number;
+            FoldedValues {
+                null: skipped || left.null || right.null,
+                number: left.number && right.number,
+            }
         }
     }
 }
@@ -452,6 +457,11 @@ mod tests {
             (plus(a(), coalesce(input(true), column("b"))), ProjectedNumber::PerRow),
             (plus(a(), input(true)), ProjectedNumber::NullOrRow),
             (a(), ProjectedNumber::PerRow),
+            (binary(BinaryOp::When, always().into_expression(), a()), ProjectedNumber::NullOrRow),
+            (
+                binary(BinaryOp::When, is_null(a()).into_expression(), int(1)),
+                ProjectedNumber::PerRow,
+            ),
         ] {
             let text = expr.to_string();
             assert_eq!(classified(expr), expected, "{text}");

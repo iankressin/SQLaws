@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use serde::{Deserialize, Serialize};
 
 use crate::names::{ColumnName, ColumnRef};
-use crate::numeric::Numeric;
+use crate::numeric::{Numeric, NumericTypmod};
 use crate::schema::SqlType;
 use crate::temporal::{Date, Timestamp};
 use crate::time_op::TimeOp;
@@ -80,6 +80,10 @@ pub enum UnaryOp {
     Neg,
     IsNull,
     IsNotNull,
+    /// Rounds a `numeric` to a whole number, half away from zero.
+    CastToInt,
+    /// Rounds a `numeric` to the scale of `numeric(p, s)`, half away from zero.
+    CastToNumeric(NumericTypmod),
     Time(TimeOp),
 }
 
@@ -98,7 +102,10 @@ pub enum BinaryOp {
     Or,
     Add,
     Sub,
+    Mul,
     Coalesce,
+    /// The right operand where the left one is `TRUE`, otherwise `NULL`.
+    When,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

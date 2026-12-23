@@ -2,7 +2,7 @@ use sqlws_ir::{NumericTypmod, SortDirection, SqlType};
 use z3::ast::{Ast, Bool, Int, Real};
 
 use crate::error::{Result, SolverError};
-use crate::sym::{NumericKind, SymNumeric, SymTable, SymVal};
+use crate::sym::{FractionalDigits, NumericKind, SymNumeric, SymTable, SymVal};
 use crate::z3_ops::{pow10_int, real_zero};
 
 use super::aggregate::{AggEncoder, GroupView};
@@ -69,6 +69,8 @@ impl Average {
             let high = endpoint(SortDirection::Desc)?;
             let bounded = mean.lt(&low).ite(&low, &mean.gt(&high).ite(&high, &mean));
             sum.val.finite = sum.val.is_kind(NumericKind::Finite).ite(&bounded, &real_zero());
+            sum.val.scale = None;
+            sum.val.digits = FractionalDigits::at_most(MAX_SCALE.unsigned_abs());
         }
         Ok(sum)
     }

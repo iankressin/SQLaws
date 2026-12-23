@@ -13,7 +13,8 @@ mod numeric;
 
 use numeric::{alloc_numeric, numeric_cell_domain};
 pub(crate) use numeric::{
-    decimal_refinement_constraints, output_magnitude_constraints, unconstrained_numeric_cells,
+    decimal_refinement_constraints, output_magnitude_constraints, short_decimal_constraints,
+    unconstrained_numeric_cells,
 };
 
 pub(crate) fn alloc_input_tables(
@@ -61,7 +62,12 @@ fn alloc_row(
     for (col_idx, col) in schema.columns.iter().enumerate() {
         let col_prefix = column_prefix(&row_prefix, col_idx, &col.name);
         let is_null = Bool::new_const(format!("{col_prefix}__null"));
-        let val = alloc_value(col.ty.sql, is_null, &col_prefix);
+        let val = alloc_value(
+            col.ty,
+            is_null,
+            &col_prefix,
+            domain.numeric_domain().unconstrained_scale(),
+        );
         if !col.nullable {
             constraints.push(present.implies(val.is_null().not()));
         }
@@ -82,7 +88,7 @@ pub(crate) fn parameter_value(parameter: Parameter) -> SymVal {
     } else {
         Bool::from_bool(false)
     };
-    alloc_value(parameter.ty, is_null, &prefix)
+    alloc_value(parameter.ty.into(), is_null, &prefix, None)
 }
 
 pub(crate) fn parameter_constraints(
@@ -93,17 +99,25 @@ pub(crate) fn parameter_constraints(
     value_domain(value, parameter.ty.into(), &parameter_prefix(parameter.position), domain)
 }
 
-fn alloc_value(ty: SqlType, is_null: Bool, col_prefix: &str) -> SymVal {
+fn alloc_value(
+    ty: ColumnType,
+    is_null: Bool,
+    col_prefix: &str,
+    unconstrained_scale: Option<u16>,
+) -> SymVal {
     let val_name = format!("{col_prefix}__val");
     let int = |is_null| Nullable { is_null, val: Int::new_const(val_name.as_str()) };
-    match ty {
+    match ty.sql {
         SqlType::Int => SymVal::Int(int(is_null)),
         SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
         SqlType::Text => SymVal::Text(int(is_null)),
         SqlType::Date => SymVal::Date(int(is_null)),
         SqlType::Timestamp => SymVal::Timestamp(int(is_null)),
         SqlType::TimestampTz => SymVal::TimestampTz(int(is_null)),
-        SqlType::Numeric => SymVal::Numeric(Nullable { is_null, val: alloc_numeric(col_prefix) }),
+        SqlType::Numeric => {
+            let val = alloc_numeric(col_prefix, ty.typmod, unconstrained_scale);
+            SymVal::Numeric(Nullable { is_null, val })
+        }
         SqlType::Opaque => SymVal::Opaque(int(is_null)),
     }
 }

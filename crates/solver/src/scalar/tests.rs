@@ -274,6 +274,8 @@ fn uninterned_text_and_ill_typed_operands() -> Vec<Expr> {
         lte(token(), null_lit()),
         add(token(), ucol("same_token")),
         sub(token(), int_lit(1)),
+        mul(token(), int_lit(0)),
+        mul(bool_lit(true), numeric_lit("1")),
         add(token(), numeric_lit("1")),
         unary(UnaryOp::Neg, token()),
         unary(UnaryOp::Not, token()),
@@ -302,6 +304,32 @@ fn typed_null_mismatches() -> Vec<Expr> {
             and(typed_null_lit(SqlType::Text), bool_lit(true)),
         ])
         .collect()
+}
+
+#[test]
+fn products_follow_postgresql_for_every_operand_type() {
+    let env = sample_row();
+    let null_int = || typed_null_lit(SqlType::Int);
+    for (expr, expected) in [
+        (mul(int_lit(-3), int_lit(4)), Some(-12)),
+        (mul(ucol("five"), ucol("five")), Some(25)),
+        (mul(ucol("null_int"), int_lit(0)), None),
+        (mul(int_lit(0), null_lit()), None),
+        (mul(null_int(), null_int()), None),
+    ] {
+        env.assert_value(&expr, &int_val(expected));
+    }
+    for (expr, expected) in [
+        (mul(ucol("five"), ucol("amount")), Some("7.5")),
+        (mul(ucol("amount"), numeric_lit("-0.5")), Some("-0.75")),
+        (mul(int_lit(-2), numeric_lit("Infinity")), Some("-Infinity")),
+        (mul(numeric_lit("-Infinity"), int_lit(0)), Some("NaN")),
+        (mul(int_lit(0), numeric_lit("NaN")), Some("NaN")),
+        (mul(null_lit(), numeric_lit("0")), None),
+        (mul(numeric_lit("NaN"), typed_null_lit(SqlType::Int)), None),
+    ] {
+        env.assert_value(&expr, &numeric_val(expected));
+    }
 }
 
 #[test]
@@ -358,4 +386,128 @@ fn arithmetic_follows_postgresql_and_uninterned_or_ill_typed_operands_are_intern
     ] {
         assert_invariant_err(&env.predicate(&predicate));
     }
+}
+
+fn fixed(precision: u16, scale: i16) -> UnaryOp {
+    UnaryOp::CastToNumeric(NumericTypmod::new(precision, scale).expect("a valid typmod"))
+}
+
+#[test]
+fn rounding_casts_round_half_away_from_zero_and_keep_null_and_nan() {
+    let env = sample_row();
+    for (operand, expected) in [
+        ("2.5", 3),
+        ("-2.5", -3),
+        ("2.4", 2),
+        ("-2.4", -2),
+        ("0.5", 1),
+        ("-0.5", -1),
+        ("0.499999", 0),
+        ("7", 7),
+        ("99999999999999999.5", 100_000_000_000_000_000),
+    ] {
+        let cast = unary(UnaryOp::CastToInt, numeric_lit(operand));
+        env.assert_value(&cast, &int_val(Some(expected)));
+    }
+    for (cast, operand, expected) in [
+        (fixed(3, 2), "1.005", "1.01"),
+        (fixed(3, 2), "-1.005", "-1.01"),
+        (fixed(3, 2), "1.0049", "1"),
+        (fixed(3, 2), "9.994", "9.99"),
+        (fixed(3, 2), "-9.994", "-9.99"),
+        (fixed(3, 2), "NaN", "NaN"),
+        (fixed(2, -3), "12500", "13000"),
+        (fixed(2, -3), "-12500", "-13000"),
+        (fixed(2, -3), "499", "0"),
+        (fixed(2, 4), "0.00985", "0.0099"),
+        (fixed(1000, 1000), "0.5", "0.5"),
+    ] {
+        env.assert_value(&unary(cast, numeric_lit(operand)), &numeric_val(Some(expected)));
+    }
+    for null in [null_lit(), typed_null_lit(SqlType::Numeric)] {
+        env.assert_value(&unary(UnaryOp::CastToInt, null.clone()), &int_val(None));
+        env.assert_value(&unary(fixed(3, 2), null), &numeric_val(None));
+    }
+}
+
+#[test]
+fn a_cast_raises_exactly_where_the_type_cannot_hold_the_rounded_value() {
+    let raises = |cast: &UnaryOp, value: Option<&str>| {
+        eval_z3_bool(&super::cast_error(cast, &numeric_val(value)).expect("a numeric operand"))
+    };
+    let domain = TextDomain::from_plans([]);
+    let cx = ScalarCx::new(&domain);
+    for (cast, held, too_large) in [
+        (UnaryOp::CastToInt, "123456789012345678901234567890.5", None),
+        (fixed(3, 2), "9.994", Some("9.995")),
+        (fixed(3, 2), "-9.994", Some("-9.995")),
+        (fixed(2, -3), "99499", Some("99500")),
+        (fixed(2, 4), "0.00994", Some("0.00995")),
+    ] {
+        assert!(!raises(&cast, None), "{cast:?} of NULL");
+        assert!(!raises(&cast, Some(held)), "{cast:?} of {held}");
+        assert_eq!(raises(&cast, Some("NaN")), cast == UnaryOp::CastToInt, "{cast:?} of NaN");
+        for value in too_large.into_iter().chain(["Infinity", "-Infinity"]) {
+            assert!(raises(&cast, Some(value)), "{cast:?} of {value}");
+            let stand_in = super::eval_unary(&cast, Some(&numeric_val(Some(value))), &cx)
+                .expect("a cast has a value")
+                .expect("a cast has a type");
+            assert!(!eval_z3_bool(stand_in.is_null()), "{cast:?} of {value} is not NULL");
+        }
+    }
+    for op in [UnaryOp::Not, UnaryOp::Neg, UnaryOp::IsNull, UnaryOp::IsNotNull] {
+        assert!(!raises(&op, Some("NaN")), "{op:?} raises no error");
+    }
+}
+
+#[test]
+fn only_a_value_known_to_fit_the_scale_skips_rounding() {
+    let three = Real::from_rational(3, 1);
+    let cents = |scale| {
+        let units = Int::new_const("units").to_real() / Real::from_rational(100, 1);
+        SymNumericVal::finite(units, Some(scale))
+    };
+    let unchanged = cents(2).round_to_typmod(NumericTypmod::new(40, 2).unwrap());
+    let raises = cents(2).typmod_cast_raises(NumericTypmod::new(40, 2).unwrap());
+    assert_unsat([raises.not(), unchanged.finite.eq(&cents(2).finite).not()]);
+    let rounded = |value: &SymNumericVal| value.round_to_typmod(NumericTypmod::new(40, 0).unwrap());
+    for (left, right, expected) in [("1.5", "1", "3"), ("1", "1.5", "3"), ("2", "0.5", "3")] {
+        assert_numeric_eq(&rounded(&numeric_sym(left).add(&numeric_sym(right))), expected);
+        assert_numeric_eq(&rounded(&numeric_sym(left).sub(&numeric_sym(right).negate())), expected);
+    }
+    let whole = SymNumeric::non_null(numeric_sym("3"));
+    let half = SymNumeric::non_null(numeric_sym("2.5"));
+    for (take, new, old) in [(true, &half, &whole), (false, &whole, &half)] {
+        let chosen = SymNumeric::ite(&Bool::from_bool(take), new, old);
+        assert_numeric_eq(&rounded(&chosen.val), "3");
+        assert!(eval_z3_bool(&chosen.val.round_to_int().to_real().eq(&three)));
+    }
+}
+
+#[test]
+fn a_rounded_value_is_the_nearest_one_away_from_zero_and_fits_the_precision() {
+    let x = SymNumericVal::finite(Real::new_const("x"), None);
+    let operand = SymVal::Numeric(SymNumeric::non_null(x.clone()));
+    let half = Real::from_rational(1, 2);
+    let domain = TextDomain::from_plans([]);
+    let cx = ScalarCx::new(&domain);
+    let whole = super::eval_unary(&UnaryOp::CastToInt, Some(&operand), &cx).unwrap().unwrap();
+    let whole = whole.as_int().unwrap().val.to_real();
+    let distance = &x.finite - &whole;
+    let near = Bool::and(&[distance.le(&half), distance.ge(half.unary_minus())]);
+    let away_from_zero = Bool::and(&[
+        x.finite.gt(real_zero()).implies(distance.lt(&half)),
+        x.finite.lt(real_zero()).implies(distance.gt(half.unary_minus())),
+    ]);
+    assert_unsat([Bool::and(&[near, away_from_zero]).not()]);
+
+    let raises = super::cast_error(&fixed(3, 2), &operand).unwrap();
+    let cents = super::eval_unary(&fixed(3, 2), Some(&operand), &cx).unwrap().unwrap();
+    let cents = &cents.as_numeric().unwrap().val.finite;
+    let distance = &x.finite - cents;
+    let half_cent = Real::from_rational(1, 200);
+    let near = Bool::and(&[distance.le(&half_cent), distance.ge(half_cent.unary_minus())]);
+    assert_unsat([Bool::or(&[&raises, &near]).not()]);
+    let limit = Real::from_rational(999, 100);
+    assert_unsat([Bool::or(&[cents.gt(&limit), cents.lt(limit.unary_minus())])]);
 }

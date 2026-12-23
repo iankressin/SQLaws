@@ -196,8 +196,9 @@ impl TimeTerms {
         read.chain(nearby).collect()
     }
 
-    pub(crate) fn into_facts(self) -> Vec<Bool> {
-        self.facts.into_inner()
+    /// The facts added since the last call.
+    pub(crate) fn take_facts(&self) -> Vec<Bool> {
+        self.facts.take()
     }
 
     fn month_of(&self, day: &Int) -> Month {
@@ -332,17 +333,19 @@ impl TimeTerms {
         let is_infinite = limits.is_infinite(&source.val);
         let micros = &source.val * limits.micros_per_unit;
         let finite = self.field(field, &micros, &limits.calendar_day(&source.val));
+        let scale = Some(fractional_digits(field));
         if !field.grows_without_bound() {
             let is_null = Bool::or(&[&source.is_null, &is_infinite]);
-            return SymNumeric { is_null, val: SymNumericVal::finite(finite) };
+            return SymNumeric { is_null, val: SymNumericVal::finite(finite, scale) };
         }
         let infinity = source
             .val
             .eq(int(limits.infinity))
             .ite(&NumericKind::Infinity.ast(), &NumericKind::NegInfinity.ast());
-        let kind = is_infinite.ite(&infinity, &NumericKind::Finite.ast());
         let finite = is_infinite.ite(&crate::z3_ops::real_zero(), &finite);
-        SymNumeric { is_null: source.is_null.clone(), val: SymNumericVal { kind, finite } }
+        let mut val = SymNumericVal::finite(finite, scale);
+        val.kind = is_infinite.ite(&infinity, &NumericKind::Finite.ast());
+        SymNumeric { is_null: source.is_null.clone(), val }
     }
 
     fn field(&self, field: TimeField, micros: &Int, day: &Int) -> Real {
@@ -370,6 +373,24 @@ impl TimeTerms {
             TimeField::Milliseconds => whole(within(MINUTE)) / Real::from_rational(1_000, 1),
             TimeField::Microseconds => whole(within(MINUTE)),
         }
+    }
+}
+
+/// The most fractional digits a value of `field` has.
+const fn fractional_digits(field: TimeField) -> i16 {
+    match field {
+        TimeField::Epoch | TimeField::Second => 6,
+        TimeField::Milliseconds => 3,
+        TimeField::Year
+        | TimeField::Quarter
+        | TimeField::Month
+        | TimeField::Day
+        | TimeField::DayOfWeek
+        | TimeField::IsoDayOfWeek
+        | TimeField::DayOfYear
+        | TimeField::Hour
+        | TimeField::Minute
+        | TimeField::Microseconds => 0,
     }
 }
 

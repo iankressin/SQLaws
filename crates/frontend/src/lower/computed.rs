@@ -127,6 +127,9 @@ impl Lowerer<'_> {
     }
 
     fn moment(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<Option<Moment>> {
+        if self.repeated_key(expr, cx).is_some() {
+            return Ok(None);
+        }
         if let Expr::BinaryOp { left, op, right } = expr {
             let is_minus = *op == BinaryOperator::Minus;
             if !is_minus && *op != BinaryOperator::Plus {
@@ -383,7 +386,7 @@ impl Lowerer<'_> {
         let operand = unwrap_nested(operand);
         let column = self.bind_column(operand, cx.names)?;
         let source = if let Some(column) = &column {
-            let declared = cx.scope.resolve(&column.target).ok().map(|source| source.ty.sql);
+            let declared = sql_type(cx.scope, &column.target);
             let is_converted = declared
                 .and_then(TemporalType::from_sql_type)
                 .is_some_and(|source| source != ty && target.rounding.is_none());

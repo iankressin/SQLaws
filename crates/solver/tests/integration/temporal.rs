@@ -245,7 +245,7 @@ fn only_rows_that_reach_a_computed_time_must_keep_it_in_range() {
     let next = || next_day(qcol("a", "seen_at"));
     let (direction, nulls) = (SortDirection::Desc, NullPlacement::Last);
     let keys = vec![OrderKey { expr: next(), direction, nulls }];
-    let limit = OrderedLimit { id: LimitId(0), count: 1, keys };
+    let limit = OrderedLimit { id: LimitId(0), partition: Vec::new(), count: 1, keys };
     let newest = RelationalExpression::Limit { input: Box::new(early("a")), limit };
     let shifted = project(early("a"), vec![(qcol("a", "id"), "id"), (next(), "next")]);
     let moved_on = filter(early("a"), gt(next(), qcol("a", "seen_at")));

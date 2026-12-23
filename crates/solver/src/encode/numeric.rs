@@ -4,15 +4,29 @@ use z3::ast::{Ast, Bool, Int, Real};
 
 use crate::domain::{DecimalRefinement, InputDomain, NumericDomain};
 use crate::error::Result;
-use crate::sym::{NumericKind, SymInputs, SymNumericVal, SymTable, lookup_table};
+use crate::sym::{
+    FractionalDigits, NumericKind, SHORT_FRACTIONAL_DIGITS, SymInputs, SymNumericVal, SymTable,
+    lookup_table,
+};
 use crate::z3_ops::{pow10_int, real_zero};
 
 use super::{column_prefix, row_prefix, table_prefix};
 
-pub(super) fn alloc_numeric(col_prefix: &str) -> SymNumericVal {
+/// The variables of one cell. [`numeric_cell_domain`] holds it to the scale of `typmod`.
+pub(super) fn alloc_numeric(
+    col_prefix: &str,
+    typmod: Option<NumericTypmod>,
+    unconstrained_scale: Option<u16>,
+) -> SymNumericVal {
+    let scale = typmod.map(|typmod| typmod.scale().max(0).unsigned_abs()).or(unconstrained_scale);
+    let digits = scale.map_or(FractionalDigits::UNCONSTRAINED, |scale| {
+        FractionalDigits::at_most(u32::from(scale))
+    });
     SymNumericVal {
         kind: Int::new_const(format!("{col_prefix}__kind")),
         finite: Real::new_const(format!("{col_prefix}__val")),
+        scale: typmod.map(NumericTypmod::scale),
+        digits,
     }
 }
 
@@ -94,6 +108,15 @@ pub(crate) fn unconstrained_numeric_cells<'a>(
         }
     }
     Ok(cells)
+}
+
+pub(crate) fn short_decimal_constraints(cells: &[(String, &SymNumericVal)]) -> Vec<Bool> {
+    let shift = Real::from_int(&pow10_int(SHORT_FRACTIONAL_DIGITS));
+    let on_grid = |(prefix, cell): &(String, &SymNumericVal)| {
+        let unscaled = Int::new_const(format!("{prefix}__short"));
+        Real::mul(&[&cell.finite, &shift]).eq(Real::from_int(&unscaled))
+    };
+    cells.iter().map(on_grid).collect()
 }
 
 // PostgreSQL: unconstrained numeric holds at most 16383 fractional digits and fewer than 131072

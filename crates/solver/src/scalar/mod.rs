@@ -2,7 +2,9 @@ mod time;
 
 pub(crate) use time::ScalarCx;
 
-use sqlws_ir::{BinaryOp, Literal, OutputSchema, ScalarExpression, SortDirection, UnaryOp};
+use sqlws_ir::{
+    BinaryOp, Literal, OutputSchema, ScalarExpression, SortDirection, SqlType, UnaryOp,
+};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
@@ -85,8 +87,29 @@ fn eval_unary(op: &UnaryOp, val: Option<&SymVal>, cx: &ScalarCx<'_>) -> Result<O
         UnaryOp::IsNotNull => SymVal::Bool(SymBool::non_null(is_null().not())),
         UnaryOp::Not => SymVal::Bool(coerce_bool(val)?.kleene_not()),
         UnaryOp::Neg => eval_negation(val)?,
+        UnaryOp::CastToInt => SymVal::Int(numeric_operand(val)?.map(SymNumericVal::round_to_int)),
+        UnaryOp::CastToNumeric(typmod) => {
+            SymVal::Numeric(numeric_operand(val)?.map(|number| number.round_to_typmod(*typmod)))
+        }
         UnaryOp::Time(op) => cx.times.eval(op, val)?,
     }))
+}
+
+fn numeric_operand(val: Option<&SymVal>) -> Result<SymNumeric> {
+    val.map_or_else(|| Ok(SymNumeric::null()), |v| v.as_numeric().cloned())
+}
+
+/// Whether `op` raises an error on `operand`. [`eval_scalar`] gives such a cast a non-NULL value.
+pub(crate) fn cast_error(op: &UnaryOp, operand: &SymVal) -> Result<Bool> {
+    let raises = match op {
+        UnaryOp::CastToInt => operand.as_numeric()?.val.int_cast_raises(),
+        UnaryOp::CastToNumeric(typmod) => operand.as_numeric()?.val.typmod_cast_raises(*typmod),
+        UnaryOp::Not | UnaryOp::Neg | UnaryOp::IsNull | UnaryOp::IsNotNull | UnaryOp::Time(_) => {
+            return Ok(Bool::from_bool(false));
+        }
+    };
+    // SQL: a cast of NULL is NULL.
+    Ok(Bool::and(&[&operand.is_null().not(), &raises]))
 }
 
 fn eval_negation(val: Option<&SymVal>) -> Result<SymVal> {
@@ -118,7 +141,12 @@ fn eval_binary(
         BinaryOp::Like | BinaryOp::ILike => SymVal::Bool(eval_pattern(op, l, r, domain)?),
         BinaryOp::Add => eval_arithmetic(l, r, Arithmetic::Add)?,
         BinaryOp::Sub => eval_arithmetic(l, r, Arithmetic::Sub)?,
+        BinaryOp::Mul => eval_arithmetic(l, r, Arithmetic::Mul)?,
         BinaryOp::Coalesce => eval_coalesce(l, r)?,
+        BinaryOp::When => {
+            let value = r.cloned().unwrap_or_else(|| SymVal::null_of_type(SqlType::Text));
+            value.null_unless(&coerce_bool(l)?.is_true())
+        }
     }))
 }
 
@@ -215,6 +243,7 @@ impl Comparison {
 enum Arithmetic {
     Add,
     Sub,
+    Mul,
 }
 
 impl Arithmetic {
@@ -222,13 +251,15 @@ impl Arithmetic {
         match self {
             Self::Add => left + right,
             Self::Sub => left - right,
+            Self::Mul => left * right,
         }
     }
 
-    fn numerics(self, left: &SymNumericVal, right: &SymNumericVal) -> SymNumericVal {
+    fn numerics(self, left: &SymNumericVal, right: &SymNumericVal) -> Result<SymNumericVal> {
         match self {
-            Self::Add => left.add(right),
-            Self::Sub => left.sub(right),
+            Self::Add => Ok(left.add(right)),
+            Self::Sub => Ok(left.sub(right)),
+            Self::Mul => left.mul(right),
         }
     }
 }
@@ -253,14 +284,14 @@ impl NumericOperands {
     fn combine<T>(
         self,
         null: fn() -> Nullable<T>,
-        op: impl FnOnce(&SymNumericVal, &SymNumericVal) -> T,
-    ) -> Nullable<T> {
+        op: impl FnOnce(&SymNumericVal, &SymNumericVal) -> Result<T>,
+    ) -> Result<Nullable<T>> {
         match self {
-            Self::UntypedNull => null(),
-            Self::Pair(left, right) => Nullable {
+            Self::UntypedNull => Ok(null()),
+            Self::Pair(left, right) => Ok(Nullable {
                 is_null: Bool::or(&[&left.is_null, &right.is_null]),
-                val: op(&left.val, &right.val),
-            },
+                val: op(&left.val, &right.val)?,
+            }),
         }
     }
 }
@@ -293,7 +324,7 @@ fn eval_ordering(
     comparison: Comparison,
 ) -> Result<SymBool> {
     if let Some(operands) = NumericOperands::detect(left, right)? {
-        return Ok(operands.combine(SymBool::null, |l, r| comparison.numerics(l, r)));
+        return operands.combine(SymBool::null, |l, r| Ok(comparison.numerics(l, r)));
     }
     if let (Some(left), Some(right)) = (left, right) {
         left.require_same_type(right)?;
@@ -309,7 +340,7 @@ fn eval_arithmetic(
     arithmetic: Arithmetic,
 ) -> Result<SymVal> {
     if let Some(operands) = NumericOperands::detect(left, right)? {
-        let result = operands.combine(SymNumeric::null, |l, r| arithmetic.numerics(l, r));
+        let result = operands.combine(SymNumeric::null, |l, r| arithmetic.numerics(l, r))?;
         return Ok(SymVal::Numeric(result));
     }
     let result =
@@ -319,7 +350,7 @@ fn eval_arithmetic(
 
 fn eval_eq(left: Option<&SymVal>, right: Option<&SymVal>) -> Result<SymBool> {
     if let Some(operands) = NumericOperands::detect(left, right)? {
-        return Ok(operands.combine(SymBool::null, SymNumericVal::equals));
+        return operands.combine(SymBool::null, |l, r| Ok(l.equals(r)));
     }
     let (Some(left), Some(right)) = (left, right) else {
         return Ok(SymBool::null());
@@ -391,5 +422,34 @@ mod coalesce_tests {
             assert_same_val(&value, &expected);
         }
         assert!(eval_coalesce(Some(&numeric_val(None)), Some(&int_val(Some(0)))).is_err());
+    }
+
+    #[test]
+    fn a_conditional_value_is_null_unless_its_condition_is_true() {
+        let domain = TextDomain::from_plans([]);
+        let when = |condition: Option<&SymVal>, value: Option<&SymVal>| {
+            eval_binary(BinaryOp::When, condition, value, &domain).unwrap().unwrap()
+        };
+        let ordered = |value| SymInt { is_null: Bool::from_bool(false), val: Int::from_i64(value) };
+        for value in [
+            int_val(Some(3)),
+            text_val(Some(7)),
+            bool_val(Some(false)),
+            numeric_val(Some("NaN")),
+            SymVal::Date(ordered(1)),
+            SymVal::Timestamp(ordered(2)),
+            SymVal::TimestampTz(ordered(3)),
+            SymVal::Opaque(ordered(4)),
+        ] {
+            let null = SymVal::null_of_type(value.sql_type());
+            assert_same_val(&when(Some(&bool_val(Some(true))), Some(&value)), &value);
+            assert_same_val(&when(Some(&bool_val(Some(true))), Some(&null)), &null);
+            for skipped in [Some(bool_val(Some(false))), Some(bool_val(None)), None] {
+                assert_same_val(&when(skipped.as_ref(), Some(&value)), &null);
+            }
+        }
+        assert_same_val(&when(Some(&bool_val(Some(true))), None), &text_val(None));
+        let mistyped = eval_binary(BinaryOp::When, Some(&int_val(Some(1))), None, &domain);
+        assert!(mistyped.is_err());
     }
 }

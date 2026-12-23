@@ -34,7 +34,7 @@ pub(super) enum OperatorKind {
     Containment { element: Side },
 }
 
-const BINARY_OPERATORS: [(BinaryOperator, OperatorKind); 12] = [
+const BINARY_OPERATORS: [(BinaryOperator, OperatorKind); 13] = [
     (BinaryOperator::Eq, OperatorKind::Comparison(ComparisonOp::Eq)),
     (BinaryOperator::NotEq, OperatorKind::Comparison(ComparisonOp::Neq)),
     (BinaryOperator::Lt, OperatorKind::Comparison(ComparisonOp::Lt)),
@@ -45,6 +45,7 @@ const BINARY_OPERATORS: [(BinaryOperator, OperatorKind); 12] = [
     (BinaryOperator::Or, OperatorKind::Logical(BinaryOp::Or)),
     (BinaryOperator::Plus, OperatorKind::Arithmetic(BinaryOp::Add)),
     (BinaryOperator::Minus, OperatorKind::Arithmetic(BinaryOp::Sub)),
+    (BinaryOperator::Multiply, OperatorKind::Arithmetic(BinaryOp::Mul)),
     (BinaryOperator::ArrowAt, OperatorKind::Containment { element: Side::Left }),
     (BinaryOperator::AtArrow, OperatorKind::Containment { element: Side::Right }),
 ];

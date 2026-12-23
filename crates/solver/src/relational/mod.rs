@@ -1,12 +1,14 @@
 mod aggregate;
 mod average;
+mod cast_errors;
 mod limit;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    BinaryOp, JoinKind, OutputSchema, ProjectionItem, RelationalExpression, ScalarExpression,
-    SqlType, join_schema, project_schema, rename_schema, scan_qualifier,
+    BinaryOp, ColumnRef, JoinKind, OutputSchema, ProjectionItem, RelationalExpression,
+    ScalarExpression, SqlType, join_schema, project_schema, rename_schema, scan_qualifier,
+    union_all_schema,
 };
 use z3::ast::{Bool, Int};
 
@@ -14,6 +16,8 @@ use crate::error::{Result, SolverError};
 use crate::scalar::{ScalarCx, eval_predicate, eval_scalar};
 use crate::sym::{SymInputs, SymInt, SymRow, SymTable, SymVal, lookup_table, sum_ints};
 use crate::z3_ops::{try_and, z3_or, z3_sum_ints};
+
+pub(crate) use cast_errors::encode_cast_errors;
 
 /// Maps output positions to the original GROUP BY positions. Two aliases of
 /// the same column still account for only one component of the key.
@@ -52,22 +56,22 @@ impl GroupKey {
         if self.width == 0 || self.columns.len() < self.width {
             return Ok(false);
         }
-        let right_position = |column| schema.position(column).map(|i| i.checked_sub(left_width));
+        let right_position =
+            |column: &ColumnRef| schema.position(column).map(|i| i.checked_sub(left_width));
+        let key_position = |column: &ScalarExpression, value: &ScalarExpression| {
+            let ScalarExpression::Column(column) = column else { return Ok(None) };
+            let reads = value.columns().into_iter().map(right_position);
+            let reads_left = reads.collect::<Result<Vec<_>, _>>()?.iter().all(Option::is_none);
+            Ok::<_, SolverError>(right_position(column)?.filter(|_| reads_left))
+        };
         let mut covered = BTreeSet::new();
         for conjunct in on.conjuncts() {
             let ScalarExpression::Binary { op: BinaryOp::Eq, left, right } = conjunct else {
                 continue;
             };
-            let (ScalarExpression::Column(a), ScalarExpression::Column(b)) =
-                (left.as_ref(), right.as_ref())
-            else {
-                continue;
-            };
-            if let (Some(i), None) | (None, Some(i)) = (right_position(a)?, right_position(b)?)
-                && let Some(&key) = self.columns.get(&i)
-            {
-                covered.insert(key);
-            }
+            let positions = [key_position(left, right)?, key_position(right, left)?];
+            let keys = positions.into_iter().flatten().filter_map(|i| self.columns.get(&i));
+            covered.extend(keys.copied());
         }
         Ok(covered.len() == self.width)
     }
@@ -106,6 +110,9 @@ fn encode_with_group_key(
             let left_table = encode_input(left)?;
             let right_table = encode_with_group_key(right, inputs, cx)?;
             encode_join(*kind, left_table, &right_table, on, cx)
+        }
+        RelationalExpression::UnionAll { left, right } => {
+            encode_union_all(encode_input(left)?, encode_input(right)?)
         }
         RelationalExpression::Aggregate { input, group_by, aggregates } => {
             key = GroupKey::new(group_by.len());
@@ -181,14 +188,14 @@ fn encode_join(
     let schema = join_schema(kind, left.schema.clone(), right.schema.clone(), on)?;
     let unique_match =
         kind == JoinKind::Left && right_key.covered_by(on, &schema, left.schema.columns.len())?;
-    let combined = join_schema(JoinKind::Inner, left.schema, right.schema.clone(), on)?;
-    let right_nulls = match kind {
-        JoinKind::Inner | JoinKind::Semi | JoinKind::Anti => Vec::new(),
-        JoinKind::Left => {
-            right.schema.columns.iter().map(|col| SymVal::null_of_type(col.ty.sql)).collect()
-        }
+    let (left_nulls, right_nulls) = match kind {
+        JoinKind::Inner | JoinKind::Semi | JoinKind::Anti => (Vec::new(), Vec::new()),
+        JoinKind::Left => (Vec::new(), null_row(&right.schema)),
+        JoinKind::Full => (null_row(&left.schema), null_row(&right.schema)),
     };
+    let combined = join_schema(JoinKind::Inner, left.schema, right.schema.clone(), on)?;
     let mut rows = Vec::new();
+    let mut right_matches = vec![Vec::new(); right.rows.len()];
     for mut l_row in left.rows {
         let mut match_conds = Vec::with_capacity(right.rows.len());
         for r_row in &right.rows {
@@ -197,18 +204,23 @@ fn encode_join(
             cx.times.require_in_range(&Bool::and(&[&l_row.present, &r_row.present]));
             let present = match kind {
                 JoinKind::Inner => Bool::and(&[&l_row.present, &r_row.present, &cond]),
-                JoinKind::Left if !unique_match => {
+                JoinKind::Left | JoinKind::Full if !unique_match => {
                     let matched = Bool::and(&[&r_row.present, &cond]);
                     let present = Bool::and(&[&l_row.present, &matched]);
                     match_conds.push(matched);
                     present
                 }
-                JoinKind::Left | JoinKind::Semi | JoinKind::Anti => {
+                JoinKind::Left | JoinKind::Full | JoinKind::Semi | JoinKind::Anti => {
                     match_conds.push(Bool::and(&[&r_row.present, &cond]));
                     continue;
                 }
             };
             rows.push(SymRow { present, vals });
+        }
+        if kind == JoinKind::Full {
+            for (matches, matched) in right_matches.iter_mut().zip(&match_conds) {
+                matches.push(Bool::and(&[&l_row.present, matched]));
+            }
         }
         match kind {
             JoinKind::Inner => {}
@@ -217,7 +229,7 @@ fn encode_join(
                 l_row.vals.extend(select_match(right, &match_conds, &right_nulls)?);
                 rows.push(l_row);
             }
-            JoinKind::Left => {
+            JoinKind::Left | JoinKind::Full => {
                 // SQL: LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
                 let present = Bool::and(&[&l_row.present, &z3_or(&match_conds).not()]);
                 rows.push(SymRow { present, vals: [l_row.vals.as_slice(), &right_nulls].concat() });
@@ -230,7 +242,26 @@ fn encode_join(
             }
         }
     }
+    if kind == JoinKind::Full {
+        rows.extend(unmatched_right_rows(&right.rows, &right_matches, &left_nulls));
+    }
     Ok(SymTable { schema, rows })
+}
+
+fn unmatched_right_rows(
+    right: &[SymRow],
+    matches: &[Vec<Bool>],
+    left_nulls: &[SymVal],
+) -> impl Iterator<Item = SymRow> {
+    // SQL: FULL JOIN also emits one row with NULL-padded left columns when no left-hand row satisfies ON.
+    right.iter().zip(matches).map(move |(row, matches)| SymRow {
+        present: Bool::and(&[&row.present, &z3_or(matches).not()]),
+        vals: [left_nulls, &row.vals].concat(),
+    })
+}
+
+fn null_row(schema: &OutputSchema) -> Vec<SymVal> {
+    schema.columns.iter().map(|col| SymVal::null_of_type(col.ty.sql)).collect()
 }
 
 fn select_match(right: &SymTable, matches: &[Bool], nulls: &[SymVal]) -> Result<Vec<SymVal>> {
@@ -250,6 +281,13 @@ fn select_match(right: &SymTable, matches: &[Bool], nulls: &[SymVal]) -> Result<
             .try_fold(null.clone(), |old, (row, take)| SymVal::ite(take, row.val(index)?, &old))
     };
     nulls.iter().enumerate().map(select).collect()
+}
+
+fn encode_union_all(left: SymTable, right: SymTable) -> Result<SymTable> {
+    let schema = union_all_schema(&left.schema, &right.schema)?;
+    // SQL: UNION ALL never merges rows, so each slot of either input keeps its own presence.
+    let rows = left.rows.into_iter().chain(right.rows).collect();
+    Ok(SymTable { schema, rows })
 }
 
 pub(crate) fn encode_distinct(input: &SymTable) -> Result<SymTable> {

@@ -128,7 +128,7 @@ fn assert_agrees(op: &TimeOp, cells: &[CellValue]) {
         };
         differences.push(same.not());
     }
-    let facts = cx.times.into_facts();
+    let facts = cx.times.take_facts();
     assert_eq!(check(&facts, []), SatResult::Sat, "{op:?}");
     assert_eq!(check(&facts, [z3_or(&differences)]), SatResult::Unsat, "{op:?}");
 }
@@ -138,7 +138,7 @@ fn assert_out_of_range(op: &TimeOp, cell: &CellValue) {
     let cx = ScalarCx::new(&domain);
     cx.times.eval(op, Some(&symbolic(cell))).unwrap();
     cx.times.require_in_range(&Bool::from_bool(true));
-    assert_eq!(check(&cx.times.into_facts(), []), SatResult::Unsat, "{op:?} {cell:?}");
+    assert_eq!(check(&cx.times.take_facts(), []), SatResult::Unsat, "{op:?} {cell:?}");
 }
 
 fn accepts(op: &TimeOp, cell: &CellValue) -> bool {
@@ -224,7 +224,7 @@ fn a_null_operand_gives_a_null_and_no_range_condition() {
             let actual = cx.times.eval(&op, operand.as_ref()).unwrap();
             assert!(eval_z3_bool(actual.is_null()), "{op:?}");
             cx.times.require_in_range(&Bool::from_bool(true));
-            assert_eq!(check(&cx.times.into_facts(), []), SatResult::Sat, "{op:?}");
+            assert_eq!(check(&cx.times.take_facts(), []), SatResult::Sat, "{op:?}");
         }
     }
 }
@@ -244,7 +244,7 @@ fn assert_equivalent(left: &Expr, right: &Expr) {
     let truth = |expr| crate::scalar::eval_predicate(expr, &schema, &values, &cx).unwrap();
     let differ = truth(left).eq(truth(right)).not();
     cx.times.require_in_range(&Bool::from_bool(true));
-    let facts: Vec<Bool> = cx.times.into_facts().into_iter().chain(finite).collect();
+    let facts: Vec<Bool> = cx.times.take_facts().into_iter().chain(finite).collect();
     assert_eq!(check(&facts, []), SatResult::Sat, "{left} is satisfiable");
     assert_eq!(check(&facts, [differ]), SatResult::Unsat, "{left} equals {right}");
 }

@@ -95,7 +95,7 @@ macro_rules! binary_operators {
 }
 
 binary_operators!(and => And, or => Or, eq => Eq, neq => Neq, gt => Gt, gte => Gte, lt => Lt,
-    lte => Lte, add => Add, sub => Sub);
+    lte => Lte, add => Add, sub => Sub, mul => Mul);
 
 pub(crate) fn filter(
     input: RelationalExpression,
@@ -125,6 +125,13 @@ pub(crate) fn join(
     on: ScalarExpression,
 ) -> RelationalExpression {
     RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on }
+}
+
+pub(crate) fn union_all(
+    left: RelationalExpression,
+    right: RelationalExpression,
+) -> RelationalExpression {
+    RelationalExpression::UnionAll { left: Box::new(left), right: Box::new(right) }
 }
 
 pub(crate) fn aggregate(

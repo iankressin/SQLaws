@@ -110,6 +110,21 @@ WITH hours AS (SELECT date_trunc('hour', instant) AS hour FROM events) SELECT ho
         Project [date_bin(INTERVAL '3600000000 microseconds', instant, TIMESTAMP '2000-01-01 00:00:00') AS hour]
           Scan public.events
   columns: hour timestamptz, n int not null
+## computed_times_in_grouping_keys_and_aggregate_arguments
+SELECT MAX(instant + INTERVAL '1 day') AS due, COUNT(date_trunc('day', instant)) AS n FROM events
+  Project [due AS due, n AS n]
+    Aggregate [aggs: MAX(__expr_0) AS due, COUNT(__expr_1) AS n]
+      Project [((public.events.instant + INTERVAL '18000000000 microseconds') + INTERVAL '86400000000 microseconds') + INTERVAL '-18000000000 microseconds' AS __expr_0, (date_bin(INTERVAL '86400000000 microseconds', (public.events.instant + INTERVAL '18000000000 microseconds'), TIMESTAMP '2000-01-01 00:00:00')) + INTERVAL '-18000000000 microseconds' AS __expr_1]
+        Scan public.events
+  columns: due timestamptz, n int not null
+SELECT date_trunc('day', instant) AS day, date_trunc('day', instant) + INTERVAL '1 day' AS next, COUNT(*) AS n FROM events
+GROUP BY date_trunc('day', instant) HAVING date_trunc('day', instant) > '2026-11-08'
+  Project [__expr_0 AS day, ((__expr_0 + INTERVAL '18000000000 microseconds') + INTERVAL '86400000000 microseconds') + INTERVAL '-18000000000 microseconds' AS next, n AS n]
+    Filter [__expr_0 > TIMESTAMPTZ '2026-11-07 19:00:00+00']
+      Aggregate [group_by: __expr_0; aggs: COUNT(*) AS n]
+        Project [(date_bin(INTERVAL '86400000000 microseconds', (public.events.instant + INTERVAL '18000000000 microseconds'), TIMESTAMP '2000-01-01 00:00:00')) + INTERVAL '-18000000000 microseconds' AS __expr_0]
+          Scan public.events
+  columns: day timestamptz, next timestamptz, n int not null
 ## typed_null_select_lists
 SELECT NULL::date AS d, CAST(NULL AS timestamp(3)) AS ts, NULL::timestamptz AS tz, NULL::int AS i, NULL::bigint AS b,
 NULL::bool AS f, NULL::text AS t, NULL::varchar(5) AS v, NULL AS u, NULL::date::timestamptz AS nested,
@@ -133,6 +148,16 @@ SELECT amount + fee AS a, id + amount AS b, -amount AS c, id + id AS d, 1.5 + 1 
   Project [amount + fee AS a, id + amount AS b, -amount AS c, id + id AS d, NUMERIC '1.5' + 1 AS e, NUMERIC '-1.5' AS f, id - 1 AS g, -(id + fee) AS h]
     Scan public.ledger
   columns: a numeric, b numeric, c numeric, d int not null, e numeric not null, f numeric not null, g int not null, h numeric
+SELECT id * 2 AS a, 2 * id AS b, id * amount AS c, amount * fee AS d, id * id AS e, id + amount * fee AS f, (id + amount) * fee AS g, -id * 1.5 AS h, id * NULL AS i FROM ledger
+  Project [id * 2 AS a, 2 * id AS b, id * amount AS c, amount * fee AS d, id * id AS e, id + (amount * fee) AS f, (id + amount) * fee AS g, (-id) * NUMERIC '1.5' AS h, id * NULL AS i]
+    Scan public.ledger
+  columns: a int not null, b int not null, c numeric, d numeric, e int not null, f numeric, g numeric, h numeric not null, i int
+SELECT SUM(id) * 2 AS doubled, 1.5 * SUM(amount) AS scaled, COUNT(*) * -1 AS negated FROM ledger WHERE id * amount > 10
+  Project [__agg_0 * 2 AS doubled, NUMERIC '1.5' * __agg_1 AS scaled, __agg_2 * (-1) AS negated]
+    Aggregate [aggs: SUM(id) AS __agg_0, SUM(amount) AS __agg_1, COUNT(*) AS __agg_2]
+      Filter [(id * amount) > 10]
+        Scan public.ledger
+  columns: doubled int, scaled numeric, negated int not null
 SELECT id, SUM(amount) AS total, SUM(fee) AS fees, COUNT(fee) AS n FROM ledger GROUP BY id
   Project [id AS id, total AS total, fees AS fees, n AS n]
     Aggregate [group_by: id; aggs: SUM(amount) AS total, SUM(fee) AS fees, COUNT(fee) AS n]
@@ -144,6 +169,44 @@ SELECT SUM(amount) AS total FROM ledger WHERE amount > '0'
       Filter [amount > NUMERIC '0']
         Scan public.ledger
   columns: total numeric
+## casts_of_columns_aggregates_and_group_keys
+SELECT id::numeric AS n, (id + 1)::numeric AS m, id::bigint AS b, (amount + fee)::numeric AS s, flag::bool AS f FROM ledger
+  Project [id + NUMERIC '0' AS n, (id + 1) + NUMERIC '0' AS m, id AS b, amount + fee AS s, flag AS f]
+    Scan public.ledger
+  columns: n numeric not null, m numeric not null, b int not null, s numeric, f bool
+SELECT COUNT(*)::numeric AS n, COALESCE(SUM(id), 0)::int AS s, (SUM(amount) + 1)::numeric AS t FROM ledger
+  Project [__agg_0 + NUMERIC '0' AS n, COALESCE(__agg_1, 0) AS s, __agg_2 + 1 AS t]
+    Aggregate [aggs: COUNT(*) AS __agg_0, SUM(id) AS __agg_1, SUM(amount) AS __agg_2]
+      Scan public.ledger
+  columns: n numeric not null, s int not null, t numeric
+SELECT id::numeric AS n, COUNT(fee)::bigint AS c FROM ledger GROUP BY id
+  Project [id + NUMERIC '0' AS n, __agg_0 AS c]
+    Aggregate [group_by: id; aggs: COUNT(fee) AS __agg_0]
+      Scan public.ledger
+  columns: n numeric not null, c int not null
+SELECT fee::int AS n, (amount + fee)::numeric(12,2) AS s, id::numeric(5,2) AS i, amount::numeric(10,2) AS a FROM ledger
+  Project [CAST(fee AS INT) AS n, CAST(amount + fee AS numeric(12,2)) AS s, CAST(id + NUMERIC '0' AS numeric(5,2)) AS i, amount AS a]
+    Scan public.ledger
+  columns: n int, s numeric, i numeric not null, a numeric
+SELECT amount::int AS n, SUM(fee)::numeric(12,2) AS s, COALESCE(SUM(amount), 0)::bigint AS t, COUNT(*)::numeric(5,0) AS c FROM ledger GROUP BY amount
+  Project [CAST(amount AS INT) AS n, CAST(__agg_0 AS numeric(12,2)) AS s, CAST(COALESCE(__agg_1, NUMERIC '0') AS INT) AS t, CAST(__agg_2 + NUMERIC '0' AS numeric(5,0)) AS c]
+    Aggregate [group_by: amount; aggs: SUM(fee) AS __agg_0, SUM(amount) AS __agg_1, COUNT(*) AS __agg_2]
+      Scan public.ledger
+  columns: n int, s numeric, t int not null, c numeric not null
+SELECT l.id FROM ledger l JOIN events e ON l.amount = e.id::numeric
+  Project [l.id AS id]
+    Join [INNER ON l.amount = (e.id + NUMERIC '0')]
+      Scan public.ledger AS l
+      Scan public.events AS e
+  columns: id int not null
+SELECT id FROM ledger l WHERE EXISTS (SELECT 1 FROM events e WHERE e.id::numeric > l.amount AND l.id::int = e.id)
+  Project [id AS id]
+    Join [SEMI ON ((__sqlws_inner.c0 + NUMERIC '0') > l.amount) AND (l.id = __sqlws_inner.c0)]
+      Scan public.ledger AS l
+      Rename AS __sqlws_inner
+        Project [e.id AS c0, e.label AS c1, e.flag AS c2, e.event_day AS c3, e.local_ts AS c4, e.instant AS c5]
+          Scan public.events AS e
+  columns: id int not null
 ";
 
 #[test]
@@ -397,6 +460,8 @@ NULL::numeric + '1' IS NULL | (NULL::NUMERIC + NUMERIC '1') IS NULL
 (amount + fee) - '2' = 0 | ((amount + fee) - NUMERIC '2') = 0
 (id + amount) + '1.5' = fee | ((id + amount) + NUMERIC '1.5') = fee
 -fee + '1' = amount | ((-fee) + NUMERIC '1') = amount
+amount * '0.5' > fee | (amount * NUMERIC '0.5') > fee
+'0.5' * amount > fee | (NUMERIC '0.5' * amount) > fee
 ## arithmetic_results_take_numeric_type_from_any_numeric_operand
 (amount + fee) = '1.5' | (amount + fee) = NUMERIC '1.5'
 (id + amount) = '1.5' | (id + amount) = NUMERIC '1.5'
@@ -404,6 +469,14 @@ NULL::numeric + '1' IS NULL | (NULL::NUMERIC + NUMERIC '1') IS NULL
 -amount < '0' | (-amount) < NUMERIC '0'
 -(id - fee) >= '-1.25' | (-(id - fee)) >= NUMERIC '-1.25'
 (id + 1.5) = '3' | (id + NUMERIC '1.5') = NUMERIC '3'
+(id * amount) = '1.5' | (id * amount) = NUMERIC '1.5'
+## products_bind_tighter_than_sums_and_comparisons
+id * 2 + 1 > id - 3 * id | ((id * 2) + 1) > (id - (3 * id))
+id * (2 + id) = 8 | (id * (2 + id)) = 8
+id * 2 * id = 8 | ((id * 2) * id) = 8
+id * -1 < 0 | (id * (-1)) < 0
+id * 2 IS NULL | (id * 2) IS NULL
+id * 2 BETWEEN 1 AND 3 * id | ((id * 2) >= 1) AND ((id * 2) <= (3 * id))
 ## integer_and_numeric_operands_compare_and_add_without_rewriting
 id = 1.5 | id = NUMERIC '1.5'
 id < amount | id < amount
@@ -486,10 +559,44 @@ id = 32767.4::smallint | id = 32767
 id = (-32768.5)::bigint | id = -32769
 id = 9223372036854775807.4::bigint | id = 9223372036854775807
 id = (-9223372036854775808.4)::bigint | id = -9223372036854775808
-## plain_numeric_casts_of_numeric_columns_are_no_ops
+## plain_numeric_casts_of_numeric_columns_and_expressions_are_no_ops
 fee::numeric = 1 | fee = 1
 amount::numeric > 0 | amount > 0
 CAST(amount AS decimal) <= fee::dec | amount <= fee
+(fee + 1)::numeric > amount | (fee + 1) > amount
+(-fee)::numeric::numeric < 0 | (-fee) < 0
+COALESCE(amount, 0)::numeric = 1.5 | (COALESCE(amount, NUMERIC '0')) = NUMERIC '1.5'
+## integer_casts_to_numeric_add_a_numeric_zero
+id::numeric > amount | (id + NUMERIC '0') > amount
+CAST(id AS decimal) = 1.5 | (id + NUMERIC '0') = NUMERIC '1.5'
+(id + 1)::numeric < fee | ((id + 1) + NUMERIC '0') < fee
+(-id)::dec IS NULL | ((-id) + NUMERIC '0') IS NULL
+id::numeric::numeric = 1 | (id + NUMERIC '0') = 1
+COALESCE(id, 0)::numeric = 1 | ((COALESCE(id, 0)) + NUMERIC '0') = 1
+-id::numeric = '1.5' | (-(id + NUMERIC '0')) = NUMERIC '1.5'
+id::numeric BETWEEN 0 AND fee | ((id + NUMERIC '0') >= 0) AND ((id + NUMERIC '0') <= fee)
+## casts_that_round_keep_their_target_type
+fee::int = 1 | (CAST(fee AS INT)) = 1
+CAST(fee AS smallint) <> fee::int8 | (CAST(fee AS INT)) != (CAST(fee AS INT))
+(fee + 1)::int > id | (CAST(fee + 1 AS INT)) > id
+(-fee)::int IS NULL | (CAST(-fee AS INT)) IS NULL
+fee::numeric(5,2) = 1.5 | (CAST(fee AS numeric(5,2))) = NUMERIC '1.5'
+CAST(fee AS decimal(5)) > amount | (CAST(fee AS numeric(5,0))) > amount
+amount::numeric(10,3) = amount::numeric(10,2) | (CAST(amount AS numeric(10,3))) = amount
+amount::numeric::numeric(10,2) = 0 | amount = 0
+(amount + 0)::numeric(10,2) = 0 | (CAST(amount + 0 AS numeric(10,2))) = 0
+fee::numeric(5,2)::numeric(5,2)::int = 1 | (CAST(CAST(fee AS numeric(5,2)) AS INT)) = 1
+id::numeric(5,2) = 1.5 | (CAST(id + NUMERIC '0' AS numeric(5,2))) = NUMERIC '1.5'
+(id + 1)::numeric(3,-2) > 0 | (CAST((id + 1) + NUMERIC '0' AS numeric(3,-2))) > 0
+fee::int::numeric = fee | ((CAST(fee AS INT)) + NUMERIC '0') = fee
+## casts_within_the_integer_and_boolean_types_are_no_ops
+id::int = 1 | id = 1
+CAST(id AS bigint) <> id::smallint | id != id
+(id + 1)::int > 0 | (id + 1) > 0
+(id - 1)::int8::int2 = 1 | (id - 1) = 1
+flag::bool | flag
+NOT CAST(flag AS boolean) | NOT flag
+(id = 1)::bool IS NULL | (id = 1) IS NULL
 ";
 
 const OPAQUE_WHERE_CONDITIONS: &str = "
@@ -612,6 +719,8 @@ fee = NULL::numeric(0,0) | NULL | NUMERIC precision 0 must be between 1 and 1000
 fee = NULL::numeric(0) | NULL | NUMERIC precision 0 must be between 1 and 1000
 fee = 'abc'::numeric(1001) | 'abc' | NUMERIC precision 1001 must be between 1 and 1000
 fee = CAST(1 AS decimal(5,1001)) | 1 | NUMERIC scale 1001 must be between -1000 and 1000
+fee = amount::numeric(0) | amount | NUMERIC precision 0 must be between 1 and 1000
+fee = missing::numeric(5,1001) | missing | NUMERIC scale 1001 must be between -1000 and 1000
 fee = 1.5::dec(5,-1001) | 1.5 | NUMERIC scale -1001 must be between -1000 and 1000
 "#;
 
@@ -666,7 +775,7 @@ SELECT id FROM events WHERE instant + INTERVAL '1 day' = 5 | INTERVAL arithmetic
 SELECT id FROM events WHERE id + INTERVAL '1 day' = 1 | INTERVAL arithmetic on a value that is not a date or timestamp | id
 SELECT id FROM events WHERE instant = INTERVAL '1 day' - TIMESTAMPTZ '2026-11-08' | subtracting a value from an INTERVAL | '1 day' - TIMESTAMPTZ '2026-11-08'
 SELECT id FROM events WHERE instant = TIMESTAMPTZ '2026-11-08' + (INTERVAL '1 day' + INTERVAL '1 hour') | arithmetic between two INTERVAL values | '1 day' + INTERVAL '1 hour'
-SELECT id FROM events WHERE instant = TIMESTAMPTZ '2026-11-08' + INTERVAL '1 day' * 2 | binary operator `*` | '1 day' * 2
+SELECT id FROM events WHERE instant = TIMESTAMPTZ '2026-11-08' + INTERVAL '1 day' * 2 | INTERVAL outside date/time arithmetic | '1 day'
 SELECT id FROM events WHERE instant = TIMESTAMPTZ '2026-11-08' + INTERVAL '1 12' DAY TO HOUR | INTERVAL with a field range | '1 12'
 SELECT id FROM events WHERE instant = TIMESTAMPTZ '2026-11-08' + INTERVAL '1.5' SECOND(0) | INTERVAL with a precision | '1.5'
 SELECT id FROM events WHERE instant = TIMESTAMPTZ '2026-11-08' + '1 day'::interval(3) | INTERVAL with a precision | '1 day'
@@ -679,9 +788,6 @@ SELECT id FROM events WHERE date_trunc('day', instant, label) = '2026-11-08' | d
 SELECT id FROM events WHERE date_trunc('day', '2026-11-08') = instant | date_trunc on an untyped literal | '2026-11-08'
 SELECT id FROM events WHERE date_trunc('day', id) = '2026-11-08' | date_trunc on a value that is not a date or timestamp | id
 SELECT id FROM events WHERE date_bin('1 hour', instant, instant) = '2026-11-08' | date_bin with an origin that is not constant | date_bin('1 hour', instant, instant
-SELECT MAX(instant + INTERVAL '1 day') AS due FROM events | non-column argument to MAX | instant + INTERVAL '1 day'
-SELECT COUNT(date_trunc('day', instant)) AS n FROM events | non-column argument to COUNT | date_trunc('day', instant
-SELECT date_trunc('day', instant) AS day, COUNT(*) AS n FROM events GROUP BY date_trunc('day', instant) | GROUP BY expression (only column references are supported) | date_trunc('day', instant
 SELECT id FROM events ORDER BY date_trunc('day', instant) | ORDER BY expression | date_trunc('day', instant
 SELECT id FROM events WHERE instant >= now() - INTERVAL '7 days' | `now`, which depends on the current time | now
 SELECT id FROM events WHERE event_day > CURRENT_DATE - INTERVAL '7 days' | `current_date`, which depends on the current time | CURRENT_DATE
@@ -707,15 +813,22 @@ SELECT NULL::text(5) AS v FROM events | cast to TEXT(5) | NULL
 SELECT '5'::int AS n FROM events | cast of a string literal to INT | '5'
 SELECT 5::bigint AS n FROM events | cast of INT literal to BIGINT | 5
 SELECT TRUE::bool AS f FROM events | cast of BOOL literal to BOOL | TRUE
-SELECT id::bigint AS n FROM events | cast of column `id` to BIGINT | id
 SELECT label::text AS t FROM events | cast of column `label` to TEXT | label
-SELECT (id + 1)::int AS n FROM events | cast of a non-constant expression to INT | id + 1
+SELECT id::text AS t FROM events | cast of column `id` to TEXT | id
+SELECT COUNT(*)::text AS t FROM events | cast of a non-constant expression to TEXT | COUNT
+SELECT label::int AS n FROM events | cast of column `label` to INT | label
+SELECT COALESCE(label, '0')::numeric AS n FROM events | cast of a non-constant expression to NUMERIC | COALESCE(label, '0'
+SELECT flag::int AS n FROM events | cast of column `flag` to INT | flag
+SELECT flag::numeric AS n FROM events | cast of column `flag` to NUMERIC | flag
+SELECT id::bool AS f FROM events | cast of column `id` to BOOL | id
+SELECT event_day::int AS n FROM events | cast of column `event_day` to INT | event_day
+SELECT MAX(instant)::timestamptz AS t FROM events | cast of a non-constant expression to TIMESTAMPTZ | MAX(instant
+SELECT COUNT(*) AS n, (id + 1)::numeric AS m FROM events | ungrouped column `id` in aggregate query | id
 ## unmodelled_numeric_casts_are_unsupported
 SELECT 1.5::text AS t FROM ledger | cast of NUMERIC literal to TEXT | 1.5
-SELECT fee::numeric(5,2) AS n FROM ledger | cast of column `fee` to NUMERIC | fee
-SELECT id::numeric AS n FROM ledger | cast of column `id` to NUMERIC | id
-SELECT fee::int AS n FROM ledger | cast of column `fee` to INT | fee
-SELECT (fee + 1)::numeric AS n FROM ledger | cast of a non-constant expression to NUMERIC | fee + 1
+SELECT fee::text AS t FROM ledger | cast of column `fee` to TEXT | fee
+SELECT (fee + 1)::text AS t FROM ledger | cast of a non-constant expression to TEXT | fee + 1
+SELECT fee::bool AS f FROM ledger | cast of column `fee` to BOOL | fee
 SELECT NULL::decimal unsigned AS n FROM ledger | cast to DECIMAL UNSIGNED | NULL
 SELECT NULL::bignumeric AS n FROM ledger | cast to BIGNUMERIC | NULL
 ## casts_from_opaque_columns_and_to_unmodelled_types_are_rejected
@@ -844,10 +957,17 @@ SELECT id FROM ledger WHERE label = 1.5 | type mismatch in equality comparison: 
 SELECT id FROM ledger WHERE posted_on < fee | type mismatch in ordering comparison: expected DATE, found NUMERIC
 SELECT id FROM ledger WHERE fee + flag = 1 | type mismatch in arithmetic operand: expected NUMERIC, found BOOL
 SELECT id FROM ledger WHERE id + '1.5' = 0 | type mismatch in arithmetic operand: expected INT, found TEXT
+SELECT id FROM ledger WHERE id * '1.5' = 0 | type mismatch in arithmetic operand: expected INT, found TEXT
+SELECT id * flag AS n FROM ledger | type mismatch in arithmetic operand: expected INT, found BOOL
+SELECT label * fee AS n FROM ledger | type mismatch in arithmetic operand: expected NUMERIC, found TEXT
+SELECT posted_on * 2 AS n FROM ledger | type mismatch in arithmetic operand: expected INT, found DATE
+SELECT (label + 1)::int AS n FROM ledger | type mismatch in arithmetic operand: expected INT, found TEXT
+SELECT a.id::numeric AS n FROM ledger a JOIN events e ON a.amount = e.label | type mismatch in equality comparison: expected NUMERIC, found TEXT
 ## opaque_operands_reject_ordering_arithmetic_sum_and_other_types
 SELECT v FROM accounts WHERE id < other_id | type mismatch in ordering comparison: expected INT, found OPAQUE
 SELECT v FROM accounts WHERE id >= v | type mismatch in ordering comparison: expected INT, found OPAQUE
 SELECT id + 1 AS next FROM accounts | type mismatch in arithmetic operand: expected INT, found OPAQUE
+SELECT id * 2 AS doubled FROM accounts | type mismatch in arithmetic operand: expected INT, found OPAQUE
 SELECT id + 'a' AS next FROM accounts | type mismatch in arithmetic operand: expected INT, found OPAQUE
 SELECT -id AS neg FROM accounts | type mismatch in unary negation operand: expected INT, found OPAQUE
 SELECT v FROM accounts WHERE id = label | type mismatch in equality comparison: expected OPAQUE, found TEXT
@@ -956,6 +1076,7 @@ SELECT COALESCE(event_day, '2026-01-01') AS d FROM events | d date not null
 SELECT COALESCE(amount, 0) AS a, COALESCE(-1, fee) AS b FROM ledger | a numeric not null, b numeric not null
 SELECT COALESCE(amount, fee) AS n FROM ledger WHERE COALESCE(flag, false) | n numeric
 SELECT COALESCE(NULL::int, amount) AS n FROM ledger | n numeric
+SELECT COALESCE(amount::int, id) AS n, COALESCE(amount::numeric(5,1), 0) AS m FROM ledger | n int not null, m numeric not null
 SELECT COALESCE(amount, '2.5') + '1' AS n FROM ledger | n numeric not null
 SELECT COALESCE(SUM(id), 0) AS s, COALESCE(MAX(id), 0) AS m FROM ledger WHERE false | s int not null, m int not null
 SELECT COALESCE(SUM(amount), 0) AS s, COALESCE(MAX(amount), 0) AS m FROM ledger | s numeric not null, m numeric not null
@@ -976,6 +1097,8 @@ fn coalesce_preserves_only_matching_declared_numeric_modifiers() {
         ("amount, NULL::numeric(10,2)", fixed),
         ("amount, 0::numeric(10,2)", fixed),
         ("COALESCE(amount, amount), amount", fixed),
+        ("amount, fee::numeric(10,2)", fixed),
+        ("amount, fee::numeric(10,3)", None),
         ("amount, NULL::numeric(10,3)", None),
         ("amount, amount::numeric", None),
         ("amount, fee", None),
@@ -987,6 +1110,33 @@ fn coalesce_preserves_only_matching_declared_numeric_modifiers() {
         let output = lower_ok(SCHEMA, &sql).output_schema;
         assert_eq!(output.columns[0].ty.typmod, expected, "{sql}");
     }
+}
+
+#[test]
+fn computed_aggregate_arguments_keep_integer_width_and_numeric_scale() {
+    assert_outcomes(
+        SCHEMA,
+        "
+WITH t AS (SELECT SUM(id + 1) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s numeric
+WITH t AS (SELECT MAX(id + 1) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s int
+WITH t AS (SELECT MAX(id + 3000000000) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s numeric
+WITH t AS (SELECT id + 3000000000 AS k FROM ledger GROUP BY id + 3000000000) SELECT SUM(k) AS s FROM t | s numeric
+WITH t AS (SELECT id + 1 AS k FROM ledger GROUP BY id + 1) SELECT SUM(k) AS s FROM t | s int
+WITH t AS (SELECT id + NULL::bigint AS k FROM ledger GROUP BY id + NULL::int, id + NULL::bigint) SELECT SUM(k) AS s FROM t | s numeric
+WITH t AS (SELECT id + NULL::int AS k FROM ledger GROUP BY id + NULL::bigint, id + NULL::int) SELECT SUM(k) AS s FROM t | s int
+SELECT AVG(COALESCE(amount, amount)) AS m, SUM(amount + fee) AS s FROM ledger | m numeric, s numeric
+WITH t AS (SELECT MAX(id) FILTER (WHERE id > 1) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s int
+WITH t AS (SELECT SUM(id) FILTER (WHERE id > 1) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s numeric
+SELECT AVG(amount) FILTER (WHERE id > 1) AS m, SUM(amount) FILTER (WHERE id > 1) AS s FROM ledger | m numeric, s numeric
+SELECT AVG(COALESCE(amount, 0)) AS m FROM ledger | unsupported
+SELECT AVG(COALESCE(amount, fee)) AS m FROM ledger | unsupported
+SELECT event_day <= '2026-01-01' AS early, COUNT(*) AS n FROM events GROUP BY event_day <= DATE '2026-01-01' | early bool, n int not null
+",
+    );
+    let query =
+        "SELECT COALESCE(amount, amount) AS k FROM ledger GROUP BY COALESCE(amount, amount)";
+    let scale = Some(sqlws_ir::NumericTypmod::new(10, 2).unwrap());
+    assert_eq!(lower_ok(SCHEMA, query).output_schema.columns[0].ty.typmod, scale);
 }
 
 #[test]
@@ -1008,7 +1158,7 @@ fn coalesce_rejects_invalid_calls_and_unmodeled_conversions() {
         "COALESCE(label, 0)",
         "COALESCE(id, amount)",
         "COALESCE(amount, 'not a number')",
-        "COALESCE(id, amount::int)",
+        "COALESCE(id, amount::numeric(10,0))",
         "COALESCE(amount, 999::numeric(2,0))",
         "COALESCE(id, 1 / 0)",
         "COALESCE(SUM(id), id)",
@@ -1037,6 +1187,9 @@ fn safe_division_binds_one_probe_per_division_with_its_operands() {
         ("SELECT team_id, SUM(score) / COUNT(*) AS rate FROM players GROUP BY team_id", &[2]),
         ("SELECT score / games AS rate FROM players WHERE games <> 0", &[2]),
         ("SELECT amount / NULLIF(games, 1) AS rate FROM players", &[3]),
+        ("SELECT amount::int / games AS rate FROM players", &[2]),
+        ("SELECT score / amount::numeric(12, 2) AS rate FROM players", &[2]),
+        ("SELECT score / NULLIF(amount::int, 0) AS rate FROM players", &[3]),
         ("SELECT (score / NULLIF(games, -1)) AS rate FROM players", &[3]),
         ("SELECT score / NULLIF(games, NULL::int) AS rate FROM players", &[3]),
         ("SELECT NULL / games AS rate, score / NULL AS other FROM players", &[2, 2]),
@@ -1077,6 +1230,7 @@ fn safe_division_without_division_preserves_ordinary_lowering_and_value_laws() {
         "SELECT player_id, 'a/b' AS label FROM players /* score / games */",
         "SELECT player_id FROM players WHERE games > 0 -- score / games",
         "WITH p AS (SELECT player_id FROM players) SELECT player_id FROM p ORDER BY player_id LIMIT 1",
+        "SELECT player_id FROM (SELECT player_id FROM players) p",
     ] {
         let sql = format!("-- @law safe_division()\n-- @law not_null(player_id)\n{query}");
         let ordinary = lower_ok(PLAYERS, &sql);
@@ -1112,9 +1266,13 @@ fn safe_division_rejects_uninspected_or_unsupported_divisions() {
         "WITH p AS (SELECT score / games AS rate FROM players) SELECT rate FROM p",
         "WITH unused AS (SELECT score / games AS rate FROM players) SELECT score FROM players",
         "WITH p AS (SELECT score, games FROM players) SELECT score / games AS rate FROM p",
+        "SELECT score / games AS rate FROM (SELECT score, games FROM players) p",
+        "SELECT p.rate FROM (SELECT score / games AS rate FROM players) p",
+        "SELECT q.score / q.games AS rate FROM players p \
+         JOIN (SELECT score, games FROM players) q ON true",
         "SELECT (score / games)::numeric AS rate FROM players",
-        "SELECT amount::int / games AS rate FROM players",
-        "SELECT score / amount::numeric(12, 2) AS rate FROM players",
+        "SELECT (score / games)::numeric(12, 2) AS rate FROM players",
+        "SELECT (score / games)::int AS rate FROM players",
         "SELECT NULL / NULL AS rate FROM players",
         "SELECT (score > 0) / games AS rate FROM players",
         "SELECT score / 'text'::text AS rate FROM players",
@@ -1136,6 +1294,10 @@ fn division_checks_percentages_only_when_zero_forces_both_counts_to_zero() {
         "SELECT COUNT(DISTINCT CASE WHEN games > 0 THEN score END) / COUNT(score) FROM players",
         "SELECT COUNT(CASE WHEN games > 0 THEN games ELSE NULL END) / COUNT(*) FROM players",
         "SELECT 0.5 * COUNT(score) / COUNT(DISTINCT players.score) FROM players",
+        "SELECT 100.0 * SUM(score) / COUNT(*) FROM players",
+        "SELECT 100.0 * SUM(score) FILTER (WHERE games > 0) / COUNT(*) FROM players",
+        "SELECT 'NaN'::numeric * COUNT(score) / COUNT(*) FROM players",
+        "SELECT 100 * COALESCE(score, 0) / games FROM players",
     ] {
         let sql = format!("-- @law safe_division()\n{query}");
         let prepared = prepare_query(&sql, &schema, None)
@@ -1156,6 +1318,8 @@ fn division_checks_do_not_drop_invalid_predicates_or_unrelated_counts() {
         "COUNT(*) FILTER (WHERE 2147483647 + 1 > games) / COUNT(*)",
         "COUNT(CASE WHEN games - 1 > 0 THEN score END) / COUNT(*)",
         "COUNT(*) FILTER (WHERE -games > 0) / COUNT(*)",
+        "COUNT(*) FILTER (WHERE amount::int > 0) / COUNT(*)",
+        "COUNT(CASE WHEN amount::numeric(5, 2) > 0 THEN score END) / COUNT(*)",
         "COUNT(*) FILTER (WHERE missing > 0) / COUNT(*)",
         "COUNT(*) FILTER (WHERE COUNT(*) > 0) / COUNT(*)",
         "COUNT(*) FILTER (WHERE TRUE) OVER () / COUNT(*)",
@@ -1164,9 +1328,8 @@ fn division_checks_do_not_drop_invalid_predicates_or_unrelated_counts() {
         "COUNT(CASE WHEN 1 THEN games END) / COUNT(*)",
         "COUNT(CASE WHEN games > 0 THEN score WHEN score > 0 THEN games END) / COUNT(*)",
         "COUNT(CASE WHEN games > 0 THEN score END) / COUNT(games)",
-        "100.0 * SUM(score) / COUNT(*)",
+        "COUNT(*) FILTER (WHERE games * 2 > 0) / COUNT(*)",
         "amount * COUNT(*) / COUNT(*)",
-        "'NaN'::numeric * COUNT(score) / COUNT(*)",
     ] {
         let sql = format!("-- @law safe_division()\nSELECT {expr} FROM players");
         assert!(prepare_query(&sql, &schema, None).is_err(), "{sql}");
