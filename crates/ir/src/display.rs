@@ -303,7 +303,11 @@ fn write_node_header(expr: &RelationalExpression, f: &mut fmt::Formatter<'_>) ->
         }
         Distinct { .. } => f.write_str("Distinct"),
         Limit { limit, .. } => {
-            write!(f, "Limit {} [{}]", limit.count, comma_separated(&limit.keys))
+            let keys = comma_separated(&limit.keys);
+            if limit.partition.is_empty() {
+                return write!(f, "Limit {} [{keys}]", limit.count);
+            }
+            write!(f, "Limit {} PER [{}] [{keys}]", limit.count, comma_separated(&limit.partition))
         }
         Rename { alias, .. } => write!(f, "Rename AS {}", SqlIdent(alias.as_str())),
     }

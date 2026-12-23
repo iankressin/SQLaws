@@ -270,7 +270,8 @@ impl Lowerer<'_> {
                 return aggs.aggregate(self, func, None, cx.names.scope());
             }
             Aggregates::Having(aggs) => {
-                return aggs.order_aggregate(self, func, cx.names.scope(), cx.scope);
+                let column = aggs.order_aggregate(self, func, cx.names.scope(), cx.scope)?;
+                return Ok(ScalarExpression::Column(column));
             }
             Aggregates::Rejected => {}
         }

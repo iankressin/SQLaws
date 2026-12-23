@@ -122,7 +122,7 @@ Each row must occur equally often in both results. sqlws matches values by posit
 
 A reference is one SELECT under the same schema, axioms and bound. Only directives on the query being checked apply. Keep the files in a trusted local directory. Use a relative path to a `.sql` or `.pgsql` file up to 4 MiB inside the query directory. For stdin or `--query`, paths start in the current directory.
 
-If the bound is too small to exercise a `LIMIT` in **either statement**, sqlws exits with code 2 and suggests a sufficient bound. This includes limits in the reference alone. Once the bound is sufficient, a tie that can change either result still makes the comparison inconclusive (exit 2). [How the comparison works](docs/adr/0018-result-comparison.md).
+If the bound is too small to exercise a cutoff in **either statement**, sqlws exits with code 2 and suggests a sufficient bound. This includes cutoffs in the reference alone. Once the bound is sufficient, a tie that can change either result still makes the comparison inconclusive (exit 2). [How the comparison works](docs/adr/0018-result-comparison.md).
 
 Save both files before checking a rewrite in the editor. The checker compares the saved inputs with the editor’s copy. If they differ, save the query again to check the latest version.
 
@@ -147,6 +147,16 @@ ORDER BY score DESC NULLS LAST, player_id LIMIT 1;
 **PASS** when `player_id` is unique and non-NULL. Selecting just `score` also passes without the tiebreaker because tied players show the same score. A query can pass even if it returns no rows. This law makes no promise about how many winners there should be.
 
 For grouped reports, adding every grouping column to the sort breaks ties between groups. To test `LIMIT 3`, there must be room for a fourth row or group. When the bound is too small, sqlws exits with code 2 and tells you how to raise it.
+
+The law also checks cutoffs within each group. This query keeps one player per team:
+
+```sql
+-- @law deterministic()
+SELECT DISTINCT ON (team_id) team_id, player_id FROM players
+ORDER BY team_id, score DESC NULLS LAST, player_id;
+```
+
+**PASS** when `player_id` is unique and non-NULL. Without it, the law fails when two players on one team share the best score. A `row_number()` column filtered with `rn = 1`, `rn <= n` or `rn < n` works the same way. To test `rn <= 3`, there must be room for a fourth row in one group.
 
 Suppose `players` has a unique, non-NULL `player_id` and nullable `team_id` and `score`. All three checks below exit with code 2 at the default bound of 3. Rerun with `--bound 4` or add `-- @bound 4` to the checked file. Each check then finds a four-player counterexample and exits with code 1.
 
@@ -458,7 +468,7 @@ sqlws check --schema schema.toml queries/order_report.sql
 
 `PASS` means the law holds within the bound. For a `FAIL`, compare the input rows with the query output to see what broke the law. Refresh `schema.toml` after migrations.
 
-Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) includes CTEs, subqueries in `FROM`, inner and left joins, filters, `DISTINCT`, grouping, aggregates, `HAVING` and `ORDER BY` with an optional `LIMIT`. Queries with window functions exit with code `2`.
+Use one `SELECT` per file. The [supported SQL subset](#supported-sql-subset) includes CTEs, subqueries in `FROM`, inner and left joins, filters, `DISTINCT`, grouping, aggregates, `HAVING` and `ORDER BY` with an optional `LIMIT`. `DISTINCT ON` and filters on `row_number()` can keep the first rows of each group. Queries with other window functions exit with code `2`.
 
 ### PrestoDB
 
@@ -699,13 +709,13 @@ Use `--bound N` to set the maximum rows per table for this run. The CLI flag tak
 | --- | --- |
 | `0` | All laws hold within the bound. |
 | `1` | At least one law failed. The report shows the mismatch or a counterexample. |
-| `2` | The check could not finish. Possible causes include an insufficient bound for a `LIMIT`, an inconclusive comparison, invalid input, unsupported SQL, a file error or a solver error. |
+| `2` | The check could not finish. Possible causes include an insufficient bound for a cutoff, an inconclusive comparison, invalid input, unsupported SQL, a file error or a solver error. |
 
-For an insufficient bound, `sqlws check` leaves stdout empty and reports the law, the affected query or reference, the `LIMIT` and a suggested `--bound` on stderr. If the required bound exceeds the platform maximum, the message gives that maximum. sqlws never raises the bound automatically. Remove a lower CLI override if you want the file’s `-- @bound` to take effect.
+For an insufficient bound, `sqlws check` leaves stdout empty and reports the law, the affected query or reference, the cutoff and a suggested `--bound` on stderr. If the required bound exceeds the platform maximum, the message gives that maximum. sqlws never raises the bound automatically. Remove a lower CLI override if you want the file’s `-- @bound` to take effect.
 
 ### Application commands
 
-`sqlws verify-json` reads one versioned request from stdin and writes one JSON reply. Pass either `{"toml": "…"}` with the contents of the schema file, or a structured schema using the same table and axiom fields. A query supplies laws separately and must omit `@law` and `@bound` directives. If a `LIMIT` needs a larger bound, set the query’s `bound` field to the suggested value.
+`sqlws verify-json` reads one versioned request from stdin and writes one JSON reply. Pass either `{"toml": "…"}` with the contents of the schema file, or a structured schema using the same table and axiom fields. A query supplies laws separately and must omit `@law` and `@bound` directives. If a cutoff needs a larger bound, set the query’s `bound` field to the suggested value.
 
 ```sh
 sqlws verify-json <<'JSON'
@@ -792,7 +802,7 @@ Put at least one `-- @law` above the statement. A law can span consecutive `--` 
 | `-- @law finite(column)` | For `int` output, this is equivalent to `not_null(column)`. For `numeric` output, it rejects `NULL`, `NaN`, `Infinity` and `-Infinity`. |
 | `-- @law returns(columns = N or name [type], ...)` | Checks the column count, ordered names, or ordered names and types, even on empty input. Type names are case-insensitive. `int`, `bigint`, `int8`, `smallint`, `int2` and `int4` all match and display as `integer` regardless of width. `varchar` matches and displays as `text`. `varchar(n)` is unsupported. Numeric precision and scale must match exactly. Use `not_null` separately. |
 | `-- @law same_as("query.sql")` | Compares rows and copy counts with a reference query on the same inputs. Matches NULLs by position and ignores labels and display order. A tie that changes either result is inconclusive. |
-| `-- @law deterministic()` | Checks that every legal choice at a LIMIT cutoff produces the same visible rows and copy counts. Ignores display order. |
+| `-- @law deterministic()` | Checks that every legal choice at a cutoff produces the same visible rows and copy counts. Ignores display order. |
 | `-- @law on_empty(zero or null or no_rows)` | Checks the result when every source table is empty. `zero` and `null` require one row and one column. `no_rows` accepts any width. Uses mathematical integers and does not check overflow. |
 | `-- @law safe_division()` | Checks that evaluated integer and numeric divisions cannot raise a division-by-zero error. A NULL operand skips the division. Does not check overflow or the value of a quotient. |
 <!-- laws:end -->
@@ -838,12 +848,13 @@ PostgreSQL queries may omit `FROM`; Presto queries need it. If you use an unsupp
 | :--- | :--- |
 | **PostgreSQL** (default) · `[session]` `dialect = "postgres"` | Other dialects require explicit selection. |
 | Single `SELECT` statement with or [without `FROM`](#subquery-predicates), including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
-| `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted except when a `NOT MATERIALIZED` CTE depends on a limit | `WITH RECURSIVE`, a CTE name declared twice in one `WITH` |
+| `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted except when a `NOT MATERIALIZED` CTE depends on a limit, `DISTINCT ON` or `row_number()` | `WITH RECURSIVE`, a CTE name declared twice in one `WITH` |
 | `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `NATURAL JOIN` |
 | `FROM (SELECT ...) t` and `JOIN (SELECT ...) t`, with an optional alias. Column lists such as `t (id, n)` rename the first columns of a table, `FROM` subquery or CTE in order. A list may be shorter than the relation. | `LATERAL`, references to other `FROM` items inside a `FROM` subquery, lists longer than the relation |
-| `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias`, `OFFSET 0` or an offset parameter fixed at zero | Other offsets, `FETCH`, `WINDOW`/`OVER`, `QUALIFY`, `DISTINCT ON` |
+| `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias`, `OFFSET 0` or an offset parameter fixed at zero | Other offsets, `FETCH`, `WINDOW`, `QUALIFY` |
 | `ORDER BY` on columns, aliases, output positions and supported aggregates, with `ASC`/`DESC` and `NULLS FIRST`/`LAST`. Laws check the rows and their multiplicities, independent of display order. | Opaque sort keys, custom ordering operators, hidden sort keys with `SELECT DISTINCT` |
 | `ORDER BY ... LIMIT n` with an integer literal from 0 through 9223372036854775807 and integer, numeric, boolean, date, timestamp (including `timestamptz`) or [collated text](#text-ordering) keys | Unordered limits, text keys without a known collation, opaque keys with limits, `NOT MATERIALIZED` CTEs that depend on `LIMIT` |
+| `SELECT DISTINCT ON (keys) ... ORDER BY keys, ...` with columns, aliases, output positions or supported aggregates as keys. `row_number() OVER (PARTITION BY columns ORDER BY columns) AS rn` in a CTE or a `FROM` subquery, read by a `SELECT` with one top-level `rn = 1`, `rn <= n` or `rn < n` filter. Both keep the first rows of each group, and NULL keys form one group. | `DISTINCT ON` without `ORDER BY`, returning `rn` or using it anywhere else, joining the numbered query before the filter, a column list on the numbered query, reading it in `EXISTS`, `IN` or a correlated subquery, `rank()`, `SUM(...) OVER` and all other window functions, window frames, named windows |
 | `GROUP BY` on plain column references, `COUNT(*)`, `COUNT(col)`, `COUNT(ALL col)`, `COUNT(DISTINCT col)` on non-opaque columns, `SUM(col)` on `int` or `numeric`, `AVG([ALL] col)` on `int` or `numeric(p,s)`, `MIN(col)` and `MAX(col)` on ordered numeric, temporal or [text](#text-ordering) columns. `HAVING` over grouping columns and these aggregates, with or without `GROUP BY`. | `GROUP BY` expressions, output aliases and subqueries in `HAVING`, `FILTER`, distinct counts on opaque columns, `SUM(DISTINCT col)`, `AVG(DISTINCT col)`, nested aggregates, `MIN` and `MAX` on booleans, opaque types or text without a known collation, other non-aggregate functions, qualified function names (`pg_catalog.sum`) |
 | `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` and [collated text](#text-ordering). Binary `COALESCE` with compatible arguments, including aggregate defaults | `*`, division in value expressions, `%`, `CASE`, `COALESCE` with more than two arguments, `real`/`double precision` values, ordering comparisons on `bool`, `opaque` or text without a known collation, string literals compared with `opaque` columns |
 | Zero-divisor checks on top-level SELECT divisions, with optional `NULLIF` guards | Quotient values, divisions in predicates or nested expressions, and division with `WITH`, `FROM` subqueries, `DISTINCT`, `ORDER BY` or `LIMIT` |
@@ -1050,11 +1061,11 @@ A check needs the tables read by the query and the law, plus any tables their co
 
 For dates, timestamps and exact numerics, `sqlws` models PostgreSQL 16 values. Session-dependent results use the settings in your schema. The model ignores timestamp column precision and numeric display scale.
 
-For [ordered limits](docs/adr/0012-ordered-limit.md), the verifier checks every permitted choice among tied rows at the cutoff. PostgreSQL can return a different tied row when you replay a counterexample. Add a unique final sort key to make the result deterministic.
+For [ordered limits](docs/adr/0012-ordered-limit.md) and [cutoffs per group](docs/adr/draft-per-group-limit.md), the verifier checks every permitted choice among tied rows at the cutoff. PostgreSQL can return a different tied row when you replay a counterexample. Add a unique final sort key to make the result deterministic.
 
-Before solving `deterministic()` or `same_as`, sqlws checks how many rows can reach each `LIMIT`, including those in CTEs, `FROM` subqueries, scalar subqueries and references. A scan can supply up to the bound. Grouping can produce at most one group per input row. Joining two scans can produce up to four rows at bound 2, enough to exercise `LIMIT 3`. These are upper bounds. Filters, duplicate values, join conditions and schema constraints may leave fewer matching rows.
+Before solving `deterministic()` or `same_as`, sqlws checks how many rows can reach each cutoff, including those in CTEs, `FROM` subqueries, scalar subqueries and references. A scan can supply up to the bound. Grouping can produce at most one group per input row. Joining two scans can produce up to four rows at bound 2, enough to exercise `LIMIT 3`. These are upper bounds. Filters, duplicate values, join conditions and schema constraints may leave fewer matching rows.
 
-The suggested bound is the smallest one that gives every relevant cutoff room to exclude a row. `LIMIT 0` always returns an empty result. A limit that could never drop a row also needs no increase. For example, a global aggregate returns one row even on empty input, and an outer `LIMIT 5` can never trim the result of an inner `LIMIT 2`. The inner cutoff still needs coverage.
+The suggested bound is the smallest one that gives every relevant cutoff room to exclude a row. `LIMIT 0` always returns an empty result. A limit that could never drop a row also needs no increase. For example, a global aggregate returns one row even on empty input, and an outer `LIMIT 5` can never trim the result of an inner `LIMIT 2`. The inner cutoff still needs coverage. A cutoff per group can keep every row, so it never lowers the count that reaches an outer limit.
 
 ### Text ordering
 

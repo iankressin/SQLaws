@@ -14,7 +14,7 @@ use super::operators::{ComparisonOp, OperatorKind, binary_operator};
 use super::output::ProjectionMode;
 use super::rewrite::{fold, negated_if, unwrap_nested, without_negation};
 use super::scope::FromScope;
-use super::select::{Clause, QUERY_CLAUSES, SELECT_CLAUSES, has_wildcard_modifier};
+use super::select::{Clause, QUERY_CLAUSES, SELECT_CLAUSES, SelectedRows, has_wildcard_modifier};
 use super::{Lowerer, Result};
 
 pub(super) const WHERE_CLAUSES: &[Clause<Select>] = &[
@@ -52,16 +52,6 @@ impl<'a> Subquery<'a> {
 }
 
 impl Lowerer<'_> {
-    pub(super) fn lower_where(
-        &self,
-        input: RelationalExpression,
-        predicate: &Expr,
-        schema: &OutputSchema,
-        from: &FromScope,
-    ) -> Result<RelationalExpression> {
-        self.lower_filters(input, &[predicate], schema, from)
-    }
-
     pub(super) fn lower_filters(
         &self,
         mut input: RelationalExpression,
@@ -149,6 +139,9 @@ impl Lowerer<'_> {
         let select = self.predicate_select(test)?;
         let (input, inner) =
             self.lower_from(&select.from, select.span(), ProjectionMode::Values)?;
+        if inner.ranking().is_some() {
+            return Err(self.unsupported("row_number() column in EXISTS or IN", select.span()));
+        }
         if contains_limit(&input) {
             return Err(self.unsupported("subquery depending on LIMIT", select.span()));
         }
@@ -192,10 +185,15 @@ impl Lowerer<'_> {
         if !self.group_by_exprs(select, span)?.is_empty() {
             return Err(self.unsupported("grouped predicate subquery", span));
         }
-        if self.is_distinct(select, span)? && test.operand.is_none() {
-            return Err(self.unsupported("DISTINCT in EXISTS", span));
+        match self.selected_rows(select, span)? {
+            SelectedRows::PerGroup { .. } => {
+                Err(self.unsupported("DISTINCT ON in a predicate subquery", span))
+            }
+            SelectedRows::Distinct if test.operand.is_none() => {
+                Err(self.unsupported("DISTINCT in EXISTS", span))
+            }
+            SelectedRows::Distinct | SelectedRows::All => Ok(select),
         }
-        Ok(select)
     }
 
     fn check_exists_projection(&self, select: &Select, cx: &mut ExprCx<'_>) -> Result<()> {

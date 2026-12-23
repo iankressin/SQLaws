@@ -354,7 +354,7 @@ fn a_raising_cast_in_a_join_condition_or_a_sort_key_counts_for_the_rows_it_reads
     assert_only_cast_errors(&checked, &project(inner, vec![(qcol("a", "v"), "v")]), &law);
     let key =
         OrderKey { expr: to_int(x()), direction: SortDirection::Asc, nulls: NullPlacement::Last };
-    let limit = OrderedLimit { id: LimitId(0), count: 1, keys: vec![key] };
+    let limit = OrderedLimit { id: LimitId(0), partition: Vec::new(), count: 1, keys: vec![key] };
     let top = RelationalExpression::Limit { input: Box::new(nan()), limit };
     assert_only_cast_errors(&checked, &project_columns(top, &["v"]), &law);
 }
@@ -370,7 +370,8 @@ fn a_raising_cast_counts_for_the_rows_that_limit_removes_and_for_constants() {
             direction: SortDirection::Asc,
             nulls: NullPlacement::Last,
         };
-        let limit = OrderedLimit { id: LimitId(0), count: 1, keys: vec![key] };
+        let limit =
+            OrderedLimit { id: LimitId(0), partition: Vec::new(), count: 1, keys: vec![key] };
         RelationalExpression::Limit { input: Box::new(two_rows), limit }
     };
     let checked = t(columns, 2).with(vec![unique_axiom("t", &["id"], false)]);

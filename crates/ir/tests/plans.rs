@@ -118,6 +118,15 @@ fn rename(input: Plan, alias: &str) -> Plan {
     Plan::Rename { input: Box::new(input), alias: RelationName::new(alias) }
 }
 
+fn limited(input: Plan, partition: &[&str], keys: &[&str], count: u64) -> Plan {
+    let ascending =
+        |expr| OrderKey { expr, direction: SortDirection::Asc, nulls: NullPlacement::Last };
+    let partition = partition.iter().map(|path| col(path)).collect();
+    let keys = keys.iter().map(|path| ascending(col(path))).collect();
+    let limit = OrderedLimit { id: LimitId(0), partition, count, keys };
+    Plan::Limit { input: Box::new(input), limit }
+}
+
 fn fixed(precision: u16, scale: i16) -> ColumnType {
     ColumnType::numeric(NumericTypmod::new(precision, scale).ok())
 }
@@ -687,6 +696,27 @@ fn opaque_allows_equality_and_rejects_ordering_arithmetic_text_and_typmod() {
 }
 
 #[test]
+fn limits_need_a_partition_or_a_sort_key_and_partition_by_any_type() {
+    let columns =
+        [("i", Int), ("b", Bool), ("s", Text), ("d", Date), ("n", Numeric), ("o", Opaque)];
+    let columns = columns.map(|(name, ty)| def(name, ty, true)).into();
+    let cat = catalog([("t", columns)]);
+    let unknown = || Err(IrError::UnknownColumn(cref("missing")));
+    let cases: [(&[&str], &[&str], Outcome); 7] = [
+        (&[], &[], Err(IrError::EmptyOrder)),
+        (&[], &["i"], Ok(())),
+        (&["i"], &[], Ok(())),
+        (&["i", "b", "s", "d", "n", "o"], &["i"], Ok(())),
+        (&["i"], &["o"], Err(IrError::UnorderedLimitKey(Opaque))),
+        (&["missing"], &["i"], unknown()),
+        (&["i"], &["missing"], unknown()),
+    ];
+    let cases =
+        cases.map(|(partition, keys, outcome)| (limited(scan("t"), partition, keys, 1), outcome));
+    assert_outcomes(&cat, cases.into());
+}
+
+#[test]
 fn average_requires_integer_or_known_numeric_scale_and_returns_nullable_numeric() {
     let catalog = numeric_catalog();
     let average = |column| aggregate(scan("ledger"), &[], [(agg(Avg, column), "mean")]);
@@ -849,10 +879,11 @@ mod traversal {
     }
 
     fn limit(input: Plan, count: u64) -> Plan {
-        let key =
-            OrderKey { expr: col("k"), direction: SortDirection::Asc, nulls: NullPlacement::Last };
-        let limit = OrderedLimit { id: LimitId(0), count, keys: vec![key] };
-        Plan::Limit { input: Box::new(input), limit }
+        limited(input, &[], &["k"], count)
+    }
+
+    fn per_group(input: Plan, count: u64) -> Plan {
+        limited(input, &["g"], &["k"], count)
     }
 
     fn count_rows(input: Plan, group_by: &[&str]) -> Plan {
@@ -871,6 +902,12 @@ mod traversal {
         assert!(matches!(plan.nodes()[5], Plan::Scan { .. }));
         let scalars: Vec<_> = plan.scalar_nodes().into_iter().map(ToString::to_string).collect();
         assert_eq!(scalars, ["k", "x", "1", "a = b", "a", "b"]);
+    }
+
+    #[test]
+    fn a_limit_evaluates_its_partition_before_its_sort_keys() {
+        let limited = per_group(scan("a"), 2);
+        assert_eq!(limited.expressions(), [&col("g"), &col("k")]);
     }
 
     #[test]
@@ -897,7 +934,11 @@ mod traversal {
             (join_on_a_eq_b(Left, one.clone(), limit(scan("b"), 0)), Some(1)),
             (join_on_a_eq_b(Inner, one.clone(), scan("b")), None),
             (join_on_a_eq_b(Semi, one.clone(), scan("b")), Some(1)),
-            (join_on_a_eq_b(Anti, scan("a"), one), None),
+            (join_on_a_eq_b(Anti, scan("a"), one.clone()), None),
+            (per_group(scan("a"), 2), None),
+            (per_group(one, 2), Some(1)),
+            (per_group(scan("a"), 0), Some(0)),
+            (per_group(limit(scan("a"), 5), 2), Some(5)),
         ] {
             assert_eq!(plan.max_rows(), rows, "{plan}");
         }
@@ -929,6 +970,10 @@ mod traversal {
             (join_on_a_eq_b(Left, empty(), scan("a")), 0, Some(0)),
             (join_on_a_eq_b(Left, scan("a"), empty()), 3, None),
             (join_on_a_eq_b(Inner, limit(scan("a"), 2), scan("b")), 6, None),
+            (per_group(scan("a"), 2), 3, None),
+            (per_group(scan("a"), 0), 0, Some(0)),
+            (per_group(limit(scan("a"), 2), 1), 2, Some(2)),
+            (limit(per_group(scan("a"), 1), 2), 2, Some(2)),
         ] {
             assert_eq!(plan.max_rows_at(bound), bounded, "{plan}");
             assert_eq!(plan.max_rows(), independent, "{plan}");
@@ -1033,6 +1078,12 @@ mod display {
             (Plan::Distinct { input: Box::new(orders()) }, "Distinct"),
             (aggregate(orders(), &[], counts), counts_text),
             (aggregate(orders(), &[], []), "Aggregate []"),
+            (limited(orders(), &[], &["id"], 2), "Limit 2 [id ASC NULLS LAST]"),
+            (
+                limited(orders(), &["customer_id", "note"], &["id"], 2),
+                "Limit 2 PER [customer_id, note] [id ASC NULLS LAST]",
+            ),
+            (limited(orders(), &["customer_id"], &[], 1), "Limit 1 PER [customer_id] []"),
         ] {
             assert_eq!(plan.to_string(), format!("{header}\n  Scan public.orders"));
         }

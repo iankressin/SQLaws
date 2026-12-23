@@ -19,6 +19,7 @@ mod parse;
 mod pattern;
 mod preimage;
 mod range;
+mod rank;
 mod rewrite;
 mod scalar;
 mod scope;

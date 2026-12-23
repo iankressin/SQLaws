@@ -162,7 +162,7 @@ impl SelectAggregates {
         from_scope: &FromScope,
     ) -> Result<ScalarExpression> {
         let call = lower_aggregate_call(lowerer, func, from_scope)?;
-        Ok(self.add_aggregate(call, alias))
+        Ok(ScalarExpression::Column(self.add_aggregate(call, alias)))
     }
 
     pub(super) fn order_aggregate(
@@ -171,28 +171,28 @@ impl SelectAggregates {
         func: &Function,
         from_scope: &FromScope,
         input: &OutputSchema,
-    ) -> Result<ScalarExpression> {
+    ) -> Result<ColumnRef> {
         let call = lower_aggregate_call(lowerer, func, from_scope)?;
         let resolved = resolved_op(&call.op, input);
         let existing = self.aggregates.iter().find(|agg| {
             agg.form == call.form && resolved_op(&agg.expression.op, input) == resolved
         });
         let Some(agg) = existing else { return Ok(self.add_aggregate(call, None)) };
-        Ok(ScalarExpression::Column(ColumnRef::unqualified(agg.expression.alias.clone())))
+        Ok(ColumnRef::unqualified(agg.expression.alias.clone()))
     }
 
     fn add_aggregate(
         &mut self,
         AggregateCall { op, argument, form }: AggregateCall,
         alias: Option<&ColumnName>,
-    ) -> ScalarExpression {
+    ) -> ColumnRef {
         let output_name = match alias {
             Some(alias) if self.used_output_names.insert(alias.clone()) => alias.clone(),
             Some(_) | None => self.synthetic_name(),
         };
         let expression = AggregateExpression { op, alias: output_name.clone() };
         self.aggregates.push(BoundAggregate { expression, argument, form });
-        ScalarExpression::Column(ColumnRef::unqualified(output_name))
+        ColumnRef::unqualified(output_name)
     }
 
     pub(super) fn finish(

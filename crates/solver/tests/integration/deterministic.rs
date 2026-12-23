@@ -9,6 +9,10 @@ fn players(data: &str) -> Db {
 }
 
 fn top(id: LimitId, count: u64, order: &[&str]) -> RelationalExpression {
+    top_per(&[], id, count, order)
+}
+
+fn top_per(partition: &[&str], id: LimitId, count: u64, order: &[&str]) -> RelationalExpression {
     let keys = order
         .iter()
         .map(|name| OrderKey {
@@ -17,7 +21,8 @@ fn top(id: LimitId, count: u64, order: &[&str]) -> RelationalExpression {
             nulls: NullPlacement::Last,
         })
         .collect();
-    let limit = OrderedLimit { id, count, keys };
+    let partition = partition.iter().map(|name| ucol(name)).collect();
+    let limit = OrderedLimit { id, partition, count, keys };
     RelationalExpression::Limit { input: Box::new(scan("players", None)), limit }
 }
 
@@ -43,7 +48,38 @@ fn prefixes(remaining: &[(Option<i128>, Row)], count: u64) -> Vec<Vec<Row>> {
 
 fn legal_outputs(data: &Db, column: &str, count: u64) -> Vec<TableInstance> {
     let input = &data.tables[&TableName::public("players")];
-    let ranked = (0..input.rows.len())
+    let choices = prefixes(&ranked(input, 0..input.rows.len(), column), count);
+    choices.into_iter().map(|rows| table_rows(&[column], rows)).collect()
+}
+
+fn legal_outputs_per_team(data: &Db, column: &str, count: u64) -> Vec<TableInstance> {
+    let input = &data.tables[&TableName::public("players")];
+    let mut teams = Vec::<(&CellValue, Vec<usize>)>::new();
+    for index in 0..input.rows.len() {
+        let team = cell(input, index, "team");
+        match teams.iter_mut().find(|(known, _)| *known == team) {
+            Some((_, members)) => members.push(index),
+            None => teams.push((team, vec![index])),
+        }
+    }
+    let mut outputs = vec![Vec::new()];
+    for (_, members) in teams {
+        let choices = prefixes(&ranked(input, members, column), count);
+        outputs = outputs
+            .iter()
+            .flat_map(|rows| choices.iter().map(|choice| [&rows[..], &choice[..]].concat()))
+            .collect();
+    }
+    outputs.into_iter().map(|rows| table_rows(&[column], rows)).collect()
+}
+
+fn ranked(
+    input: &TableInstance,
+    indices: impl IntoIterator<Item = usize>,
+    column: &str,
+) -> Vec<(Option<i128>, Row)> {
+    indices
+        .into_iter()
         .map(|index| {
             let score = cell(input, index, "score");
             let rank = if let CellValue::Int(n) = score {
@@ -54,8 +90,7 @@ fn legal_outputs(data: &Db, column: &str, count: u64) -> Vec<TableInstance> {
             };
             (rank, row([cell(input, index, column).clone()]))
         })
-        .collect::<Vec<_>>();
-    prefixes(&ranked, count).into_iter().map(|rows| table_rows(&[column], rows)).collect()
+        .collect()
 }
 
 fn check_pairs(data: &Db, plan: &RelationalExpression, outputs: &[TableInstance]) -> bool {
@@ -94,7 +129,7 @@ fn enumeration_exercises_stable_and_unstable_limits() {
 fn check_pinned(data: &Db, plan: &RelationalExpression, outputs: &[TableInstance]) {
     let stable = check_pairs(data, plan, outputs);
     let input = &data.tables[&TableName::public("players")];
-    let bound = input.rows.len();
+    let bound = input.rows.len().max(1);
     let outcome = pinned_outcome(&data.catalog, plan, &deterministic(), &data.tables, bound);
     let violation = violation_up_to(outcome, bound);
     assert_eq!(violation.is_none(), stable, "{input:?}, {plan:?}, {violation:?}");
@@ -130,6 +165,49 @@ fn pinned_limits_agree_with_every_legal_visible_bag() {
         let data = players(input);
         let plan = project_columns(top(LimitId(0), count, &["score"]), &[column]);
         check_pinned(&data, &plan, &legal_outputs(&data, column, count));
+    }
+}
+
+#[test]
+fn pinned_cutoffs_per_group_agree_with_every_legal_choice_in_all_groups_at_once() {
+    let tied_twice = "1 30 11; 1 30 12; 2 20 13; 2 20 14";
+    for (input, column, count, choices) in [
+        ("", "value", 1, 1),
+        ("1 30 11; 1 30 12; 2 20 13", "value", 0, 1),
+        (tied_twice, "value", 1, 4),
+        (tied_twice, "team", 1, 4),
+        (tied_twice, "value", 2, 4),
+        ("NULL 30 11; NULL 30 12; 1 30 13", "value", 1, 2),
+        ("NULL 30 11; NULL 20 12; 1 10 13", "value", 1, 1),
+        ("1 30 11; 1 30 12; 1 30 13; 2 20 14", "value", 2, 6),
+        ("1 30 11; 1 30 11; 1 20 12; 2 20 NULL", "value", 1, 2),
+        ("1 NULL 11; 1 NULL 12; 2 NULL 13", "value", 1, 2),
+    ] {
+        let data = db(&[("players", "team int, score int, value int", input)]);
+        let plan = project_columns(top_per(&["team"], LimitId(0), count, &["score"]), &[column]);
+        let outputs = legal_outputs_per_team(&data, column, count);
+        assert_eq!(outputs.len(), choices, "{input}, {count} per team");
+        check_pinned(&data, &plan, &outputs);
+    }
+}
+
+#[test]
+fn a_cutoff_per_group_without_sort_keys_keeps_any_row_of_each_group() {
+    let data = db(&[("players", "team int, score int, value int", "1 30 11; 1 20 12; 2 10 13")]);
+    let limited = |column| project_columns(top_per(&["team"], LimitId(0), 1, &[]), &[column]);
+    check_pinned(&data, &limited("value"), &[rows("value", "11; 13"), rows("value", "12; 13")]);
+    check_pinned(&data, &limited("team"), &[rows("team", "1; 2")]);
+}
+
+#[test]
+fn one_choice_per_group_is_stable_under_a_unique_key_and_only_then() {
+    let data = players("30 11; 30 12; NULL 13");
+    for (order, outputs) in [
+        (&["value"][..], vec![rows("value", "12; 13")]),
+        (&[][..], vec![rows("value", "11; 13"), rows("value", "12; 13")]),
+    ] {
+        let plan = project_columns(top_per(&["score"], LimitId(0), 1, order), &["value"]);
+        check_pinned(&data, &plan, &outputs);
     }
 }
 

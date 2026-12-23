@@ -80,9 +80,13 @@ impl Lowerer<'_> {
             let mut definition =
                 scope.lower_projection(query, OutputNames { mode, listed: alias.columns.len() })?;
             // PostgreSQL: inlining a CTE can duplicate even an earlier CTE's choice of tied rows.
+            let inlined = matches!(materialized, Some(CteAsMaterialized::NotMaterialized));
+            if inlined && definition.ranking.is_some() {
+                let construct = "NOT MATERIALIZED CTE with a row_number() column";
+                return Err(self.unsupported(construct, query.span()));
+            }
             if contains_limit(&definition.query.plan)
-                && (matches!(materialized, Some(CteAsMaterialized::NotMaterialized))
-                    || !self.dialect.supports(Extension::MaterializedCte))
+                && (inlined || !self.dialect.supports(Extension::MaterializedCte))
             {
                 let construct = materialized.as_ref().map_or(
                     "inlined CTE depending on LIMIT",
@@ -90,6 +94,7 @@ impl Lowerer<'_> {
                 );
                 return Err(self.unsupported(construct, query.span()));
             }
+            self.reject_ranked_column_list(&alias, &definition)?;
             if !alias.columns.is_empty() {
                 definition.label_every_output();
                 self.rename_columns(&alias, definition.labels.iter_mut())?;
@@ -133,6 +138,10 @@ impl Lowerer<'_> {
             let (kind, condition) = self.join_kind_and_constraint(join)?;
             let FromItem { plan: right, table: right_table, span } =
                 self.lower_table_factor(&join.relation, Some(&from_scope), mode)?;
+            if from_scope.ranking().or(right_table.ranking.as_ref()).is_some() {
+                let construct = "JOIN on a query with a row_number() column";
+                return Err(self.unsupported(construct, join.span()));
+            }
             if from_scope.has_scope(&right_table.scope_name) {
                 let source = IrError::DuplicateTableScope(right_table.scope_name);
                 return Err(self.ir_error(source, span));
@@ -349,6 +358,7 @@ impl Lowerer<'_> {
             let (plan, table) = renamed_query(&rows, name, ScopeOrigin::UnnamedQuery);
             return Ok(FromItem { plan, table, span });
         };
+        self.reject_ranked_column_list(&alias, &rows)?;
         let (plan, mut table) = renamed_query(&rows, alias.name.clone(), ScopeOrigin::Query);
         self.rename_columns(&alias, table.columns.iter_mut().map(|column| &mut column.name))?;
         Ok(FromItem { plan, table, span: alias.span })
@@ -443,6 +453,14 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    fn reject_ranked_column_list(&self, alias: &RelationAlias, rows: &Projection) -> Result<()> {
+        if let (Some((_, span)), Some(_)) = (alias.columns.first(), &rows.ranking) {
+            let construct = "column alias list on a query with a row_number() column";
+            return Err(self.unsupported(construct, *span));
+        }
+        Ok(())
+    }
+
     fn check_alias_name(&self, name: &Ident) -> Result<()> {
         if self.dialect.reserved(name) {
             return Err(self.unsupported("unquoted reserved word in table alias", name.span));
@@ -451,6 +469,7 @@ impl Lowerer<'_> {
     }
 }
 
+/// The rows and columns that a FROM clause sees when it reads `rows` as `name`.
 fn renamed_query(
     rows: &Projection,
     name: RelationName,
@@ -468,6 +487,7 @@ fn renamed_query(
     for (column, ty) in table.columns.iter_mut().zip(&rows.types) {
         column.integer = ty.integer;
     }
+    table.ranking.clone_from(&rows.ranking);
     (plan, table)
 }
 

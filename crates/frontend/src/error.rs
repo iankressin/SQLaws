@@ -1,10 +1,40 @@
-use sqlws_ir::{IrError, LawName, RelationName, SqlType, TableName, VerificationBound};
+use std::fmt;
+
+use sqlws_ir::{
+    IrError, LawName, OrderedLimit, RelationName, SqlType, TableName, VerificationBound,
+};
 use sqlws_laws::LawError;
 
 use crate::lower::{CastType, JoinUsingError, RangeError};
 use crate::numeric::NumericError;
 use crate::span::TextSpan;
 use crate::temporal::TemporalError;
+
+/// How many rows a cutoff keeps.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Cutoff {
+    Limit(u64),
+    PerGroup(u64),
+}
+
+impl From<&OrderedLimit> for Cutoff {
+    fn from(limit: &OrderedLimit) -> Self {
+        if limit.partition.is_empty() {
+            Self::Limit(limit.count)
+        } else {
+            Self::PerGroup(limit.count)
+        }
+    }
+}
+
+impl fmt::Display for Cutoff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Limit(count) => write!(f, "LIMIT {count}"),
+            Self::PerGroup(count) => write!(f, "a cutoff of {count} per group"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum FrontendError {
@@ -21,7 +51,7 @@ pub enum FrontendError {
     InvalidBound { max_bound: usize, span: Option<TextSpan> },
 
     #[error(
-        "`{law}` cannot exercise LIMIT {limit} in {target} at bound {bound}.\n{guidance}",
+        "`{law}` cannot exercise {cutoff} in {target} at bound {bound}.\n{guidance}",
         target = reference.as_ref().map_or_else(
             || "the query".to_owned(),
             |path| format!("reference `{path}`"),
@@ -34,7 +64,7 @@ pub enum FrontendError {
     InsufficientCutoffBound {
         law: LawName,
         reference: Option<String>,
-        limit: u64,
+        cutoff: Cutoff,
         bound: VerificationBound,
         /// `None` if the required bound exceeds the platform maximum.
         required: Option<VerificationBound>,
@@ -158,7 +188,7 @@ mod tests {
     };
     use sqlws_laws::{FilterRefusal, Form, HostError, LawError, TableRef};
 
-    use super::{FrontendError, law_error};
+    use super::{Cutoff, FrontendError, law_error};
     use crate::lower::{JoinSide, JoinUsingError};
     use crate::span::TextSpan;
 
@@ -169,7 +199,7 @@ mod tests {
         let error = FrontendError::InsufficientCutoffBound {
             law: LawName::new("same_as"),
             reference: Some("prior.sql".to_owned()),
-            limit: u64::MAX,
+            cutoff: Cutoff::Limit(u64::MAX),
             bound: VerificationBound::MIN,
             required: None,
             span: SPAN,

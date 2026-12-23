@@ -19,9 +19,10 @@ use super::from::{contains_limit, join_plan};
 use super::functions::aggregate_named;
 use super::integer::{Projection, ProjectionType};
 use super::output::{OutputNames, ProjectionMode};
+use super::rank::RANK_USE;
 use super::rewrite::{fold, unwrap_nested};
 use super::scope::FromScope;
-use super::select::{QUERY_CLAUSES, SELECT_CLAUSES};
+use super::select::{QUERY_CLAUSES, SELECT_CLAUSES, SelectedRows};
 use super::subquery::{Subquery, conjuncts, scalar_comparison};
 use super::{Lowerer, Result};
 use crate::dialects::Extension;
@@ -50,12 +51,14 @@ struct ScalarJoin {
 }
 
 /// The FROM rows of a SELECT, joined to the scalar subqueries that its expressions read.
-pub(super) struct SelectRows {
+pub(super) struct SelectRows<'q> {
     pub(super) plan: RelationalExpression,
     pub(super) from: FromScope,
     pub(super) scope: OutputSchema,
     pub(super) reads: ScalarReads,
     pub(super) above: AboveAggregate,
+    /// The `WHERE` terms that still apply to `plan`.
+    pub(super) filters: Vec<&'q Expr>,
 }
 
 /// Scalar subqueries of an aggregate query without GROUP BY. Its one row exists even when no
@@ -87,19 +90,22 @@ struct Correlation<'q> {
 }
 
 impl Lowerer<'_> {
-    pub(super) fn lower_rows(
+    pub(super) fn lower_rows<'q>(
         &self,
-        select: &Select,
+        select: &'q Select,
         order: Option<&OrderBy>,
         span: Span,
         mode: ProjectionMode,
-    ) -> Result<SelectRows> {
+    ) -> Result<SelectRows<'q>> {
         let (mut rows, mut from) = (None, FromScope::default());
+        let mut terms = select.selection.iter().collect();
         if select.from.is_empty() {
             self.require(Extension::SelectWithoutFrom, "SELECT without FROM", span)?;
         } else {
             let (plan, scope) = self.lower_from(&select.from, span, mode)?;
-            (rows, from) = (Some(plan), scope);
+            let (plan, unranked) =
+                self.keep_first_rows(plan, &scope, select.selection.as_ref(), span)?;
+            (rows, from, terms) = (Some(plan), scope, unranked);
         }
         let listed: Vec<_> = select_exprs(select).flat_map(subqueries).collect();
         let grouped = !self.group_by_exprs(select, span)?.is_empty();
@@ -127,7 +133,7 @@ impl Lowerer<'_> {
         let scope = above.iter().fold(self.static_scope(&plan), |scope, join| {
             combined_scope(scope, self.static_scope(&join.right))
         });
-        Ok(SelectRows { plan, from, scope, reads, above: AboveAggregate(above) })
+        Ok(SelectRows { plan, from, scope, reads, above: AboveAggregate(above), filters: terms })
     }
 
     pub(super) fn scalar_value<'s>(
@@ -214,8 +220,11 @@ impl Lowerer<'_> {
 
     pub(super) fn lower_singleton(&self, query: &Query) -> Result<Singleton> {
         let names = OutputNames { mode: ProjectionMode::Values, listed: 0 };
-        let Projection { query: lowered, types, .. } =
+        let Projection { query: lowered, types, ranking, .. } =
             self.lower_projection(&with_column_name(query), names)?;
+        if let Some(ranking) = ranking {
+            return Err(self.unsupported(RANK_USE, ranking.span));
+        }
         let ([column], [ty]) = (lowered.output_schema.columns.as_slice(), types.as_slice()) else {
             return Err(self.unsupported("multi-column scalar subquery", query.span()));
         };
@@ -337,14 +346,19 @@ impl Lowerer<'_> {
     }
 
     fn correlated_item<'q>(&self, correlation: &Correlation<'q>) -> Result<&'q Expr> {
-        let Correlation { query, select, input, .. } = correlation;
+        let Correlation { query, select, input, inner, .. } = correlation;
         let span = select.span();
+        if inner.ranking().is_some() {
+            let construct = "row_number() column in a correlated scalar subquery";
+            return Err(self.unsupported(construct, span));
+        }
         self.reject_any(*query, QUERY_CLAUSES)?;
         self.reject_any(*select, SELECT_CLAUSES)?;
         if query.order_by.is_some() || query.limit_clause.is_some() {
             return Err(self.unsupported("ORDER BY or LIMIT in a correlated scalar subquery", span));
         }
-        if !self.group_by_exprs(select, span)?.is_empty() || self.is_distinct(select, span)? {
+        let distinct = !matches!(self.selected_rows(select, span)?, SelectedRows::All);
+        if !self.group_by_exprs(select, span)?.is_empty() || distinct {
             let construct = "GROUP BY or DISTINCT in a correlated scalar subquery";
             return Err(self.unsupported(construct, span));
         }
