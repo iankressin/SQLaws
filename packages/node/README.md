@@ -170,7 +170,21 @@ await verifier.assertSql("SELECT order_id FROM orders", (law) => {
 | `atLeastOnce(table, { output, by })` | The result misses no input row. |
 | `preservesSum(table, { input, output, by })` | The totals match. |
 
-If a key has another name in the result, write `by: { input: "userId", output: "id" }`. Pass a list for several keys. The [laws guide](https://github.com/iankressin/sqlws#laws) has examples.
+If a key has another name in the result, write `by: { input: "userId", output: "id" }`. Pass a list for several keys.
+
+When one total adds several tables, list the other tables in `plus`. `preservesSum` takes a table and a column for each. The count laws take tables, as in `plus: ["web_orders"]`.
+
+```ts
+await verifier.assertSql(totalSql, (law) => [
+  law.preservesSum("store_orders", {
+    input: "amount",
+    plus: [{ table: "web_orders", input: "amount" }],
+    output: "total",
+  }),
+])
+```
+
+The [laws guide](https://github.com/iankressin/sqlws#laws) has examples.
 
 ## State what you assume
 

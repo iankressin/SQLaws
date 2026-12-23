@@ -264,6 +264,7 @@ The result must have as many rows as the input table. A report can have unique o
 - `-- @law preserves_count(orders)` expects two result rows for two orders.
 - `-- @law preserves_count(orders, by = order_id)` catches a join that turns order IDs `7, 8` into `7, 7`, even though the row count stays at two.
 - `-- @law preserves_count(payments -> payment_count, by = order_id)` expects the reported counts to add up to `2` for an order with two payments and `0` for an unpaid order. A missing order also counts as zero, so this check alone can miss an unpaid order.
+- `-- @law preserves_count(store_orders + web_orders)` expects five result rows for two store orders and three web orders. See [totals over several inputs](#totals-over-several-inputs).
 
 Count the payments for each order. `COUNT(p.order_id)` returns zero when the join finds no payments.
 
@@ -327,6 +328,26 @@ FROM orders
 WHERE amount > 0
 GROUP BY customer_id;
 ```
+
+#### Totals over several inputs
+
+Join inputs with `+` when one output total adds them. Each input's total counts as zero when it is empty or `NULL`, and then the law adds them.
+
+- `-- @law preserves_sum(store_orders.amount + web_orders.amount -> total)` expects store orders of `10` and web orders of `20` to add up to `30`. It fails if the query subtracts one total, reads one table twice or leaves one out.
+- `-- @law preserves_sum(store_orders.amount + web_orders.amount -> total, by = customer_id)` checks each customer across both tables. Every input needs a column with that name.
+- `-- @law preserves_sum(orders.amount + orders.tax -> total)` adds two columns of one table. An amount still counts when its tax is `NULL`. `SUM(amount + tax)` skips that row, so it fails the law unless both columns are `NOT NULL`. Add the two sums instead.
+
+Add the store and web totals. Without `COALESCE`, the total is `NULL` when one table is empty, and the law fails.
+
+```sql
+-- @law preserves_sum(store_orders.amount + web_orders.amount -> total)
+SELECT COALESCE((SELECT SUM(amount) FROM store_orders), 0)
+     + COALESCE((SELECT SUM(amount) FROM web_orders), 0) AS total;
+```
+
+`preserves_count`, `at_most_once` and `at_least_once` add row counts in the same way. An input listed twice counts twice. With `filtered = true`, each input uses the `WHERE` of the one `SELECT` that reads its table, so the query must read each table once.
+
+The law only adds. For a difference such as store sales minus refunds, compare the query with a trusted one through [`same_as`](#same_as).
 
 ### `not_null`
 
@@ -827,11 +848,11 @@ PostgreSQL column types are `int`, `bool`, `text`, [`numeric`, `numeric(p)`, `nu
 | `unique` | `table`, `columns` | `schema` (default `"public"`), `nulls_distinct` (default `false`). Forbids duplicate keys across rows of the table. |
 | `not_null` | `table`, `column` | `schema` (default `"public"`). Forbids `NULL` in the column (equivalent to `nullable = false`). |
 | `foreign_key` | `child_table`, `child_column`, `parent_table`, `parent_column` | `child_schema`, `parent_schema` (both default `"public"`). Non-null child values must match a non-null parent value of the same type. `NULL` child values satisfy the key; parent uniqueness is not implied. |
-| `preserves_sum` | `input_table`, `input_column`, `output_table`, `output_column` | `input_schema`, `output_schema` (both default `"public"`), `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["customer_id", "cust"]]`). `COALESCE(SUM(output_column), 0)` over `output_table` equals `COALESCE(SUM(input_column), 0)` over `input_table`, whole-table or per `by` key group. `filtered = true` is rejected. |
-| `preserves_count` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["block_hash", "hash"]]`). `output_table` has as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` equals that row count, whole-table or per `by` key group. `filtered = true` is rejected. |
+| `preserves_sum` | `input_table`, `input_column`, `output_table`, `output_column` | `input_schema`, `output_schema` (both default `"public"`), `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["customer_id", "cust"]]`). `COALESCE(SUM(output_column), 0)` over `output_table` equals `COALESCE(SUM(input_column), 0)` over `input_table`, whole-table or per `by` key group. Takes one input. `filtered = true` is rejected. |
+| `preserves_count` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["block_hash", "hash"]]`). `output_table` has as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` equals that row count, whole-table or per `by` key group. Takes one input. `filtered = true` is rejected. |
 | `no_overlap` | `table`, `start`, `end` | `schema` (default `"public"`), `by` (array of column names, e.g. `by = ["token", "interval"]`). No two rows in the same `by` key group (`NULL` keys form one group) have overlapping half-open `[start, end)` ranges. Empty `[x, x)`, inverted (`start > end`), and `NULL`-bounded ranges overlap nothing. |
-| `at_most_once` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["symbol", "token"]]`). `output_table` has at most as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count, whole-table or per `by` key group. `filtered = true` is rejected. |
-| `at_least_once` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["symbol", "token"]]`). `output_table` has at least as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count, whole-table or per `by` key group. `filtered = true` is rejected. |
+| `at_most_once` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["symbol", "token"]]`). `output_table` has at most as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count, whole-table or per `by` key group. Takes one input. `filtered = true` is rejected. |
+| `at_least_once` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["symbol", "token"]]`). `output_table` has at least as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count, whole-table or per `by` key group. Takes one input. `filtered = true` is rejected. |
 | `finite` | `table`, `column` | `schema` (default `"public"`). For `int`, this is equivalent to the `not_null` axiom. For `numeric`, it forbids `NULL`, `NaN`, `Infinity` and `-Infinity`. |
 
 </details>
@@ -896,7 +917,7 @@ A customer without orders keeps one row, with `orders = 0` and `largest = NULL`.
 
 A `SELECT` without `FROM` returns one row, or none if its `WHERE` condition is not true. For example, `SELECT (SELECT COUNT(*) FROM orders) - (SELECT COUNT(*) FROM payments) AS gap` returns one row even when both tables are empty.
 
-With `filtered = true`, ordinary conditions that read only the input table still filter the expected rows. A subquery can remove rows and break a preservation law. The existing restriction on reading the same input table twice also applies to subqueries.
+With `filtered = true`, ordinary conditions that read only the input table still filter the expected rows. A subquery can remove rows and break a preservation law. The existing restriction on reading the same input table twice also applies to subqueries. When a law adds several inputs, a condition inside the subquery or CTE that reads an input also filters that input's expected rows.
 
 </details>
 
@@ -932,7 +953,7 @@ search_path = ["public"]   # default
 | `time_zone` | `"UTC"` | `UTC` and its aliases (`GMT`, `Z`, `Zulu`, `Etc/UTC`, `Universal`, ...), an ISO 8601 offset such as `"+05:30"` or `"-08"` (positive is east of UTC), a bare number of hours east (`"5.5"`), an IANA zone name (`"America/Sao_Paulo"`), or a POSIX zone spec (`"UTC+05"`, `"EST5EDT"`; positive is *west* of UTC, as in PostgreSQL) | `timestamptz` literals without an explicit zone, and implicit conversions between `timestamptz` and `date`/`timestamp` |
 | `date_order` | `"MDY"` | `"MDY"`, `"DMY"`, `"YMD"` | Field order of ambiguous numeric dates such as `03/02/2026` |
 | `text_collation` | Unspecified | `"builtin_c_utf8"` | [Text comparisons, patterns, MIN, MAX and ordered limits](#text-ordering) |
-| `search_path` | `["public"]` | List of concrete schema names; `[]` is allowed (requiring every base table reference to be schema-qualified); `"$user"`, empty strings, and NUL bytes are rejected (exit `2`) | Unqualified table lookups in `FROM`/`JOIN` (after in-scope CTEs) and the input table of `-- @law preserves_sum`, `preserves_count`, `at_most_once` and `at_least_once`; never changes which schema a `[[tables]]` or `[[axioms]]` entry belongs to |
+| `search_path` | `["public"]` | List of concrete schema names; `[]` is allowed (requiring every base table reference to be schema-qualified); `"$user"`, empty strings, and NUL bytes are rejected (exit `2`) | Unqualified table lookups in `FROM`/`JOIN` (after in-scope CTEs) and the input tables of `-- @law preserves_sum`, `preserves_count`, `at_most_once` and `at_least_once`; never changes which schema a `[[tables]]` or `[[axioms]]` entry belongs to |
 
 **Value domain.** Values use PostgreSQL's storage representation, so every input cell ranges over exactly the values PostgreSQL can store:
 
