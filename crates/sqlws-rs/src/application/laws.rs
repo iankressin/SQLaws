@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use sqlws_frontend::application::{Call, calls};
+use sqlws_frontend::application::{Call, Input, calls};
 use sqlws_ir::ColumnName;
 
 use super::keys::{Field, InputColumn, Mapping, SqlNames, SqlRow, Table, table_ref};
@@ -103,6 +103,7 @@ pub fn no_overlap<'a, I, R>(
 #[must_use]
 pub struct CountOptions<I, T, R> {
     output: Option<Mapping>,
+    more_inputs: Vec<Input>,
     keys: Vec<(ColumnName, Mapping)>,
     filtered: bool,
     types: PhantomData<fn(I, T, R)>,
@@ -110,7 +111,13 @@ pub struct CountOptions<I, T, R> {
 
 impl<I, T, R> Default for CountOptions<I, T, R> {
     fn default() -> Self {
-        Self { output: None, keys: Vec::new(), filtered: false, types: PhantomData }
+        Self {
+            output: None,
+            more_inputs: Vec::new(),
+            keys: Vec::new(),
+            filtered: false,
+            types: PhantomData,
+        }
     }
 }
 
@@ -120,6 +127,19 @@ impl<I, T: Table<I>, R> CountOptions<I, T, R> {
         self
     }
 
+    /// Adds the row count of `table` to the input side of a count law.
+    pub fn plus_rows<U: Table<I>>(mut self, table: U) -> Self {
+        self.more_inputs.push(Input { table: table_ref(table), column: None });
+        self
+    }
+
+    /// Adds the sum of `column` in `table` to the input side of [`preserves_sum`].
+    pub fn plus_sum<U: Table<I>>(mut self, table: U, column: impl InputColumn<I, U>) -> Self {
+        self.more_inputs.push(Input { table: table_ref(table), column: Some(column.name()) });
+        self
+    }
+
+    /// Compares totals per key. Every input needs a column with the name of `input`.
     pub fn by(mut self, input: impl InputColumn<I, T>, output: Field<'_, R>) -> Self {
         self.keys.push((input.name(), output.mapping()));
         self
@@ -133,7 +153,13 @@ impl<I, T: Table<I>, R> CountOptions<I, T, R> {
     fn comparison(self, input: T, projection: &mut Vec<Mapping>) -> calls::Comparison {
         let by =
             self.keys.into_iter().map(|(key, field)| (key, field.record(projection))).collect();
-        calls::Comparison { input: table_ref(input), subject: None, by, filtered: self.filtered }
+        calls::Comparison {
+            input: table_ref(input),
+            more_inputs: self.more_inputs,
+            subject: None,
+            by,
+            filtered: self.filtered,
+        }
     }
 
     fn count(

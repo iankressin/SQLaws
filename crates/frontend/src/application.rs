@@ -2,7 +2,7 @@ use std::io;
 
 use serde::Deserialize;
 use sqlws_ir::{OutputSchema, VerificationBound};
-pub use sqlws_laws::{Call, TableRef, Value, calls};
+pub use sqlws_laws::{Call, Input, TableRef, Value, calls};
 
 pub use crate::axioms::{AxiomCall, LawCall};
 use crate::directives::QueryDirectives;

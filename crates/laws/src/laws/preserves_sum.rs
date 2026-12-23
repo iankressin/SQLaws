@@ -3,15 +3,19 @@ use sqlws_ir::{
     TypeContext,
 };
 
-use crate::call::{Args, Call, Value};
-use crate::counts::{Comparison, filtered};
-use crate::example::{Example, ExampleTable, column, int_cell, int_table, select_where, text};
+use crate::call::{Args, Call, Input, Value};
+use crate::counts::{Comparison, filtered, two_table_candidates};
+use crate::example::{
+    Example, ExampleTable, column, int_cell, int_table, select_where, text, union_all,
+};
+use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::logic::{eq, gt, int};
-use crate::shared::options::by::{By, candidate_keys};
-use crate::shared::options::filtered::Filtered;
-use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable_columns};
+use crate::shared::options::by::candidate_keys;
+use crate::shared::totals::{
+    Compare, InputRows, Measure, Options, Sides, Totals, summable_columns,
+};
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
 
@@ -31,14 +35,17 @@ pub fn preserves_sum(comparison: Comparison, input: ColumnName, output: ColumnNa
 impl Law for PreservesSum {
     const DOC: LawDoc = LawDoc {
         name: "preserves_sum",
-        meaning: "`COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the equality holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone are summed; a condition that reads another table excuses nothing, and the query must read `input_table` once. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each summed column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one.",
+        meaning: "`COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the equality holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone are summed; a condition that reads another table excuses nothing, and the query must read `input_table` once. Join several inputs with `+`, such as `store_orders.amount + web_orders.amount`, to add their totals: a `NULL` or empty total counts as `0` on its own, an input listed twice counts twice, and `by` needs the same `in_key` in every input. With several inputs, `filtered = true` reads each input's `WHERE` from the one `SELECT` that reads its table. An `[[axioms]]` entry takes one input. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each summed column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one.",
     };
     const PARAMS: Params = Params {
         positional: &[Param::Arrow(
-            &Param::TableColumn {
-                table: "input_table",
-                schema: "input_schema",
-                column: "input_column",
+            &Param::Inputs {
+                first: &Param::TableColumn {
+                    table: "input_table",
+                    schema: "input_schema",
+                    column: "input_column",
+                },
+                rest: "more_inputs",
             },
             &Param::Column("output_column"),
         )],
@@ -47,23 +54,26 @@ impl Law for PreservesSum {
     };
 
     fn bind(args: &mut Args<'_>, site: &Site<'_>) -> Result<Self, LawError> {
-        let input = args.table("input_table", "input_schema")?;
-        let input_column = args.column("input_column")?;
+        let input = (args.table("input_table", "input_schema")?, args.column("input_column")?);
+        let more_inputs = args.table_columns("more_inputs")?;
         let output_column = args.column("output_column")?;
-        let by = args.key_map("by")?;
-        let filtered = args.flag("filtered")?;
-        let rows = site.host.relation(&input)?;
-        let input_measure =
-            Measure::sum(&rows, input_column, not_summable(TypeContext::PreservesSumInputColumn))?;
-        let output_measure = Measure::sum(
-            site.subject,
-            output_column,
-            not_summable(TypeContext::PreservesSumOutputColumn),
-        )?;
-        let filter = Filtered::bind(&Self::name(), site, &rows, filtered)?;
-        let by = By::bind(&Self::name(), &rows, site.subject, by)?;
-        let input = InputSide { table: input, filter, measure: input_measure };
-        let totals = Totals::bind(&rows, input, output_measure, by, Compare::Equal)?;
+        let options = Options { by: args.key_map("by")?, filtered: args.flag("filtered")? };
+        let summed = |(reference, column): (TableRef, ColumnName)| {
+            let rows = site.host.relation(&reference)?;
+            let not_summable = not_summable(TypeContext::PreservesSumInputColumn);
+            let measure = Measure::sum(&rows, column, not_summable)?;
+            Ok::<_, LawError>(InputRows { reference, rows, measure })
+        };
+        let sides = Sides {
+            input: summed(input)?,
+            more_inputs: more_inputs.into_iter().map(summed).collect::<Result<_, _>>()?,
+            output: Measure::sum(
+                site.subject,
+                output_column,
+                not_summable(TypeContext::PreservesSumOutputColumn),
+            )?,
+        };
+        let totals = Totals::bind(&Self::name(), site, sides, &options, Compare::Equal)?;
         Ok(Self { totals })
     }
 
@@ -80,7 +90,14 @@ impl Law for PreservesSum {
         let ungrouped = summable_columns(site.subject).into_iter().flat_map(|output| {
             inputs.iter().map(move |(table, input)| candidate(table, input, &output))
         });
-        ungrouped.chain(keyed_candidates(site)).collect()
+        let mut calls: Vec<Call> = ungrouped.chain(keyed_candidates(site)).collect();
+        calls.extend(summable_columns(site.subject).first().into_iter().flat_map(|output| {
+            two_table_candidates(site, |table, rows| {
+                let input = summable_columns(rows).into_iter().next()?;
+                Some((candidate(table, &input, output), Some(input)))
+            })
+        }));
+        calls
     }
 
     fn examples() -> Vec<Example> {
@@ -99,6 +116,10 @@ impl Law for PreservesSum {
         examples.extend(by_two_keys_examples());
         examples.extend(by_numeric_key_examples().into_iter().flatten());
         examples.extend(by_filtered_examples());
+        examples.extend(two_table_examples().into_iter().flatten());
+        examples.extend(two_column_examples());
+        examples.extend(two_table_filtered_examples());
+        examples.extend(by_two_table_examples());
         examples
     }
 }
@@ -371,4 +392,99 @@ fn query_example(
     let selected: Vec<&str> = out.columns.iter().map(|column| column.name.as_str()).collect();
     let query = select_where("orders", "o", &selected, condition);
     Example::new(name, vec![orders], out, call, holds).with_query(query)
+}
+
+fn plus(call: Call, table: &str, column: &str) -> Call {
+    let table = TableRef::of(&TableName::public(table));
+    let input = Input { table, column: Some(ColumnName::new(column)) };
+    call.with("more_inputs", Value::Inputs(vec![input]))
+}
+
+/// INT `orders.amount` and NUMERIC `web_orders.amount` against one NUMERIC total.
+fn two_table_examples() -> Option<Vec<Example>> {
+    let half = CellValue::Numeric(Numeric::parse_output("1.5").ok()?);
+    let two_and_a_half = CellValue::Numeric(Numeric::parse_output("2.5").ok()?);
+    let call = plus(amount_to_total(), "web_orders", "amount");
+    let example = |name, orders: &[Option<i128>], web: Vec<CellValue>, total, holds| {
+        let one_input = example(name, orders, vec![total], holds);
+        let web = web.into_iter().map(|amount| vec![amount]).collect();
+        let web = ExampleTable::public("web_orders", &[("amount", SqlType::Numeric)], web);
+        let mut tables = one_input.tables;
+        tables.insert(1, web);
+        Example { tables, call: call.clone(), ..one_input }
+    };
+    let (two, five) = (whole_cell(Some(2)), whole_cell(Some(5)));
+    let zero = || whole_cell(Some(0));
+    Some(vec![
+        example("two_tables_empty", &[], vec![], zero(), true),
+        example("two_tables_one_empty", &[], vec![five.clone()], five.clone(), true),
+        example("two_tables_all_null", &[None, None], vec![CellValue::Null], zero(), true),
+        example("two_tables_one_null", &[None], vec![five.clone()], five.clone(), true),
+        example("two_tables_null_total", &[None], vec![five.clone()], CellValue::Null, false),
+        example("two_tables_duplicate_rows", &[Some(1), Some(1)], vec![half; 2], five, true),
+        example("two_tables_int_and_numeric", &[Some(1)], whole(&[Some(1)]), two_and_a_half, false),
+        example("two_tables_one_left_out", &[Some(2)], whole(&[Some(3)]), two, false),
+    ])
+}
+
+fn two_column_examples() -> Vec<Example> {
+    let example = |name, second, orders: &[[Option<i128>; 2]], total, holds| {
+        let orders = int_table("orders", ["amount", "tax"], orders);
+        let out = int_table("out", ["total"], &[[total]]);
+        Example::new(name, vec![orders], out, plus(amount_to_total(), "orders", second), holds)
+    };
+    let orders = &[[Some(5), Some(1)], [None, Some(2)]];
+    vec![
+        example("two_columns_skip_null_cells", "tax", orders, Some(8), true),
+        example("two_columns_summed_per_row", "tax", orders, Some(6), false),
+        example("one_input_twice_counts_twice", "amount", orders, Some(10), true),
+        example("one_input_twice_counted_once", "amount", orders, Some(5), false),
+    ]
+}
+
+fn two_table_filtered_examples() -> Vec<Example> {
+    let both = plus(amount_call(), "web_orders", "amount");
+    let columns = ["status", "amount"];
+    let orders = [[Some(1), Some(5)], [None, Some(7)], [Some(1), Some(5)]];
+    let web = [[Some(1), Some(2)], [Some(0), Some(9)]];
+    let example = |name, call, holds| {
+        let selected = |table| select_where(table, "o", &["amount"], status_is_one());
+        let tables =
+            vec![int_table("orders", columns, &orders), int_table("web_orders", columns, &web)];
+        let out = int_table("out", ["amount"], &[[Some(5)], [Some(5)], [Some(2)]]);
+        let query = union_all(selected("orders"), selected("web_orders"));
+        Example::new(name, tables, out, call, holds).with_query(query)
+    };
+    vec![
+        example("two_tables_filtered", filtered(both.clone()), true),
+        example("two_tables_where_without_filtered", both, false),
+    ]
+}
+
+fn by_two_table_examples() -> Vec<Example> {
+    let example = |name, orders: &[[Option<i128>; 2]], web: &[[Option<i128>; 2]], out, holds| {
+        let columns = ["customer_id", "amount"];
+        let tables =
+            vec![int_table("orders", columns, orders), int_table("web_orders", columns, web)];
+        let call = plus(amount_to_total(), "web_orders", "amount")
+            .with("by", Value::pairs(&[("customer_id", "customer_id")]));
+        Example::new(name, tables, int_table("out", ["customer_id", "total"], out), call, holds)
+    };
+    let (one, two) = ([Some(1), Some(2)], [Some(2), Some(3)]);
+    vec![
+        example("by_two_tables_empty", &[], &[], &[], true),
+        example("by_two_tables_key_in_each_only", &[one], &[two], &[one, two], true),
+        example("by_two_tables_same_key", &[one, one], &[one], &[[Some(1), Some(6)]], true),
+        example("by_two_tables_null_total", &[[Some(2), None]], &[two], &[two], true),
+        example(
+            "by_two_tables_null_keys",
+            &[[None, Some(4)]],
+            &[[None, Some(1)]],
+            &[[None, Some(5)]],
+            true,
+        ),
+        example("by_two_tables_lost_key_of_the_second", &[one], &[two], &[one], false),
+        example("by_two_tables_lost_key_of_the_first", &[one], &[two], &[two], false),
+        example("by_two_tables_extra_key", &[], &[two], &[one, two], false),
+    ]
 }

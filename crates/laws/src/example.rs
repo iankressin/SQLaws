@@ -117,8 +117,8 @@ impl Example {
 
     #[must_use]
     pub fn forms(&self, law_forms: Forms) -> Vec<Form> {
-        let wanted: &[Form] =
-            if self.query.is_some() { &[Form::Law] } else { &[Form::Law, Form::Axiom] };
+        let law_only = self.query.is_some() || self.call.adds_inputs();
+        let wanted: &[Form] = if law_only { &[Form::Law] } else { &[Form::Law, Form::Axiom] };
         wanted.iter().copied().filter(|form| law_forms.has(*form)).collect()
     }
 }
@@ -139,6 +139,13 @@ pub(crate) fn select_where(
         .map(|&name| ProjectionItem { expr: column(name), alias: ColumnName::new(name) })
         .collect();
     RelationalExpression::Project { input: Box::new(filter), items }
+}
+
+pub(crate) fn union_all(
+    left: RelationalExpression,
+    right: RelationalExpression,
+) -> RelationalExpression {
+    RelationalExpression::UnionAll { left: Box::new(left), right: Box::new(right) }
 }
 
 pub(crate) fn column(name: &str) -> ScalarExpression {
@@ -167,7 +174,8 @@ mod tests {
     use sqlws_ir::{BinaryOp, LawName, Literal};
 
     use super::*;
-    use crate::call::Value;
+    use crate::call::{Input, Value};
+    use crate::host::TableRef;
     use crate::testing::{binary, filter, project, scan, table_instance};
 
     fn null_cell() -> Example {
@@ -251,5 +259,12 @@ mod tests {
         assert_eq!(table.forms(Forms::Both), [Form::Law, Form::Axiom]);
         assert_eq!(table.forms(Forms::Law), [Form::Law]);
         assert_eq!(table.forms(Forms::Axiom), [Form::Axiom]);
+        let input = Input { table: TableRef::of(&TableName::public("u")), column: None };
+        for (more_inputs, expected) in
+            [(vec![], vec![Form::Law, Form::Axiom]), (vec![input], vec![Form::Law])]
+        {
+            let call = table.call.clone().with("more_inputs", Value::Inputs(more_inputs));
+            assert_eq!(Example { call, ..table.clone() }.forms(Forms::Both), expected);
+        }
     }
 }

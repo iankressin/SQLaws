@@ -185,28 +185,12 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
-    const ADDED: Params = Params {
-        positional: &[Param::Arrow(
-            &Param::Inputs {
-                first: &Param::TableColumn {
-                    table: "input_table",
-                    schema: "input_schema",
-                    column: "input_column",
-                },
-                rest: "more_inputs",
-            },
-            &Param::Column("output_column"),
-        )],
-        options: &[],
-        subject: SubjectFields::OUTPUT,
-    };
-
     #[test]
     fn syntax_prints_each_kind() {
         let preserves_sum = Params { options: &[], ..law_params("preserves_sum") };
         assert_eq!(
             preserves_sum.syntax("preserves_sum"),
-            "preserves_sum([input_schema.]input_table.input_column -> output_column)"
+            "preserves_sum([input_schema.]input_table.input_column[ + ...] -> output_column)"
         );
         assert_eq!(
             law_params("foreign_key").syntax("foreign_key"),
@@ -223,10 +207,6 @@ mod tests {
         assert_eq!(
             OPTIONAL_ARROW.fields(Form::Axiom),
             ["input_table", "input_schema", "output_column", "filtered", "table", "schema"]
-        );
-        assert_eq!(
-            ADDED.syntax("law"),
-            "law([input_schema.]input_table.input_column[ + ...] -> output_column)"
         );
         let no_overlap = law_params("no_overlap");
         assert_eq!(no_overlap.fields(Form::Axiom), ["start", "end", "by", "table", "schema"]);
@@ -249,15 +229,11 @@ mod tests {
         );
         assert_eq!(
             preserves_sum.fields(Form::Law),
-            ["input_table", "input_schema", "input_column", "output_column"]
+            ["input_table", "input_schema", "input_column", "more_inputs", "output_column"]
         );
         assert_eq!(
             TABLE_AND_KEY_MAP.fields(Form::Law),
             ["other_table", "other_schema", "by", "filtered"]
-        );
-        assert_eq!(
-            ADDED.fields(Form::Law),
-            ["input_table", "input_schema", "input_column", "more_inputs", "output_column"]
         );
     }
 

@@ -37,8 +37,8 @@ fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
         r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", "#,
         r#"DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
         r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz", "#,
-        r#"CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
-        r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "tn", "#,
+        r#"CAST('12.5' AS DECIMAL(3, 1)) AS "a", CAST('-0.001' AS DECIMAL(4, 3)) AS "b", "#,
+        r#"CAST('7' AS DECIMAL(1, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "tn", "#,
         r#"NOT "t""1"."f" AS "un", -"t""1"."x" AS "ug", "t""1"."x" IS NULL AS "in", "#,
         r#""t""1"."x" IS NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy", "#,
         r#""t""1"."x" * ("t""1"."y" + -2) AS "product" "#,
@@ -65,6 +65,17 @@ fn coalesce_renders_as_a_function_and_preserves_duplicates_and_empty_sums() {
     let totals = project(sum, vec![(total, "total")]);
     db.assert_replays(&totals, "total", "4");
     db.emptied().assert_replays(&totals, "total", "0");
+}
+
+#[test]
+fn coalesce_with_a_numeric_literal_keeps_the_scale_of_its_column() {
+    let data = "0.499 0.12345678; 0.499 0.12345678; NULL NULL";
+    let db = db(&[("t", "free numeric, exact numeric(10,8)", data)]);
+    let or = |column, literal| bin(BinaryOp::Coalesce, ucol(column), numeric_lit(literal));
+    let items = vec![(or("free", "0"), "free"), (or("exact", "1.5"), "exact")];
+    let plan = project(scan("t", None), items);
+    db.assert_replays(&plan, "free exact", "0.499 0.12345678; 0.499 0.12345678; 0.0 1.5");
+    db.emptied().assert_replays(&plan, "free exact", "");
 }
 
 #[test]

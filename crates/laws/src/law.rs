@@ -95,6 +95,8 @@ pub enum LawError {
     NotNumeric { law: LawName, column: ColumnName, actual: SqlType },
     #[error("`{law}`: `filtered = true` {reason}")]
     FilteredRefused { law: LawName, reason: FilterRefusal },
+    #[error("`{law}`: an axiom takes one input. Join inputs with `+` only in a query law")]
+    SeveralInputsInAxiom { law: LawName },
     #[error("`{law}`: key `{input}` is {input_type}, but `{output}` is {output_type}")]
     KeyTypeMismatch {
         law: LawName,

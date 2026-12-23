@@ -2,7 +2,8 @@ use sqlws_ir::{CellValue, SqlType};
 
 use crate::call::Value;
 use crate::counts::{
-    BTC, BY_FILTERED, CountKind, ETH, KeyedCase, NumericCase, SOL, TableCase, Tables, filtered,
+    BTC, BY_FILTERED, CountKind, ETH, KeyedCase, NumericCase, SOL, TableCase, Tables, TwoTableCase,
+    filtered,
 };
 use crate::example::{Example, ExampleTable, column, int_cell, select_where};
 use crate::law::LawDoc;
@@ -15,7 +16,7 @@ pub(crate) struct AtMostOnce;
 impl CountKind for AtMostOnce {
     const DOC: LawDoc = LawDoc {
         name: "at_most_once",
-        meaning: "The output has at most as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s.",
+        meaning: "The output has at most as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. Join several tables with `+` to add their row counts, under the rules `preserves_sum` gives for several inputs. `input_table` resolves like `preserves_sum`'s.",
     };
     const COMPARE: Compare = Compare::OutputAtMost;
 
@@ -26,6 +27,7 @@ impl CountKind for AtMostOnce {
         examples.extend(FILTERED.iter().map(weight_example));
         examples.extend(TOKENS.by_sum_examples(("symbol", "token"), BY_SUM));
         examples.extend(TOKENS.by_filtered_examples("symbol", &[BY_FILTERED]));
+        examples.extend(TOKENS.two_table_examples(&TOKENS.summing(), TWO_TABLES));
         examples
     }
 }
@@ -60,6 +62,12 @@ const FILTERED: &[WeightCase] = &[
     ("filtered_skips_null_and_false", &[(Some(1), 1), (None, 5), (Some(0), 5)], &[1], true),
     ("filtered_keeps_duplicates", &[(Some(1), 1), (Some(1), 1)], &[1, 1], true),
     ("filtered_tightens_bound_and_fails", &[(Some(1), 2), (Some(0), 10)], &[2], false),
+];
+
+const TWO_TABLES: &[TwoTableCase] = &[
+    ("two_tables_empty", &[], &[], &[None], true),
+    ("two_tables_sum_below_rows", &[1], &[1, 1], &[Some(2)], true),
+    ("two_tables_one_counted_twice_fails", &[1], &[1], &[Some(3)], false),
 ];
 
 const BY_SUM: &[KeyedCase] = &[
