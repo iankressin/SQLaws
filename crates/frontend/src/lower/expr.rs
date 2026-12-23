@@ -88,6 +88,9 @@ impl Lowerer<'_> {
             }
             Expr::Cast { .. } | Expr::TypedString(_) => self.lower_typed_constant(expr, cx),
             Expr::Function(func) => self.lower_function_expr(func, span, cx),
+            Expr::Subquery(query) => {
+                self.scalar_value(query, cx.names.scope()).map(|value| value.expr.clone())
+            }
             _ => Err(self.unsupported("unsupported expression", span)),
         }
     }
@@ -209,6 +212,12 @@ impl Lowerer<'_> {
                     return Err(self.unsupported("unparenthesized chained comparison", span));
                 }
                 let operands = [self.lower_operand(left, cx)?, self.lower_operand(right, cx)?];
+                if [left, right].iter().any(|side| matches!(unwrap_nested(side), Expr::Subquery(_)))
+                {
+                    let types =
+                        operands.each_ref().map(|v| self.operand_type(v, cx.scope, sql_type));
+                    self.reject_opaque(types, "opaque scalar comparison operand", span)?;
+                }
                 let grouped = self.comparison_scope(cx, span)?;
                 self.lower_comparison(
                     comparison,

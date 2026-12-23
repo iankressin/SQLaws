@@ -1,2 +1,2 @@
--- check: having.toml => error: unsupported expression
+-- check: having.toml => error: scalar subquery in this position
 --   text: tests/fixtures/having_subquery.sql:5:

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use sqlparser::ast::{Expr, Query, SelectItem};
+use sqlparser::ast::{Expr, Function, Query, SelectItem};
 use sqlws_ir::{ColumnName, Literal, ProjectionItem, RelationalExpression, ScalarExpression};
 
 use super::aggregate::SelectAggregates;
@@ -23,6 +23,13 @@ pub(super) enum ProjectionMode {
     Descriptor,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct OutputNames {
+    pub(super) mode: ProjectionMode,
+    /// How many of the first outputs a column alias list names.
+    pub(super) listed: usize,
+}
+
 pub(crate) fn describe_sql(
     sql: &str,
     schema: &SchemaSpec,
@@ -40,12 +47,32 @@ pub(crate) fn describe_sql(
 
 impl Lowerer<'_> {
     fn describe_query(&self, query: &Query) -> Result<LoweredQuery> {
-        let mut lowered = self.lower_projection(query, ProjectionMode::Descriptor)?.exposed();
+        let names = OutputNames { mode: ProjectionMode::Descriptor, listed: 0 };
+        let mut lowered = self.lower_projection(query, names)?.exposed();
         lowered.plan = RelationalExpression::Filter {
             input: Box::new(lowered.plan),
             predicate: ScalarExpression::Literal(Literal::Bool(false)),
         };
         Ok(lowered)
+    }
+
+    fn function_label(&self, function: &Function) -> Result<ColumnName> {
+        let name = self.single_ident(&function.name, "qualified function name")?;
+        Ok(ColumnName::new(self.dialect.normalize(name)))
+    }
+
+    // PostgreSQL: labels an output after its function, and an operator, literal or parameter
+    // `?column?`. A cast takes the name of its type, which sqlws does not keep as written.
+    pub(super) fn implicit_label(&self, expr: &Expr) -> Result<Option<ColumnName>> {
+        if !self.dialect.supports(crate::dialects::Extension::ImplicitLabels) {
+            return Ok(None);
+        }
+        let expr = unwrap_nested(expr);
+        if let Expr::Function(function) = expr {
+            return self.function_label(function).map(Some);
+        }
+        let cast = matches!(expr, Expr::Cast { .. } | Expr::TypedString(_));
+        Ok((!cast).then(|| ColumnName::new("?column?")))
     }
 
     pub(super) fn describe_item(
@@ -65,8 +92,7 @@ impl Lowerer<'_> {
             && let Expr::Function(function) = unwrap_nested(expr)
             && !is_coalesce(function)
         {
-            let name = self.single_ident(&function.name, "qualified function name")?;
-            let alias = ColumnName::new(self.dialect.normalize(name));
+            let alias = self.function_label(function)?;
             let lowered = aggs.aggregate(self, function, Some(&alias), scope)?;
             let ty = self.projected_type(expr, &lowered, scope, aggs)?;
             return Ok(Some((ProjectionItem { expr: lowered, alias }, ty)));

@@ -1,0 +1,1 @@
+-- check: derived_tables.toml => error: relation `o` has 6 columns available but 7 columns specified

@@ -44,9 +44,6 @@ display_keywords!(SqlType {
     Numeric => "NUMERIC", Opaque => "OPAQUE",
 });
 display_keywords!(JoinKind { Inner => "INNER", Left => "LEFT", Semi => "SEMI", Anti => "ANTI" });
-display_keywords!(UnaryOp {
-    Not => "NOT", Neg => "-", IsNull => "IS NULL", IsNotNull => "IS NOT NULL",
-});
 display_keywords!(BinaryOp {
     Eq => "=", Neq => "!=", Lt => "<", Lte => "<=", Gt => ">", Gte => ">=",
     TextBefore => "<", Like => "LIKE", ILike => "ILIKE",
@@ -61,6 +58,19 @@ display_keywords!(TypeContext {
     LogicalOperand => "logical operand", PreservesSumInputColumn => "PreservesSum input column",
     PreservesSumOutputColumn => "PreservesSum output column",
 });
+
+impl fmt::Display for UnaryOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Not => f.write_str("NOT"),
+            Self::Neg => f.write_str("-"),
+            Self::IsNull => f.write_str("IS NULL"),
+            Self::IsNotNull => f.write_str("IS NOT NULL"),
+            Self::CastToInt => write!(f, "::{}", SqlType::Int),
+            Self::CastToNumeric(typmod) => write!(f, "::{typmod}"),
+        }
+    }
+}
 
 impl fmt::Display for ColumnRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -147,6 +157,12 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
             },
             ScalarExpression::Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
                 write!(f, "{} {op}", Operand(expr, dialect))
+            }
+            ScalarExpression::Unary { op: UnaryOp::CastToInt, expr } => {
+                write!(f, "CAST({} AS {})", InDialect(expr.as_ref(), dialect), SqlType::Int)
+            }
+            ScalarExpression::Unary { op: UnaryOp::CastToNumeric(typmod), expr } => {
+                write!(f, "CAST({} AS {typmod})", InDialect(expr.as_ref(), dialect))
             }
             ScalarExpression::Binary { op: op @ BinaryOp::Coalesce, left, right } => {
                 write!(

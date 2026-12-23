@@ -18,10 +18,11 @@ use super::coalesce::is_coalesce;
 use super::expr::{Aggregates, ExprCx};
 use super::integer::{Projection, ProjectionType};
 use super::order::{self, LimitCount, OrderScope};
-use super::output::{ProjectionMode, disambiguate_repeated_labels};
+use super::output::{OutputNames, ProjectionMode, disambiguate_repeated_labels};
 use super::parameters::Parameters;
 use super::parse::{QualifiedNameRole, parse_query};
 use super::rewrite::unwrap_nested;
+use super::scalar::SelectRows;
 use super::scope::{BoundColumn, FromScope};
 use super::{Lowerer, Result, from, subquery};
 
@@ -119,7 +120,10 @@ pub(crate) fn lower_checked_sql(
 pub(super) type BoundProjection = (ProjectionItem, ProjectionType);
 
 enum PendingItem<'a> {
-    Projection(BoundProjection),
+    Projection {
+        item: BoundProjection,
+        missing_alias: Option<FrontendError>,
+    },
     Wildcard {
         item: &'a SelectItem,
         options: &'a WildcardAdditionalOptions,
@@ -153,14 +157,11 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn lower_query(&self, query: &Query) -> Result<LoweredQuery> {
-        self.lower_projection(query, ProjectionMode::Values).map(Projection::exposed)
+        let names = OutputNames { mode: ProjectionMode::Values, listed: 0 };
+        self.lower_projection(query, names).map(Projection::exposed)
     }
 
-    pub(super) fn lower_projection(
-        &self,
-        query: &Query,
-        mode: ProjectionMode,
-    ) -> Result<Projection> {
+    pub(super) fn lower_projection(&self, query: &Query, names: OutputNames) -> Result<Projection> {
         self.reject_any(query, QUERY_CLAUSES)?;
         let Query { with, body, order_by, limit_clause, .. } = query;
         let limit = limit_clause
@@ -168,12 +169,12 @@ impl Lowerer<'_> {
             .map(|clause| self.lower_limit(clause, order_by.is_some()))
             .transpose()?
             .flatten();
-        let with_scope = with.as_ref().map(|with| self.lower_with(with, mode)).transpose()?;
+        let with_scope = with.as_ref().map(|with| self.lower_with(with, names.mode)).transpose()?;
         let lowerer = with_scope.as_ref().unwrap_or(self);
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         let construct = match body.as_ref() {
             SetExpr::Select(select) => {
-                return lowerer.lower_select(select, order_by.as_ref(), limit, mode);
+                return lowerer.lower_select(select, order_by.as_ref(), limit, names);
             }
             SetExpr::Query(_) => "parenthesized query",
             SetExpr::SetOperation { .. } => "set operation (UNION/INTERSECT/EXCEPT)",
@@ -188,34 +189,37 @@ impl Lowerer<'_> {
         select: &Select,
         order: Option<&OrderBy>,
         limit: Option<LimitCount>,
-        mode: ProjectionMode,
+        OutputNames { mode, listed }: OutputNames,
     ) -> Result<Projection> {
         let select_span = select.span();
-        self.reject_any(select, SELECT_CLAUSES)?;
-        if let Some(predicate) = &select.having {
-            self.require(crate::dialects::Extension::Having, "HAVING", predicate.span())?;
-        }
+        self.reject_select_clauses(select)?;
         let select_distinct = self.is_distinct(select, select_span)?;
         let group_by = self.group_by_exprs(select, select_span)?;
 
         // SQL: logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> HAVING -> SELECT -> DISTINCT.
-        let (mut input, from_scope) = self.lower_from(&select.from, select_span)?;
-        let scope = self.static_scope(&input);
+        let SelectRows { plan: mut input, from: from_scope, scope, reads, above } =
+            self.lower_rows(select, order, select_span, mode)?;
         if let Some(predicate) = &select.selection {
             input = self.lower_where(input, predicate, &scope, &from_scope)?;
         }
         let mut aggs = SelectAggregates::new(self, &input, select, group_by, &from_scope)?;
+        aggs.read_scalars(reads);
         let lower_item = |item| {
             if mode == ProjectionMode::Descriptor
                 && let Some(item) = self.describe_item(item, &from_scope, &mut aggs)?
             {
-                return Ok(PendingItem::Projection(item));
+                return Ok(PendingItem::Projection { item, missing_alias: None });
             }
-            self.lower_select_item(item, &scope, &from_scope, &mut aggs)
+            match self.lower_select_item(item, &scope, &from_scope, &mut aggs)? {
+                PendingItem::Projection { missing_alias: Some(error), .. } if listed == 0 => {
+                    Err(error)
+                }
+                item @ (PendingItem::Projection { .. } | PendingItem::Wildcard { .. }) => Ok(item),
+            }
         };
         let pending = select.projection.iter().map(lower_item).collect::<Result<_>>()?;
-        let (mut items, modifiers) =
-            self.expand_wildcards(pending, (!aggs.is_aggregate()).then_some(&from_scope))?;
+        let row_scope = (!aggs.is_aggregate()).then_some(&from_scope);
+        let (mut items, modifiers) = self.expand_wildcards(pending, row_scope, listed)?;
         let having = self.lower_having(select, &scope, &from_scope, &mut aggs)?;
         let order_scope = OrderScope {
             projection: &select.projection,
@@ -226,14 +230,13 @@ impl Lowerer<'_> {
             distinct: select_distinct,
         };
         let keys = self.lower_order_by(order, &order_scope, &mut aggs)?;
-        if aggs.is_aggregate() {
-            input = self.group_rows(input, aggs, having, select_span)?;
-        }
+        input = self.group_rows(input, aggs, having, select_span)?;
+        input = above.join(input);
         if !keys.is_empty() {
             let rows = self.plan_schema(&input, select_span)?;
             self.validate_sort_keys(&keys, &rows, limit)?;
         }
-        let labels = if mode == ProjectionMode::Descriptor {
+        let labels = if mode == ProjectionMode::Descriptor || listed > 0 {
             disambiguate_repeated_labels(&mut items)
         } else {
             Vec::new()
@@ -249,6 +252,12 @@ impl Lowerer<'_> {
             })?;
         }
         Ok(Projection { query: LoweredQuery { plan, output_schema }, types: modifiers, labels })
+    }
+
+    fn reject_select_clauses(&self, select: &Select) -> Result<()> {
+        self.reject_any(select, SELECT_CLAUSES)?;
+        let Some(predicate) = &select.having else { return Ok(()) };
+        self.require(crate::dialects::Extension::Having, "HAVING", predicate.span())
     }
 
     fn lower_having(
@@ -272,6 +281,9 @@ impl Lowerer<'_> {
         having: Option<(ScalarExpression, Span)>,
         select_span: Span,
     ) -> Result<RelationalExpression> {
+        if !aggs.is_aggregate() {
+            return Ok(input);
+        }
         let groups = aggs.finish(self, input, select_span)?;
         let Some((predicate, span)) = having else { return Ok(groups) };
         let schema = self.plan_schema(&groups, select_span)?;
@@ -324,22 +336,12 @@ impl Lowerer<'_> {
         from_scope: &FromScope,
         aggs: &mut SelectAggregates,
     ) -> Result<PendingItem<'p>> {
+        let mut missing_alias = None;
         let (expr, alias, lowered) = match item {
             SelectItem::UnnamedExpr(expr) => {
                 let lowered = self.lower_local_expr(expr, scope, from_scope, Some(aggs))?;
-                let alias = if let Some(column) = self.column_ref(expr)? {
-                    column.column
-                } else if matches!(unwrap_nested(expr), Expr::Function(func) if is_coalesce(func)) {
-                    self.require(
-                        crate::dialects::Extension::ImplicitLabels,
-                        "COALESCE without an alias",
-                        expr.span(),
-                    )?;
-                    ColumnName::new("coalesce")
-                } else {
-                    let span = self.span(expr.span());
-                    return Err(FrontendError::MissingAlias { expr: expr.to_string(), span });
-                };
+                let (alias, error) = self.unaliased_output(expr)?;
+                missing_alias = error;
                 (expr, alias, lowered)
             }
             SelectItem::ExprWithAlias { expr, alias } => {
@@ -378,7 +380,29 @@ impl Lowerer<'_> {
             )?;
         }
         let modifier = self.projected_type(expr, &lowered, from_scope, aggs)?;
-        Ok(PendingItem::Projection((ProjectionItem { expr: lowered, alias }, modifier)))
+        let item = (ProjectionItem { expr: lowered, alias }, modifier);
+        Ok(PendingItem::Projection { item, missing_alias })
+    }
+
+    /// The name of an output without an alias, with the error to raise unless a list renames it.
+    fn unaliased_output(&self, expr: &Expr) -> Result<(ColumnName, Option<FrontendError>)> {
+        if let Some(column) = self.column_ref(expr)? {
+            return Ok((column.column, None));
+        }
+        if matches!(unwrap_nested(expr), Expr::Function(func) if is_coalesce(func)) {
+            self.require(
+                crate::dialects::Extension::ImplicitLabels,
+                "COALESCE without an alias",
+                expr.span(),
+            )?;
+            return Ok((ColumnName::new("coalesce"), None));
+        }
+        let span = self.span(expr.span());
+        let error = FrontendError::MissingAlias { expr: expr.to_string(), span };
+        match self.implicit_label(expr)? {
+            Some(label) => Ok((label, Some(error))),
+            None => Err(error),
+        }
     }
 
     /// The projection with each wildcard expanded in `row_scope`. An aggregate query has no row
@@ -387,11 +411,17 @@ impl Lowerer<'_> {
         &self,
         pending: Vec<PendingItem<'_>>,
         row_scope: Option<&FromScope>,
+        listed: usize,
     ) -> Result<(Vec<ProjectionItem>, Vec<ProjectionType>)> {
         let mut items = Vec::with_capacity(pending.len());
         for entry in pending {
             match (entry, row_scope) {
-                (PendingItem::Projection(item), _) => items.push(item),
+                (PendingItem::Projection { missing_alias: Some(error), .. }, _)
+                    if items.len() >= listed =>
+                {
+                    return Err(error);
+                }
+                (PendingItem::Projection { item, .. }, _) => items.push(item),
                 (PendingItem::Wildcard { options, qualifier, .. }, Some(from_scope)) => {
                     items.extend(self.lower_wildcard(from_scope, options, qualifier)?);
                 }
@@ -413,13 +443,16 @@ impl Lowerer<'_> {
             return Err(self.unsupported("wildcard modifier", options.span()));
         }
         let columns = match qualifier {
+            None if from_scope.is_empty() => {
+                return Err(self.unsupported("wildcard without FROM", options.span()));
+            }
             None => from_scope.visible(),
             Some(SelectItemQualifiedWildcardKind::ObjectName(name)) => {
                 let qualifier = self.table_qualifier(name, QualifiedNameRole::WILDCARD)?;
                 self.check_qualifier(from_scope, &qualifier, name.0.len(), name.span())?;
                 from_scope
                     .qualified(&qualifier)
-                    .map_err(|source| self.ir_error(source, name.span()))?
+                    .map_err(|source| self.wildcard_error(source, &qualifier, name.span()))?
             }
             Some(SelectItemQualifiedWildcardKind::Expr(expr)) => {
                 return Err(self.unsupported("expression wildcard", expr.span()));

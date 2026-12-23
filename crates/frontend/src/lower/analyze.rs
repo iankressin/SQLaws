@@ -5,9 +5,10 @@ use sqlparser::ast::{Expr, Spanned};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
     BinaryOp, ColumnRef, ColumnType, IrError, OutputSchema, RelationalExpression, ScalarExpression,
-    SqlType, UnaryOp, expression_type, validate_plan,
+    SqlType, TableQualifier, UnaryOp, expression_type, validate_plan,
 };
 
+use crate::error::FrontendError;
 use crate::temporal::TextCollation;
 
 use super::scope::{BoundColumn, ColumnForm, FromScope};
@@ -31,6 +32,14 @@ impl<'s> Names<'s> {
     pub(super) const fn scope(self) -> &'s FromScope {
         match self {
             Self::Local(scope) | Self::Correlated { inner: scope, .. } => scope,
+        }
+    }
+
+    fn finds(self, column: &ColumnRef) -> bool {
+        let finds = |scope: &FromScope| !matches!(scope.lookup(column), Ok(None));
+        match self {
+            Self::Local(scope) => finds(scope),
+            Self::Correlated { inner, outer, .. } => finds(inner) || finds(outer),
         }
     }
 
@@ -66,10 +75,57 @@ impl Lowerer<'_> {
         {
             self.check_qualifier(names.scope(), table, parts.len() - 1, span)?;
         }
+        if !names.finds(&reference)
+            && self.outers.iter().any(|outer| matches!(outer.lookup(&reference), Ok(Some(_))))
+        {
+            let construct = format!(
+                "outer column `{reference}` in a scalar subquery (only `inner column = outer \
+                 column` filters of one aggregate SELECT are supported)"
+            );
+            return Err(self.unsupported(construct, span));
+        }
+        self.reject_sibling_column(&reference, names, span)?;
         let form = names.scope().column_form(&reference);
         let target =
             names.resolve(reference.clone()).map_err(|source| self.ir_error(source, span))?;
         Ok(Some(ColumnBinding { reference, target, form, span }))
+    }
+
+    // PostgreSQL: a subquery in FROM sees earlier FROM items only when it is marked LATERAL.
+    fn reject_sibling_column(
+        &self,
+        column: &ColumnRef,
+        names: Names<'_>,
+        span: Span,
+    ) -> Result<()> {
+        let reads = |sibling: &FromScope| {
+            matches!(sibling.lookup(column), Ok(Some(_)) | Err(IrError::AmbiguousColumn(_)))
+        };
+        if self.siblings.iter().any(reads) && !names.finds(column) {
+            return Err(self.requires_lateral(column, span));
+        }
+        Ok(())
+    }
+
+    pub(super) fn wildcard_error(
+        &self,
+        source: IrError,
+        qualifier: &TableQualifier,
+        span: Span,
+    ) -> FrontendError {
+        let mut siblings = self.siblings.iter();
+        if matches!(source, IrError::UnknownTable(_))
+            && siblings.any(|sibling| sibling.qualified(qualifier).is_ok())
+        {
+            return self.requires_lateral(qualifier, span);
+        }
+        self.ir_error(source, span)
+    }
+
+    fn requires_lateral(&self, reference: impl Display, span: Span) -> FrontendError {
+        let construct =
+            format!("reference to `{reference}` from a subquery in FROM (requires LATERAL)");
+        self.unsupported(construct, span)
     }
 
     pub(super) fn require_column(
@@ -140,11 +196,14 @@ impl Lowerer<'_> {
         left: &RelationalExpression,
         right: &RelationalExpression,
     ) -> OutputSchema {
-        let [left, right] = [left, right].map(|plan| self.static_scope(plan));
-        let columns = left.columns.into_iter().chain(right.columns).collect();
-        let scopes = left.scopes.into_iter().chain(right.scopes).collect();
-        OutputSchema::with_scopes(columns, scopes)
+        combined_scope(self.static_scope(left), self.static_scope(right))
     }
+}
+
+pub(super) fn combined_scope(left: OutputSchema, right: OutputSchema) -> OutputSchema {
+    let columns = left.columns.into_iter().chain(right.columns).collect();
+    let scopes = left.scopes.into_iter().chain(right.scopes).collect();
+    OutputSchema::with_scopes(columns, scopes)
 }
 
 pub(super) fn sql_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {
@@ -161,6 +220,8 @@ pub(super) fn operator_type(scope: &OutputSchema, expr: &ScalarExpression) -> Op
         ScalarExpression::Unary { op, expr } => Some(match op {
             UnaryOp::Not | UnaryOp::IsNull | UnaryOp::IsNotNull => SqlType::Bool,
             UnaryOp::Neg => arithmetic_type(&[operator_type(scope, expr)]),
+            UnaryOp::CastToInt => SqlType::Int,
+            UnaryOp::CastToNumeric(_) => SqlType::Numeric,
         }),
         ScalarExpression::Binary { op, left, right } => Some(match op {
             BinaryOp::Eq

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 #[test]
 fn decimal_refinement_constraints_and_engine_refinement_constraints_bound_digits_then_magnitude() {
     let free = Real::new_const("free");
-    let cell = SymNumericVal::finite(free.clone());
+    let cell = SymNumericVal::finite(free.clone(), None);
     let cells = [(String::from("free"), &cell)];
     let check_free = |constraints: &[Bool], value: &Real| check(constraints, [free.eq(value)]);
     let constraints = decimal_refinement_constraints(&cells, DecimalRefinement::Scale);

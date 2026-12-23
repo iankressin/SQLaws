@@ -69,6 +69,7 @@ impl Average {
             let high = endpoint(SortDirection::Desc)?;
             let bounded = mean.lt(&low).ite(&low, &mean.gt(&high).ite(&high, &mean));
             sum.val.finite = sum.val.is_kind(NumericKind::Finite).ite(&bounded, &real_zero());
+            sum.val.scale = None;
         }
         Ok(sum)
     }
