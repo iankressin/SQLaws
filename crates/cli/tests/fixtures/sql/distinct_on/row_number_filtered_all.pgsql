@@ -1,0 +1,5 @@
+WITH every_order AS (
+  SELECT customer_id, quantity, SUM(quantity * unit_price) AS spent
+  FROM orders GROUP BY customer_id, quantity
+)
+SELECT DISTINCT ON (customer_id) customer_id, quantity, spent FROM every_order ORDER BY customer_id, quantity DESC

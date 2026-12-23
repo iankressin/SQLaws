@@ -4,12 +4,12 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlType, UnaryOp};
 
-use super::aggregate::SelectAggregates;
+use super::aggregate::{RowClause, SelectAggregates};
 use super::analyze::{ColumnBinding, Names, sql_type};
 use super::coalesce::is_coalesce;
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
 use super::rewrite::{negated_if, unwrap_nested};
-use super::scope::FromScope;
+use super::scope::{ColumnForm, FromScope};
 use super::{Lowerer, Result, is_bare_comparison};
 use crate::dialects::Extension;
 use crate::schema::OpaqueNulls;
@@ -20,6 +20,11 @@ pub(super) enum Aggregates<'c> {
     Rejected,
     Select(&'c mut SelectAggregates),
     Having(&'c mut SelectAggregates),
+    /// The expression feeds an aggregate or a grouping key, and records the form of each column.
+    Above {
+        clause: RowClause,
+        forms: &'c mut Vec<ColumnForm>,
+    },
 }
 
 pub(super) struct ExprCx<'c> {
@@ -30,8 +35,12 @@ pub(super) struct ExprCx<'c> {
 
 impl ExprCx<'_> {
     pub(super) fn read_column(&mut self, column: ColumnBinding) -> ScalarExpression {
-        if let Aggregates::Select(aggs) | Aggregates::Having(aggs) = &mut self.aggs {
-            aggs.record_column(column.clone());
+        match &mut self.aggs {
+            Aggregates::Rejected => {}
+            Aggregates::Select(aggs) | Aggregates::Having(aggs) => {
+                aggs.record_column(column.clone());
+            }
+            Aggregates::Above { forms, .. } => forms.push(column.form),
         }
         column.target
     }
@@ -60,6 +69,13 @@ impl Lowerer<'_> {
                 aggs.require_grouped(self, &column, cx.scope)?;
             }
             return Ok(cx.read_column(column));
+        }
+        // PostgreSQL: matches an expression with the grouping keys before its operands.
+        if let Aggregates::Select(aggs) | Aggregates::Having(aggs) = &cx.aggs
+            && aggs.groups_expressions()
+            && let Some(key) = aggs.grouping_key(self, expr, cx.names.scope())
+        {
+            return Ok(key);
         }
         if let Some(parameter) = self.parameter_use(expr)? {
             return self.parameter_value(parameter, None);
@@ -100,13 +116,15 @@ impl Lowerer<'_> {
         cx: &ExprCx<'_>,
         span: Span,
     ) -> Result<Option<OutputSchema>> {
-        let (Aggregates::Select(aggs) | Aggregates::Having(aggs)) = &cx.aggs else {
-            return Ok(None);
-        };
-        aggs.is_aggregate()
-            .then(|| aggs.output_schema(cx.scope))
-            .transpose()
-            .map_err(|source| self.ir_error(source, span))
+        match &cx.aggs {
+            Aggregates::Select(aggs) | Aggregates::Having(aggs) if aggs.is_aggregate() => {
+                aggs.output_schema(self, span).map(Some)
+            }
+            Aggregates::Rejected
+            | Aggregates::Select(_)
+            | Aggregates::Having(_)
+            | Aggregates::Above { .. } => Ok(None),
+        }
     }
 
     pub(super) fn operand_scope(
@@ -266,19 +284,19 @@ impl Lowerer<'_> {
         }
         self.reject_clock_function(func, span)?;
         match &mut cx.aggs {
-            Aggregates::Select(aggs) => {
-                return aggs.aggregate(self, func, None, cx.names.scope());
-            }
+            Aggregates::Select(aggs) => aggs.aggregate(self, func, None, cx.names.scope()),
             Aggregates::Having(aggs) => {
-                let column = aggs.order_aggregate(self, func, cx.names.scope(), cx.scope)?;
-                return Ok(ScalarExpression::Column(column));
+                let column = aggs.order_aggregate(self, func, cx.names.scope())?;
+                Ok(ScalarExpression::Column(column))
             }
-            Aggregates::Rejected => {}
+            Aggregates::Above { clause, .. } => Err(self.unsupported_row_function(func, *clause)),
+            Aggregates::Rejected if func.over.is_some() => {
+                Err(self.unsupported("window function (OVER)", span))
+            }
+            Aggregates::Rejected => {
+                Err(self.unsupported(format!("function `{}` outside SELECT", func.name), span))
+            }
         }
-        if func.over.is_some() {
-            return Err(self.unsupported("window function (OVER)", span));
-        }
-        Err(self.unsupported(format!("function `{}` outside SELECT", func.name), span))
     }
 
     pub(super) fn lower_literal(&self, value: &ValueWithSpan) -> Result<Literal> {

@@ -598,19 +598,19 @@ SELECT o.order_id, p.payment_id FROM orders o FULL OUTER JOIN payments p ON o.or
 SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY order_id | unsupported
 SELECT order_id, COUNT(*) AS cnt FROM orders | unsupported
 SELECT SUM(COUNT(amount)) AS nested FROM orders | unsupported
-SELECT SUM(amount + 1) AS compound FROM orders | unsupported
-SELECT COUNT(amount + 1) AS compound FROM orders | unsupported
+SELECT SUM(amount + 1) AS compound FROM orders | compound int
+SELECT COUNT(amount + 1) AS compound FROM orders | compound int not null
 SELECT SUM(DISTINCT amount) AS total FROM orders | unsupported
 SELECT SUM(DISTINCT amount) FROM orders | unsupported
 SELECT COUNT(DISTINCT *) AS n FROM orders | unsupported
 SELECT COUNT(ALL *) AS n FROM orders | unsupported
 SELECT COUNT(DISTINCT amount, order_id) AS n FROM orders | unsupported
-SELECT COUNT(DISTINCT amount + 1) AS n FROM orders | unsupported
+SELECT COUNT(DISTINCT amount + 1) AS n FROM orders | n int not null
 SELECT COUNT(DISTINCT amount ORDER BY amount) AS n FROM orders | unsupported
-SELECT COUNT(*) FILTER (WHERE amount > 0) AS positive_cnt FROM orders | unsupported
+SELECT COUNT(*) FILTER (WHERE amount > 0) AS positive_cnt FROM orders | positive_cnt int not null
 SELECT COUNT(DISTINCT missing) AS n FROM orders | unknown column
 SELECT AVG(*) AS mean FROM orders | unsupported
-SELECT AVG(amount + 1) AS mean FROM orders | unsupported
+SELECT AVG(amount + 1) AS mean FROM orders | mean numeric
 SELECT AVG(DISTINCT amount) AS mean FROM orders | unsupported
 SELECT AVG(COUNT(*)) AS mean FROM orders | unsupported
 SELECT customer_id, AVG(ALL amount) AS mean FROM orders GROUP BY customer_id ORDER BY AVG(amount) DESC LIMIT 2 | customer_id int, mean numeric
@@ -791,6 +791,143 @@ fn queries_lower_to_their_output_columns_or_fail_as_listed() {
     assert_outcomes(SAMPLE_SCHEMA_TOML, OUTCOMES);
 }
 
+const ROW_EXPRESSION_PLANS: &str = "
+## an aggregate reads its computed argument from one projection of the rows
+SELECT SUM(amount + 1) AS total, MAX(orders.amount + 1) AS top, COUNT(*) AS n FROM orders WHERE amount > 0
+  Project [total AS total, top AS top, n AS n]
+    Aggregate [aggs: SUM(__expr_0) AS total, MAX(__expr_0) AS top, COUNT(*) AS n]
+      Project [public.orders.amount + 1 AS __expr_0]
+        Filter [amount > 0]
+          Scan public.orders
+  columns: total int, top int, n int not null
+SELECT o.order_id, p.order_id AS paid, MAX(o.amount - p.amount) AS due, SUM(p.amount) AS amount FROM orders o
+LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id, p.order_id
+  Project [order_id AS order_id, __expr_1 AS paid, due AS due, amount AS amount]
+    Aggregate [group_by: order_id, __expr_1; aggs: MAX(__expr_0) AS due, SUM(amount) AS amount]
+      Project [o.amount - p.amount AS __expr_0, o.order_id AS order_id, p.order_id AS __expr_1, p.amount AS amount]
+        Join [LEFT ON o.order_id = p.order_id]
+          Scan public.orders AS o
+          Scan public.payments AS p
+  columns: order_id int not null, paid int, due int, amount int
+## a grouping expression is one column, shared by the select list, arguments and sort keys
+SELECT amount + 1 AS q, (orders.amount) + 1 - 5 AS low, AVG(amount + 1) AS mean FROM orders GROUP BY (amount + 1) ORDER BY q LIMIT 1
+  Project [__expr_0 AS q, __expr_0 - 5 AS low, mean AS mean]
+    Limit 1 [__expr_0 ASC NULLS LAST]
+      Aggregate [group_by: __expr_0; aggs: AVG(__expr_0) AS mean]
+        Project [public.orders.amount + 1 AS __expr_0]
+          Scan public.orders
+  columns: q int not null, low int not null, mean numeric
+SELECT DISTINCT COALESCE(customer_id, 0) AS c, customer_id FROM orders GROUP BY COALESCE(customer_id, 0), customer_id, COALESCE(customer_id, 0) ORDER BY customer_id
+  Distinct
+    Project [__expr_0 AS c, customer_id AS customer_id]
+      Aggregate [group_by: __expr_0, customer_id]
+        Project [COALESCE(public.orders.customer_id, 0) AS __expr_0, customer_id AS customer_id]
+          Scan public.orders
+  columns: c int not null, customer_id int
+## COUNT with FILTER counts the rows whose condition is TRUE
+SELECT customer_id, COUNT(*) FILTER (WHERE amount > 1) AS n, COUNT(note) FILTER (WHERE amount > 1) AS notes, COUNT(*) AS every FROM orders GROUP BY customer_id
+  Project [customer_id AS customer_id, n AS n, notes AS notes, every AS every]
+    Aggregate [group_by: customer_id; aggs: COUNT(__expr_0) AS n, COUNT(__expr_1) AS notes, COUNT(*) AS every]
+      Project [(public.orders.amount > 1) OR NULL AS __expr_0, ((public.orders.amount > 1) AND (public.orders.note IS NOT NULL)) OR NULL AS __expr_1, customer_id AS customer_id]
+        Scan public.orders
+  columns: customer_id int, n int not null, notes int not null, every int not null
+## other aggregates with FILTER read NULL where the condition is not TRUE
+SELECT customer_id, SUM(amount) FILTER (WHERE amount > 1) AS total, MAX(amount) FILTER (WHERE amount > 1) AS top,
+COUNT(DISTINCT amount) FILTER (WHERE note IS NULL) AS kinds, SUM(amount) AS every FROM orders GROUP BY customer_id
+  Project [customer_id AS customer_id, total AS total, top AS top, kinds AS kinds, every AS every]
+    Aggregate [group_by: customer_id; aggs: SUM(__expr_0) AS total, MAX(__expr_0) AS top, COUNT(DISTINCT __expr_1) AS kinds, SUM(amount) AS every]
+      Project [CASE WHEN public.orders.amount > 1 THEN public.orders.amount END AS __expr_0, CASE WHEN public.orders.note IS NULL THEN public.orders.amount END AS __expr_1, customer_id AS customer_id, amount AS amount]
+        Scan public.orders
+  columns: customer_id int, total int, top int, kinds int not null, every int
+";
+
+const ROW_EXPRESSION_ERRORS: &str = "
+SELECT SUM(COUNT(amount)) AS x FROM orders | nested aggregate inside SUM | COUNT(amount
+SELECT SUM(COALESCE(SUM(amount), 0)) AS x FROM orders | nested aggregate inside SUM | SUM(amount
+SELECT MAX(amount + COUNT(*)) AS x FROM orders | nested aggregate inside MAX | COUNT
+SELECT SUM(LOWER(note)) AS x FROM orders | function `LOWER` inside SUM | LOWER(note
+SELECT SUM(COALESCE(note, 'x')) AS x FROM orders | SUM over an expression of type TEXT | COALESCE(note, 'x'
+SELECT MIN(amount > 1) AS x FROM orders | MIN over an expression of type BOOL | amount > 1
+SELECT AVG(amount + 0.5) AS x FROM orders | AVG over a numeric expression without a known scale | amount + 0.5
+SELECT MAX(COALESCE(note, 'x')) AS x FROM orders | text ordering without a confirmed [session].text_collation | COALESCE(note, 'x'
+SELECT SUM(COUNT(*)) FILTER (WHERE amount > 1) AS x FROM orders | nested aggregate inside SUM | COUNT
+SELECT SUM(note) FILTER (WHERE amount > 1) AS x FROM orders | SUM over an expression of type TEXT | note
+SELECT SUM(DISTINCT amount) FILTER (WHERE amount > 1) AS x FROM orders | aggregate DISTINCT/ALL modifier | SUM(DISTINCT amount) FILTER (WHERE amount > 1
+SELECT MAX(note) FILTER (WHERE amount > 1) AS x FROM orders | text ordering without a confirmed [session].text_collation | note
+SELECT COUNT(*) FILTER (WHERE COUNT(*) > 1) AS x FROM orders | aggregate inside FILTER | COUNT
+SELECT COUNT(*) FILTER (WHERE LOWER(note) = 'x') AS x FROM orders | function `LOWER` inside FILTER | LOWER(note
+SELECT COUNT(*) FILTER (WHERE amount > 1) OVER () AS x FROM orders | window function (OVER) | COUNT(*) FILTER (WHERE amount > 1
+SELECT COUNT(SUM(amount) OVER ()) AS x FROM orders | window function (OVER) | SUM(amount
+SELECT COUNT(*) AS n FROM orders GROUP BY 1 | GROUP BY position or constant | 1
+SELECT COUNT(*) AS n FROM orders GROUP BY 1 + 1 | GROUP BY position or constant | 1 + 1
+SELECT COUNT(*) AS n FROM orders GROUP BY COUNT(*) | aggregate inside GROUP BY | COUNT
+SELECT amount, COUNT(*) AS n FROM orders GROUP BY amount + 1 | ungrouped column `amount` in aggregate query | amount
+SELECT 1 + amount AS q, COUNT(*) AS n FROM orders GROUP BY amount + 1 | ungrouped column `amount` in aggregate query | amount
+SELECT amount + NULL::bigint AS q, COUNT(*) AS n FROM orders GROUP BY amount + NULL::int | ungrouped column `amount` in aggregate query | amount
+SELECT DISTINCT COUNT(*) FILTER (WHERE amount > 1) AS n FROM orders ORDER BY COUNT(*) | ORDER BY key missing from SELECT DISTINCT | COUNT
+SELECT DISTINCT COUNT(*) FILTER (WHERE amount > 1) AS n FROM orders ORDER BY COUNT(amount > 1 OR NULL) | ORDER BY key missing from SELECT DISTINCT | COUNT(amount > 1 OR NULL
+SELECT amount + 1.0 AS q, COUNT(*) AS n FROM orders GROUP BY amount + 1.00 | ungrouped column `amount` in aggregate query | amount
+";
+
+const ROW_EXPRESSION_OUTCOMES: &str = "
+SELECT COUNT(1) AS n, COUNT(NULL) AS none, COUNT(amount > 1) AS flags FROM orders | n int not null, none int not null, flags int not null
+SELECT SUM(COALESCE(amount, 0)) AS s, MIN(-amount) AS low, AVG(amount - 1) AS mean FROM orders | s int, low int, mean numeric
+SELECT COALESCE(SUM(amount + 1), 0) - COUNT(*) FILTER (WHERE amount > 1) AS x FROM orders | x int not null
+SELECT customer_id IS NULL AS missing, COUNT(*) AS n FROM orders GROUP BY customer_id IS NULL | missing bool not null, n int not null
+SELECT customer_id + 1 AS __expr_0, SUM(customer_id + 1) AS __agg_0 FROM orders GROUP BY customer_id + 1 | __expr_0 int, __agg_0 int
+SELECT customer_id AS c FROM orders GROUP BY customer_id ORDER BY COUNT(*) FILTER (WHERE amount > 1) DESC, SUM(amount + 1) LIMIT 1 | c int
+SELECT DISTINCT COUNT(*) FILTER (WHERE amount > 1) AS n FROM orders ORDER BY COUNT(*) FILTER (WHERE orders.amount > 1) | n int not null
+SELECT SUM(amount) FILTER (WHERE amount > 1) AS s, AVG(amount) FILTER (WHERE amount > 1) AS mean, MIN(DISTINCT amount) FILTER (WHERE amount > 1) AS low FROM orders | s int, mean numeric, low int
+SELECT DISTINCT SUM(amount) FILTER (WHERE amount > 1) AS s FROM orders ORDER BY SUM(amount) | unsupported
+SELECT COUNT(*) FILTER (WHERE amount) AS n FROM orders | rejected
+SELECT COUNT(*) FILTER (WHERE missing > 1) AS n FROM orders | unknown column
+SELECT SUM(missing + 1) AS s FROM orders | unknown column
+SELECT COUNT(missing > 1) AS s FROM orders | unknown column
+SELECT COUNT(*) AS n FROM orders GROUP BY missing + 1 | unknown column
+SELECT COUNT(*) AS n FROM orders GROUP BY amount + 1, __expr_0 | unknown column
+SELECT COUNT(*) AS n FROM orders GROUP BY amount + 1, __expr_0 + 1 | unknown column
+SELECT amount + 1 AS q FROM orders GROUP BY amount + 1 ORDER BY __expr_0 | unknown column
+SELECT __expr_0 IS NULL AS r FROM orders GROUP BY amount + 1 | unknown column
+SELECT SUM(amount + 1) AS s, SUM(__expr_0) AS t FROM orders | unknown column
+SELECT SUM(order_id + 1) AS s FROM orders o JOIN payments p ON o.order_id = p.order_id | ambiguous column
+SELECT SUM(note + 1) AS s FROM orders | rejected
+";
+
+#[test]
+fn aggregates_and_grouping_accept_expressions_computed_for_each_row() {
+    assert_plan_report(SAMPLE_SCHEMA_TOML, ROW_EXPRESSION_PLANS);
+    assert_unsupported_rows(SAMPLE_SCHEMA_TOML, ROW_EXPRESSION_ERRORS);
+    assert_outcomes(SAMPLE_SCHEMA_TOML, ROW_EXPRESSION_OUTCOMES);
+}
+
+#[test]
+fn a_grouping_expression_matches_only_the_same_relabel_of_a_merged_column() {
+    assert_outcomes(
+        "a(k int, v numeric(10,2))\nb(v numeric(12,4))",
+        "
+SELECT v + 1 AS x FROM a JOIN b USING (v) AS j GROUP BY j.v + 1 | x numeric
+SELECT v + 1 AS x FROM a JOIN b USING (v) GROUP BY a.v + 1 | unsupported
+SELECT a.v + 1 AS x FROM a JOIN b USING (v) GROUP BY v + 1 | unsupported
+",
+    );
+}
+
+#[test]
+fn a_computed_column_never_takes_the_name_of_an_input_column_or_alias() {
+    let schema = "t(__expr_0 int, __expr_2 int)";
+    assert_plan_report(
+        schema,
+        "
+SELECT __expr_0 + 1 AS q, SUM(__expr_0) AS __expr_1, SUM(__expr_2 - 1) AS s FROM t GROUP BY __expr_0 + 1
+  Project [__expr_1 AS q, __agg_2 AS __expr_1, s AS s]
+    Aggregate [group_by: __expr_1; aggs: SUM(__expr_0) AS __agg_2, SUM(__expr_3) AS s]
+      Project [public.t.__expr_0 + 1 AS __expr_1, public.t.__expr_2 - 1 AS __expr_3, __expr_0 AS __expr_0]
+        Scan public.t
+  columns: q int, __expr_1 int, s int
+",
+    );
+}
+
 const INTERVAL_COLUMNS: &str = r#"
 SELECT interval FROM candles | interval text not null
 SELECT token, interval AS candle FROM candles | token text not null, candle text not null
@@ -900,6 +1037,15 @@ SELECT DISTINCT COUNT(*) AS n FROM orders GROUP BY customer_id HAVING MAX(amount
         Aggregate [group_by: customer_id; aggs: COUNT(*) AS n, MAX(amount) AS __agg_0]
           Scan public.orders
   columns: n int not null
+## a filtered aggregate in HAVING counts the rows that pass its condition
+SELECT o.customer_id FROM orders o GROUP BY o.customer_id
+HAVING COUNT(*) FILTER (WHERE o.amount > 0) > 1 AND o.customer_id IS NOT NULL
+  Project [customer_id AS customer_id]
+    Filter [(__agg_1 > 1) AND (customer_id IS NOT NULL)]
+      Aggregate [group_by: customer_id; aggs: COUNT(__expr_0) AS __agg_1]
+        Project [(o.amount > 0) OR NULL AS __expr_0, o.customer_id AS customer_id]
+          Scan public.orders AS o
+  columns: customer_id int
 ## an output alias does not hide the input column of the same name
 SELECT customer_id, SUM(amount) AS note FROM orders GROUP BY customer_id, orders.note HAVING orders.note IS NULL
   Project [customer_id AS customer_id, __agg_0 AS note]
@@ -972,7 +1118,6 @@ SELECT store_id FROM sales HAVING TRUE | ungrouped column `store_id` in aggregat
 SELECT * FROM sales HAVING TRUE | wildcard in aggregate query | *
 SELECT * FROM sales GROUP BY store_id HAVING COUNT(*) > 0 | wildcard in aggregate query | *
 SELECT store_id FROM sales GROUP BY store_id HAVING SUM(COUNT(*)) > 0 | nested aggregate inside SUM | COUNT
-SELECT store_id FROM sales GROUP BY store_id HAVING COUNT(*) FILTER (WHERE qty > 0) > 0 | aggregate FILTER clause | COUNT(*) FILTER (WHERE qty > 0
 SELECT store_id FROM sales GROUP BY store_id HAVING SUM(qty) OVER () > 0 | window function (OVER) | SUM(qty
 SELECT store_id FROM sales GROUP BY store_id HAVING COUNT(*) > (SELECT COUNT(*) FROM sales) | scalar subquery in this position (only SELECT items and top-level WHERE expressions, outside casts and aggregate arguments, are supported) | SELECT COUNT(*) FROM sales
 SELECT store_id FROM sales GROUP BY store_id HAVING EXISTS (SELECT 1 FROM sales) | unsupported expression | SELECT 1 FROM sales
@@ -1307,7 +1452,7 @@ fn extrema_require_known_order_and_keep_a_known_numeric_scale() {
             assert!(common::lower_err(toml, &sql).to_string().contains("text_collation"));
             common::lower_ok(&collated(toml), &sql);
         }
-        for invalid in ["*", "price + 1", "COUNT(*)", "active", "unknown", "missing", "t.*"] {
+        for invalid in ["*", "active OR TRUE", "COUNT(*)", "active", "unknown", "missing", "t.*"] {
             let query = format!("SELECT {op}({invalid}) AS x FROM t");
             assert!(common::lower(toml, &query).is_err(), "{query}");
         }

@@ -290,6 +290,24 @@ fn presto_refuses_unmodeled_results_rounding_and_coercions() {
 }
 
 #[test]
+fn presto_refuses_expressions_and_filters_in_aggregates_and_grouping() {
+    let schema = presto();
+    for [sql, construct, spanned] in rows(
+        "
+SELECT MAX(COALESCE(id, 0)) AS n FROM offers | non-column argument to MAX | COALESCE(id, 0
+SELECT COUNT(id = 1) AS n FROM offers | non-column argument to COUNT | id = 1
+SELECT MAX(COUNT(*)) AS n FROM offers | nested aggregate inside MAX | COUNT
+SELECT COUNT(*) AS n FROM offers GROUP BY id = 1 | GROUP BY expression (only column references are supported) | id = 1
+SELECT COUNT(*) AS n FROM offers GROUP BY (id) | GROUP BY expression (only column references are supported) | id
+",
+    ) {
+        assert_unsupported(sql, &schema.lower_sql(sql).expect_err(sql), construct, spanned);
+    }
+    let filtered = schema.lower_sql("SELECT COUNT(*) FILTER (WHERE id > 1) AS n FROM offers");
+    assert!(matches!(filtered, Err(FrontendError::SqlParse { .. })), "{filtered:?}");
+}
+
+#[test]
 fn presto_rejects_having_in_grouped_and_global_queries() {
     let schema = presto();
     for [sql, spanned] in rows(

@@ -1,0 +1,2 @@
+-- check: nullable_orders.toml => error: nested aggregate inside SUM
+--   text: tests/fixtures/nested_aggregate_argument.sql:2:34

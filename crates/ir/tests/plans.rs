@@ -4,7 +4,9 @@ use std::fmt::{self, Debug, Display};
 use serde::de::DeserializeOwned;
 use serde::de::value::{Error, StrDeserializer};
 use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
-use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Mul, Neq, Or, Sub, TextBefore};
+use sqlws_ir::BinaryOp::{
+    Add, And, Gt, Gte, ILike, Like, Lt, Lte, Mul, Neq, Or, Sub, TextBefore, When,
+};
 use sqlws_ir::JoinKind::{Anti, Full, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{
@@ -366,6 +368,7 @@ fn null_tests_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
         (bin(Mul, col("amount"), int(2)), "mul_non_null", Int, false),
         (bin(Mul, col("discount"), col("amount")), "mul_nullable", Int, true),
         (bin(Mul, null(), col("amount")), "mul_null", Int, true),
+        (bin(When, eq(col("amount"), int(1)), col("amount")), "when_non_null", Int, true),
         (Expr::unary(Neg, col("discount")), "neg_nullable", Int, true),
         (Expr::unary(Not, col("active")), "not_nullable", Bool, true),
     ];
@@ -1064,6 +1067,7 @@ mod display {
         for (expr, text) in [
             (conjunction, "([o.note] LIKE <'a%'> ESCAPE '!') AND ([a] = (-(<-5>)))"),
             (neg(5), "-<5>"),
+            (Expr::binary(When, col("a"), int(1)), "CASE WHEN [a] THEN <1> END"),
         ] {
             assert_eq!(InDialect(&expr, &Bracketed).to_string(), text);
         }
@@ -1183,6 +1187,14 @@ mod display {
             (un(CastToInt, bin(Add, col("a"), col("b"))), "CAST(a + b AS INT)"),
             (un(CastToNumeric(tens), col("x")), "CAST(x AS numeric(3,-1))"),
             (un(Neg, un(CastToInt, col("x"))), "-(CAST(x AS INT))"),
+            (
+                bin(
+                    Add,
+                    bin(When, bin(Or, col("a"), col("b")), bin(Sub, col("c"), col("d"))),
+                    int(1),
+                ),
+                "(CASE WHEN a OR b THEN c - d END) + 1",
+            ),
         ] {
             assert_eq!(expr.to_string(), expected);
         }

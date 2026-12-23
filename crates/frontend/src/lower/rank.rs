@@ -9,7 +9,7 @@ use sqlws_ir::{
     ProjectionItem, RelationalExpression, ScalarExpression,
 };
 
-use super::aggregate::SelectAggregates;
+use super::aggregate::{GroupNames, SelectAggregates};
 use super::operators::{ComparisonOp, OperatorKind, binary_operator};
 use super::order::OrderScope;
 use super::rewrite::unwrap_nested;
@@ -51,6 +51,16 @@ pub(super) struct Ranking {
 }
 
 impl Numbering {
+    /// Reads the grouping keys by the names that `names` gives them above the aggregate.
+    pub(super) fn rename(&mut self, names: &GroupNames) {
+        for (column, _) in &mut self.partition {
+            *column = names.column(column);
+        }
+        for (key, _) in &mut self.keys {
+            key.expr = names.expression(&key.expr);
+        }
+    }
+
     pub(super) fn over(self, rows: RelationalExpression, items: Vec<ProjectionItem>) -> Ranking {
         let Self { name, span, id, partition, keys } = self;
         let partition = partition.into_iter().map(|(key, _)| ScalarExpression::Column(key));

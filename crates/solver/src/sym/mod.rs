@@ -146,6 +146,20 @@ impl SymVal {
         self.parts().0
     }
 
+    /// The same value where `keep` holds, otherwise NULL.
+    pub(crate) fn null_unless(mut self, keep: &Bool) -> Self {
+        let (Self::Int(Nullable { is_null, .. })
+        | Self::Text(Nullable { is_null, .. })
+        | Self::Date(Nullable { is_null, .. })
+        | Self::Timestamp(Nullable { is_null, .. })
+        | Self::TimestampTz(Nullable { is_null, .. })
+        | Self::Opaque(Nullable { is_null, .. })
+        | Self::Bool(Nullable { is_null, .. })
+        | Self::Numeric(Nullable { is_null, .. })) = &mut self;
+        *is_null = Bool::or(&[&*is_null, &keep.not()]);
+        self
+    }
+
     fn parts(&self) -> (&Bool, Z3Value<'_>) {
         match self {
             Self::Int(sym)

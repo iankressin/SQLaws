@@ -94,7 +94,7 @@ impl Lowerer<'_> {
         {
             let alias = self.function_label(function)?;
             let lowered = aggs.aggregate(self, function, Some(&alias), scope)?;
-            let ty = self.projected_type(expr, &lowered, scope, aggs)?;
+            let ty = self.projected_type(expr, &lowered, scope, Some(aggs))?;
             return Ok(Some((ProjectionItem { expr: lowered, alias }, ty)));
         }
         let Some(cast) = self.typed_constant(unwrap_nested(expr))? else { return Ok(None) };

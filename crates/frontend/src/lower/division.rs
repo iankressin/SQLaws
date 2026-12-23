@@ -119,7 +119,7 @@ impl Lowerer<'_> {
         {
             return Ok((expr, None));
         }
-        self.reject_call_modifiers(func, "NULLIF FILTER clause")?;
+        self.reject_call_modifiers(func, Some("NULLIF FILTER clause"))?;
         let [value, guard] = self.binary_arguments(func, "NULLIF")?;
         Ok((value, Some(guard)))
     }

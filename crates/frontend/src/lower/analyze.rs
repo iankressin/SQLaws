@@ -270,6 +270,7 @@ pub(super) fn operator_type(scope: &OutputSchema, expr: &ScalarExpression) -> Op
             BinaryOp::Coalesce => {
                 return operator_type(scope, left).or_else(|| operator_type(scope, right));
             }
+            BinaryOp::When => return operator_type(scope, right),
         }),
     }
 }

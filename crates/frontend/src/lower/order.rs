@@ -8,7 +8,7 @@ use sqlws_ir::{
     OutputSchema, ProjectionItem, RelationalExpression, ScalarExpression, SortDirection, SqlType,
 };
 
-use super::aggregate::SelectAggregates;
+use super::aggregate::{GroupNames, SelectAggregates};
 use super::analyze::sql_type;
 use super::integer::ProjectionType;
 use super::parameters::ParameterUse;
@@ -91,6 +91,22 @@ pub(super) struct RowOrder {
     pub(super) keys: Vec<SortKey>,
     pub(super) first: Option<OrderedLimit>,
     pub(super) numbering: Option<Numbering>,
+}
+
+impl RowOrder {
+    /// Reads the grouping keys by the names that `names` gives them above the aggregate.
+    pub(super) fn rename(&mut self, names: &GroupNames) {
+        let first = self.first.iter_mut().flat_map(|first| {
+            let keys = first.keys.iter_mut().map(|key| &mut key.expr);
+            first.partition.iter_mut().chain(keys)
+        });
+        for expr in self.keys.iter_mut().map(|key| &mut key.key.expr).chain(first) {
+            *expr = names.expression(expr);
+        }
+        if let Some(numbering) = &mut self.numbering {
+            numbering.rename(names);
+        }
+    }
 }
 
 pub(super) struct SortKey {
@@ -354,7 +370,7 @@ impl Lowerer<'_> {
             return Ok(key);
         }
         if let Expr::Function(func) = expr {
-            let column = aggs.order_aggregate(self, func, scope.from, scope.input)?;
+            let column = aggs.order_aggregate(self, func, scope.from)?;
             let expr = ScalarExpression::Column(column.clone());
             let target = match scope.items.iter().position(|item| item.expr == expr) {
                 Some(index) => KeyTarget::Output(index),

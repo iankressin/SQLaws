@@ -1,0 +1,11 @@
+[[tables]]
+name = "t"
+columns = [
+  { name = "id", type = "int", nullable = false },
+  { name = "a", type = "numeric(10,2)" },
+  { name = "b", type = "numeric(10,2)" },
+  { name = "c", type = "numeric(12,4)" },
+  { name = "n", type = "numeric" },
+  { name = "i", type = "int" },
+  { name = "f", type = "bool" },
+]

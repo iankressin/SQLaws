@@ -101,7 +101,7 @@ impl Lowerer<'_> {
         expr: &Expr,
         lowered: &ScalarExpression,
         scope: &FromScope,
-        aggs: &SelectAggregates,
+        aggs: Option<&SelectAggregates>,
     ) -> Result<ProjectionType> {
         let expr = unwrap_nested(expr);
         if let Expr::Subquery(query) = expr {
@@ -132,7 +132,7 @@ impl Lowerer<'_> {
         }
         let integer = match lowered {
             ScalarExpression::Column(column) => {
-                return aggs.result_type(column).ok_or_else(|| {
+                return aggs.and_then(|aggs| aggs.result_type(column)).ok_or_else(|| {
                     self.ir_error(IrError::UnknownColumn(column.clone()), expr.span())
                 });
             }
@@ -166,7 +166,7 @@ impl Lowerer<'_> {
         expr: &Expr,
         [left, right]: [&ScalarExpression; 2],
         scope: &FromScope,
-        aggs: &SelectAggregates,
+        aggs: Option<&SelectAggregates>,
     ) -> Result<IntegerResult> {
         let Expr::BinaryOp { left: lhs, right: rhs, .. } = expr else {
             return Err(self.unsupported("integer width of rewritten arithmetic", expr.span()));

@@ -211,8 +211,10 @@ impl Lowerer<'_> {
         let rows = self.lower_rows(select, order, select_span, mode)?;
         let SelectRows { plan: mut input, from: from_scope, scope, reads, above, .. } =
             self.filter_rows(rows, select_span)?;
-        let mut aggs = SelectAggregates::new(self, &input, select, group_by, &from_scope)?;
+        let mut aggs =
+            SelectAggregates::new(self, (&input, &scope), select, group_by, &from_scope)?;
         aggs.read_scalars(reads);
+        let scope = aggs.grouping_scope(scope);
         let lower_item = |item| {
             if mode == ProjectionMode::Descriptor
                 && let Some(item) = self.describe_item(item, &from_scope, &mut aggs)?
@@ -238,8 +240,9 @@ impl Lowerer<'_> {
             from: &from_scope,
             selected,
         };
-        let row_order = self.order_rows(order, rank.as_ref(), &order_scope, &mut aggs)?;
-        input = self.group_rows(input, aggs, having, select_span)?;
+        let mut row_order = self.order_rows(order, rank.as_ref(), &order_scope, &mut aggs)?;
+        let outputs = (items.as_mut_slice(), &mut row_order);
+        input = self.group_rows(input, (aggs, having), outputs, select_span)?;
         input = above.join(input);
         self.validate_row_order(&row_order, &input, limit.is_some(), select_span)?;
         let RowOrder { keys, first, numbering } = row_order;
@@ -281,18 +284,25 @@ impl Lowerer<'_> {
         Ok(Some((self.lower_expr(predicate, &mut cx)?, predicate.span())))
     }
 
+    /// Groups `input` and filters the groups. The outputs then read the grouping keys by the
+    /// names they have above the aggregate.
     fn group_rows(
         &self,
         input: RelationalExpression,
-        aggs: SelectAggregates,
-        having: Option<(ScalarExpression, Span)>,
+        (aggs, having): (SelectAggregates, Option<(ScalarExpression, Span)>),
+        (items, order): (&mut [ProjectionItem], &mut RowOrder),
         select_span: Span,
     ) -> Result<RelationalExpression> {
         if !aggs.is_aggregate() {
             return Ok(input);
         }
-        let groups = aggs.finish(self, input, select_span)?;
+        let (groups, names) = aggs.finish(self, input, select_span)?;
+        for item in items {
+            item.expr = names.expression(&item.expr);
+        }
+        order.rename(&names);
         let Some((predicate, span)) = having else { return Ok(groups) };
+        let predicate = names.expression(&predicate);
         let schema = self.plan_schema(&groups, select_span)?;
         validate_predicate(&schema, &predicate).map_err(|err| self.ir_error(err, span))?;
         Ok(RelationalExpression::Filter { input: Box::new(groups), predicate })
@@ -403,7 +413,7 @@ impl Lowerer<'_> {
                 expr.span(),
             )?;
         }
-        let modifier = self.projected_type(expr, &lowered, from_scope, aggs)?;
+        let modifier = self.projected_type(expr, &lowered, from_scope, Some(aggs))?;
         let item = (ProjectionItem { expr: lowered, alias }, modifier);
         Ok(PendingItem::Projection { item, missing_alias })
     }

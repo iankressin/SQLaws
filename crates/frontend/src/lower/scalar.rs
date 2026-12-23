@@ -359,15 +359,16 @@ impl Lowerer<'_> {
         let scope = self.static_scope(&input);
         let input = self.lower_filters(input, &filters, &scope, &inner)?;
 
-        let mut aggs = SelectAggregates::keyed(keys.clone());
+        let mut aggs = SelectAggregates::keyed(self, &input, keys.clone(), select.span());
         let value = self.lower_local_expr(expr, &scope, &inner, Some(&mut aggs))?;
-        let ty = self.projected_type(expr, &value, &inner, &aggs)?;
+        let ty = self.projected_type(expr, &value, &inner, Some(&aggs))?;
         let aggregates: Vec<_> = aggs.expressions().cloned().collect();
         if aggregates.is_empty() {
             let construct = "correlated scalar subquery without an aggregate";
             return Err(self.unsupported(construct, select.span()));
         }
-        let groups = aggs.finish(self, input, select.span())?;
+        let (groups, names) = aggs.finish(self, input, select.span())?;
+        let keys = keys.into_iter().map(|key| (names.column(&key), key)).collect();
         let (right, targets) = isolate_groups(groups, keys, &aggregates, alias);
 
         let scope = combined_scope(rows.clone(), self.static_scope(&right));
@@ -525,18 +526,20 @@ fn uncorrelated(scalar: Singleton, alias: RelationName) -> (ScalarJoin, ScalarVa
     (ScalarJoin { right, on: always() }, value)
 }
 
+/// Projects the groups to their keys and aggregates. Each key pairs its name in `groups` with the
+/// inner column that it groups.
 fn isolate_groups(
     groups: RelationalExpression,
-    keys: Vec<ColumnRef>,
+    keys: Vec<(ColumnRef, ColumnRef)>,
     aggregates: &[AggregateExpression],
     alias: &RelationName,
 ) -> (RelationalExpression, BTreeMap<ColumnRef, ColumnRef>) {
     let mut targets = BTreeMap::new();
     let mut items = Vec::new();
-    for (index, key) in keys.into_iter().enumerate() {
+    for (index, (grouped, key)) in keys.into_iter().enumerate() {
         let name = ColumnName::new(format!("k{index}"));
-        targets.insert(key.clone(), ColumnRef::qualified(alias.clone(), name.clone()));
-        items.push(ProjectionItem { expr: ScalarExpression::Column(key), alias: name });
+        targets.insert(key, ColumnRef::qualified(alias.clone(), name.clone()));
+        items.push(ProjectionItem { expr: ScalarExpression::Column(grouped), alias: name });
     }
     items.extend(aggregates.iter().map(|aggregate| {
         let column = ColumnRef::unqualified(aggregate.alias.clone());

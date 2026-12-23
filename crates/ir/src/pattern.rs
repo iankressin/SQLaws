@@ -26,7 +26,8 @@ impl BinaryOp {
             | Self::Add
             | Self::Sub
             | Self::Mul
-            | Self::Coalesce => None,
+            | Self::Coalesce
+            | Self::When => None,
         }
     }
 }

@@ -1,4 +1,6 @@
-use sqlws_ir::{BinaryOp, Literal, OutputSchema, ScalarExpression, SortDirection, UnaryOp};
+use sqlws_ir::{
+    BinaryOp, Literal, OutputSchema, ScalarExpression, SortDirection, SqlType, UnaryOp,
+};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
@@ -136,6 +138,10 @@ fn eval_binary(
         BinaryOp::Sub => eval_arithmetic(l, r, Arithmetic::Sub)?,
         BinaryOp::Mul => eval_arithmetic(l, r, Arithmetic::Mul)?,
         BinaryOp::Coalesce => eval_coalesce(l, r)?,
+        BinaryOp::When => {
+            let value = r.cloned().unwrap_or_else(|| SymVal::null_of_type(SqlType::Text));
+            value.null_unless(&coerce_bool(l)?.is_true())
+        }
     }))
 }
 
@@ -411,5 +417,34 @@ mod coalesce_tests {
             assert_same_val(&value, &expected);
         }
         assert!(eval_coalesce(Some(&numeric_val(None)), Some(&int_val(Some(0)))).is_err());
+    }
+
+    #[test]
+    fn a_conditional_value_is_null_unless_its_condition_is_true() {
+        let domain = TextDomain::from_plans([]);
+        let when = |condition: Option<&SymVal>, value: Option<&SymVal>| {
+            eval_binary(BinaryOp::When, condition, value, &domain).unwrap().unwrap()
+        };
+        let ordered = |value| SymInt { is_null: Bool::from_bool(false), val: Int::from_i64(value) };
+        for value in [
+            int_val(Some(3)),
+            text_val(Some(7)),
+            bool_val(Some(false)),
+            numeric_val(Some("NaN")),
+            SymVal::Date(ordered(1)),
+            SymVal::Timestamp(ordered(2)),
+            SymVal::TimestampTz(ordered(3)),
+            SymVal::Opaque(ordered(4)),
+        ] {
+            let null = SymVal::null_of_type(value.sql_type());
+            assert_same_val(&when(Some(&bool_val(Some(true))), Some(&value)), &value);
+            assert_same_val(&when(Some(&bool_val(Some(true))), Some(&null)), &null);
+            for skipped in [Some(bool_val(Some(false))), Some(bool_val(None)), None] {
+                assert_same_val(&when(skipped.as_ref(), Some(&value)), &null);
+            }
+        }
+        assert_same_val(&when(Some(&bool_val(Some(true))), None), &text_val(None));
+        let mistyped = eval_binary(BinaryOp::When, Some(&int_val(Some(1))), None, &domain);
+        assert!(mistyped.is_err());
     }
 }
