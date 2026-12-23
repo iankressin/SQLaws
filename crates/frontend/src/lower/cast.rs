@@ -369,6 +369,7 @@ fn constant_operand(value: &ScalarExpression, target: CastTarget) -> Option<Lite
         }
         ScalarExpression::Unary { .. }
         | ScalarExpression::Binary { .. }
+        | ScalarExpression::Case { .. }
         | ScalarExpression::Parameter(_)
         | ScalarExpression::Column(_) => None,
     }

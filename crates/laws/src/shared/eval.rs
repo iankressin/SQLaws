@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 
 use sqlws_ir::{
-    BinaryOp, CellValue, ColumnName, ColumnRef, Numeric, ParameterValues, Row, ScalarExpression,
-    SqlType, TextPattern, UnaryOp,
+    BinaryOp, CaseBranch, CellValue, ColumnName, ColumnRef, Numeric, ParameterValues, Row,
+    ScalarExpression, SqlType, TextPattern, UnaryOp,
 };
 
 use crate::shared::world::{Total, WorldError};
@@ -54,7 +54,22 @@ impl RowScope<'_> {
             ScalarExpression::Binary { op, left, right } => {
                 binary(*op, self.evaluate(left)?, || self.evaluate(right))
             }
+            ScalarExpression::Case { branches, otherwise } => self.case(branches, otherwise),
         }
+    }
+
+    // SQL: CASE evaluates its conditions in order, then only the value it returns.
+    fn case(
+        self,
+        branches: &[CaseBranch],
+        otherwise: &ScalarExpression,
+    ) -> Result<CellValue, WorldError> {
+        for CaseBranch { condition, value } in branches {
+            if truth(self.evaluate(condition)?)? == Some(true) {
+                return self.evaluate(value);
+            }
+        }
+        self.evaluate(otherwise)
     }
 
     fn cell(self, column: &ColumnRef) -> Result<CellValue, WorldError> {
@@ -376,8 +391,8 @@ mod tests {
     use sqlws_ir::UnaryOp::{CastToInt, CastToNumeric, IsNotNull, IsNull, Neg, Not};
     use sqlws_ir::temporal::MICROS_PER_DAY;
     use sqlws_ir::{
-        CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, NumericTypmod, Row,
-        ScalarExpression, TableName, TimeOp, TimeStep, Timestamp, UnaryOp,
+        CaseBranch, CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric,
+        NumericTypmod, Row, ScalarExpression, TableName, TimeOp, TimeStep, Timestamp, UnaryOp,
     };
 
     use super::{passes, strictly_less};
@@ -506,6 +521,44 @@ mod tests {
             (binary(Coalesce, TRUE, fallback.clone()), Ok(true)),
             (binary(Coalesce, FALSE, fallback.clone()), Ok(false)),
             (binary(Coalesce, NULL, fallback), Err(WorldError::Overflow)),
+        ]);
+    }
+
+    fn case<const N: usize>(
+        branches: [(ScalarExpression, ScalarExpression); N],
+        otherwise: ScalarExpression,
+    ) -> ScalarExpression {
+        let branches = branches.map(|(condition, value)| CaseBranch { condition, value }).into();
+        ScalarExpression::Case { branches, otherwise: Box::new(otherwise) }
+    }
+
+    #[test]
+    fn case_returns_the_first_true_branch_and_passes_over_false_and_null() {
+        let v_is = |value| eq(column("v"), value);
+        OnRow(&[("v", CellValue::Int(1))]).check([
+            (eq(case([(TRUE, int(1)), (TRUE, int(2))], int(3)), int(1)), Ok(true)),
+            (eq(case([(FALSE, int(1)), (NULL, int(2))], int(3)), int(3)), Ok(true)),
+            (eq(case([(v_is(NULL), int(1)), (v_is(int(1)), int(2))], NULL), int(2)), Ok(true)),
+            (unary(IsNull, case([(TRUE, NULL)], int(3))), Ok(true)),
+            (unary(IsNull, case([(FALSE, int(1))], NULL)), Ok(true)),
+            (
+                case([(int(1), TRUE)], TRUE),
+                Err(WorldError::NotBoolean { value: CellValue::Int(1) }),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn case_overflows_only_in_a_part_it_evaluates() {
+        let row =
+            OnRow(&[("v", CellValue::Numeric(numeric("99999999999999999999999999999999999999")))]);
+        let overflow = || eq(binary(Add, column("v"), column("v")), column("v"));
+        row.check([
+            (case([(TRUE, TRUE), (overflow(), FALSE)], overflow()), Ok(true)),
+            (case([(FALSE, overflow()), (NULL, overflow())], TRUE), Ok(true)),
+            (case([(TRUE, overflow())], TRUE), Err(WorldError::Overflow)),
+            (case([(FALSE, TRUE)], overflow()), Err(WorldError::Overflow)),
+            (case([(overflow(), TRUE)], TRUE), Err(WorldError::Overflow)),
         ]);
     }
 

@@ -271,7 +271,8 @@ fn temporal_operand(
         ScalarExpression::Column(_)
         | ScalarExpression::Parameter(_)
         | ScalarExpression::Unary { .. }
-        | ScalarExpression::Binary { .. } => (None, false),
+        | ScalarExpression::Binary { .. }
+        | ScalarExpression::Case { .. } => (None, false),
     };
     Some(TemporalOperand { side, ty, literal, is_typed_null })
 }

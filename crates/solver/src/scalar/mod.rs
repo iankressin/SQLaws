@@ -3,7 +3,7 @@ mod time;
 pub(crate) use time::ScalarCx;
 
 use sqlws_ir::{
-    BinaryOp, Literal, OutputSchema, ScalarExpression, SortDirection, SqlType, UnaryOp,
+    BinaryOp, CaseBranch, Literal, OutputSchema, ScalarExpression, SortDirection, SqlType, UnaryOp,
 };
 use z3::ast::{Bool, Int};
 
@@ -36,7 +36,43 @@ pub(crate) fn eval_scalar(
             let right_val = eval_scalar(right, schema, vals, cx)?;
             eval_binary(*op, left_val.as_ref(), right_val.as_ref(), cx.text)
         }
+        ScalarExpression::Case { branches, otherwise } => {
+            eval_case(branches, otherwise, cx, |expr| eval_scalar(expr, schema, vals, cx))
+        }
     }
+}
+
+// SQL: the first branch whose condition is TRUE gives the value; FALSE and NULL fall through.
+// PostgreSQL evaluates only the conditions up to that branch and its value, so a date/time
+// result elsewhere in the CASE may be out of range without an error.
+fn eval_case(
+    branches: &[CaseBranch],
+    otherwise: &ScalarExpression,
+    cx: &ScalarCx<'_>,
+    eval: impl Fn(&ScalarExpression) -> Result<Option<SymVal>>,
+) -> Result<Option<SymVal>> {
+    let mut reached = Bool::from_bool(true);
+    let mut choices = Vec::with_capacity(branches.len());
+    for CaseBranch { condition, value } in branches {
+        let condition = cx.times.reached_by(&reached, || eval(condition))?;
+        let take = coerce_bool(condition.as_ref())?.is_true();
+        let value = cx.times.reached_by(&Bool::and(&[&reached, &take]), || eval(value))?;
+        reached = Bool::and(&[&reached, &take.not()]);
+        choices.push((take, value));
+    }
+    let mut result = cx.times.reached_by(&reached, || eval(otherwise))?;
+    for (take, value) in choices.into_iter().rev() {
+        result = choose(&take, value, result)?;
+    }
+    Ok(Some(result.unwrap_or_else(|| SymVal::Text(SymInt::null()))))
+}
+
+fn choose(take: &Bool, new: Option<SymVal>, old: Option<SymVal>) -> Result<Option<SymVal>> {
+    let Some(ty) = new.as_ref().or(old.as_ref()).map(SymVal::sql_type) else {
+        return Ok(None);
+    };
+    let typed = |value: Option<SymVal>| value.unwrap_or_else(|| SymVal::null_of_type(ty));
+    SymVal::ite(take, &typed(new), &typed(old)).map(Some)
 }
 
 // SQL: 3-valued logic: WHERE and JOIN ON treat UNKNOWN (NULL) as FALSE and filter out the row.

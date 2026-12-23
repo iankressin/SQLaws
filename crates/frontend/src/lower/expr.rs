@@ -7,6 +7,7 @@ use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlTy
 
 use super::aggregate::{RowClause, SelectAggregates};
 use super::analyze::{ColumnBinding, Names, sql_type};
+use super::case::is_nullif;
 use super::coalesce::is_coalesce;
 use super::compare::Operand;
 use super::operators::{OperatorKind, Side, binary_operator, unary_operator};
@@ -106,6 +107,7 @@ impl Lowerer<'_> {
             }
             Expr::Cast { .. } | Expr::TypedString(_) => self.lower_typed_constant(expr, cx),
             Expr::Function(func) => self.lower_function_expr(func, span, cx),
+            Expr::Case { .. } => self.lower_case(expr, cx),
             Expr::Interval(_) => {
                 Err(self.unsupported("INTERVAL outside date/time arithmetic", span))
             }
@@ -318,6 +320,9 @@ impl Lowerer<'_> {
     ) -> Result<ScalarExpression> {
         if is_coalesce(func) {
             return self.lower_coalesce(func, cx);
+        }
+        if is_nullif(func) {
+            return self.lower_nullif(func, cx);
         }
         self.reject_clock_function(func, span)?;
         if self.is_scalar_function(func) {

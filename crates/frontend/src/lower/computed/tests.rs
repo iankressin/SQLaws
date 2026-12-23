@@ -227,7 +227,8 @@ fn value_of(expression: &ScalarExpression, source: &CellValue) -> Option<CellVal
         }
         other @ (ScalarExpression::Parameter(_)
         | ScalarExpression::Unary { .. }
-        | ScalarExpression::Binary { .. }) => panic!("unexpected value {other}"),
+        | ScalarExpression::Binary { .. }
+        | ScalarExpression::Case { .. }) => panic!("unexpected value {other}"),
     }
 }
 

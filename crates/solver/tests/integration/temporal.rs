@@ -263,3 +263,27 @@ fn only_rows_that_reach_a_computed_time_must_keep_it_in_range() {
         assert_eq!(kept, ids.into_iter().map(CellValue::Int).collect::<Vec<_>>(), "{plan}");
     }
 }
+
+#[test]
+fn a_case_keeps_a_computed_time_in_range_only_on_rows_that_reach_it() {
+    let at_max = || eq(ucol("seen_at"), timestamp_lit(Timestamp::MAX));
+    let (next, none) = (|| next_day(ucol("seen_at")), || typed_null_lit(SqlType::Timestamp));
+    let later = || gt(next(), ucol("seen_at"));
+    let cases = [
+        (case_when([(at_max(), next())], none()), true),
+        (case_when([(later(), none())], none()), true),
+        (case_when([(at_max(), none())], next()), false),
+        (case_when([(is_null(ucol("id")), next())], none()), false),
+        (case_when([(at_max(), none()), (later(), none())], none()), false),
+    ];
+    let (events_table, unique_id) = (events("timestamp"), unique_law(&["id"], false));
+    for (value, reached) in cases {
+        let items = vec![(ucol("id"), "id"), (value, "next")];
+        let plan = project(scan_where("events", at_max()), items);
+        if reached {
+            events_table.proves(&plan, &unique_id);
+        } else {
+            assert!(events_table.find_violation(&plan, &unique_id).is_some(), "{plan}");
+        }
+    }
+}

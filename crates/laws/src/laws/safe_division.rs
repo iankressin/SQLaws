@@ -8,8 +8,8 @@ use crate::example::{Example, QueryCase, int_table, select_where};
 use crate::host::HostError;
 use crate::law::{Evidence, Law, LawDoc, LawError};
 use crate::params::{Params, SubjectFields};
-use crate::relation::{ProjectedNumber, Relation};
-use crate::shared::eval::evaluate;
+use crate::relation::{Planned, ProjectedNumber, Relation};
+use crate::shared::eval::{evaluate, passes};
 use crate::shared::logic::{TwoValued, all, always, eq, int, is_true, neq, not};
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
@@ -37,7 +37,7 @@ impl Law for SafeDivision {
         let zero_divisors = site.host.zero_divisors()?;
         let checks = zero_divisors
             .iter()
-            .map(|division| DivisionCheck::bind(division, site.subject))
+            .filter_map(|division| DivisionCheck::bind(division, site.subject).transpose())
             .collect::<Result<_, _>>()?;
         Ok(Self { checks })
     }
@@ -91,6 +91,7 @@ impl Law for SafeDivision {
                 numerator: ColumnName::new("n"),
                 denominator: ColumnName::new("d"),
                 null_if: None,
+                reached: None,
             };
             QueryCase { example, comparison: None, zero_divisors: vec![division] }
         };
@@ -119,10 +120,12 @@ struct DivisionCheck {
     numerator: ScalarExpression,
     denominator: ScalarExpression,
     null_if: Option<ScalarExpression>,
+    reached: Option<ScalarExpression>,
 }
 
 impl DivisionCheck {
-    fn bind(division: &ZeroDivisorSite, rows: &Relation<'_>) -> Result<Self, LawError> {
+    /// The check for `division`, or `None` when constant conditions remove it from the query.
+    fn bind(division: &ZeroDivisorSite, rows: &Relation<'_>) -> Result<Option<Self>, LawError> {
         use ProjectedNumber::{Constant, NullOrRow, ParameterDependent, PerRow};
 
         let operand = |name: &ColumnName| {
@@ -144,13 +147,23 @@ impl DivisionCheck {
             || matches!(denominator, PerRow | NullOrRow)
             || matches!(guard, Some(PerRow))
         {
-            return Ok(Self {
+            let column =
+                |name: &Option<ColumnName>| name.as_ref().map(|name| rows.col(name)).transpose();
+            return Ok(Some(Self {
                 expression,
                 numerator: rows.col(&division.numerator)?,
                 denominator: rows.col(&division.denominator)?,
-                null_if: division.null_if.as_ref().map(|name| rows.col(name)).transpose()?,
+                null_if: column(&division.null_if)?,
+                reached: column(&division.reached)?,
                 evaluation: Evaluation::PerRow,
-            });
+            }));
+        }
+        if let Some(name) = &division.reached {
+            match rows.projected_condition(name).ok_or(HostError::MissingOperands)? {
+                Planned::Kept => {}
+                Planned::Removed => return Ok(None),
+                Planned::Unclear => return Err(LawError::UnclearEvaluation { expression }),
+            }
         }
         let constant = |value| match value {
             Constant(expr) => Ok(expr),
@@ -160,13 +173,14 @@ impl DivisionCheck {
                 })
             }
         };
-        Ok(Self {
+        Ok(Some(Self {
             expression,
             numerator: constant(numerator)?,
             denominator: constant(denominator)?,
             null_if: guard.map(constant).transpose()?,
+            reached: None,
             evaluation: Evaluation::Constant,
-        })
+        }))
     }
 
     fn fails(&self) -> TwoValued {
@@ -175,7 +189,8 @@ impl DivisionCheck {
         let evaluated = is_true(neq(self.numerator.clone(), nan));
         let zero = is_true(eq(self.denominator.clone(), int(0)));
         let unguarded = self.null_if.iter().map(|guard| not(is_true(eq(guard.clone(), int(0)))));
-        all([evaluated, zero].into_iter().chain(unguarded))
+        let reached = self.reached.iter().map(|reached| is_true(reached.clone()));
+        all(reached.chain([evaluated, zero]).chain(unguarded))
     }
 
     fn probe(&self, result: &Relation<'_>) -> Result<Probe, IrError> {
@@ -224,6 +239,11 @@ impl DivisionCheck {
         row: &Row,
         parameters: Option<&ParameterValues>,
     ) -> Result<bool, WorldError> {
+        if let Some(reached) = &self.reached
+            && !passes(reached, columns, row, parameters)?
+        {
+            return Ok(true);
+        }
         let value = |expr| evaluate(expr, columns, row, parameters);
         let numerator = value(&self.numerator)?;
         let denominator = value(&self.denominator)?;
@@ -251,7 +271,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
 
-    use sqlws_ir::{Parameter, SqlType};
+    use sqlws_ir::{CaseBranch, Parameter, SqlType};
 
     use super::*;
     use crate::testing::{coalesce, column, plus, schema_catalog, table_instance, table_relation};
@@ -272,15 +292,33 @@ mod tests {
         denominator: ScalarExpression,
         guard: Option<ScalarExpression>,
     ) -> Result<DivisionCheck, LawError> {
+        site([numerator, denominator], guard, None).map(Option::unwrap)
+    }
+
+    fn site(
+        [numerator, denominator]: [ScalarExpression; 2],
+        guard: Option<ScalarExpression>,
+        condition: Option<ScalarExpression>,
+    ) -> Result<Option<DivisionCheck>, LawError> {
         let catalog = schema_catalog(&["t: a int, b int"]);
-        let [n, d, g] = ["n", "d", "g"].map(ColumnName::new);
+        let [n, d, g, r] = ["n", "d", "g", "r"].map(ColumnName::new);
         let null_if = guard.is_some().then(|| g.clone());
+        let reached = condition.is_some().then(|| r.clone());
         let mut items = vec![(numerator, n.clone()), (denominator, d.clone())];
         items.extend(guard.map(|guard| (guard, g)));
+        items.extend(condition.map(|condition| {
+            let branches = vec![CaseBranch { condition, value: bool(true) }];
+            (ScalarExpression::Case { branches, otherwise: Box::new(bool(false)) }, r)
+        }));
         let rows = table_relation(&catalog, "t").project(items)?;
         let expression = "n / d".to_owned();
-        let division = ZeroDivisorSite { expression, numerator: n, denominator: d, null_if };
+        let division =
+            ZeroDivisorSite { expression, numerator: n, denominator: d, null_if, reached };
         DivisionCheck::bind(&division, &rows)
+    }
+
+    fn bool(value: bool) -> ScalarExpression {
+        ScalarExpression::Literal(Literal::Bool(value))
     }
 
     fn verdict(
@@ -288,7 +326,8 @@ mod tests {
         rows: &str,
         value: Option<CellValue>,
     ) -> Result<bool, WorldError> {
-        let (subject, tables) = (table_instance("n d", rows), BTreeMap::new());
+        let columns = if check.reached.is_some() { "n d r" } else { "n d" };
+        let (subject, tables) = (table_instance(columns, rows), BTreeMap::new());
         let parameters = value.map(|value| ParameterValues::from([(POSITION, value)]));
         let world = World::new(&subject, &tables);
         check.holds(&parameters.as_ref().map_or(world, |values| world.with_parameters(values)))
@@ -333,6 +372,36 @@ mod tests {
                 assert_eq!(verdict(&check, rows, None), Ok(expected), "{rows:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_row_dependent_division_fails_only_on_rows_that_reach_it() {
+        let guard = neq(column("b"), int(0));
+        let check = site([column("a"), column("b")], None, Some(guard)).unwrap().unwrap();
+        for (rows, expected) in [
+            ("", true),
+            ("7 0 false, 7 0 false", true),
+            ("7 0 NULL", true),
+            ("7 0 false, 7 0 true", false),
+            ("NULL 0 true, 7 1 true", true),
+        ] {
+            assert_eq!(verdict(&check, rows, None), Ok(expected), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_constant_division_ignores_a_row_condition_but_not_a_constant_one() {
+        let by_zero = |condition| site([int(1), int(0)], None, Some(condition));
+        for condition in [bool(true), neq(column("b"), int(0))] {
+            let check = by_zero(condition).unwrap().unwrap();
+            assert_eq!(verdict(&check, "", None), Ok(false));
+        }
+        for condition in [bool(false), eq(column("b"), ScalarExpression::Literal(Literal::Null))] {
+            assert!(by_zero(condition).unwrap().is_none());
+        }
+        let unclear = LawError::UnclearEvaluation { expression: "n / d".to_owned() };
+        assert_eq!(by_zero(neq(input(), int(0))).err(), Some(unclear));
+        assert!(site([column("a"), int(0)], None, Some(neq(input(), int(0)))).unwrap().is_some());
     }
 
     #[test]

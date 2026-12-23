@@ -181,6 +181,17 @@ impl TimeTerms {
         self.facts.borrow_mut().extend(pending.iter().map(|in_range| present.implies(in_range)));
     }
 
+    /// Runs `eval` and limits the times it computes to `PostgreSQL`'s range only where `reached`
+    /// holds.
+    pub(crate) fn reached_by<T>(&self, reached: &Bool, eval: impl FnOnce() -> T) -> T {
+        let before = self.in_range.borrow().len();
+        let value = eval();
+        for in_range in self.in_range.borrow_mut().iter_mut().skip(before) {
+            *in_range = reached.implies(&*in_range);
+        }
+        value
+    }
+
     /// Puts every value whose month matters in January or February 2024, and every month within a
     /// century of them. Those two months have a last day to clamp to and a leap day. They belong to
     /// the year that starts in March 2023, which is `5 * 400 + 0 * 100 + 5 * 4 + 3`.

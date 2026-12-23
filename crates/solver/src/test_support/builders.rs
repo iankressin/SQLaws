@@ -1,8 +1,8 @@
 use sqlws_ir::{
-    AggFunc, AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, CivilDate, CivilTime,
-    ColumnDef, ColumnName, ColumnRef, ColumnType, Date, JoinKind, Literal, Numeric, NumericTypmod,
-    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
-    TableSchema, Timestamp, UnaryOp, VerificationBound,
+    AggFunc, AggOp, AggregateExpression, BinaryOp, CaseBranch, Catalog, CellValue, CivilDate,
+    CivilTime, ColumnDef, ColumnName, ColumnRef, ColumnType, Date, JoinKind, Literal, Numeric,
+    NumericTypmod, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType,
+    TableName, TableSchema, Timestamp, UnaryOp, VerificationBound,
 };
 
 pub(crate) fn numeric(text: &str) -> Numeric {
@@ -96,6 +96,14 @@ macro_rules! binary_operators {
 
 binary_operators!(and => And, or => Or, eq => Eq, neq => Neq, gt => Gt, gte => Gte, lt => Lt,
     lte => Lte, add => Add, sub => Sub, mul => Mul);
+
+pub(crate) fn case_when<const N: usize>(
+    branches: [(ScalarExpression, ScalarExpression); N],
+    otherwise: ScalarExpression,
+) -> ScalarExpression {
+    let branches = branches.map(|(condition, value)| CaseBranch { condition, value }).into();
+    ScalarExpression::Case { branches, otherwise: Box::new(otherwise) }
+}
 
 pub(crate) fn filter(
     input: RelationalExpression,

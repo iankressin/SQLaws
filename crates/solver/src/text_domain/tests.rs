@@ -109,3 +109,18 @@ fn text_order_round_trips_anchors_and_distinct_intermediate_values() {
     assert_eq!(ranks.decode(-1, &words), None);
     assert_eq!(ranks.decode(i128::from(ranks.highest) + 1, &words), None);
 }
+
+#[test]
+fn text_domains_collect_literals_and_patterns_from_every_part_of_a_case() {
+    let branches = [
+        (text_eq("kind", "in condition"), text_lit("in value")),
+        (bin(BinaryOp::Like, ucol("kind"), text_lit("a%")), ucol("kind")),
+    ];
+    let picked = case_when(branches, text_lit("in else"));
+    let domain = TextDomain::from_plans([&project(scan("t"), vec![(picked, "picked")])]);
+    for literal in ["in condition", "in value", "in else"] {
+        assert!(domain.id_for_literal(literal).is_some(), "{literal}");
+    }
+    let pattern = domain.id_for_literal("a%").expect("the pattern has an ID");
+    assert!(domain.matching(BinaryOp::Like, pattern).is_ok());
+}

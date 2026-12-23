@@ -5,6 +5,7 @@ use sqlws_ir::{ColumnName, Literal, ProjectionItem, RelationalExpression, Scalar
 
 use super::aggregate::SelectAggregates;
 use super::analyze::Names;
+use super::case::is_nullif;
 use super::cast::ConstantOperand;
 use super::cast_type::CastTarget;
 use super::integer::ProjectionType;
@@ -90,6 +91,7 @@ impl Lowerer<'_> {
         if alias.is_none()
             && let Expr::Function(function) = unwrap_nested(expr)
             && !self.is_scalar_function(function)
+            && !is_nullif(function)
         {
             let alias = self.function_label(function)?;
             let lowered = aggs.aggregate(self, function, Some(&alias), scope)?;

@@ -131,6 +131,9 @@ fn cell(token: &str) -> CellValue {
     if let Ok(value) = token.parse() {
         return CellValue::Int(value);
     }
+    if let Ok(value) = token.parse() {
+        return CellValue::Bool(value);
+    }
     if token.contains('.') || token == "NaN" {
         return CellValue::Numeric(Numeric::parse_output(token).unwrap());
     }

@@ -11,6 +11,8 @@ pub enum TypeContext {
     TextPattern,
     ArithmeticOperand,
     LogicalOperand,
+    CaseCondition,
+    CaseResult,
     UnionColumn,
     TimeOperand,
     PreservesSumInputColumn,
@@ -64,6 +66,9 @@ pub enum IrError {
         "LIKE and ILIKE require a valid literal pattern with a complete escape sequence and ASCII for ILIKE"
     )]
     InvalidTextPattern,
+
+    #[error("CASE must have at least one branch")]
+    EmptyCase,
 
     #[error("ordered limit requires at least one sort key")]
     EmptyOrder,

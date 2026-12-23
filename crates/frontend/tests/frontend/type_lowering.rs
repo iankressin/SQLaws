@@ -1064,6 +1064,11 @@ SELECT COALESCE(label, 'unknown') AS name, COALESCE(amount, 0) AS total FROM led
   Project [COALESCE(label, 'unknown') AS name, COALESCE(amount, NUMERIC '0') AS total]
     Scan public.ledger
   columns: name text not null, total numeric not null
+
+SELECT COALESCE(amount, NULL, 0, 1.5) AS total FROM ledger
+  Project [COALESCE(amount, COALESCE(NULL::NUMERIC, COALESCE(NUMERIC '0', NUMERIC '1.5'))) AS total]
+    Scan public.ledger
+  columns: total numeric not null
 ",
     );
     assert_outcomes(
@@ -1083,6 +1088,14 @@ SELECT COALESCE(SUM(amount), 0) AS s, COALESCE(MAX(amount), 0) AS m FROM ledger 
 SELECT COALESCE(SUM(amount), MAX(amount)) AS n FROM ledger | n numeric
 SELECT COALESCE(NULL, COALESCE(MAX(id), 0)) AS n FROM ledger GROUP BY label | n int not null
 SELECT COALESCE(label, 'unknown') AS name, COUNT(*) AS n FROM events GROUP BY label | name text not null, n int not null
+SELECT COALESCE(id, 0, 1) AS n, COALESCE(amount, fee, NULL) AS m FROM ledger | n int not null, m numeric
+SELECT COALESCE(NULL, label, 'a') FROM events | coalesce text not null
+SELECT COALESCE(NULL, NULL, NULL) AS x, COALESCE(event_day, NULL, '2026-01-01') AS d FROM events | x text, d date not null
+SELECT COALESCE(SUM(id), MAX(id), 0) AS n FROM ledger WHERE COALESCE(flag, NULL, false) | n int not null
+WITH t AS (SELECT COALESCE(id, NULL, 0) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s int
+WITH t AS (SELECT COALESCE(id, NULL, 0::bigint) AS n FROM ledger) SELECT SUM(n) AS s FROM t | unsupported
+WITH t AS (SELECT COALESCE(id, NULL::bigint, 0) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s numeric
+WITH t AS (SELECT COALESCE(id, 0, SUM(id)) AS n FROM ledger GROUP BY id) SELECT SUM(n) AS s FROM t | s numeric
 WITH t AS (SELECT COALESCE(SUM(id), 0) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s numeric
 WITH t AS (SELECT COALESCE(NULL::bigint, 0) AS n FROM ledger) SELECT SUM(n) AS s FROM t | s numeric
 ",
@@ -1097,6 +1110,11 @@ fn coalesce_preserves_only_matching_declared_numeric_modifiers() {
         ("amount, NULL::numeric(10,2)", fixed),
         ("amount, 0::numeric(10,2)", fixed),
         ("COALESCE(amount, amount), amount", fixed),
+        ("amount, amount, amount", fixed),
+        ("amount, NULL::numeric(10,2), 0::numeric(10,2)", fixed),
+        ("amount, amount, fee", None),
+        ("amount, fee, amount", None),
+        ("amount, amount, NULL", None),
         ("amount, fee::numeric(10,2)", fixed),
         ("amount, fee::numeric(10,3)", None),
         ("amount, NULL::numeric(10,3)", None),
@@ -1144,8 +1162,10 @@ fn coalesce_rejects_invalid_calls_and_unmodeled_conversions() {
     for expr in [
         "COALESCE()",
         "COALESCE(id)",
-        "COALESCE(id, 0, 1)",
         "COALESCE(DISTINCT id, 0)",
+        "COALESCE(DISTINCT id, 0, 1)",
+        "COALESCE(id, 0, fallback => 1)",
+        "COALESCE(id, 0, 1) FILTER (WHERE true)",
         "COALESCE(id, fallback => 0)",
         "COALESCE(id, 0 ORDER BY id)",
         "COALESCE(id, 0) OVER ()",
@@ -1157,6 +1177,9 @@ fn coalesce_rejects_invalid_calls_and_unmodeled_conversions() {
         r#""coalesce"(id, 0)"#,
         "COALESCE(label, 0)",
         "COALESCE(id, amount)",
+        "COALESCE(id, 0, amount)",
+        "COALESCE(label, 'a', 0)",
+        "COALESCE(amount, 0, 'not a number')",
         "COALESCE(amount, 'not a number')",
         "COALESCE(id, amount::numeric(10,0))",
         "COALESCE(amount, 999::numeric(2,0))",
@@ -1170,6 +1193,11 @@ fn coalesce_rejects_invalid_calls_and_unmodeled_conversions() {
     assert_rejected_mentioning(
         SCHEMA,
         "SELECT COALESCE(id, other_id) AS v FROM accounts",
+        "opaque",
+    );
+    assert_rejected_mentioning(
+        SCHEMA,
+        "SELECT COALESCE(NULL, NULL, other_id) AS v FROM accounts",
         "opaque",
     );
 }
@@ -1209,6 +1237,19 @@ fn safe_division_binds_one_probe_per_division_with_its_operands() {
              FROM players /* / */",
             &[2, 3],
         ),
+        ("SELECT CASE WHEN games > 0 THEN score / games ELSE 0 END AS rate FROM players", &[2]),
+        (
+            "SELECT CASE games WHEN 0 THEN amount / 2 ELSE (score / NULLIF(games, 1)) END AS rate, \
+             score / games AS other FROM players",
+            &[2, 3, 2],
+        ),
+        (
+            "SELECT (CASE WHEN games > 0 THEN CASE WHEN score > 0 THEN score / games END \
+             ELSE games / score END) AS rate FROM players",
+            &[2, 2],
+        ),
+        ("SELECT CASE WHEN COUNT(*) > 0 THEN SUM(score) / COUNT(*) END AS rate FROM players", &[2]),
+        ("SELECT score / CASE WHEN games > 0 THEN games END AS rate FROM players", &[2]),
     ];
     for &(query, operand_counts) in cases {
         let sql = format!("-- @law safe_division()\n{query}");
@@ -1254,7 +1295,6 @@ fn safe_division_rejects_uninspected_or_unsupported_divisions() {
         "SELECT score / (games / 2) AS rate FROM players",
         "SELECT score / NULLIF(games, score / 2) AS rate FROM players",
         "SELECT COALESCE(score / games, 0) AS rate FROM players",
-        "SELECT CASE WHEN games > 0 THEN score / games ELSE 0 END AS rate FROM players",
         "SELECT SUM(score / games) AS rate FROM players",
         "SELECT score FROM players WHERE score / games > 0",
         "SELECT score / games AS rate FROM players WHERE amount / games > 0",
@@ -1281,6 +1321,28 @@ fn safe_division_rejects_uninspected_or_unsupported_divisions() {
     ] {
         let sql = format!("-- @law safe_division()\n{query}");
         assert!(prepare_query(&sql, &schema, None).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn a_case_that_hides_a_division_from_the_check_is_refused_by_name() {
+    let schema = parse_schema(PLAYERS);
+    let nested = "division outside a top-level SELECT item or a CASE result in one";
+    let untyped = "CASE with a division and a string or parameter without a type";
+    for (case, expected) in [
+        ("CASE WHEN score / games > 1 THEN 1 END", nested),
+        ("CASE score / games WHEN 1 THEN 1 END", nested),
+        ("CASE WHEN games > 0 THEN score / games + 1 END", nested),
+        ("CASE WHEN games > 0 THEN COALESCE(score / games, 0) END", nested),
+        ("CASE WHEN games > 0 THEN score / games ELSE '1.5' END", untyped),
+        ("CASE WHEN games > 0 THEN score / games ELSE TRUE END", "incompatible CASE types"),
+        ("CASE WHEN mystery(games) THEN score / games END", "mystery"),
+        ("CASE WHEN games THEN score / games END", "type mismatch in CASE condition"),
+    ] {
+        let sql = format!("-- @law safe_division()\nSELECT {case} AS rate FROM players");
+        let error = prepare_query(&sql, &schema, None).err();
+        let error = error.unwrap_or_else(|| panic!("`{sql}` should be refused")).to_string();
+        assert!(error.contains(expected), "{sql}: {error}");
     }
 }
 
@@ -1323,10 +1385,8 @@ fn division_checks_do_not_drop_invalid_predicates_or_unrelated_counts() {
         "COUNT(*) FILTER (WHERE missing > 0) / COUNT(*)",
         "COUNT(*) FILTER (WHERE COUNT(*) > 0) / COUNT(*)",
         "COUNT(*) FILTER (WHERE TRUE) OVER () / COUNT(*)",
-        "COUNT(CASE WHEN games > 0 THEN score ELSE 1 END) / COUNT(score)",
         "COUNT(CASE WHEN games > 0 THEN missing END) / COUNT(*)",
         "COUNT(CASE WHEN 1 THEN games END) / COUNT(*)",
-        "COUNT(CASE WHEN games > 0 THEN score WHEN score > 0 THEN games END) / COUNT(*)",
         "COUNT(CASE WHEN games > 0 THEN score END) / COUNT(games)",
         "COUNT(*) FILTER (WHERE games * 2 > 0) / COUNT(*)",
         "amount * COUNT(*) / COUNT(*)",

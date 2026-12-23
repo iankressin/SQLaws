@@ -209,11 +209,14 @@ fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
     let joins = JOINS.into_iter().filter(|join| case.sql.contains(join)).map(String::from);
     let products = case.sql.contains(" * ").then(|| PRODUCT.to_owned());
     let nodes = case.plan.nodes().into_iter().flat_map(RelationalExpression::expressions);
-    let casts = nodes.flat_map(ScalarExpression::nodes).filter_map(rounding_cast_kind);
+    let scalars: Vec<_> = nodes.flat_map(ScalarExpression::nodes).collect();
+    let casts = scalars.iter().copied().filter_map(rounding_cast_kind);
+    let is_case = |expr: &&ScalarExpression| matches!(expr, ScalarExpression::Case { .. });
+    let conditional = scalars.iter().any(is_case).then(|| CONDITIONAL.to_owned());
     let named = aggregates.map(|name| format!("aggregate {name}"));
     let unions = case.sql.contains("UNION ALL").then(|| UNION.to_owned());
     let kinds = laws.chain(axioms).chain(named).chain(joins).chain(products).chain(unions);
-    kinds.chain(casts.map(str::to_owned)).collect()
+    kinds.chain(conditional).chain(casts.map(str::to_owned)).collect()
 }
 
 const ROUNDING_CASTS: [&str; 2] = ["cast to an integer", "cast to numeric(p,s)"];
@@ -247,6 +250,8 @@ const PRODUCT: &str = "operator *";
 
 const UNION: &str = "union";
 
+const CONDITIONAL: &str = "expression CASE";
+
 fn expected_kinds() -> Vec<String> {
     let aggregates = ["MIN", "MAX"].map(|name| format!("aggregate {name}"));
     let plain_laws = ["unique", "unique nulls_distinct", "not_null", "no_overlap", "no_overlap by"];
@@ -259,7 +264,8 @@ fn expected_kinds() -> Vec<String> {
     let joins = JOINS.map(String::from);
     let casts = ROUNDING_CASTS.map(str::to_owned);
     let kinds = aggregates.into_iter().chain(laws).chain(scoped_laws).chain(axioms).chain(joins);
-    kinds.chain([PRODUCT.to_owned(), UNION.to_owned()]).chain(casts).collect()
+    let expressions = [PRODUCT, UNION, CONDITIONAL].map(str::to_owned);
+    kinds.chain(expressions).chain(casts).collect()
 }
 
 #[test]
@@ -275,7 +281,7 @@ fn fuzz_draws_every_kind() {
         }
     }
     let expected = expected_kinds();
-    assert_eq!(expected.len(), 38, "the expected kinds changed: {expected:#?}");
+    assert_eq!(expected.len(), 39, "the expected kinds changed: {expected:#?}");
     for kind in expected {
         assert!(drawn.contains(&kind), "the fuzzer never draws {kind}: {drawn:#?}");
     }

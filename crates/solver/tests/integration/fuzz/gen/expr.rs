@@ -1,3 +1,4 @@
+use proptest::option;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::select;
@@ -46,7 +47,7 @@ pub(super) fn any_proj_expr_strategy(schema: &OutputSchema) -> ExprStrategy {
         4 => select(col_choices).prop_map(ScalarExpression::Column),
         3 => int_expr_strategy(schema, 2),
         numeric_weight(schema) => numeric_proj_expr_strategy(schema),
-        2 => bool_expr_strategy(schema, 1),
+        2 => bool_expr_strategy(schema, 1), 2 => case_strategy(schema),
         1 => literal_strategy(SqlType::Int), 1 => literal_strategy(SqlType::Bool),
         1 => literal_strategy(SqlType::Text), 1 => literal_strategy(SqlType::Opaque),
         1 => Union::new(TEMPORAL_TYPES.map(|ty| typed_leaf_strategy(schema, ty))),
@@ -153,6 +154,31 @@ fn with_optional_product(schema: &OutputSchema, other: ExprStrategy) -> ExprStra
 // raises an error.
 fn rounding_typmods() -> Vec<NumericTypmod> {
     (0..=2).filter_map(|scale| NumericTypmod::new(38, scale).ok()).collect()
+}
+
+fn case_strategy(schema: &OutputSchema) -> ExprStrategy {
+    let condition = predicate_strategy(schema, 0);
+    // DuckDB: rounds CASE values of different scales to one of them, so give all twelve digits.
+    let one_scale = typed_leaf_strategy(schema, SqlType::Numeric)
+        .prop_map(|value| add(value, numeric_lit("0.000000000001")))
+        .boxed();
+    let values = [
+        typed_leaf_strategy(schema, SqlType::Int),
+        typed_leaf_strategy(schema, SqlType::Bool),
+        one_scale,
+    ];
+    let of_type = move |value: ExprStrategy| {
+        let nullable = with_optional_null(value.clone());
+        let later = option::of((condition.clone(), nullable.clone()));
+        ((condition.clone(), value), later, nullable)
+    };
+    Union::new(values.map(of_type))
+        .prop_map(|(first, later, otherwise)| {
+            let branches = [first].into_iter().chain(later);
+            let branches = branches.map(|(condition, value)| CaseBranch { condition, value });
+            ScalarExpression::Case { branches: branches.collect(), otherwise: Box::new(otherwise) }
+        })
+        .boxed()
 }
 
 fn int_or_numeric_operand(schema: &OutputSchema, depth: u8) -> ExprStrategy {

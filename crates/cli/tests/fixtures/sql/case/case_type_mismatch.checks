@@ -1,0 +1,2 @@
+-- check: schema_case.toml => error: type mismatch in CASE condition: expected BOOL, found INT
+--   text: case_type_mismatch.sql

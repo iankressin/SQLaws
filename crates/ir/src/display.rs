@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::aggregate::{AggArg, AggOp, AggregateExpression};
 use crate::error::TypeContext;
-use crate::expression::{BinaryOp, Literal, ScalarExpression, UnaryOp};
+use crate::expression::{BinaryOp, CaseBranch, Literal, ScalarExpression, UnaryOp};
 use crate::names::{ColumnRef, SqlIdent, TableName, TableQualifier, write_quoted};
 use crate::numeric::Numeric;
 use crate::relational::{
@@ -59,7 +59,8 @@ display_keywords!(TypeContext {
     NotOperand => "NOT operand", UnaryNegationOperand => "unary negation operand",
     EqualityComparison => "equality comparison", OrderingComparison => "ordering comparison",
     TextPattern => "text pattern comparison", ArithmeticOperand => "arithmetic operand",
-    LogicalOperand => "logical operand", UnionColumn => "UNION ALL column",
+    LogicalOperand => "logical operand", CaseCondition => "CASE condition",
+    CaseResult => "CASE result", UnionColumn => "UNION ALL column",
     TimeOperand => "date/time function operand",
     PreservesSumInputColumn => "PreservesSum input column",
     PreservesSumOutputColumn => "PreservesSum output column",
@@ -210,7 +211,8 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
                 | ScalarExpression::Parameter(_)
                 | ScalarExpression::Literal(_)
                 | ScalarExpression::Unary { .. }
-                | ScalarExpression::Binary { .. } => write!(f, "-{}", Operand(expr, dialect)),
+                | ScalarExpression::Binary { .. }
+                | ScalarExpression::Case { .. } => write!(f, "-{}", Operand(expr, dialect)),
             },
             ScalarExpression::Unary { op: UnaryOp::IsNull, expr } => {
                 write!(f, "{} IS NULL", Operand(expr, dialect))
@@ -246,8 +248,25 @@ impl<D: SqlDialect + ?Sized> fmt::Display for InDialect<'_, ScalarExpression, D>
                     if op.pattern_case().is_some() { dialect.pattern_escape() } else { "" };
                 f.write_str(escape)
             }
+            ScalarExpression::Case { branches, otherwise } => {
+                write_case(branches, otherwise, dialect, f)
+            }
         }
     }
+}
+
+fn write_case<D: SqlDialect + ?Sized>(
+    branches: &[CaseBranch],
+    otherwise: &ScalarExpression,
+    dialect: &D,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    f.write_str("CASE")?;
+    for CaseBranch { condition, value } in branches {
+        write!(f, " WHEN {}", InDialect(condition, dialect))?;
+        write!(f, " THEN {}", InDialect(value, dialect))?;
+    }
+    write!(f, " ELSE {} END", InDialect(otherwise, dialect))
 }
 
 /// Wraps a compound operand in parentheses so precedence never depends on the engine.
@@ -263,7 +282,9 @@ impl<D: SqlDialect + ?Sized> fmt::Display for Operand<'_, D> {
             | ScalarExpression::Parameter(_) => {
                 write!(f, "{}", InDialect(expr, dialect))
             }
-            ScalarExpression::Unary { .. } | ScalarExpression::Binary { .. } => {
+            ScalarExpression::Unary { .. }
+            | ScalarExpression::Binary { .. }
+            | ScalarExpression::Case { .. } => {
                 write!(f, "({})", InDialect(expr, dialect))
             }
         }

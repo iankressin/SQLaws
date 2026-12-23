@@ -14,6 +14,7 @@ use crate::temporal::SessionSettings;
 
 use super::aggregate::SelectAggregates;
 use super::analyze::Names;
+use super::case::is_nullif;
 use super::expr::{Aggregates, ExprCx};
 use super::integer::{Projection, ProjectionType};
 use super::order::{self, LimitCount, OrderScope, RowOrder};
@@ -410,6 +411,7 @@ impl Lowerer<'_> {
                 let alias = ColumnName::new(self.dialect.normalize(alias));
                 let lowered = if let Expr::Function(func) = unwrap_nested(expr)
                     && !self.is_scalar_function(func)
+                    && !is_nullif(func)
                 {
                     aggs.aggregate(self, func, Some(&alias), from_scope)?
                 } else {
@@ -454,6 +456,9 @@ impl Lowerer<'_> {
             )?;
             let name = self.single_ident(&func.name, "qualified function name")?;
             return Ok((ColumnName::new(self.dialect.normalize(name)), None));
+        }
+        if let Some(label) = self.conditional_label(expr)? {
+            return Ok((label, None));
         }
         let span = self.span(expr.span());
         let error = FrontendError::MissingAlias { expr: expr.to_string(), span };

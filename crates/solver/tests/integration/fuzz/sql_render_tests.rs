@@ -68,6 +68,26 @@ fn coalesce_renders_as_a_function_and_preserves_duplicates_and_empty_sums() {
 }
 
 #[test]
+fn case_renders_and_takes_the_first_true_branch_in_duckdb() {
+    let db = db(&[("t", "x int, note text", "3 'a'; 3 'a'; 1 NULL; 0 'c'; NULL 'd'")]);
+    let size = case_when(
+        [(gt(ucol("x"), int_lit(2)), text_lit("big")), (gt(ucol("x"), int_lit(0)), ucol("note"))],
+        text_lit("none"),
+    );
+    let nested = case_when([(is_null(size.clone()), int_lit(-1))], null_lit());
+    let plan = project(scan("t", None), vec![(size, "size"), (nested, "nested")]);
+    let expected = concat!(
+        r#"SELECT CASE WHEN "x" > 2 THEN 'big' WHEN "x" > 0 THEN "note" ELSE 'none' END AS "#,
+        r#""size", CASE WHEN (CASE WHEN "x" > 2 THEN 'big' WHEN "x" > 0 THEN "note" ELSE 'none' "#,
+        r#"END) IS NULL THEN -1 ELSE NULL END AS "nested" FROM "public"."t""#,
+    );
+    db.assert_renders(&plan, expected);
+    let rows = "'big' NULL; 'big' NULL; NULL -1; 'none' NULL; 'none' NULL";
+    db.assert_replays(&plan, "size nested", rows);
+    db.emptied().assert_replays(&plan, "size nested", "");
+}
+
+#[test]
 fn rounding_casts_render_and_replay_with_ties_nulls_duplicates_and_no_rows() {
     let db = db(&[("t", "x numeric(4,2)", "2.5; -2.5; 2.25; -2.25; 3.0; NULL; NULL")]);
     let tenths = NumericTypmod::new(38, 1).expect("a valid typmod");

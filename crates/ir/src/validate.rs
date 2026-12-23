@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 use crate::aggregate::{AggResult, AggregateExpression};
 use crate::claim::{Claim, Piece, Probe};
 use crate::error::{IrError, TypeContext};
-use crate::expression::{BinaryOp, Literal, Parameter, ScalarExpression, UnaryOp};
+use crate::expression::{BinaryOp, CaseBranch, Literal, Parameter, ScalarExpression, UnaryOp};
 use crate::law::VerificationSpec;
 use crate::names::{ColumnName, ColumnRef, RelationName, TableName, TableQualifier};
 use crate::pattern::TextPattern;
@@ -383,7 +383,40 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
             let right_typed = typecheck_expression(schema, right)?;
             typecheck_binary(*op, left_typed, right_typed)
         }
+        ScalarExpression::Case { branches, otherwise } => {
+            typecheck_case(schema, branches, otherwise)
+        }
     }
+}
+
+fn typecheck_case(
+    schema: &OutputSchema,
+    branches: &[CaseBranch],
+    otherwise: &ScalarExpression,
+) -> Result<Typed, IrError> {
+    if branches.is_empty() {
+        return Err(IrError::EmptyCase);
+    }
+    for CaseBranch { condition, .. } in branches {
+        let condition = typecheck_expression(schema, condition)?;
+        require_operand_type(condition, Some(SqlType::Bool), TypeContext::CaseCondition)?;
+    }
+    let values = branches
+        .iter()
+        .map(|branch| &branch.value)
+        .chain([otherwise])
+        .map(|value| typecheck_expression(schema, value))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut ty = values.iter().find_map(|value| value.ty).unwrap_or_else(|| SqlType::Text.into());
+    for value in &values {
+        require_operand_type(*value, Some(ty.sql), TypeContext::CaseResult)?;
+    }
+    // PostgreSQL: results share a modifier only if every typed result has it. `NULL::NUMERIC` has
+    // none; an untyped NULL stores no value, so it leaves the modifier alone.
+    if values.iter().filter_map(|value| value.ty).any(|other| other.typmod != ty.typmod) {
+        ty.typmod = None;
+    }
+    Ok(Typed::known(ty, values.iter().any(|value| value.nullable)))
 }
 
 fn typecheck_unary(op: &UnaryOp, operand: Typed) -> Result<Typed, IrError> {

@@ -393,6 +393,30 @@ fn a_violation_reports_a_database_on_which_every_rounding_cast_succeeds() {
 }
 
 #[test]
+fn a_cast_in_a_case_raises_only_on_rows_that_reach_it() {
+    let law = not_null_law("v");
+    let infinite = || eq(x(), numeric_lit("Infinity"));
+    let cast = || gt(to_int(x()), int_lit(0));
+    let cases = [
+        (case_when([(infinite(), to_int(x()))], int_lit(0)), true),
+        (case_when([(cast(), int_lit(1))], int_lit(0)), true),
+        (case_when([(infinite(), int_lit(0))], to_int(x())), false),
+        (case_when([(eq(x(), numeric_lit("1")), to_int(x()))], int_lit(0)), false),
+        (case_when([(infinite(), int_lit(0)), (cast(), int_lit(1))], int_lit(2)), false),
+    ];
+    for (value, reached) in cases {
+        let items = vec![(ucol("v"), "v"), (value, "rounded")];
+        let plan = project(scan_where("t", infinite()), items);
+        let checked = t("x numeric not null, v int", 2);
+        if reached {
+            assert_only_cast_errors(&checked, &plan, &law);
+        } else {
+            assert!(checked.find_violation(&plan, &law).is_some(), "{plan}");
+        }
+    }
+}
+
+#[test]
 fn a_law_that_breaks_only_where_a_cast_raises_is_inconclusive() {
     let law = not_null_law("v");
     let columns = "x numeric not null, v int";

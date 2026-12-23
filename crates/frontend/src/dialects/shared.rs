@@ -62,6 +62,7 @@ pub(crate) enum Extension {
     EraseExtremaModifier,
     PerGroupLimit,
     RowExpressions,
+    ConditionalValues,
 }
 
 type TokenRepair = fn(&str, Vec<TokenWithSpan>) -> Result<Vec<TokenWithSpan>, FrontendError>;

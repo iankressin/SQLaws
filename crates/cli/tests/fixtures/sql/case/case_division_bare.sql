@@ -1,0 +1,5 @@
+-- check: schema_case.toml => Violated
+--   json: column(/files/0/results/0/outcome/Violated/division/inputs/public.orders, quantity) = [{"Int": 0}]
+--   json: column(/files/0/results/0/outcome/Violated/division/operands, denominator) = [{"Int": 0}]
+-- @law safe_division()
+SELECT unit_price / quantity AS price FROM orders
