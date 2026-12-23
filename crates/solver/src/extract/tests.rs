@@ -5,8 +5,8 @@ use sqlws_ir::numeric::{MAX_FRACTIONAL_DIGITS, MAX_INTEGER_DIGITS};
 use crate::test_support::*;
 
 use super::{
-    DecimalReading, SmtReal, eval_int, parse_smt_int, parse_smt_real, read_plain_decimal,
-    terminating_scale,
+    DecimalReading, SmtReal, eval_decimal, eval_int, parse_smt_int, parse_smt_real,
+    read_plain_decimal, terminating_scale,
 };
 
 fn decoded_cells() -> [(SymVal, CellValue); 14] {
@@ -211,6 +211,17 @@ fn numeric_cells_decode_postgresql_values_reject_other_kinds_and_request_needed_
         assert_eq!(extractor.cell(&seventh, "t[0].n"), Ok(CellValue::Null));
         assert_eq!(extractor.refinement, Some(DecimalRefinement::ScaleAndMagnitude));
     });
+}
+
+#[test]
+fn an_irrational_model_value_requests_a_scale_refinement() {
+    let root = Real::new_const("root");
+    let solver = Solver::new();
+    solver.assert(Real::mul(&[&root, &root]).eq(Real::from_rational(2, 1)));
+    assert_eq!(solver.check(), SatResult::Sat);
+    let model = solver.get_model().expect("model");
+    let reading = eval_decimal(&model, &root, "root");
+    assert_eq!(reading, Ok(DecimalReading::NotStorable(DecimalRefinement::Scale)));
 }
 
 #[test]

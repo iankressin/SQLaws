@@ -203,6 +203,111 @@ fn grouped_numeric_sums_preserve_the_total_with_nan_and_infinities_and_match_the
     verifier(orders, 2).assert_smt2_snapshot(&grouped, &law, snapshot);
 }
 
+fn y() -> ScalarExpression {
+    ucol("y")
+}
+
+fn products_of_x_and_y() -> RelationalExpression {
+    project(scan("t", None), vec![(mul(x(), y()), "p")])
+}
+
+#[test]
+fn products_reach_both_verdicts_at_bound_three_for_every_operand_type() {
+    let three_large_products = |column_limit: i64| {
+        let totals = vec![agg_count_star("n"), agg_sum(uref("p"), "total")];
+        let summed = aggregate(products_of_x_and_y(), Vec::new(), totals);
+        let large = and(gte(ucol("n"), int_lit(3)), gt(ucol("total"), int_lit(column_limit)));
+        marker(filter(summed, large))
+    };
+    for columns in [
+        "x int not null, y int not null",
+        "x int not null, y numeric(10,2) not null",
+        "x numeric(10,2) not null, y numeric(10,2) not null",
+        "x numeric not null, y numeric not null",
+    ] {
+        let bound_three = t(columns, 3);
+        let products = products_of_x_and_y();
+        bound_three.proves(&products, &not_null_law("p"));
+        bound_three.proves(&distinct(products.clone()), &unique_law(&["p"], false));
+        let negative_squares = scan_where("t", lt(mul(x(), x()), int_lit(0)));
+        bound_three.proves(&marker(negative_squares), &not_null_law("marker"));
+
+        let sql = r#"SELECT "x" * "y" AS "p" FROM "public"."t""#;
+        bound_three.violates(&products, &preserves_sum_law("t", "x", "p"), sql);
+        let cx = bound_three.violates(&products, &unique_law(&["p"], false), sql);
+        assert_eq!(input_table(&cx, "t").rows.len(), 2, "{columns}: {cx:?}");
+        let plan = three_large_products(100);
+        let law = not_null_law("marker");
+        t(columns, 2).proves(&plan, &law);
+        let cx = bound_three.violates(&plan, &law, &render_sql(&plan));
+        assert_eq!(input_table(&cx, "t").rows.len(), 3, "{columns}: {cx:?}");
+    }
+}
+
+#[test]
+fn products_are_null_for_a_null_operand_and_not_finite_for_nan_or_an_infinity() {
+    let nullable = t("x int, y numeric not null", 2);
+    let cx = nullable
+        .find_violation(&products_of_x_and_y(), &not_null_law("p"))
+        .expect("NULL * y is NULL");
+    assert!(t_cells(&cx, "x").contains(&CellValue::Null), "{cx:?}");
+    let zero_times_null = scan_where("t", and(is_null(x()), is_not_null(mul(int_lit(0), x()))));
+    nullable.proves(&marker(zero_times_null), &not_null_law("marker"));
+
+    let columns = "x numeric not null, y int not null";
+    let product_where =
+        |operand: ScalarExpression| project(scan_where("t", operand), vec![(mul(x(), y()), "p")]);
+    let infinite = eq(x(), numeric_lit("Infinity"));
+    for (sign, product) in [
+        (lt(y(), int_lit(0)), "-Infinity"),
+        (eq(y(), int_lit(0)), "NaN"),
+        (gt(y(), int_lit(0)), "Infinity"),
+    ] {
+        let plan = product_where(and(infinite.clone(), sign));
+        let cx = t(columns, 2).find_violation(&plan, &finite_law("p")).expect("not finite");
+        assert_eq!(column_cells(&cx.output, "p"), [numeric_cell(product)], "{cx:?}");
+    }
+    let finite_operand = product_where(and(not_nan("x"), lt(x(), numeric_lit("Infinity"))));
+    let above = filter(finite_operand, gt(ucol("p"), numeric_lit("-Infinity")));
+    let positive = filter(above, lt(ucol("p"), numeric_lit("Infinity")));
+    t(columns, 3).proves(&positive, &finite_law("p"));
+}
+
+#[test]
+fn scaling_by_a_constant_preserves_the_sum_only_for_one() {
+    let scaled = |factor| project(scan("t", None), vec![(mul(x(), factor), "p")]);
+    let law = preserves_sum_law("t", "x", "p");
+    for columns in ["x int", "x numeric(10,2)", "x numeric"] {
+        t(columns, 3).proves(&scaled(int_lit(1)), &law);
+        t(columns, 3).proves(&scaled(numeric_lit("1")), &law);
+        let sql = r#"SELECT "x" * 2 AS "p" FROM "public"."t""#;
+        t(columns, 3).violates(&scaled(int_lit(2)), &law, sql);
+    }
+}
+
+#[test]
+fn products_that_postgresql_may_round_are_never_falsely_proven() {
+    let columns = "x numeric not null, y numeric not null";
+    let law = not_null_law("marker");
+    let rows_where = |predicate| marker(scan_where("t", predicate));
+    let squared = || mul(x(), x());
+    let zero = || int_lit(0);
+    let vanishing = and(eq(squared(), zero()), neq(x(), zero()));
+    for predicate in [vanishing.clone(), eq(squared(), int_lit(2))] {
+        let plan = rows_where(predicate);
+        let (spec, _) = t(columns, 3).spec(&law).bind_one(&plan);
+        let outcome = verify(&plan, &spec);
+        assert!(matches!(outcome, Err(SolverError::Inconclusive { .. })), "{outcome:?}");
+    }
+    for predicate in [vanishing, eq(squared(), int_lit(2))] {
+        assert!(row_satisfying("x numeric(10,2) not null", predicate).is_none());
+    }
+    let quarter = eq(squared(), numeric_lit("0.25"));
+    let cx = row_satisfying(columns, quarter).expect("0.5 * 0.5 = 0.25");
+    let halves = [numeric_cell("0.5"), numeric_cell("-0.5")];
+    assert!(t_cells(&cx, "x").iter().any(|cell| halves.contains(cell)), "{cx:?}");
+}
+
 fn to_int(expr: ScalarExpression) -> ScalarExpression {
     unary(UnaryOp::CastToInt, expr)
 }

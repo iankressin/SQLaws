@@ -29,6 +29,17 @@ pub enum NumericDomain {
     BoundedDecimal { max_precision: u16, unconstrained_scale: u16 },
 }
 
+impl NumericDomain {
+    /// The most fractional digits an unconstrained `numeric` cell holds, if the domain limits them.
+    pub(crate) const fn unconstrained_scale(self) -> Option<u16> {
+        if let Self::BoundedDecimal { unconstrained_scale, .. } = self {
+            Some(unconstrained_scale)
+        } else {
+            None
+        }
+    }
+}
+
 /// The largest precision [`InputDomain::with_bounded_numeric`] accepts, the widest `DECIMAL`
 /// common engines support.
 pub const MAX_BOUNDED_NUMERIC_PRECISION: u16 = 38;

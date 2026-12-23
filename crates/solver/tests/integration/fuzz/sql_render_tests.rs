@@ -30,6 +30,7 @@ fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
             (is_null(col("x")), "in"),
             (is_not_null(col("x")), "inn"),
             (add(col("x"), col("y")), "sum_xy"),
+            (mul(col("x"), add(col("y"), int_lit(-2))), "product"),
         ],
     );
     let expected = concat!(
@@ -39,7 +40,8 @@ fn renders_literals_operators_and_quoted_names_in_duckdb_syntax() {
         r#"CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
         r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "tn", "#,
         r#"NOT "t""1"."f" AS "un", -"t""1"."x" AS "ug", "t""1"."x" IS NULL AS "in", "#,
-        r#""t""1"."x" IS NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy" "#,
+        r#""t""1"."x" IS NOT NULL AS "inn", "t""1"."x" + "t""1"."y" AS "sum_xy", "#,
+        r#""t""1"."x" * ("t""1"."y" + -2) AS "product" "#,
         r#"FROM "public"."a""b" AS "t""1""#,
     );
     db(&[("a\"b", "f bool, x int, y int", "")]).assert_renders(&plan, expected);

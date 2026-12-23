@@ -83,6 +83,16 @@ SELECT amount + fee AS a, id + amount AS b, -amount AS c, id + id AS d, 1.5 + 1 
   Project [amount + fee AS a, id + amount AS b, -amount AS c, id + id AS d, NUMERIC '1.5' + 1 AS e, NUMERIC '-1.5' AS f, id - 1 AS g, -(id + fee) AS h]
     Scan public.ledger
   columns: a numeric, b numeric, c numeric, d int not null, e numeric not null, f numeric not null, g int not null, h numeric
+SELECT id * 2 AS a, 2 * id AS b, id * amount AS c, amount * fee AS d, id * id AS e, id + amount * fee AS f, (id + amount) * fee AS g, -id * 1.5 AS h, id * NULL AS i FROM ledger
+  Project [id * 2 AS a, 2 * id AS b, id * amount AS c, amount * fee AS d, id * id AS e, id + (amount * fee) AS f, (id + amount) * fee AS g, (-id) * NUMERIC '1.5' AS h, id * NULL AS i]
+    Scan public.ledger
+  columns: a int not null, b int not null, c numeric, d numeric, e int not null, f numeric, g numeric, h numeric not null, i int
+SELECT SUM(id) * 2 AS doubled, 1.5 * SUM(amount) AS scaled, COUNT(*) * -1 AS negated FROM ledger WHERE id * amount > 10
+  Project [__agg_0 * 2 AS doubled, NUMERIC '1.5' * __agg_1 AS scaled, __agg_2 * (-1) AS negated]
+    Aggregate [aggs: SUM(id) AS __agg_0, SUM(amount) AS __agg_1, COUNT(*) AS __agg_2]
+      Filter [(id * amount) > 10]
+        Scan public.ledger
+  columns: doubled int, scaled numeric, negated int not null
 SELECT id, SUM(amount) AS total, SUM(fee) AS fees, COUNT(fee) AS n FROM ledger GROUP BY id
   Project [id AS id, total AS total, fees AS fees, n AS n]
     Aggregate [group_by: id; aggs: SUM(amount) AS total, SUM(fee) AS fees, COUNT(fee) AS n]
@@ -323,6 +333,8 @@ NULL::numeric + '1' IS NULL | (NULL::NUMERIC + NUMERIC '1') IS NULL
 (amount + fee) - '2' = 0 | ((amount + fee) - NUMERIC '2') = 0
 (id + amount) + '1.5' = fee | ((id + amount) + NUMERIC '1.5') = fee
 -fee + '1' = amount | ((-fee) + NUMERIC '1') = amount
+amount * '0.5' > fee | (amount * NUMERIC '0.5') > fee
+'0.5' * amount > fee | (NUMERIC '0.5' * amount) > fee
 ## arithmetic_results_take_numeric_type_from_any_numeric_operand
 (amount + fee) = '1.5' | (amount + fee) = NUMERIC '1.5'
 (id + amount) = '1.5' | (id + amount) = NUMERIC '1.5'
@@ -330,6 +342,14 @@ NULL::numeric + '1' IS NULL | (NULL::NUMERIC + NUMERIC '1') IS NULL
 -amount < '0' | (-amount) < NUMERIC '0'
 -(id - fee) >= '-1.25' | (-(id - fee)) >= NUMERIC '-1.25'
 (id + 1.5) = '3' | (id + NUMERIC '1.5') = NUMERIC '3'
+(id * amount) = '1.5' | (id * amount) = NUMERIC '1.5'
+## products_bind_tighter_than_sums_and_comparisons
+id * 2 + 1 > id - 3 * id | ((id * 2) + 1) > (id - (3 * id))
+id * (2 + id) = 8 | (id * (2 + id)) = 8
+id * 2 * id = 8 | ((id * 2) * id) = 8
+id * -1 < 0 | (id * (-1)) < 0
+id * 2 IS NULL | (id * 2) IS NULL
+id * 2 BETWEEN 1 AND 3 * id | ((id * 2) >= 1) AND ((id * 2) <= (3 * id))
 ## integer_and_numeric_operands_compare_and_add_without_rewriting
 id = 1.5 | id = NUMERIC '1.5'
 id < amount | id < amount
@@ -761,12 +781,17 @@ SELECT id FROM ledger WHERE label = 1.5 | type mismatch in equality comparison: 
 SELECT id FROM ledger WHERE posted_on < fee | type mismatch in ordering comparison: expected DATE, found NUMERIC
 SELECT id FROM ledger WHERE fee + flag = 1 | type mismatch in arithmetic operand: expected NUMERIC, found BOOL
 SELECT id FROM ledger WHERE id + '1.5' = 0 | type mismatch in arithmetic operand: expected INT, found TEXT
+SELECT id FROM ledger WHERE id * '1.5' = 0 | type mismatch in arithmetic operand: expected INT, found TEXT
+SELECT id * flag AS n FROM ledger | type mismatch in arithmetic operand: expected INT, found BOOL
+SELECT label * fee AS n FROM ledger | type mismatch in arithmetic operand: expected NUMERIC, found TEXT
+SELECT posted_on * 2 AS n FROM ledger | type mismatch in arithmetic operand: expected INT, found DATE
 SELECT (label + 1)::int AS n FROM ledger | type mismatch in arithmetic operand: expected INT, found TEXT
 SELECT a.id::numeric AS n FROM ledger a JOIN events e ON a.amount = e.label | type mismatch in equality comparison: expected NUMERIC, found TEXT
 ## opaque_operands_reject_ordering_arithmetic_sum_and_other_types
 SELECT v FROM accounts WHERE id < other_id | type mismatch in ordering comparison: expected INT, found OPAQUE
 SELECT v FROM accounts WHERE id >= v | type mismatch in ordering comparison: expected INT, found OPAQUE
 SELECT id + 1 AS next FROM accounts | type mismatch in arithmetic operand: expected INT, found OPAQUE
+SELECT id * 2 AS doubled FROM accounts | type mismatch in arithmetic operand: expected INT, found OPAQUE
 SELECT id + 'a' AS next FROM accounts | type mismatch in arithmetic operand: expected INT, found OPAQUE
 SELECT -id AS neg FROM accounts | type mismatch in unary negation operand: expected INT, found OPAQUE
 SELECT v FROM accounts WHERE id = label | type mismatch in equality comparison: expected OPAQUE, found TEXT
@@ -1066,6 +1091,9 @@ fn division_checks_percentages_only_when_zero_forces_both_counts_to_zero() {
         "SELECT COUNT(DISTINCT CASE WHEN games > 0 THEN score END) / COUNT(score) FROM players",
         "SELECT COUNT(CASE WHEN games > 0 THEN games ELSE NULL END) / COUNT(*) FROM players",
         "SELECT 0.5 * COUNT(score) / COUNT(DISTINCT players.score) FROM players",
+        "SELECT 100.0 * SUM(score) / COUNT(*) FROM players",
+        "SELECT 'NaN'::numeric * COUNT(score) / COUNT(*) FROM players",
+        "SELECT 100 * COALESCE(score, 0) / games FROM players",
     ] {
         let sql = format!("-- @law safe_division()\n{query}");
         let prepared = prepare_query(&sql, &schema, None)
@@ -1096,9 +1124,9 @@ fn division_checks_do_not_drop_invalid_predicates_or_unrelated_counts() {
         "COUNT(CASE WHEN 1 THEN games END) / COUNT(*)",
         "COUNT(CASE WHEN games > 0 THEN score WHEN score > 0 THEN games END) / COUNT(*)",
         "COUNT(CASE WHEN games > 0 THEN score END) / COUNT(games)",
-        "100.0 * SUM(score) / COUNT(*)",
+        "COUNT(*) FILTER (WHERE games * 2 > 0) / COUNT(*)",
+        "100.0 * SUM(score) FILTER (WHERE games > 0) / COUNT(*)",
         "amount * COUNT(*) / COUNT(*)",
-        "'NaN'::numeric * COUNT(score) / COUNT(*)",
     ] {
         let sql = format!("-- @law safe_division()\nSELECT {expr} FROM players");
         assert!(prepare_query(&sql, &schema, None).is_err(), "{sql}");

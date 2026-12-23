@@ -8,7 +8,7 @@ use sqlws_ir::RelationalExpression as Rel;
 
 use super::expr::{
     RefStyle, any_proj_expr_strategy, col_ref_choices, column_ref, int_expr_strategy,
-    join_on_strategy, numeric_expr_strategy, numeric_weight, predicate_strategy,
+    join_on_strategy, numeric_proj_expr_strategy, numeric_weight, predicate_strategy,
 };
 use super::schema::JoinSetup;
 use crate::support::prelude::*;
@@ -170,7 +170,7 @@ fn agg_op_strategy(schema: &OutputSchema) -> BoxedStrategy<AggOp> {
 fn project_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
     let first_item = prop_oneof![
         4 => int_expr_strategy(&input.schema, 2),
-        numeric_weight(&input.schema) => numeric_expr_strategy(&input.schema, 2),
+        numeric_weight(&input.schema) => numeric_proj_expr_strategy(&input.schema),
         1 => any_proj_expr_strategy(&input.schema),
     ];
     let rest_items = vec(any_proj_expr_strategy(&input.schema), 0..=2);

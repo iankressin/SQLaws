@@ -376,7 +376,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
         {
             return Ok(Typed::known(SqlType::Bool, nullable));
         }
-        BinaryOp::Add | BinaryOp::Sub if promoted => {
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul if promoted => {
             return Ok(Typed::known(SqlType::Numeric, nullable));
         }
         BinaryOp::Eq | BinaryOp::Neq => {
@@ -393,7 +393,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
             SqlType::Bool,
             TypeContext::OrderingComparison,
         ),
-        BinaryOp::Add | BinaryOp::Sub => {
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
             let ty = arithmetic_operand_type(&[left.sql(), right.sql()]);
             (Some(ty), ty, TypeContext::ArithmeticOperand)
         }

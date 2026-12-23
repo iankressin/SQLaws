@@ -47,7 +47,7 @@ display_keywords!(JoinKind { Inner => "INNER", Left => "LEFT", Semi => "SEMI", A
 display_keywords!(BinaryOp {
     Eq => "=", Neq => "!=", Lt => "<", Lte => "<=", Gt => ">", Gte => ">=",
     TextBefore => "<", Like => "LIKE", ILike => "ILIKE",
-    And => "AND", Or => "OR", Add => "+", Sub => "-", Coalesce => "COALESCE",
+    And => "AND", Or => "OR", Add => "+", Sub => "-", Mul => "*", Coalesce => "COALESCE",
 });
 display_keywords!(SortDirection { Asc => "ASC", Desc => "DESC" });
 display_keywords!(NullPlacement { First => "NULLS FIRST", Last => "NULLS LAST" });

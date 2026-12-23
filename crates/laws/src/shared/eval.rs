@@ -105,6 +105,7 @@ fn binary(
         BinaryOp::Like | BinaryOp::ILike => like(op, &left, &right),
         BinaryOp::Add => arithmetic(&left, &right, i128::checked_add, numeric_sum),
         BinaryOp::Sub => arithmetic(&left, &right, i128::checked_sub, numeric_difference),
+        BinaryOp::Mul => arithmetic(&left, &right, i128::checked_mul, numeric_product),
         BinaryOp::Coalesce => Ok(right),
     }
 }
@@ -350,9 +351,23 @@ fn numeric_sum(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
     }
 }
 
+// PostgreSQL: numeric multiplication is NaN when an operand is NaN or an infinity meets zero,
+// an infinity with the sign of the product when an operand is one, and the product otherwise.
+fn numeric_product(left: &Numeric, right: &Numeric) -> Result<Numeric, WorldError> {
+    if let (Numeric::Finite(left), Numeric::Finite(right)) = (left, right) {
+        let product = Total::of_decimal(left)?.times(Total::of_decimal(right)?)?;
+        return Ok(Numeric::Finite(product.to_decimal()?));
+    }
+    let signs = [left, right].map(|number| number.cmp(&Numeric::zero()));
+    if [left, right].contains(&&Numeric::NaN) || signs.contains(&Ordering::Equal) {
+        return Ok(Numeric::NaN);
+    }
+    Ok(if signs[0] == signs[1] { Numeric::Infinity } else { Numeric::NegInfinity })
+}
+
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::BinaryOp::{Add, And, Coalesce, Gte, Lte, Or, Sub, TextBefore};
+    use sqlws_ir::BinaryOp::{Add, And, Coalesce, Gte, Lte, Mul, Or, Sub, TextBefore};
     use sqlws_ir::UnaryOp::{CastToInt, CastToNumeric, IsNotNull, IsNull, Neg, Not};
     use sqlws_ir::{
         CellValue, CivilDate, ColumnName, ColumnRef, Date, Literal, Numeric, NumericTypmod, Row,
@@ -521,6 +536,8 @@ mod tests {
             (unary(IsNull, a()), Ok(true)),
             (unary(IsNotNull, a()), Ok(false)),
             (unary(IsNull, binary(Add, a(), int(1))), Ok(true)),
+            (unary(IsNull, binary(Mul, a(), int(0))), Ok(true)),
+            (unary(IsNull, binary(Mul, number("NaN"), a())), Ok(true)),
             (not(lt(a(), int(1))), Ok(false)),
             (not(neq(a(), int(1))), Ok(false)),
             (unary(IsNull, unary(Neg, a())), Ok(true)),
@@ -562,6 +579,36 @@ mod tests {
             (eq(minus_a(), int(0)), overflow.clone()),
             (lt(binary(Sub, column("a"), int(1)), int(0)), overflow),
         ]);
+    }
+
+    #[test]
+    fn products_follow_postgres_for_every_kind_sign_and_type_pair() {
+        let values = ["-Infinity", "-2.5", "0", "2.5", "Infinity", "NaN"];
+        let products = [
+            ["Infinity", "Infinity", "NaN", "-Infinity", "-Infinity", "NaN"],
+            ["Infinity", "6.25", "0", "-6.25", "-Infinity", "NaN"],
+            ["NaN", "0", "0", "0", "NaN", "NaN"],
+            ["-Infinity", "-6.25", "0", "6.25", "Infinity", "NaN"],
+            ["-Infinity", "-Infinity", "NaN", "Infinity", "Infinity", "NaN"],
+            ["NaN", "NaN", "NaN", "NaN", "NaN", "NaN"],
+        ];
+        for (left, row) in values.into_iter().zip(products) {
+            OnRow(&[]).check(values.into_iter().zip(row).map(|(right, product)| {
+                (eq(binary(Mul, number(left), number(right)), number(product)), Ok(true))
+            }));
+        }
+        OnRow(&[]).check([
+            (eq(binary(Mul, int(-3), int(4)), int(-12)), Ok(true)),
+            (eq(binary(Mul, int(3), number("1.25")), number("3.75")), Ok(true)),
+            (eq(binary(Mul, number("-Infinity"), int(-2)), number("Infinity")), Ok(true)),
+            (eq(binary(Mul, int(0), number("Infinity")), number("NaN")), Ok(true)),
+        ]);
+        let doubled = eq(binary(Mul, column("a"), int(2)), int(0));
+        for largest in
+            [CellValue::Int(i128::MAX), CellValue::Numeric(Numeric::from_i128(i128::MAX))]
+        {
+            OnRow(&[("a", largest)]).check([(doubled.clone(), Err(WorldError::Overflow))]);
+        }
     }
 
     #[test]

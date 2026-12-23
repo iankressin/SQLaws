@@ -4,7 +4,7 @@ use std::fmt::{self, Debug, Display};
 use serde::de::DeserializeOwned;
 use serde::de::value::{Error, StrDeserializer};
 use sqlws_ir::AggFunc::{Avg, Count, Max, Min, Sum};
-use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Neq, Or, Sub, TextBefore};
+use sqlws_ir::BinaryOp::{Add, And, Gt, Gte, ILike, Like, Lt, Lte, Mul, Neq, Or, Sub, TextBefore};
 use sqlws_ir::JoinKind::{Anti, Inner, Left, Semi};
 use sqlws_ir::SqlType::{Bool, Date, Int, Numeric, Opaque, Text, Timestamp, TimestampTz};
 use sqlws_ir::TypeContext::{
@@ -358,6 +358,9 @@ fn null_tests_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
         (bin(Add, col("amount"), null()), "add_null", Int, true),
         (bin(Sub, col("amount"), col("discount")), "sub_nullable", Int, true),
         (bin(Add, col("amount"), int(1)), "add_non_null", Int, false),
+        (bin(Mul, col("amount"), int(2)), "mul_non_null", Int, false),
+        (bin(Mul, col("discount"), col("amount")), "mul_nullable", Int, true),
+        (bin(Mul, null(), col("amount")), "mul_null", Int, true),
         (Expr::unary(Neg, col("discount")), "neg_nullable", Int, true),
         (Expr::unary(Not, col("active")), "not_nullable", Bool, true),
     ];
@@ -635,13 +638,17 @@ fn numeric_promotes_integers_rejects_text_operands_and_non_bool_predicates_and_s
     let rows = [
         (bin(Add, col("id"), col("amount")), "int_plus_num", Numeric, false),
         (bin(Sub, null(), one_and_a_half.clone()), "null_minus_num", Numeric, true),
+        (bin(Mul, col("id"), col("amount")), "int_times_num", Numeric, false),
+        (bin(Mul, col("fee"), int(2)), "nullable_num_times_int", Numeric, true),
         (Expr::unary(Neg, col("amount")), "neg_amount", Numeric, false),
         (bin(Lt, col("id"), col("amount")), "int_lt_num", Bool, false),
         (eq(col("amount"), col("id")), "num_eq_int", Bool, false),
     ];
     assert_projection(&catalog, scan("ledger"), rows);
-    let bad_arith = project(scan("ledger"), [(bin(Add, col("amount"), col("note")), "bad")]);
-    assert_outcomes(&catalog, vec![(bad_arith, mismatch(ArithmeticOperand, Numeric, Text))]);
+    for op in [Add, Mul] {
+        let bad_arith = project(scan("ledger"), [(bin(op, col("amount"), col("note")), "bad")]);
+        assert_outcomes(&catalog, vec![(bad_arith, mismatch(ArithmeticOperand, Numeric, Text))]);
+    }
     assert_predicates(&catalog, "ledger", vec![(one_and_a_half, not_bool(Numeric))]);
     let sum = aggregate(scan("ledger"), &[], [(agg(Sum, "amount"), "total")]);
     assert_eq!(columns(&catalog, &sum), Ok(vec![out("total", Numeric, true)]));
@@ -1104,8 +1111,8 @@ mod display {
         let unary = [Not, Neg, IsNull, IsNotNull, CastToInt, CastToNumeric(cents)];
         let unary_names = "NOT | - | IS NULL | IS NOT NULL | ::INT | ::numeric(10,2)";
         assert_eq!(joined(&unary), unary_names);
-        let binary = [BinaryOp::Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub];
-        assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | -");
+        let binary = [BinaryOp::Eq, Neq, Lt, Lte, Gt, Gte, And, Or, Add, Sub, Mul];
+        assert_eq!(joined(&binary), "= | != | < | <= | > | >= | AND | OR | + | - | *");
         let ops =
             [agg(Count, "o.id"), AggOp::distinct(Count, cref("v")), agg(Avg, "v"), agg(Max, "v")];
         assert_eq!(joined(&ops), "COUNT(o.id) | COUNT(DISTINCT v) | AVG(v) | MAX(v)");
@@ -1154,6 +1161,7 @@ mod display {
             (un(Not, bin(And, col("a"), col("b"))), "NOT (a AND b)"),
             (bin(And, bin(Or, col("a"), col("b")), col("c")), "(a OR b) AND c"),
             (bin(Sub, col("a"), bin(Sub, col("b"), col("c"))), "a - (b - c)"),
+            (bin(Mul, col("a"), bin(Add, col("b"), col("c"))), "a * (b + c)"),
             (un(Neg, bin(Add, col("a"), col("b"))), "-(a + b)"),
             (un(Neg, un(Neg, col("x"))), "-(-x)"),
             (un(IsNull, eq(col("a"), col("b"))), "(a = b) IS NULL"),

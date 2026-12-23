@@ -201,10 +201,12 @@ fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
     let axioms = case.spec.axioms.iter().map(|call| format!("axiom {}", call.law()));
     let aggregates =
         ["MIN", "MAX"].into_iter().filter(|name| case.sql.contains(&format!("{name}(")));
+    let products = case.sql.contains(" * ").then(|| PRODUCT.to_owned());
     let nodes = case.plan.nodes().into_iter().flat_map(RelationalExpression::expressions);
     let casts = nodes.flat_map(ScalarExpression::nodes).filter_map(rounding_cast_kind);
     let named = aggregates.map(|name| format!("aggregate {name}"));
-    laws.chain(axioms).chain(named).chain(casts.map(str::to_owned)).collect()
+    let kinds = laws.chain(axioms).chain(named).chain(products);
+    kinds.chain(casts.map(str::to_owned)).collect()
 }
 
 const ROUNDING_CASTS: [&str; 2] = ["cast to an integer", "cast to numeric(p,s)"];
@@ -230,6 +232,8 @@ const COUNTING_LAWS: [&str; 3] = ["preserves_count", "at_most_once", "at_least_o
 
 const SUMMING_LAW: &str = "preserves_sum";
 
+const PRODUCT: &str = "operator *";
+
 fn expected_kinds() -> Vec<String> {
     let aggregates = ["MIN", "MAX"].map(|name| format!("aggregate {name}"));
     let plain_laws = ["unique", "unique nulls_distinct", "not_null", "no_overlap", "no_overlap by"];
@@ -240,7 +244,8 @@ fn expected_kinds() -> Vec<String> {
     let axioms = axioms.into_iter().chain(COUNTING_LAWS).map(|law| format!("axiom {law}"));
     let laws = plain_laws.map(|kind| format!("law {kind}"));
     let casts = ROUNDING_CASTS.map(str::to_owned);
-    aggregates.into_iter().chain(laws).chain(scoped_laws).chain(axioms).chain(casts).collect()
+    let kinds = aggregates.into_iter().chain(laws).chain(scoped_laws).chain(axioms);
+    kinds.chain([PRODUCT.to_owned()]).chain(casts).collect()
 }
 
 #[test]
@@ -256,7 +261,7 @@ fn fuzz_draws_every_kind() {
         }
     }
     let expected = expected_kinds();
-    assert_eq!(expected.len(), 33, "the expected kinds changed: {expected:#?}");
+    assert_eq!(expected.len(), 34, "the expected kinds changed: {expected:#?}");
     for kind in expected {
         assert!(drawn.contains(&kind), "the fuzzer never draws {kind}: {drawn:#?}");
     }

@@ -147,21 +147,31 @@ impl Lowerer<'_> {
                 };
                 self.projected_type(inner, operand, scope, aggs)?.integer
             }
-            ScalarExpression::Binary { op: BinaryOp::Add | BinaryOp::Sub, left, right } => {
-                let Expr::BinaryOp { left: lhs, right: rhs, .. } = expr else {
-                    return Err(
-                        self.unsupported("integer width of rewritten arithmetic", expr.span())
-                    );
-                };
-                let lhs = self.projected_type(lhs, left, scope, aggs)?.integer;
-                let rhs = self.projected_type(rhs, right, scope, aggs)?.integer;
-                lhs.max(rhs)
-            }
+            ScalarExpression::Binary {
+                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+                left,
+                right,
+            } => self.arithmetic_integer(expr, [left, right], scope, aggs)?,
             ScalarExpression::Literal(_)
             | ScalarExpression::Parameter(_)
             | ScalarExpression::Unary { .. }
             | ScalarExpression::Binary { .. } => IntegerResult::Integer,
         };
         Ok(ProjectionType { typmod: None, integer })
+    }
+
+    /// The wider integer result of the two operands of `+`, `-` or `*`.
+    fn arithmetic_integer(
+        &self,
+        expr: &Expr,
+        [left, right]: [&ScalarExpression; 2],
+        scope: &FromScope,
+        aggs: &SelectAggregates,
+    ) -> Result<IntegerResult> {
+        let Expr::BinaryOp { left: lhs, right: rhs, .. } = expr else {
+            return Err(self.unsupported("integer width of rewritten arithmetic", expr.span()));
+        };
+        let lhs = self.projected_type(lhs, left, scope, aggs)?.integer;
+        Ok(lhs.max(self.projected_type(rhs, right, scope, aggs)?.integer))
     }
 }
