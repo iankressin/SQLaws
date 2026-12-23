@@ -66,6 +66,22 @@ fn coalesce_renders_as_a_function_and_preserves_duplicates_and_empty_sums() {
 }
 
 #[test]
+fn rounding_casts_render_and_replay_with_ties_nulls_duplicates_and_no_rows() {
+    let db = db(&[("t", "x numeric(4,2)", "2.5; -2.5; 2.25; -2.25; 3.0; NULL; NULL")]);
+    let tenths = NumericTypmod::new(38, 1).expect("a valid typmod");
+    let items = vec![
+        (unary(UnaryOp::CastToInt, ucol("x")), "whole"),
+        (unary(UnaryOp::CastToNumeric(tenths), ucol("x")), "tenths"),
+    ];
+    let plan = project(scan("t", None), items);
+    let casts = r#"CAST("x" AS HUGEINT) AS "whole", CAST("x" AS numeric(38,1)) AS "tenths""#;
+    db.assert_renders(&plan, &format!(r#"SELECT {casts} FROM "public"."t""#));
+    let rounded = "3 2.5; -3 -2.5; 2 2.3; -2 -2.3; 3 3.0; NULL NULL; NULL NULL";
+    db.assert_replays(&plan, "whole tenths", rounded);
+    db.emptied().assert_replays(&plan, "whole tenths", "");
+}
+
+#[test]
 fn renders_distinct_flat_project_stacked_filters_and_nested_joins() {
     let db = db(&[
         ("a", "id int not null, x int", ""),

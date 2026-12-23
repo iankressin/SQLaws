@@ -30,6 +30,22 @@ fn duckdb_keeps_mixed_scale_decimal_and_hugeint_arithmetic_in_exact_decimals() {
 }
 
 #[test]
+fn duckdb_rounds_decimal_casts_half_away_from_zero_like_postgresql() {
+    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
+    let cases = [
+        ("HUGEINT", [("2.5", "3"), ("-2.5", "-3"), ("2.499999", "2"), ("-0.5", "-1")]),
+        ("numeric(38,2)", [("1.005", "1.01"), ("-1.005", "-1.01"), ("1.0049", "1"), ("7", "7")]),
+    ];
+    for (target, values) in cases {
+        for (value, rounded) in values {
+            let cast = format!("CAST(CAST('{value}' AS DECIMAL(38, 6)) AS {target})");
+            let sql = format!("SELECT {cast} = CAST('{rounded}' AS DECIMAL(38, 6)) AS same");
+            assert_eq!(session.query_current(&sql), Ok(rows("same", "true")), "{cast}");
+        }
+    }
+}
+
+#[test]
 fn numeric_columns_use_full_width_decimals_and_round_trip_canonically() {
     let input_rows = [
         "1.0 1.0 -7.0 -0.000001",

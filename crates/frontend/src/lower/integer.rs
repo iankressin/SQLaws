@@ -46,6 +46,13 @@ pub(super) struct Projection {
 }
 
 impl Projection {
+    pub(super) fn label_every_output(&mut self) {
+        if self.labels.is_empty() {
+            let columns = self.query.output_schema.columns.iter();
+            self.labels = columns.map(|column| column.name.clone()).collect();
+        }
+    }
+
     pub(super) fn exposed(mut self) -> LoweredQuery {
         for (column, ty) in self.query.output_schema.columns.iter_mut().zip(self.types) {
             if column.ty.sql == SqlType::Int && ty.integer == IntegerResult::Numeric {

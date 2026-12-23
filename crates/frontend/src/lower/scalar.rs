@@ -18,7 +18,7 @@ use super::expr::ExprCx;
 use super::from::{contains_limit, join_plan};
 use super::functions::aggregate_named;
 use super::integer::{Projection, ProjectionType};
-use super::output::ProjectionMode;
+use super::output::{OutputNames, ProjectionMode};
 use super::rewrite::{fold, unwrap_nested};
 use super::scope::FromScope;
 use super::select::{QUERY_CLAUSES, SELECT_CLAUSES};
@@ -92,12 +92,13 @@ impl Lowerer<'_> {
         select: &Select,
         order: Option<&OrderBy>,
         span: Span,
+        mode: ProjectionMode,
     ) -> Result<SelectRows> {
         let (mut rows, mut from) = (None, FromScope::default());
         if select.from.is_empty() {
             self.require(Extension::SelectWithoutFrom, "SELECT without FROM", span)?;
         } else {
-            let (plan, scope) = self.lower_from(&select.from, span)?;
+            let (plan, scope) = self.lower_from(&select.from, span, mode)?;
             (rows, from) = (Some(plan), scope);
         }
         let listed: Vec<_> = select_exprs(select).flat_map(subqueries).collect();
@@ -212,8 +213,9 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn lower_singleton(&self, query: &Query) -> Result<Singleton> {
+        let names = OutputNames { mode: ProjectionMode::Values, listed: 0 };
         let Projection { query: lowered, types, .. } =
-            self.lower_projection(&with_column_name(query), ProjectionMode::Values)?;
+            self.lower_projection(&with_column_name(query), names)?;
         let ([column], [ty]) = (lowered.output_schema.columns.as_slice(), types.as_slice()) else {
             return Err(self.unsupported("multi-column scalar subquery", query.span()));
         };
@@ -234,7 +236,8 @@ impl Lowerer<'_> {
         if query.with.is_some() || select.from.is_empty() {
             return Ok(None);
         }
-        let (input, inner) = self.lower_from(&select.from, select.span())?;
+        let (input, inner) =
+            self.lower_from(&select.from, select.span(), ProjectionMode::Values)?;
         let mut correlation = Correlation {
             query,
             select,

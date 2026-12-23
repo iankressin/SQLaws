@@ -70,6 +70,7 @@ pub(super) struct Lowerer<'a> {
     session: &'a SessionSettings,
     opaque_nulls: OpaqueNulls,
     ctes: BTreeMap<RelationName, integer::Projection>,
+    siblings: Vec<scope::FromScope>,
     outers: Vec<&'a scope::FromScope>,
     parameters: &'a Parameters,
 }
@@ -89,6 +90,7 @@ impl<'a> Lowerer<'a> {
             session,
             opaque_nulls: OpaqueNulls::Scalar,
             ctes: BTreeMap::new(),
+            siblings: Vec::new(),
             outers: Vec::new(),
             parameters,
         }

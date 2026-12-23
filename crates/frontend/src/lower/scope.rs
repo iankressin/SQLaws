@@ -57,7 +57,8 @@ pub(super) enum ColumnForm {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) enum ScopeOrigin {
     Table { hidden: &'static [&'static str], written_parts: usize },
-    Cte,
+    Query,
+    UnnamedQuery,
     UsingAlias,
 }
 
@@ -100,12 +101,17 @@ impl FromScope {
     pub(super) fn column_form(&self, name: &ColumnRef) -> ColumnForm {
         if let Ok(column) = self.bound(name)
             && column.merged
-            && let Ok(source) = self.bound(&column.target)
+            && let Some(source) = self.source(&column.target)
             && column.ty.typmod != source.ty.typmod
         {
             return ColumnForm::Relabeled;
         }
         ColumnForm::Direct
+    }
+
+    fn source(&self, target: &ColumnRef) -> Option<&BoundColumn> {
+        let mut columns = self.tables.iter().flat_map(|table| &table.columns);
+        columns.find(|column| !column.merged && column.target == *target)
     }
 
     pub(super) fn from_table(table: TableScope) -> Self {
@@ -142,7 +148,12 @@ impl FromScope {
     }
 
     pub(super) fn has_scope(&self, name: &TableQualifier) -> bool {
-        self.tables.iter().any(|existing| existing.scope_name.conflicts_with(name))
+        self.named_tables().any(|existing| existing.scope_name.conflicts_with(name))
+    }
+
+    // PostgreSQL: a subquery without an alias shows its columns but has no name to qualify them.
+    fn named_tables(&self) -> impl Iterator<Item = &TableScope> {
+        self.tables.iter().filter(|table| table.origin != ScopeOrigin::UnnamedQuery)
     }
 
     pub(super) fn visible(&self) -> &[BoundColumn] {
@@ -169,7 +180,7 @@ impl FromScope {
     }
 
     // PostgreSQL: A single base relation exposes hidden system columns before the search reaches
-    // outer scopes. A CTE or the result of a join has no implicit system columns.
+    // outer scopes. A CTE, a subquery or the result of a join has no implicit system columns.
     fn has_system_column(&self, name: &ColumnName) -> bool {
         matches!(self.tables.as_slice(),
             [TableScope { origin: ScopeOrigin::Table { hidden, .. }, .. }] if hidden.contains(&name.as_str()))
@@ -180,7 +191,7 @@ impl FromScope {
     }
 
     fn table(&self, name: &TableQualifier) -> Result<Option<&TableScope>, IrError> {
-        let mut matches = self.tables.iter().filter(|table| name.matches_scope(&table.scope_name));
+        let mut matches = self.named_tables().filter(|table| name.matches_scope(&table.scope_name));
         let first = matches.next();
         // PostgreSQL: resolves the table qualifier before the column name, so `orders.c`
         // is ambiguous whenever two FROM items named `orders` (in different schemas) match.
@@ -198,7 +209,7 @@ impl FromScope {
         let Some(table) = self.table(name)? else { return Ok(false) };
         let visible = match table.origin {
             ScopeOrigin::Table { written_parts, .. } => written_parts,
-            ScopeOrigin::Cte | ScopeOrigin::UsingAlias => 1,
+            ScopeOrigin::Query | ScopeOrigin::UnnamedQuery | ScopeOrigin::UsingAlias => 1,
         };
         Ok(parts <= visible)
     }
@@ -238,11 +249,10 @@ impl FromScope {
 
     pub(super) fn resolve_ref(&self, col_ref: ColumnRef) -> Result<ColumnRef, IrError> {
         if self.has_hidden_columns()
-            || self
-                .tables
-                .iter()
-                .flat_map(|table| &table.columns)
-                .any(|col| col.name != col.target.column)
+            || self.tables.iter().any(|table| {
+                table.origin == ScopeOrigin::UnnamedQuery
+                    || table.columns.iter().any(|col| col.name != col.target.column)
+            })
         {
             return Ok(self.bound(&col_ref)?.target.clone());
         }

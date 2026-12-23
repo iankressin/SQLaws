@@ -549,7 +549,6 @@ fn cte_and_base_table_sharing_a_column_name_need_qualified_references() {
 
 const UNSUPPORTED_CONSTRUCTS: &str = "
 WITH RECURSIVE r AS (SELECT order_id FROM orders) SELECT order_id FROM r | WITH RECURSIVE | WITH RECURSIVE r AS (SELECT order_id FROM orders)
-WITH r(id) AS (SELECT order_id FROM orders) SELECT id FROM r | table column aliases | r(id
 SELECT order_id, SUM(amount) OVER () AS running_total FROM orders | window function (OVER) | SUM(amount
 SELECT *, SUM(amount) OVER () AS running_total FROM orders | window function (OVER) | SUM(amount
 SELECT SUM(amount) OVER () FROM orders | window function (OVER) | SUM(amount
@@ -590,7 +589,7 @@ SELECT (SELECT COUNT(*) FROM payments)::numeric AS n FROM orders | scalar subque
 ";
 
 const OUTCOMES: &str = "
-## unsupported clauses, joins, statements, derived tables and aggregate shapes
+## unsupported clauses, joins, statements and aggregate shapes
 SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id HAVING COUNT(*) > 1 | unsupported
 SELECT order_id FROM orders LIMIT 5 | unsupported
 SELECT order_id FROM orders UNION SELECT order_id FROM payments | unsupported
@@ -600,7 +599,6 @@ SELECT o.order_id, p.payment_id FROM orders o FULL OUTER JOIN payments p ON o.or
 SELECT o.order_id, p.payment_id FROM orders o CROSS JOIN payments p | unsupported
 SELECT o.order_id, p.payment_id FROM orders o NATURAL JOIN payments p | unsupported
 SELECT o.order_id, p.payment_id FROM orders o, payments p | unsupported
-SELECT sub.order_id FROM (SELECT order_id FROM orders) sub | unsupported
 SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY order_id | unsupported
 SELECT order_id, COUNT(*) AS cnt FROM orders | unsupported
 SELECT SUM(COUNT(amount)) AS nested FROM orders | unsupported
@@ -1221,4 +1219,221 @@ fn extrema_require_postgresql_null_test_syntax() {
     }
     lower_ok("SELECT NOT NULL AS unknown_value FROM orders");
     lower_ok("SELECT 'x NOT NULL' AS literal FROM orders");
+}
+
+const RELATION_ALIAS_PLANS: &str = "
+## subqueries in FROM and JOIN
+SELECT sub.order_id FROM (SELECT order_id FROM orders) sub
+  Project [sub.order_id AS order_id]
+    Rename AS sub
+      Project [order_id AS order_id]
+        Scan public.orders
+  columns: order_id int not null
+SELECT c.name, t.n FROM customers c LEFT JOIN
+(SELECT customer_id, COUNT(order_id) AS n FROM orders GROUP BY customer_id) AS t ON t.customer_id = c.customer_id
+  Project [c.name AS name, t.n AS n]
+    Join [LEFT ON t.customer_id = c.customer_id]
+      Scan public.customers AS c
+      Rename AS t
+        Project [customer_id AS customer_id, n AS n]
+          Aggregate [group_by: customer_id; aggs: COUNT(order_id) AS n]
+            Scan public.orders
+  columns: name text not null, n int
+SELECT n FROM (SELECT COUNT(*) AS n FROM orders)
+  Project [__sqlws_subquery_15.n AS n]
+    Rename AS __sqlws_subquery_15
+      Project [n AS n]
+        Aggregate [aggs: COUNT(*) AS n]
+          Scan public.orders
+  columns: n int not null
+## column lists on tables, CTEs and subqueries
+WITH r(id) AS (SELECT order_id FROM orders) SELECT id FROM r
+  Project [r.order_id AS id]
+    Rename AS r
+      Project [order_id AS order_id]
+        Scan public.orders
+  columns: id int not null
+SELECT id, o.qty, note FROM orders AS o (id, cust, qty) WHERE cust > 1
+  Project [o.order_id AS id, o.amount AS qty, o.note AS note]
+    Filter [o.customer_id > 1]
+      Scan public.orders AS o
+  columns: id int not null, qty int not null, note text
+SELECT x, y FROM (SELECT o.order_id, p.order_id FROM orders o JOIN payments p ON o.order_id = p.order_id) AS t (x, y)
+  Project [t.__sqlws_output_0 AS x, t.__sqlws_output_1 AS y]
+    Rename AS t
+      Project [o.order_id AS __sqlws_output_0, p.order_id AS __sqlws_output_1]
+        Join [INNER ON o.order_id = p.order_id]
+          Scan public.orders AS o
+          Scan public.payments AS p
+  columns: x int not null, y int not null
+";
+
+#[test]
+fn from_subqueries_and_column_lists_lower_to_renames_and_scans() {
+    assert_plan_report(SAMPLE_SCHEMA_TOML, RELATION_ALIAS_PLANS);
+    let user_alias = "SELECT n FROM (SELECT 1 AS n FROM orders) \
+                      JOIN payments __SQLWS_subquery_15 ON n = payment_id";
+    lower_ok(user_alias);
+}
+
+/// Each `query | alias | body` row reads `@` as the named subquery and as a CTE of that body.
+const NAMED_BODIES: &str = "
+SELECT t.n FROM @ | t | SELECT COUNT(*) AS n FROM orders
+SELECT * FROM @ | t | SELECT * FROM orders WHERE note IS NOT NULL
+SELECT c.name, t.n FROM customers c JOIN @ ON t.id = c.customer_id | t (id, n) | SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id
+SELECT customer_id, n FROM customers JOIN @ USING (customer_id) | t (customer_id, n) | SELECT amount, order_id FROM orders
+SELECT id FROM @ ORDER BY id | t (id) | SELECT DISTINCT customer_id FROM orders
+SELECT id, amount FROM @ | t (id) | SELECT order_id, amount FROM orders ORDER BY amount DESC, order_id LIMIT 2
+SELECT t.id FROM @ | t (id) | SELECT order_id FROM (SELECT order_id FROM orders WHERE amount > 1) q
+SELECT t.id FROM @ | t (id) | WITH q AS (SELECT order_id FROM orders) SELECT order_id FROM q
+";
+
+#[test]
+fn a_from_subquery_has_the_plan_of_the_cte_with_its_body() {
+    for [query, alias, body] in rows(NAMED_BODIES) {
+        let derived = lower_ok(&query.replace('@', &format!("({body}) AS {alias}")));
+        let cte = lower_ok(&format!("WITH {alias} AS ({body}) {}", query.replace('@', "t")));
+        assert_eq!(derived.plan.to_string(), cte.plan.to_string(), "`{query}` over `{body}`");
+        assert_eq!(derived.output_schema, cte.output_schema, "`{query}` over `{body}`");
+    }
+}
+
+const RELATION_ALIAS_OUTCOMES: &str = r#"
+## a list renames the first columns in order and hides the names it replaces
+SELECT * FROM orders o (id) | id int not null, customer_id int, amount int not null, note text
+SELECT o.* FROM orders o (a, b, c, d) | a int not null, b int, c int not null, d text
+SELECT customer_id, order_id FROM orders o (customer_id, order_id) | customer_id int not null, order_id int
+SELECT order_id FROM orders o (id) | unknown column
+SELECT o.order_id FROM orders o (id) | unknown column
+SELECT orders.id FROM orders o (id) | unknown column
+SELECT customer_id FROM (SELECT customer_id FROM orders) t (id) | unknown column
+WITH t (id) AS (SELECT customer_id FROM orders) SELECT customer_id FROM t | unknown column
+SELECT "Id", "from" FROM orders o ("Id", "from") | Id int not null, from int
+SELECT Id FROM orders o ("Id") | unknown column
+SELECT note FROM orders o (a, a) | note text
+SELECT a FROM orders o (a, a) | ambiguous column
+SELECT o.a FROM orders o (a, a) | ambiguous column
+SELECT 1 AS one FROM (SELECT order_id, amount FROM orders) t (a, a) | one int not null
+SELECT ctid FROM orders o (ctid) | ctid int not null
+## a list on a CTE reference renames the columns of the list on its definition
+WITH t (a, b) AS (SELECT order_id, note FROM orders) SELECT * FROM t x (c) | c int not null, b text
+WITH t (a, b) AS (SELECT order_id, note FROM orders) SELECT a FROM t x (c) | unknown column
+WITH t (a, b) AS (SELECT order_id, note FROM orders) SELECT x.b, y.a FROM t x JOIN t y (d, a) ON x.a = y.d | b text, a text
+## renamed columns work in every clause
+SELECT id, pid FROM orders o (id) JOIN payments p (pid, id) USING (id) | id int not null, pid int not null
+SELECT * FROM customers c (id) JOIN payments p (pid, id) USING (id) | id int not null, name text not null, active bool not null, pid int not null, amount int not null
+SELECT order_id FROM orders o (id) JOIN payments p USING (order_id) | rejected
+SELECT cust, SUM(qty) AS customer_id FROM orders o (id, cust, qty) GROUP BY cust ORDER BY cust | cust int, customer_id int
+SELECT DISTINCT cust FROM orders o (id, cust) ORDER BY o.cust | cust int
+SELECT id FROM orders o (id) WHERE EXISTS (SELECT 1 FROM payments p (pid, oid) WHERE p.oid = o.id) | id int not null
+SELECT id FROM orders o (id) WHERE EXISTS (SELECT 1 FROM (SELECT order_id FROM payments) WHERE order_id = o.id) | id int not null
+SELECT id FROM orders o (id) WHERE id IN (SELECT x FROM (SELECT order_id FROM payments) p (x)) | id int not null
+SELECT id FROM orders o (id) WHERE amount > (SELECT n FROM (SELECT COUNT(*) FROM payments) t (n)) | id int not null
+## an unnamed subquery is reachable by its columns alone
+SELECT a, b FROM (SELECT order_id AS a FROM orders) JOIN (SELECT order_id AS b FROM payments) ON a = b | a int not null, b int not null
+SELECT * FROM (SELECT note FROM (SELECT note, amount FROM orders)) | note text
+SELECT unnamed_subquery.n FROM (SELECT COUNT(*) AS n FROM orders) | unknown column
+SELECT __sqlws_subquery_35.n FROM (SELECT COUNT(*) AS n FROM orders) | unknown column
+SELECT order_id FROM (SELECT order_id FROM orders) JOIN (SELECT order_id FROM payments) ON true | ambiguous column
+## PostgreSQL labels order the body, whose own names stay hidden from the list
+SELECT id FROM (SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id ORDER BY count LIMIT 1) t (id, n) | id int
+SELECT v FROM (SELECT amount + 1 FROM orders ORDER BY "?column?") t (v) | v int not null
+SELECT id FROM (SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id ORDER BY n LIMIT 1) t (id, n) | unknown column
+SELECT count FROM (SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id) t (id, n) | unknown column
+SELECT x, y, z FROM (SELECT COUNT(*), COUNT(note), amount IS NULL FROM orders GROUP BY amount) t (x, y, z) | x int not null, y int not null, z bool not null
+SELECT c, n FROM (SELECT o.*, amount + 1 FROM orders o) t (a, b, c, d, n) | c int not null, n int not null
+"#;
+
+const RELATION_ALIAS_REFUSALS: &str = "
+SELECT 1 AS one FROM LATERAL (SELECT order_id FROM orders) t | LATERAL subquery | SELECT order_id FROM orders
+SELECT 1 AS one FROM customers c JOIN LATERAL (SELECT order_id FROM orders WHERE customer_id = c.customer_id) t ON true | LATERAL subquery | SELECT order_id FROM orders WHERE customer_id = c.customer_id
+SELECT 1 AS one FROM customers c JOIN (SELECT order_id FROM orders WHERE customer_id = c.customer_id) t ON true | reference to `c.customer_id` from a subquery in FROM (requires LATERAL) | c.customer_id
+SELECT 1 AS one FROM customers JOIN (SELECT order_id, name FROM orders) t ON true | reference to `name` from a subquery in FROM (requires LATERAL) | name
+SELECT 1 AS one FROM customers c (id) JOIN (SELECT COUNT(id) AS n FROM orders) t ON true | reference to `id` from a subquery in FROM (requires LATERAL) | id
+SELECT 1 AS one FROM customers c JOIN (SELECT c.* FROM orders) t ON true | reference to `c` from a subquery in FROM (requires LATERAL) | c
+SELECT 1 AS one FROM customers c JOIN (SELECT order_id FROM (SELECT order_id FROM orders WHERE c.active) q) t ON true | reference to `c.active` from a subquery in FROM (requires LATERAL) | c.active
+SELECT 1 AS one FROM customers c JOIN (SELECT order_id FROM orders o WHERE EXISTS (SELECT 1 FROM payments WHERE c.active)) t ON true | reference to `c.active` from a subquery in FROM (requires LATERAL) | c.active
+SELECT 1 AS one FROM orders o (id, select) | unquoted reserved word in column alias | select
+SELECT 1 AS one FROM orders o (id int) | typed column alias | id
+SELECT 1 AS one FROM orders o JOIN (payments p JOIN customers c ON true) ON true | non-table FROM item | payments p JOIN customers c ON true
+SELECT 1 AS one FROM (VALUES (1), (2)) t (v) | VALUES query | (1), (2)
+SELECT 1 AS one FROM (SELECT note::text FROM orders) t (v) | cast of column `note` to TEXT | note
+SELECT 1 AS one FROM orders WHERE EXISTS (SELECT 1 FROM (SELECT order_id FROM payments ORDER BY order_id LIMIT 1) p) | subquery depending on LIMIT | SELECT 1 FROM (SELECT order_id FROM payments ORDER BY order_id LIMIT 1) p
+";
+
+const RELATION_ALIAS_NAME_ERRORS: &str = "
+SELECT 1 AS one FROM orders o JOIN (SELECT o.name FROM orders o) t ON true | unknown column o.name | o.name
+SELECT 1 AS one FROM customers c JOIN (SELECT order_id FROM c) t ON true | unknown table c | c
+SELECT 1 AS one FROM orders JOIN (SELECT p.missing FROM payments p) t (missing) ON true | unknown column p.missing | p.missing
+SELECT 1 AS one FROM orders t JOIN (SELECT payment_id FROM payments) t ON true | duplicate scope t | t
+SELECT 1 AS one FROM (SELECT order_id, order_id FROM orders) t | duplicate column order_id | SELECT order_id, order_id FROM orders
+";
+
+const LONG_COLUMN_LISTS: &str = "
+SELECT 1 AS one FROM orders AS o (a, b, c, d, e, f) | e, f | relation `o` has 4 columns available but 6 columns specified
+SELECT 1 AS one FROM (SELECT order_id, note FROM orders) AS t (a, b, c) | c | relation `t` has 2 columns available but 3 columns specified
+WITH t (a, b, c) AS (SELECT order_id, note FROM orders) SELECT 1 AS one FROM orders | c | relation `t` has 2 columns available but 3 columns specified
+WITH t (a, b) AS (SELECT order_id, note FROM orders) SELECT 1 AS one FROM t x (a, b, c) | c | relation `x` has 2 columns available but 3 columns specified
+";
+
+const UNLISTED_ALIASES: &str = "
+SELECT 1 AS one FROM (SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id) t | COUNT | expression `COUNT(*)` in SELECT list requires an explicit AS alias
+SELECT 1 AS one FROM (SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id) t (id) | COUNT | expression `COUNT(*)` in SELECT list requires an explicit AS alias
+WITH t (id) AS (SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id) SELECT id FROM t | COUNT | expression `COUNT(*)` in SELECT list requires an explicit AS alias
+SELECT 1 AS one FROM (SELECT o.*, amount + 1 FROM orders o) t (a, b) | amount + 1 | expression `amount + 1` in SELECT list requires an explicit AS alias
+SELECT 1 AS one FROM (SELECT 1::numeric FROM orders) t (a) | 1 | expression `1::NUMERIC` in SELECT list requires an explicit AS alias
+";
+
+#[test]
+fn relation_aliases_follow_postgresql_name_rules() {
+    assert_outcomes(SAMPLE_SCHEMA_TOML, RELATION_ALIAS_OUTCOMES);
+    assert_unsupported_rows(SAMPLE_SCHEMA_TOML, RELATION_ALIAS_REFUSALS);
+    assert_ir_error_rows(SAMPLE_SCHEMA_TOML, RELATION_ALIAS_NAME_ERRORS);
+    let is_long_list = |err: &FrontendError| matches!(err, FrontendError::ColumnAliasCount { .. });
+    assert_error_rows(SAMPLE_SCHEMA_TOML, "", LONG_COLUMN_LISTS, is_long_list);
+    let is_missing_alias = |err: &FrontendError| matches!(err, FrontendError::MissingAlias { .. });
+    assert_error_rows(SAMPLE_SCHEMA_TOML, "", UNLISTED_ALIASES, is_missing_alias);
+}
+
+#[test]
+fn renamed_and_swapped_using_columns_keep_the_modifier_of_their_source() {
+    let schema = "a(v numeric(10,2), w numeric(12,4))\nb(v numeric(12,4), w numeric(10,2))";
+    let outcome = |[selected, sorted]: [&str; 2], join: &str, expected: &str| {
+        let sql =
+            format!("SELECT DISTINCT MIN({selected}) AS m FROM {join} ORDER BY MIN({sorted})");
+        assert_outcome(schema, &sql, expected);
+    };
+    for (merged, source, join) in [
+        ("n", "x.n", "a x (n) JOIN b y (n) USING (n)"),
+        ("w", "x.w", "a x (w, v) JOIN b y (w, v) USING (w)"),
+        ("n", "x.n", "(SELECT v FROM a) x (n) JOIN (SELECT v FROM b) y (n) USING (n)"),
+    ] {
+        outcome([merged, source], join, "unsupported");
+        outcome([source, merged], join, "unsupported");
+        outcome([merged, merged], join, "m numeric");
+    }
+    for (merged, source, join) in [
+        ("n", "x.n", "a x (n) JOIN a y (n) USING (n)"),
+        ("w", "x.w", "a x (w, v) JOIN a y (w, v) USING (w)"),
+    ] {
+        outcome([merged, source], join, "m numeric");
+    }
+}
+
+#[test]
+fn aggregate_errors_name_the_column_as_the_query_writes_it() {
+    for [sql, written] in rows(
+        "
+SELECT AVG(n) AS a FROM (SELECT v AS n FROM t) | n
+SELECT AVG(x) AS a FROM (SELECT v, v FROM t) s (x) | x
+SELECT AVG(s.x) AS a FROM t AS s (x) | s.x
+SELECT k, AVG(x) AS a FROM t AS s (x, k) GROUP BY k ORDER BY AVG(x) | x
+SELECT k FROM t AS s (x, k) GROUP BY k ORDER BY AVG(x) | x
+WITH s (x) AS (SELECT v FROM t) SELECT AVG(x) AS a FROM s | x
+",
+    ) {
+        let error = common::lower_err("t(v numeric, k int)", sql).to_string();
+        let expected = format!("AVG requires a known numeric scale for column `{written}`");
+        assert_eq!(error, expected, "`{sql}`");
+    }
 }

@@ -36,6 +36,8 @@ pub(crate) enum Extension {
     ParameterLimit,
     JoinUsing,
     MaterializedCte,
+    DerivedTables,
+    ColumnAliasLists,
     Subqueries,
     SelectWithoutFrom,
     Arithmetic,

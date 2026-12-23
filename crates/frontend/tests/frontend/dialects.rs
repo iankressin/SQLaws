@@ -259,6 +259,10 @@ fn presto_refuses_unmodeled_results_rounding_and_coercions() {
         "price = amount",
         "MIN(amount) = COUNT(*)",
         "CAST(id AS INTEGER)",
+        "CAST(id AS DECIMAL(12,2))",
+        "CAST(amount AS BIGINT)",
+        "CAST(amount AS DECIMAL(3,1))",
+        "CAST(amount AS DECIMAL(5,3))",
         "CAST(1.235 AS DECIMAL(4,2))",
         "CAST(1.25 AS BIGINT)",
         "CAST(1 AS DECIMAL)",
@@ -321,6 +325,23 @@ fn presto_rejects_scalar_subqueries_and_select_without_from() {
     ] {
         let error = schema.lower_sql(sql).expect_err(sql).to_string();
         assert_eq!(error, format!("unsupported SQL construct: {construct}"), "`{sql}`");
+    }
+}
+
+#[test]
+fn presto_rejects_from_subqueries_and_column_alias_lists() {
+    let schema = presto();
+    for [sql, construct, spanned] in rows(
+        "
+SELECT t.id FROM (SELECT id FROM offers) t | subquery in FROM in presto | SELECT id FROM offers
+SELECT o.id FROM offers o JOIN (SELECT id FROM offers) t ON o.id = t.id | subquery in FROM in presto | SELECT id FROM offers
+SELECT a FROM offers AS o (a) | column alias list in presto | o (a
+WITH t (a) AS (SELECT id FROM offers) SELECT a FROM t | column alias list in presto | t (a
+",
+    ) {
+        let error = schema.lower_sql(sql).expect_err(sql);
+        assert_eq!(error.to_string(), format!("unsupported SQL construct: {construct}"), "{sql}");
+        assert_eq!(span_text(sql, &error), spanned, "{sql}");
     }
 }
 
