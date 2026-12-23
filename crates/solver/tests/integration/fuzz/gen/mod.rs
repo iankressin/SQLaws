@@ -5,7 +5,7 @@ mod schema;
 use std::ops::RangeInclusive;
 
 use proptest::prelude::{BoxedStrategy, Just, Strategy};
-use proptest::sample::subsequence;
+use proptest::sample::{select, subsequence};
 
 use plan::{
     PlanState, join_aggregate_plan_strategy, join_plan_strategy, single_table_plan_strategy,
@@ -88,7 +88,16 @@ fn case_strategy(setups: impl Strategy<Value = CaseSetup> + 'static) -> BoxedStr
         .boxed()
 }
 
+/// Draws laws first and then one offered call of each, so a law that offers many calls is drawn
+/// as often as a law that offers few.
 fn drawn_calls(offered: Vec<Call>, sizes: RangeInclusive<usize>) -> BoxedStrategy<Vec<Call>> {
-    let most = offered.len().min(*sizes.end());
-    subsequence(offered, *sizes.start()..=most).boxed()
+    let mut by_law: BTreeMap<LawName, Vec<Call>> = BTreeMap::new();
+    for call in offered {
+        by_law.entry(call.law().clone()).or_default().push(call);
+    }
+    let laws: Vec<_> = by_law.into_values().collect();
+    let most = laws.len().min(*sizes.end());
+    subsequence(laws, *sizes.start()..=most)
+        .prop_flat_map(|laws| laws.into_iter().map(select).collect::<Vec<_>>())
+        .boxed()
 }
