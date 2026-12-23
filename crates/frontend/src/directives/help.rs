@@ -58,6 +58,7 @@ impl DirectiveHelp {
             Param::Column(_) => self.identifier("amount"),
             Param::Columns(_) | Param::KeyMap(_) => self.identifier("order_id"),
             Param::Reference(_) => self.identifier("\"prior.sql\""),
+            Param::Predicate(_) => self.identifier("amount > 0"),
             Param::Keyword { choices, .. } => {
                 if let Some(word) = choices.first() {
                     self.identifier(word);

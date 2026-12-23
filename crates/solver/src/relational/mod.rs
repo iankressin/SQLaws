@@ -17,7 +17,7 @@ use crate::sym::{SymInputs, SymInt, SymRow, SymTable, SymVal, lookup_table, sum_
 use crate::text_domain::TextDomain;
 use crate::z3_ops::{try_and, z3_or, z3_sum_ints};
 
-pub(crate) use cast_errors::encode_cast_errors;
+pub(crate) use cast_errors::{encode_cast_errors, encode_condition_errors};
 
 /// Maps output positions to the original GROUP BY positions. Two aliases of
 /// the same column still account for only one component of the key.

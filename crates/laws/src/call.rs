@@ -5,6 +5,7 @@ use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName};
 use crate::host::TableRef;
 use crate::law::LawError;
 use crate::output::OutputContract;
+use crate::sql_text::SqlText;
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Value {
@@ -17,6 +18,7 @@ pub enum Value {
     Keyword(&'static str),
     Flag(bool),
     Pairs(Vec<(ColumnName, ColumnName)>),
+    Predicate(SqlText),
 }
 
 impl Value {
@@ -132,6 +134,13 @@ impl<'a> Args<'a> {
     pub(crate) fn output(&mut self, field: &'static str) -> Result<OutputContract, LawError> {
         self.read(field, "an output declaration", |value| {
             if let Value::Output(output) = value { Some(output.clone()) } else { None }
+        })?
+        .ok_or_else(|| self.missing(field))
+    }
+
+    pub(crate) fn predicate(&mut self, field: &'static str) -> Result<SqlText, LawError> {
+        self.read(field, "a SQL condition", |value| {
+            if let Value::Predicate(sql) = value { Some(sql.clone()) } else { None }
         })?
         .ok_or_else(|| self.missing(field))
     }

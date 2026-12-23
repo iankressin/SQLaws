@@ -120,7 +120,8 @@ pub(crate) fn sets(call: &Call, param: &Param) -> bool {
         Param::Column(field)
         | Param::Keyword { field, .. }
         | Param::Output(field)
-        | Param::Reference(field) => call.get(field).is_some(),
+        | Param::Reference(field)
+        | Param::Predicate(field) => call.get(field).is_some(),
         Param::Columns(field) => {
             matches!(call.get(field), Some(Value::Columns(columns)) if !columns.is_empty())
         }
@@ -145,7 +146,8 @@ pub(crate) const fn option_field(param: &Param) -> Option<&'static str> {
         | Param::Output(field)
         | Param::Columns(field)
         | Param::Flag(field)
-        | Param::KeyMap(field) => Some(field),
+        | Param::KeyMap(field)
+        | Param::Predicate(field) => Some(field),
         Param::Table { .. }
         | Param::TableColumn { .. }
         | Param::Arrow(..)

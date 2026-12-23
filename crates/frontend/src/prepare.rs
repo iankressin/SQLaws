@@ -206,9 +206,8 @@ fn bind_laws(
     let subject = Relation::from_plan(catalog, query.plan.clone())
         .map_err(|source| FrontendError::Ir { source, span: None })?;
     let host = SessionHost {
-        catalog,
+        schema,
         zero_divisors,
-        session: schema.session(),
         output: Some(&query.output_schema),
         references: Some(references),
     };

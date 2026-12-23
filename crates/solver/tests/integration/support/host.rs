@@ -41,6 +41,22 @@ impl Host for CatalogHost<'_> {
         }
         Ok(Relation::from_table(self.catalog, &table)?)
     }
+
+    fn predicate(
+        &self,
+        condition: &SqlText,
+        over: &Relation<'_>,
+    ) -> Result<ScalarExpression, HostError> {
+        let parsed = condition.as_str().rsplit_once(" > ");
+        let parsed = parsed.and_then(|(column, value)| Some((column, value.parse().ok()?)));
+        let (column, value) = parsed.ok_or_else(|| HostError::Condition {
+            condition: condition.clone(),
+            reason: "expected `column > integer`".to_owned(),
+        })?;
+        let column = over.col(&ColumnName::new(column.trim_matches('"')))?;
+        let value = ScalarExpression::Literal(Literal::Int(value));
+        Ok(ScalarExpression::binary(BinaryOp::Gt, column, value))
+    }
 }
 
 #[derive(Debug)]
@@ -71,5 +87,13 @@ impl Host for QueryHost<'_> {
 
     fn zero_divisors(&self) -> Result<&[ZeroDivisorSite], HostError> {
         Ok(self.zero_divisors)
+    }
+
+    fn predicate(
+        &self,
+        condition: &SqlText,
+        over: &Relation<'_>,
+    ) -> Result<ScalarExpression, HostError> {
+        self.tables.predicate(condition, over)
     }
 }

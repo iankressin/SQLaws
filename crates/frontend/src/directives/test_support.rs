@@ -19,6 +19,12 @@ pub(crate) const COUNTED: Params = Params {
     subject: SubjectFields::OUTPUT,
 };
 
+pub(crate) const CONDITION: Params = Params {
+    positional: &[Param::Predicate("condition")],
+    options: &[],
+    subject: SubjectFields::TABLE,
+};
+
 pub(crate) fn law() -> LawName {
     LawName::new("law")
 }

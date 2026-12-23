@@ -1,3 +1,5 @@
+use sqlws_laws::shared::logic::is_false;
+
 use crate::support::prelude::*;
 
 fn orders() -> RelationalExpression {
@@ -139,5 +141,39 @@ fn no_overlap_and_token_bounds_follow_postgres_nan_and_infinity_order() {
         let outcome = pinned_outcome(&catalog, &scan("totals", None), &call, &dataset, 1);
         let proven = violation_up_to(outcome.clone(), 1).is_none();
         assert_eq!(proven, holds, "{law} over one token and SUM(amount) = {amount}: {outcome:#?}");
+    }
+}
+
+#[test]
+fn an_axiom_on_one_row_refuses_the_rows_on_which_its_condition_always_raises() {
+    let catalog = tables(&[("t", "q numeric, flag bool")]);
+    let rows = |predicate| vec![probe(scan_where("t", predicate))];
+    let (q, flag) = (|| ucol("q"), || ucol("flag"));
+    let is = |value: &str| eq(q(), numeric_lit(value));
+    let two_digits = || {
+        let typmod = NumericTypmod::new(2, 0).expect("a valid typmod");
+        gt(unary(UnaryOp::CastToNumeric(typmod), q()), int_lit(0))
+    };
+    let whole = || gt(unary(UnaryOp::CastToInt, q()), int_lit(0));
+    let skipped = || or(flag(), two_digits());
+    let cases = [
+        ("the cast overflows", two_digits(), is("1000"), false),
+        ("the cast fits", two_digits(), is("10"), true),
+        ("the cast fits and the condition is false", two_digits(), is("-1"), false),
+        ("a cast of NULL is NULL", two_digits(), is_null(q()), true),
+        ("numeric(2,0) stores NaN", two_digits(), is("NaN"), true),
+        ("int stores no NaN", whole(), is("NaN"), false),
+        ("the operand of NOT", unary(UnaryOp::Not, two_digits()), is("1000"), false),
+        ("the operand of IS NULL", is_null(two_digits()), is("1000"), false),
+        ("OR can skip the cast", skipped(), and(flag(), is("1000")), true),
+        ("NULL folds the comparison", eq(whole(), null_lit()), is("NaN"), true),
+        ("NaN is above every number", gt(q(), int_lit(0)), is("NaN"), true),
+    ];
+    for (name, condition, row, allowed) in cases {
+        let axiom = claim("the condition", rows(is_false(condition).into_expression()));
+        let absent = claim("the row is absent", rows(row));
+        let outcome = claim_outcome(&scan("t", None), &catalog, &[axiom], &absent, 2);
+        let found = violation_up_to(outcome.clone(), 2).is_some();
+        assert_eq!(found, allowed, "{name}: {outcome:#?}");
     }
 }

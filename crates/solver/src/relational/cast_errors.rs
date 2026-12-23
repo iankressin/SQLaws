@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use sqlws_ir::{JoinKind, Literal, OutputSchema, RelationalExpression, ScalarExpression, UnaryOp};
+use sqlws_ir::{
+    BinaryOp, JoinKind, Literal, OutputSchema, RelationalExpression, ScalarExpression, UnaryOp,
+};
 use z3::ast::Bool;
 
 use crate::error::{Result, SolverError};
@@ -35,6 +37,74 @@ pub(crate) fn encode_cast_errors<'p>(
         }
     }
     Ok(errors)
+}
+
+/// One condition for each table row that the probe of an axiom tests and each rounding cast that
+/// the test evaluates on every row: the cast raises an error on that row.
+// PostgreSQL: a CHECK condition that raises an error refuses the row.
+pub(crate) fn encode_condition_errors(
+    probe: &RelationalExpression,
+    inputs: &SymInputs,
+    text_domain: &TextDomain,
+) -> Result<Vec<Bool>> {
+    let mut errors = Vec::new();
+    for node in probe.nodes() {
+        let RelationalExpression::Filter { input, predicate } = node else { continue };
+        if !matches!(input.as_ref(), RelationalExpression::Scan { .. }) {
+            continue;
+        }
+        let Some(condition) = required_condition(predicate) else { continue };
+        let casts = unconditional_casts(condition);
+        if casts.is_empty() {
+            continue;
+        }
+        let source = encode_rel(input, inputs, text_domain)?;
+        for (op, operand) in casts {
+            errors.extend(errors_on_rows(op, operand, &source, text_domain)?);
+        }
+    }
+    Ok(errors)
+}
+
+/// The condition `p` of a filter that keeps the rows where `p` is false, written
+/// `p IS NOT NULL AND NOT p`.
+fn required_condition(filter: &ScalarExpression) -> Option<&ScalarExpression> {
+    if let ScalarExpression::Binary { op: BinaryOp::And, left, right } = filter
+        && let ScalarExpression::Unary { op: UnaryOp::IsNotNull, expr: known } = left.as_ref()
+        && let ScalarExpression::Unary { op: UnaryOp::Not, expr: negated } = right.as_ref()
+        && known == negated
+    {
+        return Some(known);
+    }
+    None
+}
+
+// PostgreSQL: evaluates every operand of a strict operator, but may skip operands of AND, OR and
+// COALESCE, and folds an operator with a constant NULL before it reads a row.
+fn unconditional_casts(condition: &ScalarExpression) -> Vec<(UnaryOp, &ScalarExpression)> {
+    if condition.nodes().into_iter().any(is_null_literal) {
+        return Vec::new();
+    }
+    let mut casts = Vec::new();
+    let mut pending = vec![condition];
+    while let Some(node) = pending.pop() {
+        casts.extend(rounding_cast(node));
+        let skips = matches!(
+            node,
+            ScalarExpression::Binary {
+                op: BinaryOp::And | BinaryOp::Or | BinaryOp::Coalesce | BinaryOp::When,
+                ..
+            }
+        );
+        if !skips {
+            pending.extend(node.children());
+        }
+    }
+    casts
+}
+
+fn is_null_literal(expr: &ScalarExpression) -> bool {
+    matches!(expr, ScalarExpression::Literal(literal) if literal.is_null())
 }
 
 fn errors_on_rows(

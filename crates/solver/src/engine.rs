@@ -17,7 +17,7 @@ use crate::encode::{
 };
 use crate::error::{Result, SolverError};
 use crate::extract::{Extractor, ViolationReading};
-use crate::relational::{encode_cast_errors, encode_rel};
+use crate::relational::{encode_cast_errors, encode_condition_errors, encode_rel};
 use crate::sym::{
     SymInputs, SymNumericVal, SymTable, SymVal, rounding_limit, rounding_limit_domain,
 };
@@ -236,7 +236,13 @@ impl<'a> Engine<'a> {
 
     fn axiom_terms(&self, inputs: &SymInputs, text_domain: &TextDomain) -> Result<Vec<Bool>> {
         let tables = encode_probes(self.axiom_probes(), inputs, text_domain)?;
-        Ok(tables.iter().flat_map(|table| &table.rows).map(|row| row.present.not()).collect())
+        let rows = tables.iter().flat_map(|table| &table.rows);
+        let mut terms: Vec<_> = rows.map(|row| row.present.not()).collect();
+        for probe in self.axiom_probes() {
+            let errors = encode_condition_errors(&probe.rows, inputs, text_domain)?;
+            terms.extend(errors.iter().map(Bool::not));
+        }
+        Ok(terms)
     }
 
     /// A product that can round is encoded with any error up to the rounding limit, so an

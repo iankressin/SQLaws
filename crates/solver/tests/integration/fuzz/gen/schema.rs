@@ -146,6 +146,7 @@ const fn flag_field(param: &Param) -> Option<&'static str> {
         | Param::Reference(_)
         | Param::Output(_)
         | Param::KeyMap(_)
+        | Param::Predicate(_)
         | Param::Arrow(..)
         | Param::OptionalArrow(..) => None,
     }

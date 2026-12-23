@@ -1,7 +1,7 @@
 use sqlws_ir::{
-    BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, LawName, Message, Numeric, Piece, Probe,
-    ProjectionItem, RelationName, RelationalExpression, Row, ScalarExpression, SchemaName, SqlType,
-    TableInstance, TableName, TableSchema, UnaryOp, validate_plan,
+    BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, LawName, Literal, Message, Numeric, Piece,
+    Probe, ProjectionItem, RelationName, RelationalExpression, Row, ScalarExpression, SchemaName,
+    SqlType, TableInstance, TableName, TableSchema, UnaryOp, validate_plan,
 };
 
 pub(crate) use crate::example::column;
@@ -10,6 +10,7 @@ use crate::host::{Host, HostError, TableRef};
 use crate::params::{Form, Params};
 use crate::relation::Relation;
 use crate::site::Site;
+use crate::sql_text::SqlText;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PublicHost<'c> {
@@ -24,6 +25,21 @@ impl Host for PublicHost<'_> {
             return Err(HostError::UnknownTable(name.clone()));
         }
         Ok(Relation::from_table(self.catalog, &table)?)
+    }
+
+    fn predicate(
+        &self,
+        condition: &SqlText,
+        over: &Relation<'_>,
+    ) -> Result<ScalarExpression, HostError> {
+        let parsed = condition.as_str().rsplit_once(" > ");
+        let parsed = parsed.and_then(|(column, value)| Some((column, value.parse().ok()?)));
+        let (column, value) = parsed.ok_or_else(|| HostError::Condition {
+            condition: condition.clone(),
+            reason: "expected `column > integer`".to_owned(),
+        })?;
+        let column = over.col(&ColumnName::new(column.trim_matches('"')))?;
+        Ok(binary(BinaryOp::Gt, column, ScalarExpression::Literal(Literal::Int(value))))
     }
 }
 

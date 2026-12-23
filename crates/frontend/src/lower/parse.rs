@@ -1,8 +1,8 @@
 use sqlparser::ast::{
     Expr, Ident, ObjectName, ObjectNamePart, Query, Spanned, Statement, Value, ValueWithSpan,
 };
-use sqlparser::parser::Parser;
-use sqlparser::tokenizer::{Span, Token, Tokenizer};
+use sqlparser::parser::{Parser, ParserError};
+use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer};
 use sqlws_ir::{ColumnName, ColumnRef, RelationName, SchemaName, TableQualifier};
 
 use crate::Dialect;
@@ -37,18 +37,12 @@ pub(super) fn parse_query_with_divisions(
     sql: &str,
     dialect: Dialect,
 ) -> Result<(Box<Query>, usize)> {
-    if let Some(offset) = sql.find('\0') {
-        return Err(unsupported_at("NUL byte in SQL input", Some(TextSpan { offset, len: 1 })));
-    }
-    let tokens = Tokenizer::new(dialect.parser(), sql)
-        .tokenize_with_location()
-        .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
-    let tokens = dialect.tokens(sql, tokens)?;
+    let tokens = tokenize(sql, dialect)?;
     let divisions = tokens.iter().filter(|token| token.token == Token::Div).count();
     let mut statements = Parser::new(dialect.parser())
         .with_tokens_with_locations(tokens)
         .parse_statements()
-        .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
+        .map_err(|err| parse_error(&err))?;
     if let Some(second) = statements.get(1) {
         let span = from_sqlparser_span(sql, second.span());
         return Err(FrontendError::MultipleStatements { count: statements.len(), span });
@@ -59,6 +53,29 @@ pub(super) fn parse_query_with_divisions(
         return Err(unsupported_at("non-SELECT statement", span));
     };
     Ok((query, divisions))
+}
+
+/// Parses `sql` as one expression and nothing after it.
+pub(super) fn parse_condition(sql: &str, dialect: Dialect) -> Result<Expr> {
+    let tokens = tokenize(sql, dialect)?;
+    let mut parser = Parser::new(dialect.parser()).with_tokens_with_locations(tokens);
+    let condition = parser.parse_expr().map_err(|err| parse_error(&err))?;
+    parser.expect_token(&Token::EOF).map_err(|err| parse_error(&err))?;
+    Ok(condition)
+}
+
+fn tokenize(sql: &str, dialect: Dialect) -> Result<Vec<TokenWithSpan>> {
+    if let Some(offset) = sql.find('\0') {
+        return Err(unsupported_at("NUL byte in SQL input", Some(TextSpan { offset, len: 1 })));
+    }
+    let tokens = Tokenizer::new(dialect.parser(), sql)
+        .tokenize_with_location()
+        .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
+    dialect.tokens(sql, tokens)
+}
+
+fn parse_error(error: &ParserError) -> FrontendError {
+    FrontendError::SqlParse { message: error.to_string() }
 }
 
 pub(super) fn single_quoted(expr: &Expr) -> Option<(&str, Span)> {

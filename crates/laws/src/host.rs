@@ -1,10 +1,12 @@
 use std::fmt;
 
 use sqlws_ir::{
-    IrError, OutputSchema, RelationName, SchemaName, TableName, TableQualifier, ZeroDivisorSite,
+    IrError, OutputSchema, RelationName, ScalarExpression, SchemaName, TableName, TableQualifier,
+    ZeroDivisorSite,
 };
 
 use crate::relation::Relation;
+use crate::sql_text::SqlText;
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub struct TableRef {
@@ -43,6 +45,8 @@ pub enum HostError {
     MissingOutput,
     #[error("the query was not inspected for divisions")]
     MissingOperands,
+    #[error("cannot use condition `{condition}`: {reason}")]
+    Condition { condition: SqlText, reason: String },
     #[error(transparent)]
     Ir(#[from] IrError),
 }
@@ -73,6 +77,19 @@ pub trait Host: fmt::Debug {
         Err(HostError::MissingOutput)
     }
 
+    /// Lowers a SQL condition on the columns of one row of `over`.
+    ///
+    /// # Errors
+    /// Returns [`HostError::Condition`] when the host cannot read the condition.
+    fn predicate(
+        &self,
+        condition: &SqlText,
+        _over: &Relation<'_>,
+    ) -> Result<ScalarExpression, HostError> {
+        let reason = "this host reads no SQL".to_owned();
+        Err(HostError::Condition { condition: condition.clone(), reason })
+    }
+
     /// # Errors
     /// Returns [`HostError::UnknownTable`] when the host has no table of that name.
     fn relation(&self, name: &TableRef) -> Result<Relation<'_>, HostError>;
@@ -99,6 +116,22 @@ mod tests {
         let subject = Relation::from_table(&catalog, &TableName::public("t")).unwrap();
         assert_eq!(host.query_output(&subject), Err(HostError::MissingOutput));
         assert_eq!(host.zero_divisors(), Err(HostError::MissingOperands));
+    }
+
+    #[test]
+    fn a_host_without_sql_refuses_every_condition() {
+        #[derive(Debug)]
+        struct NoSql;
+        impl Host for NoSql {
+            fn relation(&self, name: &TableRef) -> Result<Relation<'_>, HostError> {
+                Err(HostError::UnknownTable(name.clone()))
+            }
+        }
+        let catalog = schema_catalog(&["t: a int"]);
+        let table = Relation::from_table(&catalog, &TableName::public("t")).unwrap();
+        let error = NoSql.predicate(&SqlText::new("a > 0").unwrap(), &table).unwrap_err();
+        let expected = "cannot use condition `a > 0`: this host reads no SQL";
+        assert_eq!(error.to_string(), expected);
     }
 
     #[test]
