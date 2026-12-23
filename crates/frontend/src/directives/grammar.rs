@@ -83,7 +83,7 @@ pub(crate) enum GrammarError {
     PositionalAfterOption,
     #[error("`{field}` is given twice")]
     RepeatedOption { field: &'static str },
-    #[error("`{law}` takes no option `{key}`")]
+    #[error("`{law}` takes no option `{key}`{}", option_hint(.key))]
     UnknownOption { law: LawName, key: String },
     #[error(
         "catalog-qualified table name is not supported; expected table.column or schema.table.column"
@@ -104,6 +104,16 @@ fn alternatives(choices: &[&str]) -> String {
         Some((last, [])) => last.clone(),
         Some((last, [first])) => format!("{first} or {last}"),
         Some((last, rest)) => format!("{}, or {last}", rest.join(", ")),
+    }
+}
+
+fn option_hint(key: &str) -> &'static str {
+    match key {
+        "bound" => {
+            ". The bound covers every law of the query. Set it with `-- @bound N` on its own line \
+             above the statement"
+        }
+        _ => "",
     }
 }
 

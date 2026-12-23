@@ -1,0 +1,2 @@
+-- check: schema.toml => error: `-- @bound N`
+--   text: `deterministic` takes no option `bound`

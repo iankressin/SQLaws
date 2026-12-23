@@ -587,6 +587,7 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law returns(columns = 18446744073709551616) | expected a positive integer for `columns`
 @law returns(columns = 2, score) | expected `)`
 @law returns(names = (id, score), types = (int, int)) | `returns` takes no option `names`
+@law returns(bound = 4) | `returns` takes no option `bound`. The bound covers every law of the query. Set it with `-- @bound N` on its own line above the statement
 @law returns(columns = (id, score), types = (int, int)) | expected a positive integer for `columns`
 @law returns(id, score, types = (int, int)) | expected `)`
 @law returns(id integer, score) | give a type for every output column or omit all types
@@ -631,6 +632,7 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law not_null(a, b) | too many arguments for `not_null`
 @law deterministic(id) | too many arguments for `deterministic`
 @law deterministic(by = id) | `deterministic` takes no option `by`
+@law deterministic(bound = 4) | `deterministic` takes no option `bound`. The bound covers every law of the query. Set it with `-- @bound N` on its own line above the statement
 @law on_empty() | expected `zero`, `null`, or `no_rows`
 @law on_empty(none) | expected `zero`, `null`, or `no_rows`
 @law on_empty(0) | expected `zero`, `null`, or `no_rows`
@@ -645,6 +647,7 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law unique(id, nulls_distinct = true,) | expected identifier
 @law unique(id, nulls_distinct = true, nulls_distinct = false) | `nulls_distinct` is given twice
 @law unique(id, sorted = true) | `unique` takes no option `sorted`
+@law unique(id, bound = 4) | `unique` takes no option `bound`. The bound covers every law of the query. Set it with `-- @bound N` on its own line above the statement
 @law preserves_sum(amount -> total) | expected `.`
 @law preserves_sum(orders. -> total) | expected identifier
 @law preserves_sum(analytics.orders. -> total) | expected identifier
@@ -659,6 +662,7 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law same_as("") | expected a double-quoted query path such as "prior.sql"
 @law same_as('prior.sql') | expected a double-quoted query path such as "prior.sql"
 @law same_as("prior.sql", "other.sql") | too many arguments for `same_as`
+@law same_as("prior.sql", bound = 4) | `same_as` takes no option `bound`. The bound covers every law of the query. Set it with `-- @bound N` on its own line above the statement
 "#;
 
 #[test]
