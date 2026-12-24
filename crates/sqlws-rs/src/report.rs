@@ -26,6 +26,9 @@ impl fmt::Display for ReportedResult {
             ReportOutcome::Proven { bound, .. } => {
                 return write!(f, "PASS  {label} (bound {bound})");
             }
+            ReportOutcome::Inconclusive { reason } => {
+                return write!(f, "INCONCLUSIVE  {label}\n  {reason}");
+            }
             ReportOutcome::Violated(evidence) => evidence,
         };
         write!(f, "FAIL  {label}")?;
@@ -208,7 +211,7 @@ mod tests {
             on: None,
         };
         let violation = match &outcome {
-            ReportOutcome::Proven { .. } => None,
+            ReportOutcome::Proven { .. } | ReportOutcome::Inconclusive { .. } => None,
             ReportOutcome::Violated(_) => Some(String::from("the reason")),
         };
         ReportedResult { label, outcome, violation }.to_string()
@@ -221,6 +224,15 @@ mod tests {
         {
             let proven = ReportOutcome::Proven { bound: VerificationBound::MIN, uses: Vec::new() };
             assert_eq!(printed(law, proven), expected);
+        }
+    }
+
+    #[test]
+    fn an_inconclusive_law_prints_its_reason_and_no_verdict() {
+        let tie = ReportOutcome::Inconclusive { reason: String::from("a tie") };
+        for law in ["same_as", "returns", "unregistered"] {
+            let expected = format!("INCONCLUSIVE  {law}()\n  a tie");
+            assert_eq!(printed(law, tie.clone()), expected);
         }
     }
 

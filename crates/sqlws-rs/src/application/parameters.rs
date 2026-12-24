@@ -227,9 +227,9 @@ impl From<&ResolvedParameter> for ParameterInfo {
 
 pub(super) fn record_assignments(outcome: &mut ReportOutcome, inputs: &[ParameterInfo]) {
     let assignments = match outcome {
-        ReportOutcome::Proven { .. } | ReportOutcome::Violated(ReportViolation::Schema { .. }) => {
-            return;
-        }
+        ReportOutcome::Proven { .. }
+        | ReportOutcome::Inconclusive { .. }
+        | ReportOutcome::Violated(ReportViolation::Schema { .. }) => return,
         ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. }) => {
             &mut counterexample.parameters
         }

@@ -8,8 +8,8 @@ use sqlws_rs::laws::{
 use sqlws_rs::sql::{TableName, column};
 use sqlws_rs::{
     AnnotatedQuery, CellValue, CheckError, ColumnName, Counterexample, Error, Param, Query, RawSql,
-    ReportOutcome, ReportViolation, ReportedResult, Result, Source, Statement, VerificationBound,
-    Verifier, fields, format_cell, parse_schema_toml, with_params,
+    ReportOutcome, ReportViolation, ReportedResult, Result, SolveError, SolverError, Source,
+    Statement, VerificationBound, Verifier, fields, format_cell, parse_schema_toml, with_params,
 };
 
 const SCHEMA: &str = include_str!("fixtures/schema.toml");
@@ -141,6 +141,40 @@ fn a_counterexample_is_a_completed_check_and_a_failed_assertion() {
     let fixed = REPORT.replace("COUNT(*)", "COUNT(p.order_id)");
     verifier.assert_sql(fixed.as_str(), &laws).unwrap();
     assert!(!base.verify(fixed, &laws).unwrap().passed());
+}
+
+#[test]
+fn an_inconclusive_law_is_an_error_here_and_a_result_of_an_annotated_query() {
+    let toml = r#"
+tables = [{ name = "orders", columns = [
+  { name = "customer_id", type = "int", nullable = false },
+  { name = "fee", type = "numeric", nullable = false },
+] }]
+"#;
+    let sql = "SELECT customer_id, fee, fee::numeric(10,2) AS rounded FROM orders
+        WHERE fee <> 'NaN'::numeric";
+    let verifier = Verifier::from_toml(toml).unwrap();
+    let repeated = || unique(column("customer_id"));
+    let raises = || finite(column("fee"));
+    assert!(!verifier.verify(sql, &[repeated()]).unwrap().passed());
+    for laws in [vec![raises()], vec![repeated(), raises()], vec![raises(), repeated()]] {
+        let error = verifier.verify(sql, &laws).unwrap_err();
+        let CheckError::Solve(SolveError::Solver(SolverError::Inconclusive { reason })) = &error
+        else {
+            panic!("expected an inconclusive law, got: {error:?}");
+        };
+        assert!(reason.contains("rounding cast"), "{reason}");
+        assert!(matches!(verifier.assert(sql, &laws), Err(Error::Check(_))));
+    }
+
+    let schema = parse_schema_toml(toml).unwrap();
+    let annotated = format!("-- @law finite(fee)\n-- @law unique(customer_id)\n{sql}");
+    let results = AnnotatedQuery::prepare(&annotated, &schema, None).unwrap().verify().unwrap();
+    let [undecided, failed] = results.as_slice() else { panic!("expected two results") };
+    assert!(matches!(&undecided.outcome, ReportOutcome::Inconclusive { reason }
+        if reason.contains("rounding cast")));
+    assert_eq!(undecided.violation, None);
+    assert_eq!(rows(failed).output.rows.len(), 2);
 }
 
 #[test]

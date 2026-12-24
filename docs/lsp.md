@@ -106,7 +106,8 @@ LEFT JOIN payments p ON o.order_id = p.order_id
 An order can match several payments. Each match repeats the order ID and
 amount, so the first and third laws fail. The ID still comes from the
 non-null column on the left. The second law shows **Proven up to 3 rows/table**.
-That proof covers inputs with at most three rows in each table.
+That proof covers inputs with at most three rows in each table. A law that
+sqlws cannot decide shows a warning with the reason.
 
 In Neovim, use the following controls.
 

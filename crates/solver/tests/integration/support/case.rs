@@ -209,6 +209,6 @@ fn both_evaluations_of_a_limit_read_the_same_parameter() {
         .with("reference", Value::Reference("prior.sql".to_owned()));
     let cx = check.find_violation(&store, &same_as).expect("the tables can differ");
     assert_eq!(cx.parameters.len(), 1);
-    let (tied, _) = check.spec(&same_as).bind_one(&value);
-    assert!(matches!(verify(&value, &tied), Err(SolverError::Inconclusive { .. })));
+    let tied = check.outcome(&value, &same_as);
+    assert!(matches!(tied, Outcome::Inconclusive { .. }), "{tied:?}");
 }

@@ -114,11 +114,12 @@ fn a_parameter_used_only_in_a_prerequisite_stays_inside_its_type_domain() {
         let check = claim("check", "t", predicate);
         let law = requiring(claim("law", "t", is_null(ucol("a"))), check);
         let result = verify(&scan("t"), &spec(vec![], vec![law]));
+        let results = result.unwrap();
         if possible {
-            assert_eq!(result, Err(SolverError::Inconclusive { reason: "check".to_owned() }));
+            let outcomes: Vec<_> = results.into_iter().map(|result| result.outcome).collect();
+            assert_eq!(outcomes, [Outcome::Inconclusive { reason: "check".to_owned() }]);
             continue;
         }
-        let results = result.unwrap();
         let [ClaimResult { outcome: Outcome::Violated { counterexample, .. }, .. }] =
             results.as_slice()
         else {
@@ -126,6 +127,49 @@ fn a_parameter_used_only_in_a_prerequisite_stays_inside_its_type_domain() {
         };
         assert_eq!(counterexample.parameters.len(), 1);
     }
+}
+
+#[test]
+fn an_inconclusive_law_keeps_the_verdicts_of_the_laws_around_it() {
+    let missing = || is_null(ucol("a"));
+    let broken = claim("broken", "t", missing());
+    let kept = claim("kept", "t", and(missing(), is_not_null(ucol("a"))));
+    let tie = claim("a tie", "t", is_not_null(ucol("a")));
+    let undecided = requiring(claim("undecided", "t", missing()), tie);
+    let laws = [broken, undecided, kept];
+    for order in [[0, 1, 2], [1, 0, 2], [2, 1, 0], [1, 2, 0]] {
+        let checked = order.map(|index| laws[index].clone()).to_vec();
+        let results = verify(&scan("t"), &spec(vec![], checked)).unwrap();
+        assert_eq!(results.len(), order.len());
+        for (result, index) in results.iter().zip(order) {
+            assert_eq!(result.label, laws[index].label);
+            let expected = match &result.outcome {
+                Outcome::Violated { counterexample, .. } => {
+                    assert_eq!(counterexample.output.rows, [Row { cells: vec![CellValue::Null] }]);
+                    0
+                }
+                Outcome::Inconclusive { reason } => {
+                    assert_eq!(reason, "a tie");
+                    1
+                }
+                Outcome::Proven { bound: proven, .. } => {
+                    assert_eq!(*proven, bound(2));
+                    2
+                }
+            };
+            assert_eq!(expected, index, "{order:?}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn a_law_z3_cannot_decide_does_not_end_the_check() {
+    let square = eq(mul(ucol("a"), ucol("a")), numeric_lit("2.25"));
+    let laws = vec![claim("no integer", "t", square), claim("broken", "t", is_null(ucol("a")))];
+    let results = verify(&scan("t"), &spec(vec![], laws)).unwrap();
+    let [undecided, broken] = results.as_slice() else { panic!("expected two judgments") };
+    assert!(!matches!(undecided.outcome, Outcome::Violated { .. }), "{undecided:?}");
+    assert!(matches!(broken.outcome, Outcome::Violated { .. }), "{broken:?}");
 }
 
 #[test]
@@ -141,7 +185,7 @@ fn verify_returns_one_result_per_law_in_order_after_axioms_and_dump_smt2_validat
     assert_eq!(labels, ["first", "second", "third"]);
     let witness_cells = |outcome: &Outcome| match outcome {
         Outcome::Violated { witness, .. } => Some(witness.row.cells.clone()),
-        Outcome::Proven { .. } => None,
+        Outcome::Proven { .. } | Outcome::Inconclusive { .. } => None,
     };
     let cells: Vec<_> = results.iter().map(|result| witness_cells(&result.outcome)).collect();
     assert_eq!(cells, [Some(vec![CellValue::Null]), None, Some(vec![CellValue::Null])]);

@@ -228,6 +228,7 @@ mod tests {
         let status = |result: &ReportedResult| match result.outcome {
             ReportOutcome::Proven { .. } => ExitStatus::Pass,
             ReportOutcome::Violated(_) => ExitStatus::Violated,
+            ReportOutcome::Inconclusive { .. } => ExitStatus::Error,
         };
         let statuses = |file: &FileReport| file.results.iter().map(status).collect();
         files.iter().map(|file| (file.query.as_str(), file.bound.get(), statuses(file))).collect()

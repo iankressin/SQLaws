@@ -55,16 +55,23 @@ impl LawResult {
                     && valid_rows(&counterexample.output)
                     && counterexample.inputs.values().all(valid_rows)
             }
+            ReportOutcome::Inconclusive { reason } => {
+                !reason.trim().is_empty() && self.violation.is_none()
+            }
         }
     }
 }
 
 pub(crate) fn decode(output: &Output, job: &CheckJob) -> Result<FileReport, CheckError> {
-    let violations = match output.status.code() {
-        Some(0) => false,
-        Some(1) => true,
-        _ => return Err(CheckError::Failed(output.status)),
-    };
+    let failed = CheckError::Failed(output.status);
+    match output.status.code() {
+        Some(code @ (0 | 1)) => read_report(output, job, code),
+        Some(code @ 2) => read_report(output, job, code).map_err(|_| failed),
+        _ => Err(failed),
+    }
+}
+
+fn read_report(output: &Output, job: &CheckJob, code: i32) -> Result<FileReport, CheckError> {
     let report: CheckReport =
         serde_json::from_slice(&output.stdout).map_err(|_| CheckError::Incompatible)?;
     let [file]: [FileReport; 1] = report.files.try_into().map_err(|_| CheckError::Incompatible)?;
@@ -75,17 +82,27 @@ pub(crate) fn decode(output: &Output, job: &CheckJob) -> Result<FileReport, Chec
     {
         return Err(CheckError::Incompatible);
     }
-    let mut violated = false;
     for (result, site) in file.results.iter().zip(&job.input.sites) {
         if result.label != site.label || !result.consistent(site, &job.input) {
             return Err(CheckError::Incompatible);
         }
-        violated |= matches!(result.outcome, ReportOutcome::Violated(_));
     }
-    if violated != violations {
+    if expected_code(&file.results) != code {
         return Err(CheckError::Incompatible);
     }
     Ok(file)
+}
+
+/// A failed law decides the exit code even when another law is inconclusive.
+fn expected_code(results: &[LawResult]) -> i32 {
+    let any = |found: fn(&ReportOutcome) -> bool| results.iter().any(|law| found(&law.outcome));
+    if any(|outcome| matches!(outcome, ReportOutcome::Violated(_))) {
+        1
+    } else if any(|outcome| matches!(outcome, ReportOutcome::Inconclusive { .. })) {
+        2
+    } else {
+        0
+    }
 }
 
 fn valid_rows(table: &TableInstance) -> bool {

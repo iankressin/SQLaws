@@ -1,0 +1,14 @@
+[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "customer_id", type = "int", nullable = false },
+  { name = "coupon_id", type = "int", nullable = true },
+  { name = "amount", type = "int", nullable = false },
+  { name = "fee", type = "numeric", nullable = false },
+]
+
+[[axioms]]
+kind = "unique"
+table = "orders"
+columns = ["order_id"]

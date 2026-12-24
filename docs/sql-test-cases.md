@@ -46,11 +46,13 @@ also shows how to check an invalid bound.
 --   no text: tests/fixtures/passing_order_totals.sql
 ```
 
-Verdict checks read JSON, require empty stderr and check that only violated
-laws carry a violation sentence. The process must exit with 1 for any
-violation and 0 otherwise. An error check requires exit 2, empty stdout and
-the specified fragment in stderr. If the error quotes the query, put the
-checks in a sibling [`.checks` file](../crates/cli/tests/fixtures/sql/join_using/join_using_invalid_duplicate.checks)
+The outcomes are `Proven`, `Violated` and `Inconclusive`. Verdict checks read
+JSON, require empty stderr and check that only violated laws carry a violation
+sentence. The process must exit with 1 for any violation, with 2 for an
+inconclusive law and no violation, and with 0 otherwise. An error check
+requires exit 2, empty stdout and the specified fragment in stderr. If the
+error quotes the query, put the checks in a sibling
+[`.checks` file](../crates/cli/tests/fixtures/sql/join_using/join_using_invalid_duplicate.checks)
 to preserve the original line numbers. A sidecar error must name the query.
 
 | Indented assertion | What it checks |
@@ -63,10 +65,10 @@ to preserve the original line numbers. A sidecar error must name the query.
 | `counterexample 0: a = b` | The same comparison within the first law's counterexample |
 
 Text checks on verdicts run the binary again in text mode. Both runs must
-agree on exit status, and the text report must print `FAIL` exactly when a
-law is violated. Snapshot sections are sorted by name. JSON snapshots check
-two-space indentation before fitting blocks of at most 100 characters on one
-line.
+agree on exit status. The text report must print `FAIL` exactly when a law is
+violated and `INCONCLUSIVE` exactly when a law is inconclusive. Snapshot
+sections are sorted by name. JSON snapshots check two-space indentation before
+fitting blocks of at most 100 characters on one line.
 
 A comparison operand can be a JSON literal or a JSON pointer such as
 `/files/0/bound`. Use `len(pointer)` for array length, `keys(pointer)` for

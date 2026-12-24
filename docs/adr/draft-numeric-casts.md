@@ -21,7 +21,7 @@ Both round half away from zero. For `x >= 0` the result is `floor(x * 10^s + 1/2
 
 Laws judge only the results a query returns. The solver gives a cast that raises an error a non-NULL stand-in value, so a PASS covers every database on which the query returns a result.
 
-A FAIL must show a database on which the query returns a result. When a query with a rounding cast breaks a law, the solver searches again and requires that no rounding cast raises an error on a row that reaches it. A FAIL reports the database from this second search. If the second search finds none within the row bound, the check is inconclusive and exits `2`. PostgreSQL can skip a cast, so the first database may still be a real failure. The message advises filtering out the rows that raise the error or adding a `finite` axiom.
+A FAIL must show a database on which the query returns a result. When a query with a rounding cast breaks a law, the solver searches again and requires that no rounding cast raises an error on a row that reaches it. A FAIL reports the database from this second search. If the second search finds none within the row bound, the law is inconclusive, and the other laws keep their own verdicts. PostgreSQL can skip a cast, so the first database may still be a real failure. The message advises filtering out the rows that raise the error or adding a `finite` axiom.
 
 ## Consequences
 

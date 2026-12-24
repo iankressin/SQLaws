@@ -4,7 +4,7 @@ use crate::encode::{alloc_input_tables, decimal_refinement_constraints};
 use crate::test_support::*;
 use crate::z3_ops::{z3_or, z3_sum_reals};
 
-use super::{Encoded, Engine, mentions_rounding, rounding_limit_domain};
+use super::{Encoded, Engine, law_outcome, mentions_rounding, rounding_limit_domain};
 use std::collections::BTreeMap;
 
 #[test]
@@ -205,5 +205,23 @@ fn a_model_that_breaks_its_own_assertions_is_never_a_counterexample() {
         let halves = verdict("a numeric(10,2), b int", bound, square_is_nine_quarters);
         assert_eq!(halves, Verdict::Violated);
         assert_ne!(verdict("a int, b int", bound, square_is_nine_quarters), Verdict::Violated);
+    }
+}
+
+#[test]
+fn only_an_undecided_search_becomes_an_outcome() {
+    let reason = || "timeout".to_owned();
+    let inconclusive = |reason: &str| Ok(Outcome::Inconclusive { reason: reason.to_owned() });
+    for (error, expected) in [
+        (SolverError::Inconclusive { reason: reason() }, inconclusive("timeout")),
+        (
+            SolverError::SolverUnknown { reason: reason() },
+            inconclusive("solver returned unknown: timeout"),
+        ),
+        (SolverError::ModelMissing, Err(SolverError::ModelMissing)),
+        (SolverError::PatternLimit, Err(SolverError::PatternLimit)),
+        (SolverError::invariant("bug"), Err(SolverError::invariant("bug"))),
+    ] {
+        assert_eq!(law_outcome(Err(error)), expected);
     }
 }

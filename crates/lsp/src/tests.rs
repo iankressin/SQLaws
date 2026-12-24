@@ -809,6 +809,61 @@ fn check_status_and_shape() {
     }
 }
 
+fn undecided(report: &Value, law: usize, reason: &str) -> Value {
+    let outcome = json!({"Inconclusive": {"reason": reason}});
+    replaced(report, &format!("/files/0/results/{law}/outcome"), outcome)
+}
+
+#[test]
+fn a_report_with_an_inconclusive_law_needs_a_reason_and_the_matching_exit_code() {
+    let sql = "-- @law unique(order_id)\n-- @law unique(other)\n\
+               SELECT order_id, order_id AS other FROM orders";
+    let (_project, mut session, uri) = checking_project("inconclusive report", sql);
+    let (job, _cancel) = start_check(&mut session, &uri);
+    let (good, bad) = (proofs(&job), violation(&job));
+    let (tied, mixed) = (undecided(&good, 1, "a tie"), undecided(&bad, 1, "a tie"));
+    for (code, report) in [(2, &tied), (1, &mixed), (2, &undecided(&tied, 0, "a tie"))] {
+        assert_eq!(decode(&output(code, report), &job).unwrap().results.len(), 2);
+    }
+    let blank = undecided(&good, 1, " ");
+    let explained = replaced(&tied, "/files/0/results/1/violation", json!("order_id = 0"));
+    let other_query = replaced(&tied, "/files/0/query", json!("other.sql"));
+    for report in [&mixed, &bad, &good, &blank, &explained, &other_query] {
+        assert!(matches!(decode(&output(2, report), &job), Err(CheckError::Failed(_))));
+    }
+    let blank_beside_a_failure = undecided(&bad, 1, "");
+    for (code, report) in [(0, &tied), (1, &tied), (0, &mixed), (1, &blank_beside_a_failure)] {
+        assert!(matches!(decode(&output(code, report), &job), Err(CheckError::Incompatible)));
+    }
+}
+
+#[test]
+fn an_inconclusive_law_warns_with_its_reason_and_gives_no_proof() {
+    let sql = "-- @law unique(order_id)\n-- @law unique(other)\n\
+               SELECT order_id, order_id AS other FROM orders";
+    for (code, severities) in [
+        (1, vec![DiagnosticSeverity::ERROR, DiagnosticSeverity::WARNING]),
+        (2, vec![DiagnosticSeverity::WARNING]),
+    ] {
+        let (_project, mut session, uri) = checking_project("inconclusive law", sql);
+        let (job, _cancel) = start_check(&mut session, &uri);
+        let first = if code == 1 { violation(&job) } else { proofs(&job) };
+        let file = decode(&output(code, &undecided(&first, 1, "a tie\u{7}")), &job).unwrap();
+        let update = session.finish(&job, Ok(file), Instant::now()).unwrap();
+        let found: Vec<_> = update.diagnostics.iter().filter_map(|d| d.severity).collect();
+        assert_eq!(found, severities);
+        let warning = update.diagnostics.last().unwrap();
+        assert_eq!(warning.message, "a tie\\u{7}");
+        assert_eq!(warning.range.start, Position::new(1, 3));
+        let doc = &session.documents[&uri];
+        let verdict = |law: usize| crate::results::verdict(doc, job.input.sites[law].span.offset);
+        assert_eq!(verdict(1).as_deref(), Some("Inconclusive\na tie\\u{7}"));
+        let hints = crate::results::hints(doc, range_of((0, 0), (3, 0)));
+        assert_eq!(hints.len(), usize::from(code == 2));
+        assert!(hints.iter().all(|hint| hint.position.line == 0));
+    }
+}
+
 #[test]
 fn returns_shows_schema_evidence_and_static_proofs_for_a_count_over_a_cast() {
     let sql = "-- @law returns(n text)\n-- @law returns(n integer)\n\

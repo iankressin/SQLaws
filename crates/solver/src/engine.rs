@@ -80,8 +80,10 @@ impl<'a> Engine<'a> {
         inputs: &[Parameter],
     ) -> Result<Outcome> {
         let parameters = self.parameters(law, inputs)?;
-        self.check_prerequisite(law, max_bound, &parameters)?;
-        self.verify_probes(&law.probes, max_bound, &parameters)
+        let searched = self
+            .check_prerequisite(law, max_bound, &parameters)
+            .and_then(|()| self.verify_probes(&law.probes, max_bound, &parameters));
+        law_outcome(searched)
     }
 
     fn check_prerequisite(
@@ -96,6 +98,7 @@ impl<'a> Engine<'a> {
             Outcome::Violated { .. } => {
                 Err(SolverError::Inconclusive { reason: check.reason.clone() })
             }
+            Outcome::Inconclusive { reason } => Err(SolverError::Inconclusive { reason }),
         }
     }
 
@@ -378,6 +381,19 @@ impl<'a> Engine<'a> {
             }
         }
         Ok(cells)
+    }
+}
+
+/// Reports a law that the search cannot decide as an outcome, so the other laws of the check keep
+/// their verdicts. Every other error ends the check.
+fn law_outcome(searched: Result<Outcome>) -> Result<Outcome> {
+    match searched {
+        Err(SolverError::Inconclusive { reason }) => Ok(Outcome::Inconclusive { reason }),
+        Err(error @ SolverError::SolverUnknown { .. }) => {
+            Ok(Outcome::Inconclusive { reason: error.to_string() })
+        }
+        Ok(outcome) => Ok(outcome),
+        Err(error) => Err(error),
     }
 }
 

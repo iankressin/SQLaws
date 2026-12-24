@@ -114,6 +114,7 @@ pub struct ClaimResult {
 pub enum Outcome {
     Proven { bound: VerificationBound, uses: Vec<ClaimLabel> },
     Violated { counterexample: Counterexample, witness: Witness },
+    Inconclusive { reason: String },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -121,6 +122,7 @@ pub enum Outcome {
 pub enum ReportOutcome {
     Proven { bound: VerificationBound, uses: Vec<ClaimLabel> },
     Violated(ReportViolation),
+    Inconclusive { reason: String },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
