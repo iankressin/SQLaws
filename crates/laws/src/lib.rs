@@ -1,6 +1,7 @@
 //! Law definitions for the SQL verifier: violation queries and a plain check over rows.
 
 mod call;
+mod counted;
 mod counts;
 mod example;
 mod host;
@@ -27,8 +28,8 @@ pub use example::{Example, ExampleTable, QueryCase};
 pub use host::{Host, HostError, TableRef};
 pub use law::{DuckDb, Evidence, FilterRefusal, LawDoc, LawError, QueryInput};
 pub use laws::{
-    accepts_operands, as_axiom, axiom_subject, bind, candidates, doc, duckdb, evidence, examples,
-    forms, holds, names, params, query_cases, query_input, readme_table,
+    accepts_operands, as_axiom, axiom_subject, bind, candidates, counted, doc, duckdb, evidence,
+    examples, forms, holds, names, params, query_cases, query_input, readme_table,
 };
 pub use output::OutputContract;
 pub use params::{Form, Forms, Param, Params, SubjectFields};

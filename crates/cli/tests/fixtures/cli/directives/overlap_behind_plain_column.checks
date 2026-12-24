@@ -1,0 +1,1 @@
+-- check: schema_readings.toml => error: `period` reads no aggregate

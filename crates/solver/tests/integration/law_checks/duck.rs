@@ -27,6 +27,29 @@ pub(crate) fn probe_row_counts(
     outputs.iter().map(|output| counts_of(claim, output)).collect()
 }
 
+/// The rows that `World::with_counted` needs, for each dataset.
+pub(super) fn counted_rows(
+    session: &mut DuckDbSession,
+    call: &Call,
+    site: &Site<'_>,
+    catalog: &Catalog,
+    datasets: &[Dataset],
+) -> Vec<Vec<TableInstance>> {
+    let relations = counted(call, site)
+        .unwrap_or_else(|err| panic!("{call:?} must name the rows that it counts: {err:?}"));
+    let mut worlds = vec![Vec::new(); datasets.len()];
+    for relation in relations {
+        let (sql, hints) =
+            (render_sql(relation.plan()), OutputTypeHints::from_schema(relation.columns()));
+        let tables = session
+            .execute_batch_with_hints(&sql, catalog, datasets, &hints)
+            .unwrap_or_else(|err| panic!("DuckDB must run the rows of {call:?}: {err:?}\n{sql}"));
+        assert_eq!(tables.len(), datasets.len(), "one table per dataset for {call:?}");
+        worlds.iter_mut().zip(tables).for_each(|(world, table)| world.push(table));
+    }
+    worlds
+}
+
 fn counts_of(claim: &Claim, output: &TableInstance) -> Vec<i128> {
     let [row] = output.rows.as_slice() else {
         panic!("the counting SQL of `{}` must return one row: {output:?}", claim.label.text);

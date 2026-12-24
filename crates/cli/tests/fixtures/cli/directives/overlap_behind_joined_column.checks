@@ -1,0 +1,1 @@
+-- check: schema_readings.toml => error: ambiguous column `start_hour`

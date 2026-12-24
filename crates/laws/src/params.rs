@@ -191,7 +191,10 @@ mod tests {
             ["input_table", "input_schema", "output_column", "filtered", "table", "schema"]
         );
         let no_overlap = law_params("no_overlap");
-        assert_eq!(no_overlap.fields(Form::Axiom), ["start", "end", "by", "table", "schema"]);
+        assert_eq!(
+            no_overlap.fields(Form::Axiom),
+            ["start", "end", "by", "behind", "table", "schema"]
+        );
     }
 
     #[test]
