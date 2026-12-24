@@ -8,6 +8,10 @@ use syn::{Expr, File, ImplItemConst, Lit, LitStr, Pat, UseTree};
 use crate::git::Diff;
 use crate::source::{Sources, law_module, parse};
 
+/// The file that runs the CLI, and the subcommand that a law can share its name with.
+const CLI_RUNNER: &str = "crates/lsp/src/worker.rs";
+const SUBCOMMAND: &str = "check";
+
 #[derive(Default)]
 struct Names {
     modules: BTreeSet<String>,
@@ -110,10 +114,21 @@ fn refers_to(expr: &Expr, check: fn(&syn::Ident) -> bool) -> bool {
     false
 }
 
+/// The arguments after the subcommand in `command.args(["check", ...])`.
+fn after_subcommand(call: &syn::ExprMethodCall) -> Option<impl Iterator<Item = &Expr>> {
+    let Expr::Path(receiver) = call.receiver.as_ref() else { return None };
+    let Some(Expr::Array(arguments)) = call.args.first() else { return None };
+    let runs_command = receiver.path.is_ident("command") && call.method == "args";
+    let mut arguments = arguments.elems.iter();
+    let subcommand = arguments.next().and_then(literal)?;
+    (runs_command && subcommand.value() == SUBCOMMAND).then_some(arguments)
+}
+
 struct Inspector<'a> {
     names: &'a Names,
     local: Names,
     module: Option<&'a str>,
+    runs_cli: bool,
     issues: BTreeSet<(usize, String)>,
 }
 
@@ -273,6 +288,14 @@ impl<'ast> Visit<'ast> for Inspector<'_> {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if self.runs_cli
+            && let Some(arguments) = after_subcommand(call)
+        {
+            for argument in arguments {
+                self.visit_expr(argument);
+            }
+            return;
+        }
         if self.module.is_none()
             && (call.method == "get" || call.method == "with")
             && let Some(field) = call.args.first().and_then(literal)
@@ -330,8 +353,13 @@ fn findings(names: &Names, path: &str, file: &File) -> BTreeSet<(usize, String)>
     if path.starts_with("crates/laws/src/") {
         local.visit_file(file);
     }
-    let mut inspector =
-        Inspector { names, local, module: law_module(path), issues: BTreeSet::new() };
+    let mut inspector = Inspector {
+        names,
+        local,
+        module: law_module(path),
+        runs_cli: path == CLI_RUNNER,
+        issues: BTreeSet::new(),
+    };
     inspector.visit_file(file);
     inspector.issues
 }

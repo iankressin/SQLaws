@@ -3,6 +3,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// The line that runs the `check` subcommand, which shares its name with a law.
+const SUBCOMMAND: (&str, &str) =
+    ("lsp/src/worker.rs", r#"    command.args(["check", "--schema"]).arg(&job.schema_path);"#);
+
 fn sources(root: &Path, files: &mut BTreeSet<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
         let path = entry?.path();
@@ -25,7 +29,8 @@ fn references(path: &Path, names: &BTreeSet<String>) -> io::Result<Vec<String>> 
         } else if line == "}" {
             tests = false;
         }
-        if !tests {
+        let runs_cli = path.ends_with(SUBCOMMAND.0) && line == SUBCOMMAND.1;
+        if !tests && !runs_cli {
             for name in names.iter().filter(|name| line.contains(name.as_str())) {
                 leaks.push(format!("{}:{} {name}", path.display(), index + 1));
             }
