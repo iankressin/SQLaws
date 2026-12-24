@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{ColumnName, LawName, NumericTypmodError, RelationName, SchemaName};
-use sqlws_laws::{Call, OutputContract, Param, Params, TableRef, Value};
+use sqlws_laws::{Call, Input, OutputContract, Param, Params, TableRef, Value};
 
 use super::directive_laws;
 use super::scan::closing_quote;
@@ -20,6 +20,7 @@ pub(crate) enum Token {
     Dot,
     Arrow,
     Equals,
+    Plus,
 }
 
 impl Token {
@@ -31,6 +32,7 @@ impl Token {
             Self::Dot => ".",
             Self::Arrow => "->",
             Self::Equals => "=",
+            Self::Plus => "+",
         }
     }
 }
@@ -225,6 +227,17 @@ impl Reader<'_> {
                 self.put_table(table, schema, reference);
                 (column, Value::Column(name))
             }
+            Param::Inputs { first, rest } => {
+                self.value(first)?;
+                let mut more = Vec::new();
+                while self.cursor.eat(Token::Plus) {
+                    more.push(self.cursor.input(first)?);
+                }
+                if more.is_empty() {
+                    return Ok(());
+                }
+                (rest, Value::Inputs(more))
+            }
             Param::Arrow(from, to) => {
                 self.value(from)?;
                 self.cursor.token(Token::Arrow)?;
@@ -278,7 +291,9 @@ const fn first_field(param: &Param) -> &'static str {
         | Param::Keyword { field: name, .. }
         | Param::Flag(name)
         | Param::KeyMap(name) => name,
-        Param::Arrow(from, _) | Param::OptionalArrow(from, _) => first_field(from),
+        Param::Inputs { first: param, .. }
+        | Param::Arrow(param, _)
+        | Param::OptionalArrow(param, _) => first_field(param),
     }
 }
 
@@ -386,6 +401,14 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    fn input(&mut self, first: &Param) -> Result<Input, GrammarError> {
+        if matches!(first, Param::TableColumn { .. }) {
+            let (table, column) = self.table_column()?;
+            return Ok(Input { table, column: Some(column) });
+        }
+        Ok(Input { table: self.table()?, column: None })
+    }
+
     fn check_catalog(&self, catalog: &str) -> Result<(), GrammarError> {
         if self.context.catalog == Some(catalog) { Ok(()) } else { Err(GrammarError::CrossCatalog) }
     }
@@ -464,11 +487,11 @@ fn table_ref(schema: Option<&str>, table: &str) -> TableRef {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_laws::{OutputContract, Param, Params, SubjectFields, Value, names, params};
+    use sqlws_laws::{Input, OutputContract, Param, Params, SubjectFields, Value, names, params};
 
     use super::parse_args;
     use crate::directives::DirectiveContext;
-    use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
+    use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, SUMMED, call, input, law};
 
     const SPREAD: Params = Params {
         positional: &[Param::Column("a"), Param::Columns("rest")],
@@ -510,6 +533,56 @@ mod tests {
                 &COUNTED,
                 "(\n    billing.orders\n    -> n,\n    filtered = true\n )",
                 Ok(call(&[&orders, &billing, &n, &filtered])),
+            ),
+        ];
+        for (params, text, expected) in cases {
+            let parsed = parse_args(DirectiveContext::default(), &law(), params, text)
+                .map_err(|error| error.to_string());
+            assert_eq!(parsed, expected.map_err(str::to_owned), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn reads_inputs_joined_by_a_plus_or_names_the_missing_part() {
+        let more = |inputs: &[Input]| ("more_inputs", Value::Inputs(inputs.to_vec()));
+        let (orders, n) =
+            (("input_table", Value::table("orders")), ("output_column", Value::column("n")));
+        let amount = ("input_column", Value::column("amount"));
+        let web_total = more(&[input(None, "web", Some("total"))]);
+        let quoted = more(&[
+            input(Some("billing"), "Web Orders", Some("Net")),
+            input(None, "orders", Some("tax")),
+        ]);
+        let tables = more(&[input(None, "web", None), input(Some("billing"), "orders", None)]);
+        let identifier = Err("expected identifier");
+        let cases = [
+            (&SUMMED, "(orders.amount -> n)", Ok(call(&[&orders, &amount, &n]))),
+            (
+                &SUMMED,
+                "(Orders.amount+WEB.total -> n)",
+                Ok(call(&[&orders, &amount, &web_total, &n])),
+            ),
+            (
+                &SUMMED,
+                "(\n orders.amount\n + Billing.\"Web Orders\".\"Net\"\n + orders.tax\n -> n\n)",
+                Ok(call(&[&orders, &amount, &quoted, &n])),
+            ),
+            (&COUNTED, "(orders + web + billing.orders)", Ok(call(&[&orders, &tables]))),
+            (&COUNTED, "(orders + web + billing.orders -> n)", Ok(call(&[&orders, &tables, &n]))),
+            (&SUMMED, "(orders.amount + -> n)", identifier.clone()),
+            (&SUMMED, "(+ orders.amount -> n)", identifier.clone()),
+            (&SUMMED, "(orders.amount + + web.total -> n)", identifier.clone()),
+            (&COUNTED, "(orders +)", identifier),
+            (&SUMMED, "(orders.amount + web -> n)", Err("expected `.`")),
+            (&SUMMED, "(orders.amount, web.total -> n)", Err("expected `->`")),
+            (&SUMMED, "(orders.amount web.total -> n)", Err("expected `->`")),
+            (&SUMMED, "(orders.amount - web.total -> n)", Err("expected `->`")),
+            (&SUMMED, "(orders.amount -> n + m)", Err("expected `)`")),
+            (
+                &SUMMED,
+                "(orders.amount + a.b.c.d -> n)",
+                Err("catalog-qualified table name is not supported; expected table.column or \
+                     schema.table.column"),
             ),
         ];
         for (params, text, expected) in cases {

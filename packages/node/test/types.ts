@@ -84,7 +84,13 @@ export type DeclarationChecks = [
 type PaymentCount = Parameters<typeof reportLaw.preservesCount<typeof payments>>[1]
 type EntityCount = Parameters<typeof paymentLaw.atMostOnce<typeof Payment>>[1]
 type GeneratedCount = Parameters<typeof snapshotLaw.preservesCount<typeof generated.payments>>[1]
+type TwoTableCount = Parameters<typeof reportLaw.preservesCount<typeof payments, typeof orders>>[1]
+type TwoTableSum = Parameters<typeof reportLaw.preservesSum<typeof payments, readonly [typeof orders]>>[1]
+type CountAxiom = NonNullable<Parameters<typeof drizzleAxiom.preservesCount<typeof payments, typeof orders>>[2]>
+type SumAxiom = Parameters<typeof drizzleAxiom.preservesSum<typeof payments, typeof orders>>[2]
 type ForeignKey = Parameters<typeof drizzleAxiom.foreignKey<typeof payments, typeof orders>>
+type OrderSum = { input: "orderId"; output: "paymentCount"; plus: [{ table: typeof orders; input: "customerId" }] }
+type WrongSum = { input: "orderId"; output: "paymentCount"; plus: [{ table: typeof orders; input: "paymentId" }] }
 
 export type DrizzleChecks = [
   Expect<Equal<OutputKey<Report>, "orderId" | "paymentCount">>,
@@ -98,6 +104,11 @@ export type DrizzleChecks = [
   Expect<Rejects<PaymentCount, { output: "payment_count" }>>,
   Expect<Rejects<PaymentCount, { by: "paymentId" }>>,
   Expect<Rejects<PaymentCount, { by: { input: "customerId"; output: "orderId" } }>>,
+  Expect<Accepts<TwoTableCount, { plus: (typeof orders)[] }>>,
+  Expect<Rejects<TwoTableCount, { plus: "orders"[] }>>,
+  Expect<Accepts<TwoTableSum, OrderSum>>,
+  Expect<Rejects<TwoTableSum, WrongSum>>,
+  Expect<Equal<"plus" extends keyof CountAxiom | keyof SumAxiom ? true : false, false>>,
   Expect<Equal<Parameters<typeof reportLaw.preservesCount>[0], typeof orders | typeof payments>>,
   Expect<Rejects<Parameters<typeof reportLaw.preservesCount>[0], "payments">>,
   Expect<Accepts<ForeignKey, [typeof payments, "orderId", typeof orders, "customerId"]>>,
@@ -239,6 +250,14 @@ export async function documentedCalls(dataSource: DataSource): Promise<void> {
   await drizzle.assert(orderReport(), (law) => [
     unique(law),
     law.preservesCount(payments, { output: "paymentCount", by: "orderId" }),
+    law.preservesCount(payments, { output: "paymentCount", plus: [orders] }),
+    law.preservesSum(payments, {
+      input: "paymentId",
+      output: "paymentCount",
+      plus: [{ table: orders, input: "customerId" }, { table: payments, input: "orderId" }],
+    }),
+    // @ts-expect-error `paymentId` is a column of `payments`.
+    law.preservesSum(payments, { input: "orderId", output: "orderId", plus: [{ table: orders, input: "paymentId" }] }),
   ])
   await drizzleFile.assert(orderReport(), (law) => [
     law.preservesCount("payments", { output: "paymentCount", by: { input: "order_id", output: "orderId" } }),

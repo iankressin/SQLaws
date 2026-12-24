@@ -3,8 +3,8 @@ use std::fmt;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use sqlws_ir::{Claim, ColumnName, LawName, RelationName, SchemaName};
 use sqlws_laws::{
-    Call, Form, Host, LawError, OutputContract, Param, Params, Site, Value, axiom_subject, bind,
-    forms, params,
+    Call, Form, Host, Input, LawError, OutputContract, Param, Params, Site, SubjectFields,
+    TableRef, Value, axiom_subject, bind, forms, params,
 };
 
 use crate::Dialect;
@@ -26,9 +26,10 @@ enum FieldKind {
     Output,
     Reference,
     KeyMap,
+    Inputs(&'static [Field]),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Field {
     name: &'static str,
     kind: FieldKind,
@@ -38,6 +39,10 @@ struct Field {
 const fn field(name: &'static str, kind: FieldKind, required: bool) -> Field {
     Field { name, kind, required }
 }
+
+const INPUT_TABLE: Field = field(SubjectFields::TABLE.table, FieldKind::Table, true);
+const INPUT_SCHEMA: Field = field(SubjectFields::TABLE.schema, FieldKind::Schema, false);
+const INPUT_COLUMN: Field = field("column", FieldKind::Column, true);
 
 #[doc = "A query law with the same table lookup rules as a `-- @law` directive. An output declaration is a column count, an array of names or an array of `[name, type]` pairs with `schema.toml` types."]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -116,20 +121,23 @@ fn declared_call<E: de::Error>(form: Form, entry: toml::Table) -> Result<(Call, 
 
 pub(crate) fn normalize_call(call: &Call, dialect: Dialect) -> Call {
     let column = |name: &ColumnName| ColumnName::new(dialect.catalog_ident(name.as_str()));
+    let table = |name: &RelationName| RelationName::new(dialect.catalog_ident(name.as_str()));
+    let schema = |name: &SchemaName| SchemaName::new(dialect.catalog_ident(name.as_str()));
+    let input = |Input { table: from, column: summed }: &Input| Input {
+        table: TableRef { schema: from.schema.as_ref().map(schema), name: table(&from.name) },
+        column: summed.as_ref().map(column),
+    };
     let mut normalized = Call::new(call.law().clone());
     for (field, value) in call.fields() {
         let value = match value {
-            Value::Table(name) => {
-                Value::Table(RelationName::new(dialect.catalog_ident(name.as_str())))
-            }
-            Value::Schema(name) => {
-                Value::Schema(SchemaName::new(dialect.catalog_ident(name.as_str())))
-            }
+            Value::Table(name) => Value::Table(table(name)),
+            Value::Schema(name) => Value::Schema(schema(name)),
             Value::Column(name) => Value::Column(column(name)),
             Value::Columns(names) => Value::Columns(names.iter().map(column).collect()),
             Value::Pairs(pairs) => {
                 Value::Pairs(pairs.iter().map(|(from, to)| (column(from), column(to))).collect())
             }
+            Value::Inputs(inputs) => Value::Inputs(inputs.iter().map(input).collect()),
             Value::Output(OutputContract::Names(names)) => {
                 Value::Output(OutputContract::Names(names.iter().map(column).collect()))
             }
@@ -204,8 +212,7 @@ fn read_call<E: de::Error>(
     let mut call = Call::new(law);
     for (key, value) in entry.into_iter().filter(|(key, _)| key != KIND) {
         let Some(field) = fields.iter().find(|field| field.name == key) else {
-            let known = params.fields(form);
-            return Err(E::custom(format!("unknown field `{key}`, {}", one_of(&known, "fields"))));
+            return Err(unknown_field(&key, &params.fields(form)));
         };
         call = call.with(field.name, field_value(field, &value)?);
     }
@@ -224,6 +231,10 @@ fn with_default_schemas(call: Call, params: &Params, schema: &SchemaName) -> Cal
         }
         call.with(field.name, Value::Schema(schema.clone()))
     })
+}
+
+fn unknown_field<E: de::Error>(key: &str, known: &[&str]) -> E {
+    E::custom(format!("unknown field `{key}`, {}", one_of(known, "fields")))
 }
 
 fn one_of<T: fmt::Display>(names: &[T], nothing: &str) -> String {
@@ -273,6 +284,15 @@ fn push_fields(param: &Param, positional: bool, fields: &mut Vec<Field>) {
         Param::Reference(name) => fields.push(field(name, FieldKind::Reference, positional)),
         Param::Flag(name) => fields.push(field(name, FieldKind::Flag, false)),
         Param::KeyMap(name) => fields.push(field(name, FieldKind::KeyMap, false)),
+        Param::Inputs { first, rest } => {
+            push_fields(first, positional, fields);
+            let parts: &[Field] = if matches!(first, Param::TableColumn { .. }) {
+                &[INPUT_TABLE, INPUT_SCHEMA, INPUT_COLUMN]
+            } else {
+                &[INPUT_TABLE, INPUT_SCHEMA]
+            };
+            fields.push(field(rest, FieldKind::Inputs(parts), false));
+        }
         Param::Arrow(from, to) => {
             push_fields(from, positional, fields);
             push_fields(to, positional, fields);
@@ -311,7 +331,34 @@ fn field_value<E: de::Error>(field: &Field, value: &toml::Value) -> Result<Value
                 pairs.into_iter().map(|[from, to]| Ok((column_name(from)?, column_name(to)?)));
             columns.collect::<Result<_, _>>().map(Value::Pairs)
         }
+        FieldKind::Inputs(parts) => {
+            let entries: Option<Vec<&toml::Table>> = value
+                .as_array()
+                .and_then(|entries| entries.iter().map(toml::Value::as_table).collect());
+            let entries = entries.ok_or_else(|| invalid_type(field, "an array of tables"))?;
+            let inputs = entries.into_iter().map(|entry| input(parts, entry));
+            inputs.collect::<Result<_, _>>().map(Value::Inputs)
+        }
     }
+}
+
+fn input<E: de::Error>(parts: &[Field], entry: &toml::Table) -> Result<Input, E> {
+    let known: Vec<&str> = parts.iter().map(|part| part.name).collect();
+    if let Some(key) = entry.keys().find(|key| !known.contains(&key.as_str())) {
+        return Err(unknown_field(key, &known));
+    }
+    if let Some(part) = parts.iter().find(|part| part.required && !entry.contains_key(part.name)) {
+        return Err(E::missing_field(part.name));
+    }
+    let named = |part: Field, kind| {
+        let value = entry.get(part.name);
+        value.map(|value| name(&part, value, kind)).transpose()
+    };
+    let table = named(INPUT_TABLE, "table name")?;
+    let table = table.ok_or_else(|| E::missing_field(INPUT_TABLE.name))?;
+    let schema = named(INPUT_SCHEMA, "schema name")?.map(SchemaName::new);
+    let column = named(INPUT_COLUMN, "column name")?.map(ColumnName::new);
+    Ok(Input { table: TableRef { schema, name: RelationName::new(table) }, column })
 }
 
 fn output_contract<E: de::Error>(field: &Field, value: &toml::Value) -> Result<OutputContract, E> {
@@ -361,14 +408,15 @@ mod tests {
     use serde::de::value::Error;
     use sqlws_ir::{ColumnName, ColumnType, LawName, NumericTypmod, SchemaName, SqlType};
     use sqlws_laws::{
-        Call, Form, OutputContract, Param, Params, SubjectFields, Value, forms, names, params,
+        Call, Form, Input, OutputContract, Param, Params, SubjectFields, Value, forms, names,
+        params,
     };
 
     use super::{
         AxiomCall, call_fields, declared_call, normalize_call, read_call, with_default_schemas,
     };
     use crate::Dialect;
-    use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
+    use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, SUMMED, call, input, law};
 
     type Case = (&'static str, Result<Call, &'static str>);
 
@@ -391,6 +439,10 @@ mod tests {
                 .with("column", Value::column(from))
                 .with("columns", Value::columns(&[from, to]))
                 .with("by", Value::pairs(&[(from, to)]))
+                .with(
+                    "inputs",
+                    Value::Inputs(vec![input(Some(to), from, Some(to)), input(None, to, None)]),
+                )
                 .with("names", Value::Output(names))
                 .with("typed", Value::Output(typed))
                 .with("width", Value::Output(OutputContract::Width(2)))
@@ -479,7 +531,7 @@ mod tests {
     fn law_calls_keep_omitted_schemas_omitted_and_refuse_the_subject_table() {
         let orders = call(&[&("input_table", Value::table("orders"))]);
         let subject = "unknown field `output_table`, expected one of `input_table`, \
-                       `input_schema`, `output_column`, `filtered`";
+                       `input_schema`, `more_inputs`, `output_column`, `filtered`";
         let counted = [
             ("input_table = 'orders'", Ok(orders.clone())),
             (
@@ -490,6 +542,49 @@ mod tests {
             ("", Err("missing field `input_table`")),
         ];
         assert_reads(|entry| read_call(Form::Law, law(), &COUNTED, entry), "", &counted);
+    }
+
+    #[test]
+    fn law_calls_read_more_inputs_as_tables_with_a_column_only_when_the_law_sums_one() {
+        let orders = call(&[&("input_table", Value::table("orders"))]);
+        let sum = orders
+            .clone()
+            .with("input_column", Value::column("amount"))
+            .with("output_column", Value::column("n"));
+        let more = |call: &Call, inputs: &[Input]| {
+            Ok(call.clone().with("more_inputs", Value::Inputs(inputs.to_vec())))
+        };
+        let (web, billed) = (input(None, "Web Orders", None), input(Some("billing"), "web", None));
+        let (net, tax) =
+            (input(None, "web", Some("Net")), input(Some("billing"), "orders", Some("tax")));
+        let unknown = "unknown field `column`, expected `table` or `schema`";
+        let not_tables = "invalid type for `more_inputs`: expected an array of tables";
+        let counted = [
+            ("more_inputs = []", more(&orders, &[])),
+            (
+                "more_inputs = [{ table = 'Web Orders' }, { schema = 'billing', table = 'web' }]",
+                more(&orders, &[web, billed]),
+            ),
+            ("more_inputs = [{ table = 'web', column = 'n' }]", Err(unknown)),
+            ("more_inputs = [{ schema = 'billing' }]", Err("missing field `table`")),
+            ("more_inputs = ['web']", Err(not_tables)),
+            ("more_inputs = { table = 'web' }", Err(not_tables)),
+            ("more_inputs = [{ table = 1 }]", Err("invalid type for `table`: expected a string")),
+            ("more_inputs = [{ table = '' }]", Err("table name cannot be empty")),
+        ];
+        let summed = [
+            ("", Ok(sum.clone())),
+            (
+                "more_inputs = [{ table = 'web', column = 'Net' },
+                 { schema = 'billing', table = 'orders', column = 'tax' }]",
+                more(&sum, &[net, tax]),
+            ),
+            ("more_inputs = [{ table = 'web' }]", Err("missing field `column`")),
+        ];
+        let read = |params| move |entry| read_call(Form::Law, law(), params, entry);
+        assert_reads(read(&COUNTED), "input_table = 'orders'", &counted);
+        let summed_base = "input_table = 'orders'\ninput_column = 'amount'\noutput_column = 'n'";
+        assert_reads(read(&SUMMED), summed_base, &summed);
     }
 
     #[test]

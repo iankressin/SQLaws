@@ -1,6 +1,7 @@
 use sqlws_ir::{ClaimLabel, ColumnName, TableName};
 
 use crate::call::{Args, Call, KeyPairs};
+use crate::host::TableRef;
 use crate::law::LawError;
 use crate::params::{Form, Param, Params};
 use crate::site::Site;
@@ -57,6 +58,17 @@ impl Printer<'_, '_> {
                 let table = self.table(table, schema)?;
                 Ok(Some(format!("{table}.{}", self.args.column(column)?)))
             }
+            Param::Inputs { first, rest } => {
+                let mut printed = vec![self.part(first)?.unwrap_or_default()];
+                for input in self.args.inputs(rest)? {
+                    let table = self.resolved(&input.table)?;
+                    printed.push(match input.column {
+                        Some(column) => format!("{table}.{column}"),
+                        None => table,
+                    });
+                }
+                Ok(Some(printed.join(" + ")))
+            }
             Param::Arrow(left, right) => {
                 let left = self.part(left)?.unwrap_or_default();
                 let right = self.part(right)?.unwrap_or_default();
@@ -95,6 +107,7 @@ impl Printer<'_, '_> {
             | Param::KeyMap(_)
             | Param::Table { .. }
             | Param::TableColumn { .. }
+            | Param::Inputs { .. }
             | Param::Arrow(..)
             | Param::OptionalArrow(..) => self.part(param),
         }
@@ -106,7 +119,11 @@ impl Printer<'_, '_> {
 
     fn table(&mut self, table: &'static str, schema: &'static str) -> Result<String, LawError> {
         let reference = self.args.table(table, schema)?;
-        let relation = self.site.host.relation(&reference)?;
+        self.resolved(&reference)
+    }
+
+    fn resolved(&self, reference: &TableRef) -> Result<String, LawError> {
+        let relation = self.site.host.relation(reference)?;
         Ok(relation.table().map_or_else(|| reference.to_string(), ToString::to_string))
     }
 
@@ -133,10 +150,14 @@ fn key(input: &ColumnName, output: &ColumnName) -> String {
 
 #[cfg(test)]
 mod tests {
+    use sqlws_ir::{RelationName, SchemaName};
+
     use super::label;
-    use crate::call::{Call, Value};
+    use crate::call::{Call, Input, Value};
+    use crate::host::{HostError, TableRef};
+    use crate::law::LawError;
     use crate::params::{Form, Param, Params, SubjectFields};
-    use crate::testing::{fixture, law};
+    use crate::testing::{fixture, law, name};
 
     const LAW: Form = Form::Law;
     const AXIOM: Form = Form::Axiom;
@@ -147,12 +168,29 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
+    const TABLE: Param = Param::Table { table: "table", schema: "schema" };
+    const TABLE_COLUMN: Param =
+        Param::TableColumn { table: "table", schema: "schema", column: "column" };
+
+    const fn adding(first: &'static [Param]) -> Params {
+        Params { positional: first, options: &[], subject: SubjectFields::OUTPUT }
+    }
+
+    const COUNTS: Params = adding(&[Param::Inputs { first: &TABLE, rest: "more" }]);
+    const SUMS: Params = adding(&[Param::Inputs { first: &TABLE_COLUMN, rest: "more" }]);
+
+    fn input(schema: Option<&str>, table: &str, column: Option<&str>) -> Input {
+        let table =
+            TableRef { schema: schema.map(SchemaName::new), name: RelationName::new(table) };
+        Input { table, column: column.map(name) }
+    }
+
     fn flagged(call: &Call, field: &str) -> Call {
         call.clone().with(field, Value::Flag(true))
     }
 
     fn assert_printed(params: &Params, cases: &[(Form, &Call, &str)]) {
-        let t = fixture(&["t: a int, b int"], "t");
+        let t = fixture(&["t: a int, b int", "Web: Net int"], "t");
         for &(form, call, expected) in cases {
             let printed = t.site(form, |site| label(params, call, site).unwrap().text);
             assert_eq!(printed, expected, "{form}: {call:?}");
@@ -178,5 +216,31 @@ mod tests {
             (AXIOM, &flagged(&one_pair, "flag"), axiom),
         ];
         assert_printed(&MAPPED, &cases);
+    }
+
+    #[test]
+    fn label_joins_resolved_inputs_with_a_plus() {
+        let one = Call::new(law("added")).with("table", Value::table("t"));
+        let sum = one.clone().with("column", Value::column("a"));
+        let and =
+            |call: &Call, more: &[Input]| call.clone().with("more", Value::Inputs(more.into()));
+        let (web, public_t) = (input(None, "Web", None), input(Some("public"), "t", None));
+        let (net, b) = (input(None, "Web", Some("Net")), input(Some("public"), "t", Some("b")));
+        let counts = [
+            (LAW, &one, "added(public.t)"),
+            (LAW, &and(&one, &[]), "added(public.t)"),
+            (LAW, &and(&one, &[web, public_t]), "added(public.t + public.\"Web\" + public.t)"),
+        ];
+        let sums = [
+            (LAW, &sum, "added(public.t.a)"),
+            (LAW, &and(&sum, &[net, b]), "added(public.t.a + public.\"Web\".Net + public.t.b)"),
+        ];
+        assert_printed(&COUNTS, &counts);
+        assert_printed(&SUMS, &sums);
+        let nope = input(None, "nope", None);
+        let unknown = LawError::Host(HostError::UnknownTable(nope.table.clone()));
+        let printed = fixture(&["t: a int"], "t")
+            .site(LAW, |site| label(&COUNTS, &and(&one, &[nope]), site).unwrap_err());
+        assert_eq!(printed, unknown);
     }
 }

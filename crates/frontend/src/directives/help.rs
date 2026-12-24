@@ -70,6 +70,7 @@ impl DirectiveHelp {
                 self.example.push_str(" numeric(12, 2)");
             }
             Param::Flag(_) => self.example.push_str("true"),
+            Param::Inputs { first, .. } => self.push_param(first),
             Param::Arrow(from, to) => {
                 self.push_param(from);
                 self.example.push_str(" -> ");

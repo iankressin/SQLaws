@@ -123,6 +123,7 @@ impl<I, T: Table<I>, U: Table<I>> Totals<I, T, U> {
     fn comparison(self) -> calls::Comparison {
         calls::Comparison {
             input: table_ref(self.input),
+            more_inputs: Vec::new(),
             subject: Some(table_ref(self.output)),
             by: self.keys,
             filtered: false,

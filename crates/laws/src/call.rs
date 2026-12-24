@@ -6,6 +6,13 @@ use crate::host::TableRef;
 use crate::law::LawError;
 use crate::output::OutputContract;
 
+/// An input after the first of a law that adds several. `column` is set when the law sums a column.
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Input {
+    pub table: TableRef,
+    pub column: Option<ColumnName>,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Value {
     Table(RelationName),
@@ -17,6 +24,7 @@ pub enum Value {
     Keyword(&'static str),
     Flag(bool),
     Pairs(Vec<(ColumnName, ColumnName)>),
+    Inputs(Vec<Input>),
 }
 
 impl Value {
@@ -93,6 +101,13 @@ impl Call {
 
     pub fn fields(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.values.iter().map(|(field, value)| (field.as_str(), value))
+    }
+
+    /// Whether the call adds inputs to its first one, which only a query law can do.
+    pub(crate) fn adds_inputs(&self) -> bool {
+        self.values
+            .values()
+            .any(|value| matches!(value, Value::Inputs(inputs) if !inputs.is_empty()))
     }
 }
 
@@ -178,6 +193,34 @@ impl<'a> Args<'a> {
         Ok(pairs.unwrap_or_default())
     }
 
+    pub(crate) fn inputs(&mut self, field: &'static str) -> Result<Vec<Input>, LawError> {
+        let inputs = self.read(field, "a list of inputs", |value| {
+            if let Value::Inputs(inputs) = value { Some(inputs.clone()) } else { None }
+        })?;
+        Ok(inputs.unwrap_or_default())
+    }
+
+    pub(crate) fn tables(&mut self, field: &'static str) -> Result<Vec<TableRef>, LawError> {
+        let tables = self.read(field, "a list of tables", |value| {
+            let Value::Inputs(inputs) = value else { return None };
+            let table = |input: &Input| input.column.is_none().then(|| input.table.clone());
+            inputs.iter().map(table).collect::<Option<Vec<_>>>()
+        })?;
+        Ok(tables.unwrap_or_default())
+    }
+
+    pub(crate) fn table_columns(
+        &mut self,
+        field: &'static str,
+    ) -> Result<Vec<(TableRef, ColumnName)>, LawError> {
+        let columns = self.read(field, "a list of table columns", |value| {
+            let Value::Inputs(inputs) = value else { return None };
+            let column = |input: &Input| Some((input.table.clone(), input.column.clone()?));
+            inputs.iter().map(column).collect::<Option<Vec<_>>>()
+        })?;
+        Ok(columns.unwrap_or_default())
+    }
+
     pub(crate) fn table(
         &mut self,
         table: &'static str,
@@ -258,5 +301,20 @@ mod tests {
         assert_reads_optional("by", columns, "a column list", |args| args.optional_columns("by"));
         let pairs = (Value::pairs(&[("a", "x")]), vec![(name("a"), name("x"))], Vec::new());
         assert_reads_optional("by", pairs, "a key map", |args| args.key_map("by"));
+        let web = TableRef { schema: None, name: RelationName::new("web") };
+        let whole = vec![Input { table: web.clone(), column: None }];
+        let summed = vec![Input { table: web.clone(), column: Some(name("amount")) }];
+        let inputs = (Value::Inputs(summed.clone()), summed.clone(), Vec::new());
+        assert_reads_optional("more", inputs, "a list of inputs", |args| args.inputs("more"));
+        let tables = (Value::Inputs(whole.clone()), vec![web.clone()], Vec::new());
+        assert_reads_optional("more", tables, "a list of tables", |args| args.tables("more"));
+        let columns = (Value::Inputs(summed.clone()), vec![(web, name("amount"))], Vec::new());
+        assert_reads_optional("more", columns, "a list of table columns", |args| {
+            args.table_columns("more")
+        });
+
+        let more = |inputs| Call::new(LawName::new("law")).with("more", Value::Inputs(inputs));
+        assert!(Args::new(&more(summed)).tables("more").is_err());
+        assert!(Args::new(&more(whole)).table_columns("more").is_err());
     }
 }

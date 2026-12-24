@@ -449,6 +449,31 @@ input row count with the sum of that output column. In the example, the law
 matches `payments.order_id` to the result property `orderId` and checks the
 reported `paymentCount` for each order.
 
+A query law can add the totals of several tables. TypeScript lists the other
+tables in `plus`. A sum also names the column of each table.
+
+```ts
+law.preservesSum(storeOrders, {
+  input: "amount",
+  plus: [{ table: webOrders, input: "amount" }],
+  output: "total",
+})
+law.preservesCount(storeOrders, { plus: [webOrders] })
+```
+
+Rust adds them with `plus_sum` and `plus_rows`.
+
+```rust
+let web_sum = CountOptions::default().plus_sum("web_orders", "amount");
+let web_rows = CountOptions::default().plus_rows("web_orders");
+let laws = [
+    preserves_sum("store_orders", "amount", column("total"), web_sum),
+    preserves_count("store_orders", web_rows),
+];
+```
+
+With `by`, every input table needs the key column. An axiom takes one input.
+
 ### Compile-time feedback in TypeScript
 
 Changing a projection should flag affected laws during editing, before the

@@ -430,7 +430,10 @@ const AXIOM_MESSAGES: &str = r#"
 table = "users"; columns = ["id"] | missing field `kind`
 kind = 1; table = "users" | invalid type for `kind`: expected a string
 kind = "uniq"; table = "users" | unknown variant `uniq`, expected one of `unique`, `not_null`, `preserves_sum`, `preserves_count`, `foreign_key`, `no_overlap`, `at_most_once`, `at_least_once`, `finite`
-kind = "preserves_sum"; table = "users" | unknown field `table`, expected one of `input_table`, `input_schema`, `input_column`, `output_column`, `by`, `filtered`, `output_table`, `output_schema`
+kind = "preserves_sum"; table = "users" | unknown field `table`, expected one of `input_table`, `input_schema`, `input_column`, `more_inputs`, `output_column`, `by`, `filtered`, `output_table`, `output_schema`
+kind = "preserves_sum"; more_inputs = "web" | invalid type for `more_inputs`: expected an array of tables
+kind = "preserves_sum"; more_inputs = [{ table = "web" }] | missing field `column`
+kind = "preserves_count"; more_inputs = [{ table = "web", column = "id" }] | unknown field `column`, expected `table` or `schema`
 kind = "unique"; table = "users"; columns = ["id"]; sorted = true | unknown field `sorted`, expected one of `columns`, `nulls_distinct`, `table`, `schema`
 kind = "unique"; table = "users" | missing field `columns`
 kind = "not_null"; column = "id" | missing field `table`
@@ -540,10 +543,18 @@ kind = "at_most_once"; input_table = "transactions"; output_table = "blocks"; fi
   `at_most_once`: `filtered = true` cannot be used in an axiom
 kind = "at_least_once"; input_table = "transactions"; output_table = "blocks"; filtered = true
   `at_least_once`: `filtered = true` cannot be used in an axiom
+kind = "preserves_sum"; input_table = "orders"; input_column = "amount"; more_inputs = [{ table = "blocks", column = "tx_count" }]; output_table = "out"; output_column = "total"
+  `preserves_sum`: an axiom takes one input. Join inputs with `+` only in a query law
+kind = "preserves_count"; input_table = "transactions"; more_inputs = [{ table = "orders" }]; output_table = "blocks"
+  `preserves_count`: an axiom takes one input. Join inputs with `+` only in a query law
+kind = "at_most_once"; input_table = "transactions"; more_inputs = [{ schema = "analytics", table = "candles" }]; output_table = "blocks"
+  `at_most_once`: an axiom takes one input. Join inputs with `+` only in a query law
+kind = "at_least_once"; input_table = "transactions"; more_inputs = [{ table = "orders" }]; output_table = "blocks"
+  `at_least_once`: an axiom takes one input. Join inputs with `+` only in a query law
 "#;
 
 #[test]
-fn law_axioms_on_mistyped_or_repeated_columns_or_with_filtered_totals_are_refused() {
+fn law_axioms_on_mistyped_or_repeated_columns_or_with_filtered_or_added_totals_are_refused() {
     let law_tables = schema_toml(LAW_TABLES);
     for [axiom, message] in cases(REFUSED_LAW_AXIOMS) {
         let err = schema_err(&with_axioms(&law_tables, &[axiom]));

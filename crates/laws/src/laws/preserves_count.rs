@@ -3,7 +3,7 @@ use sqlws_ir::{CellValue, Numeric, SqlType};
 use crate::call::Value;
 use crate::counts::{
     BY_FILTERED, CountKind, KeyedCase, KeyedRows, NumericCase, QueryCase, TableCase, Tables,
-    filtered,
+    TwoTableCase, filtered,
 };
 use crate::example::{Example, ExampleTable};
 use crate::law::LawDoc;
@@ -15,7 +15,7 @@ pub(crate) struct PreservesCount;
 impl CountKind for PreservesCount {
     const DOC: LawDoc = LawDoc {
         name: "preserves_count",
-        meaning: "The output has as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` equals that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the count holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s.",
+        meaning: "The output has as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` equals that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the count holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. Join several tables with `+` to add their row counts, under the rules `preserves_sum` gives for several inputs. `input_table` resolves like `preserves_sum`'s.",
     };
     const COMPARE: Compare = Compare::Equal;
 
@@ -30,6 +30,8 @@ impl CountKind for PreservesCount {
         examples.extend(by_two_keys_examples());
         examples.extend(by_numeric_key_examples().into_iter().flatten());
         examples.extend(TRANSACTIONS.by_filtered_examples("block_hash", BY_FILTERED_CASES));
+        examples.extend(TRANSACTIONS.two_table_examples(&counting, TWO_TABLES));
+        examples.extend(TRANSACTIONS.two_table_examples(&TRANSACTIONS.summing(), TWO_TABLE_SUMS));
         examples
     }
 }
@@ -73,6 +75,19 @@ const WHERE_WITHOUT_FILTERED: &[QueryCase] =
     &[("where_without_filtered", &[[Some(1), Some(1)], [Some(2), Some(0)]], &[Some(1)], false)];
 
 const BY_FILTERED_CASES: &[QueryCase] = &[BY_FILTERED, ("by_filtered_empty", &[], &[], true)];
+
+const TWO_TABLES: &[TwoTableCase] = &[
+    ("two_tables_empty", &[], &[], &[], true),
+    ("two_tables_one_empty", &[], &[1], &[None], true),
+    ("two_tables_duplicate_rows", &[1], &[1, 1], &[Some(7), Some(7), None], true),
+    ("two_tables_lost_row", &[1], &[1], &[Some(7)], false),
+];
+
+const TWO_TABLE_SUMS: &[TwoTableCase] = &[
+    ("two_tables_null_sum_reads_as_zero", &[], &[], &[None], true),
+    ("two_tables_sum_equals_rows", &[1], &[1, 1], &[Some(3)], true),
+    ("two_tables_one_counted_twice", &[1], &[1], &[Some(3)], false),
+];
 
 const B1: Option<&str> = Some("b1");
 const B2: Option<&str> = Some("b2");

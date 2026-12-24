@@ -198,6 +198,32 @@ test("extracted UUID keys and constraints support proofs", async () => {
   ])
 })
 
+test("totals over two tables fail when the query subtracts or leaves out a table", async () => {
+  const storeOrders = pgTable("store_orders", { customerId: integer("customer_id"), amount: numeric() })
+  const webOrders = pgTable("web_orders", { customerId: integer("customer_id"), paid: integer() })
+  const verifier = await sqlws.fromDrizzle({ tables: { storeOrders, webOrders } })
+  const total = (operator: "+" | "-") => `
+    SELECT COALESCE((SELECT SUM(amount) FROM store_orders), 0) ${operator}
+      COALESCE((SELECT SUM(paid) FROM web_orders), 0) AS total,
+      (SELECT COUNT(*) FROM store_orders) + (SELECT COUNT(*) FROM web_orders) AS orders`
+  const check = (query: string) =>
+    verifier.verifySql(query, (law) => [
+      law.preservesSum(storeOrders, { input: "amount", output: "total", plus: [{ table: webOrders, input: "paid" }] }),
+      law.preservesCount(storeOrders, { output: "orders", plus: [webOrders] }),
+    ])
+  assert.deepEqual(statuses(await check(total("+"))), ["proven", "proven"])
+  assert.deepEqual(statuses(await check(total("-"))), ["violated", "proven"])
+
+  const rows = await verifier.verifySql(
+    "SELECT customer_id, amount FROM store_orders UNION ALL SELECT customer_id, paid FROM web_orders",
+    (law) => [
+      law.preservesCount(storeOrders, { plus: [webOrders], by: { input: "customerId", output: "customer_id" } }),
+      law.preservesCount(storeOrders),
+    ],
+  )
+  assert.deepEqual(statuses(rows), ["proven", "violated"])
+})
+
 test("a batch keeps the case names in order around a violation", async () => {
   const verifier = await sqlws.fromDrizzle({ tables: { orders, payments } })
   const cases = { counted: orderReport(), rows: orderReportCountingRows() }

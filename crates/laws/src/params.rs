@@ -39,15 +39,30 @@ impl Forms {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Param {
-    Table { table: &'static str, schema: &'static str },
-    TableColumn { table: &'static str, schema: &'static str, column: &'static str },
+    Table {
+        table: &'static str,
+        schema: &'static str,
+    },
+    TableColumn {
+        table: &'static str,
+        schema: &'static str,
+        column: &'static str,
+    },
     Column(&'static str),
     Columns(&'static str),
     Output(&'static str),
     Reference(&'static str),
-    Keyword { field: &'static str, choices: &'static [&'static str] },
+    Keyword {
+        field: &'static str,
+        choices: &'static [&'static str],
+    },
     Flag(&'static str),
     KeyMap(&'static str),
+    /// Inputs joined by `+`. `first` declares the first input, and the field `rest` holds the others.
+    Inputs {
+        first: &'static Param,
+        rest: &'static str,
+    },
     Arrow(&'static Param, &'static Param),
     OptionalArrow(&'static Param, &'static Param),
 }
@@ -63,6 +78,7 @@ impl Param {
             Self::Output(_) => format!("{} = N or name [type], ...", OutputContract::WIDTH_KEY),
             Self::Flag(name) => format!("{name} = true"),
             Self::KeyMap(name) => format!("{name} = (a -> b)"),
+            Self::Inputs { first, .. } => format!("{}[ + ...]", first.syntax()),
             Self::Arrow(from, to) => format!("{} -> {}", from.syntax(), to.syntax()),
             Self::OptionalArrow(from, to) => format!("{}[ -> {}]", from.syntax(), to.syntax()),
         }
@@ -80,6 +96,7 @@ impl Param {
             | Self::TableColumn { .. }
             | Self::Flag(_)
             | Self::KeyMap(_)
+            | Self::Inputs { .. }
             | Self::Arrow(..)
             | Self::OptionalArrow(..) => self.syntax(),
         }
@@ -98,6 +115,7 @@ impl Param {
             | Self::KeyMap(name) => {
                 vec![name]
             }
+            Self::Inputs { first, rest } => [first.fields(), vec![rest]].concat(),
             Self::Arrow(from, to) | Self::OptionalArrow(from, to) => {
                 [from.fields(), to.fields()].concat()
             }
@@ -172,7 +190,7 @@ mod tests {
         let preserves_sum = Params { options: &[], ..law_params("preserves_sum") };
         assert_eq!(
             preserves_sum.syntax("preserves_sum"),
-            "preserves_sum([input_schema.]input_table.input_column -> output_column)"
+            "preserves_sum([input_schema.]input_table.input_column[ + ...] -> output_column)"
         );
         assert_eq!(
             law_params("foreign_key").syntax("foreign_key"),
@@ -211,7 +229,7 @@ mod tests {
         );
         assert_eq!(
             preserves_sum.fields(Form::Law),
-            ["input_table", "input_schema", "input_column", "output_column"]
+            ["input_table", "input_schema", "input_column", "more_inputs", "output_column"]
         );
         assert_eq!(
             TABLE_AND_KEY_MAP.fields(Form::Law),

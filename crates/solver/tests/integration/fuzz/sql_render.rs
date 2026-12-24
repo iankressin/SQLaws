@@ -431,11 +431,19 @@ fn render_literal(literal: &Literal) -> String {
         Literal::Timestamp(at) => format!("TIMESTAMP '{}'", duckdb_timestamp_text(*at, "")),
         Literal::TimestampTz(at) => format!("TIMESTAMPTZ '{}'", duckdb_timestamp_text(*at, "+00")),
         Literal::Numeric(numeric) => {
-            let scale = match numeric {
-                Numeric::Finite(decimal) => decimal.fractional_digits(),
-                Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN => 0,
+            let text = numeric.to_string();
+            // DuckDB: COALESCE and CASE over two DECIMAL(38) types keep the smaller scale and round
+            // to it, so a literal is only as wide as its digits.
+            let ty = match numeric {
+                Numeric::Finite(decimal) => {
+                    let width = text.bytes().filter(u8::is_ascii_digit).count();
+                    format!("DECIMAL({width}, {})", decimal.fractional_digits())
+                }
+                Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN => {
+                    duckdb_decimal_type_name(0)
+                }
             };
-            format!("CAST('{numeric}' AS {})", duckdb_decimal_type_name(scale))
+            format!("CAST('{text}' AS {ty})")
         }
     }
 }

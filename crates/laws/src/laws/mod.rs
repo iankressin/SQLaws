@@ -228,6 +228,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::call::Input;
     use crate::counts::filtered;
     use crate::host::HostError;
     use crate::law::FilterRefusal;
@@ -330,6 +331,11 @@ mod tests {
 
     fn by(call: Call, pairs: &[(&str, &str)]) -> Call {
         call.with("by", Value::pairs(pairs))
+    }
+
+    fn plus(call: Call, table: &str, column: Option<&str>) -> Call {
+        let table = TableRef::of(&TableName::public(table));
+        call.with("more_inputs", Value::Inputs(vec![Input { table, column: column.map(name) }]))
     }
 
     fn table_t() -> Fixture {
@@ -700,7 +706,15 @@ mod tests {
             by_null_key_only_in_input by_null_key_only_in_output by_lost_key by_extra_key \
             by_extra_zero_key by_two_keys_match by_two_keys_mismatch \
             by_int_and_numeric_keys_match by_int_and_numeric_keys_differ \
-            by_filtered_skips_null_and_false by_filtered_empty";
+            by_filtered_skips_null_and_false by_filtered_empty \
+            two_tables_empty two_tables_one_empty two_tables_all_null two_tables_one_null \
+            two_tables_null_total two_tables_duplicate_rows two_tables_int_and_numeric \
+            two_tables_one_left_out two_columns_skip_null_cells two_columns_summed_per_row \
+            one_input_twice_counts_twice one_input_twice_counted_once two_tables_filtered \
+            two_tables_where_without_filtered by_two_tables_empty by_two_tables_key_in_each_only \
+            by_two_tables_same_key by_two_tables_null_total by_two_tables_null_keys \
+            by_two_tables_lost_key_of_the_second by_two_tables_lost_key_of_the_first \
+            by_two_tables_extra_key";
         assert_eq!(names("preserves_sum"), words(preserves_sum_examples));
     }
 
@@ -721,8 +735,12 @@ mod tests {
             by(input("child"), &[("id", "id"), ("note", "note")]),
             by(input("parent"), &[("id", "id")]),
             by(input("parent"), &[("id", "id"), ("label", "note")]),
+            plus(input("child"), "parent", Some("id")),
+            by(plus(input("child"), "parent", Some("id")), &[("id", "id")]),
         ];
         assert_eq!(pair.candidates("preserves_sum"), offered);
+        let axioms = pair.site(AXIOM, |site| candidates(&law("preserves_sum"), site)).unwrap();
+        assert_eq!(axioms, offered[..6]);
     }
 
     fn keyed_chain() -> Fixture {
@@ -824,6 +842,87 @@ mod tests {
             (
                 by_token_and_hash,
                 format!("key token = {{k0}}, hash = {{k1}}: COUNT(*) = {{#output}}, {input}"),
+            ),
+        ]);
+    }
+
+    fn two_shops() -> Fixture {
+        let tables = [
+            "store: customer_id int, amount int, placed_on date, region text",
+            "web: customer_id int, amount numeric, placed_on date, region int",
+            "out: customer_id int, region text, total numeric",
+        ];
+        fixture(&tables, "out")
+    }
+
+    #[test]
+    fn several_inputs_print_with_plus_and_say_every_total() {
+        let shops = two_shops();
+        let sum = plus(preserves_sum("store", "amount", "total"), "web", Some("amount"));
+        let count = plus(
+            Call::new(law("preserves_count")).with("input_table", Value::table("store")),
+            "web",
+            None,
+        );
+        let sums = "preserves_sum(public.store.amount + public.web.amount -> total";
+        let customer = [("customer_id", "customer_id")];
+        shops.assert_labels(&[
+            (LAW, &sum, format!("{sums})")),
+            (
+                LAW,
+                &filtered(by(sum.clone(), &customer)),
+                format!("{sums}, by = customer_id, filtered = true)"),
+            ),
+            (LAW, &count, "preserves_count(public.store + public.web)".to_owned()),
+        ]);
+        let totals =
+            "SUM(total) = {#output}, SUM(public.store.amount) + SUM(public.web.amount) = {#input}";
+        assert_eq!(shops.probe(LAW, &sum).says, says(totals));
+        let keyed = shops.claim(LAW, &by(sum, &customer)).probes;
+        assert_eq!(keyed.len(), 3);
+        assert!(
+            keyed
+                .iter()
+                .all(|probe| probe.says == says(&format!("key customer_id = {{k0}}: {totals}")))
+        );
+    }
+
+    #[test]
+    fn several_inputs_are_refused_in_an_axiom_and_for_a_bad_later_input() {
+        let sum = || preserves_sum("store", "amount", "total");
+        let counting = || Call::new(law("at_most_once")).with("input_table", Value::table("store"));
+        let context = TypeContext::PreservesSumInputColumn;
+        let (expected, actual) = (SqlType::Int, SqlType::Date);
+        let in_axiom = |name| LawError::SeveralInputsInAxiom { law: law(name) };
+        let nope = TableRef::of(&TableName::public("nope"));
+        let web_sum = || plus(sum(), "web", Some("amount"));
+        let region = |input_type| LawError::KeyTypeMismatch {
+            law: law("preserves_sum"),
+            input: name("region"),
+            input_type,
+            output: name("region"),
+            output_type: SqlType::Text,
+        };
+        two_shops().assert_refuses(vec![
+            (AXIOM, web_sum(), in_axiom("preserves_sum")),
+            (AXIOM, plus(counting(), "web", None), in_axiom("at_most_once")),
+            (LAW, plus(sum(), "nope", Some("amount")), HostError::UnknownTable(nope).into()),
+            (LAW, plus(sum(), "web", Some("nope")), unknown_column("web", "nope")),
+            (
+                LAW,
+                plus(sum(), "web", Some("placed_on")),
+                IrError::TypeMismatch { expected, actual, context }.into(),
+            ),
+            (LAW, by(web_sum(), &[("region", "region")]), region(SqlType::Int)),
+            (
+                LAW,
+                plus(sum(), "web", None),
+                wrong_kind("preserves_sum", "more_inputs", "a list of table columns"),
+            ),
+            (
+                LAW,
+                plus(counting(), "web", Some("amount")),
+                wrong_kind("at_most_once", "more_inputs", "a list of tables"),
             ),
         ]);
     }

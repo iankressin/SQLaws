@@ -104,7 +104,7 @@ fn unknown_column(name: &str) -> FrontendError {
     FrontendError::Ir { source, span: None }
 }
 
-const EQUIVALENT_LAWS: [[&str; 3]; 20] = [
+const EQUIVALENT_LAWS: [[&str; 3]; 22] = [
     ["unique(id)", "kind = 'unique'\ncolumns = ['id']", SELECT_ORDERS],
     [
         "unique(id, amount, nulls_distinct = true)",
@@ -130,6 +130,20 @@ const EQUIVALENT_LAWS: [[&str; 3]; 20] = [
          by = [['order_id', 'id']]",
         "SELECT o.id, COUNT(p.order_id) AS payment_count FROM orders o \
          LEFT JOIN payments p ON o.id = p.order_id GROUP BY o.id",
+    ],
+    [
+        "preserves_sum(orders.amount + billing.orders.amount -> total)",
+        "kind = 'preserves_sum'\ninput_table = 'orders'\ninput_column = 'amount'\n\
+         more_inputs = [{ schema = 'billing', table = 'orders', column = 'amount' }]\n\
+         output_column = 'total'",
+        "SELECT COALESCE((SELECT SUM(amount) FROM orders), 0) \
+         + COALESCE((SELECT SUM(amount) FROM billing.orders), 0) AS total",
+    ],
+    [
+        "preserves_count(orders + payments, by = amount)",
+        "kind = 'preserves_count'\ninput_table = 'orders'\n\
+         more_inputs = [{ table = 'payments' }]\nby = [['amount', 'amount']]",
+        "SELECT amount FROM orders UNION ALL SELECT amount FROM payments",
     ],
     [
         "preserves_count(orders, filtered = true)",

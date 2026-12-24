@@ -17,16 +17,24 @@ pub(crate) struct Filtered {
     kept: Vec<ScalarExpression>,
 }
 
+/// The `WHERE` that `filtered = true` reads for an input.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum WhereOf {
+    TopLevel,
+    /// The `SELECT` whose `FROM` reads the input's table, at any depth.
+    ReadingSelect,
+}
+
 impl Filtered {
     pub(crate) fn bind(
         law: &LawName,
         site: &Site<'_>,
         input: &Relation<'_>,
-        wanted: bool,
+        wanted: Option<WhereOf>,
     ) -> Result<Self, LawError> {
-        if !wanted {
+        let Some(place) = wanted else {
             return Ok(Self::default());
-        }
+        };
         if site.form == Form::Axiom {
             let reason = FilterRefusal::InAxiom;
             return Err(LawError::FilteredRefused { law: law.clone(), reason });
@@ -40,7 +48,11 @@ impl Filtered {
             let reason = FilterRefusal::ReadsTableTwice { table: table.clone(), scans };
             return Err(LawError::FilteredRefused { law: law.clone(), reason });
         }
-        let Some((rows, predicate)) = query_where(plan) else {
+        let found = match place {
+            WhereOf::TopLevel => query_where(plan),
+            WhereOf::ReadingSelect => reading_where(plan, table),
+        };
+        let Some((rows, predicate)) = found else {
             return Ok(Self::default());
         };
         let Some(scope) = input_scope(rows, table) else {
@@ -118,6 +130,18 @@ fn query_where(plan: &RelationalExpression) -> Option<(&RelationalExpression, &S
     }
 }
 
+// SQL: the WHERE of a SELECT filters its FROM rows. HAVING and an outer SELECT filter other rows, so
+// no table scan is directly below their conditions.
+fn reading_where<'p>(
+    plan: &'p RelationalExpression,
+    table: &TableName,
+) -> Option<(&'p RelationalExpression, &'p ScalarExpression)> {
+    plan.nodes().into_iter().find_map(|node| {
+        let RelationalExpression::Filter { input, predicate } = node else { return None };
+        input_scope(input, table).map(|_| (input.as_ref(), predicate))
+    })
+}
+
 fn input_scope(rows: &RelationalExpression, table: &TableName) -> Option<TableQualifier> {
     match rows {
         RelationalExpression::Scan { table: scanned, alias } if scanned == table => {
@@ -170,12 +194,20 @@ mod tests {
     }
 
     fn bind(plan: RelationalExpression, form: Form, wanted: bool) -> Result<Filtered, LawError> {
+        bind_place(plan, form, wanted.then_some(WhereOf::TopLevel))
+    }
+
+    fn bind_place(
+        plan: RelationalExpression,
+        form: Form,
+        place: Option<WhereOf>,
+    ) -> Result<Filtered, LawError> {
         let catalog = catalog();
         let host = PublicHost { catalog: &catalog };
         let subject = Relation::from_plan(&catalog, plan).unwrap();
         let site = Site { subject: &subject, host: &host, form };
         let input = table_relation(&catalog, "transactions");
-        Filtered::bind(&law("preserves_count"), &site, &input, wanted)
+        Filtered::bind(&law("preserves_count"), &site, &input, place)
     }
 
     fn input_filtered_by(conditions: Vec<ScalarExpression>) -> RelationalExpression {
@@ -313,6 +345,59 @@ mod tests {
             if expected.is_empty() {
                 assert_eq!(rows.table(), Some(&TableName::public("transactions")));
             }
+            assert_eq!(rows.into_plan(), input_filtered_by(expected));
+        }
+    }
+
+    #[test]
+    fn the_reading_select_keeps_its_own_where_at_any_depth() {
+        let named = |plan, alias| RelationalExpression::Rename {
+            input: Box::new(plan),
+            alias: RelationName::new(alias),
+        };
+        let hashes = || select_hash(scan("transactions", None), None);
+        let positive = || filter(scan("transactions", None), gt(column("status"), int(0)));
+        let blocks =
+            || select_hash(filter(scan("blocks", None), gt(column("number"), int(7))), None);
+        let beside_blocks = |plan| {
+            let on = eq(qualified("t", "hash"), qualified("b", "hash"));
+            let join = RelationalExpression::Join {
+                kind: JoinKind::Inner,
+                left: Box::new(named(plan, "t")),
+                right: Box::new(named(blocks(), "b")),
+                on: on.clone(),
+            };
+            select_hash(filter(join, on), Some("t"))
+        };
+        let union = RelationalExpression::UnionAll {
+            left: Box::new(blocks()),
+            right: Box::new(select_hash(positive(), None)),
+        };
+        let outer_where = |plan| {
+            let present = unary(UnaryOp::IsNotNull, qualified("t", "hash"));
+            select_hash(filter(named(plan, "t"), present), Some("t"))
+        };
+        let having =
+            |input, predicate| named(status_counts_having(input, None, Some(predicate)), "groups");
+        let (status, number) = (qualified("t", "status"), qualified("b", "number"));
+        let mixed = binary(BinaryOp::And, eq(status, int(1)), gt(number, int(0)));
+        let is_positive = || vec![gt(input_column("status"), int(0))];
+        let catalog = catalog();
+        let cases = [
+            (select_hash(positive(), None), is_positive()),
+            (beside_blocks(select_hash(positive(), None)), is_positive()),
+            (beside_blocks(outer_where(select_hash(positive(), None))), is_positive()),
+            (beside_blocks(outer_where(hashes())), vec![]),
+            (union, is_positive()),
+            (having(positive(), gt(column("n"), int(1))), is_positive()),
+            (having(scan("transactions", None), eq(column("status"), int(1))), vec![]),
+            (where_on_join(JoinKind::Inner, mixed), vec![eq(input_column("status"), int(1))]),
+            (blocks(), vec![]),
+        ];
+
+        for (query, expected) in cases {
+            let filtered = bind_place(query, Form::Law, Some(WhereOf::ReadingSelect)).unwrap();
+            let rows = filtered.apply(table_relation(&catalog, "transactions")).unwrap();
             assert_eq!(rows.into_plan(), input_filtered_by(expected));
         }
     }

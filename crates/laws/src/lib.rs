@@ -15,7 +15,7 @@ mod site;
 #[cfg(test)]
 mod testing;
 
-pub use call::{Call, Value};
+pub use call::{Call, Input, Value};
 pub mod calls {
     pub use crate::counts::Comparison;
     pub use crate::laws::{

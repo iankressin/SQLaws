@@ -20,8 +20,16 @@ impl Table<SqlNames> for Relation {
 
 #[derive(Debug)]
 #[napi(object, object_to_js = false)]
+pub struct AddedInput {
+    pub table: Relation,
+    pub column: Option<String>,
+}
+
+#[derive(Debug)]
+#[napi(object, object_to_js = false)]
 pub struct Count {
     pub input: Relation,
+    pub plus: Option<Vec<AddedInput>>,
     pub output: Option<String>,
     pub by: Option<Vec<(String, String)>>,
     pub filtered: Option<bool>,
@@ -32,6 +40,12 @@ impl Count {
         let mut options = CountOptions::default();
         if let Some(name) = self.output {
             options = options.output(column(&name));
+        }
+        for AddedInput { table, column } in self.plus.into_iter().flatten() {
+            options = match column {
+                Some(column) => options.plus_sum(table, column.as_str()),
+                None => options.plus_rows(table),
+            };
         }
         for (key, label) in self.by.into_iter().flatten() {
             options = options.by(key.as_str(), column(&label));
