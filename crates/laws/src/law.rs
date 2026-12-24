@@ -4,6 +4,7 @@ use crate::call::{Args, Call};
 use crate::example::{Example, QueryCase};
 use crate::host::{HostError, TableRef};
 use crate::params::{Form, Params};
+use crate::relation::Relation;
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
 
@@ -46,6 +47,10 @@ pub(crate) trait Law: Sized {
         Ok(None)
     }
     fn probes(&self, site: &Site<'_>) -> Result<Vec<Probe>, LawError>;
+    /// The rows that [`World::with_counted`] must hold, one relation for each aggregate.
+    fn counted<'c>(&self, _site: &Site<'c>) -> Result<Vec<Relation<'c>>, LawError> {
+        Ok(Vec::new())
+    }
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError>;
     fn candidates(site: &Site<'_>) -> Vec<Call>;
     fn examples() -> Vec<Example>;
@@ -95,6 +100,14 @@ pub enum LawError {
     NotNumeric { law: LawName, column: ColumnName, actual: SqlType },
     #[error("`{law}`: `filtered = true` {reason}")]
     FilteredRefused { law: LawName, reason: FilterRefusal },
+    #[error("`{law}`: `{field}` cannot be used in an axiom")]
+    OptionInAxiom { law: LawName, field: &'static str },
+    #[error("`{law}`: `{output}` reads no aggregate, so no rows are behind it")]
+    ReadsNoAggregate { law: LawName, output: ColumnName },
+    #[error(
+        "`{law}`: `{output}` aggregates the result of another aggregate, so its rows cannot be compared"
+    )]
+    NestedAggregate { law: LawName, output: ColumnName },
     #[error("`{law}`: key `{input}` is {input_type}, but `{output}` is {output_type}")]
     KeyTypeMismatch {
         law: LawName,
@@ -165,7 +178,9 @@ mod tests {
 
     use sqlws_ir::SqlType::{Date, Int, Text, Timestamp};
 
-    use super::LawError::{BoundTypeMismatch, KeyTypeMismatch, NotNumeric, NotSummable};
+    use super::LawError::{
+        BoundTypeMismatch, KeyTypeMismatch, NotNumeric, NotSummable, OptionInAxiom,
+    };
     use super::*;
     use crate::testing::name;
 
@@ -208,6 +223,10 @@ mod tests {
             (
                 NotNumeric { law: LawName::new("finite"), column: name("label"), actual: Text },
                 "`finite`: `label` is TEXT, but the law needs INT or NUMERIC",
+            ),
+            (
+                OptionInAxiom { law: LawName::new("no_overlap"), field: "option" },
+                "`no_overlap`: `option` cannot be used in an axiom",
             ),
         ];
         for (error, text) in cases {

@@ -22,10 +22,12 @@ use crate::host::TableRef;
 use crate::label::label;
 use crate::law::{DuckDb, Evidence, Law, LawDoc, LawError, QueryInput};
 use crate::params::{Form, Forms, Params};
+use crate::relation::Relation;
 use crate::shared::world::World;
 use crate::site::Site;
 
 type Checks = (Option<Prerequisite>, Vec<Probe>);
+type Counted = for<'c> fn(&mut Args<'_>, &Site<'c>) -> Result<Vec<Relation<'c>>, LawError>;
 
 pub use finite::check_finite as finite;
 pub use foreign_key::foreign_key;
@@ -59,6 +61,7 @@ pub(crate) struct LawDef {
     pub(crate) evidence: Evidence,
     pub(crate) accepts_operands: fn(&[ColumnName], &Row) -> bool,
     pub(crate) probes: fn(&mut Args<'_>, &Site<'_>) -> Result<Checks, LawError>,
+    pub(crate) counted: Counted,
     pub(crate) holds: fn(&mut Args<'_>, &Site<'_>, &World<'_>) -> Result<bool, LawError>,
     pub(crate) candidates: fn(&Site<'_>) -> Vec<Call>,
     pub(crate) examples: fn() -> Vec<Example>,
@@ -79,6 +82,7 @@ impl LawDef {
                 let law = L::bind(args, site)?;
                 Ok((law.prerequisite(site)?, law.probes(site)?))
             },
+            counted: |args, site| L::bind(args, site)?.counted(site),
             holds: |args, site, world| Ok(L::bind(args, site)?.holds(world)?),
             candidates: L::candidates,
             examples: L::examples,
@@ -191,6 +195,15 @@ pub fn bind(call: &Call, site: &Site<'_>) -> Result<Vec<Claim>, LawError> {
     Ok(vec![Claim { label, prerequisite, probes }])
 }
 
+/// The rows that [`World::with_counted`] must hold for [`holds`], one relation for each aggregate.
+///
+/// # Errors
+/// Returns [`LawError`] when the call does not fit the law's parameters or its site.
+pub fn counted<'c>(call: &Call, site: &Site<'c>) -> Result<Vec<Relation<'c>>, LawError> {
+    let def = entry(call.law())?;
+    bound(def, call, site, |args| (def.counted)(args, site))
+}
+
 /// # Errors
 /// Returns [`LawError`] when the call does not bind or the world lacks what the law reads.
 pub fn holds(call: &Call, site: &Site<'_>, world: &World<'_>) -> Result<bool, LawError> {
@@ -223,20 +236,21 @@ mod tests {
     use std::collections::BTreeMap;
 
     use sqlws_ir::{
-        ClaimLabel, ColumnRef, IrError, JoinKind, RelationName, SchemaName, SqlType, TypeContext,
-        validate_claim,
+        ClaimLabel, ColumnRef, IrError, JoinKind, RelationName, SchemaName, SqlType, TableInstance,
+        TypeContext, validate_claim,
     };
 
     use super::*;
     use crate::counts::filtered;
+    use crate::example::count_by;
     use crate::host::HostError;
     use crate::law::FilterRefusal;
     use crate::params::{Param, SubjectFields};
     use crate::shared::logic::always;
     use crate::shared::world::WorldError;
     use crate::testing::{
-        Fixture, LawSubject, PublicHost, fixture, law, name, plan_columns, says, table_instance,
-        table_relation,
+        Fixture, LawSubject, PublicHost, fixture, law, name, names as names_of, plan_columns, plus,
+        says, schema_catalog, table_instance, table_relation,
     };
 
     const LAW: Form = Form::Law;
@@ -921,6 +935,122 @@ mod tests {
         ]);
         candles().assert_refuses(cases);
         assert!(candles().bind(LAW, &open_to_close(&["blob", "live"])).is_ok());
+    }
+
+    fn behind(call: Call, output: &str) -> Call {
+        call.with("behind", Value::column(output))
+    }
+
+    /// Runs `run` on a query that adds up the rows of `candles` and of `spans`, each by `token`.
+    fn on_totals<T>(run: impl FnOnce(&Site<'_>) -> T) -> T {
+        let spans = "spans: token text, open_time int, close_time int, length text";
+        let catalog =
+            &schema_catalog(&["candles: token text, open_time int, close_time int", spans]);
+        let host = PublicHost { catalog };
+        let side = |table: &str, alias: &str| {
+            let counts = count_by(table, &["token"], None, "n");
+            Relation::from_plan(catalog, counts).unwrap().rename(&RelationName::new(alias)).unwrap()
+        };
+        let (left, right) = (side("candles", "a"), side("spans", "b"));
+        let total = plus(left.col(&name("n")).unwrap(), right.col(&name("n")).unwrap());
+        let (token, spans) = (left.col(&name("token")), right.col(&name("n")));
+        let items = [(total, "total"), (token.unwrap(), "token"), (spans.unwrap(), "spans")];
+        let items = items.map(|(expr, alias)| (expr, name(alias))).to_vec();
+        let joined = left.join(JoinKind::Inner, right, always()).unwrap();
+        run(&Site { subject: &joined.project(items).unwrap(), host: &host, form: LAW })
+    }
+
+    #[test]
+    fn no_overlap_behind_a_total_probes_the_rows_of_each_aggregate_apart() {
+        let label = "no_overlap(open_time, close_time, by = token, behind = total)";
+        let call = behind(open_to_close(&["token"]), "total");
+        on_totals(|site| {
+            let claims = bind(&call, site).unwrap();
+            let [claim] = claims.as_slice() else { panic!("one claim: {claims:#?}") };
+            assert_eq!(claim.label.text, label);
+            assert_eq!(claim.probes.len(), 4);
+            assert_eq!(validate_claim(site.subject.catalog(), claim), Ok(()));
+        });
+    }
+
+    #[test]
+    fn counted_lists_the_rows_of_each_aggregate_that_the_named_output_reads() {
+        let ranges = || no_overlap("open_time", "close_time");
+        let read = |site: &Site<'_>, output| {
+            let rows = counted(&behind(ranges(), output), site).unwrap();
+            let read = rows.iter().map(|rows| {
+                let scans = rows.plan().scanned_tables().into_iter().cloned().collect::<Vec<_>>();
+                (scans, rows.column_names())
+            });
+            read.collect::<Vec<_>>()
+        };
+        let rows_of = |table| {
+            (vec![TableName::public(table)], names_of(&["open_time", "close_time", "group_0"]))
+        };
+        on_totals(|site| {
+            assert_eq!(read(site, "total"), [rows_of("candles"), rows_of("spans")]);
+            assert_eq!(read(site, "spans"), [rows_of("spans")]);
+        });
+        candles().site(LAW, |site| assert!(counted(&ranges(), site).unwrap().is_empty()));
+    }
+
+    #[test]
+    fn no_overlap_behind_a_total_holds_when_no_group_of_one_aggregate_overlaps() {
+        let call = behind(no_overlap("open_time", "close_time"), "total");
+        let rows = |rows| table_instance("open_time close_time group_0", rows);
+        let verdict = |tables: &[TableInstance]| {
+            let (output, none) = (table_instance("total token", "9 a"), BTreeMap::new());
+            on_totals(|site| holds(&call, site, &World::new(&output, &none).with_counted(tables)))
+        };
+        for (first, second, expected) in [
+            ("", "", true),
+            ("1 5 a, 5 9 a", "1 5 a", true),
+            ("1 5 a, 1 5 b", "1 5 NULL, 1 5 a", true),
+            ("1 5 a, NULL 5 a, 3 3 a, 5 1 a", "", true),
+            ("", "1 5 a, 1 5 a", false),
+            ("1 5 a, 4 9 a", "", false),
+            ("", "1 5 NULL, 4 9 NULL", false),
+        ] {
+            assert_eq!(verdict(&[rows(first), rows(second)]), Ok(expected), "{first} / {second}");
+        }
+        let (output, none) = (table_instance("total token", ""), BTreeMap::new());
+        let missing = on_totals(|site| holds(&call, site, &World::new(&output, &none)));
+        assert_eq!(missing, Err(LawError::from(WorldError::MissingCountedRows)));
+    }
+
+    #[test]
+    fn no_overlap_behind_a_total_errors() {
+        let law = || law("no_overlap");
+        let unknown =
+            |text| LawError::Ir(IrError::UnknownColumn(ColumnRef::unqualified(name(text))));
+        let ranges = || no_overlap("open_time", "close_time");
+        let cases = [
+            (behind(ranges(), "nope"), unknown("nope")),
+            (
+                behind(ranges(), "token"),
+                LawError::ReadsNoAggregate { law: law(), output: name("token") },
+            ),
+            (behind(open_to_close(&["token", "token"]), "total"), duplicate("token")),
+            (
+                behind(no_overlap("open_time", "length"), "spans"),
+                LawError::NotOrderable {
+                    law: law(),
+                    column: name("length"),
+                    actual: SqlType::Text,
+                },
+            ),
+        ];
+        for (call, error) in cases {
+            assert_eq!(on_totals(|site| bind(&call, site)), Err(error), "{call:?}");
+        }
+        let missing =
+            on_totals(|site| bind(&behind(no_overlap("open_time", "length"), "total"), site));
+        assert_eq!(missing.unwrap_err().to_string(), "unknown column `length`");
+        candles().assert_refuses(vec![(
+            AXIOM,
+            behind(ranges(), "open_time"),
+            LawError::OptionInAxiom { law: law(), field: "behind" },
+        )]);
     }
 
     fn finite(column: &str) -> Call {

@@ -2,13 +2,15 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::{
     CellValue, CivilDate, ColumnName, Date, IrError, Message, Numeric, Piece, Probe, SqlType,
+    TableInstance,
 };
 
 use crate::call::{Args, Call, Value};
-use crate::example::{Example, ExampleTable, column, int_table, select_where, text};
+use crate::counted::rows_behind;
+use crate::example::{Example, ExampleTable, column, count_by, int_table, select_where, text};
 use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
-use crate::params::{Param, Params, SubjectFields};
+use crate::params::{Form, Param, Params, SubjectFields};
 use crate::relation::Relation;
 use crate::shared::eval::strictly_less;
 use crate::shared::keys::key_values;
@@ -28,9 +30,11 @@ pub(crate) struct NoOverlap {
     start: ColumnName,
     end: ColumnName,
     by: Vec<ColumnName>,
+    behind: Option<ColumnName>,
 }
 
 type Bounds<'a> = (&'a CellValue, &'a CellValue);
+type Compared<'c> = (Relation<'c>, Vec<ColumnName>);
 
 #[must_use]
 pub fn no_overlap(
@@ -48,11 +52,11 @@ pub fn no_overlap(
 impl Law for NoOverlap {
     const DOC: LawDoc = LawDoc {
         name: "no_overlap",
-        meaning: "No two output rows share overlapping half-open `[start, end)` ranges. With `by = (k1, k2)` (or `by = key`), ranges are checked within each key group, and `NULL` keys form one group (`IS NOT DISTINCT FROM`). An empty range `[x, x)`, an inverted range (`start > end`), and a range with a `NULL` bound overlap nothing. `start` and `end` must have compatible orderable types (`int`/`numeric`, `date`, `timestamp`, or `timestamptz`).",
+        meaning: "No two output rows share overlapping half-open `[start, end)` ranges. With `by = (k1, k2)` (or `by = key`), ranges are checked within each key group, and `NULL` keys form one group (`IS NOT DISTINCT FROM`). An empty range `[x, x)`, an inverted range (`start > end`), and a range with a `NULL` bound overlap nothing. With `behind = total`, the law compares the rows that feed the output column `total`, not the output rows: two rows are a pair when one aggregate adds both to the same output row. `start` and `end` must have compatible orderable types (`int`/`numeric`, `date`, `timestamp`, or `timestamptz`).",
     };
     const PARAMS: Params = Params {
         positional: &[Param::Column("start"), Param::Column("end")],
-        options: &[Param::Columns("by")],
+        options: &[Param::Columns("by"), Param::Column("behind")],
         subject: SubjectFields::TABLE,
     };
 
@@ -60,41 +64,47 @@ impl Law for NoOverlap {
         let start = args.column("start")?;
         let end = args.column("end")?;
         let by = args.optional_columns("by")?.unwrap_or_default();
-        let start_type = orderable_type(site.subject, &start)?;
-        let end_type = orderable_type(site.subject, &end)?;
-        if !keys_comparable(start_type, end_type) {
-            return Err(LawError::BoundTypeMismatch {
-                law: Self::name(),
-                start,
-                start_type,
-                end,
-                end_type,
-            });
+        let behind = args.optional_column("behind")?;
+        if behind.is_some() && site.form == Form::Axiom {
+            return Err(LawError::OptionInAxiom { law: Self::name(), field: "behind" });
         }
-        let by = bind_columns(site.subject, by)?;
-        Ok(Self { start, end, by })
+        let law = Self { start, end, by, behind };
+        let Some(output) = &law.behind else {
+            law.check_columns(site.subject)?;
+            return Ok(law);
+        };
+        for counted in rows_behind(&Self::name(), site.subject, output)? {
+            law.check_columns(&counted.rows)?;
+        }
+        Ok(law)
     }
 
     fn probes(&self, site: &Site<'_>) -> Result<Vec<Probe>, LawError> {
-        let rows = site.subject.clone().keep(&self.columns())?;
-        let pairs = two_rows(rows, |a, b| self.overlaps(a, b))?;
-        let says = self.sentence(&pairs)?;
-        Ok(pairs.into_probes(says))
+        let mut probes = Vec::new();
+        for (rows, keys) in self.compared(site)? {
+            let pairs = two_rows(rows, |a, b| self.overlaps(a, b, &keys))?;
+            let says = self.sentence(&pairs)?;
+            probes.extend(pairs.into_probes(says));
+        }
+        Ok(probes)
+    }
+
+    fn counted<'c>(&self, site: &Site<'c>) -> Result<Vec<Relation<'c>>, LawError> {
+        if self.behind.is_none() {
+            return Ok(Vec::new());
+        }
+        Ok(self.compared(site)?.into_iter().map(|(rows, _)| rows).collect())
     }
 
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError> {
-        let rows = world.subject();
-        let starts = cells(rows, &self.start)?;
-        let ends = cells(rows, &self.end)?;
-        let keys = row_keys(rows, &self.by)?;
-        let mut groups: BTreeMap<Vec<KeyCell>, Vec<Bounds<'_>>> = BTreeMap::new();
-        for ((start, end), key) in starts.into_iter().zip(ends).zip(keys) {
-            if strictly_less(start, end)? {
-                groups.entry(key).or_default().push((start, end));
-            }
+        if self.behind.is_none() {
+            return self.apart(world.subject(), &self.by);
         }
-        for ranges in groups.values() {
-            if any_overlap(ranges)? {
+        let own = self.columns().len();
+        for rows in world.counted()? {
+            let groups = rows.columns.iter().skip(own);
+            let keys: Vec<ColumnName> = self.by.iter().chain(groups).cloned().collect();
+            if !self.apart(rows, &keys)? {
                 return Ok(false);
             }
         }
@@ -115,6 +125,7 @@ impl Law for NoOverlap {
         examples.extend(mixed_examples().into_iter().flatten());
         examples.extend(date_examples().into_iter().flatten());
         examples.push(query_example());
+        examples.extend(behind_examples());
         examples
     }
 }
@@ -130,13 +141,66 @@ impl NoOverlap {
         columns
     }
 
+    fn check_columns(&self, rows: &Relation<'_>) -> Result<(), LawError> {
+        let start_type = orderable_type(rows, &self.start)?;
+        let end_type = orderable_type(rows, &self.end)?;
+        if !keys_comparable(start_type, end_type) {
+            return Err(LawError::BoundTypeMismatch {
+                law: Self::name(),
+                start: self.start.clone(),
+                start_type,
+                end: self.end.clone(),
+                end_type,
+            });
+        }
+        bind_columns(rows, self.by.clone())?;
+        Ok(())
+    }
+
+    /// Each set of rows to compare, with the columns that the two rows of a pair share.
+    fn compared<'c>(&self, site: &Site<'c>) -> Result<Vec<Compared<'c>>, LawError> {
+        let columns = self.columns();
+        let Some(output) = &self.behind else {
+            return Ok(vec![(site.subject.clone().keep(&columns)?, self.by.clone())]);
+        };
+        let counted = rows_behind(&Self::name(), site.subject, output)?.into_iter();
+        let compared = counted.map(|counted| {
+            let (rows, groups) = counted.keep(&columns)?;
+            Ok((rows, [self.by.as_slice(), &groups].concat()))
+        });
+        compared.collect()
+    }
+
+    fn apart(&self, rows: &TableInstance, keys: &[ColumnName]) -> Result<bool, WorldError> {
+        let starts = cells(rows, &self.start)?;
+        let ends = cells(rows, &self.end)?;
+        let keys = row_keys(rows, keys)?;
+        let mut groups: BTreeMap<Vec<KeyCell>, Vec<Bounds<'_>>> = BTreeMap::new();
+        for ((start, end), key) in starts.into_iter().zip(ends).zip(keys) {
+            if strictly_less(start, end)? {
+                groups.entry(key).or_default().push((start, end));
+            }
+        }
+        for ranges in groups.values() {
+            if any_overlap(ranges)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     // SQL: half-open ranges [s, e) overlap only when both are non-empty (s < e) and each starts
     // before the other ends; a NULL bound makes `<` UNKNOWN, which counts as no overlap.
-    fn overlaps(&self, a: &Relation<'_>, b: &Relation<'_>) -> Result<TwoValued, IrError> {
+    fn overlaps(
+        &self,
+        a: &Relation<'_>,
+        b: &Relation<'_>,
+        keys: &[ColumnName],
+    ) -> Result<TwoValued, IrError> {
         let (a_start, a_end) = (a.col(&self.start)?, a.col(&self.end)?);
         let (b_start, b_end) = (b.col(&self.start)?, b.col(&self.end)?);
         Ok(all([
-            same_columns(a, b, &self.by)?,
+            same_columns(a, b, keys)?,
             is_true(lt(a_start.clone(), a_end.clone())),
             is_true(lt(b_start.clone(), b_end.clone())),
             is_true(lt(a_start, b_end)),
@@ -324,4 +388,49 @@ fn query_example() -> Example {
         select_where("candles", "c", &["open_time", "close_time"], eq(column("interval"), int(60)));
     let name = "query_where_isolates_non_overlapping_interval";
     Example::new(name, vec![candles], out, ranges_call(), true).with_query(query)
+}
+
+fn behind_examples() -> Vec<Example> {
+    let example = |name, keys: &[&str], argument, rows: &[[Option<i128>; 4]], out, holds| {
+        let columns = ["period", "open_time", "close_time", "units"];
+        let readings = int_table("readings", columns, rows);
+        let call = ranges_call().with("behind", Value::column("total"));
+        let query = count_by("readings", keys, argument, "total");
+        Example::new(name, vec![readings], out, call, holds).with_query(query)
+    };
+    let total = |count| int_table("out", ["total"], &[[Some(count)]]);
+    let totals = |rows: &[[Option<i128>; 2]]| int_table("out", ["period", "total"], rows);
+    let (hour, day, one) = (Some(60), Some(1440), Some(1));
+    let (three, five, seven) = (Some(3), Some(5), Some(7));
+    let first = [hour, one, five, one];
+    vec![
+        example("behind_empty_table", &[], None, &[], total(0), true),
+        example("behind_null_bound", &[], None, &[first, [hour, None, five, one]], total(2), true),
+        example("behind_duplicate_row", &[], None, &[first, first], total(2), false),
+        example("behind_overlap", &[], None, &[first, [day, three, seven, one]], total(2), false),
+        example(
+            "behind_two_groups",
+            &["period"],
+            Some("units"),
+            &[first, [day, three, seven, one]],
+            totals(&[[hour, one], [day, one]]),
+            true,
+        ),
+        example(
+            "behind_null_keys_form_one_group_and_fail",
+            &["period"],
+            Some("units"),
+            &[[None, one, five, one], [None, three, seven, one]],
+            totals(&[[None, Some(2)]]),
+            false,
+        ),
+        example(
+            "behind_null_argument_is_not_counted",
+            &["period"],
+            Some("units"),
+            &[first, [hour, three, seven, None]],
+            totals(&[[hour, one]]),
+            true,
+        ),
+    ]
 }

@@ -104,7 +104,7 @@ fn unknown_column(name: &str) -> FrontendError {
     FrontendError::Ir { source, span: None }
 }
 
-const EQUIVALENT_LAWS: [[&str; 3]; 20] = [
+const EQUIVALENT_LAWS: [[&str; 3]; 21] = [
     ["unique(id)", "kind = 'unique'\ncolumns = ['id']", SELECT_ORDERS],
     [
         "unique(id, amount, nulls_distinct = true)",
@@ -160,6 +160,11 @@ const EQUIVALENT_LAWS: [[&str; 3]; 20] = [
         "no_overlap(starts_at, ends_at, by = plan_id)",
         "kind = 'no_overlap'\nstart = 'starts_at'\nend = 'ends_at'\nby = ['plan_id']",
         "SELECT plan_id, starts_at, ends_at FROM prices",
+    ],
+    [
+        "no_overlap(starts_at, ends_at, behind = total)",
+        "kind = 'no_overlap'\nstart = 'starts_at'\nend = 'ends_at'\nbehind = 'total'",
+        "SELECT plan_id, COUNT(*) AS total FROM prices GROUP BY plan_id",
     ],
     ["returns(columns = 2)", "kind = 'returns'\noutput = 2", SELECT_ORDERS],
     [

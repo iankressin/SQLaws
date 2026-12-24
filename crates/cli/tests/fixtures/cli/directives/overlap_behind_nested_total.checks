@@ -1,0 +1,1 @@
+-- check: schema_readings.toml => error: `total` aggregates the result of another aggregate

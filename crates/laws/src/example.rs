@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    Catalog, CellValue, ColumnDef, ColumnName, ColumnRef, IrError, ProjectionItem, RelationName,
-    RelationalExpression, Row, ScalarExpression, SqlType, TableInstance, TableName, TableSchema,
-    ZeroDivisorSite,
+    AggFunc, AggOp, AggregateExpression, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef,
+    IrError, ProjectionItem, RelationName, RelationalExpression, Row, ScalarExpression, SqlType,
+    TableInstance, TableName, TableSchema, ZeroDivisorSite,
 };
 
 use crate::call::Call;
@@ -139,6 +139,24 @@ pub(crate) fn select_where(
         .map(|&name| ProjectionItem { expr: column(name), alias: ColumnName::new(name) })
         .collect();
     RelationalExpression::Project { input: Box::new(filter), items }
+}
+
+/// Counts the rows of each group of `keys`, or only those whose `argument` is not `NULL`.
+pub(crate) fn count_by(
+    table: &str,
+    keys: &[&str],
+    argument: Option<&str>,
+    total: &str,
+) -> RelationalExpression {
+    let reference = |name: &str| ColumnRef::unqualified(ColumnName::new(name));
+    let op = argument
+        .map_or_else(AggOp::count_star, |argument| AggOp::of(AggFunc::Count, reference(argument)));
+    let scan = RelationalExpression::Scan { table: TableName::public(table), alias: None };
+    RelationalExpression::Aggregate {
+        input: Box::new(scan),
+        group_by: keys.iter().copied().map(reference).collect(),
+        aggregates: vec![AggregateExpression { op, alias: ColumnName::new(total) }],
+    }
 }
 
 pub(crate) fn column(name: &str) -> ScalarExpression {

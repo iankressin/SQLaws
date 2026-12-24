@@ -1,4 +1,4 @@
-use super::duck::{duckdb_judges, probe_row_counts};
+use super::duck::{counted_rows, duckdb_judges, probe_row_counts};
 use super::examples::{call_in, query_example};
 use crate::support::prelude::*;
 
@@ -70,16 +70,18 @@ fn check_site(session: &mut DuckDbSession, site: &SampledSite, seed: u64) -> BTr
     let datasets = sample_datasets(catalog, seed);
     let counts = probe_row_counts(session, catalog, claim, &datasets);
     let subject_rows = subject_rows_of(session, site, &subject, &datasets);
+    let counted_rows = counted_rows(session, &site.call, &law_site, catalog, &datasets);
     assert_eq!(subject_rows.len(), datasets.len(), "one subject per dataset for {site:?}");
     let mut verdicts = BTreeSet::new();
-    let samples = datasets.iter().zip(&counts).zip(&subject_rows);
-    for (index, ((dataset, probe_counts), subject_rows)) in samples.enumerate() {
+    let samples = datasets.iter().zip(&counts).zip(subject_rows.iter().zip(&counted_rows));
+    for (index, ((dataset, probe_counts), (subject_rows, counted_rows))) in samples.enumerate() {
         let duckdb_holds = probe_counts.iter().all(|count| *count == 0);
-        let verdict = holds(&site.call, &law_site, &World::new(subject_rows, dataset));
+        let world = World::new(subject_rows, dataset).with_counted(counted_rows);
+        let verdict = holds(&site.call, &law_site, &world);
         assert_eq!(
             verdict,
             Ok(duckdb_holds),
-            "holds disagrees with DuckDB on dataset #{index} (seed {seed}) of {site:?}:\nsubject rows: {subject_rows:?}\nprobe counts: {probe_counts:?}\ndataset: {dataset:#?}",
+            "holds disagrees with DuckDB on dataset #{index} (seed {seed}) of {site:?}:\nsubject rows: {subject_rows:?}\ncounted rows: {counted_rows:?}\nprobe counts: {probe_counts:?}\ndataset: {dataset:#?}",
         );
         verdicts.insert(duckdb_holds);
     }

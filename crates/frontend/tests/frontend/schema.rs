@@ -530,6 +530,8 @@ kind = "no_overlap"; table = "candles"; start = "token"; end = "close_time"
   `no_overlap`: `token` is TEXT, which has no ordering
 kind = "no_overlap"; table = "candles"; start = "open_date"; end = "close_at"
   `no_overlap`: range bound `open_date` is DATE, but `close_at` is TIMESTAMP
+kind = "no_overlap"; table = "candles"; start = "open_time"; end = "close_time"; behind = "token"
+  `no_overlap`: `behind` cannot be used in an axiom
 kind = "finite"; table = "blocks"; column = "hash"
   `finite`: `hash` is TEXT, but the law needs INT or NUMERIC
 kind = "preserves_count"; input_table = "transactions"; output_table = "blocks"; filtered = true

@@ -1,0 +1,13 @@
+axioms = [{ kind = "no_overlap", table = "readings", start = "start_hour", end = "end_hour", by = ["period"] }]
+tables = [
+  { name = "readings", columns = [
+    { name = "period", type = "text", nullable = true },
+    { name = "start_hour", type = "int", nullable = true },
+    { name = "end_hour", type = "int", nullable = true },
+    { name = "units", type = "int", nullable = true },
+  ] },
+  { name = "outages", columns = [
+    { name = "period", type = "text", nullable = true },
+    { name = "start_hour", type = "int", nullable = true },
+  ] },
+]

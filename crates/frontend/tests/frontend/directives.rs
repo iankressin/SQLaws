@@ -126,6 +126,8 @@ not_null("a.b->c") | not_null column=Column("a.b->c")
 no_overlap(open_time, close_time) | no_overlap end=Column(close_time) start=Column(open_time)
 no_overlap(open_time, close_time, by = token) | no_overlap by=Columns(token) end=Column(close_time) start=Column(open_time)
 no_overlap(open_time, close_time, by = (token, interval)) | no_overlap by=Columns(token, interval) end=Column(close_time) start=Column(open_time)
+no_overlap(open_time, close_time, behind = total) | no_overlap behind=Column(total) end=Column(close_time) start=Column(open_time)
+no_overlap(open_time, close_time, by = token, behind = total) | no_overlap behind=Column(total) by=Columns(token) end=Column(close_time) start=Column(open_time)
 "#;
 
 const TABLE_LAWS: &str = r#"
@@ -617,6 +619,9 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law no_overlap(a, b, c) | too many arguments for `no_overlap`
 @law no_overlap(a, b, by = ()) | expected identifier
 @law no_overlap(a, b, by = (x -> y)) | expected `)`
+@law no_overlap(a, b, behind = ) | expected identifier
+@law no_overlap(a, b, behind = (x, y)) | expected identifier
+@law no_overlap(a, b, behind = x, behind = y) | `behind` is given twice
 @law unique(id,) | expected identifier
 @law unique("") | quoted identifier cannot be empty
 @law unique("x | unterminated quoted identifier
@@ -996,10 +1001,21 @@ Ir | preserves_sum(o.amount -> total) | SELECT o.id, o.amount AS total FROM orde
 Ir | preserves_sum(staging.amount -> total) | WITH staging AS (SELECT id, amount FROM orders)\nSELECT id, amount AS total FROM staging | unknown table `staging`
 Ir | preserves_sum(orders.amount -> label) | SELECT id, 'tag' AS label FROM orders | type mismatch in PreservesSum output column: expected INT, found TEXT
 Ir | no_overlap(open_time, close_time, by = (token, token)) | SELECT * FROM candles | duplicate column name `token`
+Ir | no_overlap(open_time, close_time, behind = total) | SELECT COUNT(*) AS n FROM candles | unknown column `total`
+Ir | no_overlap(open_time, closed, behind = total) | SELECT COUNT(*) AS total FROM candles | unknown column `closed`
+Ir | no_overlap(open_time, close_time, by = hash, behind = total) | SELECT COUNT(*) AS total FROM candles | unknown column `hash`
+Ir | no_overlap(open_time, close_time, behind = total) | SELECT COUNT(*) AS total FROM candles a JOIN candles b ON a.token = b.token
+  => ambiguous column `open_time`
 Law | finite(hash) | SELECT hash, status FROM transactions | `finite`: `hash` is TEXT, but the law needs INT or NUMERIC
 Law | foreign_key(a -> t.b) | SELECT id FROM orders | `foreign_key` has no law form
 Law | no_overlap(token, close_time) | SELECT * FROM candles | `no_overlap`: `token` is TEXT, which has no ordering
 Law | no_overlap(open_date, close_at) | SELECT * FROM candles | `no_overlap`: range bound `open_date` is DATE, but `close_at` is TIMESTAMP
+Law | no_overlap(open_date, close_at, behind = total) | SELECT COUNT(*) AS total FROM candles
+  => `no_overlap`: range bound `open_date` is DATE, but `close_at` is TIMESTAMP
+Law | no_overlap(open_time, close_time, behind = token) | SELECT token, COUNT(*) AS total FROM candles GROUP BY token
+  => `no_overlap`: `token` reads no aggregate, so no rows are behind it
+Law | no_overlap(open_time, close_time, behind = total) | WITH p AS (SELECT token, COUNT(*) AS n FROM candles GROUP BY token)\nSELECT SUM(n) AS total FROM p
+  => `no_overlap`: `total` aggregates the result of another aggregate, so its rows cannot be compared
 Law | preserves_count(transactions, by = (block_hash -> status)) | SELECT block_hash, status FROM transactions | `preserves_count`: key `block_hash` is TEXT, but `status` is INT
 Law | at_most_once(listed_tokens, by = (symbol -> active)) | SELECT symbol, active FROM listed_tokens | `at_most_once`: key `symbol` is TEXT, but `active` is INT
 Law | at_least_once(listed_tokens, by = (symbol -> active)) | SELECT symbol, active FROM listed_tokens | `at_least_once`: key `symbol` is TEXT, but `active` is INT
@@ -1050,8 +1066,10 @@ fn finite_binds_an_integer_output() {
 fn no_overlap_directives_bind_with_the_law_as_their_label() {
     let column_laws = rows::<2>(COLUMN_LAWS).into_iter().map(|[law, _]| law);
     let laws: Vec<&str> = column_laws.filter(|law| law.starts_with("no_overlap")).collect();
-    assert_eq!(laws.len(), 3, "the no_overlap rows of COLUMN_LAWS");
-    let sql = header(&laws, "SELECT token, interval, open_time, close_time FROM candles");
+    assert_eq!(laws.len(), 5, "the no_overlap rows of COLUMN_LAWS");
+    let columns = "token, interval, open_time, close_time";
+    let select = format!("SELECT {columns}, COUNT(*) AS total FROM candles GROUP BY {columns}");
+    let sql = header(&laws, &select);
     assert_eq!(labels(&prepare(&catalog(), &sql)), laws);
 }
 

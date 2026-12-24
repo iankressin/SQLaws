@@ -1,6 +1,6 @@
 use std::slice;
 
-use super::duck::{duckdb_judges, probe_row_counts};
+use super::duck::{counted_rows, duckdb_judges, probe_row_counts};
 use crate::support::pin::{count_rows, label, largest_table, pin_dataset};
 use crate::support::prelude::*;
 
@@ -45,7 +45,7 @@ fn duckdb_judges_every_law_but_finite_and_cannot_load_some_violation_of_finite()
 }
 
 fn check_example(session: &mut DuckDbSession, entry_forms: Forms, example: &Example) {
-    let claim = claim_in_every_form(entry_forms, example);
+    let claim = claim_in_every_form(session, entry_forms, example);
     let (name, law) = (example.name, example.call.law());
     if duckdb_judges(law) {
         check_duckdb(session, &claim, example);
@@ -85,16 +85,21 @@ fn subject_is_query_output(
     assert_bag_eq(&dataset[&example.subject], &output)
 }
 
-fn claim_in_every_form(entry_forms: Forms, example: &Example) -> Claim {
+fn claim_in_every_form(
+    session: &mut DuckDbSession,
+    entry_forms: Forms,
+    example: &Example,
+) -> Claim {
     let (catalog, dataset) = (example.catalog(), example.dataset());
     let host = CatalogHost { catalog: &catalog };
     let subject = example.site_subject(&catalog).unwrap_or_else(|err| {
         panic!("{}: the subject must validate over the catalog: {err:?}", example.name)
     });
-    let world = World::new(&dataset[&example.subject], &dataset);
     let claim_in = |form: Form| {
         let site = Site { subject: &subject, host: &host, form };
         let call = call_in(form, &example.call, &example.subject);
+        let counted = counted_rows(session, &call, &site, &catalog, slice::from_ref(&dataset));
+        let world = World::new(&dataset[&example.subject], &dataset).with_counted(&counted[0]);
         let verdict = holds(&call, &site, &world);
         assert_eq!(verdict, Ok(example.holds), "{}: holds in {form} form", example.name);
         bound_claim(&call, &site, example)

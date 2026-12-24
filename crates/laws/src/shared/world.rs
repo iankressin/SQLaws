@@ -10,6 +10,7 @@ use sqlws_ir::{
 pub struct World<'a> {
     subject: &'a TableInstance,
     comparison: Option<&'a TableInstance>,
+    counted: Option<&'a [TableInstance]>,
     tables: &'a BTreeMap<TableName, TableInstance>,
     parameters: Option<&'a ParameterValues>,
 }
@@ -20,7 +21,7 @@ impl<'a> World<'a> {
         subject: &'a TableInstance,
         tables: &'a BTreeMap<TableName, TableInstance>,
     ) -> Self {
-        Self { subject, comparison: None, tables, parameters: None }
+        Self { subject, comparison: None, counted: None, tables, parameters: None }
     }
 
     #[must_use]
@@ -45,6 +46,17 @@ impl<'a> World<'a> {
         self.comparison.ok_or(WorldError::MissingComparison)
     }
 
+    /// Adds the rows that each aggregate behind an output column reads, one table for each.
+    #[must_use]
+    pub const fn with_counted(mut self, counted: &'a [TableInstance]) -> Self {
+        self.counted = Some(counted);
+        self
+    }
+
+    pub(crate) fn counted(&self) -> Result<&'a [TableInstance], WorldError> {
+        self.counted.ok_or(WorldError::MissingCountedRows)
+    }
+
     #[must_use]
     pub const fn subject(&self) -> &'a TableInstance {
         self.subject
@@ -65,6 +77,8 @@ pub enum WorldError {
     InvalidParameter(std::num::NonZeroUsize),
     #[error("the world needs the second query result for comparison")]
     MissingComparison,
+    #[error("the world needs the rows behind each aggregate")]
+    MissingCountedRows,
     #[error("the world holds no table `{0}`")]
     MissingTable(TableName),
     #[error("the rows hold no column `{0}`")]
@@ -294,6 +308,18 @@ mod tests {
             assert_eq!(world.comparison(), Ok(&peer));
             assert_eq!(world.parameters(), Some(&parameters));
         }
+    }
+
+    #[test]
+    fn world_keeps_the_counted_rows_and_reports_when_they_are_missing() {
+        let subject = table_instance("total", "3");
+        let counted = [table_instance("a", "1, 2"), table_instance("a", "")];
+        let tables = BTreeMap::new();
+        let bare = World::new(&subject, &tables);
+
+        assert_eq!(bare.counted(), Err(WorldError::MissingCountedRows));
+        assert_eq!(bare.with_counted(&counted).counted(), Ok(counted.as_slice()));
+        assert_eq!(bare.with_counted(&[]).counted(), Ok([].as_slice()));
     }
 
     #[test]
