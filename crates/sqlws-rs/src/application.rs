@@ -10,7 +10,8 @@ use std::marker::PhantomData;
 
 use sqlws_frontend::application::{ApplicationQuery, Call, ParameterSpec};
 use sqlws_frontend::{FrontendError, SchemaSpec, parse_schema_toml};
-use sqlws_ir::{OutputSchema, VerificationBound};
+use sqlws_ir::{OutputSchema, ReportOutcome, VerificationBound};
+use sqlws_solver::SolverError;
 
 use crate::verify::{SolveError, solve};
 use crate::{AdapterTable, Assumption, AxiomCall, LawCall, Report, SchemaInput, Source};
@@ -423,6 +424,10 @@ impl<A, I> Verifier<A, I> {
         let bound = prepared.spec.max_bound;
         let mut results = solve(prepared, self.schema.dialect().value_requirements(), &symbolic)?;
         for result in &mut results {
+            if let ReportOutcome::Inconclusive { reason } = &result.outcome {
+                let error = SolverError::Inconclusive { reason: reason.clone() };
+                return Err(SolveError::from(error).into());
+            }
             parameters::record_assignments(&mut result.outcome, &parameters);
         }
         Ok(Report {

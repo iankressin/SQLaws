@@ -53,8 +53,12 @@ impl Verifier {
         result.outcome
     }
 
+    pub(crate) fn outcome(&self, plan: &RelationalExpression, law: &Call) -> Outcome {
+        self.outcome_in(plan, law, InputDomain::POSTGRES)
+    }
+
     pub(crate) fn violation(&self, plan: &RelationalExpression, law: &Call) -> Option<Violation> {
-        violation_up_to(self.outcome_in(plan, law, InputDomain::POSTGRES), self.max_bound)
+        violation_up_to(self.outcome(plan, law), self.max_bound)
     }
 
     pub(crate) fn find_violation(
@@ -106,6 +110,7 @@ pub(crate) fn violation_up_to(outcome: Outcome, max_bound: usize) -> Option<Viol
             assert_eq!(proven, bound(max_bound), "expected Proven {{ bound: {max_bound} }}");
             None
         }
+        Outcome::Inconclusive { reason } => panic!("expected a verdict, got: {reason}"),
     }
 }
 

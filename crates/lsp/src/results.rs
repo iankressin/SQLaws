@@ -18,15 +18,20 @@ fn located(doc: &Document) -> impl Iterator<Item = (&LawSite, &LawResult)> {
     sites.zip(results)
 }
 
-pub(crate) fn violations(doc: &Document) -> Vec<Diagnostic> {
+pub(crate) fn unproven(doc: &Document) -> Vec<Diagnostic> {
     located(doc)
         .filter_map(|(site, result)| {
-            let message = escape_controls(result.violation.as_deref()?);
-            Some(diagnostic(
-                position::range(&doc.text, site.span)?,
-                DiagnosticSeverity::ERROR,
-                message,
-            ))
+            let (severity, message) = match &result.outcome {
+                ReportOutcome::Proven { .. } => return None,
+                ReportOutcome::Violated(_) => {
+                    (DiagnosticSeverity::ERROR, result.violation.as_deref()?)
+                }
+                ReportOutcome::Inconclusive { reason } => {
+                    (DiagnosticSeverity::WARNING, reason.as_str())
+                }
+            };
+            let range = position::range(&doc.text, site.span)?;
+            Some(diagnostic(range, severity, escape_controls(message)))
         })
         .collect()
 }
@@ -69,6 +74,9 @@ pub(crate) fn verdict(doc: &Document, offset: usize) -> Option<String> {
     let (site, result) = located(doc).find(|(site, _)| site.span.offset == offset)?;
     match &result.outcome {
         ReportOutcome::Proven { bound, .. } => Some(proof(site, *bound)),
+        ReportOutcome::Inconclusive { reason } => {
+            Some(format!("Inconclusive\n{}", escape_controls(reason)))
+        }
         ReportOutcome::Violated(evidence) => {
             let violation = escape_controls(result.violation.as_deref()?);
             match evidence {

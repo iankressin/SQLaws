@@ -25,6 +25,7 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    /// A failed law decides the status even when another law is inconclusive.
     pub(crate) fn exit_status(&self) -> ExitStatus {
         self.files
             .iter()
@@ -32,8 +33,13 @@ impl Report {
             .map(|result| match result.outcome {
                 ReportOutcome::Proven { .. } => ExitStatus::Pass,
                 ReportOutcome::Violated(_) => ExitStatus::Violated,
+                ReportOutcome::Inconclusive { .. } => ExitStatus::Error,
             })
-            .max()
+            .max_by_key(|status| match status {
+                ExitStatus::Pass => 0,
+                ExitStatus::Error => 1,
+                ExitStatus::Violated => 2,
+            })
             .unwrap_or(ExitStatus::Pass)
     }
 
@@ -116,6 +122,9 @@ fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> 
         ReportOutcome::Proven { bound, .. } => {
             let row_unit = row_word(bound.get());
             return writeln!(out, "PASS  {label}  [proven up to {bound} {row_unit}/table]");
+        }
+        ReportOutcome::Inconclusive { reason } => {
+            return writeln!(out, "INCONCLUSIVE  {label}\n  Reason: {reason}");
         }
         ReportOutcome::Violated(ReportViolation::Schema { .. }) => {
             writeln!(out, "FAIL  {label}  [output schema]")?;
@@ -255,6 +264,11 @@ mod tests {
         let witness = witness(0, vec![CellValue::Int(-1), CellValue::Int(-2)]);
         let outcome = ReportOutcome::Violated(ReportViolation::Rows { counterexample, witness });
         ReportedResult { label: label(text), outcome, violation: Some(String::from(violation)) }
+    }
+
+    fn inconclusive(text: &str, reason: &str) -> ReportedResult {
+        let outcome = ReportOutcome::Inconclusive { reason: String::from(reason) };
+        ReportedResult { label: label(text), outcome, violation: None }
     }
 
     fn file(query: &str, bound: usize, results: Vec<ReportedResult>) -> FileReport {
@@ -439,6 +453,41 @@ mod tests {
         let files = vec![file("queries/sample.sql", 2, proven_then_violated)];
         let report = Report { schema: String::from("schema.toml"), files };
         assert_eq!(report.exit_status(), ExitStatus::Violated);
+    }
+
+    #[test]
+    fn a_failed_law_decides_the_exit_status_before_an_inconclusive_one() {
+        let pass = || proven("not_null(id)", 2);
+        let tie = || inconclusive("same_as(\"prior.sql\")", "a tie");
+        let status = |files: Vec<Vec<ReportedResult>>| {
+            let files = files.into_iter().map(|results| file("query.sql", 2, results)).collect();
+            Report { schema: String::from("schema.toml"), files }.exit_status()
+        };
+        for (files, expected) in [
+            (vec![vec![pass()]], ExitStatus::Pass),
+            (vec![vec![tie()]], ExitStatus::Error),
+            (vec![vec![pass(), tie()]], ExitStatus::Error),
+            (vec![vec![tie()], vec![pass()]], ExitStatus::Error),
+            (vec![vec![tie(), every_cell_type()]], ExitStatus::Violated),
+            (vec![vec![every_cell_type(), tie()]], ExitStatus::Violated),
+            (vec![vec![every_cell_type()], vec![tie()]], ExitStatus::Violated),
+            (vec![vec![tie()], vec![pass(), every_cell_type()]], ExitStatus::Violated),
+        ] {
+            assert_eq!(status(files), expected);
+        }
+    }
+
+    #[test]
+    fn an_inconclusive_law_shows_its_reason_in_text_and_json() {
+        let result = inconclusive("same_as(\"prior.sql\")", "a tie");
+        let mut text = Vec::new();
+        super::write_result(&result, &mut text).unwrap();
+        let expected = "INCONCLUSIVE  same_as(\"prior.sql\")\n  Reason: a tie\n";
+        assert_eq!(String::from_utf8(text).unwrap(), expected);
+        let encoded = serde_json::to_value(&result).unwrap();
+        assert_eq!(encoded["outcome"], json!({ "Inconclusive": { "reason": "a tie" } }));
+        assert_eq!(encoded["violation"], Value::Null);
+        assert_eq!(serde_json::from_value::<ReportedResult>(encoded).unwrap(), result);
     }
 
     #[test]

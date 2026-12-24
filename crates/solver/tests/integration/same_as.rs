@@ -57,8 +57,8 @@ fn check_determinism_at_the_full_bound_before_reporting_a_smaller_difference() {
     };
     for plan in [top(&[]), top(&["score"])] {
         let check = verifier(catalog.clone(), 2);
-        let (spec, _) = check.spec(&compare()).bind_one(&plan);
-        assert!(matches!(verify(&plan, &spec), Err(SolverError::Inconclusive { .. })));
+        let outcome = check.outcome(&plan, &compare());
+        assert!(matches!(outcome, Outcome::Inconclusive { .. }), "{outcome:?}");
         assert!(matches!(check.smt2(&plan, &compare()), Err(SolverError::Inconclusive { .. })));
         assert!(verifier(catalog.clone(), 1).violation(&plan, &compare()).is_some());
     }

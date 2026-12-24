@@ -82,7 +82,7 @@ impl Document {
 
     fn diagnostics(&self, uri: &Uri) -> PublishDiagnosticsParams {
         let mut diagnostics = self.analysis.diagnostics.clone();
-        diagnostics.extend(results::violations(self));
+        diagnostics.extend(results::unproven(self));
         PublishDiagnosticsParams::new(uri.clone(), diagnostics, Some(self.version))
     }
 

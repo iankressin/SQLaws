@@ -359,3 +359,39 @@ fn errors_are_machine_readable_and_never_return_partial_reports() {
     let reply = exchange("{", ExitStatus::Error);
     assert!(reply["error"]["message"].is_string());
 }
+
+#[test]
+fn an_inconclusive_law_fails_the_request_even_beside_a_failed_law_or_query() {
+    let failed = json!({"kind":"unique","columns":["customer_id"]});
+    let undecided = json!({"kind":"finite","column":"fee"});
+    let query = |laws: &[&Value]| {
+        json!({
+            "sql": "SELECT customer_id, fee, fee::numeric(10,2) AS rounded FROM orders \
+                    WHERE fee <> 'NaN'::numeric",
+            "laws": laws
+        })
+    };
+    let request = |queries: &[Value]| {
+        json!({
+            "version": 1,
+            "schema": {"tables": [{"name":"orders","columns":[
+                {"name":"customer_id","type":"int","nullable":false},
+                {"name":"fee","type":"numeric","nullable":false}
+            ]}]},
+            "queries": queries
+        })
+        .to_string()
+    };
+    let decided = exchange(&request(&[query(&[&failed])]), ExitStatus::Pass);
+    assert!(decided["reports"][0]["results"][0]["outcome"]["Violated"].is_object());
+    for queries in [
+        vec![query(&[&undecided])],
+        vec![query(&[&failed, &undecided])],
+        vec![query(&[&failed]), query(&[&undecided])],
+    ] {
+        let reply = exchange(&request(&queries), ExitStatus::Error);
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("inconclusive: a rounding cast"), "{message}");
+        assert!(reply.get("reports").is_none());
+    }
+}

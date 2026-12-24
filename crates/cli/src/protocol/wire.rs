@@ -122,6 +122,7 @@ struct LawResult<'a> {
 enum Outcome<'a> {
     Proven { bound: VerificationBound, uses: &'a [ClaimLabel] },
     Violated(Violation<'a>),
+    Inconclusive { reason: &'a str },
 }
 
 impl<'a> From<&'a ReportedResult> for LawResult<'a> {
@@ -129,6 +130,7 @@ impl<'a> From<&'a ReportedResult> for LawResult<'a> {
         let outcome = match &result.outcome {
             ReportOutcome::Proven { bound, uses } => Outcome::Proven { bound: *bound, uses },
             ReportOutcome::Violated(evidence) => Outcome::Violated(Violation(evidence)),
+            ReportOutcome::Inconclusive { reason } => Outcome::Inconclusive { reason },
         };
         Self { label: &result.label, outcome, violation: result.violation.as_deref() }
     }

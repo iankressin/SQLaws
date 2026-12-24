@@ -145,6 +145,9 @@ fn law_result(result: ReportedResult) -> Result<Either<Proven, Violated>> {
         ReportOutcome::Violated(
             ReportViolation::Schema { .. } | ReportViolation::Operands { .. },
         ) => Err(Error::from_reason(format!("The Node binding requires row evidence for {law}"))),
+        ReportOutcome::Inconclusive { reason } => {
+            Err(Error::from_reason(format!("{law} is inconclusive: {reason}")))
+        }
     }
 }
 

@@ -122,7 +122,7 @@ Each row must occur equally often in both results. sqlws matches values by posit
 
 A reference is one SELECT under the same schema, axioms and bound. Only directives on the query being checked apply. Keep the files in a trusted local directory. Use a relative path to a `.sql` or `.pgsql` file up to 4 MiB inside the query directory. For stdin or `--query`, paths start in the current directory.
 
-If the bound is too small to exercise a cutoff in **either statement**, sqlws exits with code 2 and suggests a sufficient bound. This includes cutoffs in the reference alone. Once the bound is sufficient, a tie that can change either result still makes the comparison inconclusive (exit 2). [How the comparison works](docs/adr/0018-result-comparison.md).
+If the bound is too small to exercise a cutoff in **either statement**, sqlws exits with code 2 and suggests a sufficient bound. This includes cutoffs in the reference alone. Once the bound is sufficient, a tie that can change either result still makes the comparison [inconclusive](#cli-usage--exit-codes), even if the two results already differ at a smaller bound. [How the comparison works](docs/adr/0018-result-comparison.md).
 
 Save both files before checking a rewrite in the editor. The checker compares the saved inputs with the editor’s copy. If they differ, save the query again to check the latest version.
 
@@ -708,8 +708,10 @@ Use `--bound N` to set the maximum rows per table for this run. The CLI flag tak
 | Exit | Meaning |
 | --- | --- |
 | `0` | All laws hold within the bound. |
-| `1` | At least one law failed. The report shows the mismatch or a counterexample. |
-| `2` | The check could not finish. Possible causes include an insufficient bound for a cutoff, an inconclusive comparison, invalid input, unsupported SQL, a file error or a solver error. |
+| `1` | At least one law failed. The report shows the mismatch or a counterexample. Other laws in the report can be inconclusive. |
+| `2` | No law failed, but at least one is inconclusive. The report gives the reason. sqlws also exits `2`, with no report, when the check could not finish. Possible causes include an insufficient bound for a cutoff, invalid input, unsupported SQL, a file error or a solver error. |
+
+An inconclusive law is one that sqlws could neither prove nor break with a counterexample. The text report prints `INCONCLUSIVE` and the reason. The other laws and files in the check keep their verdicts.
 
 For an insufficient bound, `sqlws check` leaves stdout empty and reports the law, the affected query or reference, the cutoff and a suggested `--bound` on stderr. If the required bound exceeds the platform maximum, the message gives that maximum. sqlws never raises the bound automatically. Remove a lower CLI override if you want the file’s `-- @bound` to take effect.
 
@@ -733,7 +735,7 @@ sqlws verify-json <<'JSON'
 JSON
 ```
 
-Exit `0` means verification finished. Inspect `reports[].results[].outcome` for `Proven` or `Violated`. A violation includes input and output rows and a witness. Integer cells use decimal strings so JavaScript can read them exactly. Exit `2` indicates an error. A failed request returns `error.message` and no partial results.
+Exit `0` means verification finished. Inspect `reports[].results[].outcome` for `Proven` or `Violated`. A violation includes input and output rows and a witness. Integer cells use decimal strings so JavaScript can read them exactly. Exit `2` indicates an error, which includes an inconclusive law. A failed request returns `error.message` and no partial results.
 
 `sqlws generate --lang typescript --schema schema.toml` writes `sqlws.generated.ts` beside the schema. The module embeds the TOML and exposes typed table and column names for the `@sqlws/node` npm package. The npm command `npx @sqlws/node generate` uses the same generator. Add `--check` to compare the module without writing. Exit `1` means it is missing or stale. An invalid schema, unrelated target file or I/O error yields exit `2`.
 
@@ -776,9 +778,10 @@ The default format is `text`. Use `--format json` for one object with `schema` (
 | `label` | Law name, display text and optional context (`law`, `text`, `part_of`, `on`). |
 | `outcome.Proven` | The proof bound and `uses`. |
 | `outcome.Violated` | For `returns`, `schema` contains the actual output columns. For `safe_division`, `division` contains the input tables and the failing operands. Row checks include a `counterexample` with `inputs` and `output`, plus a `witness` with the failing probe index and row. |
-| `violation` | The explanation from the text report, or `null` for a proof. |
+| `outcome.Inconclusive` | The `reason` why sqlws could not decide the law. |
+| `violation` | The explanation of a failure from the text report, or `null` for a proof or an inconclusive law. |
 
-Each outcome contains either `Proven` or `Violated`. A `returns` failure needs no input rows. For other laws, `inputs` maps the tables in scope to their `columns` and `rows`. Division failures report one row in `division.operands`, with `numerator`, `denominator` and, when present, the second argument of `NULLIF` in `null_if`. Treat omitted tables as empty when replaying it.
+Each outcome contains one of `Proven`, `Violated` or `Inconclusive`. A `returns` failure needs no input rows. For other laws, `inputs` maps the tables in scope to their `columns` and `rows`. Division failures report one row in `division.operands`, with `numerator`, `denominator` and, when present, the second argument of `NULLIF` in `null_if`. Treat omitted tables as empty when replaying it.
 
 </details>
 
@@ -1040,14 +1043,14 @@ These limits apply:
 
 * A PASS covers every database, within the bound, on which the query returns a result. It does not say that the casts succeed. sqlws does not check cast errors, just as it does not check integer overflow.
 * A FAIL shows a database on which no rounding cast raises one of these errors on a row that reaches it, including rows that `LIMIT` then removes. PostgreSQL can test the conditions of a query in another order, so it can still raise an error on a row that a different condition would remove.
-* If the check finds only databases on which a cast raises an error, it is inconclusive and exits `2`. Filter out those rows, as the [`finite`](#finite) example does, or add a `finite` axiom.
+* If sqlws breaks a law only on databases where a cast raises an error, the law is inconclusive. Filter out those rows, as the [`finite`](#finite) example does, or add a `finite` axiom.
 * `int` has no range in the model, so a value too large for `smallint`, `int` or `bigint` is not reported.
 
 **Typing and coercion.**
 
 * `+`, `-`, and unary `-` on `numeric` yield `numeric`. `NaN` absorbs every operand, `Infinity + -Infinity` is `NaN`, and an infinity absorbs finite values.
 * `*` on two `int` operands yields `int`. With a `numeric` operand it yields `numeric` without a precision or scale, so `amount * 2` does not match `returns(total numeric(10,2))`, but `(amount * 2)::numeric(10,2)` does. `NaN` absorbs every operand, an infinity times zero is `NaN`, and an infinity times any other value is an infinity with the sign of the product.
-* A product keeps at most 16383 fractional digits and rounds half away from zero. Products of `int` and `numeric(p,s)` columns stay within that limit unless you chain many of them. A product can round when one operand is an unconstrained `numeric` column and the other is not an `int`. If rounding could change the verdict, the check exits `2`. Declare `numeric(p,s)` in `schema.toml` to avoid this.
+* A product keeps at most 16383 fractional digits and rounds half away from zero. Products of `int` and `numeric(p,s)` columns stay within that limit unless you chain many of them. A product can round when one operand is an unconstrained `numeric` column and the other is not an `int`. If rounding could change the verdict, the law is inconclusive. Declare `numeric(p,s)` in `schema.toml` to avoid this.
 * An `int` operand combined with a `numeric` one is promoted to `numeric` (`order_id + amount`, `order_id * amount` and `quantity >= order_id` are valid).
 * An untyped string literal compared with, added to, subtracted from, or multiplied by a `numeric` operand is read as `numeric`: `amount > '1.5'`, and `1.5 + '2.5'` is `4.0`.
 * `SUM(numeric)` is `numeric` and evaluates to `NULL` over zero non-`NULL` rows, even when the column is `nullable = false`.
@@ -1129,6 +1132,7 @@ flowchart LR
     IR --> Z3["Z3 Solver<br/>k = 1..N rows/table"]
     Z3 -->|"UNSAT up to N"| P["PASS (exit 0)<br/>Proven up to N rows/table"]
     Z3 -->|"SAT at bound k"| C["FAIL (exit 1)<br/>Counterexample tables"]
+    Z3 -->|"Undecided"| I["INCONCLUSIVE (exit 2)<br/>Reason"]
 ```
 
 ### Workspace architecture
@@ -1161,7 +1165,7 @@ flowchart TD
     Check -->|"UNSAT"| Done{"k == max_bound?"}
     Done -->|"No"| Inc["k = k + 1"] --> Encode
     Done -->|"Yes"| Pass["Proven(max_bound)"]
-    Check -->|"UNKNOWN"| Err["SolverError::SolverUnknown"]
+    Check -->|"UNKNOWN"| Unknown["Inconclusive(reason)"]
 ```
 
 #### Symbolic encoding of SQL semantics

@@ -36,8 +36,9 @@ Any other product can round, and exact arithmetic would then prove false claims.
 2. Otherwise look for a violation in which unconstrained inputs have at most 30 fractional
    digits. No product rounds there, so the counterexample is real.
 
-If neither step decides, the check is inconclusive and exits 2. A later bound can still find a
-violation. A product that could exceed 16383 digits even with short inputs is also inconclusive.
+If neither step decides, the law is inconclusive, and the other laws keep their own verdicts. A later
+bound can still find a violation. A product that could exceed 16383 digits even with short inputs is
+also inconclusive.
 
 Z3 5.4.1 can report a solution to `n * n = 2.25` over integers that breaks its own assertions.
 We check each model against the assertions and report "unknown" when one fails.

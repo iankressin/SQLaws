@@ -296,8 +296,13 @@ impl Check {
     fn verify_report(&self, json_run: &CliRun, report: &Value) -> Sections {
         let results = law_results(report);
         assert_violation_sentences(results.iter().copied());
-        let violated = results.into_iter().any(is_violated);
-        let status = if violated { ExitStatus::Violated } else { ExitStatus::Pass };
+        let has = |outcome| results.iter().any(|result| result["outcome"].get(outcome).is_some());
+        let (violated, inconclusive) = (has("Violated"), has("Inconclusive"));
+        let status = match (violated, inconclusive) {
+            (true, _) => ExitStatus::Violated,
+            (false, true) => ExitStatus::Error,
+            (false, false) => ExitStatus::Pass,
+        };
         let code = Some(status as i32);
         assert_eq!(json_run.code, code, "{self}");
         for comparison in &self.json {
@@ -317,7 +322,9 @@ impl Check {
         let text_run = self.run(Some("text"));
         assert_eq!(text_run.code, code, "{self} --format text");
         assert!(text_run.stderr.is_empty(), "{self}: expected empty stderr: {}", text_run.stderr);
-        assert_eq!(text_run.stdout.contains("FAIL"), violated, "{self}: {}", text_run.stdout);
+        for (word, expected) in [("FAIL", violated), ("INCONCLUSIVE", inconclusive)] {
+            assert_eq!(text_run.stdout.contains(word), expected, "{self}: {}", text_run.stdout);
+        }
         sections.extend(self.verify_text(&text_run.stdout));
         sections
     }
@@ -900,19 +907,36 @@ fn same_as_uses_the_query_directory_and_cwd_for_stdin_and_inline_queries() {
 }
 
 #[test]
-fn same_as_inconclusive_on_a_tie_in_either_statement_or_an_unusable_reference() {
+fn same_as_is_inconclusive_on_a_tie_in_either_statement() {
     let root = Path::new(FIXTURES).join("laws/same_as");
     let tied =
         "SELECT DISTINCT ON (team_id) team_id, player_id FROM players ORDER BY team_id, score";
     let tied_rank = "WITH ranked AS (SELECT team_id, player_id, row_number() OVER \
                      (PARTITION BY team_id ORDER BY score DESC NULLS LAST) AS rn FROM players) \
                      SELECT team_id, player_id FROM ranked WHERE rn = 1";
+    for (file, query) in [
+        ("pass/best_per_team.pgsql", tied),
+        ("pass/best_per_team.pgsql", tied_rank),
+        ("pass/teams.pgsql", "SELECT team_id FROM players ORDER BY score LIMIT 1"),
+        ("fail/tied.pgsql", "SELECT player_id FROM players"),
+        ("fail/null_tie.pgsql", "SELECT FALSE AS flag, team_id FROM teams"),
+    ] {
+        let sql = format!("-- @law same_as(\"{file}\")\n{query}");
+        let args = ["--format", "json", "--query", &sql];
+        let run = run_sqlws_in(&root, "schema.toml", &args, &[]);
+        assert_eq!(run.code, Some(2), "{sql}: {} {}", run.stdout, run.stderr);
+        assert!(run.stderr.is_empty(), "{}", run.stderr);
+        let report: Value = serde_json::from_str(&run.stdout).unwrap();
+        assert_eq!(outcome_names(&report), ["Inconclusive"], "{sql}");
+        let reason = &law_results(&report)[0]["outcome"]["Inconclusive"]["reason"];
+        assert!(reason.as_str().unwrap().contains("tie can change"), "{sql}: {reason}");
+    }
+}
+
+#[test]
+fn same_as_rejects_an_unusable_reference() {
+    let root = Path::new(FIXTURES).join("laws/same_as");
     for (file, query, expected) in [
-        ("pass/best_per_team.pgsql", tied, "inconclusive"),
-        ("pass/best_per_team.pgsql", tied_rank, "inconclusive"),
-        ("pass/teams.pgsql", "SELECT team_id FROM players ORDER BY score LIMIT 1", "inconclusive"),
-        ("fail/tied.pgsql", "SELECT player_id FROM players", "inconclusive"),
-        ("fail/null_tie.pgsql", "SELECT FALSE AS flag, team_id FROM teams", "inconclusive"),
         ("pass/teams.pgsql/", "SELECT team_id FROM players", "teams.pgsql"),
         ("pass/teams.pgsql/.", "SELECT team_id FROM players", "teams.pgsql"),
         ("missing.sql", "SELECT player_id FROM players", "missing.sql"),

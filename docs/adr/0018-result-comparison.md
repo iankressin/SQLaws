@@ -18,7 +18,7 @@ For a statement with a limit, compare two evaluations before comparing it with a
 
 A sole LIMIT 0 always gives an empty bag. A single LIMIT on a grouped result also needs no second evaluation when the ordering includes every grouping column. SQL forms one group per distinct tuple of keys, even if some are NULL. An ungrouped aggregate has only one result row. Keep the full comparison for partial grouping keys, nested cutoffs and repeated reads of a limited CTE.
 
-A claim can have a prerequisite. Verify it under the same axioms through the entire requested bound first. If a tie can change the visible bag, report the comparison as inconclusive. A counterexample at a smaller bound to the main comparison must not mask that result. Reject conditional axioms.
+A claim can have a prerequisite. Verify it under the same axioms through the entire requested bound first. If a tie can change the visible bag, report the comparison as inconclusive. A counterexample at a smaller bound to the main comparison must not mask that result. The other laws in the check keep their own verdicts. Reject conditional axioms.
 
 The editor uses its background reader for references. When checking a saved comparison, it sends the validated query, schema and references to the checker over stdin. The checker compares this input with the same text it uses for verification. An intervening edit that is reverted before the check finishes cannot supply a proof for a different input. Changes observed at dispatch or completion also invalidate the check.
 

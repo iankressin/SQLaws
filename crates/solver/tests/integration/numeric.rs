@@ -295,9 +295,8 @@ fn products_that_postgresql_may_round_are_never_falsely_proven() {
     let vanishing = and(eq(squared(), zero()), neq(x(), zero()));
     for predicate in [vanishing.clone(), eq(squared(), int_lit(2))] {
         let plan = rows_where(predicate);
-        let (spec, _) = t(columns, 3).spec(&law).bind_one(&plan);
-        let outcome = verify(&plan, &spec);
-        assert!(matches!(outcome, Err(SolverError::Inconclusive { .. })), "{outcome:?}");
+        let outcome = t(columns, 3).outcome(&plan, &law);
+        assert!(matches!(outcome, Outcome::Inconclusive { .. }), "{outcome:?}");
     }
     for predicate in [vanishing, eq(squared(), int_lit(2))] {
         assert!(row_satisfying("x numeric(10,2) not null", predicate).is_none());
@@ -321,19 +320,10 @@ fn projected(expr: ScalarExpression) -> RelationalExpression {
     project(scan("t", None), vec![(expr, "v")])
 }
 
-fn verdict(
-    checked: &Verifier,
-    plan: &RelationalExpression,
-    law: &Call,
-) -> Result<Vec<ClaimResult>, SolverError> {
-    let (spec, _) = checked.spec(law).bind_one(plan);
-    verify(plan, &spec)
-}
-
 fn assert_only_cast_errors(checked: &Verifier, plan: &RelationalExpression, law: &Call) {
-    let result = verdict(checked, plan, law);
-    let Err(SolverError::Inconclusive { reason }) = &result else {
-        panic!("expected an inconclusive check, got {result:?}");
+    let outcome = checked.outcome(plan, law);
+    let Outcome::Inconclusive { reason } = &outcome else {
+        panic!("expected an inconclusive law, got {outcome:?}");
     };
     assert!(reason.contains("rounding cast"), "{reason}");
 }

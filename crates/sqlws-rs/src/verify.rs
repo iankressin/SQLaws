@@ -123,6 +123,7 @@ fn report_result(
             };
             (ReportOutcome::Violated(evidence), Some(reason))
         }
+        Outcome::Inconclusive { reason } => (ReportOutcome::Inconclusive { reason }, None),
     };
     Ok(ReportedResult { label: result.label, outcome, violation })
 }
@@ -302,8 +303,10 @@ columns = [{ name = "a", type = "int", nullable = true }]
         let (catalog, claims) = law_claims("-- @law not_null(a)\nSELECT a FROM t");
         let [claim] = claims.as_slice() else { panic!("expected one law claim, got: {claims:?}") };
         let proven = Outcome::Proven { bound: VerificationBound::MIN, uses: Vec::new() };
+        let inconclusive = Outcome::Inconclusive { reason: String::from("a tie") };
         let cases = [
             (proven, Ok(None)),
+            (inconclusive, Ok(None)),
             (violated(0), Ok(Some(String::from("a is NULL")))),
             (violated(1), Err(ViolationError::MissingProbe { probe: 1 })),
         ];
@@ -315,6 +318,7 @@ columns = [{ name = "a", type = "int", nullable = true }]
                 Outcome::Violated { counterexample, witness } => {
                     ReportOutcome::Violated(ReportViolation::Rows { counterexample, witness })
                 }
+                Outcome::Inconclusive { reason } => ReportOutcome::Inconclusive { reason },
             };
             let expected = expected.map(|violation| ReportedResult { label, outcome, violation });
             assert_eq!(report_result(&catalog, claim, result, &OutputSchema::default()), expected);

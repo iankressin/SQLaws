@@ -1,0 +1,11 @@
+-- check: tied_orders.toml => Violated, Inconclusive
+--   counterexample 0: len(/inputs/public.orders/rows) = 3
+--   text: FAIL  deterministic()  [counterexample found: 3 input rows]
+--   line: INCONCLUSIVE  same_as("two_largest_orders.pgsql")
+--   line:   Reason: a LIMIT tie can change the query or reference result. Add a tiebreaker to ORDER BY
+--   no text: PASS
+--   json: /files/0/results/1/outcome/Inconclusive/reason = "a LIMIT tie can change the query or reference result. Add a tiebreaker to ORDER BY"
+--   json: /files/0/results/1/violation = null
+-- @law deterministic()
+-- @law same_as("two_largest_orders.pgsql")
+SELECT order_id, customer_id FROM orders ORDER BY amount DESC LIMIT 2

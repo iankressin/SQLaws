@@ -52,6 +52,9 @@ fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &m
                 );
                 proven.push((law.clone(), claim));
             }
+            Outcome::Inconclusive { reason } => {
+                panic!("expected a verdict, got: {reason}\n{}", case.fmt_context())
+            }
         }
     }
     if !proven.is_empty() {

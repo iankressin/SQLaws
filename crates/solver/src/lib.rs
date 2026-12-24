@@ -29,11 +29,13 @@ pub use error::SolverError;
 /// Checks every law claim of `spec` against `plan` with iterative deepening from bound `1` up to
 /// `spec.max_bound`, over every database `PostgreSQL` can store ([`InputDomain::POSTGRES`]).
 ///
-/// Returns one [`ClaimResult`] per law claim, in the order of `spec.laws`.
+/// Returns one [`ClaimResult`] per law claim, in the order of `spec.laws`. A law that the search
+/// cannot decide, for example because Z3 returns `Unknown`, gets
+/// [`Outcome::Inconclusive`](sqlws_ir::Outcome::Inconclusive).
 ///
 /// # Errors
 /// Returns [`SolverError`] if `plan`, the catalog or a claim fails IR validation, encoding fails,
-/// Z3 returns `Unknown`, or counterexample extraction fails.
+/// or counterexample extraction fails.
 pub fn verify(
     plan: &RelationalExpression,
     spec: &VerificationSpec,
@@ -48,7 +50,7 @@ pub fn verify(
 ///
 /// # Errors
 /// Returns [`SolverError`] if `plan`, the catalog or a claim fails IR validation, encoding fails,
-/// Z3 returns `Unknown`, or counterexample extraction fails.
+/// or counterexample extraction fails.
 pub fn verify_in_domain(
     plan: &RelationalExpression,
     spec: &VerificationSpec,
@@ -79,7 +81,7 @@ pub fn verify_with_parameters(
 ///
 /// # Errors
 /// Returns [`SolverError`] if `plan`, `spec`'s catalog or axiom claims, or `claim` fails IR
-/// validation, or encoding fails.
+/// validation, encoding fails, or the prerequisite of `claim` is not proven.
 pub fn dump_smt2(
     plan: &RelationalExpression,
     spec: &VerificationSpec,
