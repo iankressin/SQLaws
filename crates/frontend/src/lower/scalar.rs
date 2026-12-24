@@ -455,7 +455,7 @@ fn subqueries(expr: &Expr) -> Vec<&Query> {
     queries
 }
 
-fn nodes(expr: &Expr) -> Vec<&Expr> {
+pub(super) fn nodes(expr: &Expr) -> Vec<&Expr> {
     let below = operands(expr).into_iter().flat_map(nodes);
     std::iter::once(expr).chain(below).collect()
 }

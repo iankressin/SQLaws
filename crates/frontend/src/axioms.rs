@@ -3,8 +3,8 @@ use std::fmt;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use sqlws_ir::{Claim, ColumnName, LawName, RelationName, SchemaName};
 use sqlws_laws::{
-    Call, Form, Host, LawError, OutputContract, Param, Params, Site, Value, axiom_subject, bind,
-    forms, params,
+    Call, Form, Host, LawError, OutputContract, Param, Params, Site, SqlText, Value, axiom_subject,
+    bind, forms, params,
 };
 
 use crate::Dialect;
@@ -26,6 +26,7 @@ enum FieldKind {
     Output,
     Reference,
     KeyMap,
+    Predicate,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -139,7 +140,8 @@ pub(crate) fn normalize_call(call: &Call, dialect: Dialect) -> Call {
             Value::Output(OutputContract::Width(_))
             | Value::Keyword(_)
             | Value::Reference(_)
-            | Value::Flag(_) => value.clone(),
+            | Value::Flag(_)
+            | Value::Predicate(_) => value.clone(),
         };
         normalized = normalized.with(field, value);
     }
@@ -150,13 +152,7 @@ pub(crate) fn bind_axioms(
     calls: &[Call],
     schema: &SchemaSpec,
 ) -> Result<Vec<Claim>, FrontendError> {
-    let host = SessionHost {
-        catalog: schema.catalog(),
-        session: schema.session(),
-        zero_divisors: None,
-        output: None,
-        references: None,
-    };
+    let host = SessionHost { schema, zero_divisors: None, output: None, references: None };
     let mut claims = Vec::with_capacity(calls.len());
     for call in calls {
         let call = normalize_call(call, schema.dialect());
@@ -273,6 +269,7 @@ fn push_fields(param: &Param, positional: bool, fields: &mut Vec<Field>) {
         Param::Reference(name) => fields.push(field(name, FieldKind::Reference, positional)),
         Param::Flag(name) => fields.push(field(name, FieldKind::Flag, false)),
         Param::KeyMap(name) => fields.push(field(name, FieldKind::KeyMap, false)),
+        Param::Predicate(name) => fields.push(field(name, FieldKind::Predicate, positional)),
         Param::Arrow(from, to) => {
             push_fields(from, positional, fields);
             push_fields(to, positional, fields);
@@ -310,6 +307,12 @@ fn field_value<E: de::Error>(field: &Field, value: &toml::Value) -> Result<Value
             let columns =
                 pairs.into_iter().map(|[from, to]| Ok((column_name(from)?, column_name(to)?)));
             columns.collect::<Result<_, _>>().map(Value::Pairs)
+        }
+        FieldKind::Predicate => {
+            let text = value.as_str().ok_or_else(|| invalid_type(field, "a string"))?;
+            let sql = SqlText::new(text);
+            sql.map(Value::Predicate)
+                .map_err(|error| E::custom(format!("`{}` {error}", field.name)))
         }
     }
 }
@@ -361,14 +364,15 @@ mod tests {
     use serde::de::value::Error;
     use sqlws_ir::{ColumnName, ColumnType, LawName, NumericTypmod, SchemaName, SqlType};
     use sqlws_laws::{
-        Call, Form, OutputContract, Param, Params, SubjectFields, Value, forms, names, params,
+        Call, Form, OutputContract, Param, Params, SqlText, SubjectFields, Value, forms, names,
+        params,
     };
 
     use super::{
         AxiomCall, call_fields, declared_call, normalize_call, read_call, with_default_schemas,
     };
     use crate::Dialect;
-    use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
+    use crate::directives::test_support::{CONDITION, COUNTED, INTERVAL, KEYED, call, law};
 
     type Case = (&'static str, Result<Call, &'static str>);
 
@@ -397,6 +401,7 @@ mod tests {
                 .with("reference", Value::Reference("Before/Query.sql".to_owned()))
                 .with("word", Value::Keyword("Keep"))
                 .with("flag", Value::Flag(true))
+                .with("condition", Value::Predicate(SqlText::new("Order.ID > 0").unwrap()))
         };
         let (from, to) = ("Order.ID", "User ID");
         let call = sample(from, to);
@@ -473,6 +478,21 @@ mod tests {
         assert_reads(read(&KEYED), "table = 't'", &keyed);
         assert_reads(read(&INTERVAL), interval_base, &interval);
         assert_reads(read(&COUNTED), counted_base, &counted);
+    }
+
+    #[test]
+    fn axiom_calls_keep_a_condition_as_written_and_refuse_text_that_is_not_one() {
+        let sql = Value::Predicate(SqlText::new(" \"Unit Price\" > 0 ").unwrap());
+        let table = ("table", Value::table("t"));
+        let cases = [
+            ("condition = ' \"Unit Price\" > 0 '", Ok(call(&[&table, &("condition", sql)]))),
+            ("condition = ' '", Err("`condition` cannot be empty")),
+            ("condition = \"a > '\\u0000'\"", Err("`condition` cannot contain a NUL byte")),
+            ("condition = true", Err("invalid type for `condition`: expected a string")),
+            ("", Err("missing field `condition`")),
+        ];
+        let read = |entry| read_call(Form::Axiom, law(), &CONDITION, entry);
+        assert_reads(read, "table = 't'", &cases);
     }
 
     #[test]

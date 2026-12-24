@@ -12,6 +12,7 @@ mod params;
 mod relation;
 pub mod shared;
 mod site;
+mod sql_text;
 #[cfg(test)]
 mod testing;
 
@@ -35,3 +36,4 @@ pub use params::{Form, Forms, Param, Params, SubjectFields};
 pub use relation::{ProjectedNumber, Relation};
 pub use shared::world::{World, WorldError};
 pub use site::Site;
+pub use sql_text::{SqlText, SqlTextError};

@@ -208,6 +208,14 @@ fn read_columns(param: &Param, example: &Example) -> Vec<TableColumn> {
         Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
             [*left, *right].iter().flat_map(|side| read_columns(side, example)).collect()
         }
+        Param::Predicate(field) => {
+            let Some(Value::Predicate(condition)) = call.get(field) else { return Vec::new() };
+            let words: Vec<_> =
+                condition.as_str().split(' ').map(|word| word.trim_matches('"')).collect();
+            let mut columns = input_columns(example);
+            columns.retain(|(_, column)| words.contains(&column.as_str()));
+            columns
+        }
         Param::Table { .. } | Param::Flag(_) | Param::KeyMap(_) => Vec::new(),
     }
 }
@@ -229,7 +237,8 @@ fn subject_columns(value: Option<&Value>) -> Vec<ColumnName> {
             | Value::Table(_)
             | Value::Schema(_)
             | Value::Flag(_)
-            | Value::Pairs(_),
+            | Value::Pairs(_)
+            | Value::Predicate(_),
         ) => Vec::new(),
     }
 }

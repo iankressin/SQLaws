@@ -47,6 +47,7 @@ impl Printer<'_, '_> {
                 Ok(Some(format!("\"{}\"", name.replace('"', "\"\""))))
             }
             Param::Output(field) => Ok(Some(self.args.output(field)?.to_string())),
+            Param::Predicate(field) => Ok(Some(self.args.predicate(field)?.to_string())),
             Param::Flag(field) => Ok(self.args.flag(field)?.then(|| format!("{field} = true"))),
             Param::KeyMap(field) => {
                 let pairs = self.args.key_map(field)?;
@@ -84,7 +85,7 @@ impl Printer<'_, '_> {
                     columns.into_iter().map(|column| (column.clone(), column)).collect();
                 Ok(key_list(&unmapped_keys).map(|list| format!("{field} = {list}")))
             }
-            Param::Keyword { field, .. } | Param::Reference(field) => {
+            Param::Keyword { field, .. } | Param::Reference(field) | Param::Predicate(field) => {
                 if self.call.get(field).is_none() {
                     return Ok(None);
                 }
@@ -136,6 +137,7 @@ mod tests {
     use super::label;
     use crate::call::{Call, Value};
     use crate::params::{Form, Param, Params, SubjectFields};
+    use crate::sql_text::SqlText;
     use crate::testing::{fixture, law};
 
     const LAW: Form = Form::Law;
@@ -178,5 +180,23 @@ mod tests {
             (AXIOM, &flagged(&one_pair, "flag"), axiom),
         ];
         assert_printed(&MAPPED, &cases);
+    }
+
+    #[test]
+    fn label_prints_a_condition_as_written() {
+        const CONDITION: Params = Params {
+            positional: &[Param::Predicate("condition")],
+            options: &[Param::Predicate("also")],
+            subject: SubjectFields::TABLE,
+        };
+        let sql = |text: &str| Value::Predicate(SqlText::new(text).unwrap());
+        let one = Call::new(law("rows")).with("condition", sql("a > 0"));
+        let two = one.clone().with("also", sql("\"b\" < 9"));
+        let cases = [
+            (LAW, &one, "rows(a > 0)"),
+            (AXIOM, &one, "rows(a > 0)"),
+            (LAW, &two, "rows(a > 0, also = \"b\" < 9)"),
+        ];
+        assert_printed(&CONDITION, &cases);
     }
 }

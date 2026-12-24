@@ -48,6 +48,7 @@ pub enum Param {
     Keyword { field: &'static str, choices: &'static [&'static str] },
     Flag(&'static str),
     KeyMap(&'static str),
+    Predicate(&'static str),
     Arrow(&'static Param, &'static Param),
     OptionalArrow(&'static Param, &'static Param),
 }
@@ -57,7 +58,7 @@ impl Param {
         match self {
             Self::Table { table, schema } => format!("[{schema}.]{table}"),
             Self::TableColumn { table, schema, column } => format!("[{schema}.]{table}.{column}"),
-            Self::Column(name) | Self::Columns(name) => (*name).to_owned(),
+            Self::Column(name) | Self::Columns(name) | Self::Predicate(name) => (*name).to_owned(),
             Self::Keyword { choices, .. } => choices.join(" or "),
             Self::Reference(_) => "\"query.sql\"".to_owned(),
             Self::Output(_) => format!("{} = N or name [type], ...", OutputContract::WIDTH_KEY),
@@ -72,6 +73,7 @@ impl Param {
         match self {
             Self::Column(name) => format!("{name} = col"),
             Self::Columns(name) => format!("{name} = (a, b)"),
+            Self::Predicate(name) => format!("{name} = condition"),
             Self::Keyword { field, .. } | Self::Reference(field) => {
                 format!("{field} = {}", self.syntax())
             }
@@ -95,7 +97,8 @@ impl Param {
             | Self::Column(name)
             | Self::Columns(name)
             | Self::Flag(name)
-            | Self::KeyMap(name) => {
+            | Self::KeyMap(name)
+            | Self::Predicate(name) => {
                 vec![name]
             }
             Self::Arrow(from, to) | Self::OptionalArrow(from, to) => {
@@ -192,6 +195,13 @@ mod tests {
         );
         let no_overlap = law_params("no_overlap");
         assert_eq!(no_overlap.fields(Form::Axiom), ["start", "end", "by", "table", "schema"]);
+        let condition = Params {
+            positional: &[Param::Predicate("condition")],
+            options: &[Param::Predicate("also")],
+            subject: SubjectFields::TABLE,
+        };
+        assert_eq!(condition.syntax("law"), "law(condition[, also = condition])");
+        assert_eq!(condition.fields(Form::Axiom), ["condition", "also", "table", "schema"]);
     }
 
     #[test]

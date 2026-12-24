@@ -57,6 +57,8 @@ pub(crate) enum GrammarError {
     InvalidWidth,
     #[error("expected a double-quoted query path such as \"prior.sql\"")]
     ExpectedReference,
+    #[error("a directive cannot give the SQL condition `{field}`. Declare it in `[[axioms]]`")]
+    ConditionInDirective { field: &'static str },
     #[error("expected {}", alternatives(.0))]
     ExpectedKeyword(&'static [&'static str]),
     #[error("give a type for every output column or omit all types")]
@@ -225,20 +227,23 @@ impl Reader<'_> {
                 self.put_table(table, schema, reference);
                 (column, Value::Column(name))
             }
+            Param::Predicate(field) => return Err(GrammarError::ConditionInDirective { field }),
             Param::Arrow(from, to) => {
                 self.value(from)?;
                 self.cursor.token(Token::Arrow)?;
                 return self.value(to);
             }
-            Param::OptionalArrow(from, to) => {
-                self.value(from)?;
-                if self.cursor.eat(Token::Arrow) {
-                    self.value(to)?;
-                }
-                return Ok(());
-            }
+            Param::OptionalArrow(from, to) => return self.optional_arrow(from, to),
         };
         self.values.insert(field, value);
+        Ok(())
+    }
+
+    fn optional_arrow(&mut self, from: &Param, to: &Param) -> Result<(), GrammarError> {
+        self.value(from)?;
+        if self.cursor.eat(Token::Arrow) {
+            self.value(to)?;
+        }
         Ok(())
     }
 
@@ -277,7 +282,8 @@ const fn first_field(param: &Param) -> &'static str {
         | Param::Reference(name)
         | Param::Keyword { field: name, .. }
         | Param::Flag(name)
-        | Param::KeyMap(name) => name,
+        | Param::KeyMap(name)
+        | Param::Predicate(name) => name,
         Param::Arrow(from, _) | Param::OptionalArrow(from, _) => first_field(from),
     }
 }
@@ -468,7 +474,7 @@ mod tests {
 
     use super::parse_args;
     use crate::directives::DirectiveContext;
-    use crate::directives::test_support::{COUNTED, INTERVAL, KEYED, call, law};
+    use crate::directives::test_support::{CONDITION, COUNTED, INTERVAL, KEYED, call, law};
 
     const SPREAD: Params = Params {
         positional: &[Param::Column("a"), Param::Columns("rest")],
@@ -494,6 +500,8 @@ mod tests {
         let quoted_by = call(&[&start, &end, &("by", columns(&["Token", "interval"]))]);
         let catalog =
             "catalog-qualified table name is not supported; expected table or schema.table";
+        let condition = "a directive cannot give the SQL condition `condition`. Declare it in \
+                         `[[axioms]]`";
         let cases = [
             (&SPREAD, "(x, y, z)", Ok(spread)),
             (&SPREAD, "(x)", Err("`law` needs `rest`")),
@@ -504,6 +512,7 @@ mod tests {
             (&TABLED, "(orders)", Ok(call(&[&orders]))),
             (&TABLED, "(Billing.\"Orders\")", Ok(call(&[&quoted, &billing]))),
             (&TABLED, "(a.b.c)", Err(catalog)),
+            (&CONDITION, "(a > 0)", Err(condition)),
             (&COUNTED, "(orders ->)", Err("expected identifier")),
             (&COUNTED, "()", Err("`law` needs `input_table`")),
             (

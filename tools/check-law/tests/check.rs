@@ -429,3 +429,33 @@ fn ci_uses_the_base_parent_of_the_tested_merge() {
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains(CLIENT));
 }
+
+#[test]
+fn a_law_can_share_its_name_only_with_the_subcommand_that_the_language_server_runs() {
+    let repo = Repo::new();
+    let worker = "crates/lsp/src/worker.rs";
+    let run = r#"command.args(["check", "--schema"]).arg(path);"#;
+    repo.put(
+        &format!("{LAWS}/first.rs"),
+        r#"impl Law for First {
+            const DOC: LawDoc = LawDoc { name: "check" };
+        }"#,
+    );
+    repo.put(worker, &format!("fn run() {{ {run} }}"));
+    repo.check(&[], &[]);
+    for leak in [
+        r#"if law == "check" {}"#,
+        r#"command.arg("check");"#,
+        r#"command.args(["--schema", "check"]);"#,
+        r#"command.args(["check", "check"]);"#,
+        r#"command.envs(["check"]);"#,
+        r#"law.args(["check"]);"#,
+        r#"const LAW: &str = "check";"#,
+    ] {
+        repo.put(worker, &format!("fn run() {{ {run} {leak} }}"));
+        repo.check(&[], &[worker, "hardcoded law \"check\""]);
+    }
+    repo.put(worker, &format!("fn run() {{ {run} }}"));
+    repo.put(CLIENT, &format!("fn run() {{ {run} }}"));
+    repo.check(&[], &[CLIENT, "hardcoded law \"check\""]);
+}

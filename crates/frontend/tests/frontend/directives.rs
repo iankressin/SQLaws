@@ -39,6 +39,7 @@ fn rendered_value(value: &Value) -> String {
         Value::Keyword(word) => (*word).to_owned(),
         Value::Flag(flag) => format!("Flag({flag})"),
         Value::Pairs(pairs) => format!("Pairs({})", joined(pairs.iter().map(pair))),
+        Value::Predicate(sql) => format!("Predicate({sql})"),
     }
 }
 
