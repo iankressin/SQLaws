@@ -338,6 +338,26 @@ fn malformed_fixed_inputs_do_not_become_symbolic() {
 }
 
 #[test]
+fn a_bound_too_small_for_a_cutoff_names_the_bound_of_the_query() {
+    let mut input = request();
+    input["queries"] = json!([{
+        "name":"first_three", "sql":"SELECT id FROM items ORDER BY id LIMIT 3",
+        "laws":[{"kind":"deterministic"}]
+    }]);
+    let reply = exchange(&input.to_string(), ExitStatus::Error);
+    assert!(reply.get("reports").is_none());
+    let message = reply["error"]["message"].as_str().unwrap();
+    for detail in ["`first_three`", "LIMIT 3", "Set the `bound` of this query to at least 4."] {
+        assert!(message.contains(detail), "{message}");
+    }
+    assert!(!message.contains("--bound") && !message.contains("@bound"), "{message}");
+
+    input["queries"][0]["bound"] = json!(4);
+    let reply = exchange(&input.to_string(), ExitStatus::Pass);
+    assert_eq!(reply["reports"][0]["results"][0]["outcome"]["Proven"]["bound"], 4);
+}
+
+#[test]
 fn errors_are_machine_readable_and_never_return_partial_reports() {
     for (pointer, value) in [
         ("/version", json!(2)),

@@ -36,6 +36,53 @@ impl fmt::Display for Cutoff {
     }
 }
 
+/// The setting that supplied a query's verification bound.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum BoundSource {
+    /// The schema's `max_bound` or its default.
+    Schema,
+    /// The `-- @bound` line of the query.
+    Directive,
+    /// The bound passed for one run, such as `--bound`.
+    Override,
+    /// The bound of a query whose laws are supplied separately.
+    Application,
+}
+
+impl BoundSource {
+    /// Says how to raise `bound` from this source to `required`.
+    fn guidance(
+        self,
+        bound: VerificationBound,
+        required: Option<VerificationBound>,
+        reference: Option<&String>,
+    ) -> String {
+        let Some(n) = required else {
+            return format!("The required bound exceeds the platform maximum of {}.", usize::MAX);
+        };
+        let in_reference = reference.is_some();
+        match self {
+            Self::Schema => {
+                let file = if in_reference { "checked" } else { "query" };
+                format!(
+                    "Set the bound to at least {n}.\n\
+                     Add `-- @bound {n}` to the {file} file, or pass `--bound {n}` for this run."
+                )
+            }
+            Self::Directive => {
+                let place = if in_reference { " in the checked file" } else { "" };
+                format!(
+                    "Set the bound to at least {n}.\n\
+                     Change `-- @bound {bound}` to `-- @bound {n}`{place}, \
+                     or pass `--bound {n}` for this run."
+                )
+            }
+            Self::Override => format!("Set the bound to at least {n} (`--bound {n}`)."),
+            Self::Application => format!("Set the `bound` of this query to at least {n}."),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum FrontendError {
     #[error("TOML parse error: {message}")]
@@ -56,16 +103,14 @@ pub enum FrontendError {
             || "the query".to_owned(),
             |path| format!("reference `{path}`"),
         ),
-        guidance = required.map_or_else(
-            || format!("The required bound exceeds the platform maximum of {}.", usize::MAX),
-            |n| format!("Set the bound to at least {n} (`--bound {n}`)."),
-        ),
+        guidance = bound_source.guidance(*bound, *required, reference.as_ref()),
     )]
     InsufficientCutoffBound {
         law: LawName,
         reference: Option<String>,
         cutoff: Cutoff,
         bound: VerificationBound,
+        bound_source: BoundSource,
         /// `None` if the required bound exceeds the platform maximum.
         required: Option<VerificationBound>,
         span: TextSpan,
@@ -192,7 +237,7 @@ mod tests {
     };
     use sqlws_laws::{FilterRefusal, Form, HostError, LawError, TableRef};
 
-    use super::{Cutoff, FrontendError, law_error};
+    use super::{BoundSource, Cutoff, FrontendError, law_error};
     use crate::lower::{JoinSide, JoinUsingError};
     use crate::span::TextSpan;
 
@@ -205,6 +250,7 @@ mod tests {
             reference: Some("prior.sql".to_owned()),
             cutoff: Cutoff::Limit(u64::MAX),
             bound: VerificationBound::MIN,
+            bound_source: BoundSource::Schema,
             required: None,
             span: SPAN,
         };
@@ -214,6 +260,59 @@ mod tests {
             assert!(message.contains(detail), "{message}");
         }
         assert!(!message.contains("--bound"), "{message}");
+    }
+
+    #[test]
+    fn an_insufficient_bound_names_the_setting_that_supplied_it() {
+        use BoundSource::{Application, Directive, Override, Schema};
+        let flag = "Set the bound to at least 4 (`--bound 4`).";
+        let field = "Set the `bound` of this query to at least 4.";
+        let cases = [
+            (
+                Schema,
+                None,
+                "Set the bound to at least 4.\n\
+                 Add `-- @bound 4` to the query file, or pass `--bound 4` for this run.",
+            ),
+            (
+                Schema,
+                Some("prior.sql"),
+                "Set the bound to at least 4.\n\
+                 Add `-- @bound 4` to the checked file, or pass `--bound 4` for this run.",
+            ),
+            (
+                Directive,
+                None,
+                "Set the bound to at least 4.\n\
+                 Change `-- @bound 1` to `-- @bound 4`, or pass `--bound 4` for this run.",
+            ),
+            (
+                Directive,
+                Some("prior.sql"),
+                "Set the bound to at least 4.\n\
+                 Change `-- @bound 1` to `-- @bound 4` in the checked file, \
+                 or pass `--bound 4` for this run.",
+            ),
+            (Override, None, flag),
+            (Override, Some("prior.sql"), flag),
+            (Application, None, field),
+            (Application, Some("prior.sql"), field),
+        ];
+        for (source, reference, expected) in cases {
+            let error = FrontendError::InsufficientCutoffBound {
+                law: LawName::new("same_as"),
+                reference: reference.map(str::to_owned),
+                cutoff: Cutoff::Limit(3),
+                bound: VerificationBound::MIN,
+                bound_source: source,
+                required: VerificationBound::new(4),
+                span: SPAN,
+            };
+            let target =
+                reference.map_or("the query".to_owned(), |path| format!("reference `{path}`"));
+            let problem = format!("`same_as` cannot exercise LIMIT 3 in {target} at bound 1.");
+            assert_eq!(error.to_string(), format!("{problem}\n{expected}"));
+        }
     }
 
     #[test]

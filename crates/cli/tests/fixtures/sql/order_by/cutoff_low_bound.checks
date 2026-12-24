@@ -1,0 +1,10 @@
+-- check: cutoff_players.toml => error: Change `-- @bound 2` to `-- @bound 4`, or pass `--bound 4` for this run.
+--   text: deterministic
+--   text: LIMIT 3
+--   text: bound 2
+-- check: cutoff_players.toml with max_bound = 5 => error: Change `-- @bound 2` to `-- @bound 4`, or pass `--bound 4` for this run.
+-- check: cutoff_players.toml --bound 3 => error: Set the bound to at least 4 (`--bound 4`).
+--   no text: Add `-- @bound
+--   no text: Change `-- @bound
+-- check: cutoff_players.toml --bound 4 => Proven, Proven
+--   json: /files/0/bound = 4

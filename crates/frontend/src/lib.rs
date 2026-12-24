@@ -26,7 +26,7 @@ pub use directives::{
     DirectiveTokenKind, QueryDirectives, SpannedLaw, directive_help, directive_laws,
     parse_sql_directives, scan_directives,
 };
-pub use error::{Cutoff, FrontendError};
+pub use error::{BoundSource, Cutoff, FrontendError};
 pub use lower::{
     CastType, JoinSide, JoinUsingError, LoweredQuery, MalformedRangeDetail, RangeError, RangeType,
     SetOperationError, check_sql_syntax, parse_and_lower_sql,

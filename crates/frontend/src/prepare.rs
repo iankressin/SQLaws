@@ -7,7 +7,7 @@ use sqlws_ir::{
 use sqlws_laws::{Call, Form, QueryInput, Relation, Site, bind, query_input};
 
 use crate::directives::{QueryDirectives, SpannedLaw};
-use crate::error::{FrontendError, law_error};
+use crate::error::{BoundSource, FrontendError, law_error};
 use crate::host::SessionHost;
 use crate::lower::{
     LoweredQuery, Parameters, ProjectionUse, ResolvedParameter, describe_sql, lower_checked_sql,
@@ -69,12 +69,23 @@ pub fn prepare_query_with_loader(
         .iter()
         .map(|SpannedLaw { call, span }| DeclaredLaw { call, span: Some(*span) })
         .collect();
-    let bound = cli_bound_override.or_else(|| bound_override.map(|(bound, _)| bound));
-    LawInputs::lower(sql, schema, laws, Parameters::default())?.bind(bound, load)
+    let (bound, source) = match (cli_bound_override, bound_override) {
+        (Some(bound), _) => (Some(bound), BoundSource::Override),
+        (None, Some((bound, _))) => (Some(bound), BoundSource::Directive),
+        (None, None) => (None, BoundSource::Schema),
+    };
+    LawInputs::lower(sql, schema, laws, Parameters::default())?.bind(bound, source, load)
 }
 
 pub(crate) fn without_references(_path: &str) -> io::Result<String> {
     Err(io::Error::other("no reference loader was supplied"))
+}
+
+/// The bound a query is checked at and the setting that supplied it.
+#[derive(Clone, Copy, Debug)]
+struct ResolvedBound {
+    bound: VerificationBound,
+    source: BoundSource,
 }
 
 #[derive(Debug)]
@@ -127,13 +138,15 @@ impl<'a> LawInputs<'a> {
     pub(crate) fn bind(
         self,
         bound: Option<VerificationBound>,
+        source: BoundSource,
         load: impl FnMut(&str) -> io::Result<String>,
     ) -> Result<PreparedQuery, FrontendError> {
         let Self { schema, laws, cutoff_laws, query, zero_divisors, statement, .. } = self;
         let max_bound = bound.unwrap_or_else(|| schema.default_max_bound());
         let references = load_references(&laws, schema, statement, load)?;
         let laws = bind_laws(&laws, &query, schema, &references, zero_divisors.as_deref())?;
-        cutoff::check(&cutoff_laws, &query.plan, &references, max_bound, statement)?;
+        let resolved = ResolvedBound { bound: max_bound, source };
+        cutoff::check(&cutoff_laws, &query.plan, &references, resolved, statement)?;
         let LoweredQuery { plan, output_schema } = query;
         let (catalog, axioms) = scope::inputs(&plan, &laws, schema.catalog(), schema.axioms());
         let spec = VerificationSpec { catalog, axioms, laws, max_bound };

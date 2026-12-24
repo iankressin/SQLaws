@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::{RelationalExpression as Plan, VerificationBound};
 
-use super::DeclaredLaw;
+use super::{DeclaredLaw, ResolvedBound};
 use crate::error::FrontendError;
 use crate::span::TextSpan;
 
@@ -10,7 +10,7 @@ pub(super) fn check(
     laws: &[DeclaredLaw<'_>],
     query: &Plan,
     references: &BTreeMap<String, Plan>,
-    bound: VerificationBound,
+    ResolvedBound { bound, source }: ResolvedBound,
     statement: TextSpan,
 ) -> Result<(), FrontendError> {
     let Some(&first) = laws.first() else { return Ok(()) };
@@ -34,6 +34,7 @@ pub(super) fn check(
                 reference: path.map(str::to_owned),
                 cutoff: limit.into(),
                 bound,
+                bound_source: source,
                 required: next,
                 span,
             };

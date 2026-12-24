@@ -790,14 +790,24 @@ fn prepare_query_rejects_zero_laws_and_applies_bound_precedence() {
 
 #[test]
 fn cutoff_coverage_uses_the_resolved_bound_and_the_relevant_law_span() {
-    let schema = parse_schema("max_bound = 5\nt(id int, score int)");
+    let schema_with = |setting| parse_schema(&format!("{setting}\nt(id int, score int)"));
+    let schema = schema_with("max_bound = 5");
     let query = "SELECT id FROM t ORDER BY score LIMIT 3";
-    for (file, cli, effective) in [
-        ("", None, 5),
-        ("-- @bound 3\n", None, 3),
-        ("-- @bound 3\n", Some(4), 4),
-        ("-- @bound 4\n", Some(2), 2),
+    let add = "Set the bound to at least 4.\n\
+               Add `-- @bound 4` to the query file, or pass `--bound 4` for this run.";
+    let change = "Set the bound to at least 4.\n\
+                  Change `-- @bound 3` to `-- @bound 4`, or pass `--bound 4` for this run.";
+    let flag = "Set the bound to at least 4 (`--bound 4`).";
+    for (setting, file, cli, effective, guidance) in [
+        ("max_bound = 5", "", None, 5, ""),
+        ("", "", None, 3, add),
+        ("max_bound = 2", "", None, 2, add),
+        ("max_bound = 5", "-- @bound 3\n", None, 3, change),
+        ("max_bound = 5", "-- @bound 3\n", Some(4), 4, ""),
+        ("max_bound = 5", "-- @bound 4\n", Some(2), 2, flag),
+        ("max_bound = 5", "", Some(3), 3, flag),
     ] {
+        let schema = schema_with(setting);
         let laws = ["on_empty(no_rows)", "deterministic()", "unique(id)"];
         let sql = format!("{file}{}", header(laws, query));
         let result = prepare_query(&sql, &schema, cli.and_then(VerificationBound::new));
@@ -808,6 +818,8 @@ fn cutoff_coverage_uses_the_resolved_bound_and_the_relevant_law_span() {
             assert_eq!(span_text(&sql, &error), "@law deterministic()");
             assert!(error.to_string().contains(&format!("bound {effective}")), "{error}");
             assert!(error.to_string().contains("--bound 4"), "{error}");
+            let message = error.to_string();
+            assert_eq!(message.split_once('\n').map(|(_, rest)| rest), Some(guidance), "{sql}");
         }
     }
     let ordinary = header(["on_empty(no_rows)", "unique(id)", "safe_division()"], query);
@@ -928,7 +940,7 @@ fn same_as_reports_the_largest_required_bound_across_queries_and_references() {
         let check = |bound| sqlws_frontend::prepare_query_with_loader(&sql, &schema, bound, load);
         let error = check(None).unwrap_err();
         assert_eq!(span_text(&sql, &error), "@law same_as(\"first.sql\")");
-        for detail in ["first.sql", "LIMIT 6", "bound 3", "--bound 7"] {
+        for detail in ["first.sql", "LIMIT 6", "bound 3", "checked file", "--bound 7"] {
             assert!(error.to_string().contains(detail), "{error}");
         }
         let prepared = check(VerificationBound::new(7)).unwrap();

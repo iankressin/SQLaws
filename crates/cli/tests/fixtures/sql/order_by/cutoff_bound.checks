@@ -3,9 +3,11 @@
 --   counterexample 1: len(/inputs/public.players/rows) = 4
 -- check: cutoff_players.toml with max_bound = 2 => Proven, Violated
 --   json: /files/0/bound = 4
--- check: cutoff_players.toml --bound 3 with max_bound = 5 => error: --bound 4
+-- check: cutoff_players.toml --bound 3 with max_bound = 5 => error: Set the bound to at least 4 (`--bound 4`).
 --   text: same_as
 --   text: reference
 --   text: top3_ref.sql
 --   text: LIMIT 3
 --   text: bound 3
+--   no text: Add `-- @bound
+--   no text: Change `-- @bound

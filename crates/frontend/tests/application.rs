@@ -10,8 +10,8 @@ use sqlws_frontend::application::{
     SchemaInput, Value, prepare, prepare_with_loader,
 };
 use sqlws_frontend::{
-    Cutoff, FrontendError, NumericError, PreparedQuery, SchemaSpec, TextSpan, directive_laws,
-    parse_schema_toml, prepare_query_with_loader,
+    BoundSource, Cutoff, FrontendError, NumericError, PreparedQuery, SchemaSpec, TextSpan,
+    directive_laws, parse_schema_toml, prepare_query_with_loader,
 };
 use sqlws_ir::{
     Catalog, Claim, ColumnDef, ColumnName, ColumnRef, IrError, LawName, Literal,
@@ -295,10 +295,15 @@ fn separate_laws_check_cutoffs_at_bind_time_on_both_sides() {
                 reference: path.map(str::to_owned),
                 cutoff: Cutoff::Limit(3),
                 bound: bound.unwrap_or_else(|| schema.default_max_bound()),
+                bound_source: BoundSource::Application,
                 required: VerificationBound::new(4),
                 span: TextSpan { offset: 0, len: sql.len() },
             };
-            assert_eq!(bind(bound).unwrap_err(), expected, "{sql}");
+            let error = bind(bound).unwrap_err();
+            assert_eq!(error, expected, "{sql}");
+            let message = error.to_string();
+            assert!(message.ends_with("Set the `bound` of this query to at least 4."), "{message}");
+            assert!(!message.contains("--bound") && !message.contains("@bound"), "{message}");
         }
         let prepared = bind(VerificationBound::new(4)).unwrap();
         assert_eq!(prepared.spec.max_bound.get(), 4);
@@ -325,7 +330,7 @@ fn a_fixed_limit_uses_its_parameter_value_for_cutoff_coverage() {
         assert_eq!(bind(limit).unwrap().spec.max_bound.get(), 4);
     }
     let error = bind(4).unwrap_err();
-    assert!(error.to_string().contains("bound to at least 5"), "{error}");
+    assert!(error.to_string().contains("`bound` of this query to at least 5"), "{error}");
 }
 
 #[test]
