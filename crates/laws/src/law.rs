@@ -95,6 +95,8 @@ pub enum LawError {
     NotNumeric { law: LawName, column: ColumnName, actual: SqlType },
     #[error("`{law}`: `filtered = true` {reason}")]
     FilteredRefused { law: LawName, reason: FilterRefusal },
+    #[error("`{law}`: `kept_groups = true` needs `by`")]
+    KeptGroupsNeedBy { law: LawName },
     #[error("`{law}`: key `{input}` is {input_type}, but `{output}` is {output_type}")]
     KeyTypeMismatch {
         law: LawName,
@@ -165,7 +167,9 @@ mod tests {
 
     use sqlws_ir::SqlType::{Date, Int, Text, Timestamp};
 
-    use super::LawError::{BoundTypeMismatch, KeyTypeMismatch, NotNumeric, NotSummable};
+    use super::LawError::{
+        BoundTypeMismatch, KeptGroupsNeedBy, KeyTypeMismatch, NotNumeric, NotSummable,
+    };
     use super::*;
     use crate::testing::name;
 
@@ -184,6 +188,10 @@ mod tests {
             (
                 NotSummable { law: law.clone(), column: name("label"), actual: Text },
                 "`preserves_count`: `label` is TEXT, but a total needs INT or NUMERIC",
+            ),
+            (
+                KeptGroupsNeedBy { law: law.clone() },
+                "`preserves_count`: `kept_groups = true` needs `by`",
             ),
             (
                 KeyTypeMismatch {

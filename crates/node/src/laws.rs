@@ -25,6 +25,7 @@ pub struct Count {
     pub output: Option<String>,
     pub by: Option<Vec<(String, String)>>,
     pub filtered: Option<bool>,
+    pub kept_groups: Option<bool>,
 }
 
 impl Count {
@@ -38,6 +39,9 @@ impl Count {
         }
         if self.filtered == Some(true) {
             options = options.filtered();
+        }
+        if self.kept_groups == Some(true) {
+            options = options.kept_groups();
         }
         (self.input, options)
     }

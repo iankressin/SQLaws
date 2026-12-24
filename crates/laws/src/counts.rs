@@ -27,6 +27,7 @@ pub struct Comparison {
     pub subject: Option<TableRef>,
     pub by: Vec<(ColumnName, ColumnName)>,
     pub filtered: bool,
+    pub kept_groups: bool,
 }
 
 impl Comparison {
@@ -38,6 +39,9 @@ impl Comparison {
         }
         if self.filtered {
             call = call.with("filtered", Value::Flag(true));
+        }
+        if self.kept_groups {
+            call = call.with("kept_groups", Value::Flag(true));
         }
         call
     }
@@ -66,7 +70,7 @@ impl<K: CountKind> Law for Count<K> {
             &Param::Table { table: "input_table", schema: "input_schema" },
             &Param::Column("output_column"),
         )],
-        options: &[Param::KeyMap("by"), Param::Flag("filtered")],
+        options: &[Param::KeyMap("by"), Param::Flag("filtered"), Param::Flag("kept_groups")],
         subject: SubjectFields::OUTPUT,
     };
 
@@ -75,10 +79,11 @@ impl<K: CountKind> Law for Count<K> {
         let output_column = args.optional_column("output_column")?;
         let by = args.key_map("by")?;
         let filtered = args.flag("filtered")?;
+        let kept_groups = args.flag("kept_groups")?;
         let rows = site.host.relation(&table)?;
         let output = Self::output_measure(site, output_column)?;
         let filter = Filtered::bind(&Self::name(), site, &rows, filtered)?;
-        let by = By::bind(&Self::name(), &rows, site.subject, by)?;
+        let by = By::bind(&Self::name(), &rows, site.subject, by, kept_groups)?;
         let input = InputSide { table, filter, measure: Measure::Rows };
         let totals = Totals::bind(&rows, input, output, by, K::COMPARE)?;
         Ok(Self { totals, kind: PhantomData })
@@ -238,10 +243,27 @@ impl Tables {
 
     pub(crate) fn by_sum_examples(
         self,
+        keys: (&'static str, &'static str),
+        cases: &[KeyedCase],
+    ) -> Vec<Example> {
+        self.summing_by(self.summing(), keys, cases)
+    }
+
+    pub(crate) fn by_kept_groups_examples(
+        self,
+        keys: (&'static str, &'static str),
+        cases: &[KeyedCase],
+    ) -> Vec<Example> {
+        self.summing_by(kept_groups(self.summing()), keys, cases)
+    }
+
+    fn summing_by(
+        self,
+        summing: Call,
         (input_key, output_key): (&'static str, &'static str),
         cases: &[KeyedCase],
     ) -> Vec<Example> {
-        let call = self.summing().with("by", Value::pairs(&[(input_key, output_key)]));
+        let call = summing.with("by", Value::pairs(&[(input_key, output_key)]));
         self.keyed_examples([input_key, self.flag], [output_key, self.output], &call, cases)
     }
 
@@ -274,6 +296,10 @@ impl Tables {
 
 pub(crate) fn filtered(call: Call) -> Call {
     call.with("filtered", Value::Flag(true))
+}
+
+pub(crate) fn kept_groups(call: Call) -> Call {
+    call.with("kept_groups", Value::Flag(true))
 }
 
 fn keyed_counts(rows: &[(Option<&str>, i128)]) -> Vec<Vec<CellValue>> {

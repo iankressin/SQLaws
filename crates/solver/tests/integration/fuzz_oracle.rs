@@ -251,7 +251,8 @@ fn expected_kinds() -> Vec<String> {
     let aggregates = ["MIN", "MAX"].map(|name| format!("aggregate {name}"));
     let plain_laws = ["unique", "unique nulls_distinct", "not_null", "no_overlap", "no_overlap by"];
     let scoped_laws = std::iter::once(SUMMING_LAW).chain(COUNTING_LAWS).flat_map(|law| {
-        ["", " filtered", " by", " by filtered"].map(|scope| format!("law {law}{scope}"))
+        ["", " filtered", " by", " by filtered", " by kept_groups"]
+            .map(|scope| format!("law {law}{scope}"))
     });
     let axioms = ["unique", "not_null", "foreign_key", "no_overlap", SUMMING_LAW];
     let axioms = axioms.into_iter().chain(COUNTING_LAWS).map(|law| format!("axiom {law}"));
@@ -275,7 +276,7 @@ fn fuzz_draws_every_kind() {
         }
     }
     let expected = expected_kinds();
-    assert_eq!(expected.len(), 38, "the expected kinds changed: {expected:#?}");
+    assert_eq!(expected.len(), 42, "the expected kinds changed: {expected:#?}");
     for kind in expected {
         assert!(drawn.contains(&kind), "the fuzzer never draws {kind}: {drawn:#?}");
     }

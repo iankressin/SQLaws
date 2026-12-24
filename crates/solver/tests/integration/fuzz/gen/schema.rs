@@ -116,7 +116,10 @@ fn site_candidates(catalog: &Catalog, site: &Site<'_>, place: impl Fn(&Call) -> 
         for flagged in offered.iter().flat_map(|call| flag_copies(&law, call)) {
             let flagged = place(&flagged);
             let bound = bind(&flagged, site);
-            if matches!(bound, Err(LawError::FilteredRefused { .. })) {
+            if matches!(
+                bound,
+                Err(LawError::FilteredRefused { .. } | LawError::KeptGroupsNeedBy { .. })
+            ) {
                 continue;
             }
             if bound.is_ok() {

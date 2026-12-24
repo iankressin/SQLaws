@@ -129,8 +129,9 @@ Shared logic lives in `crates/laws/src/shared/`:
 
 `Totals` holds the hardest plan, per-key totals, once: two `LEFT JOIN` probes over grouped
 sides, for keys the input has and for keys only the output has. NULL keys form one group, as in
-`GROUP BY`, and a NULL or missing total reads as 0. `same_as` is this plan with every column as
-the key.
+`GROUP BY`, and a NULL or missing total reads as 0. With `kept_groups = true` the first probe is
+an `INNER JOIN`, so the law compares only the keys that the output has. `same_as` is this plan
+with every column as the key.
 
 ### The `Host` port
 
@@ -221,6 +222,7 @@ We will also require:
 | Law or option | Meaning |
 | --- | --- |
 | `filtered` | Keeps each `WHERE` condition that reads only that table; excuses nothing else. We refuse it when the query reads the table twice, inside an axiom, or with `with`. |
+| `kept_groups` | Compares only the key groups that the output has, so a group that `LIMIT` or `HAVING` drops does not fail. It does not promise that any group is there: an empty output passes. An output key that the input lacks is still compared with 0. We refuse it without `by`. An axiom takes it too. |
 | `at_most_once`, `at_least_once` | Count comparisons. They take `-> output_column`, `filtered` and `by`, like `preserves_count`. |
 | `no_overlap` | Ranges are half-open, `[start, end)`. An empty range `[x, x)` overlaps nothing, as in PostgreSQL. An inverted range and a range with a NULL bound also overlap nothing. Add `check` and `not_null` where those should fail. |
 | `grain` | Expands to plain `unique` on its columns and `not_null` on each. One result line per part, tagged with `grain`. |

@@ -105,12 +105,19 @@ pub struct CountOptions<I, T, R> {
     output: Option<Mapping>,
     keys: Vec<(ColumnName, Mapping)>,
     filtered: bool,
+    kept_groups: bool,
     types: PhantomData<fn(I, T, R)>,
 }
 
 impl<I, T, R> Default for CountOptions<I, T, R> {
     fn default() -> Self {
-        Self { output: None, keys: Vec::new(), filtered: false, types: PhantomData }
+        Self {
+            output: None,
+            keys: Vec::new(),
+            filtered: false,
+            kept_groups: false,
+            types: PhantomData,
+        }
     }
 }
 
@@ -130,10 +137,23 @@ impl<I, T: Table<I>, R> CountOptions<I, T, R> {
         self
     }
 
+    /// Compares only the key groups that the output has, so a group that `LIMIT` or `HAVING` drops
+    /// does not break the law. Needs at least one [`by`](Self::by) key.
+    pub const fn kept_groups(mut self) -> Self {
+        self.kept_groups = true;
+        self
+    }
+
     fn comparison(self, input: T, projection: &mut Vec<Mapping>) -> calls::Comparison {
         let by =
             self.keys.into_iter().map(|(key, field)| (key, field.record(projection))).collect();
-        calls::Comparison { input: table_ref(input), subject: None, by, filtered: self.filtered }
+        calls::Comparison {
+            input: table_ref(input),
+            subject: None,
+            by,
+            filtered: self.filtered,
+            kept_groups: self.kept_groups,
+        }
     }
 
     fn count(

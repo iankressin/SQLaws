@@ -177,6 +177,32 @@ columns = [{ name = "id", type = "int" }, { name = "amount", type = "int" }]
 }
 
 #[test]
+fn kept_groups_compares_only_the_keys_that_a_limit_keeps() {
+    let verifier = Verifier::from_toml(SCHEMA).unwrap();
+    let top = |total: &str| {
+        format!(
+            "SELECT order_id, {total} AS total FROM payments
+             GROUP BY order_id ORDER BY total DESC, order_id LIMIT 2"
+        )
+    };
+    let by_order = || CountOptions::default().by("order_id", column("order_id"));
+    let sum = |options| preserves_sum("payments", "payment_id", column("total"), options);
+    let count = |options: CountOptions<_, _, _>| {
+        preserves_count("payments", options.output(column("total")))
+    };
+
+    let (sums, counts) = (top("SUM(payment_id)"), top("COUNT(*)"));
+    let (sums, counts) = (sums.as_str(), counts.as_str());
+    verifier.assert_sql(sums, &[sum(by_order().kept_groups())]).unwrap();
+    verifier.assert_sql(counts, &[count(by_order().kept_groups())]).unwrap();
+    assert!(!verifier.verify(sums, &[sum(by_order())]).unwrap().passed());
+    assert!(!verifier.verify(counts, &[sum(by_order().kept_groups())]).unwrap().passed());
+
+    let error = verifier.verify(sums, &[sum(CountOptions::default().kept_groups())]).unwrap_err();
+    assert!(error.to_string().contains("`kept_groups = true` needs `by`"), "{error}");
+}
+
+#[test]
 fn invalid_or_empty_checks_cannot_pass() {
     let v = Verifier::from_toml(SCHEMA).unwrap();
     assert!(matches!(v.verify_all([]), Err(CheckError::EmptyBatch)));
