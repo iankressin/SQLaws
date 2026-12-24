@@ -45,6 +45,28 @@ test("raw SQL finds the unpaid order and proves the corrected report", async () 
   assert.equal(proven.bound, 3)
 })
 
+test("keptGroups checks only the orders that a LIMIT keeps", async () => {
+  const verifier = await sqlws.fromFile(schemaFile)
+  const topOrders = (counted: string) => `
+    SELECT order_id, COUNT(${counted}) AS payment_count FROM payments
+    GROUP BY order_id ORDER BY payment_count DESC, order_id LIMIT 2`
+  const byOrder = { output: "payment_count", by: "order_id" } as const
+  const report = await verifier.verifySql(topOrders("*"), (law) => [
+    law.preservesCount("payments", { ...byOrder, keptGroups: true }),
+    law.atLeastOnce("payments", { ...byOrder, keptGroups: true }),
+    law.preservesCount("payments", byOrder),
+  ])
+  assert.deepEqual(statuses(report), ["proven", "proven", "violated"])
+  const tooLow = await verifier.verifySql(topOrders("DISTINCT order_id"), (law) => [
+    law.preservesCount("payments", { ...byOrder, keptGroups: true }),
+  ])
+  assert.deepEqual(statuses(tooLow), ["violated"])
+  await assert.rejects(
+    verifier.verifySql(topOrders("*"), (law) => [law.preservesCount("payments", { keptGroups: true })]),
+    { name: "CheckError", message: /`kept_groups = true` needs `by`/ },
+  )
+})
+
 test("a Presto schema binds anonymous parameters and checks finite decimals", async () => {
   const schema = new URL("../../../crates/cli/tests/fixtures/sql/presto/presto.toml", import.meta.url)
   const verifier = await sqlws.fromFile(schema)

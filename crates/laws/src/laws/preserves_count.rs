@@ -15,7 +15,7 @@ pub(crate) struct PreservesCount;
 impl CountKind for PreservesCount {
     const DOC: LawDoc = LawDoc {
         name: "preserves_count",
-        meaning: "The output has as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` equals that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the count holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s.",
+        meaning: "The output has as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` equals that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the count holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `kept_groups = true`, which needs `by`, only the key groups that the output has are compared, so a group that `LIMIT` or `HAVING` drops does not break the law; an empty output passes. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s.",
     };
     const COMPARE: Compare = Compare::Equal;
 
@@ -30,6 +30,8 @@ impl CountKind for PreservesCount {
         examples.extend(by_two_keys_examples());
         examples.extend(by_numeric_key_examples().into_iter().flatten());
         examples.extend(TRANSACTIONS.by_filtered_examples("block_hash", BY_FILTERED_CASES));
+        examples
+            .extend(TRANSACTIONS.by_kept_groups_examples(("block_hash", "hash"), BY_KEPT_GROUPS));
         examples
     }
 }
@@ -85,6 +87,16 @@ const BY_BLOCK: &[KeyedCase] = &[
     ("by_sum_null_key_matches", &[(None, 1), (None, 2)], &[(None, 2)], true),
     ("by_sum_null_key_only_in_input", &[(None, 1)], &[], false),
     ("by_sum_null_key_only_in_output", &[], &[(None, 1)], false),
+];
+
+const BY_KEPT_GROUPS: &[KeyedCase] = &[
+    ("by_kept_groups_empty_output", &[(B1, 1)], &[], true),
+    ("by_kept_groups_lost_block", &[(B1, 1), (B2, 1)], &[(B1, 1)], true),
+    ("by_kept_groups_null_key_matches", &[(None, 1), (B1, 1)], &[(None, 1)], true),
+    ("by_kept_groups_lost_null_key", &[(None, 1), (B1, 1)], &[(B1, 1)], true),
+    ("by_kept_groups_count_too_low", &[(B1, 1), (B1, 1)], &[(B1, 1)], false),
+    ("by_kept_groups_repeated_row", &[(B1, 1)], &[(B1, 1), (B1, 1)], false),
+    ("by_kept_groups_extra_block", &[(B1, 1)], &[(B2, 1)], false),
 ];
 
 const TOKEN_A: Option<&str> = Some("a");

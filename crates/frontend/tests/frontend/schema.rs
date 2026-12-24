@@ -430,7 +430,7 @@ const AXIOM_MESSAGES: &str = r#"
 table = "users"; columns = ["id"] | missing field `kind`
 kind = 1; table = "users" | invalid type for `kind`: expected a string
 kind = "uniq"; table = "users" | unknown variant `uniq`, expected one of `unique`, `not_null`, `preserves_sum`, `preserves_count`, `foreign_key`, `no_overlap`, `at_most_once`, `at_least_once`, `finite`
-kind = "preserves_sum"; table = "users" | unknown field `table`, expected one of `input_table`, `input_schema`, `input_column`, `output_column`, `by`, `filtered`, `output_table`, `output_schema`
+kind = "preserves_sum"; table = "users" | unknown field `table`, expected one of `input_table`, `input_schema`, `input_column`, `output_column`, `by`, `filtered`, `kept_groups`, `output_table`, `output_schema`
 kind = "unique"; table = "users"; columns = ["id"]; sorted = true | unknown field `sorted`, expected one of `columns`, `nulls_distinct`, `table`, `schema`
 kind = "unique"; table = "users" | missing field `columns`
 kind = "not_null"; column = "id" | missing field `table`
@@ -486,6 +486,8 @@ kind = "preserves_count"; input_table = "transactions"; output_table = "blocks";
   preserves_count(public.transactions -> public.blocks.tx_count) on public.blocks
 kind = "preserves_sum"; input_table = "orders"; input_column = "amount"; output_table = "blocks"; output_column = "total"; by = [["block_hash", "hash"]]
   preserves_sum(public.orders.amount -> public.blocks.total, by = (block_hash -> hash)) on public.blocks
+kind = "preserves_sum"; input_table = "orders"; input_column = "amount"; output_table = "blocks"; output_column = "total"; by = [["block_hash", "hash"]]; kept_groups = true
+  preserves_sum(public.orders.amount -> public.blocks.total, by = (block_hash -> hash), kept_groups = true) on public.blocks
 kind = "preserves_count"; input_table = "transactions"; output_table = "blocks"; output_column = "tx_count"; by = [["block_hash", "hash"]]
   preserves_count(public.transactions -> public.blocks.tx_count, by = (block_hash -> hash)) on public.blocks
 kind = "preserves_count"; input_table = "transactions"; output_table = "blocks"; by = [["token", "token"], ["interval", "interval"]]
@@ -540,6 +542,8 @@ kind = "at_most_once"; input_table = "transactions"; output_table = "blocks"; fi
   `at_most_once`: `filtered = true` cannot be used in an axiom
 kind = "at_least_once"; input_table = "transactions"; output_table = "blocks"; filtered = true
   `at_least_once`: `filtered = true` cannot be used in an axiom
+kind = "preserves_sum"; input_table = "orders"; input_column = "amount"; output_table = "out"; output_column = "total"; kept_groups = true
+  `preserves_sum`: `kept_groups = true` needs `by`
 "#;
 
 #[test]

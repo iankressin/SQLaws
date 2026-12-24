@@ -1,0 +1,2 @@
+-- check: having.toml => error: `preserves_sum`: `kept_groups = true` needs `by`
+--   text: tests/fixtures/kept_groups_without_by.sql:1:4

@@ -44,6 +44,8 @@ test("each law reaches sqlws with its own fields", async (t) => {
     law.atMostOnce("payments", { by: { input: "order_id", output: "id" }, filtered: true }),
     law.atLeastOnce("payments", { by: ["order_id", { input: "store_id", output: "store" }] }),
     law.preservesSum("payments", { input: "amount", output: "total", by: "order_id" }),
+    law.preservesCount("payments", { by: "order_id", keptGroups: true }),
+    law.preservesSum("payments", { input: "amount", output: "total", by: "order_id", filtered: true, keptGroups: true }),
   ])
   const input = { name: "payments" }
   assert.deepEqual(onlyQuery(request()).laws, [
@@ -60,6 +62,12 @@ test("each law reaches sqlws with its own fields", async (t) => {
     { kind: "at_most_once", count: { input, by: [["order_id", "id"]], filtered: true } },
     { kind: "at_least_once", count: { input, by: [["order_id", "order_id"], ["store_id", "store"]] } },
     { count: { input, by: [["order_id", "order_id"]] }, inputColumn: "amount", outputColumn: "total" },
+    { kind: "preserves_count", count: { input, by: [["order_id", "order_id"]], keptGroups: true } },
+    {
+      count: { input, by: [["order_id", "order_id"]], filtered: true, keptGroups: true },
+      inputColumn: "amount",
+      outputColumn: "total",
+    },
   ])
 })
 

@@ -137,6 +137,8 @@ preserves_count(transactions -> tx_count, by = (block_hash -> hash))
   preserves_count by=Pairs(block_hash -> hash) input_table=Table(transactions) output_column=Column(tx_count)
 preserves_count(transactions, by = token, filtered = true)
   preserves_count by=Pairs(token -> token) filtered=Flag(true) input_table=Table(transactions)
+preserves_count(transactions, by = token, kept_groups = true)
+  preserves_count by=Pairs(token -> token) input_table=Table(transactions) kept_groups=Flag(true)
 preserves_sum(orders.amount -> total_amount)
   preserves_sum input_column=Column(amount) input_table=Table(orders) output_column=Column(total_amount)
 preserves_sum(Orders."Line""Amt" -> "Total""Amt")
@@ -161,6 +163,8 @@ preserves_sum(orders.amount -> total, filtered = true)
   preserves_sum filtered=Flag(true) input_column=Column(amount) input_table=Table(orders) output_column=Column(total)
 preserves_sum(billing.orders.amount -> total, by = customer_id, filtered = true)
   preserves_sum by=Pairs(customer_id -> customer_id) filtered=Flag(true) input_column=Column(amount) input_schema=Schema(billing) input_table=Table(orders) output_column=Column(total)
+preserves_sum(orders.amount -> total, by = customer_id, filtered = true, kept_groups = true)
+  preserves_sum by=Pairs(customer_id -> customer_id) filtered=Flag(true) input_column=Column(amount) input_table=Table(orders) kept_groups=Flag(true) output_column=Column(total)
 "#;
 
 const LAW_HELP: &str = "
@@ -1011,6 +1015,10 @@ Law | at_most_once(transactions, filtered = true) | SELECT a.hash FROM transacti
   => `at_most_once`: `filtered = true` needs a query that reads `public.transactions` once, and this query reads it 2 times
 Law | at_least_once(transactions, filtered = true) | SELECT a.hash FROM transactions a JOIN transactions b ON a.hash = b.hash WHERE a.status = 1
   => `at_least_once`: `filtered = true` needs a query that reads `public.transactions` once, and this query reads it 2 times
+Law | preserves_sum(orders.amount -> amount, kept_groups = true) | SELECT amount FROM orders | `preserves_sum`: `kept_groups = true` needs `by`
+Law | preserves_count(transactions, kept_groups = true) | SELECT hash FROM transactions | `preserves_count`: `kept_groups = true` needs `by`
+Law | at_most_once(transactions, kept_groups = true) | SELECT hash FROM transactions | `at_most_once`: `kept_groups = true` needs `by`
+Law | at_least_once(transactions, kept_groups = true) | SELECT hash FROM transactions | `at_least_once`: `kept_groups = true` needs `by`
 ";
 
 #[test]
@@ -1066,6 +1074,10 @@ listed_tokens, filtered = false | public.listed_tokens
   => filtered=Flag(false) input_table=Table(listed_tokens)
 listed_tokens -> match_count, by = symbol, filtered = true | public.listed_tokens -> match_count, by = symbol, filtered = true
   => by=Pairs(symbol -> symbol) filtered=Flag(true) input_table=Table(listed_tokens) output_column=Column(match_count)
+listed_tokens, kept_groups = false | public.listed_tokens
+  => input_table=Table(listed_tokens) kept_groups=Flag(false)
+listed_tokens -> match_count, by = symbol, kept_groups = true | public.listed_tokens -> match_count, by = symbol, kept_groups = true
+  => by=Pairs(symbol -> symbol) input_table=Table(listed_tokens) kept_groups=Flag(true) output_column=Column(match_count)
 ";
 
 #[test]

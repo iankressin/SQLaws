@@ -38,8 +38,9 @@ export interface SumOptions<Input extends string, Output extends string> {
   readonly by?: Keys<Input, Output>
 }
 
-export interface FilterOption {
+export interface ScopeOptions {
   readonly filtered?: boolean
+  readonly keptGroups?: boolean
 }
 
 export interface Reason {
@@ -48,7 +49,7 @@ export interface Reason {
 
 type CountLaw<Table, Output extends string> = <T extends Table>(
   table: T,
-  options?: CountOptions<ColumnOf<T>, Output> & FilterOption,
+  options?: CountOptions<ColumnOf<T>, Output> & ScopeOptions,
 ) => Law
 
 export interface QueryLaws<Table, Output extends string> {
@@ -61,7 +62,7 @@ export interface QueryLaws<Table, Output extends string> {
   readonly atLeastOnce: CountLaw<Table, Output>
   readonly preservesSum: <T extends Table>(
     table: T,
-    options: SumOptions<ColumnOf<T>, Output> & FilterOption,
+    options: SumOptions<ColumnOf<T>, Output> & ScopeOptions,
   ) => Law
 }
 
@@ -112,7 +113,7 @@ export function queryLaws(resolveTable: ResolveTable, output: Rename): QueryLaws
           input: relation(input),
           ...countOutput(options, output),
           ...keyPairs(options.by, input.column, output),
-          ...filter(options),
+          ...scope(options),
         },
       })
     }
@@ -127,7 +128,7 @@ export function queryLaws(resolveTable: ResolveTable, output: Rename): QueryLaws
     preservesSum: (table, options) => {
       const input = resolveTable(table)
       return Declaration.law({
-        count: { input: relation(input), ...keyPairs(options.by, input.column, output), ...filter(options) },
+        count: { input: relation(input), ...keyPairs(options.by, input.column, output), ...scope(options) },
         inputColumn: input.column(options.input),
         outputColumn: output(options.output),
       })
@@ -206,8 +207,11 @@ function countOutput({ output }: CountOptions<string, string>, rename: Rename) {
   return output === undefined ? {} : { output: rename(output) }
 }
 
-function filter({ filtered }: FilterOption) {
-  return filtered === undefined ? {} : { filtered }
+function scope({ filtered, keptGroups }: ScopeOptions) {
+  return {
+    ...(filtered === undefined ? {} : { filtered }),
+    ...(keptGroups === undefined ? {} : { keptGroups }),
+  }
 }
 
 function keyPairs(keys: Keys<string, string> | undefined, input: Rename, output: Rename): { by?: KeyPair[] } {

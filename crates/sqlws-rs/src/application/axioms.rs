@@ -126,6 +126,7 @@ impl<I, T: Table<I>, U: Table<I>> Totals<I, T, U> {
             subject: Some(table_ref(self.output)),
             by: self.keys,
             filtered: false,
+            kept_groups: false,
         }
     }
 

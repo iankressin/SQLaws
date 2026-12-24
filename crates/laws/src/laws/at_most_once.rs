@@ -15,7 +15,7 @@ pub(crate) struct AtMostOnce;
 impl CountKind for AtMostOnce {
     const DOC: LawDoc = LawDoc {
         name: "at_most_once",
-        meaning: "The output has at most as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s.",
+        meaning: "The output has at most as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `kept_groups = true`, which needs `by`, only the key groups that the output has are compared; a missing group never exceeds the bound, so no verdict changes. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s.",
     };
     const COMPARE: Compare = Compare::OutputAtMost;
 
@@ -26,6 +26,7 @@ impl CountKind for AtMostOnce {
         examples.extend(FILTERED.iter().map(weight_example));
         examples.extend(TOKENS.by_sum_examples(("symbol", "token"), BY_SUM));
         examples.extend(TOKENS.by_filtered_examples("symbol", &[BY_FILTERED]));
+        examples.extend(TOKENS.by_kept_groups_examples(("symbol", "token"), BY_KEPT_GROUPS));
         examples
     }
 }
@@ -75,6 +76,12 @@ const BY_SUM: &[KeyedCase] = &[
     ("by_sum_extra_key_positive_fails", &[], &[(BTC, 1)], false),
     ("by_sum_null_key_dropped_passes", &[(None, 1), (None, 1)], &[], true),
     ("by_sum_null_key_only_in_output_fails", &[], &[(None, 1)], false),
+];
+
+const BY_KEPT_GROUPS: &[KeyedCase] = &[
+    ("by_kept_groups_lost_key", &[(BTC, 1), (ETH, 1)], &[(BTC, 1)], true),
+    ("by_kept_groups_exceeds_key_fails", &[(BTC, 1)], &[(BTC, 2)], false),
+    ("by_kept_groups_extra_key_fails", &[(BTC, 1)], &[(SOL, 1)], false),
 ];
 
 fn weight_example(&(name, tokens, weights, holds): &WeightCase) -> Example {

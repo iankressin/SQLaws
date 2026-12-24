@@ -16,6 +16,17 @@ const MOST_CANDIDATE_KEYS: usize = 2;
 #[derive(Debug, Clone, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct By {
     pairs: KeyPairs,
+    groups: Groups,
+}
+
+/// The key groups that a total per key compares.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum Groups {
+    /// Every group of the input and of the output.
+    #[default]
+    Every,
+    /// Only the groups that the output holds.
+    Kept,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -36,9 +47,14 @@ impl By {
         input: &Relation<'_>,
         output: &Relation<'_>,
         pairs: KeyPairs,
+        kept_groups: bool,
     ) -> Result<Self, LawError> {
+        let groups = if kept_groups { Groups::Kept } else { Groups::Every };
         if pairs.is_empty() {
-            return Ok(Self::default());
+            return match groups {
+                Groups::Every => Ok(Self::default()),
+                Groups::Kept => Err(LawError::KeptGroupsNeedBy { law: law.clone() }),
+            };
         }
         reject_duplicates(pairs.iter().map(|(input_column, _)| input_column))?;
         reject_duplicates(pairs.iter().map(|(_, output_column)| output_column))?;
@@ -55,7 +71,11 @@ impl By {
                 });
             }
         }
-        Ok(Self { pairs })
+        Ok(Self { pairs, groups })
+    }
+
+    pub(crate) const fn groups(&self) -> Groups {
+        self.groups
     }
 
     pub(crate) const fn is_empty(&self) -> bool {
@@ -204,9 +224,14 @@ mod tests {
     }
 
     fn bind(list: &[(&str, &str)]) -> Result<By, LawError> {
+        bind_groups(list, false)
+    }
+
+    fn bind_groups(list: &[(&str, &str)], kept_groups: bool) -> Result<By, LawError> {
         let catalog = catalog();
         let subject = Relation::from_plan(&catalog, scan("u", None)).unwrap();
-        By::bind(&law("preserves_count"), &table_relation(&catalog, "t"), &subject, pairs(list))
+        let input = table_relation(&catalog, "t");
+        By::bind(&law("preserves_count"), &input, &subject, pairs(list), kept_groups)
     }
 
     #[test]
@@ -246,6 +271,16 @@ mod tests {
             assert_eq!(bind(list), Err(expected));
         }
         assert_eq!(bind(&[("zz", "x")]).unwrap_err().to_string(), "unknown column `public.t.zz`");
+    }
+
+    #[test]
+    fn bind_reads_the_groups_to_compare_and_refuses_kept_groups_without_keys() {
+        let groups = |kept_groups| bind_groups(&[("a", "b")], kept_groups).unwrap().groups();
+        let refused = LawError::KeptGroupsNeedBy { law: law("preserves_count") };
+
+        assert_eq!(groups(false), Groups::Every);
+        assert_eq!(groups(true), Groups::Kept);
+        assert_eq!(bind_groups(&[], true), Err(refused));
     }
 
     #[test]

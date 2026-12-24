@@ -228,7 +228,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::counts::filtered;
+    use crate::counts::{filtered, kept_groups};
     use crate::host::HostError;
     use crate::law::FilterRefusal;
     use crate::params::{Param, SubjectFields};
@@ -305,6 +305,10 @@ mod tests {
 
     fn in_axiom(law_name: &str) -> LawError {
         LawError::FilteredRefused { law: law(law_name), reason: FilterRefusal::InAxiom }
+    }
+
+    fn needs_by(law_name: &str) -> LawError {
+        LawError::KeptGroupsNeedBy { law: law(law_name) }
     }
 
     fn unknown_column(table: &str, column: &str) -> LawError {
@@ -621,6 +625,11 @@ mod tests {
         keyed_ledger.assert_labels(&[
             (LAW, &filtered_sum, format!("{sum}, filtered = true)")),
             (LAW, &keyed, format!("{sum}, by = customer_id, filtered = true)")),
+            (
+                LAW,
+                &kept_groups(keyed.clone()),
+                format!("{sum}, by = customer_id, filtered = true, kept_groups = true)"),
+            ),
         ]);
         let table = TableName::qualified("Billing", "Order Items");
         let quoted = preserves_sum("Order Items", "amount", "total")
@@ -652,6 +661,8 @@ mod tests {
             (LAW, column_as_table, wrong_kind("preserves_sum", "input_table", "a table")),
             (LAW, table_as_schema, wrong_kind("preserves_sum", "input_schema", "a schema")),
             (AXIOM, filtered(amount_to_total()), in_axiom("preserves_sum")),
+            (LAW, kept_groups(amount_to_total()), needs_by("preserves_sum")),
+            (AXIOM, kept_groups(amount_to_total()), needs_by("preserves_sum")),
         ]);
     }
 
@@ -700,7 +711,13 @@ mod tests {
             by_null_key_only_in_input by_null_key_only_in_output by_lost_key by_extra_key \
             by_extra_zero_key by_two_keys_match by_two_keys_mismatch \
             by_int_and_numeric_keys_match by_int_and_numeric_keys_differ \
-            by_filtered_skips_null_and_false by_filtered_empty";
+            by_filtered_skips_null_and_false by_filtered_empty by_kept_groups_both_empty \
+            by_kept_groups_empty_output by_kept_groups_lost_key by_kept_groups_null_key_matches \
+            by_kept_groups_lost_null_key by_kept_groups_wrong_null_total \
+            by_kept_groups_split_key_adds_up by_kept_groups_repeated_row \
+            by_kept_groups_partly_lost_key by_kept_groups_all_null_reads_as_zero \
+            by_kept_groups_null_total by_kept_groups_extra_key by_kept_groups_extra_zero_key \
+            by_kept_groups_filtered";
         assert_eq!(names("preserves_sum"), words(preserves_sum_examples));
     }
 
@@ -749,6 +766,7 @@ mod tests {
             let plain = over_transactions(law_name);
             let summing = tx_count(plain.clone());
             let keyed = by(summing.clone(), &[("block_hash", "hash")]);
+            let kept = kept_groups(keyed.clone());
             let by_token = filtered(by(plain.clone(), &[("token", "token")]));
             let (input, keys) =
                 (format!("{law_name}(public.transactions"), "by = (block_hash -> hash)");
@@ -756,11 +774,17 @@ mod tests {
                 (LAW, &plain, format!("{input})")),
                 (LAW, &summing, format!("{input} -> tx_count)")),
                 (LAW, &keyed, format!("{input} -> tx_count, {keys})")),
+                (LAW, &kept, format!("{input} -> tx_count, {keys}, kept_groups = true)")),
                 (LAW, &by_token, format!("{input}, by = token, filtered = true)")),
                 (LAW, &filtered(plain.clone()), format!("{input}, filtered = true)")),
                 (AXIOM, &plain, format!("{input})")),
                 (AXIOM, &summing, format!("{input} -> public.blocks.tx_count)")),
                 (AXIOM, &keyed, format!("{input} -> public.blocks.tx_count, {keys})")),
+                (
+                    AXIOM,
+                    &kept,
+                    format!("{input} -> public.blocks.tx_count, {keys}, kept_groups = true)"),
+                ),
             ]);
             let text_total = plain.clone().with("output_column", Value::column("token"));
             let not_summable = LawError::NotSummable {
@@ -781,6 +805,8 @@ mod tests {
                 (LAW, mismatched.clone(), key_mismatch.clone()),
                 (LAW, tx_count(mismatched), key_mismatch),
                 (AXIOM, text_total, not_summable),
+                (LAW, kept_groups(plain.clone()), needs_by(law_name)),
+                (AXIOM, kept_groups(plain.clone()), needs_by(law_name)),
                 (AXIOM, filtered(plain.clone()), in_axiom(law_name)),
                 (AXIOM, filtered(by(plain, &[("token", "token")])), in_axiom(law_name)),
             ]);

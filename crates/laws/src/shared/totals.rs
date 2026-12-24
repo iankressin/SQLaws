@@ -13,7 +13,7 @@ use crate::shared::keys::key_values;
 use crate::shared::logic::{
     TwoValued, all, always, any, gt, int, is_not_null, is_null, is_true, lt, neq,
 };
-use crate::shared::options::by::{By, KeyCell, row_keys};
+use crate::shared::options::by::{By, Groups, KeyCell, row_keys};
 use crate::shared::options::filtered::Filtered;
 use crate::shared::world::{Total, World, WorldError, count, sum, summands};
 use crate::site::Site;
@@ -142,7 +142,11 @@ impl Totals {
         let mut items = key_items(&input, &self.slot_keys())?;
         items.push((i.clone(), ColumnName::new("input")));
         items.push((o.clone(), ColumnName::new("output")));
-        input.join(JoinKind::Left, output, on)?.filter(breaks(self.compare, i, o))?.project(items)
+        let kind = match self.by.groups() {
+            Groups::Every => JoinKind::Left,
+            Groups::Kept => JoinKind::Inner,
+        };
+        input.join(kind, output, on)?.filter(breaks(self.compare, i, o))?.project(items)
     }
 
     // SQL: LEFT JOIN pads `hit` with NULL when no input row shares the output key, so the probe
@@ -174,7 +178,10 @@ impl Totals {
     ) -> Result<bool, WorldError> {
         let input = keyed_totals(input_rows, &self.by.input_columns(), &self.input.measure)?;
         let output = keyed_totals(output_rows, &self.by.output_columns(), &self.output_measure)?;
-        let keys: BTreeSet<&Vec<KeyCell>> = input.keys().chain(output.keys()).collect();
+        let mut keys: BTreeSet<&Vec<KeyCell>> = output.keys().collect();
+        if self.by.groups() == Groups::Every {
+            keys.extend(input.keys());
+        }
         for key in keys {
             let input_total = input.get(key).copied().unwrap_or(Total::ZERO);
             let output_total = output.get(key).copied().unwrap_or(Total::ZERO);
@@ -372,6 +379,7 @@ mod tests {
         keys: KeyNames<'k>,
         measures: (Measure, Measure),
         compare: Compare,
+        kept_groups: bool,
     }
 
     fn summed(column: &str) -> Measure {
@@ -388,12 +396,18 @@ mod tests {
 
     fn ungrouped(output: Measure, compare: Compare) -> Spec<'static> {
         let measures = (Measure::Rows, output);
-        Spec { subject: scan("u", None), table: "t", keys: &[], measures, compare }
+        let subject = scan("u", None);
+        Spec { subject, table: "t", keys: &[], measures, compare, kept_groups: false }
     }
 
     fn by_hash(compare: Compare) -> Spec<'static> {
         let measures = (Measure::Rows, summed("tx_count"));
-        Spec { subject: scan("blocks", None), table: "t", keys: HASH, measures, compare }
+        let subject = scan("blocks", None);
+        Spec { subject, table: "t", keys: HASH, measures, compare, kept_groups: false }
+    }
+
+    fn by_kept_hash(compare: Compare) -> Spec<'static> {
+        Spec { kept_groups: true, ..by_hash(compare) }
     }
 
     /// Binds `filtered = true`, which keeps nothing unless the subject filters the input table.
@@ -407,7 +421,7 @@ mod tests {
         let law = LawName::new("preserves_count");
         let filter = Filtered::bind(&law, &site, &rows, true).unwrap();
         let pairs = spec.keys.iter().map(|(i, o)| (ColumnName::new(*i), ColumnName::new(*o)));
-        let by = By::bind(&law, &rows, &subject, pairs.collect()).unwrap();
+        let by = By::bind(&law, &rows, &subject, pairs.collect(), spec.kept_groups).unwrap();
         let input = InputSide { table, filter, measure: spec.measures.0 };
         let totals = Totals::bind(&rows, input, spec.measures.1, by, spec.compare).unwrap();
         let probes = totals.probes(&site).unwrap();
@@ -506,6 +520,34 @@ mod tests {
     }
 
     #[test]
+    fn kept_groups_skip_lost_keys_and_compare_every_output_key() {
+        let cases = [
+            (Compare::Equal, "", "", true),
+            (Compare::Equal, "s0, NULL", "", true),
+            (Compare::Equal, "s0, NULL", "s0 1", true),
+            (Compare::Equal, "s0, NULL", "NULL 1", true),
+            (Compare::Equal, "s0, NULL, NULL", "NULL 1", false),
+            (Compare::Equal, "s0, s0, s1", "s0 1, s0 1", true),
+            (Compare::Equal, "s0, s1", "s0 1, s0 1", false),
+            (Compare::Equal, "s0, s1", "s0 NULL", false),
+            (Compare::Equal, "s0, s1", "s0 1, s2 0, s3 NULL", true),
+            (Compare::Equal, "s0, s1", "s0 1, s2 1", false),
+            (Compare::OutputAtMost, "s0, s1", "s0 1", true),
+            (Compare::OutputAtMost, "s0, s1", "s0 2", false),
+            (Compare::OutputAtMost, "s0", "s1 1", false),
+            (Compare::OutputAtLeast, "s0, s1", "s0 1", true),
+            (Compare::OutputAtLeast, "s0, s0, s1", "s0 1", false),
+            (Compare::OutputAtLeast, "s0", "s1 -1", false),
+        ];
+
+        for (compare, input, output, expected) in cases {
+            let (totals, _) = bind(by_kept_hash(compare));
+            let case = format!("{compare:?}: {input:?} -> {output:?}");
+            assert_eq!(holds(&totals, HASH_ROWS, input, output), expected, "{case}");
+        }
+    }
+
+    #[test]
     fn keyed_probes_join_null_keys_and_catch_extra_output_keys() {
         let cases = [
             (Compare::Equal, BinaryOp::Neq),
@@ -514,15 +556,19 @@ mod tests {
         ];
 
         for (compare, breaks) in cases {
-            let (_, probes) = bind(by_hash(compare));
-            assert_lost_keys_join_null_keys(&probes[0]);
-            assert_extra_keys_probe(&probes[1], breaks);
+            let every = (by_hash(compare), JoinKind::Left);
+            for (spec, lost_join) in [every, (by_kept_hash(compare), JoinKind::Inner)] {
+                let (_, probes) = bind(spec);
+                assert_lost_keys_join_null_keys(&probes[0], lost_join);
+                assert_extra_keys_probe(&probes[1], breaks);
+            }
         }
     }
 
-    fn assert_lost_keys_join_null_keys(probe: &Probe) {
+    fn assert_lost_keys_join_null_keys(probe: &Probe, lost_join: JoinKind) {
         let (lost, _, _) = projected_filter(&probe.rows);
-        let RelationalExpression::Join { on, .. } = lost else { panic!("{lost:?}") };
+        let RelationalExpression::Join { kind, on, .. } = lost else { panic!("{lost:?}") };
+        assert_eq!(*kind, lost_join);
         assert_eq!(
             on.to_string(),
             "(((input.k0 IS NOT NULL) AND (output.k0 IS NOT NULL)) AND (input.k0 = output.k0)) \

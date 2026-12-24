@@ -12,7 +12,7 @@ pub(crate) struct AtLeastOnce;
 impl CountKind for AtLeastOnce {
     const DOC: LawDoc = LawDoc {
         name: "at_least_once",
-        meaning: "The output has at least as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s.",
+        meaning: "The output has at least as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `kept_groups = true`, which needs `by`, only the key groups that the output has are compared, so a group that `LIMIT` or `HAVING` drops does not break the law; an empty output passes. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s.",
     };
     const COMPARE: Compare = Compare::OutputAtLeast;
 
@@ -25,6 +25,7 @@ impl CountKind for AtLeastOnce {
         examples.extend(TOKENS.query_examples("symbol", &counting, WHERE_WITHOUT_FILTERED));
         examples.extend(TOKENS.by_sum_examples(("symbol", "token"), BY_SUM));
         examples.extend(TOKENS.by_filtered_examples("symbol", &[BY_FILTERED]));
+        examples.extend(TOKENS.by_kept_groups_examples(("symbol", "token"), BY_KEPT_GROUPS));
         examples
     }
 }
@@ -79,4 +80,12 @@ const BY_SUM: &[KeyedCase] = &[
     ("by_sum_negative_extra_key_fails", &[], &[(SOL, -1)], false),
     ("by_sum_null_key_extra_passes", &[], &[(None, 1)], true),
     ("by_sum_null_key_dropped_fails", &[(None, 1)], &[], false),
+];
+
+const BY_KEPT_GROUPS: &[KeyedCase] = &[
+    ("by_kept_groups_empty_output", &[(BTC, 1)], &[], true),
+    ("by_kept_groups_lost_key", &[(BTC, 1), (SOL, 1)], &[(BTC, 1)], true),
+    ("by_kept_groups_lost_null_key", &[(None, 1), (BTC, 1)], &[(BTC, 1)], true),
+    ("by_kept_groups_short_key_fails", &[(BTC, 1), (BTC, 1)], &[(BTC, 1)], false),
+    ("by_kept_groups_negative_extra_key_fails", &[(BTC, 1)], &[(SOL, -1)], false),
 ];

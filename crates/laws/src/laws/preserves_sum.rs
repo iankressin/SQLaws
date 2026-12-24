@@ -4,7 +4,7 @@ use sqlws_ir::{
 };
 
 use crate::call::{Args, Call, Value};
-use crate::counts::{Comparison, filtered};
+use crate::counts::{Comparison, filtered, kept_groups};
 use crate::example::{Example, ExampleTable, column, int_cell, int_table, select_where, text};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
@@ -31,7 +31,7 @@ pub fn preserves_sum(comparison: Comparison, input: ColumnName, output: ColumnNa
 impl Law for PreservesSum {
     const DOC: LawDoc = LawDoc {
         name: "preserves_sum",
-        meaning: "`COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the equality holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone are summed; a condition that reads another table excuses nothing, and the query must read `input_table` once. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each summed column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one.",
+        meaning: "`COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the equality holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `kept_groups = true`, which needs `by`, only the key groups that the output has are compared, so a group that `LIMIT` or `HAVING` drops does not break the law; an empty output passes. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone are summed; a condition that reads another table excuses nothing, and the query must read `input_table` once. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each summed column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one.",
     };
     const PARAMS: Params = Params {
         positional: &[Param::Arrow(
@@ -42,7 +42,7 @@ impl Law for PreservesSum {
             },
             &Param::Column("output_column"),
         )],
-        options: &[Param::KeyMap("by"), Param::Flag("filtered")],
+        options: &[Param::KeyMap("by"), Param::Flag("filtered"), Param::Flag("kept_groups")],
         subject: SubjectFields::OUTPUT,
     };
 
@@ -52,6 +52,7 @@ impl Law for PreservesSum {
         let output_column = args.column("output_column")?;
         let by = args.key_map("by")?;
         let filtered = args.flag("filtered")?;
+        let kept_groups = args.flag("kept_groups")?;
         let rows = site.host.relation(&input)?;
         let input_measure =
             Measure::sum(&rows, input_column, not_summable(TypeContext::PreservesSumInputColumn))?;
@@ -61,7 +62,7 @@ impl Law for PreservesSum {
             not_summable(TypeContext::PreservesSumOutputColumn),
         )?;
         let filter = Filtered::bind(&Self::name(), site, &rows, filtered)?;
-        let by = By::bind(&Self::name(), &rows, site.subject, by)?;
+        let by = By::bind(&Self::name(), &rows, site.subject, by, kept_groups)?;
         let input = InputSide { table: input, filter, measure: input_measure };
         let totals = Totals::bind(&rows, input, output_measure, by, Compare::Equal)?;
         Ok(Self { totals })
@@ -99,6 +100,7 @@ impl Law for PreservesSum {
         examples.extend(by_two_keys_examples());
         examples.extend(by_numeric_key_examples().into_iter().flatten());
         examples.extend(by_filtered_examples());
+        examples.extend(by_kept_groups_examples());
         examples
     }
 }
@@ -327,6 +329,59 @@ fn by_filtered_examples() -> Vec<Example> {
         ),
         status_example("by_filtered_empty", &[], &[]),
     ]
+}
+
+fn by_kept_groups_examples() -> Vec<Example> {
+    let (a, b) = (Some("a"), Some("b"));
+    let a_and_b = &[(a, Some(5)), (b, Some(3))][..];
+    let null_and_a = &[(None, Some(4)), (a, Some(3))][..];
+    let mut examples = vec![
+        customer_example("by_kept_groups_both_empty", &[], &[], true),
+        customer_example("by_kept_groups_empty_output", a_and_b, &[], true),
+        customer_example("by_kept_groups_lost_key", a_and_b, &[(a, Some(5))], true),
+        customer_example("by_kept_groups_null_key_matches", null_and_a, &[(None, Some(4))], true),
+        customer_example("by_kept_groups_lost_null_key", null_and_a, &[(a, Some(3))], true),
+        customer_example("by_kept_groups_wrong_null_total", null_and_a, &[(None, Some(3))], false),
+        customer_example(
+            "by_kept_groups_split_key_adds_up",
+            a_and_b,
+            &[(a, Some(2)), (a, Some(3))],
+            true,
+        ),
+        customer_example("by_kept_groups_repeated_row", a_and_b, &[(a, Some(5)); 2], false),
+        customer_example(
+            "by_kept_groups_partly_lost_key",
+            &[(a, Some(5)); 2],
+            &[(a, Some(5))],
+            false,
+        ),
+        customer_example(
+            "by_kept_groups_all_null_reads_as_zero",
+            &[(a, None), (b, Some(3))],
+            &[(a, Some(0))],
+            true,
+        ),
+        customer_example("by_kept_groups_null_total", &[(a, Some(5))], &[(a, None)], false),
+        customer_example("by_kept_groups_extra_key", &[(a, Some(5))], &[(b, Some(5))], false),
+        customer_example(
+            "by_kept_groups_extra_zero_key",
+            &[(a, Some(5))],
+            &[(b, Some(0)), (None, None)],
+            true,
+        ),
+    ];
+    examples.push(query_example(
+        "by_kept_groups_filtered",
+        keyed_tables(
+            &[[Some(1), Some(1), Some(5)], [Some(1), Some(0), Some(7)]],
+            &[[Some(1), Some(5)]],
+        ),
+        status_is_one(),
+        filtered(amount_call()).with("by", Value::pairs(&[("customer_id", "customer_id")])),
+        true,
+    ));
+    let keep = |example: Example| Example { call: kept_groups(example.call), ..example };
+    examples.into_iter().map(keep).collect()
 }
 
 fn keyed_example(
