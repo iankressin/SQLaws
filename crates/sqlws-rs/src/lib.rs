@@ -44,7 +44,7 @@ pub use sqlws_frontend::application::{
 };
 pub use sqlws_frontend::{
     Dialect, Evidence, FrontendError, IntegerInputs, NumericInputs, SchemaSpec, ValueRequirements,
-    evidence_for, load_reference, parse_schema_toml,
+    directive_help, evidence_for, load_reference, parse_schema_toml,
 };
 pub use sqlws_ir::{
     Catalog, CellValue, ClaimLabel, ColumnName, Counterexample, Literal, OperandEvidence,
