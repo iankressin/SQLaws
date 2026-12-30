@@ -31,8 +31,17 @@ impl From<ExitStatus> for ExitCode {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "sqlws", version, about = "Static SQL law verifier")]
+#[command(
+    name = "sqlws",
+    version,
+    about = "Static SQL law verifier",
+    after_help = "Run `sqlws check --help` to see the laws"
+)]
 pub(crate) enum Cli {
+    #[command(
+        about = "Check SQL files against the laws written above each query",
+        after_help = law_help()
+    )]
     Check(CheckArgs),
     #[command(about = "Generate typed schema names for an application")]
     Generate(generate::GenerateArgs),
@@ -43,11 +52,16 @@ pub(crate) enum Cli {
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("input").required(true).args(["queries", "query"])))]
 pub(crate) struct CheckArgs {
-    #[arg(long)]
+    #[arg(long, help = "Schema file with the tables and axioms")]
     pub(crate) schema: PathBuf,
-    #[arg(long, value_parser = parse_positive_bound)]
+    #[arg(
+        long,
+        value_parser = parse_positive_bound,
+        help = "Most rows per table to test. Overrides `-- @bound N` in the file and `max_bound` \
+                in the schema. The default is 3"
+    )]
     pub(crate) bound: Option<VerificationBound>,
-    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text, help = "Format of the report")]
     pub(crate) format: OutputFormat,
     #[arg(long, hide = true)]
     pub(crate) confirm_editor_inputs: bool,
@@ -110,6 +124,13 @@ fn run_check(args: CheckArgs, out: &mut dyn Write) -> Result<ExitStatus, CliErro
     let report = runner::check(args)?;
     report.write(format, out).map_err(CliError::WriteOutput)?;
     Ok(report.exit_status())
+}
+
+fn law_help() -> String {
+    let mut lines = vec![String::from("Put at least one law above each query:")];
+    let laws = sqlws_rs::directive_help().unwrap_or_default();
+    lines.extend(laws.iter().map(|law| format!("  -- @law {}", law.example)));
+    lines.join("\n")
 }
 
 fn parse_positive_bound(raw: &str) -> Result<VerificationBound, String> {
@@ -189,6 +210,45 @@ mod tests {
     #[test]
     fn command_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn every_command_and_visible_argument_has_a_description() {
+        let root = Cli::command();
+        for command in std::iter::once(&root).chain(root.get_subcommands()) {
+            let name = command.get_name();
+            assert!(command.get_about().is_some(), "`{name}` has no description");
+            for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
+                assert!(arg.get_help().is_some(), "`{name}` does not describe `{}`", arg.get_id());
+            }
+        }
+    }
+
+    #[test]
+    fn check_help_lists_every_law_and_the_top_level_help_points_to_it() {
+        let (status, out, err) = run_captured(&["sqlws", "check", "--help"]);
+        assert_eq!((status, err.as_str()), (ExitStatus::Pass, ""));
+        for law in sqlws_frontend::directive_laws() {
+            assert!(out.contains(&format!("\n  -- @law {law}(")), "{law}: {out}");
+        }
+        let (_, out, _) = run_captured(&["sqlws", "--help"]);
+        assert!(out.contains("sqlws check --help"), "{out}");
+    }
+
+    #[test]
+    fn bound_help_names_what_it_overrides_and_the_default() {
+        let schema = sqlws_frontend::parse_schema_toml(
+            r#"tables = [{ name = "t", columns = [{ name = "a", type = "int", nullable = true }] }]"#,
+        )
+        .unwrap();
+        let default = format!("The default is {}", schema.default_max_bound().get());
+        let command = Cli::command();
+        let check = command.find_subcommand("check").unwrap();
+        let bound = check.get_arguments().find(|arg| arg.get_id() == "bound").unwrap();
+        let help = bound.get_help().map(ToString::to_string).unwrap_or_default();
+        for fact in ["-- @bound", "max_bound", &default] {
+            assert!(help.contains(fact), "{fact}: {help}");
+        }
     }
 
     #[test]

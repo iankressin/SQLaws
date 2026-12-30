@@ -12,7 +12,7 @@ use crate::runner::{CliError, SourceFile};
 pub(crate) struct GenerateArgs {
     #[arg(long, help = "Schema file. The module is written beside it")]
     pub(crate) schema: PathBuf,
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, help = "Language of the module")]
     pub(crate) lang: Language,
     #[arg(long, help = "Fail if the module is missing or stale, without writing it")]
     pub(crate) check: bool,
