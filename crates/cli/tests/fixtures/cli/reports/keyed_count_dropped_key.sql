@@ -1,0 +1,13 @@
+-- check: keyed_counts.toml => Violated, Violated, Violated, Violated
+--   json: /files/0/results/0/violation = "key order_id = 7: COUNT(*) = 0, COUNT(*) FROM public.orders = 1"
+--   json: /files/0/results/0/outcome/Violated/witness/row/cells/2 = {"Int": 0}
+--   json: /files/0/results/1/violation = "key order_id = 7: COUNT(*) = 0, COUNT(*) FROM public.orders = 1"
+--   json: /files/0/results/1/outcome/Violated/witness/row/cells/2 = {"Int": 0}
+--   json: /files/0/results/2/outcome/Violated/witness/row/cells/3 = {"Int": 0}
+--   json: /files/0/results/3/violation = "key order_id = 7: SUM(n) = NULL, COUNT(*) FROM public.orders = 1"
+--   json: /files/0/results/3/outcome/Violated/witness/row/cells/2 = "Null"
+-- @law preserves_count(orders, by = order_id)
+-- @law at_least_once(orders, by = order_id)
+-- @law preserves_count(orders, by = (order_id, customer_id))
+-- @law preserves_count(orders -> n, by = order_id)
+SELECT order_id, customer_id, 1 AS n FROM orders WHERE order_id <> 7

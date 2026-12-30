@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    AggFunc, AggOp, ColumnName, IrError, JoinKind, Message, Piece, Probe, RelationName,
+    AggFunc, AggOp, BinaryOp, ColumnName, IrError, JoinKind, Message, Piece, Probe, RelationName,
     ScalarExpression, SqlType, TableInstance, TableName,
 };
 
@@ -139,9 +139,15 @@ impl Totals {
         let total = ColumnName::new("total");
         let (i, o) = (input.col(&total)?, output.col(&total)?);
         let on = self.by.same_slots(&input, &output)?;
+        // SQL: COUNT(*) over no rows is 0 and SUM over no rows is NULL, but LEFT JOIN pads either
+        // total with NULL when the output has no group for the key.
+        let reported = match self.output_measure {
+            Measure::Rows => ScalarExpression::binary(BinaryOp::Coalesce, o.clone(), int(0)),
+            Measure::Sum(_) => o.clone(),
+        };
         let mut items = key_items(&input, &self.slot_keys())?;
         items.push((i.clone(), ColumnName::new("input")));
-        items.push((o.clone(), ColumnName::new("output")));
+        items.push((reported, ColumnName::new("output")));
         input.join(JoinKind::Left, output, on)?.filter(breaks(self.compare, i, o))?.project(items)
     }
 
@@ -337,15 +343,15 @@ fn breaks_zero(compare: Compare, o: ScalarExpression) -> TwoValued {
 #[cfg(test)]
 mod tests {
     use sqlws_ir::{
-        BinaryOp, Catalog, CellValue, LawName, ParameterValues, ProjectionItem,
-        RelationalExpression, validate_plan,
+        Catalog, CellValue, LawName, ParameterValues, ProjectionItem, RelationalExpression,
+        validate_plan,
     };
 
     use super::*;
     use crate::host::Host;
     use crate::params::Form;
     use crate::testing::{
-        PublicHost, assert_probe_columns, binary, column, filter, plan_columns, project,
+        PublicHost, assert_probe_columns, binary, coalesce, column, filter, plan_columns, project,
         projected_filter, qualified, says, scan, schema_catalog, table_instance, table_relation,
     };
 
@@ -513,21 +519,31 @@ mod tests {
             (Compare::OutputAtLeast, BinaryOp::Lt),
         ];
 
+        let total = || qualified("output", "total");
+        let outputs = [(summed("tx_count"), total()), (Measure::Rows, coalesce(total(), int(0)))];
+
         for (compare, breaks) in cases {
-            let (_, probes) = bind(by_hash(compare));
-            assert_lost_keys_join_null_keys(&probes[0]);
-            assert_extra_keys_probe(&probes[1], breaks);
+            for (output, reported) in outputs.clone() {
+                let measures = (Measure::Rows, output);
+                let (_, probes) = bind(Spec { measures, ..by_hash(compare) });
+                assert_lost_keys_probe(&probes[0], compare, reported);
+                assert_extra_keys_probe(&probes[1], breaks);
+            }
         }
     }
 
-    fn assert_lost_keys_join_null_keys(probe: &Probe) {
-        let (lost, _, _) = projected_filter(&probe.rows);
+    fn assert_lost_keys_probe(probe: &Probe, compare: Compare, reported: ScalarExpression) {
+        let (lost, predicate, items) = projected_filter(&probe.rows);
         let RelationalExpression::Join { on, .. } = lost else { panic!("{lost:?}") };
+        let lost_total = breaks(compare, qualified("input", "total"), qualified("output", "total"));
+        let output = ProjectionItem { expr: reported, alias: ColumnName::new("output") };
         assert_eq!(
             on.to_string(),
             "(((input.k0 IS NOT NULL) AND (output.k0 IS NOT NULL)) AND (input.k0 = output.k0)) \
              OR ((input.k0 IS NULL) AND (output.k0 IS NULL))"
         );
+        assert_eq!(predicate, &lost_total.into_expression());
+        assert_eq!(items.last(), Some(&output));
     }
 
     fn assert_extra_keys_probe(probe: &Probe, breaks: BinaryOp) {
