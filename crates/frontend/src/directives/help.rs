@@ -23,6 +23,15 @@ pub fn directive_help() -> Result<Vec<DirectiveHelp>, FrontendError> {
     directive_laws().into_iter().map(DirectiveHelp::new).collect()
 }
 
+/// The error for SQL that declares no law, with the first law's example as the line to add.
+pub(crate) fn no_law_directive() -> FrontendError {
+    match directive_help().map(|help| help.into_iter().next()) {
+        Ok(Some(DirectiveHelp { example, .. })) => FrontendError::NoLawDirective { example },
+        Ok(None) => FrontendError::NoLawsDeclared,
+        Err(error) => error,
+    }
+}
+
 impl DirectiveHelp {
     fn new(name: LawName) -> Result<Self, FrontendError> {
         let doc = doc(&name).map_err(|error| law_error(error, None))?;

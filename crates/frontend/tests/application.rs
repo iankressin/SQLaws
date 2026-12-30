@@ -349,7 +349,9 @@ fn separate_laws_keep_their_order_and_take_the_given_or_the_default_bound() {
 fn empty_law_lists_and_directives_next_to_separate_laws_are_refused() {
     let schema = schema("", &[]);
     let laws = [call("unique", &[("columns", Value::columns(&["id"]))])];
-    assert_eq!(prepare(SELECT_ORDERS, &schema, &[], None), Err(FrontendError::NoLawsDeclared));
+    let error = prepare(SELECT_ORDERS, &schema, &[], None).unwrap_err();
+    assert_eq!(error, FrontendError::NoLawsDeclared);
+    assert!(!error.to_string().contains("@law"), "{error}");
     let cases = [
         ("-- @law unique(id)", "@law unique(id)"),
         ("-- @bound 7", "@bound 7"),

@@ -107,7 +107,7 @@ fn alternatives(choices: &[&str]) -> String {
     }
 }
 
-fn law_list() -> String {
+pub(crate) fn law_list() -> String {
     let names = directive_laws();
     alternatives(&names.iter().map(LawName::as_str).collect::<Vec<_>>())
 }

@@ -15,7 +15,9 @@ use crate::span::TextSpan;
 pub use self::editor::{
     DirectiveLine, DirectivePlacement, DirectiveToken, DirectiveTokenKind, scan_directives,
 };
+pub(crate) use self::grammar::law_list;
 use self::grammar::{GrammarError, parse_args};
+pub(crate) use self::help::no_law_directive;
 pub use self::help::{DirectiveHelp, directive_help};
 use self::scan::{SPACE_OR_TAB, Segment, collect_law_tail, next_segment};
 
@@ -220,7 +222,13 @@ fn parse_law(
     span: TextSpan,
 ) -> Result<Call, FrontendError> {
     let text = strip_required_whitespace(tail).ok_or_else(|| {
-        syntax_error(span, "expected whitespace and law specification after `@law`")
+        let laws = law_list();
+        syntax_error(
+            span,
+            format!(
+                "expected whitespace and law specification after `@law`; the law can be {laws}"
+            ),
+        )
     })?;
     law_call(context, text).map_err(|error| syntax_error(span, error.to_string()))
 }

@@ -6,7 +6,7 @@ use sqlws_ir::{
 };
 use sqlws_laws::{Call, Form, QueryInput, Relation, Site, bind, query_input};
 
-use crate::directives::{QueryDirectives, SpannedLaw};
+use crate::directives::{QueryDirectives, SpannedLaw, no_law_directive};
 use crate::error::{FrontendError, law_error};
 use crate::host::SessionHost;
 use crate::lower::{
@@ -65,6 +65,9 @@ pub fn prepare_query_with_loader(
     load: impl FnMut(&str) -> io::Result<String>,
 ) -> Result<PreparedQuery, FrontendError> {
     let QueryDirectives { bound_override, laws } = schema.parse_sql_directives(sql)?;
+    if laws.is_empty() {
+        return Err(no_law_directive());
+    }
     let laws: Vec<DeclaredLaw<'_>> = laws
         .iter()
         .map(|SpannedLaw { call, span }| DeclaredLaw { call, span: Some(*span) })
