@@ -1,0 +1,21 @@
+axioms = [{ kind = "unique", table = "customers", columns = ["customer_id"] }, { kind = "unique", table = "orders", columns = ["order_id"] }]
+
+[session]
+time_zone = "UTC"
+
+[[tables]]
+name = "customers"
+columns = [
+  { name = "customer_id", type = "int", nullable = false },
+  { name = "name", type = "text" },
+]
+
+[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "customer_id", type = "int" },
+  { name = "quantity", type = "int", nullable = false },
+  { name = "amount", type = "numeric" },
+  { name = "placed_at", type = "timestamptz", nullable = false },
+]

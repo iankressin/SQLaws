@@ -1,15 +1,17 @@
 use sqlws_frontend::{
-    Evidence, FrontendError, IntegerInputs, NumericInputs, PreparedQuery, SchemaSpec,
-    ValueRequirements, accepts_operands, evidence_for, prepare_query, prepare_query_with_loader,
+    Evidence, FailsOn, FrontendError, IntegerInputs, NumericInputs, PreparedQuery, SchemaSpec,
+    ValueRequirements, accepts_operands, evidence_for, fails_on, prepare_query,
+    prepare_query_with_loader,
 };
 use sqlws_ir::{
-    Catalog, Claim, ClaimResult, OperandEvidence, Outcome, OutputSchema, Parameter, ReportOutcome,
-    ReportViolation, TableInstance, VerificationBound,
+    Catalog, Claim, ClaimResult, OperandEvidence, Outcome, OutputSchema, Parameter,
+    RelationalExpression, ReportOutcome, ReportViolation, TableInstance, VerificationBound,
+    VerificationSpec,
 };
 use sqlws_solver::{InputDomain, InputDomainError, SolverError};
 
-use crate::ReportedResult;
 use crate::violation::{ViolationError, violation};
+use crate::{Note, ReportedResult};
 
 #[derive(Debug)]
 pub struct AnnotatedQuery {
@@ -50,6 +52,16 @@ impl AnnotatedQuery {
     pub fn verify(self) -> Result<Vec<ReportedResult>, SolveError> {
         solve(self.prepared, self.requirements, &[])
     }
+
+    #[doc = "Checks like [`Self::verify`], then looks for a reason why the laws had little to test.\n\nThe notes never change a result. A search that ends without a clear answer adds none.\n\n# Errors\nReturns the same diagnostics as [`Self::verify`]."]
+    pub fn verify_with_notes(self) -> Result<(Vec<ReportedResult>, Vec<Note>), SolveError> {
+        let Self { prepared, requirements } = self;
+        let domain = input_domain(requirements)?;
+        let (plan, spec) = (prepared.plan.clone(), prepared.query_spec());
+        let results = solve(prepared, requirements, &[])?;
+        let notes = notes(&plan, &spec, domain, &results);
+        Ok((results, notes))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -62,11 +74,7 @@ pub enum SolveError {
     Violation(#[from] ViolationError),
 }
 
-pub(crate) fn solve(
-    mut prepared: PreparedQuery,
-    requirements: ValueRequirements,
-    parameters: &[Parameter],
-) -> Result<Vec<ReportedResult>, SolveError> {
+fn input_domain(requirements: ValueRequirements) -> Result<InputDomain, InputDomainError> {
     let mut domain = InputDomain::default();
     if let IntegerInputs::Bounded { min, max } = requirements.integers {
         domain = domain.with_integer_range(min, max)?;
@@ -74,6 +82,15 @@ pub(crate) fn solve(
     if let NumericInputs::FiniteDecimal { max_precision } = requirements.numeric {
         domain = domain.with_bounded_numeric(max_precision, 0)?;
     }
+    Ok(domain)
+}
+
+pub(crate) fn solve(
+    mut prepared: PreparedQuery,
+    requirements: ValueRequirements,
+    parameters: &[Parameter],
+) -> Result<Vec<ReportedResult>, SolveError> {
+    let domain = input_domain(requirements)?;
     let output_schema = std::mem::take(&mut prepared.output_schema);
     let (plan, specs) = prepared.into_scoped_specs();
     let mut results = Vec::new();
@@ -84,6 +101,44 @@ pub(crate) fn solve(
         }
     }
     Ok(results)
+}
+
+fn notes(
+    plan: &RelationalExpression,
+    spec: &VerificationSpec,
+    domain: InputDomain,
+    results: &[ReportedResult],
+) -> Vec<Note> {
+    let max_rows = plan.max_rows();
+    let mut notes = Vec::new();
+    if never_returns_rows(plan, spec, domain, results) {
+        notes.push(Note::never_returns_rows(spec.max_bound, max_rows));
+    }
+    if max_rows == Some(1) {
+        let labels = results.iter().map(|result| &result.label);
+        let pairs = labels.filter(|label| fails_on(label).ok() == Some(FailsOn::RowPairs));
+        notes.extend(pairs.map(Note::at_most_one_row));
+    }
+    notes
+}
+
+fn never_returns_rows(
+    plan: &RelationalExpression,
+    spec: &VerificationSpec,
+    domain: InputDomain,
+    results: &[ReportedResult],
+) -> bool {
+    let reads_rows =
+        |result: &ReportedResult| evidence_for(&result.label).ok() != Some(Evidence::Schema);
+    if !results.iter().any(reads_rows) || results.iter().any(shows_a_row) {
+        return false;
+    }
+    plan.max_rows() == Some(0) || sqlws_solver::returns_row(plan, spec, domain, &[]) == Ok(false)
+}
+
+fn shows_a_row(result: &ReportedResult) -> bool {
+    matches!(&result.outcome, ReportOutcome::Violated(ReportViolation::Rows { counterexample, .. })
+        if !counterexample.output.rows.is_empty())
 }
 
 fn report_result(

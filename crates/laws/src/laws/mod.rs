@@ -20,7 +20,7 @@ use crate::counts::{Comparison, Count};
 use crate::example::{Example, QueryCase};
 use crate::host::TableRef;
 use crate::label::label;
-use crate::law::{DuckDb, Evidence, Law, LawDoc, LawError, QueryInput};
+use crate::law::{DuckDb, Evidence, FailsOn, Law, LawDoc, LawError, QueryInput};
 use crate::params::{Form, Forms, Params};
 use crate::shared::world::World;
 use crate::site::Site;
@@ -57,6 +57,7 @@ pub(crate) struct LawDef {
     pub(crate) duckdb: DuckDb,
     pub(crate) input: QueryInput,
     pub(crate) evidence: Evidence,
+    pub(crate) fails_on: FailsOn,
     pub(crate) accepts_operands: fn(&[ColumnName], &Row) -> bool,
     pub(crate) probes: fn(&mut Args<'_>, &Site<'_>) -> Result<Checks, LawError>,
     pub(crate) holds: fn(&mut Args<'_>, &Site<'_>, &World<'_>) -> Result<bool, LawError>,
@@ -74,6 +75,7 @@ impl LawDef {
             duckdb: L::DUCKDB,
             input,
             evidence: L::EVIDENCE,
+            fails_on: L::FAILS_ON,
             accepts_operands: L::accepts_operands,
             probes: |args, site| {
                 let law = L::bind(args, site)?;
@@ -150,6 +152,7 @@ registry_getter!(params -> Params, |def| def.params);
 registry_getter!(forms -> Forms, |def| def.forms);
 registry_getter!(query_input -> QueryInput, |def| def.input);
 registry_getter!(evidence -> Evidence, |def| def.evidence);
+registry_getter!(fails_on -> FailsOn, |def| def.fails_on);
 registry_getter!(duckdb -> DuckDb, |def| def.duckdb);
 registry_getter!(query_cases -> Vec<QueryCase>, |def| (def.query_cases)());
 registry_getter!(examples -> Vec<Example>, |def| (def.examples)());
@@ -427,6 +430,23 @@ mod tests {
             DuckDb::Judges
         );
         assert_eq!(duckdb(&law("nope")), Err(LawError::UnknownLaw { law: law("nope") }));
+    }
+
+    #[test]
+    fn only_laws_that_compare_two_output_rows_need_a_pair_to_fail() {
+        let pairs: Vec<_> =
+            names().into_iter().filter(|law| fails_on(law) == Ok(FailsOn::RowPairs)).collect();
+        assert_eq!(pairs, [law("unique"), law("no_overlap")]);
+    }
+
+    #[test]
+    fn a_law_that_needs_a_pair_to_fail_holds_on_every_example_of_fewer_than_two_rows() {
+        for law in names().into_iter().filter(|law| fails_on(law) == Ok(FailsOn::RowPairs)) {
+            for example in examples(&law).unwrap() {
+                let rows = example.dataset()[&example.subject].rows.len();
+                assert!(rows > 1 || example.holds, "{law}: {}", example.name);
+            }
+        }
     }
 
     #[test]

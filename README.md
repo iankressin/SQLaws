@@ -778,6 +778,8 @@ The default format is `text`. Use `--format json` for one object with `schema` (
 | `outcome.Violated` | For `returns`, `schema` contains the actual output columns. For `safe_division`, `division` contains the input tables and the failing operands. Row checks include a `counterexample` with `inputs` and `output`, plus a `witness` with the failing probe index and row. |
 | `violation` | The explanation from the text report, or `null` for a proof. |
 
+A file also has `notes` when the text report prints a `NOTE` for it. Each note has a `kind` (`never_returns_rows` or `at_most_one_row`) and the `text` of the report. The field is absent when there is no note.
+
 Each outcome contains either `Proven` or `Violated`. A `returns` failure needs no input rows. For other laws, `inputs` maps the tables in scope to their `columns` and `rows`. Division failures report one row in `division.operands`, with `numerator`, `denominator` and, when present, the second argument of `NULLIF` in `null_if`. Treat omitted tables as empty when replaying it.
 
 </details>
@@ -1083,7 +1085,7 @@ String literals are rejected on `opaque` columns because PostgreSQL parses liter
 For each law, `sqlws` asks Z3 whether any input satisfying your schema can break it. The search starts with zero or one row per table, then increases the limit one row at a time. It includes duplicates and `NULL` wherever the schema allows them.
 
 - **FAIL** shows a counterexample at the first failing bound. Z3 can choose any example at that bound, so the total number of rows and the values may vary.
-- **PASS** rules out counterexamples up to the stated bound, under the declared assumptions and supported SQL semantics. It says nothing about rules you didn't write.
+- **PASS** rules out counterexamples up to the stated bound, under the declared assumptions and supported SQL semantics. It says nothing about rules you didn't write. A law can also pass because no input within the bound makes the query return a row. When sqlws finds that, it prints a `NOTE` below the results. A second `NOTE` marks a `unique` or `no_overlap` law on a query that returns at most one row at any bound. A note never changes a verdict or the exit code.
 
 <details>
 <summary>Which tables and values does a proof cover?</summary>

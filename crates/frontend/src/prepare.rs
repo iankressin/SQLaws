@@ -27,6 +27,14 @@ pub struct PreparedQuery {
 }
 
 impl PreparedQuery {
+    /// The tables the query reads and the axioms that bind them, without a law.
+    #[must_use]
+    pub fn query_spec(&self) -> VerificationSpec {
+        let VerificationSpec { catalog, axioms, max_bound, .. } = &self.spec;
+        let (catalog, axioms) = scope::inputs(&self.plan, &[], catalog, axioms);
+        VerificationSpec { catalog, axioms, laws: Vec::new(), max_bound: *max_bound }
+    }
+
     #[must_use]
     pub fn into_scoped_specs(self) -> (RelationalExpression, Vec<VerificationSpec>) {
         let specs = scope::split_laws(&self.plan, self.spec);

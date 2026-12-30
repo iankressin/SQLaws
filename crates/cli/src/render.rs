@@ -4,7 +4,7 @@ use comfy_table::{Table, presets};
 use miette::{Diagnostic, GraphicalReportHandler, GraphicalTheme, NamedSource, SourceSpan};
 use serde::{Deserialize, Serialize};
 use sqlws_rs::{
-    ColumnName, Evidence, FrontendError, ReportOutcome, ReportViolation, ReportedResult, Row,
+    ColumnName, Evidence, FrontendError, Note, ReportOutcome, ReportViolation, ReportedResult, Row,
     TableInstance, VerificationBound, evidence_for, format_cell,
 };
 
@@ -16,6 +16,8 @@ pub(crate) struct FileReport {
     pub(crate) query: String,
     pub(crate) bound: VerificationBound,
     pub(crate) results: Vec<ReportedResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) notes: Vec<Note>,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,6 +104,7 @@ fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()
         let separator = if index == 0 { "" } else { "\n" };
         writeln!(out, "{separator}==> {} (bound: {})", file.query, file.bound)?;
         file.results.iter().try_for_each(|result| write_result(result, out))?;
+        file.notes.iter().try_for_each(|note| writeln!(out, "NOTE  {}", note.text))?;
     }
     Ok(())
 }
@@ -186,7 +189,7 @@ mod tests {
         LawName, Numeric, ReportOutcome, ReportViolation, Row, TableInstance, TableName, Timestamp,
         VerificationBound,
     };
-    use sqlws_rs::{SolverError, ViolationError};
+    use sqlws_rs::{Note, NoteKind, SolverError, ViolationError};
 
     use super::{
         FileReport, Report, ReportedResult, format_cell, frontend_diagnostic, write_error,
@@ -259,7 +262,7 @@ mod tests {
 
     fn file(query: &str, bound: usize, results: Vec<ReportedResult>) -> FileReport {
         let bound = VerificationBound::new(bound).unwrap();
-        FileReport { query: String::from(query), bound, results }
+        FileReport { query: String::from(query), bound, results, notes: Vec::new() }
     }
 
     #[test]
@@ -439,6 +442,40 @@ mod tests {
         let files = vec![file("queries/sample.sql", 2, proven_then_violated)];
         let report = Report { schema: String::from("schema.toml"), files };
         assert_eq!(report.exit_status(), ExitStatus::Violated);
+    }
+
+    #[test]
+    fn notes_follow_the_results_of_their_own_file_in_text_and_json() {
+        let note = |kind, text: &str| Note { kind, text: String::from(text) };
+        let noted = FileReport {
+            notes: vec![
+                note(NoteKind::NeverReturnsRows, "no row."),
+                note(NoteKind::AtMostOneRow, "one row."),
+            ],
+            ..file("a.sql", 1, vec![proven("unique(id)", 1), proven("not_null(id)", 1)])
+        };
+        let files = vec![noted, file("b.sql", 2, vec![proven("unique(id)", 2)])];
+        let report = Report { schema: String::from("schema.toml"), files };
+        assert_eq!(report.exit_status(), ExitStatus::Pass);
+        let mut rendered = Vec::new();
+        report.write(OutputFormat::Text, &mut rendered).unwrap();
+        let expected = "==> a.sql (bound: 1)\n\
+                        PASS  unique(id)  [proven up to 1 row/table]\n\
+                        PASS  not_null(id)  [proven up to 1 row/table]\n\
+                        NOTE  no row.\nNOTE  one row.\n\n\
+                        ==> b.sql (bound: 2)\n\
+                        PASS  unique(id)  [proven up to 2 rows/table]\n";
+        assert_eq!(String::from_utf8(rendered).unwrap(), expected);
+
+        let json = serde_json::to_value(&report).unwrap();
+        let expected = json!([
+            { "kind": "never_returns_rows", "text": "no row." },
+            { "kind": "at_most_one_row", "text": "one row." }
+        ]);
+        assert_eq!(json["files"][0]["notes"], expected);
+        assert_eq!(json["files"][1].get("notes"), None);
+        let decoded: Vec<FileReport> = serde_json::from_value(json["files"].clone()).unwrap();
+        assert_eq!(decoded, report.files);
     }
 
     #[test]

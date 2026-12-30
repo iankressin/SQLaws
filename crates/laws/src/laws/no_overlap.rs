@@ -7,7 +7,7 @@ use sqlws_ir::{
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable, column, int_table, select_where, text};
 use crate::host::TableRef;
-use crate::law::{Law, LawDoc, LawError};
+use crate::law::{FailsOn, Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::relation::Relation;
 use crate::shared::eval::strictly_less;
@@ -46,6 +46,7 @@ pub fn no_overlap(
 }
 
 impl Law for NoOverlap {
+    const FAILS_ON: FailsOn = FailsOn::RowPairs;
     const DOC: LawDoc = LawDoc {
         name: "no_overlap",
         meaning: "No two output rows share overlapping half-open `[start, end)` ranges. With `by = (k1, k2)` (or `by = key`), ranges are checked within each key group, and `NULL` keys form one group (`IS NOT DISTINCT FROM`). An empty range `[x, x)`, an inverted range (`start > end`), and a range with a `NULL` bound overlap nothing. `start` and `end` must have compatible orderable types (`int`/`numeric`, `date`, `timestamp`, or `timestamptz`).",
