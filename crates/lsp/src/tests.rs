@@ -771,6 +771,9 @@ fn check_status_and_shape() {
     let file = proven(&job).unwrap();
     assert_eq!(file.results.len(), 3);
     assert_eq!(file.results[1].label, file.results[2].label);
+    let mut noted = good.clone();
+    noted["files"][0]["notes"] = json!([{"kind": "never_returns_rows", "text": "no row."}]);
+    assert_eq!(decode(&output(0, &noted), &job).unwrap().results.len(), 3);
     let file = decode(&output(1, &bad), &job).unwrap();
     assert_eq!(file.results[0].violation.as_deref(), Some("order_id = 0: 2 rows"));
     assert!(matches!(decode(&output(2, &good), &job), Err(CheckError::Failed(_))));

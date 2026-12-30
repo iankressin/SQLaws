@@ -5,7 +5,7 @@ use sqlws_ir::{CellValue, ColumnName, IrError, Message, Piece, Probe, ScalarExpr
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable, text};
 use crate::host::TableRef;
-use crate::law::{Law, LawDoc, LawError};
+use crate::law::{FailsOn, Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::keys::{key_values, repeated};
 use crate::shared::logic::{all, is_not_null};
@@ -27,6 +27,7 @@ pub fn unique(subject: Option<TableRef>, columns: Vec<ColumnName>, nulls_distinc
 }
 
 impl Law for Unique {
+    const FAILS_ON: FailsOn = FailsOn::RowPairs;
     const DOC: LawDoc = LawDoc {
         name: "unique",
         meaning: "No two output rows collide on `columns`. Defaults to `nulls_distinct = false`, meaning `NULL`s collide (`IS NOT DISTINCT FROM`), the opposite of PostgreSQL's default `UNIQUE`.",

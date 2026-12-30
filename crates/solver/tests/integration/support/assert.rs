@@ -65,6 +65,12 @@ impl Verifier {
         self.violation(plan, law).map(|(counterexample, _)| counterexample)
     }
 
+    pub(crate) fn returns_row(&self, plan: &RelationalExpression) -> Result<bool, SolverError> {
+        let lawless = spec(self.catalog.clone(), self.axioms.clone(), Vec::new(), self.max_bound);
+        let bound = lawless.bind(plan).expect("the axioms must bind");
+        returns_row(plan, &bound.spec, InputDomain::POSTGRES, &[])
+    }
+
     pub(crate) fn smt2(
         &self,
         plan: &RelationalExpression,

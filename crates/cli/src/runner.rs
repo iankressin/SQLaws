@@ -193,12 +193,12 @@ fn next_job<I: Iterator>(queue: &Mutex<I>) -> Option<I::Item> {
 
 fn verify_query(PreparedFile { query, prepared }: PreparedFile) -> Result<FileReport, CliError> {
     let bound = prepared.bound();
-    let results = prepared.verify().map_err(|error| match error {
+    let (results, notes) = prepared.verify_with_notes().map_err(|error| match error {
         SolveError::InputDomain(source) => CliError::InputDomain { query: query.clone(), source },
         SolveError::Solver(source) => CliError::Solver { query: query.clone(), source },
         SolveError::Violation(source) => CliError::Violation { query: query.clone(), source },
     })?;
-    Ok(FileReport { query, bound, results })
+    Ok(FileReport { query, bound, results, notes })
 }
 
 fn display_path(path: &Path, is_windows: bool) -> String {

@@ -426,6 +426,16 @@ fn a_law_that_breaks_only_where_a_cast_raises_is_inconclusive() {
 }
 
 #[test]
+fn the_search_for_a_row_reports_an_error_when_only_a_raising_cast_gives_one() {
+    let checked = t("x numeric not null", 2);
+    for (value, expected) in [("NaN", None), ("2.5", Some(true))] {
+        let rows = scan_where("t", eq(x(), numeric_lit(value)));
+        let found = checked.returns_row(&project(rows, vec![(to_int(x()), "v")]));
+        assert_eq!(found.as_ref().ok().copied(), expected, "{value}: {found:?}");
+    }
+}
+
+#[test]
 fn a_proof_covers_queries_that_postgresql_can_answer_by_skipping_a_cast() {
     let columns = "x numeric not null, y int not null";
     let skipped = and(neq(ucol("y"), ucol("y")), gt(to_int(x()), int_lit(0)));

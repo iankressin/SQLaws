@@ -37,7 +37,7 @@ pub use reference::sql_reference_table;
 pub use reference_file::load_reference;
 pub use schema::{SchemaSpec, parse_schema_toml};
 pub use span::{TextSpan, diagnostic_span};
-pub use sqlws_laws::{Evidence, accepts_operands};
+pub use sqlws_laws::{Evidence, FailsOn, accepts_operands};
 pub use temporal::{
     DateOrder, IntervalError, SessionSettings, SessionTimeZone, TemporalError, TextCollation,
     UtcOffset,
@@ -47,4 +47,10 @@ pub use temporal::{
 /// Returns a frontend error when a claim names an unregistered law.
 pub fn evidence_for(label: &sqlws_ir::ClaimLabel) -> Result<Evidence, FrontendError> {
     sqlws_laws::evidence(&label.law).map_err(|source| error::law_error(source, None))
+}
+
+/// # Errors
+/// Returns a frontend error when a claim names an unregistered law.
+pub fn fails_on(label: &sqlws_ir::ClaimLabel) -> Result<FailsOn, FrontendError> {
+    sqlws_laws::fails_on(&label.law).map_err(|source| error::law_error(source, None))
 }

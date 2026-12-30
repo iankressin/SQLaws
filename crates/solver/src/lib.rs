@@ -74,6 +74,24 @@ pub fn verify_with_parameters(
     spec.laws.iter().map(verify_law).collect()
 }
 
+/// Whether any database within `spec.max_bound` rows per table that satisfies the catalog and the
+/// axioms of `spec` makes `plan` return a row. Reads no law.
+///
+/// # Errors
+/// Returns [`SolverError`] if `plan`, the catalog or an axiom fails IR validation, encoding fails,
+/// or the search ends without a clear answer.
+pub fn returns_row(
+    plan: &RelationalExpression,
+    spec: &VerificationSpec,
+    domain: InputDomain,
+    parameters: &[Parameter],
+) -> Result<bool, SolverError> {
+    let output_schema = sqlws_ir::validate_plan(&spec.catalog, plan)?;
+    sqlws_ir::validate_assumptions(spec)?;
+    let engine = Engine::new(plan, &spec.catalog, &spec.axioms, output_schema, domain);
+    engine.returns_row(spec.max_bound, parameters)
+}
+
 /// Returns a deterministic SMT-LIB2 representation of the bounded verification constraints for
 /// `(plan, spec, claim, bound)` over [`InputDomain::POSTGRES`].
 ///

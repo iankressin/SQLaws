@@ -81,6 +81,38 @@ fn write_rows(f: &mut fmt::Formatter<'_>, table: &TableInstance) -> fmt::Result 
     Ok(())
 }
 
+/// What a check found out about the query itself. A note changes no verdict.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub kind: NoteKind,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    NeverReturnsRows,
+    AtMostOneRow,
+}
+
+impl Note {
+    pub(crate) fn never_returns_rows(bound: VerificationBound, max_rows: Option<u64>) -> Self {
+        let unit = if bound.get() == 1 { "row" } else { "rows" };
+        let advice = match max_rows {
+            Some(0) => "Check the joins, filters and limits.",
+            _ => "Check the joins and filters, or raise the bound.",
+        };
+        let text =
+            format!("no input up to {bound} {unit}/table makes this query return a row. {advice}");
+        Self { kind: NoteKind::NeverReturnsRows, text }
+    }
+
+    pub(crate) fn at_most_one_row(law: &ClaimLabel) -> Self {
+        let text = format!("this query returns at most one row, so {} cannot fail.", law.text);
+        Self { kind: NoteKind::AtMostOneRow, text }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {

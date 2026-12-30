@@ -38,7 +38,7 @@ pub use application::{
     SqlNames, SqlRow, Statement, Table, UnmappedQuery, Verifier, WithParams, axioms, laws, sql,
     with_params,
 };
-pub use report::{Assumption, Report, ReportedResult, Source, format_cell};
+pub use report::{Assumption, Note, NoteKind, Report, ReportedResult, Source, format_cell};
 pub use sqlws_frontend::application::{
     AdapterColumn, AdapterTable, AxiomCall, LawCall, ParameterSpec, SchemaInput,
 };

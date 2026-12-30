@@ -3,8 +3,8 @@ use std::iter;
 use std::num::NonZeroUsize;
 
 use sqlws_ir::{
-    Catalog, Claim, IrError, Outcome, OutputSchema, Parameter, Probe, RelationalExpression,
-    SqlType, VerificationBound, collect_parameters,
+    Catalog, Claim, IrError, Message, Outcome, OutputSchema, Parameter, Probe,
+    RelationalExpression, SqlType, VerificationBound, collect_parameters,
 };
 use z3::ast::{Ast, Bool, Int};
 use z3::{Config, Model, SatResult, Solver};
@@ -31,6 +31,7 @@ pub(crate) struct Engine<'a> {
     axioms: &'a [Claim],
     output_schema: OutputSchema,
     input_domain: InputDomain,
+    resource_limit: Option<u32>,
 }
 
 pub(crate) struct Encoded {
@@ -55,6 +56,10 @@ const ONLY_CAST_ERRORS: &str = "a rounding cast raises an error on every databas
 const ROUNDED_PRODUCT: &str = "the verdict depends on how PostgreSQL rounds a product of numeric \
     values after 16383 fractional digits; declare numeric(p,s) for the columns it multiplies";
 
+/// Z3 resource units per solver call while looking for a row. The unit counts solver steps, so the
+/// same search ends at the same point on every machine.
+const ROW_SEARCH_LIMIT: u32 = 2_000_000;
+
 type ParameterDomain = BTreeMap<NonZeroUsize, Parameter>;
 
 struct Domains<'p> {
@@ -70,7 +75,7 @@ impl<'a> Engine<'a> {
         output_schema: OutputSchema,
         input_domain: InputDomain,
     ) -> Self {
-        Self { plan, catalog, axioms, output_schema, input_domain }
+        Self { plan, catalog, axioms, output_schema, input_domain, resource_limit: None }
     }
 
     pub(crate) fn verify(
@@ -79,9 +84,23 @@ impl<'a> Engine<'a> {
         max_bound: VerificationBound,
         inputs: &[Parameter],
     ) -> Result<Outcome> {
-        let parameters = self.parameters(law, inputs)?;
+        let parameters = self.parameters(law.all_probes(), inputs)?;
         self.check_prerequisite(law, max_bound, &parameters)?;
         self.verify_probes(&law.probes, max_bound, &parameters)
+    }
+
+    /// Gives up at [`ROW_SEARCH_LIMIT`], because a filter can be much harder to solve than the
+    /// laws of the query.
+    pub(crate) fn returns_row(
+        self,
+        max_bound: VerificationBound,
+        inputs: &[Parameter],
+    ) -> Result<bool> {
+        let engine = Self { resource_limit: Some(ROW_SEARCH_LIMIT), ..self };
+        let probes = [Probe { rows: engine.plan.clone(), says: Message(Vec::new()) }];
+        let parameters = engine.parameters(&probes, inputs)?;
+        let outcome = engine.verify_probes(&probes, max_bound, &parameters)?;
+        Ok(matches!(outcome, Outcome::Violated { .. }))
     }
 
     fn check_prerequisite(
@@ -160,7 +179,7 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn dump_smt2(&self, law: &Claim, bound: VerificationBound) -> Result<String> {
-        let parameters = self.parameters(law, &[])?;
+        let parameters = self.parameters(law.all_probes(), &[])?;
         self.check_prerequisite(law, bound, &parameters)?;
         let domains = self.domains(&law.probes, bound, &parameters)?;
         self.solve(&law.probes, bound.get(), &domains, |solver, _, _| Ok(solver.to_string()))
@@ -170,8 +189,12 @@ impl<'a> Engine<'a> {
         self.axioms.iter().flat_map(|axiom| &axiom.probes)
     }
 
-    fn parameters(&self, law: &Claim, inputs: &[Parameter]) -> Result<ParameterDomain> {
-        let probe_plans = self.axiom_probes().chain(law.all_probes()).map(|probe| &probe.rows);
+    fn parameters<'p>(
+        &'p self,
+        probes: impl IntoIterator<Item = &'p Probe>,
+        inputs: &[Parameter],
+    ) -> Result<ParameterDomain> {
+        let probe_plans = self.axiom_probes().chain(probes).map(|probe| &probe.rows);
         let mut parameters = collect_parameters(iter::once(self.plan).chain(probe_plans))?;
         for &input in inputs {
             if input.ty == SqlType::Opaque {
@@ -203,7 +226,11 @@ impl<'a> Engine<'a> {
         domains: &Domains<'_>,
         inspect: impl FnOnce(&Solver, &Encoded, &ScalarCx<'_>) -> Result<T> + Send + Sync,
     ) -> Result<T> {
-        z3::with_z3_config(&Config::new(), || {
+        let mut config = Config::new();
+        if let Some(limit) = self.resource_limit {
+            config.set_param_value("rlimit", &limit.to_string());
+        }
+        z3::with_z3_config(&config, || {
             let solver = Solver::new();
             let text_domain = &domains.text;
             let (inputs, mut schema_constraints) =

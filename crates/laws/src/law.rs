@@ -36,8 +36,16 @@ pub enum Evidence {
     Operands { key: &'static str, title: &'static str },
 }
 
+/// The output a query must be able to return before the law can fail.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum FailsOn {
+    AnyRows,
+    RowPairs,
+}
+
 pub(crate) trait Law: Sized {
     const EVIDENCE: Evidence = Evidence::Rows;
+    const FAILS_ON: FailsOn = FailsOn::AnyRows;
     const DOC: LawDoc;
     const PARAMS: Params;
     const DUCKDB: DuckDb = DuckDb::Judges;

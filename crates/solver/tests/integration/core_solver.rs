@@ -228,3 +228,63 @@ fn renamed_subplans_pad_left_joins_keep_unique_keys_and_sum_to_null_on_empty_inp
     assert_eq!(cell(&cx.output, 0, "total"), &CellValue::Null);
     orders.proves(&plan, &preserves_sum_law("orders", "amount", "total"));
 }
+
+#[test]
+fn returns_row_finds_any_row_an_input_within_the_bound_can_give() {
+    let catalog = tables(&[
+        ("customers", "customer_id int not null, name text"),
+        ("orders", "order_id int not null, customer_id int, quantity int not null"),
+    ]);
+    let keyed = |max_bound| {
+        let customer = unique_axiom("customers", &["customer_id"], false);
+        verifier(catalog.clone(), max_bound).with(vec![customer, order_id_key("orders")])
+    };
+    let without_orders = |kind| {
+        let same = eq(qcol("o", "customer_id"), qcol("c", "customer_id"));
+        let joined = join(kind, scan("customers", Some("c")), scan("orders", Some("o")), same);
+        let kept = filter(joined, is_null(qcol("o", "order_id")));
+        project(kept, vec![(qcol("c", "customer_id"), "customer_id")])
+    };
+    let units = agg_sum(uref("quantity"), "units");
+    let total = aggregate(scan("orders", None), Vec::new(), vec![units]);
+    let nulls = project_columns(scan_where("customers", is_null(ucol("name"))), &["name"]);
+    let copies = union_all(nulls.clone(), nulls.clone());
+    let renamed_twin = {
+        let same = eq(qcol("a", "customer_id"), qcol("b", "customer_id"));
+        let on = and(same, neq(qcol("a", "name"), qcol("b", "name")));
+        let left = scan("customers", Some("a"));
+        let joined = join(JoinKind::Inner, left, scan("customers", Some("b")), on);
+        project(joined, vec![(qcol("a", "customer_id"), "customer_id")])
+    };
+    let counts = vec![agg_count_star("n")];
+    let counted = aggregate(scan("orders", None), vec![uref("customer_id")], counts);
+    let often = project_columns(filter(counted, gt(ucol("n"), int_lit(3))), &["customer_id"]);
+    let cases = [
+        ("an inner join on a key that is never NULL", 3, without_orders(JoinKind::Inner), false),
+        ("a left join", 3, without_orders(JoinKind::Left), true),
+        ("a global sum over empty input", 1, total, true),
+        ("rows of only NULLs", 1, nulls, true),
+        ("every row twice", 1, copies, true),
+        ("two customers with one unique id", 3, renamed_twin.clone(), false),
+        ("more than 3 orders within 3 rows", 3, often.clone(), false),
+        ("more than 3 orders within 4 rows", 4, often, true),
+    ];
+    for (case, max_bound, plan, expected) in cases {
+        assert_eq!(keyed(max_bound).returns_row(&plan), Ok(expected), "{case}");
+    }
+    let unkeyed = verifier(catalog.clone(), 3);
+    assert_eq!(unkeyed.returns_row(&renamed_twin), Ok(true), "without the unique axiom");
+}
+
+#[test]
+fn returns_row_gives_up_on_a_filter_that_is_much_harder_than_the_law() {
+    let hard = verifier(tables(&[("t", "id int not null, a int, b int, c int")]), 3);
+    let cube = |column: &str| mul(mul(ucol(column), ucol(column)), ucol(column));
+    let positive = |column: &str| gt(ucol(column), int_lit(0));
+    let fermat = eq(add(cube("a"), cube("b")), cube("c"));
+    let predicate = and(fermat, and(positive("a"), and(positive("b"), positive("c"))));
+    let plan = project_columns(scan_where("t", predicate), &["id"]);
+    hard.proves(&plan, &not_null_law("id"));
+    let found = hard.returns_row(&plan);
+    assert!(matches!(found, Err(SolverError::SolverUnknown { .. })), "{found:?}");
+}
