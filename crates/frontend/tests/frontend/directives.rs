@@ -90,6 +90,12 @@ fn assert_refused(sql: &str, spanned: &str, expected: impl FnOnce(TextSpan) -> F
     assert_eq!(err, expected(span), "`{sql}`");
 }
 
+fn law_choices() -> String {
+    let names: Vec<_> = directive_laws().into_iter().map(|law| format!("`{law}`")).collect();
+    let (last, rest) = names.split_last().unwrap();
+    format!("{}, or {last}", rest.join(", "))
+}
+
 fn catalog() -> SchemaSpec {
     parse_schema(CATALOG)
 }
@@ -605,9 +611,9 @@ const MALFORMED_DIRECTIVES: &str = r#"
 @law returns(score text(8)) | expected `)`
 @law returns(id,) | expected identifier
 @law returns(id) extra | unexpected trailing token `extra`
-@law | expected whitespace and law specification after `@law`
-@law(id) | expected whitespace and law specification after `@law`
-@law; foo | expected whitespace and law specification after `@law`
+@law | expected whitespace and law specification after `@law`; the law can be <directive-laws>
+@law(id) | expected whitespace and law specification after `@law`; the law can be <directive-laws>
+@law; foo | expected whitespace and law specification after `@law`; the law can be <directive-laws>
 @bound | expected whitespace and positive integer after `@bound`
 @bound 4 extra | invalid `@bound` value `4 extra`; expected a positive integer
 @bound -1 | invalid `@bound` value `-1`; expected a positive integer
@@ -667,9 +673,7 @@ fn malformed_directives_are_refused_with_their_message_and_full_span() {
         message: message.to_owned(),
         span,
     };
-    let names: Vec<_> = directive_laws().into_iter().map(|law| format!("`{law}`")).collect();
-    let (last, rest) = names.split_last().unwrap();
-    let choices = format!("{}, or {last}", rest.join(", "));
+    let choices = law_choices();
     for [directive, message] in rows(MALFORMED_DIRECTIVES) {
         let message = message.replace("<directive-laws>", &choices);
         for sql in [
@@ -718,7 +722,7 @@ syntax expected `)` | -- @law unique(\n--   id\n\n-- unrelated comment\nSELECT 1
 syntax unterminated quoted identifier | -- @law unique(\n--   "unterminated\n--   "other"\n-- )\nSELECT 1\n | @law unique(\n--   "unterminated
 syntax unexpected trailing token `extra` | -- @law unique(\n--   id\n-- ) extra\n-- more\nSELECT 1\n | @law unique(\n--   id\n-- ) extra
 syntax unexpected trailing token `(` | -- @law unique(id) (\n--   more\n-- )\nSELECT 1\n | @law unique(id) (
-syntax expected whitespace and law specification after `@law` | -- @law(\n--   id\n-- )\nSELECT 1\n | @law(
+syntax expected whitespace and law specification after `@law`; the law can be <directive-laws> | -- @law(\n--   id\n-- )\nSELECT 1\n | @law(
 syntax expected `(` | -- @law unique)(\n--   id\n-- )\nSELECT 1\n | @law unique)(
 syntax expected `)` | -- @law unique(id\n--\nSELECT 1\n | @law unique(id
 syntax give a type for every output column or omit all types | -- @law returns(\n--   "ID" integer,\n--   score\n-- )\nSELECT 1 | @law returns(\n--   "ID" integer,\n--   score\n-- )
@@ -726,8 +730,10 @@ syntax give a type for every output column or omit all types | -- @law returns(\
 
 #[test]
 fn late_block_unknown_syntax_and_bad_bound_directives_are_refused_at_their_span() {
+    let choices = law_choices();
     for cells in rows(REFUSED_DIRECTIVES) {
         let [kind, sql, spanned] = cells.map(|cell| cell.replace("\\n", "\n").replace("\\r", "\r"));
+        let kind = kind.replace("<directive-laws>", &choices);
         let (kind, detail) = kind.split_once(' ').unwrap_or((&kind, ""));
         let expected = |span| match (kind, detail) {
             ("after", "") => FrontendError::DirectiveAfterSql { span },
@@ -768,10 +774,31 @@ fn multiline_laws_span_every_continuation_line() {
     assert_header(quoted_open, None, &[["unique(\"a(b\")", "unique columns=Columns(\"a(b\")"]]);
 }
 
+const QUERIES_WITHOUT_A_LAW: [&str; 6] = [
+    "",
+    "SELECT id, amount FROM orders\n",
+    "-- @bound 2\nSELECT id, amount FROM orders\n",
+    "-- law unique(id)\nSELECT id, amount FROM orders\n",
+    "WITH RECURSIVE t AS (SELECT id FROM orders) SELECT id FROM t",
+    "SELEC 1",
+];
+
 #[test]
 fn prepare_query_rejects_zero_laws_and_applies_bound_precedence() {
-    let prepared = prepare_query("SELECT id, amount FROM orders\n", &catalog(), None);
-    assert_eq!(prepared, Err(FrontendError::NoLawsDeclared));
+    let example = directive_help().unwrap().swap_remove(0).example;
+    let message = format!(
+        "query must declare at least one law directive.\n\
+         Add a line such as `-- @law {example}` above the statement.\n\
+         The law can be {}.\n\
+         sqlws has not checked the SQL yet.",
+        law_choices(),
+    );
+    for sql in QUERIES_WITHOUT_A_LAW {
+        let error = prepare_query(sql, &catalog(), None).unwrap_err();
+        assert_eq!(error, FrontendError::NoLawDirective { example: example.clone() }, "`{sql}`");
+        assert_eq!(error.to_string(), message, "`{sql}`");
+        assert_eq!(error.span(), None, "`{sql}`");
+    }
     let schema_five = parse_schema(&format!("max_bound = 5\n{CATALOG}"));
     let without_bound = "-- @law unique(id)\nSELECT id, amount FROM orders\n";
     let with_bound = "-- @bound 7\n-- @law unique(id)\nSELECT id, amount FROM orders\n";

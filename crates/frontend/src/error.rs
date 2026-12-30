@@ -5,6 +5,7 @@ use sqlws_ir::{
 };
 use sqlws_laws::LawError;
 
+use crate::directives::law_list;
 use crate::lower::{CastType, JoinUsingError, RangeError, SetOperationError};
 use crate::numeric::NumericError;
 use crate::span::TextSpan;
@@ -89,6 +90,16 @@ pub enum FrontendError {
     #[error("query must declare at least one law directive")]
     NoLawsDeclared,
 
+    /// No law directive in SQL that carries its own directives.
+    #[error(
+        "query must declare at least one law directive.\n\
+         Add a line such as `-- @law {example}` above the statement.\n\
+         The law can be {laws}.\n\
+         sqlws has not checked the SQL yet.",
+        laws = law_list(),
+    )]
+    NoLawDirective { example: String },
+
     #[error("cannot use reference query `{path}`: {reason}")]
     ReferenceQuery { path: String, reason: String, span: TextSpan },
 
@@ -170,6 +181,7 @@ impl FrontendError {
             Self::EmptyCatalog
             | Self::DuplicateTableName(_)
             | Self::NoLawsDeclared
+            | Self::NoLawDirective { .. }
             | Self::SqlParse { .. }
             | Self::EmptyQuery => None,
         }
@@ -232,6 +244,7 @@ mod tests {
             (FrontendError::Law { source: not_open, span: Some(SPAN) }, Some(SPAN), true),
             (FrontendError::UnknownDirective { name: "foo".into(), span: SPAN }, Some(SPAN), false),
             (FrontendError::NoLawsDeclared, None, false),
+            (FrontendError::NoLawDirective { example: "unique(id)".into() }, None, false),
             (FrontendError::SqlParse { message: "syntax error".into() }, None, false),
         ];
         for (error, span, chains_source) in cases {

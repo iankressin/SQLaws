@@ -1,0 +1,3 @@
+-- check: schema.toml => error: law specification after `@law`
+--   text: `unique`
+--   text: `safe_division`
